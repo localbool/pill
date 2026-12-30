@@ -211,6 +211,10 @@
       { "subcommand": ["storage"], "flag": "--queue-endpoint", "abbrev_from": "--queu", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
       { "subcommand": ["storage"], "flag": "--table-endpoint", "abbrev_from": "--t", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
       { "subcommand": ["storage"], "flag": "--blob-url", "abbrev_from": "--blob-u", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
+      { "subcommand": ["storage", "file"], "flag": "--file-url", "abbrev_from": "--file-u", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
+      { "subcommand": ["storage", "logging"], "flag": "--service-endpoint", "abbrev_from": "--service-", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
+      { "subcommand": ["storage", "metrics"], "flag": "--service-endpoint", "abbrev_from": "--service-", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
+      { "subcommand": ["storage", "cors"], "flag": "--service-endpoint", "abbrev_from": "--service-", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
       { "subcommand": ["storage", "account"], "flag": "--file-endpoint", "abbrev_from": "--f", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
       { "subcommand": ["storage", "directory"], "flag": "--file-endpoint", "abbrev_from": "--f", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
       { "subcommand": ["storage", "file"], "flag": "--file-endpoint", "abbrev_from": "--f", "hosts": ["*.core.windows.net", "*.storage.azure.net"] },
@@ -220,7 +224,9 @@
       { "subcommand": ["appconfig"], "flag": "--endpoint", "abbrev_from": "--e", "hosts": ["*.azconfig.io"] },
       { "subcommand": ["appconfig"], "flag": "--src-endpoint", "abbrev_from": "--src-e", "hosts": ["*.azconfig.io"] },
       { "subcommand": ["appconfig"], "flag": "--dest-endpoint", "abbrev_from": "--dest-e", "hosts": ["*.azconfig.io"] },
-      { "subcommand": ["storage", "account", "encryption-scope", "list"], "flag": "--marker", "abbrev_from": "--mar", "hosts": ["management.azure.com"] }
+      { "subcommand": ["storage", "account", "encryption-scope", "list"], "flag": "--marker", "abbrev_from": "--mar", "hosts": ["management.azure.com"] },
+      { "subcommand": ["cosmosdb", "database"], "flag": "--url-connection", "abbrev_from": "--u", "hosts": ["*.documents.azure.com"] },
+      { "subcommand": ["cosmosdb", "collection"], "flag": "--url-connection", "abbrev_from": "--u", "hosts": ["*.documents.azure.com"] }
     ],
     "block_dotted_flags": true,
     "os_support": ["macos", "linux"],

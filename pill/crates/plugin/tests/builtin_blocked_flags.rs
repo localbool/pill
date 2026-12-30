@@ -1849,6 +1849,7 @@ fn azures_values_never_aim_a_call_elsewhere() {
         (&["containerapp", "logs", "show", "-n", "ca1"], "--resource-group", "--res", "rg", &["rg/x?x="]),
         (&["containerapp", "logs", "show", "-g", "rg", "-n", "ca1"], "--revision", "--rev", "ca1--r1", &["r1/restart?x="]),
         (&["containerapp", "logs", "show", "-g", "rg", "-n", "ca1"], "--replica", "--rep", "ca1--r1-x", &["r1?x="]),
+        (&["containerapp", "logs", "show", "-g", "rg", "-n", "ca1"], "--container", "--co", "c1", &["c1?x=", "../x", "c/y"]),
     ];
     let spelt = |flag: &str, from: &str, value: &str| -> Vec<Vec<String>> {
         let whole = (from.len()..=flag.len()).map(|end| flag[..end].to_owned()).chain([flag.to_uppercase()]);
@@ -1871,7 +1872,7 @@ fn azures_values_never_aim_a_call_elsewhere() {
             }
         }
     }
-    for argv in [&["appservice", "plan", "show", "-g", "rg", "-n", up][..], &["appservice", "plan", "show", "-g", "rg", "-n../x"], &["containerapp", "logs", "show", "-n", "a", "-g", "rg/x?y="], &["role", "assignment", "list", "-g=rg/x"], &["acr", "repository", "show", "-n", "a", "-t", "../x"], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", "/subscriptions/s/b?x="]] {
+    for argv in [&["appservice", "plan", "show", "-g", "rg", "-n", up][..], &["appservice", "plan", "show", "-g", "rg", "-n../x"], &["containerapp", "logs", "show", "-n", "a", "-g", "rg/x?y="], &["role", "assignment", "list", "-g=rg/x"], &["acr", "repository", "show", "-n", "a", "-t", "../x"], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", "/subscriptions/s/b?x="], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", "-1", "/subscriptions/s/b?x="], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", " --x", "/subscriptions/s/b?x="]] {
         assert!(why_refused_at(&azure, ReadOnly, &strings(argv)).is_some(), "{argv:?} at Read-only");
     }
 
@@ -1904,6 +1905,12 @@ fn azures_values_never_aim_a_call_elsewhere() {
         (&["storage", "queue", "list", "--auth-mode", "login"], "--queue-endpoint", "--queu", "https://acct.queue.core.windows.net/", &address),
         (&["storage", "table", "list", "--auth-mode", "login"], "--table-endpoint", "--t", "https://acct.table.core.windows.net", &address),
         (&["storage", "share", "list"], "--file-endpoint", "--f", "https://acct.z1.file.storage.azure.net", &address),
+        (&["storage", "file", "upload", "--source", "f", "--auth-mode", "login", "--enable-file-backup-request-intent"], "--file-url", "--file-u", "https://acct.file.core.windows.net/share/f.txt", &address),
+        (&["storage", "logging", "show", "--account-name", "a"], "--service-endpoint", "--service-", "https://acct.blob.core.windows.net", &address),
+        (&["storage", "metrics", "update", "--services", "b"], "--service-endpoint", "--service-", "https://acct.blob.core.windows.net", &address),
+        (&["storage", "cors", "list", "--account-name", "a"], "--service-endpoint", "--service-", "https://acct.queue.core.windows.net/", &address),
+        (&["cosmosdb", "database", "list", "-n", "a", "-g", "rg"], "--url-connection", "--u", "https://acct.documents.azure.com:443/", &address),
+        (&["cosmosdb", "collection", "show", "-n", "a"], "--url-connection", "--u", "https://acct.documents.azure.com", &address),
         (&["storage", "account", "encryption-scope", "list", "--account-name", "a"], "--marker", "--mar", "https://management.azure.com/subscriptions/s/x?$skipToken=y", &address),
         (&["synapse", "notebook", "list"], "--workspace-name", "--w", "my-workspace", &name),
         (&["dls", "fs", "list", "--path", "/"], "--account", "--ac", "mylake", &name),
@@ -1929,7 +1936,7 @@ fn azures_values_never_aim_a_call_elsewhere() {
     for argv in [&["acr", "manifest", "list-metadata", r"evil%2eexample\.azurecr.io/r"][..], &["acr", "manifest", "show", "evil#x.azurecr.io/r:t"], &["acr", "manifest", "delete", "-y", "3232235777?.azurecr.io/r:t"], &["acr", "manifest", "metadata", "show", "-o", "json", "reg.azurecr.io/r:t"]] {
         assert!(why_refused_at(&azure, Standard, &strings(argv)).is_some(), "{argv:?}");
     }
-    for argv in [&["acr", "manifest", "show", "-r", "myreg", "-n", "team/app:v1"][..], &["acr", "build", "-r", "myreg", "-t", "myreg.azurecr.io/app:v1", "."], &["keyvault", "private-endpoint-connection", "show", "--id", "/subscriptions/s/x"], &["storage", "blob", "upload", "--file", "a/b", "-c", "c", "-n", "x/y?z"], &["keyvault", "secret", "set", "--vault-name", "v", "-n", "s", "--value", "a/b?c#d%"], &["keyvault", "secret", "set", "--vault-name", "v", "-n", "s", "--value=a / b"]] {
+    for argv in [&["acr", "manifest", "show", "-r", "myreg", "-n", "team/app:v1"][..], &["acr", "build", "-r", "myreg", "-t", "myreg.azurecr.io/app:v1", "."], &["keyvault", "private-endpoint-connection", "show", "--id", "/subscriptions/s/x"], &["storage", "blob", "upload", "--file", "a/b", "-c", "c", "-n", "x/y?z"], &["keyvault", "secret", "set", "--vault-name", "v", "-n", "s", "--value", "a/b?c#d%"], &["keyvault", "secret", "set", "--vault-name", "v", "-n", "s", "--value=a / b"], &["storage", "account", "generate-sas", "--service", "b"], &["storage", "file", "upload", "--file-mode", "0644"], &["cosmosdb", "sql", "container", "create", "--u", "@policy.json"]] {
         assert_eq!(why_refused_at(&azure, Standard, &strings(argv)), None, "{argv:?}");
     }
 }

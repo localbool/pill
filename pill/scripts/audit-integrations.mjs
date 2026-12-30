@@ -733,16 +733,21 @@ const SPLUNK_READ_ONLY_TOOLS = [
 ];
 
 // Azure's flags whose value is part of a host's name, held to a plain name:
-// [subcommand, flag, the shortest spelling az takes].
+// [subcommand, flag, the shortest spelling az takes, what is refused in it
+// where that is not AZURE_NOT_IN_A_NAME].
+const AZURE_NOT_IN_A_NAME = ['/', '?', '#', '%', '\\', '@', ':'];
 const AZURE_HOST_NAMES = [
   [['keyvault'], '--vault-name', '--va'],
   [['keyvault'], '--hsm-name', '--hs'],
   [['synapse'], '--workspace-name', '--w'],
   [['dls'], '--account', '--a'],
   [['dls'], '-n', null],
+  // A name or a resource ID, so `/` stays.
+  [['vm', 'secret'], '--keyvault', '--k', ['?', '#', '%', '\\', '..', '@', ':']],
 ];
 const AZURE_STORAGE_HOSTS = ['*.core.windows.net', '*.storage.azure.net'];
-// Azure's flags whose value is a whole address az sends the member's token to:
+// Azure's flags whose value is a whole address az sends the member's token,
+// or a request signed with the account's key, to:
 // [subcommand, flag, the shortest spelling az takes, its hosts].
 const AZURE_HOST_FLAGS = [
   ...['secret', 'key', 'certificate', 'role', 'backup', 'restore', 'security-domain', 'ekm-connection', 'setting'].map((group) => [['keyvault', group], '--id', '--i', ['*.vault.azure.net', '*.managedhsm.azure.net']]),
@@ -751,6 +756,9 @@ const AZURE_HOST_FLAGS = [
   [['storage'], '--table-endpoint', '--t', AZURE_STORAGE_HOSTS],
   [['storage'], '--blob-url', '--blob-u', AZURE_STORAGE_HOSTS],
   ...['account', 'directory', 'file', 'share'].map((group) => [['storage', group], '--file-endpoint', '--f', AZURE_STORAGE_HOSTS]),
+  [['storage', 'file'], '--file-url', '--file-u', AZURE_STORAGE_HOSTS],
+  ...['logging', 'metrics', 'cors'].map((group) => [['storage', group], '--service-endpoint', '--service-', AZURE_STORAGE_HOSTS]),
+  ...['database', 'collection'].map((group) => [['cosmosdb', group], '--url-connection', '--u', ['*.documents.azure.com']]),
   [['storage', 'account', 'encryption-scope', 'list'], '--marker', '--mar', ['management.azure.com']],
   [['batch'], '--account-endpoint', '--account-e', ['*.batch.azure.com']],
   [['appconfig'], '--endpoint', '--e', ['*.azconfig.io']],
@@ -770,7 +778,7 @@ const AZURE_TYPED_VALUES = [
   [['webapp', 'log', 'deployment', 'show'], ['-n', '--name', '-g', '--resource-group', '--deployment-id']],
   ...['show', 'show-tags', 'show-manifests'].map((verb) => [['acr', 'repository', verb], verb === 'show' ? ['--repository', '--image', '-t'] : ['--repository']]),
   [['appservice', 'plan', 'show'], ['-n', '--name', '-g', '--resource-group', '--ids']],
-  [['containerapp', 'logs', 'show'], ['-n', '--name', '-g', '--resource-group', '--revision', '--replica']],
+  [['containerapp', 'logs', 'show'], ['-n', '--name', '-g', '--resource-group', '--revision', '--replica', '--container']],
   // Left to Standard: no rule holds these, so listing one fails.
   [['ad', 'group', 'member', 'check'], ['--member-id']],
   [['policy', 'assignment', 'show'], ['--scope', '-g', '--resource-group']],
@@ -1005,11 +1013,11 @@ const POLICIES = {
     const values = m.runtime?.blocked_flag_value_substrings ?? [];
     const hosts = m.runtime?.flag_value_hosts ?? [];
     const same = (entry, words, flag) => deepEqual(entry.subcommand, words) && entry.flag === flag;
-    for (const [words, flag, from] of AZURE_HOST_NAMES) {
-      if (!values.some((e) => same(e, words, flag) && !e.tier && (e.abbrev_from ?? null) === from && ['/', '?', '#', '%', '\\', '@', ':'].every((c) => e.substrings.includes(c)))) err(`Azure must hold ${flag} under ${JSON.stringify(words)} to a plain name at every level, from ${from ?? flag}: it is part of the host az signs in to`);
+    for (const [words, flag, from, refused = AZURE_NOT_IN_A_NAME] of AZURE_HOST_NAMES) {
+      if (!values.some((e) => same(e, words, flag) && !e.tier && (e.abbrev_from ?? null) === from && refused.every((c) => e.substrings.includes(c)))) err(`Azure must hold ${flag} under ${JSON.stringify(words)} to a plain name at every level, from ${from ?? flag}: it is part of the host az signs in to`);
     }
     for (const [words, flag, from, allowed] of AZURE_HOST_FLAGS) {
-      if (!hosts.some((e) => same(e, words, flag) && !e.tier && (e.abbrev_from ?? null) === from && deepEqual(e.hosts, allowed))) err(`Azure must hold ${flag} under ${JSON.stringify(words)} to ${allowed.join(', ')} at every level, from ${from ?? flag}: az sends the member's token there`);
+      if (!hosts.some((e) => same(e, words, flag) && !e.tier && (e.abbrev_from ?? null) === from && deepEqual(e.hosts, allowed))) err(`Azure must hold ${flag} under ${JSON.stringify(words)} to ${allowed.join(', ')} at every level, from ${from ?? flag}: az sends the member's token, or a request signed with the account's key, there`);
     }
     if (!values.some((e) => deepEqual(e.subcommand, ['acr', 'manifest']) && e.flag === undefined && !e.tier && e.substrings.includes('.azurecr.io'))) err('Azure must refuse a registry given as an address under acr manifest: az checks its name only by -r');
     if (!(m.runtime?.tier_blocked_arg_prefixes ?? []).some((e) => e.prefix === '@' && ['read_only', 'standard'].includes(e.tier))) err('Azure must refuse @<file> words at Read-only: az reads flags and values from the file, past every rule on a word');
@@ -5486,6 +5494,9 @@ async function selfTest() {
         ok(policy((m) => { at(m.runtime[field], words, flag).tier = 'read_only'; }).length > 0, `Azure holds ${name} at every level`);
         if (from) ok(policy((m) => { delete at(m.runtime[field], words, flag).abbrev_from; }).length > 0, `Azure holds ${name} by its abbreviations`);
       }
+    }
+    for (const [words, flag, , refused = AZURE_NOT_IN_A_NAME] of AZURE_HOST_NAMES) {
+      for (const c of refused) ok(policy((m) => { const e = at(m.runtime.blocked_flag_value_substrings, words, flag); e.substrings = e.substrings.filter((s) => s !== c); }).length > 0, `Azure refuses ${c} in ${words.join(' ')} ${flag}`);
     }
     ok(policy((m) => { at(m.runtime.flag_value_hosts, ['batch'], '--account-endpoint').hosts.push('*.azurewebsites.net'); }).length > 0, 'Azure adds no host where anyone can have a site');
     ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag); }).length === 1, 'Azure refuses a registry given as an address');

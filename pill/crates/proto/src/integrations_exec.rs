@@ -8530,19 +8530,29 @@ fn flag_word<'w>(text: &'w str, flag: &str, abbrev_from: Option<&str>) -> Option
     Some(FlagWord { attached: (!attached.is_empty()).then_some(attached), next: body.ends_with(letter) })
 }
 
-/// Whether `text` starts with a dash and is plainly one flag, so it ends the
-/// values of the flag before it: no whitespace in it, and not `--`, which
-/// argparse and others may skip inside a list of values.
-fn plainly_a_flag(text: &str) -> bool {
-    text.starts_with('-') && text.len() > 1 && text != "--" && !text.contains(char::is_whitespace)
+/// Whether `word`, as written, starts with a dash and is plainly one flag, so
+/// it ends the values of the flag before it: no whitespace in or around it
+/// (argparse reads `" --x"` as a value), not `--`, which argparse and others
+/// may skip inside a list of values, and no negative number.
+fn plainly_a_flag(word: &str) -> bool {
+    word.starts_with('-') && word.len() > 1 && word != "--" && !word.contains(char::is_whitespace) && !starts_as_a_negative_number(word)
 }
 
-/// Whether `text` is a flag with its own value attached that holds
-/// whitespace (`--value=hello / world`): another flag's value, never read as
-/// this one's. It ends no list all the same: a parser that does not know the
-/// flag may read it as one more value.
-fn has_its_own_value(text: &str) -> bool {
-    text.split_once('=').is_some_and(|(name, _)| non_path_flag_ok(name))
+/// Whether `word` starts as a negative number does (`-1`, `-1.5`, `-.5`): a
+/// value to argparse. Its versions differ on what may follow the first digit
+/// (`-1e5`, `-1_000`), so any word with that start counts.
+fn starts_as_a_negative_number(word: &str) -> bool {
+    word.strip_prefix('-').is_some_and(|rest| rest.strip_prefix('.').unwrap_or(rest).starts_with(char::is_numeric))
+}
+
+/// Whether `word`, as written, is a flag with its own value attached that
+/// holds whitespace (`--query=[?a == 'b']`): read as another flag's value,
+/// not this one's. It ends no list all the same. The limit: argparse takes
+/// such a word for one more value of a list where it does not know the name
+/// before the `=`, and no rule here knows a program's names. The word then
+/// reaches the program whole, that name first.
+fn has_its_own_value(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| non_path_flag_ok(name))
 }
 
 /// The caller's words, or parts of them, that may be a value of `flag`:
@@ -8555,10 +8565,13 @@ fn has_its_own_value(text: &str) -> bool {
 /// - A short flag (`-n`), its case kept, anywhere in a single-dash word: what
 ///   follows it there (`-nx`, `-n=x`, `-gn/x`), or the next word where it
 ///   ends the word.
-/// - Every word after that too, up to the next one that is plainly a flag:
-///   a flag may take several values (`--ids a b`).
+/// - Every word after that too, up to the next one that is plainly a flag as
+///   written ([`plainly_a_flag`]): a flag may take several values
+///   (`--ids a b`), and `" --x"` or `-1` is one of them to argparse.
 /// - Every time the flag is passed, `--` or no `--`, a flag with whitespace
-///   around it read without it ([`padded_flag`]).
+///   around it read without it ([`padded_flag`]) and with what trails it
+///   kept ([`from_flag`]): `"--id=x "` holds `x `, and `"--id "` takes the
+///   next word. Trimming only ever adds a value.
 ///
 /// Only the caller's words: the manifest's own `runtime.args` and the
 /// profile's flag are never read. Linear in their length.
@@ -8568,19 +8581,20 @@ fn flag_value_words<'w>(flag: &str, abbrev_from: Option<&str>, caller: &'w [Stri
     // one more of the last one's.
     let (mut next, mut open) = (false, false);
     for word in caller {
-        let text = padded_flag(word).unwrap_or(word);
-        let ends = plainly_a_flag(text);
-        if next || (open && !ends && !has_its_own_value(text)) {
+        let ends = plainly_a_flag(word);
+        if next || (open && !ends && !has_its_own_value(word)) {
             found.push(word.as_str());
         }
         next = false;
         if ends {
             open = false;
         }
-        if let Some(says) = flag_word(text, flag, abbrev_from) {
-            found.extend(says.attached);
-            next = says.next;
-            open = true;
+        for text in [Some(from_flag(word)), padded_flag(word)].into_iter().flatten() {
+            if let Some(says) = flag_word(text, flag, abbrev_from) {
+                found.extend(says.attached);
+                next |= says.next;
+                open = true;
+            }
         }
     }
     found
@@ -14304,7 +14318,6 @@ mod tests {
         flags.iter().map(|flag| BlockedFlagValueSuffixRule { flag: (*flag).into(), suffix: "lua".into(), strip_after: v(&["+", "-"]) }).collect()
     }
 
-    /// `itm_01MABZ0QYBR4G024SWNRX0GKG9` (#43535): a manifest's
     fn value_rule(subcommand: &[&str], flag: Option<&str>, abbrev_from: Option<&str>, substrings: &[&str]) -> BlockedFlagValueSubstringRule {
         BlockedFlagValueSubstringRule { subcommand: (!subcommand.is_empty()).then(|| v(subcommand)), flag: flag.map(str::to_owned), abbrev_from: abbrev_from.map(str::to_owned), substrings: v(substrings) }
     }
@@ -14380,6 +14393,58 @@ mod tests {
             assert_eq!(hit(&[odd]), None, "{odd:?}");
         }
         assert!(hit(&["-né/"]).is_some());
+    }
+
+    /// argparse decides what ends a list of values (`nargs="+"`) from the
+    /// word as written: `" --x"` and a negative number are values, so neither
+    /// hides itself or what follows it (`az appservice plan show --ids`).
+    #[test]
+    fn a_word_argparse_takes_for_a_value_ends_no_list() {
+        let subs = [value_rule(&["plan", "show"], Some("--ids"), Some("--i"), &["?", ".."])];
+        let hosts = [FlagValueHostRule { subcommand: None, flag: "--ids".into(), abbrev_from: Some("--i".into()), hosts: v(&["*.example.net"]) }];
+        let held = |good: &str, words: &[&str]| {
+            let call = v(&[&["plan", "show", "--ids", good], words].concat());
+            (blocked_flag_value_substring(&subs, &[], &[], &call).is_some(), flag_value_off_hosts(&hosts, &[], &[], &call).is_some())
+        };
+        let bad = "/s/b/../other?api-version=1";
+        for between in [" --x", "\t--x", "--x ", "--x\n", "\u{a0}--x", " -x", " --foo=x / y", " --foo=x", "-1", "-1.5", "-.5", "-0", "-12.", "-1e5", "-1_000", "-1x", "-\u{661}", " -1", " -Infinity", "--", " -- ", "- x"] {
+            assert_eq!(held("a.example.net", &[between, bad]), (true, true), "{between:?}");
+        }
+        for itself in [" --/../other?api-version=1", " --foo=/../other?x=1", " --foo=x /../y?", "\t-x/../y?", "--/../other ?x"] {
+            assert_eq!(held("a.example.net", &[itself]), (true, true), "{itself:?}");
+        }
+        // A flag as argparse reads one still ends the list.
+        for ends in ["--name", "-n", "--name=x", "-x1", "-.x", "--1"] {
+            assert_eq!(held("a.example.net", &[ends, bad]), (false, false), "{ends:?}");
+        }
+        assert_eq!(held("a.example.net", &["--query=[?a == 'b']"]), (false, false), "another flag's own value");
+    }
+
+    /// What trails an attached value is part of it, as argparse keeps it, and
+    /// a flag with whitespace after it still takes the next word.
+    #[test]
+    fn whitespace_after_an_attached_value_is_read_with_it() {
+        let hosts = |flag: &str| [FlagValueHostRule { subcommand: None, flag: flag.into(), abbrev_from: None, hosts: v(&["*.example.net"]) }];
+        let off = |flag: &str, words: &[&str]| flag_value_off_hosts(&hosts(flag), &[], &[], &v(words)).is_some();
+        assert!(!off("--id", &["--id=https://a.example.net"]) && !off("-e", &["-ehttps://a.example.net"]));
+        for trail in [" ", "\t", "\r", "\n", "\r\n", "\u{a0}", "\u{2028}", "\nx"] {
+            for lead in ["", " "] {
+                for call in [format!("{lead}--id=https://a.example.net{trail}"), format!("{lead}--ID=https://a.example.net{trail}"), format!("{lead}--id:https://a.example.net{trail}")] {
+                    assert!(off("--id", &[&call]), "{call:?}");
+                }
+                for call in [format!("{lead}-ehttps://a.example.net{trail}"), format!("{lead}-e=https://a.example.net{trail}")] {
+                    assert!(off("-e", &[&call]), "{call:?}");
+                }
+            }
+        }
+        let spaced = [value_rule(&[], Some("--id"), None, &[" ", "\n"])];
+        for call in ["--id=x ", "--id=x\n", " --id=x "] {
+            assert!(blocked_flag_value_substring(&spaced, &[], &[], &v(&[call])).is_some(), "{call:?}");
+        }
+        for flag in ["--id ", " --id", "\t--id\n", "-n ", " -n", "-vn\t"] {
+            let rules = [value_rule(&[], Some(if flag.contains("--") { "--id" } else { "-n" }), None, &["/"])];
+            assert!(blocked_flag_value_substring(&rules, &[], &[], &v(&[flag, "a/b"])).is_some(), "{flag:?}");
+        }
     }
 
     /// A rule with no flag reads every word: a value given without one.
@@ -14473,6 +14538,7 @@ mod tests {
         assert!(older.blocked_flag_value_substrings.is_empty() && older.flag_value_hosts.is_empty(), "an older hub sends none");
     }
 
+    /// `itm_01MABZ0QYBR4G024SWNRX0GKG9` (#43535): a manifest's
     /// `runtime.blocked_flag_value_suffixes` refuse a flag value ending in a
     /// suffix (Pandoc's no-dot custom Lua writer, `-t ./wlua`), in every
     /// spelling of its flag, before any `strip_after` delimiter too, and
