@@ -14,7 +14,8 @@
 // - `keys`: the hub's keys as its welcome said them (`hub`: its `hpk_…` key, `e2e`: its Ed25519 key), given back
 //   to the sync client at each start so every way is checked against them from the first dial;
 // - `auth`: in a browser signed in without its token (`shell/deviceAuth.ts`), which device it is and what the browser
-//   holds for it; there is no `token` then, and none of this opens the hub;
+//   holds for it; `token` is empty then (never left out: an earlier app says it in its hello, and is told by its hub
+//   that it is signed out), and none of this opens the hub;
 // - `lowBandwidth`: a slow line spared always (`on`) or never (`off`); left out, as the line is found.
 //
 // Version 1's `hubKey` is the relay's Ed25519 key a pill.link pairing named, and stays that: the welcome's keys go

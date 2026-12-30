@@ -10,7 +10,9 @@ import { Confirm } from "../../kit/Sheet";
 import { channelNameOf, channelReplies } from "../../settings/channelPlugins";
 import { useHubSetup } from "../../shell/hub";
 import { selfDevice, signOutThisDevice } from "../../shell/leave";
-import { holdHub } from "../../shell/link";
+import { getPlatform } from "../../platform";
+import { keepsInBrowser, sealFresh } from "../../shell/deviceAuth";
+import { anotherDevice, holdHub } from "../../shell/link";
 import { changed, desktopWorkspace, inUse, thisWord } from "../../shell/workspace";
 import type { LocalUse } from "../../shell/workspace";
 import { hubConfig, send, status, useListLoaded, useRows, useRowsLoaded } from "../../sync";
@@ -107,15 +109,19 @@ export function useHere(s: Setup): JoinHost & { used: Accessor<boolean> } {
     if (!(await left())) return "notLeft";
     await signOutThisDevice({
       told: true,
-      reload: (another) =>
-        void moveTo(got, another, {
+      reload: async (another) => {
+        // Where the hub takes a browser without its token, it is never written down plain (`sealFresh`): only now, as
+        // signing out let go of every key this browser held.
+        const keep = another ? got : await sealFresh(got, keepsInBrowser(getPlatform().connectOnly));
+        await moveTo(keep, another || anotherDevice(), {
           hold: holdHub,
-          drop: dropDevice,
+          drop: () => dropDevice(got),
           reload: () => {
             history.replaceState(null, "", location.pathname + location.search);
             location.reload();
           },
-        }),
+        });
+      },
     });
     return null;
   };

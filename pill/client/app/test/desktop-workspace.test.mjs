@@ -126,7 +126,7 @@ test("choosing again where the sign-in could not be read lets go of all that is 
   L.noteKeptHub(s);
   await L.signOutHere({ revoke: null, device: null, store: s, idb, copy: L.keptCopyName, clearDrafts: () => cleared.push("drafts"), clearCaches: () => cleared.push("pictures"), clearFrecency: () => cleared.push("recent"), reload: (another) => cleared.push(another) });
   assert.equal(s.kept.size, 0);
-  assert.deepEqual(deleted, ["pill-sync:copy-1", "pill-sidebar-pages"]);
+  assert.deepEqual(deleted, ["pill-sync:copy-1", "pill-sidebar-pages", "pill-auth"]);
   assert.deepEqual(cleared, ["drafts", "pictures", "recent", false]);
   L.noteKeptHub({ getItem() { throw new Error("blocked"); } });
   L.resetHubForTest();

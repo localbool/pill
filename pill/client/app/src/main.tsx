@@ -158,7 +158,7 @@ import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
 import { HUB_KEY, cutOff, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
-import { keepsInBrowser, sealFresh } from "./shell/deviceAuth";
+import { keepsInBrowser, sealFresh, sweepKeys } from "./shell/deviceAuth";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, screensComeWithApp, shouldProbeOwnOrigin } from "./platform";
@@ -266,6 +266,7 @@ async function config(): Promise<Config | Fault | { link: Link }> {
   // On the phone, the device token is read from the vault (Keychain / Keystore), and in the desktop app it is handed
   // over by its shell (the system's key store): never left in `localStorage`.
   const held = keptConfig(await openHub(getPlatform()));
+  if (keepsInBrowser(getPlatform().connectOnly)) void sweepKeys();
   // A kept config that does not parse (cut short, written corrupt) is read as none: the sign-in page or the link.
   if (held) return held as unknown as Config;
   // This screen signs in: its page, a chunk of its own, asked for while the address below answers.

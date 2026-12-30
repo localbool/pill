@@ -1,9 +1,12 @@
 // A browser that keeps no token of its hub, in Chrome against the real hub that serves it (`web_token_hardening`;
 // `shell/deviceAuth.ts`, `crates/hub/src/device_auth.rs`): paired and signed in before, reloaded, in two tabs, over a
-// hub that starts again, one rolled back to before all this, signed out here and from elsewhere; and on another origin
+// hub that starts again, one with the feature turned off, signed out here and from elsewhere; and on another origin
 // through the real pill.link relay, where it proves its key; over https, and over plain http from another machine's
 // address, where a browser keeps no keys. Whatever a script of the page could read is read, and the
 // device's token looked for in it.
+//
+// Not here: a hub and app of an earlier release, which take no part in any of this. What such an app reads is
+// `device-auth.test.mjs`'s; the two together are tried with their own builds before this leaves `hidden`.
 //
 // Needs dist/ and the release builds of `pill-hub` and `pill-link`, as the other tests here do.
 
@@ -154,7 +157,7 @@ async function forget(...origins) {
 const cookiesOf = async (page) => (await page.send("Network.getAllCookies")).cookies.filter((c) => /pill_/.test(c.name));
 const cookieNames = async (page) => (await cookiesOf(page)).map((c) => c.name);
 async function hardened(page, token, ways) {
-  await page.until(`(() => { const a = ${AUTH}; return !!a && ${ways.map((w) => `!!a.${w}`).join(" && ")} && !('token' in JSON.parse(localStorage.getItem('pill.hub'))); })()`, 30_000);
+  await page.until(`(() => { const a = ${AUTH}; return !!a && ${ways.map((w) => `!!a.${w}`).join(" && ")} && JSON.parse(localStorage.getItem('pill.hub')).token === ''; })()`, 30_000);
   const readable = await page.run(READABLE);
   if (token) assert.ok(!readable.includes(token), "the token is nowhere a script reads");
   assert.ok(!/key:(private|secret):true/.test(readable), "no key can be taken out");
@@ -221,7 +224,7 @@ test("the cookie alone, as a server on another port of this machine is sent it, 
     const there = `http://localhost:${other.address().port}`;
     await page.navigate(`${there}/session/x`);
     const cookie = heard.find(Boolean);
-    assert.match(cookie, /^pill_[0-9a-f]{16}=[0-9a-f]{64}$/, "a cookie knows no port: it is sent");
+    assert.match(cookie, /^pill_[0-9a-f]{16}_[0-9a-f]{8}=[0-9a-f]{64}$/, "a cookie knows no port: it is sent");
     // The page there, with the browser's own cookies.
     const asked = await page.run(`fetch(${J(`${origin()}/session/token`)}, { method: 'POST', credentials: 'include', headers: { 'x-pill-bind': ${J("0".repeat(64))} } }).then((r) => r.status, () => 'refused')`);
     assert.equal(asked, "refused");
@@ -237,7 +240,7 @@ test("the cookie alone, as a server on another port of this machine is sent it, 
   await forget(origin());
 });
 
-test("two tabs, a hub that starts again, and one rolled back to before all this: signed in throughout", async () => {
+test("two tabs, a hub that starts again, and the feature turned off and on, their cookie gone meanwhile: signed in throughout", async () => {
   const own = cli("device", "A browser");
   const seed = { url: `ws://localhost:${port}/`, token: own.token, device: own.device };
   const one = await open(origin(), { seed });
@@ -251,12 +254,15 @@ test("two tabs, a hub that starts again, and one rolled back to before all this:
     for (const page of [one, two]) await page.until(WHOLE, 60_000);
     await stopHub();
     for (const page of [one, two]) await page.until(`__pill.the().status.line !== 'open'`, 15_000);
+    // With no session to ask with, and a hub that takes no key: the sealed token is what is left.
+    if (features !== FEATURE) await chrome.cdp.send("Storage.clearCookies", {});
     await startHub(features);
     for (const page of [one, two]) await page.until(lines, 60_000);
     assert.equal(await one.run(`__pill.the().status.features.includes('feat:${FEATURE}')`), features === FEATURE);
     assert.ok(!(await one.run(READABLE)).includes(own.token), `with ${features}`);
+    if (features !== FEATURE) assert.deepEqual(await one.run(`__pill.the().status.authLost`), ["session"], "its key is not taken for lost");
   }
-  // What the rolled-back hub would not take is mended once it is taken again.
+  // What was lost while it was off is mended once it is offered again.
   for (const page of [one, two]) await page.until(`(__pill.the().status.authLost ?? []).length === 0`, 90_000);
   await reload(two);
   assert.equal(rows("device").filter((d) => d.id === own.device && !d.revoked).length, 1);
@@ -276,7 +282,7 @@ test("paired by a link: the token is never written down; signed out here, nothin
   await page.until(UP, 30_000);
   const auth = await hardened(page, null, ["session", "key", "sealed"]);
   const wrote = await page.run("window.__wrote");
-  assert.ok(wrote.length > 0 && wrote.every((v) => !("token" in JSON.parse(v))), "in no write");
+  assert.ok(wrote.length > 0 && wrote.every((v) => !JSON.parse(v).token), "in no write");
 
   await page.navigate(`${origin()}/`);
   await page.until(UP, 30_000);
@@ -360,7 +366,7 @@ test("over https: paired by a link, its cookie is this host's alone and never se
   const auth = await hardened(page, null, ["session", "key", "sealed"]);
   assert.equal(auth.session.origin, at);
   const [cookie, ...more] = await cookiesOf(page);
-  assert.match(cookie.name, /^__Host-pill_[0-9a-f]{16}$/);
+  assert.match(cookie.name, /^__Host-pill_[0-9a-f]{16}_[0-9a-f]{8}$/);
   assert.deepEqual([more.length, cookie.secure, cookie.httpOnly, cookie.sameSite, cookie.path, cookie.domain], [0, true, true, "Strict", "/", "pill.localhost"]);
   assert.equal(await page.run("document.cookie"), "");
 
@@ -388,6 +394,18 @@ test("over plain http from another machine's address: a session alone, and signe
   assert.deepEqual([cookie.secure, cookie.httpOnly, cookie.sameSite, cookie.path], [false, true, "Strict", "/session"]);
   await reload(page);
   assert.deepEqual(await page.run(`__pill.the().status.authLost`), []);
+  // The feature turned off: its session is all it has, and is still taken.
+  await page.until(WHOLE, 60_000);
+  await stopHub();
+  await page.until(`__pill.the().status.line !== 'open'`, 15_000);
+  await startHub(`-${FEATURE}`);
+  await page.until(UP, 60_000);
+  assert.equal(await page.run(`__pill.the().status.features.includes('feat:${FEATURE}')`), false);
+  await reload(page);
+  assert.deepEqual(await page.run(`__pill.the().status.authLost`), []);
+  await stopHub();
+  await startHub();
+  await page.until(UP, 60_000);
   // Nothing else is left to it: it says so, and does not go on dialling for good.
   await chrome.cdp.send("Storage.clearCookies", {});
   await page.navigate(`${at}/`);

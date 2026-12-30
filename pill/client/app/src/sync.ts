@@ -18,7 +18,7 @@ import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { sentByHand } from "./asks/byHand";
 import { watchHarden } from "./shell/deviceAuth";
-import { HUB_KEY, authIn, holdHub, isMark, keepHub, unsealed } from "./shell/link";
+import { HUB_KEY, authIn, holdHub, isMark, keepHub, noteDevice, unsealed } from "./shell/link";
 import { createStatus } from "./statusSignal";
 import { t } from "./i18n/t";
 
@@ -77,6 +77,8 @@ export { hub as hubConfig };
 
 /** The token the screen started with: a kept config for another device (another tab signed in since) is not this screen's. */
 let ownToken = "";
+/** The device this screen is, once the hub's welcome named it. */
+let ownDevice: string | null = null;
 
 /** Whether this page is a browser's own, as `main.tsx` says it: the only one that gives its token up (`shell/deviceAuth.ts`). */
 let hardensHere: () => boolean = () => false;
@@ -306,7 +308,7 @@ function keptNow(): Kept {
     const c = migrate(unsealed(JSON.parse(raw) as unknown));
     if (!c) return { at: "gone" };
     // Another tab of this browser moved the device off its token (`shell/deviceAuth.ts`): the same device, named otherwise.
-    const own = c.token === ownToken || (!!c.auth && c.auth.device === (untrack(status)?.device ?? hub()?.device));
+    const own = c.token === ownToken || (!!c.auth && c.auth.device === (ownDevice ?? hub()?.device));
     return own ? { at: "ours", c } : { at: "other" };
   } catch {
     return { at: "gone" };
@@ -434,6 +436,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pairedByRelay = !!relay;
   trusting = false;
   ownToken = c.token;
+  noteDevice((ownDevice = null));
   setHub(c);
   const auth = isMark(c.token) ? authIn(c) : null;
   const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
@@ -496,6 +499,12 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
     setStatus(s);
+    if (s.device && s.device !== ownDevice) {
+      noteDevice((ownDevice = s.device));
+      // Another tab moved this device off its token before this one knew which device it is: told by the device now.
+      const kept = isMark(ownToken) ? null : keptNow();
+      if (kept?.at === "ours" && isMark(kept.c.token)) queueMicrotask(() => takeKept());
+    }
     // As the welcome says whether the choice is offered: what is kept holds only there.
     tellLowBandwidth(hub(), s.features);
     if (s.hubKeyChanged) {
@@ -543,7 +552,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
           setHub(next);
           return true;
         },
-        addDeviceKey: (key) => engine.addDeviceKey(key),
+        addDeviceKey: (key, token) => engine.addDeviceKey(key, token),
         setAuth: tellAuth,
         device: () => engine.status.device ?? null,
         lost: () => engine.status.authLost ?? [],
@@ -552,13 +561,12 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
     );
   }
   // Another tab changed the ways, or trusted the hub's new key: this screen takes them too.
-  globalThis.addEventListener?.("storage", (e: StorageEvent) => {
-    if (e.key !== HUB_KEY || e.storageArea !== localStorage) return;
+  const takeKept = () => {
     const kept = keptNow();
     const was = hub();
     if (kept.at !== "ours" || !was) return;
     const next = kept.c;
-    keepHub(e.newValue);
+    keepHub(localStorage.getItem(HUB_KEY));
     ownToken = next.token;
     const now = isMark(next.token) ? authIn(next) : null;
     if (now && JSON.stringify(now) !== JSON.stringify(given)) tellAuth(now);
@@ -573,6 +581,9 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
       trustedKept = changed.said;
       trustHubKey();
     }
+  };
+  globalThis.addEventListener?.("storage", (e: StorageEvent) => {
+    if (e.key === HUB_KEY && e.storageArea === localStorage) takeKept();
   });
   return pill;
 }

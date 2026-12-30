@@ -1,7 +1,7 @@
 // The hub line's state in a word, for the health mark: what the sync client's line says, never a guess from
 // whether a health row is held (the device keeps its last one while the line is down).
 
-import { askSession, dropKeys } from "@pill/sync/browserKeys";
+import { AUTH_DATABASE, askSession, dropKeys } from "@pill/sync/browserKeys";
 import type { DeviceAuth } from "@pill/sync/browserKeys";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
@@ -329,6 +329,15 @@ let kept: string | null = null;
  */
 let sealedToken: string | null = null;
 
+/**
+ * The device this screen is, as its hub's welcome named it. A config from before devices were kept names none, and
+ * another tab may have moved the device off its token since: then this alone says the kept config is this screen's.
+ */
+let ownDevice: string | null = null;
+export function noteDevice(device: string | null): void {
+  ownDevice = device;
+}
+
 /** Remembers the `pill.hub` this screen read or wrote, so it forgets only that device's. Nothing kept: nothing sealed. */
 export function keepHub(raw: string | null): void {
   kept = raw;
@@ -437,10 +446,15 @@ function sameHub(kept: Record<string, unknown>, entry: HubEntry): boolean {
   return kept.mode !== "relay" && kept.url === entry.url;
 }
 
-/** What `pill.hub` is written as: without the device token while something else keeps that very token, else as given. */
+/**
+ * What `pill.hub` is written as: without the device token while something else keeps that very token, else as given. In a
+ * browser that keeps none it is written empty, not left out: an app from before this (its hub rolled back) says it in its
+ * hello, and hears that it is signed out; with none to say, its hub could not read the hello and it would dial for good.
+ */
 function storedForm(got: object): object {
   const token = (got as { token?: unknown }).token;
-  if (!isMark(token) && (!sealedToken || token !== sealedToken)) return got;
+  if (isMark(token)) return { ...got, token: "" };
+  if (!sealedToken || token !== sealedToken) return got;
   const { token: _vaulted, ...rest } = got as Record<string, unknown>;
   return rest;
 }
@@ -494,17 +508,29 @@ function plainToken(raw: string | null, vault = false): string | null {
 }
 
 /**
+ * Whether `stored` is of the device this screen is (`seen`, what it read or wrote), moved off its token by another tab
+ * since: told by the device, as its token is no longer there to tell it by.
+ */
+function movedSince(stored: string | null, seen: string | null): boolean {
+  const auth = authIn(configOf(stored));
+  if (!auth || plainToken(stored)) return false;
+  const was = configOf(seen);
+  const device = authIn(was)?.device ?? (typeof was?.device === "string" && was.device ? was.device : ownDevice);
+  return auth.device === device;
+}
+
+/**
  * Forgets the hub this screen kept, so the next load opens the sign-in page: true once it is gone. It is this
- * screen's while it names the same device (its token), however else it was written since; a `pill.hub` for another
- * device (another tab signed in since) is left for this screen to load, and a storage the page may not touch (private
- * modes, blocked site data) forgets nothing.
+ * screen's while it names the same device (its token, or `movedSince`), however else it was written since; a
+ * `pill.hub` for another device (another tab signed in since) is left for this screen to load, and a storage the page
+ * may not touch (private modes, blocked site data) forgets nothing.
  */
 export function forgetHub(store?: Pick<Storage, "getItem" | "removeItem">, seen: string | null = kept): boolean {
   try {
     const s = store ?? globalThis.localStorage;
     const stored = s.getItem(HUB_KEY);
     const [now, then] = [tokenOf(stored), tokenOf(seen)];
-    if (now && then ? now !== then : stored !== seen) return false;
+    if ((now && then ? now !== then : stored !== seen) && !movedSince(stored, seen)) return false;
     s.removeItem(HUB_KEY);
     sealedToken = null;
     return true;
@@ -548,7 +574,7 @@ let unopenedCopy: string | null = null;
 
 /** Forgets what this module keeps in memory of the hub (kept, sealed, unopened): one test from the next. */
 export function resetHubForTest(): void {
-  kept = sealedToken = justSealed = unopenedCopy = null;
+  kept = sealedToken = justSealed = unopenedCopy = ownDevice = null;
 }
 
 /**
@@ -689,9 +715,10 @@ export async function forgetDevice(device: DeviceKeys | null | undefined, store?
 
 /**
  * "Sign in again": forgets this screen's hub when it is still the kept one, and loads the page again either way. With
- * the device's bridge, its keys go too (`forgetDevice`) before the page loads again. Once forgotten, its copy is
- * marked (`WIPE_KEY`) and deleted at the next start, so the pairing after it never reuses it; a stale tab, whose
- * `pill.hub` another tab rewrote for another device, forgets nothing and marks nothing.
+ * the device's bridge, its keys go too (`forgetDevice`) before the page loads again, as do a browser's own
+ * (`releaseAuth`), with or without one: a page on its way out finishes no delete it was not waited on for. Once
+ * forgotten, its copy is marked (`WIPE_KEY`) and deleted at the next start, so the pairing after it never reuses it; a
+ * stale tab, whose `pill.hub` another tab rewrote for another device, forgets nothing and marks nothing.
  */
 export function signInAgain(reload: () => void = () => location.reload(), store?: MarkStore, device?: DeviceKeys | null): void | Promise<void> {
   const copy = copyNameOf(configOf(kept));
@@ -702,8 +729,7 @@ export function signInAgain(reload: () => void = () => location.reload(), store?
     const auth = authKept(store);
     const gone = forgetHub(store);
     marked(gone);
-    if (gone) void releaseAuth(auth);
-    return reload();
+    return gone && auth ? releaseAuth(auth).then(reload) : reload();
   }
   return forgetDevice(device, store).then(
     (gone) => (marked(gone), reload()),
@@ -847,8 +873,11 @@ export async function wipePending(store?: MarkStore, idb: CopyStore | null = idb
   );
 }
 
-/** What else a device keeps of the member it signed out: View bundles (`sidebar-pages/cache.ts`). */
-export const SIGN_OUT_DATABASES: readonly string[] = ["pill-sidebar-pages"];
+/**
+ * What else a device keeps of the member it signed out: View bundles (`sidebar-pages/cache.ts`), and a browser's own
+ * keys, whichever record they are in: another tab may have forgotten the config that named it already.
+ */
+export const SIGN_OUT_DATABASES: readonly string[] = ["pill-sidebar-pages", AUTH_DATABASE];
 
 /** What `signOutHere`'s `copy` gives: the copy's name, or the name and when its engine said it stopped (`stopForSignOut`). */
 export type SignOutCopy = string | { name: string; stopped?: Promise<unknown> };
@@ -924,7 +953,7 @@ export async function signOutHere(opts: {
 }
 
 /** Whether `pill.hub` holds a pairing now (another tab's, once `forgetHub` left it): a store that cannot be read, none. */
-function anotherDevice(store?: Pick<Storage, "getItem">): boolean {
+export function anotherDevice(store?: Pick<Storage, "getItem">): boolean {
   try {
     return (store ?? globalThis.localStorage).getItem(HUB_KEY) !== null;
   } catch {
