@@ -388,8 +388,9 @@ pub struct Threads {
     /// begin a turn (the thread still has its token).
     for_next_turn: Mutex<HashSet<ThreadId>>,
     /// Threads whose kept messages the hub's new turn has freed, until that
-    /// turn has begun an action or ended: before its first step, giving one
-    /// could stop the turn where it stands.
+    /// turn has begun an action or ended (or at once, where it was over
+    /// already): before its first step, giving one could stop the turn where
+    /// it stands.
     kept_for_step: Mutex<HashSet<ThreadId>>,
     /// Threads whose running turn the hub asked to stop, until the turn's end
     /// is read.
@@ -3632,6 +3633,8 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
     let far = Duration::from_secs(3600);
     // Stopped for the thread's foreground moving to another chat.
     let mut rechat = false;
+    // How the last turn read here ended.
+    let mut last_end: Option<TurnEnd> = None;
     // Steers that begin a turn, or may, whose start is not said yet; and
     // whether they are looked at again at once, a turn's end kept first.
     let mut given: Vec<TurnGiven> = Vec::new();
@@ -4013,6 +4016,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                 engine_idle.turn_edge();
             }
             if batch.turn_ended.is_some() {
+                last_end = batch.turn_end;
                 // What a turn that is over held for the member's message
                 // from a channel is never let past a later turn's action.
                 *channel_bypass = false;
@@ -4093,6 +4097,18 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         // A held message goes when the action in progress has returned. If
         // the turn has ended instead, it starts the next one.
         Threads::flag(&node.threads.busy, &thread, merge.action_in_progress());
+        // The turn that freed what was kept may be over, its end read, before
+        // it was freed ([`give_kept`]: a turn that fails at once, say). No
+        // step of it is to come, nor another end: it goes now, as at that
+        // end, or waits on where the turn was stopped or cut. Never while a
+        // turn is still to begin: the notes that say so are all read first.
+        let to_begin = !merge.state().yet_to_begin.is_empty() || !merge.state().waiting.is_empty();
+        if Threads::has(&node.threads.kept_for_step, &thread) && !rechat && notes.is_empty() && unmerged.events.is_empty() && !to_begin && !merge.turn_open() && !node.engine.turn_running(&chat) {
+            Threads::flag(&node.threads.kept_for_step, &thread, false);
+            if matches!(last_end, Some(TurnEnd::Stopped | TurnEnd::Cut)) {
+                *holding = settle_after_stop(node, &row).await;
+            }
+        }
         // One kept from a turn that a stop of the node cut starts nothing:
         // it waits for a turn the hub starts.
         let for_next = node.threads.for_next_turn(&thread);
@@ -6651,6 +6667,60 @@ mod held_across_a_move {
             assert_eq!(Threads::has(&node.threads.kept_for_step, thread), step, "{what}");
             assert_eq!(matches!(told.try_recv(), Ok(Note::Held)), step, "{what}");
         }
+    }
+
+    /// The hub's turn may be over before what was kept for it is freed (it
+    /// failed at once): no step of it is to come, so it goes then, and is not
+    /// left held for a later turn's end. A turn still to begin is waited for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_for_a_turn_already_over_goes_at_once() {
+        let place = Place::new("kept-turn-over");
+        let node = place.node().await;
+        for (id, waits) in [("over", false), ("to-begin", true)] {
+            let row = place.thread(node.store(), id, None);
+            let thread = &row.thread;
+            made(&node, &row).await;
+            followed(&node, thread).await;
+            Threads::flag(&node.threads.for_next_turn, thread, true);
+            hold(&node, thread, members(id, None)).await;
+            if waits {
+                note(&node, thread, Note::TurnWaits { message: "m1".into(), turn_id: None });
+            }
+            give_kept(&node, &row).await;
+            if waits {
+                looked_at().await;
+                assert_eq!(held(&node, thread).await, [id], "its turn is still to begin");
+                assert!(untouched(&node, &row.chat));
+            } else {
+                until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
+                runs(&node, &row.chat).await;
+            }
+        }
+    }
+
+    /// That turn stopped or cut before what was kept for it is freed: it
+    /// starts nothing, and waits for the hub's next turn, as after any stop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_for_a_turn_already_stopped_starts_nothing() {
+        let place = Place::new("kept-turn-stopped");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "stopped", None);
+        let thread = &row.thread;
+        run_up(&node, &row).await;
+        node.threads.note_created(&row.chat);
+        followed(&node, thread).await;
+        // Never given into the turn that runs.
+        node.threads.set_stopping(thread, true);
+        hold(&node, thread, members("S", None)).await;
+        note(&node, thread, Note::Held);
+        node.engine.stop_turn(&row.chat).await.unwrap();
+        until("the stop settles", async || node.threads.for_next_turn(thread)).await;
+        node.threads.set_stopping(thread, false);
+        give_kept(&node, &row).await;
+        until("it waits for the hub's next turn again", async || node.threads.for_next_turn(thread)).await;
+        looked_at().await;
+        assert_eq!(held(&node, thread).await, ["S"]);
+        assert!(!Threads::has(&node.threads.kept_for_step, thread) && !node.engine.turn_running(&row.chat), "nothing begun after the stop");
     }
 
     /// The follower of the new chat fails as it starts: what was held goes on
