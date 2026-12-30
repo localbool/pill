@@ -11738,6 +11738,17 @@ fn may_choose_target(ctx: &Ctx, row: &Thread, command: &str) -> R<()> {
     own_or_member(ctx, row, command)
 }
 
+/// What a thread ran on before a handoff, as `thread.handed_off` says it in
+/// `from`. Its `source` is there only where it had chosen one: a detail with
+/// none reads as those written before it was said.
+fn handed_from(row: &Thread) -> serde_json::Value {
+    let mut from = json!({ "model": row.model, "harness": row.harness, "effort": row.effort, "speed": row.speed, "place": row.pinned_place });
+    if let Some(source) = &row.source {
+        from["source"] = json!(source);
+    }
+    from
+}
+
 /// The thread as the turn that takes the head of its queue runs it, when
 /// that message names a target the thread is not on: a copy of the row
 /// moved there ([`retarget`], checked again now, as what it names may be
@@ -11759,8 +11770,8 @@ pub(crate) fn head_retarget(ctx: &Ctx, row: &Thread) -> R<Option<(Thread, serde_
         return Ok(None);
     }
     let detail = json!({
-        "from": { "model": row.model, "harness": row.harness, "effort": row.effort, "speed": row.speed, "place": row.pinned_place },
-        "to": { "model": moved.model, "harness": moved.harness, "effort": moved.effort, "speed": moved.speed, "place": moved.pinned_place },
+        "from": handed_from(row),
+        "to": { "model": moved.model, "harness": moved.harness, "effort": moved.effort, "speed": moved.speed, "place": moved.pinned_place, "source": moved.source },
         "by": Actor::Hub,
         "message": head.id,
     });
@@ -11882,7 +11893,7 @@ pub(crate) fn thread_handoff(ctx: &mut Ctx, a: &ThreadHandoff) -> R<Output> {
     may_choose_speed(ctx, a.speed.as_deref(), "thread.handoff")?;
     between_turns(&row, "hand it off")?;
     let was = row.clone();
-    let from = json!({ "model": row.model, "harness": row.harness, "effort": row.effort, "speed": row.speed, "place": row.pinned_place });
+    let from = handed_from(&row);
     let was_harness = row.harness.clone();
     let was_model = row.model.clone();
     let mut changed = retarget(ctx, &mut row, a.model.as_ref(), a.harness.as_ref(), a.effort.as_deref(), a.speed.as_deref())?;
