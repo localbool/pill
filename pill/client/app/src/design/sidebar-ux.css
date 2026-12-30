@@ -404,12 +404,15 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bot
    `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
    `--row-zone`  what a thread's row keeps past that room for its time or its mark
                  (wider in Chinese: cjk.css);
-   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: six of its type's own size
-                 (78), so it grows with the text. The widest (`Wed 00:00`) is 69 of it, `周三 09:00` 66;
+   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: 78, the widest
+                 (`Wed 00:00`, 69 of it; `周三 09:00`, 66) growing with the text and the gap before it staying a gap, so
+                 at the largest text a title keeps the room. A device's own face is wider than ours: more of it by the
+                 letter, less by the gap;
    `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box;
    `--ra-foot`   the foot of a thread's first line, from its row's top (6 or 12, and 20): as far down as the ground behind
                  the row's actions goes, however tall they are to a finger. */
-.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(6 * var(--u-fs-13,13px));--fold-gap:4px}
+.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(4.9 * var(--u-fs-13,13px) + 14px);--fold-gap:4px}
+html[data-u-font=system] .bd .app.r27>.col{--wake-zone:calc(5.4 * var(--u-fs-13,13px) + 9px)}
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
@@ -554,6 +557,14 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bot
 .bd .app.r27:not(.phn)>.col li.trw>.row>.mk{grid-column:4}
 .bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}
 .bd .app.r27:not(.phn)>.col li.trw:is(:hover,:focus-within,[data-sw]):not(:has(>.tr-at,>.wk))>.row>.mk{visibility:hidden}
+/* A snoozed row's Draft gives way to its title: under the wake time, on the second line, ending where it does, in the
+   room the row keeps there anyway (so its track is none, and the title runs to the wake zone as in every row of the
+   fold). A title of one line stays on the first, and the row is two lines tall. Twice the class: over the phone's track
+   for Draft (below) too. Swiped or swept, it goes with the wake time, and takes no line. */
+.bd .app.r27>.col li.trw.trw:has(>.wk)>.row>.dft{grid-column:5;justify-self:end;margin-block-start:var(--u-ls-20,20px);margin-inline:0 calc(0px - var(--wake-zone))}
+.bd .app.r27>.col li.trw:has(>.wk)>.row>.one{align-self:start}
+.bd .app.r27>.col li.trw[data-sw]:has(>.wk)>.row>.dft{position:absolute;opacity:0}
+.bd .app.r27>.col li.trw.swept:has(>.wk)>.row>.dft{opacity:0}
 /* A running thread whose cloud sandbox is being updated: its download mark where the running ring stands, in the quiet
    ink of a wait and as still as one (slot-wait.css): only a ring that moves is a turn running. */
 .bd .app .mk.mk-upd{color:var(--text-2)}
