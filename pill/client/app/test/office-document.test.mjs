@@ -496,6 +496,7 @@ test("the real engines: a symbol is its own author's change beside anyone's word
   const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
   glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
   const TICK = symbol("Wingdings", "F0FC", '<w:color w:val="1F7A3D"/><w:sz w:val="36"/>');
+  const LARGE = symbol("Wingdings", "F0FC", '<w:sz w:val="52"/>');
   const CROSS = symbol("Wingdings", "F0FB");
   let id = 0;
   const change = (tag) => (who, inner, own = ++id) => `<w:${tag} w:id="${own}"${who ? ` w:author="${who}"` : ""} w:date="2026-12-14T10:00:00Z">${inner}</w:${tag}>`;
@@ -527,8 +528,10 @@ test("the real engines: a symbol is its own author's change beside anyone's word
     [words("q") + del(A, gone("a") + CROSS) + TICK + del(A, gone("b")), "qA-[a\u{1F5F6}]\u2713A-[b]"],
     // No symbol in it: drawn as it always was.
     [words("q") + del(A, gone("old")) + ins(B, words("new")), "qA-[old]B+[new]"],
+    // A line of its own size, struck whole.
+    [del(A, LARGE + `<w:r><w:rPr><w:sz w:val="52"/></w:rPr><w:delText xml:space="preserve"> Pilot</w:delText></w:r>`), "A-[\u2713 Pilot]"],
   ];
-  const cells = cell(words("one"), words("Done ") + del(B, TICK + gone(" yes")) + ins(A, CROSS));
+  const cells = cell(words("one"), words("Done ") + del(B, TICK + gone(" yes")) + ins(A, CROSS), del(B, LARGE));
   const bytes = docxOf(cases.map(([x]) => p(x)).join("") + cells + section(11906, 16838), Buffer.alloc(0));
   const drawn = [];
   const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
@@ -558,13 +561,17 @@ test("the real engines: a symbol is its own author's change beside anyone's word
   assert.deepEqual(cases.map((_, k) => pieces(k).map((x) => x.text).join("")), cases.map((_, k) => doc.blocks[k].text));
   assert.deepEqual(M.shownRuns(aligned[2]).filter((r) => r.sym), []);
   assert.deepEqual(marks.paragraphs.get(2).marks[0].parts.map((x) => x.css), ["font-size:18pt", ""]);
+  // Words struck beside a symbol have theirs too, or the one line through both would step from one to the other.
+  assert.deepEqual(marks.paragraphs.get(17).marks[0].parts.map((x) => x.css), ["font-size:26pt", "font-size:26pt"]);
   assert.deepEqual(marks.paragraphs.get(16).marks.map((m) => [m.parts, m.after]), [[undefined, undefined], [undefined, undefined]]);
   // Marked in the words, a change of symbols alone needs no bar beside it.
   assert.deepEqual([1, 4, 5].map((k) => marks.paragraphs.get(k).wordless), [false, false, false]);
   // A cell's second paragraph: its own runs, at its own place in the cell's words.
   const at = cases.length;
   const inCell = marks.tables.get(at).cells.get("0:0").marks;
-  assert.equal(said(RL.redlinePieces(M.cellSymbols(aligned[at], 0, 0, 1, "one\nDone "), "one\nDone ", inCell)), "one\nDone B-[\u2713 yes]A+[\u{1F5F6}]");
+  assert.equal(said(RL.redlinePieces(M.cellSymbols(aligned[at], 0, 0, 1, "one\nDone \n"), "one\nDone \n", inCell)), "one\nDone B-[\u2713 yes]A+[\u{1F5F6}]\nB-[\u2713]");
+  // A cell's words are all of the table's size, so a symbol struck among them is; one struck alone has its own.
+  assert.deepEqual(inCell.filter((m) => m.parts).map((m) => m.parts.map((x) => x.css)), [["", ""], ["font-size:26pt"]]);
   // An edit ahead of the engine: the words struck alone, as the file's list has them, and no symbol guessed at.
   const ahead = marksOf({ ...doc, blocks: doc.blocks.map((b, k) => (k === 2 ? { ...b, text: "Done  end." } : b)) }).paragraphs.get(2);
   assert.deepEqual(ahead.marks.map((m) => [m.what, m.text, m.parts]), [["del", " yes", undefined]]);
@@ -629,7 +636,7 @@ test("the real engines: every paragraph of a cell, and a cell beside a merge fro
 
 test("a struck symbol is drawn inside its strike, and holds no text of the page", () => {
   const src = readFileSync(resolve(OFFICE, "DocumentEditor.tsx"), "utf8");
-  assert.match(src, /<For each=\{r\.struck\.parts\}>\{\(p\) => \(p\.sym \? symbol\(p\.sym, p\.css\) : <span data-words=\{p\.text\} \/>\)\}<\/For><\/del>/);
+  assert.match(src, /<For each=\{r\.struck\.parts\}>\{\(p\) => \(p\.sym \? symbol\(p\.sym, p\.css\) : <span style=\{p\.css \|\| undefined\} data-words=\{p\.text\} \/>\)\}<\/For><\/del>/);
   assert.match(src, /"is-rule": isRule\(b, engine\(\)\) && !inline\(\)/, "no rule is drawn through what is shown struck");
   const css = readFileSync(resolve(OFFICE, "css/redline.css"), "utf8");
   assert.match(css, /\.dlv-rl-del>\[data-words\]::before,\.dlv-rl-del::before\{content:attr\(data-words\)/);

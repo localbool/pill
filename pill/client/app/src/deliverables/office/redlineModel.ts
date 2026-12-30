@@ -628,7 +628,12 @@ export function redlineMarks(
       const kept = runs.symbols.some((s) => s.at === from);
       const own = takeStruck(runs.struck, c, from);
       if (own.some((s) => kept || s.runs.some((r) => r.sym))) {
-        for (const s of joined(own)) p.marks.marks.push({ what, ...mark, text: saidBy(s), ...(s.runs.some((r) => r.sym) ? { parts: s.runs.map((r) => (r.sym ? { ...r, css: faceOf(r.css) } : { ...r, css: "" })) } : {}), ...(kept ? { after: s.after } : {}) });
+        for (const s of joined(own)) {
+          // Words and symbols struck together are of the sizes the file has, or one line would step from one to the next;
+          // among a cell's words, which take no look of their own, a symbol has the cell's too.
+          const plain = c.at.row !== undefined && s.runs.some((r) => !r.sym);
+          p.marks.marks.push({ what, ...mark, text: saidBy(s), ...(s.runs.some((r) => r.sym) ? { parts: s.runs.map((r) => ({ ...r, css: plain ? "" : faceOf(r.css) })) } : {}), ...(kept ? { after: s.after } : {}) });
+        }
       } else if (c.text) p.marks.marks.push({ what, ...mark, text: c.text });
       else p.marks.wordless = true;
     } else if (c.text ? p.text.startsWith(c.text, from) : runs.symbols.some((s) => s.at === from && s.tc?.k === "ins" && madeBy(c, s.tc)))

@@ -3213,7 +3213,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   );
   /** A piece of a paragraph or a cell with what stands on it: `words` draws its own text, as it is drawn with no change. */
   const marked = (r: RedlinePiece, words: () => JSX.Element) => {
-    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.parts ? undefined : r.struck.text}><For each={r.struck.parts}>{(p) => (p.sym ? symbol(p.sym, p.css) : <span data-words={p.text} />)}</For></del>;
+    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.parts ? undefined : r.struck.text}><For each={r.struck.parts}>{(p) => (p.sym ? symbol(p.sym, p.css) : <span style={p.css || undefined} data-words={p.text} />)}</For></del>;
     // Comments that overlap: the one that starts last is on top, and is the one a press takes.
     const on = r.comments[r.comments.length - 1];
     const by = () => threads().find((t) => t.root.id === on)?.root.author;
