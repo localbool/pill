@@ -10436,6 +10436,38 @@ mod silent_cut_tests {
         socket
     }
 
+    /// The hub's welcome names `skill_bundles` to a node, and to a sandbox's
+    /// link, that says it: without it a node never asks for a skill whole,
+    /// and only gets slower. One that does not say it is not told of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_welcome_says_that_the_hub_sends_skills_whole() {
+        async fn told<S>(mut socket: tokio_tungstenite::WebSocketStream<S>) -> bool
+        where
+            S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        {
+            loop {
+                let message = tokio::time::timeout(Duration::from_secs(10), socket.next()).await.expect("welcomed in time").expect("open").expect("read");
+                let Message::Text(text) = message else { continue };
+                if let Ok(HubFrame::Welcome(welcome)) = serde_json::from_str::<HubFrame>(&text) {
+                    return welcome.features.iter().any(|feature| feature == pill_proto::wire::SKILL_BUNDLES_FEATURE);
+                }
+            }
+        }
+        let world = World::start("welcome-skill-bundles").await;
+        let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        let link: NodeId = pill_proto::IdGen::new().id(1);
+        let today: &[&str] = &[pill_proto::wire::HUB_SKILLS_FEATURE, pill_proto::wire::SKILL_BUNDLES_FEATURE];
+        let older: &[&str] = &[pill_proto::wire::HUB_SKILLS_FEATURE];
+        for (says, hears) in [(today, true), (older, false)] {
+            assert_eq!(told(dial_saying(address, &world.node, "0.1.0", says, true).await).await, hears, "a node saying {says:?}");
+            let (sandbox, serving) = sandbox_saying(&world, &link, says).await;
+            assert_eq!(told(sandbox).await, hears, "a sandbox saying {says:?}");
+            over(serving).await;
+        }
+        listening.abort();
+        world.end().await;
+    }
+
     type SandboxEnd = tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>;
     type Welcomed = tokio::sync::oneshot::Receiver<Result<String, String>>;
 

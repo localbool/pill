@@ -473,12 +473,38 @@ async fn a_bundle_comes_whole_from_a_hub_that_packs_it() {
     files.push(entry("fresh.md", &fresh, false));
     cache.ensure_fetched(&skill("whole", files.clone()), |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 1);
+    // The one after, two small files new in a large skill: those alone too.
+    for (path, bytes) in [("a.md", b"# A\n"), ("b.md", b"# B\n")] {
+        blobs.keep(bytes);
+        files.push(entry(path, bytes, false));
+    }
+    cache.ensure_fetched(&skill("whole", files), |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    assert_eq!(blobs.asked.load(Ordering::SeqCst), 3);
 
     // A hub from before: never asked for one whole.
     let older = Cache::new(dir.join("older"));
     older.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
-    assert_eq!(blobs.asked.load(Ordering::SeqCst), 1 + 4, "its three distinct files, the big one in two pieces");
+    assert_eq!(blobs.asked.load(Ordering::SeqCst), 3 + 4, "its three distinct files, the big one in two pieces");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The whole archive is worth it for half the skill's bytes or many of its
+/// files, never for one file, nor for a few small ones of a large skill.
+#[test]
+fn an_archive_is_asked_for_only_when_enough_of_it_is_lacking() {
+    let sized = |sizes: &[u64]| -> Vec<SkillFileEntry> { sizes.iter().enumerate().map(|(n, size)| SkillFileEntry { path: format!("f{n}"), sha256: format!("{n:064}"), size: *size, executable: false }).collect() };
+    let mut large = vec![10_000_000];
+    large.extend([1_000; 9]);
+    let large = sized(&large);
+    assert!(packed_pays(&large, &large), "all of it");
+    assert!(!packed_pays(&large[..1], &large), "one file, most of it as it is");
+    assert!(packed_pays(&large[..2], &large), "most of its bytes");
+    assert!(!packed_pays(&large[1..3], &large), "two small ones");
+    assert!(!packed_pays(&large[1..PACKED_MANY], &large), "one short of many");
+    assert!(packed_pays(&large[1..=PACKED_MANY], &large), "many");
+    let even = sized(&[10; 6]);
+    assert!(!packed_pays(&even[..2], &even) && packed_pays(&even[..3], &even), "from half its bytes on");
+    assert!(!packed_pays(&[], &even));
 }
 
 /// An archive that is not exactly the skill's files is refused whole:
@@ -601,13 +627,32 @@ async fn an_archive_cut_off_is_not_waited_for_again() {
     cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 4);
     assert!(cache.unpacked().is_empty(), "forgotten once it is here");
+    // Noted, though it is here (its turn given up as it landed): forgotten
+    // as it is found.
+    let name = skill_cache_name(&notes.bundle_hash).unwrap();
+    cache.unpacked().insert(name.clone());
+    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    assert!(cache.unpacked().is_empty());
+
+    // Cut off with the line, not by its slowness: once the hub welcomes the
+    // node again, the archive is asked for again.
+    let cache = Cache::new(dir.join("redialled"));
+    cache.hub_packs(true);
+    let cut = tokio::time::timeout(Duration::from_millis(200), cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), quiet)).await;
+    assert!(cut.is_err() && cache.unpacked().contains(&name));
+    cache.hub_packs(true);
+    let packed = Packed::new(archive(&said(&notes, &blobs)));
+    let asked = blobs.asked.load(Ordering::SeqCst);
+    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req))).await.unwrap();
+    assert_eq!(blobs.asked.load(Ordering::SeqCst), asked, "whole, no file by itself");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What a crash can leave (nothing is flushed file by file): a blob empty,
 /// short, or as long as it should be but not its bytes, a half-written one,
-/// a stage, a bundle without its mark. None of it is ever put in a bundle:
-/// what is not whole is fetched again in the same call.
+/// a stage, a bundle without its mark, or one marked whole with a file of
+/// its size but not its bytes. None of it is ever put in a bundle, or given
+/// to a turn: what is not whole is fetched again in the same call.
 #[tokio::test]
 async fn what_a_crash_leaves_is_never_taken_for_whole() {
     let dir = scratch("crash");
@@ -625,12 +670,44 @@ async fn what_a_crash_leaves_is_never_taken_for_whole() {
     std::fs::create_dir_all(root.join(format!("{CACHE_STAGE}{name}.1.1"))).unwrap();
     std::fs::create_dir_all(root.join(&name)).unwrap();
     std::fs::write(root.join(&name).join(SKILL_MD), b"half").unwrap();
-    let cache = Cache::new(root);
-    let at = cache.ensure(&notes, |req| std::future::ready(blobs.answer(req))).await.unwrap();
+    let ensure = || async { Cache::new(root.clone()).ensure(&notes, |req| std::future::ready(blobs.answer(req))).await.unwrap() };
+    let whole = |at: &Path| {
+        for file in &notes.files {
+            assert_eq!(sha256_hex(&std::fs::read(at.join(&file.path)).unwrap()), file.sha256, "{}", file.path);
+        }
+    };
+    let at = ensure().await;
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 4, "every one of them fetched again");
-    for file in &notes.files {
-        assert_eq!(sha256_hex(&std::fs::read(at.join(&file.path)).unwrap()), file.sha256, "{}", file.path);
-    }
+    whole(&at);
+
+    // Marked whole, each file of its size, but not its bytes: the script in
+    // the bundle alone, the big file in what is kept of it too.
+    let spoil = |at: PathBuf, file: &SkillFileEntry| {
+        pill_platform::sealed_root::set_path_mode(&at, 0o600).unwrap();
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, vec![0; file.size as usize]).unwrap();
+    };
+    spoil(at.join(&script.path), &script);
+    spoil(at.join(&big.path), &big);
+    spoil(kept.join(&big.sha256), &big);
+    assert!(cached_whole(&at, &notes.bundle_hash, &notes.files), "whole by its looks");
+    // The next process finds it, and repairs it at once: the script from
+    // what is kept, the big file alone from the hub, in two pieces.
+    assert_eq!(ensure().await, at);
+    assert_eq!(blobs.asked.load(Ordering::SeqCst), 6);
+    whole(&at);
+    // The one after finds nothing to do.
+    ensure().await;
+    assert_eq!(blobs.asked.load(Ordering::SeqCst), 6);
+
+    // Nor is such a bundle kept for the whole one put in its place.
+    spoil(at.join(&script.path), &script);
+    put_bundle(&root, &name, &notes, &kept).unwrap();
+    whole(&at);
+    // One that is whole is.
+    std::fs::write(at.join("still-here"), b"").unwrap();
+    put_bundle(&root, &name, &notes, &kept).unwrap();
+    assert!(at.join("still-here").exists(), "not replaced");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

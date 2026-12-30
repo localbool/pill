@@ -345,7 +345,10 @@ impl Packs {
         if let Some(packed) = self.kept(bundle_hash) {
             return Some(packed);
         }
-        let packed = Arc::new(pack(blobs, files)?);
+        let mut packed = pack(blobs, files)?;
+        // What is kept is what is counted: no room left over from packing.
+        packed.shrink_to_fit();
+        let packed = Arc::new(packed);
         let mut kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         kept.push_back((bundle_hash.to_owned(), packed.clone()));
         while kept.len() > PACKS_MOST || kept.iter().map(|(_, bytes)| bytes.len()).sum::<usize>() > PACKS_MAX_BYTES {
@@ -695,6 +698,8 @@ mod tests {
         whole.extend(crate::pictures::base64_decode(&tail.base64).unwrap());
         assert_eq!(whole, first);
         assert!(read_bundle_piece(&packs, &blobs, &files, &req(size + 1, 0)).error.is_some(), "past the end");
+        // What is kept takes the bytes it is counted as.
+        assert!(packs.kept.lock().unwrap().iter().all(|(_, bytes)| bytes.capacity() == bytes.len()));
         // Kept: the very same bytes, not packed again.
         assert!(Arc::ptr_eq(&packs.packed(&blobs, &hash, &files).unwrap(), &packs.packed(&blobs, &hash, &files).unwrap()));
 
