@@ -1227,7 +1227,10 @@ for (const moves of [true, false]) test(`Usage: a price being typed stays, with 
     await kept(unpricedRow, "4.2", "saved, the pricing read in");
     await one("unpriced", "saved, the pricing read in: one editor");
     assert.deepEqual(await place(unpricedRow), [1, 4], "saved, the pricing read in: where it was");
-    /** More models to price, all of them before kimi-k3: it stays right after the one it was under. */
+    /**
+     * More models to price. With some before the row kimi-k3 was under and one right after kimi-k3, Solid would take both
+     * out where there is no `moveBefore` were it still right under that row: it goes one place on, and stays there.
+     */
     const arrive = async (more, at, when) => {
       await app.run(`(window.__more = ${J(more)}, true)`);
       assert.ok((await tick(app)) > 0, "the page listens for usage ticks");
@@ -1237,10 +1240,10 @@ for (const moves of [true, false]) test(`Usage: a price being typed stays, with 
       await drawn();
       await kept(unpricedRow, "4.2", when);
       assert.deepEqual(await place(unpricedRow), at, `${when}: its place`);
-      assert.equal(await app.run(`${unpricedRow}.previousElementSibling.querySelector('.u-row-n').textContent`), "acme-1", `${when}: under the one it was under`);
+      assert.equal(await app.run(`${unpricedRow}.previousElementSibling.querySelector('.u-row-n').textContent`), "lima-1", `${when}: under lima-1`);
     };
-    await arrive(["aaa-0", "aab-0"], [3, 6], "two more above");
-    await arrive(["aaa-0", "aab-0", "a-0"], [4, 7], "one more, above them all");
+    await arrive(["aaa-0", "aab-0", "lima-1"], [4, 7], "two more above, one right below");
+    await arrive(["aaa-0", "aab-0", "lima-1", "a-0"], [5, 8], "one more, above them all");
     await typed("5");
     await kept(unpricedRow, "4.25", "saved, typed on");
     // This editor was opened before that save landed: it does not replace the price saved, which it shows by its day.
@@ -1403,6 +1406,66 @@ for (const moves of [true, false]) test(`Usage: a listed model's price being typ
     await stays(ninth, 8, "set, to sort first");
     assert.deepEqual(await names(), [ninth.name, ...byName.filter((n) => n !== ninth.name)], "closed: first");
     assert.ok(await app.run(own(ninth)));
+  } finally {
+    await app.close();
+  }
+});
+
+test("Usage: a listed model's open price is where it was once a search for it is cleared, with the first models listed or all", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const { drawn, focusOn, typed } = priceTyping(app);
+    const { list, cancel } = crossing(app);
+    await openPage(app, "prices");
+    await app.until(`${list}?.querySelectorAll('.r5p-pick').length === 12`, 20_000);
+    const names = () => app.run(`[...${list}.querySelectorAll('.r5p-pick .r5p-name .one')].map((n) => n.textContent)`);
+    const rowOf = (name) => `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-name .one').textContent === ${J(name)})`;
+    const search = async (words) => {
+      assert.ok(await app.run(typeIn(`${list}.querySelector('.r5p-q input')`, words)));
+      await drawn();
+    };
+    const openOn = async (name) => {
+      await app.run(`(${rowOf(name)}.querySelector('.r5p-pick').click(), true)`);
+      await focusOn(rowOf(name));
+      await typed("4.2");
+    };
+    /** Its name typed in the search a part at a time, then cleared: every row is where it was, what is typed is kept. */
+    const searched = async (name, when) => {
+      const before = await names();
+      for (const n of [1, Math.ceil(name.length / 2), name.length]) await search(name.slice(0, n));
+      const found = await names();
+      assert.ok(found.includes(name) && found.length < before.length, `${when}: found among fewer`);
+      await search("");
+      assert.deepEqual(await names(), before, `${when}: where it was`);
+      assert.deepEqual(await app.run(`[window.__field.isConnected, window.__field.value, ${rowOf(name)}.contains(window.__field)]`), [true, "4.2", true], `${when}: still open, as typed`);
+    };
+
+    const first = await names();
+    for (const i of [3, 8]) {
+      await openOn(first[i]);
+      await searched(first[i], `row ${i} of the first`);
+      await cancel();
+    }
+
+    // One that sorts past the first, opened from a search: under them once it is cleared.
+    const past = await app.run(`__pill.the().usageSettings().then((s) => s.models.find((m) => !${J(first)}.includes(m[1]))[1])`);
+    await search(past);
+    await openOn(past);
+    await search("");
+    assert.deepEqual(await names(), [...first, past], "past the first: under them");
+    await cancel();
+    await drawn();
+
+    await app.run(`(${list}.querySelector('.r5p-all').click(), true)`);
+    await app.until(`${list}.querySelectorAll('.r5p-pick').length > 12`);
+    const every = await names();
+    for (const i of [8, every.length - 2]) {
+      await openOn(every[i]);
+      await searched(every[i], `row ${i} of all`);
+      await cancel();
+    }
   } finally {
     await app.close();
   }
