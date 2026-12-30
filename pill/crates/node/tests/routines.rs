@@ -700,6 +700,9 @@ async fn a_sync_leaves_what_is_unchanged_and_restarts_or_stops_the_rest() {
     assert!(frames.states(&rb).iter().any(|s| matches!(s.report, RoutineWatchReport::Stopped { .. })));
     assert!(frames.states(&ra).iter().any(|s| matches!(s.report, RoutineWatchReport::Stopped { .. }) && s.fingerprint == "fp-1"));
     let pid_a2 = frames.running_pid(&ra, 2).await;
+    // Running is said at spawn: the script writes its pid only later, and never
+    // if it is stopped first.
+    pids_from(&pidfile, 2).await;
     assert_ne!(pid_a2, pid_a);
     assert_eq!(sup.watching().await, std::slice::from_ref(&ra));
     // A changed environment restarts it too.
@@ -707,13 +710,13 @@ async fn a_sync_leaves_what_is_unchanged_and_restarts_or_stops_the_rest() {
     a3.env.insert("EXTRA".into(), "value-1".into());
     sup.sync(vec![a3], frames.emit()).await;
     let pid_a3 = frames.running_pid(&ra, 3).await;
+    let grandchildren = pids_from(&pidfile, 3).await;
     assert!(!alive(pid_a2));
 
     // Everything stops, and nothing is said of it.
     let said = frames.all().len();
     sup.stop_all().await;
     assert!(!alive(pid_a3));
-    let grandchildren = pids_from(&pidfile, 3).await;
     for pid in grandchildren {
         dies(pid, "a watcher's background process").await;
     }
