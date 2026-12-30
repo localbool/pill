@@ -3,19 +3,27 @@
 //! requests to the clients' address. Each takes a place before a task is
 //! started for it, and lets go of it once it is known, or as it ends.
 //!
-//! Places are counted by address, so one address cannot take them all: an
-//! IPv6 one by its /64, which one network has whole. What comes from this
-//! machine is counted apart: a proxy here (`tailscale serve`, the owner's own)
-//! is one address for every screen behind it, so it has room for many, and
-//! what comes from elsewhere never takes its places.
+//! Places are counted by address, so one address cannot take them all: a
+//! public IPv6 one by its /64, which one network has whole. A private one
+//! (`fd00::/8`) is counted by itself, as a private IPv4 one is, for a local
+//! network's devices all share one /64; and since any of them can give itself
+//! as many addresses there as it likes, the /64 has half the places elsewhere
+//! at most. What comes from this machine is counted apart: a proxy here
+//! (`tailscale serve`, the owner's own) is one address for every screen behind
+//! it, so it has room for many, and what comes from elsewhere never takes its
+//! places.
 //!
 //! With none free, the one that has been there longest without saying who it
 //! is gives its place to the new one, and is closed ([`Turn`]): a real screen
 //! or node is known in milliseconds, so those that sit there are the ones
 //! that hold places to keep others out. Of the addresses that have such a one,
-//! it is the one with the most places that gives it up. None is put out before
-//! it has had [`GRACE`]; while every one is younger, the new one is closed at
-//! once, and costs nothing more.
+//! it is the one with the most places that gives it up. One is as a rule not
+//! put out before it has had [`GRACE`]. But a few addresses that dial again and
+//! again could keep every place younger than that: so while all are, the
+//! address with the most gives its oldest to a newcomer whose own address has
+//! no more than it even then. An address's only place is never taken so, nor
+//! any for a newcomer whose own address is what is full. Where none can go, the
+//! new one is closed at once, and costs nothing more.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -46,7 +54,8 @@ pub const REQUESTS: Room = Room { each: 256, elsewhere: 2048, here: 2048 };
 pub const NODES: Room = Room { each: 128, elsewhere: 512, here: 256 };
 
 /// How long a connection has to say who it is before its place may be given
-/// to another: a slow phone's handshake, with room to spare.
+/// to any other: a slow phone's handshake, with room to spare. Only an address
+/// with more places than a newcomer's gives one up sooner.
 pub const GRACE: Duration = Duration::from_secs(2);
 
 /// How often a full room is said in the log, at most.
@@ -54,7 +63,7 @@ const SAID_EVERY: Duration = Duration::from_secs(60);
 
 /// One connection inside.
 struct Held {
-    who: IpAddr,
+    from: Counted,
     since: Instant,
     /// Told when its place is given away.
     out: oneshot::Sender<()>,
@@ -66,6 +75,8 @@ struct Inside {
     /// Every one, the oldest first.
     held: BTreeMap<u64, Held>,
     by: HashMap<IpAddr, usize>,
+    /// Of those counted by themselves in a network, how many each has.
+    within: HashMap<Ipv6Addr, usize>,
     elsewhere: usize,
     here: usize,
     said: Option<Instant>,
@@ -75,18 +86,31 @@ impl Inside {
     /// Takes one out, if it is still in.
     fn take(&mut self, id: u64) -> Option<Held> {
         let held = self.held.remove(&id)?;
-        if held.who.is_loopback() {
+        if held.from.who.is_loopback() {
             self.here -= 1;
         } else {
             self.elsewhere -= 1;
         }
-        if let Some(n) = self.by.get_mut(&held.who) {
-            *n -= 1;
-            if *n == 0 {
-                self.by.remove(&held.who);
-            }
+        one_less(&mut self.by, &held.from.who);
+        if let Some(network) = &held.from.network {
+            one_less(&mut self.within, network);
         }
         Some(held)
+    }
+
+    /// How many places an address has.
+    fn has(&self, who: &IpAddr) -> usize {
+        self.by.get(who).copied().unwrap_or(0)
+    }
+}
+
+/// Counts one less of `key`, and keeps nothing of one that has none.
+fn one_less<K: std::hash::Hash + Eq>(counts: &mut HashMap<K, usize>, key: &K) {
+    if let Some(n) = counts.get_mut(key) {
+        *n -= 1;
+        if *n == 0 {
+            counts.remove(key);
+        }
     }
 }
 
@@ -97,6 +121,9 @@ pub struct Knocks {
     of: &'static str,
     room: Room,
     inside: Arc<Mutex<Inside>>,
+    /// The time, where a test says it.
+    #[cfg(test)]
+    clock: Option<Clock>,
 }
 
 fn locked(inside: &Mutex<Inside>) -> MutexGuard<'_, Inside> {
@@ -156,63 +183,120 @@ impl Turn {
     }
 }
 
-/// The address a connection is counted by.
-fn counted_as(peer: IpAddr) -> IpAddr {
+/// What a connection is counted by.
+#[derive(Clone, Copy)]
+struct Counted {
+    who: IpAddr,
+    /// The /64 of an address counted by itself though its network has endless
+    /// ones: counted too.
+    network: Option<Ipv6Addr>,
+}
+
+fn counted_as(peer: IpAddr) -> Counted {
     match peer.to_canonical() {
-        ip if ip.is_loopback() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
-        v4 => v4,
+        ip if ip.is_loopback() => Counted { who: IpAddr::V4(Ipv4Addr::LOCALHOST), network: None },
+        IpAddr::V6(v6) => {
+            let network = Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX));
+            match pill_proto::places::is_lan_address(v6.into()) {
+                true => Counted { who: v6.into(), network: Some(network) },
+                false => Counted { who: network.into(), network: None },
+            }
+        }
+        v4 => Counted { who: v4, network: None },
     }
+}
+
+/// Which places are full for a newcomer: one of these gives way, or none.
+#[derive(Clone, Copy)]
+enum Full {
+    /// Its own address's, or this machine's.
+    Own,
+    /// Its network's ([`Counted::network`]).
+    Network(Ipv6Addr),
+    /// Everyone's elsewhere.
+    Elsewhere,
 }
 
 impl Knocks {
     pub fn new(of: &'static str, room: Room) -> Knocks {
-        Knocks { of, room, inside: Arc::default() }
+        Knocks {
+            of,
+            room,
+            inside: Arc::default(),
+            #[cfg(test)]
+            clock: None,
+        }
     }
 
     /// A place for a connection from `peer`, and how long it may keep it, or
     /// none while there is no room.
     pub fn enter(&self, peer: IpAddr) -> Option<(Place, Turn)> {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return self.enter_at(peer, clock.now());
+        }
         self.enter_at(peer, Instant::now())
     }
 
     fn enter_at(&self, peer: IpAddr, now: Instant) -> Option<(Place, Turn)> {
-        let who = counted_as(peer);
+        let from @ Counted { who, network } = counted_as(peer);
         let mut inside = locked(&self.inside);
-        let mine = inside.by.get(&who).copied().unwrap_or(0);
-        // Its own address's places are full, or everyone's elsewhere are.
-        let own = if who.is_loopback() { inside.here >= self.room.here } else { mine >= self.room.each };
-        if own || (!who.is_loopback() && inside.elsewhere >= self.room.elsewhere) {
+        let mine = inside.has(&who);
+        let here = who.is_loopback();
+        let network_full = network.filter(|network| inside.within.get(network).is_some_and(|n| *n >= self.room.elsewhere.div_ceil(2)));
+        let full = match network_full {
+            _ if here => (inside.here >= self.room.here).then_some(Full::Own),
+            _ if mine >= self.room.each => Some(Full::Own),
+            Some(network) => Some(Full::Network(network)),
+            None => (inside.elsewhere >= self.room.elsewhere).then_some(Full::Elsewhere),
+        };
+        if let Some(full) = full {
             if inside.said.is_none_or(|at| now.saturating_duration_since(at) >= SAID_EVERY) {
                 inside.said = Some(now);
                 eprintln!("pill-hub: too many {} at once ({} from this machine, {} from elsewhere): the oldest are closed for new ones, or new ones turned away (said at most once a minute)", self.of, inside.here, inside.elsewhere);
             }
-            // Those that have had their time, the oldest first: its own
-            // address's, or of everyone's elsewhere the first of the address
-            // that has the most places. An address all of whose places are
-            // young is passed over, so one that dials again and again shields
-            // nobody's stale ones.
-            let mut stale = inside.held.iter().filter(|(_, held)| now.saturating_duration_since(held.since) >= GRACE);
-            let oldest = match own {
-                true => stale.find(|(_, held)| held.who == who),
-                false => stale.filter(|(_, held)| !held.who.is_loopback()).min_by_key(|(_, held)| std::cmp::Reverse(inside.by.get(&held.who).copied().unwrap_or(0))),
+            // Of those that have had their time, else of those whose address
+            // has as many as the newcomer's even without it: the first of the
+            // address that has the most places. An address all of whose places
+            // are young is passed over while another has a stale one, so one
+            // that dials again and again shields nobody's.
+            let gives_way = |held: &Held| match full {
+                Full::Own => held.from.who == who,
+                Full::Network(network) => held.from.network == Some(network),
+                Full::Elsewhere => !held.from.who.is_loopback(),
             };
+            let oldest = inside
+                .held
+                .iter()
+                .filter(|(_, held)| gives_way(held))
+                .map(|(id, held)| (id, now.saturating_duration_since(held.since) < GRACE, inside.has(&held.from.who)))
+                .filter(|(_, young, has)| !young || *has > mine + 1)
+                .min_by_key(|(_, young, has)| (*young, std::cmp::Reverse(*has)));
             let oldest = *oldest?.0;
             if let Some(held) = inside.take(oldest) {
                 let _ = held.out.send(());
             }
         }
-        if who.is_loopback() {
+        if here {
             inside.here += 1;
         } else {
             inside.elsewhere += 1;
         }
         *inside.by.entry(who).or_default() += 1;
+        if let Some(network) = network {
+            *inside.within.entry(network).or_default() += 1;
+        }
         let id = inside.next;
         inside.next += 1;
         let (out, over) = oneshot::channel();
-        inside.held.insert(id, Held { who, since: now, out });
+        inside.held.insert(id, Held { from, since: now, out });
         Some((Place { id, inside: self.inside.clone() }, Turn(Some(over))))
+    }
+
+    /// As they are, their time told by `clock`.
+    #[cfg(test)]
+    pub(crate) fn on(self, clock: &Clock) -> Knocks {
+        Knocks { clock: Some(clock.clone()), ..self }
     }
 
     /// How many places are taken now.
@@ -220,7 +304,29 @@ impl Knocks {
     fn taken(&self) -> usize {
         let inside = locked(&self.inside);
         assert_eq!((inside.held.len(), inside.by.values().sum::<usize>()), (inside.here + inside.elsewhere, inside.here + inside.elsewhere));
+        assert_eq!(inside.within.values().sum::<usize>(), inside.held.values().filter(|held| held.from.network.is_some()).count());
         inside.held.len()
+    }
+}
+
+/// A clock that stands still until a test moves it on, so no place grows old
+/// because the machine was slow.
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct Clock(Arc<Mutex<Instant>>);
+
+#[cfg(test)]
+impl Clock {
+    pub(crate) fn stopped() -> Clock {
+        Clock(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    pub(crate) fn pass(&self, time: Duration) {
+        *self.0.lock().unwrap() += time;
+    }
+
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap()
     }
 }
 
@@ -240,9 +346,11 @@ mod tests {
         let (a, b) = (knocks.enter(ip("192.0.2.7")).unwrap(), knocks.enter(ip("192.0.2.7")).unwrap());
         assert!(knocks.enter(ip("192.0.2.7")).is_none(), "its third");
         let other = knocks.enter(ip("192.0.2.8")).expect("another address still has room");
-        assert!(knocks.enter(ip("192.0.2.9")).is_none(), "every place elsewhere is taken");
+        // Every place elsewhere is taken: one more address has one of the two.
+        let third = knocks.enter(ip("192.0.2.9")).expect("the first has more than its share");
+        assert!(knocks.enter(ip("192.0.2.10")).is_none(), "one each");
         // Let go of, a place is free at once, and nothing is kept of its address.
-        drop((a, b));
+        drop((a, b, third));
         assert_eq!(knocks.taken(), 1);
         assert!(knocks.enter(ip("192.0.2.7")).is_some());
         assert!(other.0.let_in(), "known, it takes no place");
@@ -266,6 +374,93 @@ mod tests {
         let _held = (knocks.enter(ip("2001:db8:1:2::1")).unwrap(), knocks.enter(ip("2001:db8:1:2:ffff::9")).unwrap());
         assert!(knocks.enter(ip("2001:db8:1:2:abcd::5")).is_none());
         assert!(knocks.enter(ip("2001:db8:1:3::1")).is_some(), "another network's");
+    }
+
+    /// The devices of a local network share one /64: each is counted by itself,
+    /// as it is by a private IPv4 address, and one that takes its own places
+    /// keeps no other out.
+    #[test]
+    fn each_device_on_an_ipv6_local_network_has_its_own_places() {
+        let knocks = Knocks::new("tests", Room { each: 2, elsewhere: 8, here: 2 });
+        let busy = (knocks.enter(ip("fd12:3456:789a:1::7")).unwrap(), knocks.enter(ip("fd12:3456:789a:1::7")).unwrap());
+        assert!(knocks.enter(ip("fd12:3456:789a:1::7")).is_none(), "its third");
+        let phone = knocks.enter(ip("fd12:3456:789a:1::8")).expect("another device of the same network");
+        assert_eq!(knocks.taken(), 3);
+        drop((busy, phone));
+        assert_eq!(knocks.taken(), 0, "nothing is kept of them, nor of their network");
+        assert!(locked(&knocks.inside).within.is_empty());
+    }
+
+    /// A device can give itself any number of addresses in its local network's
+    /// /64: together they never have more than half the places, and none of
+    /// anyone's outside it.
+    #[test]
+    fn one_ipv6_local_network_never_takes_everyones_places() {
+        let knocks = Knocks::new("tests", Room { each: 2, elsewhere: 8, here: 2 });
+        let elsewhere = (knocks.enter(ip("192.168.1.9")).unwrap(), knocks.enter(ip("192.168.1.9")).unwrap());
+        let mut made_up: Vec<_> = (0..40).filter_map(|n| knocks.enter(ip(&format!("fd12:3456:789a:1::{n:x}")))).collect();
+        assert_eq!((made_up.len(), knocks.taken()), (4, 6), "half of them");
+        assert!(knocks.enter(ip("fd12:3456:789a:2::1")).is_some(), "another network has room");
+        assert!(knocks.enter(ip("2001:db8::1")).is_some() && knocks.enter(ip("192.168.1.10")).is_some(), "and so has anyone else");
+        assert!(elsewhere.0 .0.let_in() && elsewhere.1 .0.let_in(), "neither was put out for them");
+        assert!(made_up.remove(0).0.let_in());
+        assert!(knocks.enter(ip("fd12:3456:789a:1::ff")).is_some(), "one known makes room in its network");
+    }
+
+    /// A few addresses that dial faster than places grow old have every one of
+    /// them, all young: a newcomer still gets in at once, at the cost of the
+    /// one with the most, and is not put out for their next dials.
+    #[test]
+    fn a_few_addresses_that_dial_again_and_again_keep_no_newcomer_out() {
+        let knocks = Knocks::new("tests", Room { each: 8, elsewhere: 32, here: 32 });
+        let start = Instant::now();
+        // Sixteen dials a second, each of four addresses in its turn, which
+        // lets its own oldest go for it.
+        let at = |n: u32| start + n * Duration::from_millis(62);
+        let mut dialed: [std::collections::VecDeque<_>; 4] = Default::default();
+        let mut dial = |n: u32| {
+            let own = &mut dialed[n as usize % 4];
+            if own.len() == 8 {
+                own.pop_front();
+            }
+            own.extend(knocks.enter_at(ip(&format!("203.0.113.{}", n % 4)), at(n)));
+        };
+        for n in 0..320 {
+            dial(n);
+        }
+        assert_eq!(knocks.taken(), 32);
+        let now = at(320);
+        assert!(locked(&knocks.inside).held.values().all(|held| now - held.since < GRACE), "every place is young");
+        let slow = knocks.enter_at(ip("192.0.2.1"), now).expect("a newcomer gets in all the same");
+        let second = knocks.enter_at(ip("192.0.2.2"), now).expect("and the next");
+        // A slow handshake, for nearly all of its grace.
+        for n in 320..350 {
+            dial(n);
+        }
+        assert!(slow.0.let_in() && second.0.let_in(), "neither was put out by the dials after it");
+        assert!(knocks.taken() <= 32);
+    }
+
+    /// While every place is young, only an address with more than the
+    /// newcomer's gives one up, its oldest: never one's only place, and never
+    /// to and fro between two that have as many.
+    #[tokio::test]
+    async fn a_young_place_goes_only_to_an_address_that_has_fewer() {
+        let knocks = Knocks::new("tests", Room { each: 3, elsewhere: 5, here: 2 });
+        let now = Instant::now();
+        let over = |turn: &mut Turn| futures_util::FutureExt::now_or_never(turn.is_over()).is_some();
+        let enter = |at: &str| knocks.enter_at(ip(at), now);
+        let mut only = enter("192.0.2.1").unwrap();
+        let mut here = enter("127.0.0.1").unwrap();
+        let mut busy: Vec<_> = (0..3).map(|_| enter("192.0.2.7").unwrap()).collect();
+        let _fifth = enter("192.0.2.2").unwrap();
+        assert!(enter("192.0.2.7").is_none(), "its own are full: it waits for them");
+        let _sixth = enter("192.0.2.3").expect("three against none");
+        assert!(over(&mut busy[0].1), "its oldest went");
+        let _seventh = enter("192.0.2.4").expect("two against none");
+        assert!(over(&mut busy[1].1) && !over(&mut busy[2].1));
+        assert!(enter("192.0.2.5").is_none() && enter("192.0.2.7").is_none(), "one each, none to spare");
+        assert!(!over(&mut only.1) && !over(&mut here.1));
     }
 
     /// Whoever holds places and says nothing keeps nobody out for longer than
@@ -318,7 +513,11 @@ mod tests {
         let second = knocks.enter_at(ip("192.0.2.10"), after(60)).expect("and the other");
         assert!(over(one_turn).await && over(two_turn).await, "the stale ones went");
         assert!(!over(here_turn).await, "never this machine's");
-        assert!(knocks.enter_at(ip("192.0.2.11"), after(61)).is_none(), "every one left has its grace");
+        let third = knocks.enter_at(ip("192.0.2.9"), after(61)).expect("every one left is young: the busy address gives one up");
+        let (_first_busy, first_busy_turn) = busy.remove(0);
+        assert!(over(first_busy_turn).await, "its oldest");
+        drop(third);
+        let _again = knocks.enter_at(ip("192.0.2.7"), after(61)).expect("there is room");
         // Its own places full, it is its own oldest that goes, not another's.
         let (_busiest, busiest_turn) = busy.remove(0);
         let _more = knocks.enter_at(ip("192.0.2.7"), after(63)).expect("its oldest gives way");

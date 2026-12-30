@@ -2513,9 +2513,9 @@ impl Clients {
     /// Serves one more client whose messages come whole, over no socket the
     /// hub accepted: a screen's end-to-end stream through the relay
     /// (`crate::relay`). From its first message on, the feed takes it exactly
-    /// as it takes a socket.
-    pub fn serve_channel(&self, line: DirectLine, remote: Option<SocketAddr>) {
-        serve_line(self.feed.clone(), self.lines.clone(), Over::Direct(line), remote, None, None);
+    /// as it takes a socket. `held` is what it holds until the feed lets it in.
+    pub fn serve_channel(&self, line: DirectLine, remote: Option<SocketAddr>, held: Option<Box<dyn pill_sync::Held>>) {
+        serve_line(self.feed.clone(), self.lines.clone(), Over::Direct(line), remote, held, None);
     }
 
     /// Where clients dial in.

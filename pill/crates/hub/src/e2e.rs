@@ -21,12 +21,13 @@
 //! from one address, and as many again from this machine. They are counted as
 //! every connection not known yet is ([`crate::knocks`]): with no slot free,
 //! one that has had its [`crate::knocks::GRACE`] gives its own to the newcomer
-//! and loses its socket, however far it got; while none has, the newcomer is
-//! turned away before the upgrade (503). A stream is as soon put out when its
-//! place among all the screens not signed in is given away. One the feed knows
-//! (a device by its hello, a pairing screen by its link) or serves as a secret
-//! form, of which it takes few at once, holds no slot from then on, welcomed or
-//! not, and is never put out. One refused is waited for a moment as it leaves,
+//! and loses its socket, however far it got; while none has, one of an address
+//! with more slots than the newcomer's does; and where there is none of those
+//! either, the newcomer is turned away before the upgrade (503). A stream is as
+//! soon put out when its place among all the screens not signed in is given
+//! away. One the feed knows (a device by its hello, a pairing screen by its
+//! link) or serves as a secret form, of which it takes few at once, holds no
+//! slot from then on, welcomed or not, and is never put out. One refused is waited for a moment as it leaves,
 //! so it hears why, with at most [`crate::relay::LEAVING_LIMIT`] others. A hub
 //! demoted by a move takes none.
 
@@ -124,7 +125,7 @@ impl Direct {
                 () = slot_turn.is_over() => {}
             }
         });
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over, counts: self.counts.clone(), leaving: Some(self.leaving.clone()) };
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over, counts: self.counts.clone(), leaving: self.leaving.clone(), socket: true };
         handshake_then_bridge(accept_direct(stream, &self.identity, options), move |line| serve(line, held), bridging).await;
     }
 }
@@ -139,23 +140,22 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::knocks::{GRACE, SCREENS};
+    use crate::knocks::{Clock, GRACE, SCREENS};
     use crate::relay::{UNAUTH_TUNNEL_LIMIT, UNAUTH_TUNNEL_TIMEOUT};
 
     /// Long enough for anything that is due at once, and well short of what a
     /// stream has to prove itself or a close to be taken.
     const SOON: Duration = Duration::from_secs(2);
-    /// Past the grace of whatever came before it, by more than a timer is off.
-    const PAST_GRACE: Duration = GRACE.saturating_add(Duration::from_millis(50));
     const UPGRADE: &[u8] = b"GET /e2e HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
 
     type Served = (DirectLine, Box<dyn pill_sync::Held>);
 
     /// The direct streams of a hub, each taken as if from an address the test
-    /// names.
+    /// names. A place grows old only as the test lets time pass on `clock`.
     struct Taking {
         direct: Arc<Direct>,
         screens: Knocks,
+        clock: Clock,
         listener: TcpListener,
         url: String,
         serve: mpsc::UnboundedSender<Served>,
@@ -165,11 +165,14 @@ mod tests {
     impl Taking {
         async fn new(limit: usize, screens: Room) -> Taking {
             let (_, demoted) = watch::channel(false);
-            let direct = Direct::new(Arc::new(HubIdentity::generate()), UNAUTH_TUNNEL_TIMEOUT, limit, demoted);
+            let clock = Clock::stopped();
+            let mut direct = Direct::new(Arc::new(HubIdentity::generate()), UNAUTH_TUNNEL_TIMEOUT, limit, demoted);
+            let own = Arc::get_mut(&mut direct).expect("not shared yet");
+            own.slots = own.slots.clone().on(&clock);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("ws://{}{PATH}", listener.local_addr().unwrap());
             let (serve, served) = mpsc::unbounded_channel();
-            Taking { direct, screens: Knocks::new("tests", screens), listener, url, serve, served }
+            Taking { direct, screens: Knocks::new("tests", screens).on(&clock), clock, listener, url, serve, served }
         }
 
         /// Takes the connection being dialed as one from `from`.
@@ -249,21 +252,19 @@ mod tests {
         (Box::new(Proving { place, slot: Arc::downgrade(&slot) }), slot, [slot_turn, turn])
     }
 
-    fn one_each() -> [Knocks; 2] {
-        [(); 2].map(|()| Knocks::new("tests", Room { each: 1, elsewhere: 1, here: 1 }))
+    fn one_each(clock: &Clock) -> [Knocks; 2] {
+        [(); 2].map(|()| Knocks::new("tests", Room { each: 1, elsewhere: 1, here: 1 }).on(clock))
     }
 
     /// Put out of either room, or both, with its bridge still there: the feed
     /// is told no.
     #[tokio::test]
     async fn one_put_out_of_either_room_is_not_let_in() {
-        let cases = [(true, false), (false, true), (true, true), (false, false)].map(|out| {
-            let [slots, screens] = one_each();
-            let held = proving(&slots, &screens);
-            (out, slots, screens, held)
-        });
-        tokio::time::sleep(PAST_GRACE).await;
-        for ((slot_out, place_out), slots, screens, (held, slot, _turns)) in cases {
+        for (slot_out, place_out) in [(true, false), (false, true), (true, true), (false, false)] {
+            let clock = Clock::stopped();
+            let [slots, screens] = one_each(&clock);
+            let (held, slot, _turns) = proving(&slots, &screens);
+            clock.pass(GRACE);
             let _slot_taken = slot_out.then(|| slots.enter(from(2)).expect("the slot is given away"));
             let _place_taken = place_out.then(|| screens.enter(from(2)).expect("the place is given away"));
             assert_eq!(pill_sync::Held::let_in(held), !slot_out && !place_out, "slot given away: {slot_out}, place: {place_out}");
@@ -275,7 +276,7 @@ mod tests {
     /// and is put out of neither.
     #[tokio::test]
     async fn one_let_in_holds_nothing_and_is_never_put_out() {
-        let [slots, screens] = one_each();
+        let [slots, screens] = one_each(&Clock::stopped());
         let (held, slot, turns) = proving(&slots, &screens);
         assert!(slots.enter(from(1)).is_none() && screens.enter(from(1)).is_none(), "it holds both, in its grace");
         assert!(pill_sync::Held::let_in(held));
@@ -320,7 +321,7 @@ mod tests {
         assert_eq!(status, "101");
         assert_eq!(hub.silent(from(5)).await.1, "503", "each has its grace");
 
-        tokio::time::sleep(PAST_GRACE).await;
+        hub.clock.pass(GRACE);
         let first = hub.screen(from(5)).await.expect("the oldest gives way");
         assert!(is_cut(&mut upgraded).await, "one that never said hello");
         let second = hub.screen(from(6)).await.expect("and the next");
@@ -338,6 +339,25 @@ mod tests {
         drop((first, second, third, fourth));
     }
 
+    /// Four addresses that dial again and again have every slot, none of them
+    /// old: a screen from another gets one all the same, and signs in; one of
+    /// theirs loses its socket for it.
+    #[tokio::test]
+    async fn a_few_addresses_with_every_slot_young_keep_no_other_screen_out() {
+        let mut hub = Taking::new(UNAUTH_TUNNEL_LIMIT, SCREENS).await;
+        let mut dialed = Vec::new();
+        for n in 0..UNAUTH_TUNNEL_LIMIT {
+            let (stream, status) = hub.silent(from(1 + (n % 4) as u8)).await;
+            assert_eq!(status, "101", "stream {n}");
+            dialed.push(stream);
+        }
+        assert_eq!(hub.silent(from(1)).await.1, "503", "each has as many as one address may");
+        let (_screen, (_line, held)) = hub.said(from(5)).await;
+        assert!(is_cut(&mut dialed[0]).await, "the first of an address with the most");
+        assert_eq!(hub.silent(from(1)).await.1, "503", "which gets none back while its others are young");
+        assert!(held.let_in(), "the screen keeps its slot until it is known");
+    }
+
     /// A stream whose place among the screens not signed in is given to another
     /// ends then, at whatever stage, though there are slots to spare.
     #[tokio::test]
@@ -346,7 +366,7 @@ mod tests {
         let (mut upgraded, _) = hub.silent(from(1)).await;
         let mut shaken = hub.screen(from(1)).await.unwrap();
         let (mut said, (_line, held)) = hub.said(from(1)).await;
-        tokio::time::sleep(PAST_GRACE).await;
+        hub.clock.pass(GRACE);
         let _taken: Vec<_> = (0..3).map(|_| hub.screens.enter(from(2)).expect("the oldest gives way")).collect();
         assert!(is_cut(&mut upgraded).await, "one that never said hello");
         assert!(is_over(&mut shaken).await, "one that never sent its first frame");

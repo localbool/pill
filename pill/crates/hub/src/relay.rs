@@ -26,8 +26,10 @@
 //!   finish the end-to-end handshake and send its first frame (`pair` or
 //!   `hello`), which the feed checks at once. Anyone who knows the hub's
 //!   id can open streams; none of them holds one of the hub's slots for
-//!   longer than that, save one whose `pair` names a pairing link that is
-//!   good, which keeps its slot while the owner is asked to approve it.
+//!   longer than that. One the feed lets in (a device by its hello, a pairing
+//!   screen by its link, a secret form as one of the few served at once) gives
+//!   its slot back then, welcomed or not: a pairing screen that waits for the
+//!   owner's yes, and a form that waits for its secret, hold none.
 //! - How the connection is right now (connecting, connected, …) is kept in
 //!   memory ([`Relay::status`]) and read live, never written to the
 //!   record: a flaky network does not fill the event log.
@@ -45,7 +47,7 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use pill_link_client::{Accepted, CardResponseHead, ClientError, HubConnection, HubIdentity, HubOptions, PendingStream, SecureReceiver, SecureStream};
@@ -72,7 +74,7 @@ pub const LEGACY_IDENTITY_FILE: &str = "relay-identity.key";
 pub const UNAUTH_TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many screens may be proving themselves at once (their end-to-end
-/// handshake, then their first frame, until the feed welcomes them): more
+/// handshake, then their first frame, until the feed lets them in): more
 /// are turned away at once, before any handshake, so streams from anyone
 /// who knows the hub's id cannot pile up tasks or memory.
 pub const UNAUTH_TUNNEL_LIMIT: usize = 32;
@@ -114,17 +116,22 @@ pub(crate) const LINE_BYTES: usize = 128 * 1024;
 /// has once closed (`CLOSE_DEADLINE` in `vendor/pill-link`): past them its
 /// socket is dropped, with what it has not taken.
 const LAST_WORDS: Duration = Duration::from_secs(30);
-/// How long a screen the feed never welcomed has to leave once told the
-/// close. Short, for its slot is given back by then.
+/// How long a screen the feed never welcomed has to take what the feed said
+/// last, once the feed has let its line go, and as long again to leave once
+/// told the close. Short, for its slot is given back by then.
 const REFUSED_LEAVES: Duration = Duration::from_secs(2);
 /// How many screens never welcomed may be waited for at once as they leave
 /// ([`Bridging::leaving`]), each holding its place until its socket is
-/// dropped. Past them one is told only if its socket takes the close at once,
-/// and dropped either way. So strangers have no more sockets open than there
-/// are slots straight to the hub ([`UNAUTH_TUNNEL_LIMIT`] from elsewhere and as
-/// many from this machine, [`crate::e2e`]), secret forms served at once
-/// ([`pill_sync::SECRET_INTAKE_LINES`]) and these places, but for those being
-/// dropped just then.
+/// dropped: those told the close, and those the feed let go of with more on
+/// the way than they take. Past them one is told only if its socket takes the
+/// close at once, and dropped either way. So strangers have no more sockets
+/// open than there are slots straight to the hub ([`UNAUTH_TUNNEL_LIMIT`] from
+/// elsewhere and as many from this machine, [`crate::e2e`]), secret forms
+/// served at once ([`pill_sync::SECRET_INTAKE_LINES`]), screens a member is
+/// asked to approve (each by a pairing link of its own) and these places, but
+/// for those being dropped just then. Through the relay there are as many
+/// places again, for streams, which have no socket of their own and are not
+/// waited for once told.
 pub(crate) const LEAVING_LIMIT: usize = 16;
 /// The most that is read and dropped of what a screen says once the feed has
 /// let its line go, each message counted as [`DROPPED_COST`] more than it is
@@ -238,6 +245,9 @@ pub struct Relay {
     counts: Arc<Counts>,
     /// Slots for screens still proving themselves ([`UNAUTH_TUNNEL_LIMIT`]).
     unauth_slots: Arc<Semaphore>,
+    /// Places for screens never welcomed that are still being told the last of
+    /// what the feed said ([`LEAVING_LIMIT`]).
+    leaving: Arc<Semaphore>,
     /// How long a stream may say nothing.
     unauth: Duration,
     /// The largest message a screen may send before the feed welcomes it,
@@ -354,6 +364,7 @@ impl Relay {
             status: Mutex::new(RelayStatus { hub_id, since: Some(crate::now_ms()), ..RelayStatus::default() }),
             counts: Arc::new(Counts::default()),
             unauth_slots: Arc::new(Semaphore::new(unauth_limit.max(1))),
+            leaving: Arc::new(Semaphore::new(LEAVING_LIMIT)),
             unauth,
             limits,
             options,
@@ -634,12 +645,38 @@ impl Relay {
 
     /// One stream a screen opened: its end-to-end handshake, then its line
     /// to the feed. `slot` is one of the slots for screens proving
-    /// themselves, given back once the feed welcomes it or it ends;
+    /// themselves, given back once the feed lets it in or it ends;
     /// `deadline`, set as it was taken, bounds the handshake and the first
     /// frame together.
     async fn tunnel(self: Arc<Self>, pending: PendingStream, clients: Arc<Clients>, slot: OwnedSemaphorePermit, deadline: tokio::time::Instant) {
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: self.counts.clone(), leaving: None };
-        handshake_then_bridge(pending.handshake(), |line| clients.serve_channel(line, None), bridging).await;
+        let (slot, held) = Proving::holding(slot);
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: self.counts.clone(), leaving: self.leaving.clone(), socket: false };
+        handshake_then_bridge(pending.handshake(), |line| clients.serve_channel(line, None, Some(Box::new(held))), bridging).await;
+    }
+}
+
+/// The slot of a stream through the relay, given back by whichever comes
+/// first: the feed lets its screen in, or its bridge drops it.
+type Slot = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
+
+/// What the feed lets go of once it knows the screen of a stream through the
+/// relay, as [`crate::e2e`]'s does straight to the hub. Asked before a pairing
+/// link is spent: a slot already gone is a stream that ended, and is not let
+/// in.
+struct Proving(Weak<Mutex<Option<OwnedSemaphorePermit>>>);
+
+impl Proving {
+    /// `slot`, as the bridge owns it, and what the feed holds of it.
+    fn holding(slot: OwnedSemaphorePermit) -> (Slot, Proving) {
+        let slot = Arc::new(Mutex::new(Some(slot)));
+        let held = Proving(Arc::downgrade(&slot));
+        (slot, held)
+    }
+}
+
+impl pill_sync::Held for Proving {
+    fn let_in(self: Box<Self>) -> bool {
+        self.0.upgrade().is_some_and(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some())
     }
 }
 
@@ -790,18 +827,20 @@ pub(crate) struct Bridging {
     pub deadline: tokio::time::Instant,
     pub limits: Limits,
     /// A slot for a screen proving itself: given back, by dropping it, once
-    /// the feed welcomes it (or the bridge ends). Straight to the hub the feed
-    /// has let go of it by then, as it let the screen in ([`crate::e2e`]), and
-    /// dropping it does nothing more.
+    /// the feed welcomes it (or the bridge ends). The feed has let go of it by
+    /// then, as it let the screen in ([`Proving`], and [`crate::e2e`]'s straight
+    /// to the hub), and dropping it does nothing more.
     pub slot: Option<Box<dyn Send>>,
     /// Ends once the screen's time is up before that: what it held was given
     /// to another, and its socket goes at once. Never, for one that is known.
     pub over: Over,
     pub counts: Arc<Counts>,
-    /// For a stream with a socket of its own, which is waited for as it
-    /// leaves: the places for screens never welcomed ([`LEAVING_LIMIT`]).
-    /// None through the relay, where a closed stream is forgotten at once.
-    pub leaving: Option<Arc<Semaphore>>,
+    /// The places for screens never welcomed, as they leave
+    /// ([`LEAVING_LIMIT`]).
+    pub leaving: Arc<Semaphore>,
+    /// The stream has a socket of its own, which is waited for as it leaves.
+    /// Not through the relay, where a closed stream is forgotten at once.
+    pub socket: bool,
 }
 
 /// Reads and drops what a screen still says, `left` of it at most and no
@@ -879,13 +918,13 @@ where
 /// as the feed takes from any screen, and its slot among the screens
 /// proving themselves is given back. Either end closing closes the other:
 /// the feed's close code and reason go to the screen in the stream's own
-/// close, handed to it within [`LAST_WORDS`]. A stream closed before it
-/// was welcomed gives its slot back before it is told, so a screen that sees
-/// the close finds room again at once.
+/// close, handed to it within [`LAST_WORDS`], or [`REFUSED_LEAVES`] if it was
+/// never welcomed. A stream closed before it was welcomed gives its slot back
+/// before it is told, so a screen that sees the close finds room again at once.
 ///
 /// A socket let go with something unread is reset, and the close could be
 /// lost with it. So where the stream has one of its own
-/// ([`Bridging::leaving`]) and was told why it ends, what the screen still
+/// ([`Bridging::socket`]) and was told why it ends, what the screen still
 /// says is read and dropped, [`DROPPED_MOST`] at most, until it leaves: for
 /// [`LAST_WORDS`] again, or, never welcomed, for [`REFUSED_LEAVES`] and only
 /// with one of the few places there are for that. A screen that has not taken
@@ -898,9 +937,14 @@ where
 /// ends: its slot, or its place as it leaves, counts the socket until then,
 /// and with neither it is dropped at once. One the feed let in without a
 /// welcome (a pairing screen, a secret form) is the feed's to count while its
-/// line lasts, and as any other never welcomed from when that ends.
+/// line lasts, and as any other never welcomed from when that ends: if it has
+/// not taken all it was sent by then (a form's picture is more than waits
+/// anywhere on the way), it needs a place there and then. A stream through the
+/// relay is counted the same way.
 pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
-    let Bridging { deadline, limits, mut slot, mut over, counts, leaving } = bridging;
+    let Bridging { deadline, limits, mut slot, mut over, counts, leaving, socket } = bridging;
+    // Its place among those never welcomed, as it leaves.
+    let mut place: Option<OwnedSemaphorePermit> = None;
     let (mut to_screen, mut from_screen) = stream.split();
     from_screen.set_max_message(limits.before);
     // A frame already waiting is not taken past the deadline either.
@@ -985,7 +1029,20 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
                         known.store(true, Ordering::Relaxed);
                         welcomed = Some(Held::new(&counts, |c| &c.welcomed));
                     }
-                    if to_screen.send(&message).await.is_err() {
+                    let sending = to_screen.send(&message);
+                    tokio::pin!(sending);
+                    let sent = tokio::select! {
+                        biased;
+                        sent = &mut sending => sent,
+                        // The feed has let go of one it never welcomed, which
+                        // nothing counts from here, and it has yet to take
+                        // this: only with a place, and not for long (`overdue`).
+                        () = to_feed.ended(), if welcomed.is_none() && place.is_none() => {
+                            place = Some(leaving.clone().try_acquire_owned().ok()?);
+                            sending.await
+                        }
+                    };
+                    if sent.is_err() {
                         return None;
                     }
                 }
@@ -997,27 +1054,41 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
             }
         }
         let known = welcomed.take().is_some();
-        let direct = leaving.is_some();
-        // How long it is waited for as it leaves, if at all, and its place.
-        let leaves = match leaving {
-            Some(_) if reason.is_empty() => None,
-            Some(_) if known => Some((LAST_WORDS, None)),
-            Some(places) => places.try_acquire_owned().ok().map(|place| (REFUSED_LEAVES, Some(place))),
-            None => None,
-        };
+        // Whether it is waited for as it leaves.
+        let waits = socket && !reason.is_empty();
+        if !known && place.is_none() && (waits || !socket) {
+            place = leaving.try_acquire_owned().ok();
+        }
         // Refused or let go of before its welcome: still held.
         slot.take();
-        // Nothing counts the socket of a stranger with no place from here.
-        let told = if direct && !known && leaves.is_none() { to_screen.close_at_once(&reason).await } else { to_screen.close(&reason).await };
+        let told = if known || place.is_some() {
+            to_screen.close(&reason).await
+        } else {
+            // Nothing counts a stranger with no place from here: told only what
+            // is taken without waiting.
+            tokio::select! {
+                biased;
+                told = to_screen.close_at_once(&reason) => told,
+                () = std::future::ready(()) => return None,
+            }
+        };
         // Not told, a stranger's place is still held until its socket goes.
-        if told.is_err() && known {
+        if !waits || (told.is_err() && known) {
             return None;
         }
-        leaves
+        // How long it is waited for.
+        match known {
+            true => Some(LAST_WORDS),
+            false => place.is_some().then_some(REFUSED_LEAVES),
+        }
     };
     let overdue = async {
         to_feed.ended().await;
-        tokio::time::sleep(LAST_WORDS).await;
+        tokio::time::sleep(REFUSED_LEAVES).await;
+        // Looked at now, for its welcome may have been among the last words.
+        if known.load(Ordering::Relaxed) {
+            tokio::time::sleep(LAST_WORDS - REFUSED_LEAVES).await;
+        }
     };
     let leaves = tokio::select! {
         _ = up => None,
@@ -1027,14 +1098,14 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
     };
     // The line ends here, for the feed too; only the screen may be left.
     drop((line_open, to_feed, from_feed));
-    if let Some((within, _)) = &leaves {
-        let _ = tokio::time::timeout(*within, drop_rest(&mut from_screen, limits.before, &mut left)).await;
+    if let Some(within) = leaves {
+        let _ = tokio::time::timeout(within, drop_rest(&mut from_screen, limits.before, &mut left)).await;
     }
     if !known.into_inner() {
         from_screen.let_go().await;
     }
     // Its place, or the slot of one that ended by itself, only now.
-    drop((leaves, slot));
+    drop((place, slot));
 }
 
 #[cfg(test)]
@@ -1201,7 +1272,7 @@ mod tests {
     /// A bridging of a direct stream, with one of `slots` taken, due by
     /// `deadline`.
     fn bridging(deadline: tokio::time::Instant, slots: &Arc<Semaphore>) -> Bridging {
-        Bridging { deadline, limits: Limits::default(), slot: Some(Box::new(slots.clone().try_acquire_owned().unwrap())), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: Some(Arc::new(Semaphore::new(LEAVING_LIMIT))) }
+        Bridging { deadline, limits: Limits::default(), slot: Some(Box::new(slots.clone().try_acquire_owned().unwrap())), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: Arc::new(Semaphore::new(LEAVING_LIMIT)), socket: true }
     }
 
     /// A local address a device can open one direct stream to.
@@ -1574,7 +1645,7 @@ mod tests {
         let leaving = Arc::new(Semaphore::new(PLACES));
         let mut lines = Vec::new();
         for _ in 0..=PLACES {
-            lines.push(bridged_as(Bridging { leaving: Some(leaving.clone()), ..bridging(deadline_after(Duration::from_secs(20)), &slots) }).await);
+            lines.push(bridged_as(Bridging { leaving: leaving.clone(), ..bridging(deadline_after(Duration::from_secs(20)), &slots) }).await);
         }
         assert_eq!(slots.available_permits(), 0);
         let mut waited = Vec::new();
@@ -1602,10 +1673,7 @@ mod tests {
     async fn a_line_ended_without_a_word_or_through_the_relay_is_not_waited_for() {
         for (direct, told) in [(true, false), (false, true)] {
             let slots = Arc::new(Semaphore::new(1));
-            let mut bridging = bridging(deadline_after(Duration::from_secs(20)), &slots);
-            if !direct {
-                bridging.leaving = None;
-            }
+            let bridging = Bridging { socket: direct, ..bridging(deadline_after(Duration::from_secs(20)), &slots) };
             let (mut screen, mut line, _, bridge) = bridged_as(bridging).await;
             // Welcomed, so it would be waited for the longest.
             line.send(welcome()).await.unwrap();
@@ -1773,7 +1841,7 @@ mod tests {
         let open = Arc::new(AtomicU64::new(0));
         let slots = Arc::new(Semaphore::new(SLOTS));
         let leaving = Arc::new(Semaphore::new(PLACES));
-        let within = |ms: u64| Bridging { leaving: Some(leaving.clone()), ..bridging(deadline_after(Duration::from_millis(ms)), &slots) };
+        let within = |ms: u64| Bridging { leaving: leaving.clone(), ..bridging(deadline_after(Duration::from_millis(ms)), &slots) };
         let sockets = || open.load(Ordering::SeqCst) as usize;
         // With no place to leave in, each goes at once, and none is done with
         // before its socket is.
@@ -1811,7 +1879,7 @@ mod tests {
         let mut refused = Vec::new();
         for _ in 0..SLOTS {
             let slot = soon(slots.clone().acquire_owned()).await.unwrap();
-            let bridging = Bridging { deadline: deadline_after(Duration::from_secs(20)), limits: Limits::default(), slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: Some(leaving.clone()) };
+            let bridging = Bridging { deadline: deadline_after(Duration::from_secs(20)), limits: Limits::default(), slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: leaving.clone(), socket: true };
             let (hub, mut wire) = Counted::new(&open);
             let key = identity.clone();
             let handled = tokio::spawn(async move { handshake_then_bridge(accept_direct(hub, &key, DirectOptions::default()), drop, bridging).await });
@@ -1839,6 +1907,115 @@ mod tests {
             soon(handled).await.unwrap();
         }
         assert_eq!((sockets(), slots.available_permits()), (0, SLOTS));
+    }
+
+    /// What a form with a large picture is sent: more than waits anywhere on
+    /// the way to a screen that reads nothing.
+    fn picture() -> Vec<u8> {
+        vec![7u8; 700 << 10]
+    }
+
+    /// The feed lets go of a stranger it had let in (a secret form that then
+    /// says something wrong) while a picture is still on its way to it, and it
+    /// reads nothing: with no slot or form line to count it by, it has a place
+    /// to leave in, briefly, or its socket goes at once. Through the relay the
+    /// stream is held no longer either.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stranger_let_go_of_with_a_picture_still_on_its_way_is_counted_or_gone() {
+        const PLACES: usize = 2;
+        let identity = Arc::new(HubIdentity::generate());
+        for socket in [true, false] {
+            let open = Arc::new(AtomicU64::new(0));
+            let slots = Arc::new(Semaphore::new(1));
+            let leaving = Arc::new(Semaphore::new(PLACES));
+            // One with a picture stuck on its way, its slot given back.
+            let stuck = || async {
+                let (slot, held) = Proving::holding(slots.clone().try_acquire_owned().expect("the one before gave its slot back"));
+                let bridging = Bridging { deadline: deadline_after(Duration::from_secs(20)), limits: Limits::default(), slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: leaving.clone(), socket };
+                let (handled, line, wire, screen) = jammed_screen(&identity, &open, bridging, true, false).await;
+                assert!(pill_sync::Held::let_in(Box::new(held)));
+                let mut line = line.unwrap();
+                soon(line.send(picture())).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(!handled.is_finished(), "the feed's to count, as long as it has its line");
+                (handled, line, wire, screen)
+            };
+            // No place to leave in: nothing waits for it.
+            let taken = leaving.clone().acquire_many_owned(PLACES as u32).await.unwrap();
+            let (handled, mut line, _wire, _screen) = stuck().await;
+            line.close(1002, "a form sends its secret next, once").await;
+            drop(line);
+            tokio::time::timeout(REFUSED_LEAVES / 2, handled).await.expect("gone at once").unwrap();
+            assert_eq!(open.load(Ordering::SeqCst), 0, "its socket too");
+            drop(taken);
+            // A place each, held as long as the socket, and not for long.
+            let mut leave = Vec::new();
+            for _ in 0..PLACES {
+                leave.push(stuck().await);
+            }
+            assert_eq!(leaving.available_permits(), PLACES, "none is leaving yet");
+            let mut gone = Vec::new();
+            for (handled, mut line, wire, screen) in leave {
+                line.close(1002, "a form sends its secret next, once").await;
+                drop(line);
+                gone.push((handled, wire, screen));
+            }
+            soon(async { while leaving.available_permits() > 0 { tokio::task::yield_now().await } }).await;
+            for (handled, _wire, _screen) in gone {
+                tokio::time::timeout(REFUSED_LEAVES * 4, handled).await.expect("long before its last words are given up on").unwrap();
+            }
+            assert_eq!((open.load(Ordering::SeqCst), leaving.available_permits(), slots.available_permits()), (0, PLACES, 1));
+        }
+    }
+
+    /// One that does read has all of it, and hears why its line ended.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stranger_that_reads_has_its_picture_and_its_close_though_the_feed_let_go() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (mut screen, mut line, _, bridge) = bridged(Limits::default(), &slots).await;
+        line.send(picture()).await.unwrap();
+        line.close(1002, "a form sends its secret next, once").await;
+        drop(line);
+        assert!(soon(screen.recv()).await.unwrap().unwrap() == picture(), "whole");
+        assert_eq!(soon(screen.recv()).await.unwrap(), None, "closed on purpose");
+        drop(screen);
+        soon(bridge).await.unwrap();
+    }
+
+    /// A pairing screen or a secret form through the relay is never welcomed,
+    /// and may wait minutes for a person: let in, it holds no slot, and its
+    /// stream goes on. One whose bridge has ended is not let in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn one_let_in_through_the_relay_gives_its_slot_back_at_once_welcomed_or_not() {
+        let slots = Arc::new(Semaphore::new(1));
+        let through_the_relay = || {
+            let (slot, held) = Proving::holding(slots.clone().try_acquire_owned().expect("a slot"));
+            let bridging = Bridging { deadline: deadline_after(Duration::from_secs(20)), limits: Limits::default(), slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: Arc::new(Semaphore::new(LEAVING_LIMIT)), socket: false };
+            (bridging, Box::new(held))
+        };
+        let (waiting, held) = through_the_relay();
+        let (mut screen, mut line, counts, bridge) = bridged_as(waiting).await;
+        assert_eq!(slots.available_permits(), 0, "still proving itself");
+        assert!(pill_sync::Held::let_in(held));
+        assert_eq!((slots.available_permits(), counts.welcomed.load(Ordering::Relaxed)), (1, 0), "free, and not welcomed");
+        let next = slots.clone().try_acquire_owned().unwrap();
+        line.send(b"waiting".to_vec()).await.unwrap();
+        assert_eq!(soon(screen.recv()).await.unwrap().unwrap(), b"waiting");
+        screen.send(b"a secret").await.unwrap();
+        assert_eq!(soon(line.recv()).await.unwrap(), b"a secret");
+        line.close(1000, "done").await;
+        drop(line);
+        assert!(!matches!(soon(screen.recv()).await, Ok(Some(_))));
+        soon(bridge).await.unwrap();
+        assert_eq!(slots.available_permits(), 0, "its end gives back nobody else's");
+        drop(next);
+
+        let (gone, held) = through_the_relay();
+        let (screen, _line, _, bridge) = bridged_as(gone).await;
+        drop(screen);
+        soon(bridge).await.unwrap();
+        assert_eq!(slots.available_permits(), 1);
+        assert!(!pill_sync::Held::let_in(held), "its stream has ended");
     }
 
     /// A screen the feed knew that takes nothing is not waited for past the

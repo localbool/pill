@@ -607,8 +607,9 @@ dials nothing you did not ask for.
 - **Before the hub knows who is there.** A connection that hasn't shown a paired device's token, or a
   paired machine's key, takes one of a bounded number of places, counted by address, before anything is
   spent on it. With none free, the one that has been there longest without saying who it is gives its place
-  up, so nobody who only holds connections open keeps you out. It has a few seconds to say who it is, and
-  is read no further than a hello (64 KiB for a machine). Made-up pairing links, join tokens and secret form
+  up, so nobody who only holds connections open keeps you out. It has a few seconds to say who it is (less
+  if its address holds more places than a newcomer's, so a few addresses that dial again and again don't
+  keep you out either), and is read no further than a hello (64 KiB for a machine). Made-up pairing links, join tokens and secret form
   links are counted and told to wait past a bound; one that is good is never kept out by them.
 - **Files over plain HTTP, by ticket.** A screen that reaches the hub on this machine or over your
   tailnet reads a file's raw bytes at `/files/stream/<ticket>` (with byte ranges, so videos seek and

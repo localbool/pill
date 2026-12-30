@@ -10,7 +10,8 @@
 //! - turned off, the hub lets go of the relay;
 //! - before the feed welcomes a screen it takes no more than a hello from
 //!   it, after as much as over a socket; screens still proving themselves
-//!   are capped; made-up pairing tries lock no real screen out;
+//!   are capped, and a pairing screen or a secret form that waits for a person
+//!   is not one of them; made-up pairing tries lock no real screen out;
 //! - a new relay address is a new connection; a move takes the key with the
 //!   snapshot and the machine left behind lets go of it, and of the relay;
 //! - a relay that goes away, the tries to reach it after and its return are
@@ -446,6 +447,48 @@ async fn screens_still_proving_themselves_are_capped_and_turned_away_at_once() {
     let _third = welcomed(&relay, &key, &token).await;
     let status = relay_status(&mut client);
     assert_eq!(status["tunnels"], 3, "{status}");
+}
+
+/// With one slot for screens proving themselves: a secret form that waits for
+/// its secret and a pairing screen that waits for the owner's yes hold none, so
+/// a device signs in beside both, and each then goes on to its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_form_and_a_pairing_screen_that_wait_keep_no_screen_out_of_the_relay() {
+    let relay = relay().await;
+    let scratch = Scratch::new("relay-waiting");
+    let (_hub, mut client, key) = hub_on(&scratch, &relay, &[("PILL_HUB_RELAY_UNAUTH_LIMIT", "1")]).await;
+    let (_device, token) = a_device(&mut client, "Pixel");
+    let url = client.done("secret.intake_link", json!({ "name": "AN_API_KEY", "secret_kind": "api_key" }))["output"]["url"].as_str().unwrap().to_owned();
+    let secret = url.split("&t=").nth(1).expect("a token in the link").to_owned();
+    let link = client.done("device.pair_link", json!({ "via": "relay" }))["output"]["token"].as_str().unwrap().to_owned();
+    let answered = |f: &FeedFrame| match f {
+        FeedFrame::SecretIntakeReply(reply) => Some(reply.ok),
+        FeedFrame::Bye(bye) => panic!("refused: {}", bye.reason),
+        _ => None,
+    };
+
+    let mut form = connect_device(&relay.url(), &key).await.unwrap();
+    say(&mut form, json!({ "t": "secret_intake", "op": "get_spec", "token": secret })).await;
+    assert!(next_of(&mut form, "the form's spec", answered).await);
+    let mut screen = connect_device(&relay.url(), &key).await.expect("the form holds no slot");
+    say(&mut screen, json!({ "t": "pair", "token": link, "name": "Pixel 9", "hub_key": key.to_string() })).await;
+    let waiting = next_of(&mut screen, "pair_waiting", |f| match f {
+        FeedFrame::PairWaiting(w) => Some(w.clone()),
+        FeedFrame::Bye(bye) => panic!("refused: {}", bye.reason),
+        _ => None,
+    })
+    .await;
+    let _line = welcomed(&relay, &key, &token).await;
+
+    say(&mut form, json!({ "t": "secret_intake", "op": "submit", "token": secret, "payload": "a-value-0123456789" })).await;
+    assert!(next_of(&mut form, "the form's answer", answered).await, "kept");
+    client.done("device.approve_pairing", json!({ "request": waiting.request }));
+    next_of(&mut screen, "paired", |f| match f {
+        FeedFrame::Paired(_) => Some(()),
+        FeedFrame::Bye(bye) => panic!("refused: {}", bye.reason),
+        _ => None,
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
