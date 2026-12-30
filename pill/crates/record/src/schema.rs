@@ -848,6 +848,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps, check: bool) -> r
     create_job_columns(conn)?;
     ensure_rollback_tables(conn)?;
     mark_view_consent(conn)?;
+    mark_fractional_ram_gb(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -918,7 +919,18 @@ pub(crate) fn mark_view_consent(_conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The upgrade tests' step (schema version 22, the `next-schema` feature):
+/// The twenty-second step (schema version 22): no table changes. From it
+/// the sizes a sandbox provider says it has, kept in the workspace's row
+/// (`sandbox_providers[].resources`), may hold a fraction of a GiB
+/// (`ram_gb` and `default_ram_gb`: E2B's default is `0.5`). A build before
+/// reads whole numbers alone, so it would open the record and then fail on
+/// every read of the workspace; the version is what makes it refuse such a
+/// record, untouched.
+pub(crate) fn mark_fractional_ram_gb(_conn: &Connection) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// The upgrade tests' step (schema version 23, the `next-schema` feature):
 /// a table backfilled from every event there is, and indexed. Real work
 /// over the rows a record holds, so a migration that takes a while is what
 /// the swap is shown with.

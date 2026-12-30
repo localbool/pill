@@ -445,11 +445,26 @@ fn invalid_id(err: &ApiError) -> bool {
 /// a template, or not by so much.
 const SIZE_WORDS: &[&str] = &["resizable", "cpucount", "cpu_count", "memorymb", "memory_mb", "maxcpucount", "maxmemorymb", "max_cpu", "max_memory", "vcpu", "memory"];
 
+/// Whether E2B's own code (`error_code`) names a size as what it refused.
+fn size_code(code: &str) -> bool {
+    let code = code.to_ascii_lowercase();
+    code.starts_with("sandbox_cpu_") || code.starts_with("sandbox_memory_") || ["resizable", "cpu_count", "memory"].iter().any(|w| code.contains(w))
+}
+
 /// A refusal of the CPUs or RAM asked for (400), and of nothing else: a
 /// time to live, an id or a template it does not have are other faults.
+/// E2B's code decides where it gives one; its words are read only where it
+/// gives none, as they may quote a template whose name holds `memory`.
 fn resize_refusal(err: &ApiError) -> bool {
+    if err.status() != Some(400) {
+        return false;
+    }
+    let code = semantic(err);
+    if !code.is_empty() {
+        return size_code(code);
+    }
     let said = err.to_string().to_ascii_lowercase();
-    err.status() == Some(400) && !hobby_refusal(err) && !invalid_id(err) && !said.contains("not found") && SIZE_WORDS.iter().any(|w| said.contains(w))
+    !hobby_refusal(err) && !invalid_id(err) && !said.contains("not found") && SIZE_WORDS.iter().any(|w| said.contains(w))
 }
 
 /// [`e2b_fail`] for `create`: a size refused is `size_refused`, so the hub
@@ -457,7 +472,7 @@ fn resize_refusal(err: &ApiError) -> bool {
 /// was asked for (`sized`): never for the template as it comes.
 fn e2b_create_fail(err: ApiError, sized: bool) -> Fail {
     if sized && resize_refusal(&err) {
-        return Fail::new(1, codes::SIZE_REFUSED, format!("{err} (custom sizes on E2B require resizable templates; use `default`, or configure a custom fixed-size template via `E2B_TEMPLATE` / `template` in the credential)"));
+        return Fail::new(1, codes::SIZE_REFUSED, format!("{err} (custom sizes on E2B require resizable templates; use `default`, or configure a custom fixed-size template via `template` in the credential)"));
     }
     e2b_fail(err)
 }
@@ -1298,7 +1313,7 @@ mod tests {
         for said in ["Resizable templates are not enabled for your team", "cpuCount must be at most 8", "memoryMB must be even", "max_memory exceeded", "too many vCPUs"] {
             let fail = e2b_create_fail(err(400, said), true);
             assert_eq!((fail.exit, fail.code.as_str()), (1, "size_refused"), "{said}");
-            assert!(fail.message.contains(said) && fail.message.contains("`E2B_TEMPLATE`"), "{}", fail.message);
+            assert!(fail.message.contains(said) && fail.message.contains("via `template` in the credential") && !fail.message.contains("E2B_TEMPLATE"), "{}", fail.message);
             // No size asked for: the template's own fault, never the size's.
             assert_eq!(e2b_create_fail(err(400, said), false).code, "http_400", "{said}");
         }
@@ -1312,6 +1327,23 @@ mod tests {
         ] {
             assert_eq!(e2b_create_fail(err(status, said), true).code, code, "{status} {said}");
         }
+    }
+
+    #[test]
+    fn e2b_s_own_code_says_whether_a_size_was_refused_before_its_words_do() {
+        let err = |status: u16, code: &str, message: &str| ApiError::Status { provider: &E2B, status, code: format!("http_{status}"), message: message.into(), body: json!({ "code": status, "error_code": code, "message": message }) };
+        // A code that names a size, whatever the words are.
+        for code in ["sandbox_cpu_limit_exceeded", "sandbox_memory_limit_exceeded", "template_not_resizable", "invalid_cpu_count", "invalid_memory_mb", "SANDBOX_MEMORY_INVALID"] {
+            assert_eq!(e2b_create_fail(err(400, code, "refused"), true).code, "size_refused", "{code}");
+            assert_eq!(e2b_create_fail(err(400, code, "refused"), false).code, "http_400", "{code}: no size asked for");
+            assert_eq!(e2b_create_fail(err(500, code, "refused"), true).code, "http_500", "{code}: no refusal");
+        }
+        // Another code, whatever its words hold.
+        for (code, said) in [("template_not_found", "no template 'memory-heavy'"), ("invalid_template", "template 'memory-heavy' is invalid"), ("invalid_metadata", "bad vcpu label")] {
+            assert_eq!(e2b_create_fail(err(400, code, said), true).code, "http_400", "{code}");
+        }
+        // An empty code is none: its words are read.
+        assert_eq!(e2b_create_fail(err(400, "", "Resizable templates are not enabled for your team"), true).code, "size_refused");
     }
 
     #[test]

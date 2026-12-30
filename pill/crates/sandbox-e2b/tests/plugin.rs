@@ -257,7 +257,7 @@ fn a_size_the_account_may_not_ask_for_is_size_refused() {
     for size in [&["--size", "small"][..], &["--size", "medium"], &["--size", "large"], &["--vcpu", "4"], &["--ram-gb", "2"]] {
         let out = f.plugin.run(&[&base[..], size].concat());
         assert_eq!((out.code, out.error_code()), (1, Some("size_refused")), "{size:?}: {}", out.stdout);
-        assert!(out.stdout.contains("Resizable templates are not enabled for your team") && out.stdout.contains("E2B_TEMPLATE"), "{}", out.stdout);
+        assert!(out.stdout.contains("Resizable templates are not enabled for your team") && out.stdout.contains("via `template` in the credential") && !out.stdout.contains("E2B_TEMPLATE"), "{}", out.stdout);
     }
     // The template as it comes: asked for with no size, and made.
     for size in [&[][..], &["--size", "default"]] {
