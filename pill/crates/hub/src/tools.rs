@@ -16639,6 +16639,7 @@ pub(crate) mod tests {
             ("board_search", json!({ "channel": "dev/" }), "query"),
             ("project_set_places", json!({ "tasks": [] }), "project"),
             ("role_create", json!({ "scope": { "kind": "project", "project": project }, "when_to_use": "Always." }), "name"),
+            ("role_update", json!({ "when_to_use": "Always." }), "role"),
             ("board_task_complete", json!({ "token": "t" }), "seq"),
         ] {
             let (why, unknown) = told(name, sent.clone());

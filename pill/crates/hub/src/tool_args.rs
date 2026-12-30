@@ -886,7 +886,10 @@ const SERDE_NAMES: &[(&str, &str, &str)] = &[
     ("board_search", "in", "channel"),
     ("project_set_places", "threads", "tasks"),
     ("role_create", "text", "when_to_use"),
-    // `BoardFence::token`, sent as `claim`.
+    ("role_update", "text", "when_to_use"),
+    // `BoardFence::token`, sent as `claim`. Not `board_task_move`'s: its
+    // schema says neither `claim` nor `token`, as the hub fills in the claim
+    // the thread holds, so neither is a name to send it.
     ("board_task_renew", "claim", "token"),
     ("board_task_complete", "claim", "token"),
     ("board_task_fail", "claim", "token"),
@@ -1699,6 +1702,20 @@ mod tests {
         assert!(post_fields.iter().any(|key| key == "thread") && post_fields.iter().any(|key| key == "reply_to"), "{post_fields:?}");
         for (_, field, alias) in SYNONYMS.iter().filter(|(tool, _, _)| *tool == "board_reply") {
             assert!(!post_fields.iter().any(|key| key == alias), "board_reply.{alias} is a `BoardPostArgs` field: it may not stand for `{field}`");
+        }
+    }
+
+    /// Hill-Climb Wave 11B: every name of [`SERDE_NAMES`] is one its tool's
+    /// schema does not say, for a field it does. (An alias with no row here
+    /// is not seen by this.)
+    #[test]
+    fn wave_11b_no_serde_name_is_a_field_of_its_tool() {
+        let schemas = schemas();
+        for (tool, field, name) in SERDE_NAMES {
+            let schema = schemas.get(*tool).unwrap_or_else(|| panic!("{tool} has a schema"));
+            let properties = schema.get("properties").and_then(Value::as_object).unwrap_or_else(|| panic!("{tool} names its fields"));
+            assert!(properties.contains_key(*field), "{tool}.{field} is a field");
+            assert!(!properties.contains_key(*name), "{tool}.{name} is in the schema: it is no other name for `{field}`");
         }
     }
 
