@@ -437,7 +437,7 @@ test("S1: an Outcome's Copy ID stands 4px beside its rank on a desktop, on hover
   assert.ok(w1.includes(`${D}ol.ord li.og.cpw>.cpr{inset-inline-end:var(--rank)}`), "Copy ID 4px before the rank, on the title's room's edge");
   assert.ok(w1.includes(`${D}ol.ord li.og-later>.og-tag{box-sizing:border-box;inset-inline-end:var(--ogh-end);min-width:var(--og-tag-w)}`), "Later as wide as a one-digit rank, on the rank's end");
   assert.ok(w1.includes(`${D}ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}`), "Copy ID 4px before Later");
-  assert.ok(w1.includes(`${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}`), "24 by 28 at top 2: the rank's middle (4 + 24 / 2 = 16), a settled row's first line (6 + 20 / 2 = 16)");
+  assert.ok(w1.includes(`${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:calc(2px + var(--row-grow,0px)/2);inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}`), "24 by 28 at top 2: the rank's middle (4 + 24 / 2 = 16), a settled row's first line (6 + 20 / 2 = 16)");
   // A focused rank shows by its colour: every ring is taken off app-wide (owner, 2026-12-15), the rank's too.
   assert.ok(source("design/no-focus-outline.css").includes(":focus-visible::after{outline:none !important}"), "no ring on a focused rank");
   assert.ok(source("shell/sidebar-reorder.css").includes(".ord li.og:hover>.ogh,.ord .ogh:focus-visible{color:var(--text)}"), "a focused rank brightens");
@@ -445,17 +445,17 @@ test("S1: an Outcome's Copy ID stands 4px beside its rank on a desktop, on hover
   assert.doesNotMatch(sideRules.replace(/\/\*[^]*?\*\//g, "").replace(/--ogh-w:\d+px/g, ""), /\.cpr\{inset-inline-end:\d+px\}|\b5[04]px\b|--rank:\d|var\(--rank\) - /, "no copy offset or title room worked out by hand (a rank's box width is named, not an offset)");
   assert.doesNotMatch(source("shell/Sidebar.tsx"), /data-rank-digits/, "no row says a rank width nothing reads");
   const tab = coarseAfter(`${D}ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}`);
-  assert.ok(tab.includes(`${D}ol.ord li.og>.ogh{top:0;height:44px;min-width:var(--ogh-touch-w);justify-content:flex-end}`), "an iPad's rank is the finger's 44px from the first line's top");
+  assert.ok(tab.includes(`${D}ol.ord li.og>.ogh{top:0;height:calc(44px + var(--row-grow,0px));min-width:var(--ogh-touch-w);justify-content:flex-end}`), "an iPad's rank is the finger's 44px from the first line's top");
   assert.doesNotMatch(css, /\.ord \.ogh\{top:0;height:44px/, "one rule owns it: none left in the pointer:coarse block above");
   assert.doesNotMatch(tab, /\.cpr|\+ 44px/, "an iPad places no row copy and keeps no room for one");
-  assert.ok(tab.includes(`${D}:is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:12px}`), "12 + 20 + 12 = 44: a wrapped row's first line on the 22px middle");
+  assert.ok(tab.includes(`${D}:is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:calc(12px + var(--row-lead,0px))}`), "12 + 20 + 12 = 44: a wrapped row's first line on the 22px middle");
   // An iPad's trackpad (a Magic Keyboard: `pointer:coarse`, `any-hover:hover`): the hovering copy on that 22px middle,
   // 4px before a rank the finger's 44 widens (12 + 44 + 4 = 60).
-  assert.ok(w1.includes(`@media (any-hover:hover) and (pointer:coarse){\n  ${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:8px}\n  ${D}ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}\n}`), "a trackpad's copy on the 44px row's first line");
+  assert.ok(w1.includes(`@media (any-hover:hover) and (pointer:coarse){\n  ${D}:is(ol.ord li.og,.tfl li).cpw>.cpr{top:calc(8px + var(--row-grow,0px)/2)}\n  ${D}ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}\n}`), "a trackpad's copy on the 44px row's first line");
   // The phone: a wrapped title's row grows (not the phone's 44px row) and keeps board9c's 44px and 12px above and below.
   assert.ok(w1.includes(`${P}ol.ord li.og>.row,${P}.tfl li.cpw>.row{height:auto}`), "a wrapped row grows");
   assert.match(source("design/app.css"), /^\.bd \.app\.r27\.phn \.col \.row\{height:44px\}$/m, "the phone's 44px row it grows past");
-  assert.ok(source("design/board9c.css").includes(".phn :is(.col,.srl) li>.row:has(>.one){min-height:44px;padding-block:12px}"), "a row's 44px and 12px above and below");
+  assert.ok(source("design/board9c.css").includes(".phn :is(.col,.srl) li>.row:has(>.one){min-height:44px;padding-block:calc(12px + var(--row-lead,0px))}"), "a row's 44px and 12px above and below");
   // The phone (a finger or a mouse): no row has a copy of its own (the header and More copy), so the sidebar places
   // none and keeps no room for one: an open row keeps its rank's room only, a settled row the rows' 8px.
   const copy = source("design/copy-id.css");

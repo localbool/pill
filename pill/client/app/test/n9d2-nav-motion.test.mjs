@@ -137,8 +137,8 @@ test("the styles: a row's actions have a ground painted with the mark while it g
 
 test("the styles: the ground behind a row's actions ends at its first line's foot, and a phone's actions within the row's round end", () => {
   const css = src("design/sidebar-ux.css");
-  // A mouse's row: 6 over a line of 20. A finger's, and the phone's: 12.
-  assert.ok(css.includes(".bd .app.r27>.col{--ra-foot:26px}\n.bd .app.r27.phn>.col{--ra-foot:32px}\n@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:32px}}"));
+  // A mouse's row: 6 over a line of 20. A finger's, and the phone's: 12. And as far again as a larger text's line grows.
+  assert.ok(css.includes(".bd .app.r27>.col{--ra-foot:calc(26px + var(--row-grow,0px))}\n.bd .app.r27.phn>.col{--ra-foot:calc(32px + var(--row-grow,0px))}\n@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:calc(32px + var(--row-grow,0px))}}"));
   assert.ok(css.includes(".bd .app.r27.phn>.col li.trw:not([data-sw])>.ra{inset-inline-end:12px}"), "8 to the row's end, and 4 in");
   assert.ok(css.includes(".bd .app.r27.phn>.col .tfl-body li.trw:not([data-sw])>.ra{inset-inline-end:4px}"), "a fold's rows fill it");
   // The open row's in High Contrast, over its first line alone too.

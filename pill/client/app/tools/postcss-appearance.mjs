@@ -42,11 +42,17 @@ export const FIXED = [
   // A letter in an avatar, a project's icon or a chip's mark: as big as the mark it is in.
   ["deliverables/library.css", /\.dlx-pi\.dlx-pi$/],
   ["design/app.css", /\.pic\.ltr$/],
+  ["design/ask.css", /\.pic\.ltr(?::where\(\.th \.ask\))?$/],
   ["design/asks-focus.css", /\.akp-i$/],
+  ["design/board9a.css", /^\.pd \.pic\.ltr$/],
+  ["design/board9c.css", /^\.pd \.pic\.ltr$/],
   ["design/assistant.css", /^\.apic\.aplg$/],
   ["design/in-app.css", /\.ntp-pic\.ltr$|^\.iac-tap-n$|^\.oo-lead \.pic/],
   ["design/inline-composer.css", /\.icqm$/],
   ["design/mentions.css", /\.mna$|\.mnp-ic$/],
+  ["design/screens.css", /^\.pd .*\.pic\.ltr(?::where\(\.s10[ehg]\))?$/],
+  // The unread count on the rail's Home, in its 16px badge, as the phone dock's (`.u-dock-n`).
+  ["design/sidebar-ux.css", /\.rail-n$/],
   ["onboarding/onboarding.css", /\.onb-av$/],
   ["search/search.css", /\.pic\.ltr\.pi$/],
   ["shell/dock.css", /\.u-more-pic$|^\.u-dock-n$/],

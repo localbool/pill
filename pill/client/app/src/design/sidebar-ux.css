@@ -75,7 +75,7 @@
      words, count, mark, Draft and time share one middle (22) and a wrapped row's first line keeps it (two lines: 64).
      With the desktop's 6px the words sat on the 44's middle and what the row ends with on the 6px line, 6px high. */
   .bd .app.r27:not(.phn)>.col li>.row:has(>.one),
-  .bd .app.r27:not(.phn) .srl li>.row:has(>.one){min-height:44px;padding-block:12px}
+  .bd .app.r27:not(.phn) .srl li>.row:has(>.one){min-height:44px;padding-block:calc(12px + var(--row-lead,0px))}
   .bd .app.r27:not(.phn)>.col .fh{height:44px}
   /* A fold's head row (Working, Snoozed, Settled under Discussions; Settled under Outcomes) takes the button's 44, as
      the phone's does: at 32 the 44px button stood 6px out of it above and below, over the head's New discussion and the
@@ -204,30 +204,32 @@ html[data-ground="paper"] .wmk.wmk > svg:first-child {
 }
 
 /* ------------------------------------------------------------------ threads in the member's order */
-/* When it last took a turn, on the row's first line at its right; the row's actions take its place on hover. */
-.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);display:flex;align-items:center;height:32px;font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
+/* When it last took a turn, on the row's first line at its right; the row's actions take its place on hover. Each box
+   here is as tall as a one-line row, so its middle is the first line's: 32 or a finger's 44, and `--row-grow` more as a
+   larger text size makes that line taller (board9c.css). */
+.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);display:flex;align-items:center;height:calc(32px + var(--row-grow,0px));font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
 .bd .app .col li.trw:has(>.tr-at)>.row{padding-inline-end:48px}
 .bd .app .col li.trw:is(:hover,:focus-within,[data-sw])>.tr-at{visibility:hidden}
-.bd .app.phn .col li.trw>.tr-at{height:44px}
+.bd .app.phn .col li.trw>.tr-at{height:calc(44px + var(--row-grow,0px))}
 /* A row is 44px to a finger (a coarse pointer's, as on an iPad, and the phone's): its first line's middle is 22px from
    its top, so the time, the snooze's wake time and the row's actions stand 44px tall from its top too, on that line, on
    a one-line row and a wrapped one alike. A snoozed row's wake time stands on the first line as the time does, never
    the middle of a wrapped row. */
-.bd .app .col li.trw>.wk{bottom:auto;height:32px}
+.bd .app .col li.trw>.wk{bottom:auto;height:calc(32px + var(--row-grow,0px))}
 .bd .app.r27:not(.phn)>.col li.trw>.wk{inset-inline-end:var(--side-in)}
-.bd .app.phn .col li.trw>.wk{height:44px}
+.bd .app.phn .col li.trw>.wk{height:calc(44px + var(--row-grow,0px))}
 /* A phone-width window under a mouse (a narrow desktop or PWA window) shows the actions on hover: as tall as the row,
    their faces 28px on its first line as everywhere (never a phone's 44px button, whose circle would pass the row's round
    corner), each pressed over the whole 44. */
-.bd .app.phn .col li.trw>.ra{height:44px}
+.bd .app.phn .col li.trw>.ra{height:calc(44px + var(--row-grow,0px))}
 .bd .app.phn .col li.trw:not([data-sw])>.ra>.ib{min-height:28px}
 @media (pointer:fine){
   .bd .app.phn .col li.trw:not([data-sw])>.ra>:is(.row-more,.stl){position:relative}
   .bd .app.phn .col li.trw:not([data-sw])>.ra>:is(.row-more,.stl)::before{content:"";position:absolute;inset:-8px 0}
 }
 @media (pointer:coarse){
-  .bd .app .col li.trw>:is(.tr-at,.wk){height:44px}
-  .bd .app .col li.trw>.ra,.bd .app .col li.ndr>.ndx{height:44px}
+  .bd .app .col li.trw>:is(.tr-at,.wk){height:calc(44px + var(--row-grow,0px))}
+  .bd .app .col li.trw>.ra,.bd .app .col li.ndr>.ndx{height:calc(44px + var(--row-grow,0px))}
 }
 
 /* Pinned: the pinned rows stand first, with a rule under the last of them where unpinned ones follow. */
@@ -416,9 +418,9 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
-.bd .app.r27>.col{--ra-foot:26px}
-.bd .app.r27.phn>.col{--ra-foot:32px}
-@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:32px}}
+.bd .app.r27>.col{--ra-foot:calc(26px + var(--row-grow,0px))}
+.bd .app.r27.phn>.col{--ra-foot:calc(32px + var(--row-grow,0px))}
+@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:calc(32px + var(--row-grow,0px))}}
 .bd .app.r27>.col li>.row,
 .bd .app.r27>.col .tfl>.cl>.fh{border-radius:var(--row-r)}
 /* A two-line title breaks into even lines, never one word alone on its second; past two it is cut as before. The style
@@ -519,7 +521,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    the first 20px line under the row's 6px (their middle, 16). Its own size, place and backdrop, over copy-id.css's
    finger's 44px (an iPad's trackpad is `pointer:coarse` too). */
 .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{box-sizing:border-box;inset-inline-end:var(--ogh-end);min-width:var(--og-tag-w)}
-.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}
+.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:calc(2px + var(--row-grow,0px)/2);inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:var(--rank)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}
 .bd .app.r27:not(.phn)>.col .og-pg>.og-less{padding-inline-end:var(--side-in)}
@@ -529,15 +531,15 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    row 44px and put a wrapped row's first line on that same middle (22): two lines are 64px. A one-digit rank is
    narrower than the 44px: it keeps to the end, on the one end edge with "Later" and the counts, as on the phone. */
 @media (any-hover:none),(pointer:coarse){
-  .bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{top:0;height:44px;min-width:var(--ogh-touch-w);justify-content:flex-end}
-  .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:44px}
-  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:12px}
+  .bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{top:0;height:calc(44px + var(--row-grow,0px));min-width:var(--ogh-touch-w);justify-content:flex-end}
+  .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:calc(44px + var(--row-grow,0px))}
+  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:calc(12px + var(--row-lead,0px))}
 }
 /* An iPad's trackpad: the 28px copy on that first line's middle (8 + 14 = 22), `--cpr-gap` before the rank's box,
    which a one-digit rank fills out to the finger's 44 (12 + 44 + 4 = 60). "Later" keeps its 56 (the heavier rule
    above). */
 @media (any-hover:hover) and (pointer:coarse){
-  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:8px}
+  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:calc(8px + var(--row-grow,0px)/2)}
   .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}
 }
 
@@ -658,7 +660,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27.phn>.col ol.ord[data-digits="3"]{--rank:70px}
 .bd .app.r27.phn>.col ol.ord li.og>.ogh{inset-inline:auto 12px;padding:0 4px;justify-content:flex-end}
 /* A later outcome's "Later" ends on the ranks' edge and stands in their 44px on the first line. */
-.bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:44px;inset-inline-end:12px}
+.bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:calc(44px + var(--row-grow,0px));inset-inline-end:12px}
 /* An Outcome's title wraps to two lines (board9c.css): its row grows to hold them, over the phone's 44px row (app.css),
    keeping 44px and 12px above and below (board9c.css), so a wrapped row is 64px with its first line's middle at 22. */
 .bd .app.r27.phn>.col ol.ord li.og>.row,.bd .app.r27.phn>.col .tfl li.cpw>.row{height:auto}

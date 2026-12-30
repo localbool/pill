@@ -22,8 +22,9 @@ html[data-u-at="phone"] .us-root .us-row-l>.us-side-ic.ic-hm{width:16px;height:1
 /* A place's row (`nvw`, Sidebar.tsx): its icon in a column of its own at the page's start, on the first line's middle, then
    its name, mark and count. The icon is no part of the name, which runs its own way. */
 :is(.col,.srl) li>.row.nvw{grid-template-columns:max-content minmax(0,1fr) max-content max-content}
-.row.nvw>.nvi{grid-column:1;grid-row:1;align-self:start;margin-block:1px;margin-inline:0 10px}
-.row.nvw>.nvi.ic-hm{margin-block:2px;margin-inline:1px 11px}
+/* On the name's first line, whose middle is half of `--u-ls-20` at any text size: 1 (18 in 20) and 2 (16) at 100%. */
+.row.nvw>.nvi{grid-column:1;grid-row:1;align-self:start;margin-block:calc((var(--u-ls-20,20px) - 18px)/2);margin-inline:0 10px}
+.row.nvw>.nvi.ic-hm{margin-block:calc((var(--u-ls-20,20px) - 16px)/2);margin-inline:1px 11px}
 :is(.col,.srl) li>.row.nvw>.one{grid-column:2;grid-row:1}
 :is(.col,.srl) li>.row.nvw>.mk{grid-column:3}
 :is(.col,.srl) li>.row.nvw>:is(.rc,.np){grid-column:4}

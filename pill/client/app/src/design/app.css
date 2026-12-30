@@ -742,7 +742,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 /* The column's thread rows: snooze and settle on hover (or focus), the wake time where the count would be.
    A row being dragged fades; Settle, its drop target, holds the column's foot while it is dragged. */
 .col li.trw{position:relative}
-.col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;padding-inline-start:12px;border-radius:999px;background:linear-gradient(90deg,transparent,var(--control-g) 12px)}
+.col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:calc(32px + var(--row-grow,0px));padding-inline-start:12px;border-radius:999px;background:linear-gradient(90deg,transparent,var(--control-g) 12px)}
 /* Right to left the actions stand at the row's start-side end (`inset-inline-end`, above): their fade comes from the words. */
 .col li.trw>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--control-g) 12px)}
 .col li.trw:is(:hover,:focus-within)>.ra,.col li.trw>.ra:has([aria-expanded=true]){display:flex}
@@ -1670,18 +1670,18 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 :is(.col,.srl) li>.row>.dft{grid-column:2;grid-row:1;align-self:start;margin-inline-start:8px}
 .ndl{margin:0 0 2px;padding:0;list-style:none}
 .col li.ndr{position:relative}
-.col li.ndr>.ndx{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;border-radius:999px;background:var(--control-g)}
+.col li.ndr>.ndx{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:calc(32px + var(--row-grow,0px));border-radius:999px;background:var(--control-g)}
 .col li.ndr:is(:hover,:focus-within)>.ndx{display:flex}
 .col li.ndr>.ndx .ib{width:28px;height:28px}
 @media (any-hover:none){
   .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
   /* 44 with a word's 12px above and below: Draft and the discard stand on the words' line (22), as on the phone. */
-  .col li.ndr>.row:has(>.one){padding-block:12px}
-  .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
+  .col li.ndr>.row:has(>.one){padding-block:calc(12px + var(--row-lead,0px))}
+  .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:calc(44px + var(--row-grow,0px));padding-inline-start:0;background:none}
   .col li.ndr>.ndx .ib{width:44px;height:44px}
 }
 .phn .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
-.phn .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
+.phn .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:calc(44px + var(--row-grow,0px));padding-inline-start:0;background:none}
 .phn .col li.ndr>.ndx .ib{width:44px;height:44px}
 /* The files a new draft carries: an outline picture or clip before its words (how many, beside words of its own), as
    tall as their first line so it sits on it; quiet, never in the way of Draft or Discard at the end. A column of its
@@ -1689,7 +1689,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .col li.ndr>.row:has(>.nda){grid-template-columns:max-content minmax(0,1fr) max-content max-content}
 .col li.ndr>.row:has(>.nda)>.one{grid-column:2}
 .col li.ndr>.row:has(>.nda)>.dft{grid-column:3}
-.col li.ndr .nda{grid-column:1;grid-row:1;align-self:start;display:inline-flex;align-items:center;gap:2px;height:20px;margin-inline-end:6px;color:var(--text-2);font:var(--t-time)}
+.col li.ndr .nda{grid-column:1;grid-row:1;align-self:start;display:inline-flex;align-items:center;gap:2px;height:var(--u-ls-20,20px);margin-inline-end:6px;color:var(--text-2);font:var(--t-time)}
 .col li.ndr .nda>.ic{flex:none}
 .col li.ndr .nda[data-n]::after{content:attr(data-n);font-variant-numeric:tabular-nums}
 

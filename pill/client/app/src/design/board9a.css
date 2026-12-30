@@ -45,7 +45,7 @@
 
 /* 5. A project's icon: a picture, else a glyph, else the first letter. 20px, 22.5% corner. */
 .pd .pic{width:20px;height:20px;flex:none;border-radius:22.5%;display:block;object-fit:cover}
-.pd .pic.ltr{display:grid;place-items:center;background:var(--control-g);color:var(--text-2);font:var(--t-name)}
+.pd .pic.ltr{display:grid;place-items:center;background:var(--control-g);color:var(--text-2);font:600 13px/20px var(--pd-sans)}
 
 /* Board 9a: the thread, in the pill.dev brand, one screen at a time behind tabs. The tab strip and the Ink | Paper
    switch are board chrome and take the host's theme variables. Everything inside a screen (.pd) uses the role

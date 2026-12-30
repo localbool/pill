@@ -40,7 +40,9 @@
 
 /* 5. A project's icon: a picture, else a glyph, else the first letter. 20px, 22.5% corner. */
 .pd .pic{width:20px;height:20px;flex:none;border-radius:22.5%;display:block;object-fit:cover}
-.pd .pic.ltr{display:grid;place-items:center;background:var(--control-g);color:var(--text-2);font:var(--t-name)}
+/* The letter is a drawing in its tile, as big as the tile at any text size (FIXED, tools/postcss-appearance.mjs): `--t-name`
+   at 100%, said in px, since a shorthand's token would scale with the text and run out of the tile. */
+.pd .pic.ltr{display:grid;place-items:center;background:var(--control-g);color:var(--text-2);font:600 13px/20px var(--pd-sans)}
 
 /* Board 9c: asks, rules and roles, in the pill.dev brand, one screen at a time behind tabs. The tab strip and the
    Ink | Paper switch are board chrome and take the host's theme variables. Everything inside a screen (.pd) uses the role
@@ -988,17 +990,24 @@ a.wmk{text-decoration:none;color:inherit}
    and marks share that one column: a row with both (Routines: 9 and its circled x) keeps the figure on the edge
    and puts the mark 8 to its left. The badge's box ends on the edge. The nav highlight's box spans the row from the
    column's edge. Any other list of counts: figures right-aligned on one edge */
+/* A row's first line at any text size (Appearance): its words' line is `--u-ls-20`, 17 at 85% and 30 at 150%, and what
+   stands beside them on it is placed from the row's top, so both follow these two, each 0 at 100%:
+   `--row-grow`  how much taller than 20 the line is: a row, and what stands as tall as its first line, is 32 (a finger's
+                 44) and this much more, and its middle that line's middle;
+   `--row-lead`  half of how much shorter: added over and under the words, so a wrapped row's first line keeps the
+                 middle a one-line row's `min-height` gives it. */
+:is(.col,.srl){--row-grow:max(0px,var(--u-ls-20,20px) - 20px);--row-lead:max(0px,(20px - var(--u-ls-20,20px))/2)}
 :is(.col,.srl) li>.row{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;column-gap:0}
 :is(.col,.srl) li>.row>:is(.rc,.np,.mk){margin-inline-start:8px}
 :is(.col,.srl) li>.row>.one{grid-column:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* round 41, S40: a long name (an outcome's) wraps to a second line rather than being cut mid-word; past two lines it ends
    in an ellipsis. The row grows to hold it, its figure and mark on the first line */
-:is(.col,.srl) li>.row:has(>.one){height:auto;min-height:32px;padding-block:6px}
+:is(.col,.srl) li>.row:has(>.one){height:auto;min-height:32px;padding-block:calc(6px + var(--row-lead,0px))}
 :is(.col,.srl) li>.row>.one{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:normal;line-height:20px}
 :is(.col,.srl) li>.row>:is(.rc,.np,.mk){align-self:start}
-:is(.col,.srl) li>.row>.mk{margin-top:2px}   /* a 16 mark on the first 20px line's centre */
+:is(.col,.srl) li>.row>.mk{margin-top:calc((var(--u-ls-20,20px) - 16px)/2)}   /* a 16 mark on the first line's centre: 2 at 100% (a 20px line) */
 /* on a phone every sidebar row list (the column, Home's and a project's lists, a sheet's) keeps the 44 touch row */
-.phn :is(.col,.srl) li>.row:has(>.one){min-height:44px;padding-block:12px}
+.phn :is(.col,.srl) li>.row:has(>.one){min-height:44px;padding-block:calc(12px + var(--row-lead,0px))}
 :is(.col,.srl) li>.row>:is(.rc,.np){grid-column:3;grid-row:1;justify-self:end}
 :is(.col,.srl) li>.row>.rc{text-align:end}
 :is(.col,.srl) li>.row>.mk{grid-column:3;grid-row:1;justify-self:end}
@@ -1299,10 +1308,10 @@ segmented control hang by their own) */
 :is(.col,.srl) li>.row>.one{grid-column:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* round 41, S40: a long name (an outcome's) wraps to a second line rather than being cut mid-word; past two lines it ends
    in an ellipsis. The row grows to hold it, its figure and mark on the first line */
-:is(.col,.srl) li>.row:has(>.one){height:auto;min-height:32px;padding-block:6px}
+:is(.col,.srl) li>.row:has(>.one){height:auto;min-height:32px;padding-block:calc(6px + var(--row-lead,0px))}
 :is(.col,.srl) li>.row>.one{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:normal;line-height:20px}
 :is(.col,.srl) li>.row>:is(.rc,.np,.mk){align-self:start}
-:is(.col,.srl) li>.row>.mk{margin-top:2px}   /* a 16 mark on the first 20px line's centre */
+:is(.col,.srl) li>.row>.mk{margin-top:calc((var(--u-ls-20,20px) - 16px)/2)}   /* a 16 mark on the first line's centre: 2 at 100% (a 20px line) */
 
 :is(.col,.srl) li>.row>:is(.rc,.np){grid-column:3;grid-row:1;justify-self:end}
 :is(.col,.srl) li>.row>.rc{text-align:end}
@@ -1323,7 +1332,8 @@ segmented control hang by their own) */
 /* @end */
 /* note 83 reopened, round 32's look: the Needs you count is in its bright pill badge again (r29 and r33 had made every .np a
    plain figure); the badge's box ends on the marks' edge (above). The Queue opens from the project's menu, its first item */
-.np,:is(.col,.srl) li>.row>.np{min-width:24px;height:20px;margin:0;padding:0 7px;border:0;border-radius:999px;background:var(--yours);color:var(--on-yours);font:var(--t-name);text-align:center}
+/* As tall as its figure's line and never taller than wide, at any text size: 24 by 20 at 100%. */
+.np,:is(.col,.srl) li>.row>.np{min-width:calc(var(--u-ls-20,20px) + 4px);height:var(--u-ls-20,20px);margin:0;padding:0 7px;border:0;border-radius:999px;background:var(--yours);color:var(--on-yours);font:var(--t-name);text-align:center}
 /* 16a, picker part, round 35 lines */
 /* round 35 (pill-lint): two columns only when each has room for its widest row: a model's name, account and state (340),
    the effort control's four segments beside their label (282). Narrower (System's default in a settings dialog) the columns

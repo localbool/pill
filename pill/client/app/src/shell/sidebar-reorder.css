@@ -13,10 +13,10 @@
 .ord[data-digits="3"] li.og:not(.og-later)>.row{padding-inline-start:58px}
 /* An outcome put off for later: no rank and no grip, a quiet "Later" in their place on the first line, never a target
    (its row opens it; Copy ID stands beside it). The phone's and the r27 frame's end edge are in sidebar-ux.css. */
-.ord li.og-later>.og-tag{position:absolute;inset-inline-end:8px;top:4px;height:24px;padding:0 4px;display:inline-flex;align-items:center;justify-content:flex-end;font:500 12px/1 var(--pd-sans);color:var(--text-2);pointer-events:none;user-select:none}
-.ord .ogh{position:absolute;inset-inline-start:4px;top:4px;z-index:1;display:inline-flex;align-items:center;gap:4px;height:24px;padding-block:0;padding-inline:2px 4px;border:0;border-radius:4px;background:none;color:var(--text-2);cursor:grab;transition:opacity .14s cubic-bezier(.16,1,.3,1),color .14s cubic-bezier(.16,1,.3,1)}
+.ord li.og-later>.og-tag{position:absolute;inset-inline-end:8px;top:calc(4px + var(--row-grow,0px)/2);height:24px;padding:0 4px;display:inline-flex;align-items:center;justify-content:flex-end;font:500 12px/1 var(--pd-sans);color:var(--text-2);pointer-events:none;user-select:none}
+.ord .ogh{position:absolute;inset-inline-start:4px;top:calc(4px + var(--row-grow,0px)/2);z-index:1;display:inline-flex;align-items:center;gap:4px;height:24px;padding-block:0;padding-inline:2px 4px;border:0;border-radius:4px;background:none;color:var(--text-2);cursor:grab;transition:opacity .14s cubic-bezier(.16,1,.3,1),color .14s cubic-bezier(.16,1,.3,1)}
 /* A phone: the handle is the finger's 44px, the row's full height. */
-.bd .app.r27.phn .ord .ogh{top:0;height:44px;min-width:44px;padding-block:0;padding-inline:4px 6px}
+.bd .app.r27.phn .ord .ogh{top:0;height:calc(44px + var(--row-grow,0px));min-width:44px;padding-block:0;padding-inline:4px 6px}
 .ord .ogh:active{cursor:grabbing}
 /* The grip at full --text-2 (3:1 or more for an icon on both themes), brighter under the pointer. */
 .ord .ogh .ic{width:12px;height:12px;stroke-width:var(--ic-w-s,2.25);opacity:1;transition:opacity .14s cubic-bezier(.16,1,.3,1)}
