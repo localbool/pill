@@ -212,7 +212,9 @@ for (const [view, width, height, finger] of VIEWS) {
       const p = document.querySelector('.thh .exw .exl-am');
       const i = p?.querySelector('.exl-i'), t = p?.querySelector('.exl-t');
       const w = (e) => (e ? Math.round(e.getBoundingClientRect().width * 10) / 10 : null);
-      return p ? { shown: getComputedStyle(i).display !== 'none', cut: i.scrollWidth > i.clientWidth + 1, iw: [i.scrollWidth, i.clientWidth], label: t.textContent, labelCut: t.scrollWidth > t.clientWidth + 1, pill: w(p), exw: w(p.parentElement), line: w(p.closest('.th-q')), maxW: getComputedStyle(p).maxWidth } : null;
+      // Seen, not only drawn: short of room it wraps under the pill's one row, out of sight.
+      const seen = (e, q) => getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().top < q.getBoundingClientRect().bottom - 0.5 && e.getBoundingClientRect().bottom > q.getBoundingClientRect().top + 0.5;
+      return p ? { shown: seen(i, p), cut: i.scrollWidth > i.clientWidth + 1, iw: [i.scrollWidth, i.clientWidth], label: t.textContent, labelCut: t.scrollWidth > t.clientWidth + 1, pill: w(p), exw: w(p.parentElement), line: w(p.closest('.th-q')), maxW: getComputedStyle(p).maxWidth } : null;
     })()`);
     check(`${view}: the header pill keeps the label whole and the integration's name ${view === "phone" ? "out" : "whole"}`, !!head && head.label === "web-prod-1" && !head.labelCut && (view === "phone" ? !head.shown : head.shown && !head.cut), head);
     for (const [m, word] of MODES) {

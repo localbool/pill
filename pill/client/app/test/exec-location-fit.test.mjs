@@ -4,8 +4,9 @@
 //
 // Against a real hub: a thread on `web-prod-1` and one on a 43-letter server, at rest and running, in the thread's
 // header at 1440, 834, 700 (the sidebar open) and 390, as the window narrows, as the sidebar opens and closes and beside
-// a second pane; then a sub-agent's run, a task's row and a task's panel. Every measure is of the page as drawn. The
-// composer's pill keeps its three parts.
+// a second pane; then a sub-agent's run, a task's row (hovered and open too) and a task's panel, over its widths. Beside
+// a turn's time ("1 min", "3 h 24 min") the time steps out before the label is under 48px. Every measure is of the page
+// as drawn. The composer's pill keeps its three parts.
 //
 // Pictures for the visual audit, Ink and Paper (and forced colors), when a folder is given:
 //   EXEC_FIT_SHOTS=<dir> node --test test/exec-location-fit.test.mjs
@@ -37,6 +38,9 @@ const VIEWS = [
   { name: "phone", width: 390, height: 844, finger: true },
 ];
 const RUN = "run_fit1";
+// A turn's time, minutes in and hours in; and the least of its label a line may show while the time stands beside it.
+const TIMES = ["1 min", "3 h 24 min"];
+const LEAST = 48;
 // What fits is the same in either mode: both only for the pictures.
 const MODES = SHOTS ? ["ink", "paper"] : ["ink"];
 
@@ -123,6 +127,57 @@ const CHIP = `(() => {
 })()`;
 const IN_HEAD = `${HEAD}?.querySelector('.exw .exl-am')`;
 
+/**
+ * A header's pill beside a turn's time reading `time`: the words put in its place and taken out again in one go, for what
+ * fits is the stylesheet's to say. `time.whole`: none of it cut, nor under the pill. `pane`: the pane's width marks.
+ */
+const TIMED = (pill, time) => `(() => {
+  const p = ${pill}, q = p?.closest('.th-q'), el = q?.querySelector('.th-el');
+  if (!el) return null;
+  const words = el.firstChild, was = words.data;
+  words.data = ${J(time)};
+  try {
+    const f = ${FIT(pill)}, e = el.getBoundingClientRect(), l = q.getBoundingClientRect(), drawn = getComputedStyle(el).display !== 'none';
+    const th = q.closest('.th');
+    return { ...f, time: { drawn, whole: !drawn || (e.width > 0 && el.scrollWidth <= Math.ceil(e.width) && e.left >= l.left && e.right <= p.getBoundingClientRect().left) }, word: q.querySelector('.th-word').textContent.trim(), pane: th.getAttribute('data-pw'), paneW: Math.round(th.getBoundingClientRect().width * 100) / 100 };
+  } finally {
+    words.data = was;
+  }
+})()`;
+/** The time whole or out; while it stands, the label whole or readable. `least`: readable whether it stands or not. */
+function timed(f, at, thread, { drawn, least = true } = {}) {
+  whole(f, at, thread);
+  assert.equal(f.word, "Running", at);
+  assert.ok(f.time.whole, `${at}: the time is whole or out: ${J(f)}`);
+  if (least || f.time.drawn) assert.ok(!f.server.cut || f.server.w >= LEAST, `${at}: the label is readable: ${J(f)}`);
+  if (drawn !== undefined) assert.equal(f.time.drawn, drawn, `${at}: the time ${drawn ? "stands" : "is out"}: ${J(f)}`);
+}
+/** What follows the pill in a task's panel: no comma, no hole after the chip, the time a gap on or on its own line. */
+const BESIDE = (pill) => `(() => {
+  const p = ${pill}, r = (n) => Math.round(n * 100) / 100;
+  if (!p) return null;
+  const b = p.querySelector('.exl-b').getBoundingClientRect(), cut = p.closest('.tkcut'), line = cut.parentElement, comma = cut.querySelector('.tk-cm');
+  const g = document.createRange();
+  g.selectNodeContents(line.querySelector(':scope > .tkkeep'));
+  const t = g.getBoundingClientRect(), m = line.closest('.main').getBoundingClientRect();
+  return { comma: comma ? comma.getClientRects().length > 0 : null, one: t.top < b.bottom && t.bottom > b.top, gap: r(t.left - b.right), start: r(t.left - line.getBoundingClientRect().left), hole: r(p.getBoundingClientRect().right - b.right), end: r(line.getBoundingClientRect().right - t.right), main: r(m.width) };
+})()`;
+function beside(b, at) {
+  assert.ok(b, `${at}: the pill is drawn`);
+  assert.equal(b.comma, false, `${at}: no comma after the chip: ${J(b)}`);
+  assert.ok(Math.abs(b.hole) <= 1, `${at}: nothing empty after the chip: ${J(b)}`);
+  assert.ok(b.one ? Math.abs(b.gap - 6) <= 1 : Math.abs(b.start) <= 1, `${at}: the time a gap from the chip, or at the start of its own line: ${J(b)}`);
+  assert.ok(b.end >= -0.5, `${at}: the time is whole: ${J(b)}`);
+}
+/** The colour an element is seen on, its own fill over those behind it: [r, g, b]. */
+const TONE = (el) => `(() => {
+  const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const up = [];
+  for (let e = ${el}; e; e = e.parentElement) up.unshift(e);
+  for (const e of up) { c.fillStyle = getComputedStyle(e).backgroundColor; c.fillRect(0, 0, 1, 1); }
+  return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3);
+})()`;
+
 /** What holds wherever the pill stands, whatever its room. */
 function whole(f, at, thread) {
   assert.ok(f, `${at}: the pill is drawn`);
@@ -203,12 +258,32 @@ test("the Agent Managed chip is never cut: the integration's name steps out, the
             if (k === "long" && v.width <= 834) assert.ok(!f.name.seen, `${at}: the name is out: ${J(f)}`);
             // On a phone the chip ends on the page's gutter, as the composer under it does.
             if (v.width <= PHONE_MAX) assert.ok(f.chip.right <= v.width - 16 + 0.5, `${at}: the chip keeps the gutter: ${J(f.chip)}`);
+            if (running) for (const time of TIMES) {
+              const g = await app.run(TIMED(IN_HEAD, time));
+              measured[`${at}, ${time}`] = g;
+              timed(g, `${at}, ${time}`, th, { drawn: v.name !== "narrow" });
+            }
             const chip = await app.run(CHIP);
             measured[`composer ${at}`] = chip;
             if (chip) assert.deepEqual([chip.wrap, chip.clip, chip.words], ["nowrap", "visible", f.words], `${at}: the composer's pill keeps its three parts on one line`);
             await shoot(`${v.name}-${mode}-${k}-${state}`);
           }
         }
+      if (running) {
+        step("beside a turn's time, on an iPad mini's and an iPad's width and down the phones");
+        for (const [width, height, drawn] of [[768, 1024, false], [744, 1133, false], [375, 812, true], [360, 780, true], [320, 568, false]]) {
+          await view(app, { width, height, finger: true }, "ink");
+          for (const th of Object.values(threads)) {
+            await openThread(app, project, th, { running });
+            for (const time of TIMES) {
+              const g = await app.run(TIMED(IN_HEAD, time));
+              const at = `${th.label} at ${width}, ${time}`;
+              measured[at] = g;
+              timed(g, at, th, { drawn });
+            }
+          }
+        }
+      }
       // One page, never loaded again: the window narrowed a step at a time, then the sidebar folded and brought back.
       step(`${state}: the window narrows, the sidebar opens and closes, a second pane opens`);
       await view(app, VIEWS[0], "ink");
@@ -223,6 +298,8 @@ test("the Agent Managed chip is never cut: the integration's name steps out, the
           whole(f, at, th);
           stands(f, at, nameW, width);
           saw.add(f.name.seen ? "whole" : f.server.cut ? "cut" : "out");
+          // Narrower than any thread is read at beside the sidebar, the label may be under 48px: with the time out first.
+          if (running) for (const time of TIMES) timed(await app.run(TIMED(IN_HEAD, time)), `${at}, ${time}`, th, { least: false });
         }
         assert.ok(saw.has("whole") || th === threads.long, `${th.label}: ${J([...saw])}`);
         assert.ok(saw.has("out") || saw.has("cut"), `${th.label}: ${J([...saw])}`);
@@ -248,13 +325,18 @@ test("the Agent Managed chip is never cut: the integration's name steps out, the
       await app.run(`(__pill.split.open(${J(threads.short.id)}, ${J(project)}), true)`);
       const second = `document.querySelector('.th.pane[data-split-role=secondary] > .thh .exw .exl-am')`;
       await app.until(`!!${second}`, 20_000);
-      for (const width of [1440, 1280, 1200]) {
+      for (const width of [1440, 1280, 1200, 1120, 1060]) {
         await size(app, width, 900);
         await wait(300);
         for (const [th, pill] of [[threads.long, IN_HEAD], [threads.short, second]]) {
           const f = await app.run(FIT(pill));
           whole(f, `split ${width} ${state} ${th.label}`, th);
           stands(f, `split ${width} ${state} ${th.label}`, nameW, width);
+          if (running) for (const time of TIMES) {
+            const at = `split ${width} ${th.label}, ${time}`;
+            measured[at] = await app.run(TIMED(pill, time));
+            timed(measured[at], at, th, { drawn: width >= 1200 });
+          }
         }
         if (width === 1200) await shoot(`split-ink-${state}`);
       }
@@ -298,8 +380,12 @@ test("the Agent Managed chip is never cut: the integration's name steps out, the
           const w = await app.run(FIT(who));
           measured[`panel ${at}`] = w;
           whole(w, `panel ${at}`, th);
+          assert.ok(!w.name.seen, `panel ${at}: the integration's name is left out: ${J(w)}`);
+          const b = await app.run(BESIDE(who));
+          measured[`after ${at}`] = b;
+          beside(b, `panel ${at}`);
           // However narrow the panel, the label still says which server: the time beside it takes its own line first.
-          assert.ok(!w.server.cut || w.server.w >= 48, `panel ${at}: the label is readable: ${J(w)}`);
+          assert.ok(!w.server.cut || w.server.w >= LEAST, `panel ${at}: the label is readable: ${J(w)}`);
           await shoot(`task-panel-${v.name}-${mode}-${th === threads.long ? "long" : "short"}`);
           // The value of a field of its own ("Runs on", a task no thread has claimed). No task can be sent to such a
           // server before a thread takes it (it has no place), so the pill just drawn is stood in a field of this panel.
@@ -317,6 +403,74 @@ test("the Agent Managed chip is never cut: the integration's name steps out, the
           whole(f, `field ${at}`, th);
         }
       }
+
+    step("the panel over its widths: no comma, no hole");
+    await view(app, VIEWS[0], "ink");
+    const pillIn = `${panel}?.querySelector('.tkwo .tkcut > .exl-am')`;
+    for (const th of Object.values(threads)) {
+      await go(app, project, { kind: "outcome", id: outcome, item: th.item });
+      await app.until(`${pillIn}?.querySelector('.exl-t')?.textContent === ${J(th.label)}`, 25_000);
+      const seen = [];
+      for (let width = 1700; width >= 610; width -= width > 1200 ? 50 : 15) {
+        await size(app, width, 900);
+        await wait(100);
+        const at = `panel of ${th.label} at ${width}`;
+        const f = await app.run(FIT(pillIn));
+        whole(f, at, th);
+        assert.ok(!f.server.cut || f.server.w >= LEAST, `${at}: the label is readable: ${J(f)}`);
+        const b = await app.run(BESIDE(pillIn));
+        beside(b, at);
+        seen.push(b);
+      }
+      measured[`panel widths ${th.label}`] = seen;
+      assert.ok(seen.at(-1).main <= 340 && seen[0].main >= 1280, `the panes measured: ${seen[0].main} to ${seen.at(-1).main}`);
+      assert.ok(seen.some((b) => b.one), `${th.label}: the time beside the chip somewhere`);
+      // Any other place keeps its comma: the same line, its pill an ordinary one.
+      const comma = await app.run(`(() => {
+        const line = ${pillIn}.closest('.tks'), copy = line.cloneNode(true);
+        copy.querySelector('.exl-am').classList.remove('exl-am');
+        line.after(copy);
+        const c = copy.querySelector('.tk-cm'), said = { words: c.textContent, drawn: c.getClientRects().length > 0 };
+        copy.remove();
+        return said;
+      })()`);
+      assert.ok(comma.drawn && comma.words.trim() === ",", `another place's comma: ${J(comma)}`);
+    }
+
+    step("a task's row hovered and open, and who works on it hovered: the chip told from the row");
+    const hover = async (el) => {
+      const p = await app.run(`(() => { const r = ${el}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p });
+      await wait(350);
+    };
+    const away = () => app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    for (const mode of ["ink", "paper"]) {
+      await view(app, VIEWS[0], mode);
+      await go(app, project, { kind: "outcome", id: outcome });
+      const row = (th) => `[...document.querySelectorAll('.al li')].find((li) => li.querySelector('.l1')?.textContent.includes(${J(th.task)}))?.querySelector('.ar.ot')`;
+      const told = async (what, el) => {
+        const [under, chip] = [await app.run(TONE(el)), await app.run(TONE(`${el}.querySelector('.exl-b')`))];
+        const page = await app.run(TONE(`${el}.closest('.main')`));
+        measured[`${what} ${mode}`] = { page, row: under, chip };
+        assert.ok(under.some((c, i) => c !== page[i]), `${what} ${mode}: the row is filled: ${J({ page, under })}`);
+        assert.ok(under.some((c, i) => Math.abs(c - chip[i]) >= 6), `${what} ${mode}: the chip steps past the row: ${J({ under, chip })}`);
+      };
+      await app.until(`${row(threads.long)}?.querySelector('.exl-b')?.getClientRects().length > 0`, 25_000);
+      await hover(row(threads.long));
+      await told("row hovered", row(threads.long));
+      await shoot(`task-row-hovered-${mode}`);
+      await away();
+      await go(app, project, { kind: "outcome", id: outcome, item: threads.long.item });
+      await app.until(`${row(threads.long)}?.getAttribute('aria-current') === 'true' && ${row(threads.long)}.getClientRects().length > 0`, 25_000);
+      await app.until(`${pillIn}?.querySelector('.exl-t')?.textContent === ${J(threads.long.label)}`, 25_000);
+      await wait(350);
+      await told("row open", row(threads.long));
+      await shoot(`task-row-open-${mode}`);
+      const works = `${pillIn}.closest('.u-row')`;
+      await hover(works);
+      await told("who works on it, hovered", works);
+      await away();
+    }
 
     await view(app, VIEWS[0], "ink");
     await openThread(app, project, threads.long, { running: true });
@@ -338,11 +492,13 @@ test("the Agent Managed chip is never cut: the integration's name steps out, the
         }
       }
 
-    step("forced colors: the chip still whole");
+    step("forced colors: the chip still whole, its edge a line inside it");
     for (const mode of ["ink", "paper"]) {
       await view(app, VIEWS[1], mode, { forced: true });
       await openThread(app, project, threads.long, { running: true });
       whole(await app.run(FIT(IN_HEAD)), `forced ${mode}`, threads.long);
+      const edge = await app.run(`(() => { const s = getComputedStyle(${IN_HEAD}.querySelector('.exl-b')); return [s.outlineStyle, s.outlineWidth, s.outlineOffset]; })()`);
+      assert.deepEqual(edge, ["solid", "1px", "-1px"], `forced ${mode}: the chip has an edge`);
       await shoot(`contrast-tablet-${mode}-long-running`);
     }
   } catch (e) {
