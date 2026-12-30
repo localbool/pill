@@ -6288,7 +6288,7 @@ fn prune_stale_helper(ctx: &mut Ctx, parent: &ThreadId, id: &ThreadId) -> R<()> 
 /// it settled ([`check_settled_helper`]); one that never ran, holding no
 /// claim the hub starts it on, will never run: its parent waits on it no
 /// more ([`helper_cancelled`]).
-fn queue_emptied_at_rest(ctx: &mut Ctx, row: &Thread) -> R<()> {
+pub(crate) fn queue_emptied_at_rest(ctx: &mut Ctx, row: &Thread) -> R<()> {
     if still_to_run(row) || row.state == ThreadState::Archived {
         return Ok(());
     }

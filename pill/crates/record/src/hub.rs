@@ -9960,6 +9960,9 @@ const REVOKED_WHY_CHARS: usize = 240;
 /// item's fence refuses its stale word later), nor one archived or gone,
 /// nor the thread acting itself. Never told across a sealed wall: a thread
 /// that no longer sees the item hears nothing of it.
+///
+/// An opening its first turn failed on before it was handed over is no
+/// such turn, and is taken off its queue first ([`drop_failed_opening`]).
 pub(crate) fn notify_claim_revoked(ctx: &mut Ctx, item: &Item, evicted: &ThreadId, why: &str) -> R<()> {
     if ctx.actor.thread() == Some(evicted) {
         return Ok(());
@@ -9968,11 +9971,49 @@ pub(crate) fn notify_claim_revoked(ctx: &mut Ctx, item: &Item, evicted: &ThreadI
     if thread.state == ThreadState::Archived {
         return Ok(());
     }
-    if !Viewer::thread(ctx, &thread)?.sees_item(ctx, item)? {
+    let (thread, dropped) = drop_failed_opening(ctx, thread)?;
+    tell_claim_revoked(ctx, item, &thread, why)?;
+    if dropped {
+        // Told nothing and with nothing else queued, no turn of it is to
+        // come: a parent that waited on it hears so.
+        let row: Thread = ctx.need(evicted.as_str())?;
+        crate::reduce::run::queue_emptied_at_rest(ctx, &row)?;
+    }
+    Ok(())
+}
+
+/// Why an opening left the queue, on its event ([`drop_failed_opening`]):
+/// it names no item, as the thread may no longer see it.
+const OPENING_REVOKED: &str = "its claim was taken after its first turn failed";
+
+/// `thread`, whose claim was just taken, with the opening its first turn
+/// failed on ([`opening_failed`]) taken off its queue, and whether it was.
+/// Left there, it would run the task taken from it once anything asked for
+/// a turn (a message behind it, its node back, the hub's restart). What
+/// else waits stays, in its order. Kept while the thread holds another open
+/// item's claim. Cancelled, never said to be sent: the runner lets go of the
+/// message it refused and asks for what waits behind it.
+fn drop_failed_opening(ctx: &mut Ctx, mut thread: Thread) -> R<(Thread, bool)> {
+    let Some(at) = thread.queued.iter().position(|m| opening_failed(&thread, m) && matches!(m.by, Actor::Hub) && m.via.is_none()) else {
+        return Ok((thread, false));
+    };
+    if ctx.count(RowKind::Item, crate::store::OPEN_ITEMS_CLAIMED_BY, &[Sql::Text(thread.id.to_string())])? > 0 {
+        return Ok((thread, false));
+    }
+    let opening = thread.queued.remove(at).id;
+    crate::reduce::run::put_queue_changed(ctx, &mut thread)?;
+    ctx.emit(EventKind::ThreadQueuedCancelled, ctx::row_ref(&thread), json!({ "message": opening, "why": OPENING_REVOKED }));
+    Ok((thread, true))
+}
+
+/// Tells `thread` its claim on `item` was taken, where that word reaches a
+/// turn that may act on it ([`notify_claim_revoked`]).
+fn tell_claim_revoked(ctx: &mut Ctx, item: &Item, thread: &Thread, why: &str) -> R<()> {
+    if !Viewer::thread(ctx, thread)?.sees_item(ctx, item)? {
         return Ok(());
     }
-    let reaches = crate::check_in_ops::thread_active_work(ctx, &thread)?.is_some()
-        || thread.queued.iter().any(|m| !m.id.starts_with(crate::reduce::run::FAILED) && waits(&thread, m))
+    let reaches = crate::check_in_ops::thread_active_work(ctx, thread)?.is_some()
+        || thread.queued.iter().any(|m| !m.id.starts_with(crate::reduce::run::FAILED) && waits(thread, m) && !rests_at_failed_opening(thread, m))
         || blocked_by(ctx, &thread.id)?.is_some();
     if !reaches {
         return Ok(());
@@ -9983,7 +10024,7 @@ pub(crate) fn notify_claim_revoked(ctx: &mut Ctx, item: &Item, evicted: &ThreadI
         crate::check_in::cut(&item.title, crate::check_in_ops::TITLE_CHARS),
         crate::check_in::cut(why, REVOKED_WHY_CHARS)
     );
-    queue_told(ctx, evicted, &line)
+    queue_told(ctx, &thread.id, &line)
 }
 
 /// What a thread whose lease lapsed is told, before its item.
@@ -17772,7 +17813,10 @@ fn between_turns(thread: &Thread) -> bool {
 
 /// Whether a thread between turns has its next one coming from its own
 /// queue: judged by the message at its head, the one the runner asks for a
-/// turn with (`Runner::want`), whatever waits behind it. Not one put back
+/// turn with (`Runner::want`), whatever waits behind it. Past an opening
+/// its first turn failed on, which rests with all that waited beside it,
+/// that is the first message queued since
+/// ([`rests_at_failed_opening`]). Not one put back
 /// after its turn failed (`failed-`), as are the words a member's stop
 /// kept, which wait for someone to act; not one left to rest as its wait
 /// for a turn was cancelled, or its turn stopped as it waited
@@ -17780,11 +17824,47 @@ fn between_turns(thread: &Thread) -> bool {
 /// an open ask of its own blocks its turns. A turn cut short otherwise
 /// leaves its queue to run on, so how the last one ended says nothing here.
 fn wakes_by_its_queue(ctx: &Ctx, thread: &Thread) -> R<bool> {
-    let Some(head) = thread.queued.iter().find(|m| waits(thread, m)) else {
+    let Some(head) = thread.queued.iter().find(|m| waits(thread, m) && !rests_at_failed_opening(thread, m)) else {
         return Ok(false);
     };
     let rests = head.id.starts_with(crate::reduce::run::FAILED) || thread.wait_cancelled_at.is_some_and(|at| head.at <= at);
     Ok(!rests && blocked_by(ctx, &thread.id)?.is_none())
+}
+
+/// Whether `message` is the opening the hub set `thread` ([`DISPATCHED`])
+/// whose turn failed before it was handed over: queued still, under its own
+/// id. The check-in calls that claim failed, Hive's to take back
+/// ([`crate::check_in_ops::failed_turn`]). Never said of another message
+/// queued before a turn failed: one behind a message that was handed over
+/// runs next all the same.
+fn opening_failed(thread: &Thread, message: &QueuedMessage) -> bool {
+    message.id.starts_with(DISPATCHED) && waits(thread, message) && crate::check_in_ops::failed_turn(thread).is_some_and(|failed| message.at <= failed.at)
+}
+
+/// Whether `message` rests with the failed opening ([`opening_failed`]) that
+/// heads `thread`'s queue: that opening, or what waited behind it as its
+/// turn failed. One queued since asks for a turn again.
+fn rests_at_failed_opening(thread: &Thread, message: &QueuedMessage) -> bool {
+    crate::check_in_ops::failed_turn(thread).is_some_and(|failed| message.at <= failed.at)
+        && thread.queued.iter().find(|m| waits(thread, m)).is_some_and(|head| opening_failed(thread, head))
+}
+
+/// The opening of a `thread` just started on its item, its first turn still
+/// to come: the task the hub set it ([`DISPATCHED`]) waits in its queue,
+/// and that queue wakes it ([`wakes_by_its_queue`]). Its claim is at work
+/// though no turn runs yet, so Hive neither hands it on nor reclaims it. A
+/// nudge waiting for an idle thread is no such task. Nor is an opening
+/// whose turn failed ([`opening_failed`]), whatever was queued since: the
+/// claim is Hive's to take, and that opening goes with it
+/// ([`drop_failed_opening`]).
+pub(crate) fn opening_comes<'a>(ctx: &Ctx, thread: &'a Thread) -> R<Option<&'a QueuedMessage>> {
+    if !between_turns(thread) {
+        return Ok(None);
+    }
+    let Some(opening) = thread.queued.iter().find(|m| waits(thread, m) && m.id.starts_with(DISPATCHED) && !opening_failed(thread, m)) else {
+        return Ok(None);
+    };
+    Ok(wakes_by_its_queue(ctx, thread)?.then_some(opening))
 }
 
 /// How often the two reads `#31673` stalled on ran on this test's thread:
@@ -20795,6 +20875,83 @@ mod writer_stall_plan_tests {
                 })
                 .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod failed_opening_tests {
+    //! One rule says whether a queue wakes its thread
+    //! ([`super::wakes_by_its_queue`]), read alike by its role's room, by
+    //! whether a turn comes and by the guard of a claim just made: an
+    //! opening whose turn failed before it was handed over rests, and a
+    //! message queued since wakes it again.
+
+    use pill_proto::command::{Command, Envelope};
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{claimed_active_in_role, opening_comes, turn_comes, wakes_by_its_queue};
+    use crate::{RecordStore, SqliteStore};
+
+    const FAILED_AT: Millis = 1_000;
+
+    fn message(id: &str, at: Millis) -> QueuedMessage {
+        serde_json::from_value(json!({ "id": id, "text": "Words", "by": Actor::Hub, "at": at })).unwrap()
+    }
+
+    #[test]
+    fn a_failed_opening_rests_until_something_is_queued_since() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1).unwrap() };
+        let mut sent = 0;
+        let mut send = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| -> String {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            match store.apply(&Envelope::new(format!("c{sent}"), actor.clone(), command), 1).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => row.id,
+                Output::Filed { item, .. } => item.to_string(),
+                _ => String::new(),
+            }
+        };
+        let project = send(&mut store, &member, "project.create", json!({ "name": "Spring launch" }));
+        let outcome = send(&mut store, &member, "outcome.create", json!({ "project": project, "title": "The launch" }));
+        // A member's thread, not a worker the hub started: one of those keeps
+        // its room while its failed claim lasts, whatever its queue says
+        // (`starting_worker`), so it would not show what the queue counts for.
+        let thread: ThreadId = send(&mut store, &member, "thread.create", json!({ "project": project, "title": "Worker" })).parse().unwrap();
+        let item = send(&mut store, &member, "item.file", json!({ "outcome": outcome, "title": "Print the flyers", "closes_on": { "kind": "manual" }, "auto_dispatch": false }));
+        send(&mut store, &Actor::Thread { thread: thread.clone() }, "item.claim", json!({ "item": item, "lease": 60_000 }));
+
+        let opening = || message("dispatch:a", 10);
+        // What waits, whether the last turn failed; then whether the queue
+        // wakes the thread, and whether its opening is what comes.
+        let cases = [
+            ("a fresh dispatch", false, vec![opening()], true, true),
+            ("its first turn failed", true, vec![opening()], false, false),
+            ("failed in the moment it was queued", true, vec![message("dispatch:a", FAILED_AT)], false, false),
+            ("what waited beside it rests too", true, vec![opening(), message("m1", 20)], false, false),
+            ("a message queued since", true, vec![opening(), message("m1", FAILED_AT + 1)], true, false),
+            ("behind an opening handed over, what waited runs", true, vec![message("m1", 20)], true, false),
+            ("behind a message put back, nothing does", true, vec![message("failed-1", FAILED_AT), message("m1", FAILED_AT + 1)], false, false),
+        ];
+        store
+            .in_test_ctx(member, |ctx| {
+                let role: Role = ctx.list::<Role>("1 = 1", &[])?.into_iter().next().expect("a role");
+                for (what, failed, queued, wakes, opens) in cases {
+                    let mut row: Thread = ctx.need(thread.as_str())?;
+                    row.role = Some(role.id.clone());
+                    row.state = ThreadState::Warm;
+                    row.last_turn = failed.then(|| serde_json::from_value(json!({ "turn": "trn_01JD0000000000000000000001", "how": "failed", "at": FAILED_AT })).unwrap());
+                    row.queued = queued;
+                    ctx.put(&mut row)?;
+                    assert_eq!(wakes_by_its_queue(ctx, &row)?, wakes, "{what}: its queue wakes it");
+                    assert_eq!(turn_comes(ctx, &row)?, wakes, "{what}: a turn comes");
+                    assert_eq!(claimed_active_in_role(ctx, &role)?, i64::from(wakes), "{what}: it takes a slot");
+                    assert_eq!(opening_comes(ctx, &row)?.is_some(), opens, "{what}: its opening comes");
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }
 
