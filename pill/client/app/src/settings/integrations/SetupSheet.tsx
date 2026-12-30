@@ -2102,8 +2102,9 @@ function Frame(props: FrameProps): JSX.Element {
   /** A browser chosen: the other body where it is the other backend's, the machine and the level carried there. */
   const choosePick = (id: string, tell = true) => {
     if (!uni) return;
-    // Another browser lets the last one's Try again go: it would finish that one, not pair this one (#81406).
-    if (id !== pickNow()) setProxyRetry(null);
+    // Another browser lets the last one's failure go, its note and its Try again alike: that would finish the last one,
+    // not pair this one (#81406, #88635). Never a pairing under way, whose poll names the browser that answered.
+    if (id !== pickNow() && (stage() === "failed" || stage() === "expired")) to("idle");
     uni.choose(id, { node: host(), level: level() });
     if (tell) say(browserChoicesHere().find((o) => o.id === id)?.name ?? "");
   };

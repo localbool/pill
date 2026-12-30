@@ -3848,13 +3848,17 @@ test("#81406: Your Browser's Off refused for Chrome: Edge chosen, the foot offer
       await r.settle();
       assert.equal(r.sheet.stage(), "failed");
       assert.deepEqual(foot(), ["Try again"]);
+      const note = r.sheet.why();
+      assert.ok(note);
       r.sheet.picking().onChange("chrome");
       await r.settle();
       assert.deepEqual(foot(), ["Try again"], "the browser it is for");
+      assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["failed", note], "and why it did not save");
       r.sheet.picking().onChange("edge");
       await r.settle();
       assert.equal(r.sheet.picking().value, "edge");
       assert.deepEqual(foot(), ["Continue"]);
+      assert.deepEqual([r.sheet.stage(), r.sheet.why()], ["idle", ""], "the note goes with its Try again (#88635)");
       r.seen.find((s) => s.kids[0] === "Continue").p.onClick();
       assert.deepEqual(went, ["edge"]);
       assert.equal(callsOf("updateConnection").length, 1, "Chrome's Off is not sent again");

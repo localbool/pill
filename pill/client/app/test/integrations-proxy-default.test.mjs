@@ -525,8 +525,9 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
     madeSays: (m) => ({ lead: "Connected as ", who: m.account }),
   };
   const body = `
-    let gen = 0, stage = "working", retry = null, made = null;
-    const to = (s) => { gen++; if (s !== "done") ends.reopen(); stage = s; };
+    let gen = 0, at = "working", why = "", retry = null, made = null;
+    const stage = () => at;
+    const to = (s, w = "") => { gen++; if (s !== "done") ends.reopen(); if (s === "working" || s === "idle") retry = null; at = s; why = w; };
     const setProxyRetry = (m) => { retry = m; };
     const setMade = (m) => { made = m; };
     const say = (t) => log.push(t);
@@ -534,7 +535,7 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
     const uni = { choose: (id) => { picked = id; } };
     const [pickNow, host, browserChoicesHere] = [() => picked, () => "nod_a", () => [{ id: "chrome", name: "Chrome" }, { id: "edge", name: "Edge" }]];
     ${js}
-    return { finish, to, pick: choosePick, picked: pickNow, at: () => ({ stage, retry, made }) };`;
+    return { finish, to, pick: choosePick, picked: pickNow, at: () => ({ stage: at, retry, made }), why: () => why };`;
   return { ends, log, ...new Function(...Object.keys(deps), body)(...Object.values(deps)) };
 }
 const SIGNED_IN = { connection: "icn_new", profile: "ipr_new", account: "sam@northfield.example" };
@@ -575,7 +576,7 @@ test("#81406: an Off refused for Chrome, then Edge chosen: Chrome's Try again go
   assert.deepEqual(s.at(), { stage: "failed", retry: SIGNED_IN, made: null }, "the browser it is for, pressed again");
   s.pick("edge");
   assert.equal(s.picked(), "edge");
-  assert.deepEqual(s.at(), { stage: "failed", retry: null, made: null });
+  assert.deepEqual(s.at(), { stage: "idle", retry: null, made: null });
   // Back on Chrome: Continue pairs it from where it stands (integrations-wave-b-setup.test.mjs), never an old Try again.
   s.pick("chrome");
   assert.equal(s.at().retry, null);
@@ -585,6 +586,25 @@ test("#81406: an Off refused for Chrome, then Edge chosen: Chrome's Try again go
   const edge = { ...SIGNED_IN, account: "Edge on Studio" };
   await s.finish(edge);
   assert.deepEqual(s.at(), { stage: "failed", retry: edge, made: null });
+});
+
+test("#88635: an Off refused for Chrome, then Edge chosen: the note that says Try again goes with it; a pairing under way is left alone", async () => {
+  const s = await realFinish({ update: async () => ({ ok: false, reason: "busy" }) });
+  await s.finish(SIGNED_IN);
+  const note = s.why();
+  assert.equal(note, "busy", "why it did not save");
+  s.pick("chrome");
+  assert.deepEqual([s.at().stage, s.why()], ["failed", note], "the browser it is for, pressed again");
+  s.pick("edge");
+  assert.deepEqual([s.at().stage, s.why()], ["idle", ""]);
+  // A code that ran out is let go the same way.
+  s.to("expired", "It ran out.");
+  s.pick("chrome");
+  assert.deepEqual([s.at().stage, s.why()], ["idle", ""]);
+  // While pairing, the poll names the browser that answered: the try goes on.
+  s.to("working");
+  s.pick("edge");
+  assert.deepEqual([s.at().stage, s.picked()], ["working", "edge"]);
 });
 
 test("Dia allowed again after its Mac was renamed: still titled Dia, never by the Mac's old name", async () => {
