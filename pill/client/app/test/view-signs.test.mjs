@@ -18,8 +18,8 @@ const ARROWS = "←→↔↗";
 const chars = (s) => new Set([...s].map((c) => c.codePointAt(0)));
 
 /** The code points a WOFF2 file draws: its `cmap`, formats 4 and 12 (WOFF2 stores that table as it is). */
-function drawn(file) {
-  const b = readFileSync(join(APP, "public", file));
+const drawn = (file) => drawnIn(readFileSync(join(APP, "public", file)));
+function drawnIn(b) {
   assert.equal(b.toString("latin1", 0, 4), "wOF2");
   let at = 48;
   const base128 = () => { for (let v = 0; ; ) { const x = b[at++]; v = v * 128 + (x & 127); if (x < 128) return v; } };
@@ -93,6 +93,41 @@ test("a terminal is measured as its letters come and again as its arrows do: xte
   const view = readFileSync(join(APP, "src/terminal/TerminalView.tsx"), "utf8");
   assert.match(view, /document\.fonts\?\.check\?\.\(face, "0→"\)/);
   assert.match(view, /for \(const c of \["0", "0→"\]\) void document\.fonts\?\.load\?\.\(face, c\)\.then\(again, /);
+});
+
+test("the chevrons' face: `‹` and `›` alone, in the kit itself, and only its buttons and row ends ask for it", async () => {
+  const kit = readFileSync(join(APP, "src/sidebar-pages/kit.css"), "utf8").replace(/\/\*[^]*?\*\//g, "");
+  const faces = [...kit.matchAll(/@font-face \{([^}]*)\}/g)].map((m) => m[1]);
+  assert.equal(faces.length, 1);
+  const [, b64] = /font-family: "Pill Chevrons"; src: url\(data:font\/woff2;base64,([\w+/=]+)\)/.exec(faces[0]);
+  const file = Buffer.from(b64, "base64");
+  assert.ok(file.length <= 1024, `${file.length} bytes`);
+  assert.equal(createHash("sha256").update(file).digest("hex"), "b46ebf886b1bddb2a1548a3db728fb89e0d3788fa194084c580de8b875ecf1f1");
+  assert.deepEqual(drawnIn(file), chars("‹›"));
+  assert.deepEqual(rangeOf(/unicode-range: ([^;]+);/.exec(faces[0])[1]), chars("‹›"), "with a space in its range it would be the face a line is measured by");
+  // In words the two are quotation marks (French, German): the words' own faces draw them, under their own names.
+  const { FACES } = await load("views/fonts");
+  assert.ok(FACES.every((f) => f.family !== "Pill Chevrons"));
+  assert.deepEqual(FACES.filter((f) => drawn(f.file).has(0x2039)).map((f) => f.file), ["/fonts/InstrumentSans-latin.woff2", "/fonts/JetBrainsMono-latin.woff2"]);
+  const rules = [...kit.matchAll(/([^{}]+)\{([^{}]*"Pill Chevrons"[^{}]*)\}/g)].map((m) => m[1].trim()).filter((s) => s !== "@font-face");
+  assert.deepEqual(rules, [".u-btn", ':where(.u-insp-link > :last-child, [class$="-chev"], [class$="-link-c"], .sv-irow-v > :last-child, .sh-tray-c)']);
+});
+
+test("every back and row chevron a stock View types stands where the kit draws it as one", () => {
+  // How many there are is not said: a View may draw Pill's icon in its place.
+  const left = [];
+  for (const niche of readdirSync(STOCK)) for (const slug of readdirSync(join(STOCK, niche))) {
+    const text = readFileSync(join(STOCK, niche, slug, "index.html"), "utf8").replace(/\\u(2039|203a)/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+    for (const m of text.matchAll(/‹/g)) if (!/button\("$/.test(text.slice(0, m.index))) left.push(`${niche}/${slug}: ${text.slice(m.index - 60, m.index + 20)}`);
+    for (const m of text.matchAll(/›/g)) {
+      const before = text.slice(0, m.index), line = before.slice(before.lastIndexOf("\n") + 1);
+      // A path in a sentence ("View menu › Data sources") is words.
+      if (/View menu $|Data sources $/.test(before)) continue;
+      const inLink = /u-insp-link|sv-irow-v|add\("(?:Discussion|Outcome)"/.test(text.slice(Math.max(0, m.index - 900), m.index));
+      if (!/button\("$/.test(before) && !/"[\w-]*(?:-chev|-link-c|sh-tray-c)", "$/.test(line) && !inLink) left.push(`${niche}/${slug}: ${text.slice(m.index - 60, m.index + 20)}`);
+    }
+  }
+  assert.deepEqual(left, []);
 });
 
 test("the icons the signs were cut from are the icons Pill draws", () => {

@@ -48,7 +48,7 @@ window.mount = (html, theme, kit = 3, fontCss = "") => {
   window.m = sp.mountPage({
     parent: box, html, kitCss: sp.kitCss, fontCss, kit, theme, title: "View",
     host: {
-      menu: (items) => (app.asked.push(["menu", items]), new Promise((ok) => (app.menu = ok))),
+      menu: (items, anchor) => (app.asked.push(["menu", items]), (app.under = anchor ?? null), new Promise((ok) => (app.menu = ok))),
       open: (t) => (app.asked.push(["open", t]), null),
       discuss: (b) => (app.asked.push(["discuss", b]), null),
       data: { subscribe: (c, q, emit, fail) => { const f = { c, q, emit, fail, on: true }; app.feeds.push(f); return () => { f.on = false; }; } },
@@ -816,6 +816,114 @@ test("a button to a finger: its words stay inside its pill however little room t
     assert.deepEqual([m.out, m.over], [[], []], name);
     for (const [w, h] of m.dots) assert.ok(w >= 44 && h >= 44, `${name}: ⋯ is ${w} by ${h}`);
   }
+});
+
+test("a finger's button is 44px tall whatever height its View gave it for a mouse, and to a mouse it keeps that height", async (t) => {
+  const page = `<style>.v .u-btn.v-add { min-height: 28px; margin: -6px -12px -6px 0; }</style><main class="u-page v"><div class="u-insp-sec-h"><span class="u-insp-lab">Follow-up questions</span><button class="u-btn quiet v-add">Add</button></div></main>`;
+  const height = (v) => v.run(() => document.querySelector(".v-add").getBoundingClientRect().height);
+  assert.equal(await height(await view(t, page, "")), 28, "a mouse");
+  assert.equal(await height(await view(t, page, "", { theme: { ...DESK, pointer: "coarse" }, width: 834, height: 1194 })), 44, "a tablet");
+  assert.equal(await height(await view(t, page, "", { theme: PHONE, width: 390, height: 844 })), 44, "a phone");
+});
+
+test("a button pressed is a tone past the same button pointed at, of every kind, on the page and on a panel; one that is off is not", async (t) => {
+  const KINDS = ["", "quiet", "soft", "line", "danger"];
+  const one = (c, id, more = "") => `<button class="${c}" id="${id}" ${more}>State</button>`;
+  const row = (at) => KINDS.map((k) => one(`u-btn ${k}`, `${at}-${k || "plain"}`)).join("");
+  const page = `<main class="u-page"><div>${row("page")}${one("u-ib", "page-ib", 'aria-label="More"')}</div><div class="u-panel">${row("panel")}</div>${one("u-btn quiet", "off", 'aria-disabled="true"')}</main>`;
+  for (const [name, theme, context] of [["dark", DESK, {}], ["light", { ...DESK, mode: "light" }, {}], ["High Contrast", DESK, { forcedColors: "active" }]]) {
+    const v = await view(t, page, "", { theme, context });
+    const tone = (id) => v.run((i) => getComputedStyle(document.getElementById(i)).backgroundColor, id);
+    const at = async (id) => {
+      const b = v.page.frameLocator("iframe").locator(`#${id}`);
+      await v.page.mouse.move(2, 2);
+      await wait(200);
+      const rest = await tone(id);
+      await b.hover();
+      await wait(200);
+      const hover = await tone(id);
+      await v.page.mouse.down();
+      await wait(200);
+      const press = await tone(id);
+      await v.page.mouse.up();
+      return { rest, hover, press };
+    };
+    const forced = name === "High Contrast";
+    // An icon button there is the system's own colour throughout.
+    for (const id of [...["page", "panel"].flatMap((p) => KINDS.map((k) => `${p}-${k || "plain"}`)), ...(forced ? [] : ["page-ib"])]) {
+      const m = await at(id);
+      if (!forced) assert.equal(new Set(Object.values(m)).size, 3, `${name} ${id}: ${JSON.stringify(m)}`);
+      else assert.notEqual(m.press, m.hover, `${name} ${id}: ${JSON.stringify(m)}`);
+    }
+    const off = await at("off");
+    assert.equal(off.press, off.hover, `${name}, off`);
+  }
+});
+
+test("pill.menu with no anchor opens under what was pressed for it: its button, or the point where none stands; never without a press", async (t) => {
+  const page = `<main class="u-page"><div style="display:flex;gap:40px"><button class="u-btn quiet" id="b"><span id="in">State ▾</span></button><button class="u-btn" id="late">Later</button><button class="u-btn" id="sheet">Sheet</button><button class="u-btn" id="gone">Gone</button></div><div id="day" style="height:200px">12</div><div id="row" tabindex="0">Row</div></main>`;
+  const script = `const items = [{ id: "a", label: "A" }];
+    $("b").addEventListener("click", () => pill.menu(items));
+    $("late").addEventListener("click", () => setTimeout(() => pill.menu({ items }), 300));
+    $("sheet").addEventListener("click", () => pill.menu({ items, anchor: null }));
+    $("gone").addEventListener("click", (e) => { e.currentTarget.style.display = "none"; pill.menu(items); });
+    $("day").addEventListener("click", () => pill.menu(items));
+    $("day").addEventListener("contextmenu", (e) => { e.preventDefault(); pill.menu(items); });
+    $("row").addEventListener("keydown", (e) => e.key === "m" && pill.menu(items));
+    window.ask = () => pill.menu(items);`;
+  for (const kit of [2, 3]) {
+    const v = await view(t, page, script, { kit });
+    const at = v.page.frameLocator("iframe");
+    const box = (id) => v.run((i) => { const r = document.getElementById(i).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; }, id);
+    const under = async (what, act) => {
+      const n = await v.app(() => window.app.asked.length);
+      await act();
+      await v.page.waitForFunction((k) => window.app.asked.length > k, n, { timeout: 5_000 });
+      const got = await v.app(() => [window.app.asked.at(-1), window.app.under]);
+      assert.deepEqual(got[0], ["menu", [{ id: "a", label: "A" }]], what);
+      await v.app(() => window.app.menu(null));
+      return got[1];
+    };
+    assert.equal(await under("nothing pressed yet", () => v.run(() => void window.ask())), null);
+    assert.deepEqual(await under("its button", () => at.locator("#in").click()), await box("b"));
+    assert.deepEqual(await under("a View that took its time", () => at.locator("#late").click()), await box("late"));
+    assert.equal(await under("a View that says there is none", () => at.locator("#sheet").click()), null);
+    for (const key of ["Enter", "Space"]) {
+      await v.run(() => document.getElementById("b").focus());
+      assert.deepEqual(await under(key, () => v.key(key)), await box("b"), `kit ${kit}, ${key}`);
+    }
+    const day = await box("day");
+    const spot = { x: 60, y: 90 };
+    for (const button of ["left", "right"]) {
+      const p = await under(`${button} on a day`, () => at.locator("#day").click({ position: spot, button }));
+      assert.ok(Math.abs(p.x - day.x - spot.x) <= 1 && Math.abs(p.y - day.y - spot.y) <= 1 && p.w === 0 && p.h === 0, JSON.stringify(p));
+    }
+    const was = await box("gone");
+    const p = await under("a button gone by then", () => at.locator("#gone").click());
+    assert.ok(p.w === 0 && p.x > was.x && p.x < was.x + was.w && p.y > was.y && p.y < was.y + was.h, JSON.stringify(p));
+    await v.run(() => document.getElementById("row").focus());
+    assert.equal(await under("a key on no control", () => v.key("m")), null);
+  }
+});
+
+test("`‹` and `›` are Pill's chevron on a button and at a row's end, and quotation marks in words", async (t) => {
+  const page = `<main class="u-page"><button class="u-btn quiet" id="back">‹ All deals</button><p id="prose">Il a dit ‹ non › et ›ja‹</p>
+    <button class="u-insp-link" type="button"><span>Outcome</span><span id="title">Lire ‹ Le Monde ›</span><span id="end">›</span></button><ul class="u-list"><li class="u-row"><span class="u-grow">Row</span><span class="v-chev" id="chev">›</span></li></ul></main>`;
+  const v = await view(t, page, "", { fonts: FONTS });
+  await v.run(async () => (await document.fonts.load('500 13px "Pill Chevrons"', "‹›"), await document.fonts.ready, true));
+  // Told by what is drawn: Pill's own chevron or the words' quotation mark, each in the same room, so a View laid out round
+  // the one never moves with the other. (WebKit's glyph boxes and a character's own rectangle are not its ink.)
+  const at = await v.run(() => {
+    const c = Object.assign(document.createElement("canvas"), { width: 200, height: 260 }), g = c.getContext("2d", { willReadFrequently: true });
+    const family = (id) => getComputedStyle(document.getElementById(id)).fontFamily;
+    const draw = (char, fonts) => { g.clearRect(0, 0, 200, 260); g.font = `400 200px ${fonts}`; g.fillText(char, 40, 200); return { ink: g.getImageData(0, 0, 200, 260).data.filter((_, i) => i % 4 === 3), room: g.measureText(char).width / 200 }; };
+    const off = (a, b) => a.reduce((n, v, i) => n + (Math.abs(v - b[i]) > 64 ? 1 : 0), 0);
+    const one = (id, char) => { const is = draw(char, family(id)), own = draw(char, '"Pill Chevrons"'), words = draw(char, family("prose")); return { chevron: off(is.ink, own.ink), quotation: off(is.ink, words.ink), wider: is.room - words.room }; };
+    return { back: one("back", "‹"), end: one("end", "›"), chev: one("chev", "›"), prose: one("prose", "‹"), title: one("title", "›") };
+  });
+  const said = JSON.stringify(at);
+  for (const k of ["back", "end", "chev"]) assert.ok(at[k].chevron < 50 && at[k].quotation > 1000 && Math.abs(at[k].wider) <= 0.01, `${k}: ${said}`);
+  for (const k of ["prose", "title"]) assert.ok(at[k].quotation < 50 && at[k].chevron > 1000, `${k}: ${said}`);
 });
 
 test("a composer in a panel has no box of its own, at rest, pointed at or in focus; one outside it, and kit 2's, keep theirs", async (t) => {
