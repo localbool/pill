@@ -3075,11 +3075,11 @@ pub(crate) fn orphan_refusal(
     let mut by = Vec::new();
     for (asking, row) in &active {
         let Some(asked) = &row.sandbox else { continue };
-        // On this provider: placed there, or, placed nowhere yet, naming it
-        // or none.
+        // On this provider: placed there, or, placed nowhere yet, one it
+        // may run on as asked.
         let here = match &row.placement {
             Some(p) => &p.provider == provider,
-            None => asked.provider.as_ref().is_none_or(|named| named == provider),
+            None => asked.allows_provider(provider),
         };
         if here && (asked.sandbox.as_deref() == Some(sandbox) || row.sandbox_id.as_deref() == Some(sandbox)) {
             by.push((row.id.as_str(), Some(&row.thread)));

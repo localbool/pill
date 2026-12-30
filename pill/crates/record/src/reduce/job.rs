@@ -2317,11 +2317,11 @@ pub(crate) fn sandbox_jobs_active_in(conn: &rusqlite::Connection, provider: &San
 }
 
 /// Whether `job` runs on `provider`: placed there, or, still queued and
-/// placed nowhere, naming it or none.
+/// placed nowhere, one it may run on as asked ([`JobSandbox::allows_provider`]).
 pub(crate) fn job_on_provider(job: &Job, provider: &SandboxProviderId) -> bool {
     match &job.placement {
         Some(p) => &p.provider == provider,
-        None => job.sandbox.as_ref().is_none_or(|s| s.provider.as_ref().is_none_or(|named| named == provider)),
+        None => job.sandbox.as_ref().is_none_or(|s| s.allows_provider(provider)),
     }
 }
 
@@ -2905,6 +2905,31 @@ mod tests {
         apply(&mut store, member, Command::ReachSet(ReachSet { target: ReachTarget::SandboxProvider { provider }, reach: Some(Reach::nowhere()), force: true, inherit: false }));
         assert_eq!(first(&mut store, again()), "Runs in the sandbox sb-9, already running");
         assert_eq!(first(&mut store, JobSandbox::default()), "Runs in a new sandbox");
+    }
+
+    /// A job held to its `providers`, placed nowhere yet, may be on any of
+    /// those and no other; once placed, it is on that one alone.
+    #[test]
+    fn a_sandbox_job_held_to_its_providers_is_on_no_other() {
+        use super::job_on_provider;
+        use pill_proto::command::{JobStart, SandboxProviderAdd};
+        use pill_proto::sandbox_jobs::{JobPlacement, PlacementReason};
+        let (mut store, thread, owner) = owned_store_with_thread("/srv/work/app", &[]);
+        let member = Actor::Member { member: owner };
+        for (n, name) in ["One", "Two", "Three"].into_iter().enumerate() {
+            let add = SandboxProviderAdd { kind: SandboxKind::Custom, plugin: format!("/opt/lab-{n}"), name: Some(name.into()), credential: None, fields: Some(SandboxFields::default()), key: None, setup_url: None, tier: None, use_for_heavy_jobs: true, capabilities: None };
+            store.apply(&Envelope::new(format!("p{n}"), member.clone(), Command::SandboxProviderAdd(add)), 1_000).unwrap();
+        }
+        let [one, two, three] = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect::<Vec<_>>().try_into().unwrap();
+        let sandbox = JobSandbox { providers: Some(vec![three.clone(), one.clone()]), ..JobSandbox::default() };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "cargo test".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false };
+        let Output::Created { row } = store.apply(&Envelope::new(String::from("j1"), member, Command::JobStart(start)), 1_000).unwrap().output else { panic!("no job was made") };
+        let mut job = store.find::<Job>(&row.id).unwrap().unwrap();
+        assert!(job.placement.is_none(), "{job:?}");
+        let on = |job: &Job| [&one, &two, &three].map(|id| job_on_provider(job, id));
+        assert_eq!(on(&job), [true, false, true]);
+        job.placement = Some(JobPlacement { provider: three.clone(), reason: PlacementReason::Primary });
+        assert_eq!(on(&job), [false, false, true]);
     }
 
     /// `node` and a top-level `folder` beside `sandbox` are refused, each

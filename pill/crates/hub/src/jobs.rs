@@ -568,7 +568,7 @@ impl Keeps {
         let placement = pill_proto::SandboxProviderId::parse(provider).ok().filter(|_| elsewhere).map(|provider| {
             // Why it went there is not noted: as its order, and where it was
             // before, say it now.
-            let first = providers.iter().find(|p| p.use_for_heavy_jobs).is_some_and(|p| p.id == provider);
+            let first = asked.providers.as_deref().and_then(|listed| listed.first()).or_else(|| providers.iter().find(|p| p.use_for_heavy_jobs).map(|p| &p.id)) == Some(&provider);
             let reason = match (asked.provider.is_some() || asked.sandbox.is_some(), &row.placement) {
                 (true, _) => PlacementReason::Pinned,
                 (false, Some(_)) => PlacementReason::Failover,
@@ -16538,6 +16538,96 @@ esac
         assert!(text.contains("sandbox: Secondary is paused by its operator (provider_paused: create: secondary is paused); waiting for another provider\n"), "{text}");
         assert!(text.contains("sandbox: on Tertiary (overflow)\n") && text.contains("ran\n"), "{text}");
         assert_eq!((creates(&primary), creates(&secondary), lines(&tertiary.join("made")).len()), (1, 0, 1), "{text}");
+    }
+
+    /// A job held to its `providers` runs on those alone, in its order, each
+    /// one's own overflow policy and routing holding as for any heavy job
+    /// (no pin): past one paused and one full, never on one that takes no
+    /// overflow, on the next that does; that one full too, it waits, never
+    /// on an idle one it does not list, the workspace's first though it is.
+    /// With `overflow: false` it fails over past the paused one and waits
+    /// for the full one. One kept to pinned jobs is gone by.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_held_to_its_providers_waits_for_them_and_never_spills_past_them() {
+        use pill_proto::sandbox_jobs::PlacementReason;
+        let mut w = World::new("providers-held").await;
+        let named = [("Cloud", "cloud-secret"), ("Reserved", "reserved-secret"), ("Last", "last-secret"), ("Full", "full-secret"), ("Paused", "paused-secret")];
+        let (jobs, [cloud, reserved, last, full, paused], _) = w.providers_pausing(named, test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY), crate::sandboxes::PROVIDER_PAUSE_TTL).await;
+        let (cloud_id, reserved_id, last_id, full_id, paused_id) = (w.provider_id("Cloud").await, w.provider_id("Reserved").await, w.provider_id("Last").await, w.provider_id("Full").await, w.provider_id("Paused").await);
+        for args in [json!({ "provider": full_id, "max_jobs": 1 }), json!({ "provider": reserved_id, "overflow": "never" }), json!({ "provider": last_id, "max_jobs": 1, "overflow": "when_full" })] {
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": args })).unwrap();
+            assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        }
+        jobs.sandboxes.get().unwrap().sandboxes.note_provider_paused(&paused_id, "provider_paused: create: paused by its operator");
+        let (full_gate, last_gate) = (w.dir.join("full-gate"), w.dir.join("last-gate"));
+        std::fs::write(&full_gate, "").unwrap();
+        std::fs::write(&last_gate, "").unwrap();
+        let holds_full = w.sandbox_job(&held_while(&full_gate), json!({ "provider": full_id, "upload": false })).await;
+        jobs.start(holds_full.clone()).await;
+        until_state(&w, &holds_full, JobState::Running).await;
+        let listed = json!([paused_id, full_id, reserved_id, last_id]);
+
+        // Full is full and Reserved takes no overflow: on to Last.
+        let first = w.sandbox_job(&held_while(&last_gate), json!({ "providers": listed, "upload": false })).await;
+        jobs.start(first.clone()).await;
+        until_state(&w, &first, JobState::Running).await;
+        assert!(all_text(&jobs, &first).contains("sandbox: on Last (overflow)\n"), "{}", all_text(&jobs, &first));
+
+        // Last is full too: it waits, though Cloud and Reserved are idle.
+        let waits = w.sandbox_job("echo ran", json!({ "providers": listed, "upload": false })).await;
+        jobs.start(waits.clone()).await;
+        until("it waits in line", || all_text(&jobs, &waits).contains("waiting for a free slot")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(w.row(&waits).await.state, JobState::Queued, "{}", all_text(&jobs, &waits));
+        std::fs::remove_file(&last_gate).unwrap();
+        let row = w.ended(&waits).await;
+        let text = all_text(&jobs, &waits);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert!(text.contains("sandbox: on Last (overflow)\n"), "{text}");
+        assert_eq!(w.ended(&first).await.state, JobState::Done);
+
+        // Told not to overflow: past the paused one, it waits for Full with
+        // Last idle.
+        let stays = w.sandbox_job("echo ran", json!({ "providers": listed, "overflow": false, "upload": false })).await;
+        jobs.start(stays.clone()).await;
+        until("it waits for Full", || all_text(&jobs, &stays).contains("waiting for a free slot (Full runs 1 jobs at once")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(w.row(&stays).await.state, JobState::Queued, "{}", all_text(&jobs, &stays));
+        std::fs::remove_file(&full_gate).unwrap();
+        let row = w.ended(&stays).await;
+        let text = all_text(&jobs, &stays);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        assert!(text.contains("sandbox: on Full (failover)\n"), "{text}");
+
+        // Nothing but what its list and their policies allow was ever asked.
+        assert!(lines(&cloud.join("calls")).is_empty(), "never listed: {:?}", lines(&cloud.join("calls")));
+        assert_eq!((creates(&paused), creates(&reserved), creates(&full), creates(&last)), (0, 0, 2, 2));
+
+        // As anywhere, `never` still takes a job that has it first.
+        let own = w.sandbox_job("echo ran", json!({ "providers": [reserved_id, last_id], "upload": false })).await;
+        jobs.start(own.clone()).await;
+        assert_eq!(w.ended(&own).await.state, JobState::Done);
+        assert!(all_text(&jobs, &own).contains("sandbox: on Reserved (primary)\n"), "{}", all_text(&jobs, &own));
+
+        // Listed is not named: kept to pinned jobs, it is gone by.
+        let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": reserved_id, "routing": "pinned_only" } })).unwrap();
+        assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        let past = w.sandbox_job("echo ran", json!({ "providers": [reserved_id, last_id], "upload": false })).await;
+        jobs.start(past.clone()).await;
+        assert_eq!(w.ended(&past).await.state, JobState::Done);
+        assert!(all_text(&jobs, &past).contains("sandbox: on Last ("), "{}", all_text(&jobs, &past));
+        assert_eq!((creates(&reserved), creates(&last)), (1, 3));
+
+        // Told again after a rollback, its first is the first it lists,
+        // never the workspace's.
+        let providers = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers)).await.unwrap();
+        let mut row = w.row(&waits).await;
+        row.placement = None;
+        let held = row.sandbox.clone().unwrap();
+        let reason = |asked: &JobSandbox, on: &pill_proto::SandboxProviderId| Keeps::missing(&row, asked, on.as_str(), None, &providers).placement.unwrap().reason;
+        assert_eq!((reason(&held, &paused_id), reason(&held, &last_id)), (PlacementReason::Primary, PlacementReason::Overflow));
+        assert_eq!((reason(&JobSandbox::default(), &cloud_id), reason(&JobSandbox::default(), &paused_id)), (PlacementReason::Primary, PlacementReason::Overflow));
     }
 
     /// Three providers at `pace`, Tertiary's one slot held until the gate

@@ -1288,7 +1288,7 @@ const JOB_START_UNOFFERED: &[&str] = &["id", crate::tools::IDEMPOTENCY_KEY];
 const JOB_START_HUB_KEYS: &[&str] = &["wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// `sandbox`'s keys: [`pill_proto::sandbox_jobs::JobSandbox`]'s.
 const JOB_SANDBOX_KEYS: &[&str] = &[
-    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
+    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "providers", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
 ];
 /// `sandbox.pull`'s keys: [`pill_proto::sandbox_jobs::JobPull`]'s.
 const JOB_PULL_KEYS: &[&str] = &["paths", "to"];
@@ -3409,6 +3409,7 @@ mod tests {
             ("image", json!("ubuntu")),
             ("upload", json!(false)),
             ("provider", json!("boat")),
+            ("providers", json!(["boat"])),
             ("force", json!(true)),
             ("reuse_verified", json!(false)),
             ("os", json!("macos")),
@@ -3602,6 +3603,8 @@ mod tests {
             json!({ "command": "make", "thread": thread, "sandbox": { "timeout_s": null, "pull": null } }),
             json!({ "command": "make", "thread": thread, "sandbox": { "keep": true, "ttl_s": 7200, "snapshots": false } }),
             json!({ "command": "make", "thread": thread, "sandbox": { "snapshots": null } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "providers": ["sbx_01JD0000000000000000000002", "sbx_01JD0000000000000000000001"], "overflow": false } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "providers": null } }),
             json!({ "command": "make", "thread": thread, "node": "nod_01JD0000000000000000000001", "folder": "~/work/app" }),
         ];
         for call in calls {

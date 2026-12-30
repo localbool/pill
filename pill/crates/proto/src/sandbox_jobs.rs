@@ -5,8 +5,8 @@
 //! machine. The hub makes the sandbox, sends it the thread's folder, runs
 //! the command there, reads what it prints into the job's output and
 //! destroys the sandbox when the job ends, unless it is kept. A job names
-//! its provider, or runs on the workspace's provider for heavy jobs
-//! (`use_for_heavy_jobs`).
+//! its provider, or the ones it may run on in order (`providers`), or runs
+//! on the workspace's provider for heavy jobs (`use_for_heavy_jobs`).
 //!
 //! Plain data and pure checks: the record checks a job's sandbox when it
 //! takes it, the hub runs it (`hub::jobs`, `hub::sandboxes`).
@@ -195,12 +195,23 @@ pub struct JobSandbox {
     /// The workspace's own, in its order of preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SandboxProviderId>,
+    /// Only these ids, in order; not with `provider`/`sandbox`.
+    ///
+    /// Any of them, taking heavy jobs or not, in place of the workspace's
+    /// own: failing over and overflow stay within them. Not a pin: each
+    /// one's caps, budget and overflow policy hold as for any heavy job
+    /// ([`JobSandbox::allows_provider`], [`job_providers_for`]).
+    // Strings in the schema, the id's pattern said once, by `provider`: it
+    // is in every tier's core list, held to its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<String>>")]
+    pub providers: Option<Vec<SandboxProviderId>>,
     /// A running sandbox's id; else a new one.
     ///
     /// A sandbox named here is never destroyed by the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// A folder on the thread's machine to upload, not a path in the
+    /// Folder on the thread's machine to upload, not a path in the
     /// sandbox. Omits `.git` (`PILL_JOB_GIT_HEAD` set). Never with `upload: false`.
     ///
     /// Absolute or under `~`. Left out: the thread's own.
@@ -261,7 +272,7 @@ pub struct JobSandbox {
     /// By name or id. Passed as `create --from`; refused where the provider keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// Seconds a new sandbox lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`. Unasked `keep` needs built-in providers that destroy on TTL.
+    /// Seconds a new sandbox lives (600-28800): >= `timeout_s` (default 3600) + 900s with `pull`.
     ///
     /// At least `timeout_s`, and the most a pull takes beside it when it
     /// brings files back.
@@ -285,10 +296,13 @@ pub struct JobSandbox {
     /// GPU type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
-    /// Default true: reuse this tree/cmd/base's newest run if a <24h pass. False if more than the folder decides it.
+    /// False if more than the folder matters.
+    ///
+    /// Left out, true: reuses the newest run of its tree, command and base
+    /// where that passed under a day ago, as `job_start` says of itself.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// True: run anyway; its result is newest.
+    /// True: rerun; its result is newest.
     ///
     /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -418,7 +432,7 @@ pub struct JobPlacement {
 /// As `{}` reads: a new sandbox, sent the folder, destroyed once it ends.
 impl Default for JobSandbox {
     fn default() -> Self {
-        JobSandbox { provider: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
+        JobSandbox { provider: None, providers: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
     }
 }
 
@@ -494,14 +508,24 @@ impl JobSandbox {
     }
 
     /// The environment a receipt is for, beside its tree and command: the
-    /// provider it was pinned to (`auto` for the workspace's providers for
-    /// heavy jobs), the base its sandbox starts from and the warm base it
-    /// boots from (`from`), by name: a base whose content changes under
-    /// one name is the caller's to opt out of (`reuse_verified: false`).
+    /// provider it was pinned to, or the ones it was held to (`providers`,
+    /// whatever their order; one alone reads as a pin to it), else `auto`
+    /// for the workspace's providers for heavy jobs; the base its sandbox
+    /// starts from and the warm base it boots from (`from`), by name: a base
+    /// whose content changes under one name is the caller's to opt out of
+    /// (`reuse_verified: false`).
     /// A size, vCPUs, RAM, GPU or an OS other than Linux asked for is part of
     /// it too: such a run never stands in for a default or Linux one.
     pub fn receipt_env(&self) -> String {
-        let provider = self.provider.as_ref().map(|p| p.to_string()).unwrap_or_else(|| "auto".into());
+        let provider = match (&self.provider, &self.providers) {
+            (Some(named), _) => named.to_string(),
+            (None, Some(listed)) => {
+                let mut ids: Vec<&str> = listed.iter().map(|id| id.as_str()).collect();
+                ids.sort_unstable();
+                ids.join(",")
+            }
+            (None, None) => "auto".into(),
+        };
         let named = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
         let mut env = format!("{provider}|{}", self.image());
         if let Some(from) = named(&self.from) {
@@ -580,6 +604,39 @@ impl JobSandbox {
         !self.snapshots.unwrap_or(self.keep)
     }
 
+    /// Whether the job as asked may run on `provider`: the one it names,
+    /// else one of those it lists (`providers`), else any.
+    pub fn allows_provider(&self, provider: &SandboxProviderId) -> bool {
+        match (&self.provider, &self.providers) {
+            (Some(named), _) => named == provider,
+            (None, Some(listed)) => listed.contains(provider),
+            (None, None) => true,
+        }
+    }
+
+    /// Why its `providers`, where it lists any, is no list to hold it to:
+    /// beside a `provider` or a running `sandbox` (each on one provider
+    /// already), empty, too long, or naming one twice.
+    fn providers_ok(&self) -> Result<(), String> {
+        let Some(listed) = &self.providers else { return Ok(()) };
+        if self.provider.is_some() {
+            return Err("name `provider` or `providers`, not both".into());
+        }
+        if self.sandbox.is_some() {
+            return Err("a sandbox already running is on one provider: name `provider`, not `providers`".into());
+        }
+        if listed.is_empty() {
+            return Err("name at least one provider in `providers`, or leave it out".into());
+        }
+        if listed.len() > crate::targets::SANDBOX_CHAIN_MOST {
+            return Err(format!("`providers` names at most {} providers", crate::targets::SANDBOX_CHAIN_MOST));
+        }
+        if let Some((_, twice)) = listed.iter().enumerate().find(|(at, id)| listed[..*at].contains(id)) {
+            return Err(format!("`providers` names `{twice}` more than once"));
+        }
+        Ok(())
+    }
+
     /// What a job's sandbox must be, before anything is made: a sandbox id
     /// a plugin cannot take for an option, a folder a task could name, a
     /// base's name on one line, and a time it may run within the most.
@@ -606,6 +663,7 @@ impl JobSandbox {
         if let Some(id) = &self.sandbox {
             sandbox_id_ok(id)?;
         }
+        self.providers_ok()?;
         if let Some(folder) = &self.folder {
             crate::node_files::task_paths_ok_for(std::slice::from_ref(folder), own_thread).map_err(|why| format!("the folder sent to a sandbox: in `sandbox.folder`, {why}"))?;
             // Its pack refuses one by its real path, whoever gave it: never
@@ -1810,7 +1868,8 @@ pub fn job_provider<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) ->
 /// the one it names alone (a job pinned to a provider never moves to
 /// another); for a job run in a sandbox already running (`sandbox`), the
 /// first provider the workspace sends heavy jobs to, alone (a sandbox is
-/// one provider's, so it never moves either); else every provider the
+/// one provider's, so it never moves either); else those it lists
+/// (`providers`), in its order, and no other; else every provider the
 /// workspace sends heavy jobs to, in the order the workspace keeps them
 /// (`sandbox_provider.reorder`). Never empty when it is `Ok`.
 pub fn job_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox) -> Result<Vec<&'a SandboxProvider>, String> {
@@ -1869,6 +1928,12 @@ pub fn no_template_in_reach(image: &str) -> String {
     format!("no heavy-job sandbox provider in reach of this work offers the template `{}`: name another `image`, or set who may use one that does in Places first", image.escape_debug())
 }
 
+/// Why a job held to its `providers` has nowhere to start the built-in
+/// template `image`: none of them offers it.
+fn no_template_listed(image: &str) -> String {
+    format!("none of `providers` offers the template `{}`: name another `image`, or a provider that offers it", image.escape_debug())
+}
+
 /// Why a job with no provider named finds no heavy-job provider whose
 /// reach covers its work, though some take heavy jobs.
 pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reaches this work: set who may use one in Places first, or name a provider that does (`provider`)";
@@ -1878,9 +1943,15 @@ pub const NO_HEAVY_PROVIDER_REACHES: &str = "no heavy-job sandbox provider reach
 /// provider whose reach leaves the work out
 /// ([`crate::targets::provider_covers`]) is never one it runs on. Named,
 /// it is refused; for heavy jobs, it is passed over, and with none left
-/// that covers the work it is refused, never run on one out of reach.
+/// that covers the work it is refused, never run on one out of reach. Held
+/// to its own `providers`, any of them out of reach refuses it alike
+/// ([`listed_providers`]).
 pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, reaching: Option<&crate::rows::Reaching>) -> Result<Vec<&'a SandboxProvider>, String> {
     let covers = |p: &SandboxProvider| crate::targets::provider_covers(reaching, p);
+    if let Some(listed) = &asked.providers {
+        asked.providers_ok()?;
+        return listed_providers(providers, asked, listed, covers);
+    }
     match &asked.provider {
         Some(id) => {
             let provider = providers.iter().find(|p| &p.id == id).ok_or_else(|| "no such sandbox provider: add it in Places first".to_owned())?;
@@ -1984,6 +2055,41 @@ pub fn job_providers_for<'a>(providers: &'a [SandboxProvider], asked: &JobSandbo
             })
         }
     }
+}
+
+/// The providers a job held to `listed` (its `providers`) may run on, in
+/// its order: never one it does not list. One not set up, or whose reach
+/// leaves the work out (`covers`), refuses the job by the id asked alone, as
+/// a `provider` named does; so any of them, taking heavy jobs or not. One
+/// that cannot take the job (its size, GPU or OS) is passed over, as for any
+/// heavy job; with none left it is refused for each one's reason.
+fn listed_providers<'a>(providers: &'a [SandboxProvider], asked: &JobSandbox, listed: &[SandboxProviderId], covers: impl Fn(&SandboxProvider) -> bool) -> Result<Vec<&'a SandboxProvider>, String> {
+    let mut found = Vec::with_capacity(listed.len());
+    for id in listed {
+        let provider = providers.iter().find(|p| &p.id == id).ok_or_else(|| format!("no such sandbox provider `{id}`: add it in Places first"))?;
+        if !covers(provider) {
+            return Err(job_unreached(id));
+        }
+        found.push(provider);
+    }
+    // A template goes only where it is offered, never to one that would
+    // start another base in its place: one of pill.dev's own that none
+    // listed offers is refused. A base none offers (a Docker image) goes to
+    // each in order.
+    let image = asked.image();
+    let own_base = asked.target_os() == SandboxOs::Linux && asked.gpu.is_none() && image != SANDBOX_IMAGE_DEFAULT;
+    if own_base && (found.iter().any(|p| p.has_template(image)) || crate::places::built_in_template(image)) {
+        found.retain(|p| p.has_template(image));
+        if found.is_empty() {
+            return Err(no_template_listed(image));
+        }
+    }
+    let mut refused = Vec::new();
+    found.retain(|p| p.check_job_request(asked).map_err(|why| refused.push(why)).is_ok());
+    if found.is_empty() {
+        return Err(refused.join("; "));
+    }
+    Ok(found)
 }
 
 /// The provider a `sandboxes.list` read lists: the one it names, else the
@@ -2430,6 +2536,146 @@ mod tests {
         assert!(job_providers(&[], &JobSandbox::default()).unwrap_err().contains("no sandbox provider is set up"));
     }
 
+    fn held_to(ids: &[&str]) -> JobSandbox {
+        JobSandbox { providers: Some(ids.iter().map(|id| SandboxProviderId::parse(id).unwrap()).collect()), ..JobSandbox::default() }
+    }
+
+    /// A job's `providers` are one to sixteen, each once, and never beside a
+    /// `provider` or a running `sandbox`; the resolver refuses the same,
+    /// whoever did not check first.
+    #[test]
+    fn a_jobs_providers_list_is_checked_before_anything_is_made() {
+        let many: Vec<String> = (0..=crate::targets::SANDBOX_CHAIN_MOST).map(|n| format!("sbx_01JD00000000000000000001{n:02}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let most = &many[..crate::targets::SANDBOX_CHAIN_MOST];
+        for ok in [&[A][..], &[B, A], most] {
+            assert_eq!(held_to(ok).check(), Ok(()), "{ok:?}");
+        }
+        let id = SandboxProviderId::parse(A).unwrap();
+        let everywhere = [provider(A, "Lab", true), provider(B, "Fly", true)];
+        for (bad, says) in [
+            (JobSandbox { provider: Some(id.clone()), ..held_to(&[A]) }, "name `provider` or `providers`, not both".to_owned()),
+            (JobSandbox { sandbox: Some("sb-1".into()), ..held_to(&[A]) }, "a sandbox already running is on one provider: name `provider`, not `providers`".into()),
+            (held_to(&[]), "name at least one provider in `providers`, or leave it out".into()),
+            (held_to(&many), "`providers` names at most 16 providers".into()),
+            (held_to(&[A, B, A]), format!("`providers` names `{A}` more than once")),
+        ] {
+            assert_eq!(bad.check().unwrap_err(), says);
+            assert_eq!(job_providers(&everywhere, &bad).unwrap_err(), says, "the resolver refuses it alike");
+        }
+        // Left out, nothing is written; given, in the order it was.
+        assert_eq!(serde_json::to_value(held_to(&[B, A])).unwrap(), serde_json::json!({ "providers": [B, A] }));
+        assert_eq!(serde_json::from_value::<JobSandbox>(serde_json::json!({ "providers": null })).unwrap(), JobSandbox::default());
+        assert!(serde_json::from_value::<JobSandbox>(serde_json::json!({ "providers": ["boat.dev"] })).is_err(), "ids, never names");
+    }
+
+    /// Held to its `providers`, a job runs on those alone, in its own order
+    /// and not the workspace's, taking heavy jobs or not; one not set up is
+    /// refused by its id. One that cannot take the job is passed over, and
+    /// with none left it is refused for each one's reason.
+    #[test]
+    fn a_job_held_to_its_providers_runs_on_those_alone_in_its_order() {
+        const C: &str = "sbx_01JD0000000000000000000003";
+        const GONE: &str = "sbx_01JD0000000000000000000009";
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let providers = [provider(A, "Lab", true), provider(B, "Spare", false), provider(C, "Fly", true)];
+        assert_eq!(names(job_providers(&providers, &held_to(&[C, A])).unwrap()), ["Fly", "Lab"]);
+        assert_eq!(names(job_providers(&providers, &held_to(&[B, C])).unwrap()), ["Spare", "Fly"], "one taking no heavy jobs too");
+        assert_eq!(names(job_providers(&providers, &held_to(&[B])).unwrap()), ["Spare"]);
+        assert_eq!(names(job_providers(&providers[1..2], &held_to(&[B])).unwrap()), ["Spare"], "though none takes heavy jobs");
+        assert_eq!(job_providers(&providers, &held_to(&[A, GONE])).unwrap_err(), format!("no such sandbox provider `{GONE}`: add it in Places first"));
+
+        // Its size: past one's max job size, that one is passed over; past
+        // every one's, refused, though one not listed would take it.
+        let sizes = [("small", 2, 4), ("medium", 4, 8), ("large", 8, 16), ("xlarge", 16, 32)].map(|(n, c, r)| SandboxSizeSpec::new(n, c, r)).to_vec();
+        let sized = |id: &str, name: &str, most: &str| {
+            let mut p = provider(id, name, true);
+            p.resources = SandboxResources { sizes: sizes.clone(), default_vcpu: Some(4), default_ram_gb: Some(RamGb::gib(8)), max_vcpu: Some(16), max_ram_gb: Some(32), ..Default::default() };
+            p.sizing.max_size = Some(most.into());
+            p
+        };
+        let providers = [sized(A, "Wide", "xlarge"), sized(B, "Narrow", "large"), sized(C, "Slim", "medium")];
+        let xlarge = |ids: &[&str]| JobSandbox { size: Some("xlarge".into()), ..held_to(ids) };
+        assert_eq!(names(job_providers(&providers, &xlarge(&[B, A])).unwrap()), ["Wide"]);
+        let why = job_providers(&providers, &xlarge(&[B, C])).unwrap_err();
+        assert!(why.contains("Narrow") && why.contains("; ") && why.contains("Slim") && !why.contains("Wide"), "{why}");
+        // Its GPU and OS alike.
+        for asked in [JobSandbox { gpu: Some("L4".into()), ..held_to(&[A, B]) }, JobSandbox { os: Some("macos".into()), ..held_to(&[A, B]) }] {
+            let why = job_providers(&providers, &asked).unwrap_err();
+            assert!(why.contains("Wide") && why.contains("Narrow") && !why.contains("Slim"), "{why}");
+        }
+        let mut mac = provider(C, "Mac", false);
+        mac.resources.macos = Some(crate::places::SandboxMacosSpec::default());
+        mac.sizing.allow_macos = true;
+        let with_mac = [provider(A, "Linux", true), mac];
+        assert_eq!(names(job_providers(&with_mac, &JobSandbox { os: Some("macos".into()), ..held_to(&[A, C]) }).unwrap()), ["Mac"]);
+    }
+
+    /// Any of a job's `providers` out of its reach refuses it by the id it
+    /// was asked by, never the provider's name, whatever the others are:
+    /// never passed over in silence.
+    #[test]
+    fn a_job_listing_a_provider_out_of_its_reach_is_refused_by_its_id_alone() {
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let (mine, other) = (work_in(P1, None, false), work_in(P2, None, false));
+        let providers = [reaching_only(provider(A, "Secret Lab", true), &[P1]), provider(B, "boat.dev", true)];
+        for ids in [&[A][..], &[A, B], &[B, A]] {
+            let asked = held_to(ids);
+            assert_eq!(job_providers_for(&providers, &asked, Some(&other)).unwrap_err(), job_unreached(&SandboxProviderId::parse(A).unwrap()), "{ids:?}");
+            assert_eq!(job_providers_for(&providers, &asked, Some(&mine)).unwrap().len(), ids.len(), "{ids:?}");
+            assert_eq!(job_providers_for(&providers, &asked, None).unwrap().len(), ids.len(), "the member: every provider");
+        }
+        assert!(!job_unreached(&SandboxProviderId::parse(A).unwrap()).contains("Secret"));
+        assert_eq!(names(job_providers_for(&providers, &held_to(&[B]), Some(&other)).unwrap()), ["boat.dev"]);
+    }
+
+    /// A template goes only to those of a job's `providers` that offer it;
+    /// one of pill.dev's own that none of them offers is refused, never
+    /// started from another base, though one not listed offers it. A Docker
+    /// image goes to each.
+    #[test]
+    fn a_template_job_held_to_its_providers_goes_only_where_it_is_offered() {
+        const C: &str = "sbx_01JD0000000000000000000003";
+        let names = |v: Vec<&SandboxProvider>| v.into_iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let mut insta = provider(B, "Insta", true);
+        insta.resources.templates = vec!["t3os".into()];
+        let providers = [provider(A, "Linux", true), insta, provider(C, "Fly", true)];
+        let on = |image: &str, ids: &[&str]| JobSandbox { image: Some(image.into()), ..held_to(ids) };
+        assert_eq!(names(job_providers(&providers, &on("t3os", &[A, B])).unwrap()), ["Insta"]);
+        let why = job_providers(&providers, &on("t3os", &[A, C])).unwrap_err();
+        assert!(why.contains("none of `providers` offers the template `t3os`") && !why.contains("Insta"), "{why}");
+        for image in ["ubuntu:24.04", "pill-rust", "default"] {
+            assert_eq!(names(job_providers(&providers, &on(image, &[C, A])).unwrap()), ["Fly", "Linux"], "{image}");
+        }
+    }
+
+    /// A run held to its `providers` is a receipt for that set alone,
+    /// whatever order they were in: never the workspace's (`auto`), nor
+    /// another set's. One alone is as a pin to it.
+    #[test]
+    fn a_receipts_environment_is_the_set_of_its_providers() {
+        assert_eq!(held_to(&[B, A]).receipt_env(), format!("{A},{B}|default"));
+        assert_eq!(held_to(&[A, B]).receipt_env(), held_to(&[B, A]).receipt_env());
+        let pinned = JobSandbox { provider: Some(SandboxProviderId::parse(A).unwrap()), ..JobSandbox::default() };
+        assert_eq!(held_to(&[A]).receipt_env(), pinned.receipt_env());
+        let envs = [JobSandbox::default(), held_to(&[A]), held_to(&[B]), held_to(&[A, B])].map(|s| s.receipt_env());
+        assert_eq!(envs.iter().collect::<std::collections::HashSet<_>>().len(), envs.len(), "{envs:?}");
+        let with = |id: &str, image: Option<&str>| SandboxProvider { default_image: image.map(str::to_owned), ..provider(id, "Lab", true) };
+        let on = [with(A, None), with(B, Some("t3os"))];
+        assert_eq!(held_to(&[B, A]).receipt_env_on(&on), format!("{A},{B}|default|default@{B}=t3os"));
+        assert_eq!(held_to(&[B, A]).receipt_env_on(&on), held_to(&[A, B]).receipt_env_on(on.iter().rev()));
+    }
+
+    #[test]
+    fn a_job_allows_the_provider_it_names_else_those_it_lists_else_any() {
+        let id = |s: &str| SandboxProviderId::parse(s).unwrap();
+        let pinned = JobSandbox { provider: Some(id(A)), ..JobSandbox::default() };
+        assert!(pinned.allows_provider(&id(A)) && !pinned.allows_provider(&id(B)));
+        assert!(held_to(&[A]).allows_provider(&id(A)) && !held_to(&[A]).allows_provider(&id(B)));
+        assert!(held_to(&[A, B]).allows_provider(&id(B)));
+        assert!(JobSandbox::default().allows_provider(&id(A)));
+    }
+
     /// A size asked by either name of the standard one, or by numbers,
     /// leaves every heavy-job provider that has it to overflow to.
     #[test]
@@ -2722,7 +2968,8 @@ mod tests {
 
     /// What a model reads of `keep`, `ttl_s` and `pull` (the first paragraph
     /// alone, at most 160 characters) says when a kept sandbox is asked, the
-    /// least time to live a job needs, and that a pull needs no `keep`.
+    /// least time to live a job needs, and that a pull needs no `keep`. What
+    /// an unasked `keep` needs is said by `keep` alone.
     #[test]
     fn keep_ttl_and_pull_say_what_is_asked_and_the_least_time_to_live() {
         let schema = serde_json::to_value(schemars::schema_for!(JobSandbox)).unwrap();
@@ -2738,7 +2985,7 @@ mod tests {
         let adds = format!("adds {pull_most} to min `ttl_s`");
         for (field, says) in [
             ("keep", vec!["Asked unless `ttl_s` bounds it", "every provider it may run on destroys on TTL", "custom plugins always ask"]),
-            ("ttl_s", vec![lives.as_str(), default.as_str(), with_pull.as_str(), "Unasked `keep` needs built-in providers that destroy on TTL"]),
+            ("ttl_s", vec![lives.as_str(), default.as_str(), with_pull.as_str()]),
             ("pull", vec!["runs before destroy", "needs no `keep`", adds.as_str()]),
         ] {
             let text = first(field);
