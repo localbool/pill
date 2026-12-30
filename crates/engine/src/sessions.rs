@@ -2450,9 +2450,16 @@ impl SessionsEngine {
     /// stale main agent runs no further for a conversation that moved on.
     /// Never revived, never given a steer again. False when no turn runs or
     /// its run cannot stop one in place: nothing is stopped then, nor marked
-    /// so, but what is still on its way to the chat is cancelled all the
-    /// same ([`Self::count_drain_stop`]). Ask it whether or not a turn shows:
-    /// one being handed over shows only once this has waited for it.
+    /// so, but what was on its way to the chat again (a dead run's orphan, a
+    /// steer sent again, a failed start's retry) is cancelled all the same
+    /// ([`Self::count_drain_stop`]). Ask it whether or not a turn shows: one
+    /// being handed over shows only once this has waited for it.
+    ///
+    /// A message sent for the first time and not being handed over yet is not
+    /// cancelled: it goes in after this, as one sent since does. Its sender
+    /// would count it delivered if it were dropped, and the chat may be its
+    /// conversation's still, for a host marks it draining
+    /// ([`Self::set_draining`]) before the move is through.
     pub fn stop_draining_turn(&self, chat_id: &str) -> bool {
         use std::sync::atomic::Ordering::Acquire;
         self.count_drain_stop(chat_id);
@@ -4381,8 +4388,10 @@ impl SessionsEngine {
     /// A drain's stop (NH-3), counted as [`Self::count_user_stop`] counts the
     /// user's, before it looks for the turn to stop, and kept apart from
     /// those ([`Inner::drain_stops`]): a retry started before it is still
-    /// abandoned, and what was sent before it cancelled. Look for the turn
-    /// after ([`Self::after_handover`]).
+    /// abandoned, and an orphan or a steer going again that was sent before
+    /// it cancelled. It leaves no mark on a message sent for the first time
+    /// ([`Self::cancel_sent_command`]). Look for the turn after
+    /// ([`Self::after_handover`]).
     fn count_drain_stop(&self, chat_id: &str) {
         count_stop(&self.inner.drain_stops, chat_id);
         count_stop(&self.inner.cancelling_stops, chat_id);
@@ -18034,9 +18043,14 @@ mod tests {
             redispatch_orphans(&core.sessions, chat, HarnessId::Mock, vec![routed_orphan("m-before", false), since]).await;
             assert_eq!(ledger_ids(&core, chat), ["m-after"], "{chat}");
             core.sessions.shutdown().await;
-            assert!(!core.sessions.stop_draining_turn("chat-drain-no-run"));
-            assert!(!inner.journal.stopped("chat-drain-no-run"));
         }
+        // No run at all.
+        let (core, _runs, _run_id, _dir) = held_rig("chat-drain-other").await;
+        let (chat, inner) = ("chat-drain-no-run", &core.sessions.inner);
+        assert!(!core.sessions.stop_draining_turn(chat));
+        assert!(!inner.journal.stopped(chat));
+        assert_eq!((inner.user_stop_count(chat), inner.drain_stop_count(chat), inner.cancel_count(chat)), (0, 1, 1));
+        core.sessions.shutdown().await;
     }
 
     #[tokio::test]
