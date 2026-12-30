@@ -1054,6 +1054,8 @@ pub struct Link {
     connected: AtomicBool,
     /// When the present connection was made.
     connected_at: AtomicI64,
+    /// How the present connection's bytes move ([`Link::heard_at`]).
+    progress: Mutex<Option<StreamProgress>>,
     /// The hub closed the present connection saying it is restarting
     /// ([`HUB_RESTARTING`]): the next dials come quickly ([`next_wait`]).
     hub_restarting: AtomicBool,
@@ -1170,6 +1172,7 @@ impl Link {
             source_states: Mutex::new((HashMap::new(), HashSet::new())),
             connected: AtomicBool::new(false),
             connected_at: AtomicI64::new(0),
+            progress: Mutex::new(None),
             hub_restarting: AtomicBool::new(false),
             hub_system_message: AtomicBool::new(false),
             hub_previews_made: AtomicBool::new(false),
@@ -1640,6 +1643,14 @@ impl Link {
     /// Whether the hub has welcomed the node on a connection that stands.
     pub fn connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    /// When bytes from the hub last arrived on the connection that stands,
+    /// None when none does. Bytes, not whole frames: a slow line may be a
+    /// long time over one large frame, with everything else behind it.
+    pub fn heard_at(&self) -> Option<tokio::time::Instant> {
+        let progress = self.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        progress.as_ref().filter(|_| self.connected()).map(StreamProgress::last_read_at)
     }
 
     /// The messages held for a thread. Only the latest for each thread is
@@ -2647,7 +2658,7 @@ where
     let sessions_held = crate::sessions::Sent::held(welcome.sources.iter().map(|have| (have.source.clone(), have.version)));
     node.sessions.welcomed(&welcome.sources);
     node.sessions.retry_now(&welcome.retry);
-    line_up(node);
+    line_up(node, &progress);
     node.link.liveness.note();
     // OS permissions still blocked, and those resolved while the line was
     // down, to a hub that takes them.
@@ -2961,7 +2972,7 @@ where
 /// reader starts: the reader answers a terminal's order the moment it
 /// arrives, often before the writer first runs, and that answer is this
 /// line's, never to be let go as stale.
-fn line_up(node: &Node) {
+fn line_up(node: &Node, progress: &StreamProgress) {
     let link = &node.link;
     // Pictures from before the line went down are stale: none is sent.
     link.pips.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -2971,6 +2982,7 @@ fn line_up(node: &Node) {
     link.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     link.let_go_verifications();
     link.connected_at.store(now_ms(), Ordering::Release);
+    *link.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress.clone());
     link.connected.store(true, Ordering::Release);
 }
 
@@ -4600,7 +4612,7 @@ mod tests {
 
         // Welcomed; the reader takes an order and it is answered; only then
         // does the writer run.
-        line_up(&node);
+        line_up(&node, &StreamProgress::new());
         assert!(node.link.connected());
         assert!(!node.link.has_terminals() && !node.link.has_pip(), "the last line's frames wait on the new one");
         node.link.terminal_kept("", answer(2));
@@ -4641,6 +4653,38 @@ mod tests {
         let reading = tokio::spawn(async move { while let Some(Ok(_)) = hub_ws.next().await {} });
         let _ = tokio::time::timeout(Duration::from_secs(10), writer).await.expect("the writer ends when asked").unwrap();
         reading.abort();
+    }
+
+    /// The hub is heard by every byte that arrives, a large frame's still
+    /// coming among them, on the line that stands alone.
+    #[tokio::test]
+    async fn the_hub_is_heard_by_its_bytes_on_the_line_that_stands() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("pill-link-heard-at-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dir = TempDir(dir.clone());
+        let node = node_at(&dir).await;
+        assert!(node.link.heard_at().is_none(), "no hub yet");
+
+        let (node_end, mut hub_end) = tokio::io::duplex(1024);
+        let (mut node_end, progress) = Tracked::new(node_end);
+        line_up(&node, &progress);
+        let before = node.link.heard_at().expect("the line stands");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(node.link.heard_at(), Some(before), "nothing arrived");
+        let asked = tokio::time::Instant::now();
+        // The head of a frame of 1 MiB, and a little of it.
+        hub_end.write_all(&[0x81, 0x7f, 0, 0, 0, 0, 0, 0x10, 0, 0, b'{']).await.unwrap();
+        node_end.read_exact(&mut [0; 11]).await.unwrap();
+        // Kept to the microsecond.
+        assert!(node.link.heard_at().unwrap() + Duration::from_micros(1) >= asked, "a frame's first bytes are heard");
+
+        node.link.line_down();
+        assert!(node.link.heard_at().is_none(), "the line is gone");
+        // The next line's own bytes, never the last one's.
+        let (_next, progress) = Tracked::new(tokio::io::empty());
+        line_up(&node, &progress);
+        assert_eq!(node.link.heard_at(), Some(progress.last_read_at()));
     }
 
     /// Review 1 P2-1: a refused input is said even of a terminal told it
