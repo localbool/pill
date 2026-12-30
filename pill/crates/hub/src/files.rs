@@ -11826,14 +11826,16 @@ mod node_restarted_tests {
             let (files, node) = (rig.files.clone(), rig.node.clone());
             tokio::spawn(async move { files.integration_checked(&node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await })
         };
-        let soon = |asked| async { tokio::time::timeout(Duration::from_secs(2), asked).await.expect("heard at once").unwrap() };
+        type Called = Result<IntegrationResult, IntegrationCallError>;
+        async fn soon(asked: tokio::task::JoinHandle<Called>) -> Called {
+            tokio::time::timeout(Duration::from_secs(2), asked).await.expect("heard at once").unwrap()
+        }
         let mut first = rig.dials(1);
         let cut = call();
         let HubFrame::Integration(_) = next(&mut first).await else { panic!("an integration's order") };
         let mut second = rig.dials(2);
         rig.files.node_restarted(&rig.node, 2);
-        let got: Result<IntegrationResult, IntegrationCallError> = soon(cut).await;
-        assert_eq!(got, Err(IntegrationCallError::Transport(MACHINE_WENT_AWAY.into())), "it may have run");
+        assert_eq!(soon(cut).await, Err(IntegrationCallError::Transport(MACHINE_WENT_AWAY.into())), "it may have run");
         for (reason, never_ran) in [(restarting_reason("0.2.0"), true), (stopping_reason("told by a signal"), true), ("not signed in".to_owned(), false)] {
             let refused = call();
             let HubFrame::Integration(order) = next(&mut second).await else { panic!("an integration's order") };
