@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 
 import { Chrome } from "./lib/cdp.mjs";
 import { combine, compareFiles, markdown, metric } from "./lib/report.mjs";
+import { resultBase, vendored } from "./lib/run.mjs";
 import { serve } from "./lib/static-host.mjs";
 import { round, summary } from "./lib/stats.mjs";
 import { PILL, World } from "./lib/world.mjs";
@@ -196,6 +197,7 @@ async function main() {
     title: "app.pill.link boot benchmark",
     commit: process.env.BENCH_COMMIT || git(PILL),
     pill_link_commit: process.env.BENCH_PILL_LINK_COMMIT || git(cf),
+    vendored_pill_link: vendored(join(PILL, "vendor/pill-link")),
     started: started.toISOString(),
     scale: a.quick ? "quick" : "full",
     host: { cpu: os.cpus()[0]?.model, cpus: os.cpus().length, memory_gib: round(os.totalmem() / 2 ** 30, 1), kernel: os.release(), node: process.version },
@@ -232,7 +234,7 @@ async function main() {
   report.cells = all.map(({ rttMs, taken }) => ({ relay: "cf", rtt_ms: rttMs, scenario: "boot", metrics: combine(taken) }));
   report.took_s = round((Date.now() - started) / 1000, 0);
   mkdirSync(a.out, { recursive: true });
-  const base = join(a.out, a["run-id"] ?? `${started.toISOString().slice(0, 10)}-app-boot-${(report.commit ?? "unknown").slice(0, 7)}`);
+  const base = resultBase({ out: a.out, suite: "app-boot", runId: a["run-id"], started, commit: report.commit });
   writeFileSync(`${base}.json`, `${JSON.stringify(report, null, 1)}\n`);
   writeFileSync(`${base}.md`, markdown(report));
   console.log(markdown(report));

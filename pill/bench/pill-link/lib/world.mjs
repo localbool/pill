@@ -75,7 +75,7 @@ export async function bench() {
   return client;
 }
 
-/** A child process that prints JSON lines and runs until its stdin ends. */
+/** A child process, ended by `stop()`. The self-hosted relay and pill-hub do not end with this one: only `stop()` ends them. */
 class Child {
   constructor(name, command, args, env = {}) {
     this.name = name;

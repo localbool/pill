@@ -15,8 +15,11 @@ import { parseArgs } from "node:util";
 
 import { downloadPieces, upload } from "../../scripts/bench-file-transfer/lib/client.mjs";
 import { MiB, payload } from "../../scripts/bench-file-transfer/lib/payload.mjs";
+import { openLoop } from "./lib/open-loop.mjs";
 import { combine, compareFiles, markdown, metric } from "./lib/report.mjs";
+import { resultBase, vendored } from "./lib/run.mjs";
 import { mbps, round, summary } from "./lib/stats.mjs";
+import { plainBytes, upRatio } from "./lib/up.mjs";
 import { PILL, World, capture, dials, prose, quiet, resetPeak, usage } from "./lib/world.mjs";
 
 const HERE = fileURLToPath(new URL(".", import.meta.url));
@@ -24,25 +27,23 @@ const BULK = 10 * MiB;
 const SCENARIOS = ["connect", "interactive", "bulk", "wire", "streams"];
 const FULL = { rounds: 3, seed: 400, cold: 5, reconnects: 10, asks: 300, askEveryMs: 20, bulkRuns: 5, wireRuns: 8, codecRuns: 300, streams: 50 };
 const QUICK = { rounds: 1, seed: 40, cold: 2, reconnects: 3, asks: 40, askEveryMs: 20, bulkRuns: 1, wireRuns: 2, codecRuns: 20, streams: 8 };
-/** The payloads a command carries in the wire scenario, and what each costs at most to seal: a kind byte and a tag a frame. */
+/** The payloads a command carries in the wire scenario. */
 const PAYLOADS = [512, 8 * 1024, 64 * 1024];
-const SEAL = 17;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (words) => console.error(`${new Date().toISOString().slice(11, 19)} ${words}`);
 
-/** `count` of `ask`, one every `everyMs` whether or not the last was answered: each one's ms. */
-async function askEvery(ask, count, everyMs) {
-  const out = [];
-  const t0 = performance.now();
-  for (let i = 0; i < count; i++) {
-    const wait = t0 + i * everyMs - performance.now();
-    if (wait > 0) await sleep(wait);
-    const at = performance.now();
-    out.push(ask(i).then(() => performance.now() - at));
-  }
-  return Promise.all(out);
-}
+/** `count` of `ask`, one every `everyMs`: each one's ms. */
+const askEvery = (ask, count, everyMs) =>
+  openLoop(
+    async (i) => {
+      const at = performance.now();
+      await ask(i);
+      return performance.now() - at;
+    },
+    count,
+    everyMs,
+  );
 
 async function connect(world, k) {
   // The first loads what every later one finds loaded.
@@ -152,19 +153,19 @@ async function wire(world, k) {
   const fragment = local.pill.status.relayFragment ?? 16 * 1024;
   for (const size of PAYLOADS) {
     const args = (i) => ({ project: world.project, slug: `wire/${size}`, title: "Wire", body: prose(size, i), expected_version: i, change_summary: "Wire" });
-    const plain = encode({ t: "cmd", id: "01MB0X8V0M4XN73CTF13R4RMMM", name: "wiki.write", args: args(1) }).length;
+    // As `send` makes it, but for its id, which is as long.
+    const frame = (i) => ({ t: "cmd", id: "01MB0X8V0M4XN73CTF13R4RMMM", name: "wiki.write", args: args(i) });
     // What left this device for each command, less its seals (a ping of the line's own now and then with it: the median says).
     const sent = [];
     for (let i = 0; i < k.wireRuns; i++) {
       const before = { bytes: dial.sentBytes, frames: dial.sent };
       const said = await local.pill.send("wiki.write", args(i)).answer;
       if (said.ok === false) throw new Error(`wiki.write: ${JSON.stringify(said).slice(0, 500)}`);
-      const frames = dial.sent - before.frames;
-      sent.push((dial.sentBytes - before.bytes - frames * SEAL) / encode({ t: "cmd", id: "01MB0X8V0M4XN73CTF13R4RMMM", name: "wiki.write", args: args(i) }).length);
+      sent.push(upRatio({ sentBytes: dial.sentBytes - before.bytes, frames: dial.sent - before.frames, frame: frame(i) }));
     }
-    out.push(metric(`wire.up.${size}.ratio`, "wire/plain", "lower", summary(sent, 3), { plain_bytes: plain, fragment }));
-    const frame = { t: "cmd", id: "01MB0X8V0M4XN73CTF13R4RMMM", name: "wiki.write", args: args(1) };
-    out.push(metric(`wire.up.${size}.encode`, "µs", "lower", summary(timed(() => encode(frame), k.codecRuns), 1)));
+    out.push(metric(`wire.up.${size}.ratio`, "wire/plain", "lower", summary(sent, 3), { plain_bytes: plainBytes(frame(1)), fragment }));
+    const one = frame(1);
+    out.push(metric(`wire.up.${size}.encode`, "µs", "lower", summary(timed(() => encode(one), k.codecRuns), 1)));
   }
   // What a new device's first catch-up is on the line, as the hub packed it: taken off a plain line, where it is bare.
   capture.keep = true;
@@ -276,6 +277,7 @@ async function main() {
     title: "pill.link end-to-end benchmark",
     commit: process.env.BENCH_COMMIT || git(PILL),
     pill_link_commit: process.env.BENCH_PILL_LINK_COMMIT || (cf ? git(cf) : null),
+    vendored_pill_link: vendored(join(PILL, "vendor/pill-link")),
     started: started.toISOString(),
     scale: a.quick ? "quick" : "full",
     host: { cpu: os.cpus()[0]?.model, cpus: os.cpus().length, memory_gib: round(os.totalmem() / 2 ** 30, 1), kernel: os.release(), node: process.version },
@@ -302,7 +304,7 @@ async function main() {
   report.cells = all.map(({ scenario, relay, rttMs, rounds }) => ({ relay, rtt_ms: rttMs, scenario, metrics: combine(rounds) }));
   report.took_s = round((Date.now() - started) / 1000, 0);
   mkdirSync(a.out, { recursive: true });
-  const base = join(a.out, a["run-id"] ?? `${started.toISOString().slice(0, 10)}-e2e-${(report.commit ?? "unknown").slice(0, 7)}`);
+  const base = resultBase({ out: a.out, suite: "e2e", runId: a["run-id"], started, commit: report.commit });
   writeFileSync(`${base}.json`, `${JSON.stringify(report, null, 1)}\n`);
   writeFileSync(`${base}.md`, markdown(report));
   console.log(markdown(report));

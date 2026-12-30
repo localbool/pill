@@ -18,11 +18,13 @@ node pill/bench/pill-link/e2e-bench.mjs --compare <before>.json,<before-again>.j
 
 It needs Linux with Rust, Node 24, npm and `openssl`. `PILL_LINK_DIR` names the pill-link checkout whose `cf/` is the
 relay, else `PILL_LINK_REF` is cloned. A run writes `results/<date>-<which>-<commit>.json` (`bench@1`) and the same as
-Markdown.
+Markdown, or `<name>-<which>` with `--run-id=<name>`; `<which>` is `e2e` or `app-boot`.
 
 A full run goes over everything in several rounds. Each percentile is the middle one of the rounds' own, so a moment when
 the machine was busy with something else moves one round and not the result. The ranges are the lowest and highest
-round, and `--compare` calls a change real only when the two runs' ranges do not overlap.
+round, and `--compare` calls a change real only when the two runs' ranges do not overlap. With one round on a side, as in
+a `--quick` run, it calls none real. It names what only one side measured, and says so when the two had a different
+`--html-delay-ms`.
 
 Two boxes of the same kind can differ by far more than the rounds on one do. The baseline's two runs are the same code
 on two boxes that say the same of themselves, and one was slower throughout: 1.6 times at starting the app and about
@@ -35,7 +37,11 @@ run to one run, most of that passes for a real change. So:
 - **For anything smaller**: run the old code and the new on one box, one after the other in the same job, twice with the
   order turned round. The commit that added this folder is the old code with nothing but the benchmark added.
 
-`PILL_LINK_REF` stays at the baseline's relay unless it is set: name the new one when the relay is what changed.
+Two pill-links are in a run. `PILL_LINK_REF` is the Cloudflare relay's alone, and stays at the baseline's unless it is
+set: name the new one when that relay is what changed. The self-hosted relay and the hub's own end of either relay are
+built from `vendor/pill-link`, which a report names apart: the last upstream commit its README says it took, and a hash
+of its crates. The baseline's reports, from before that was added, name `e4f3b34` alone; their copy is
+`1f0e273/7df994767e87`.
 
 RTT is device to hub and back, half on each leg, as `lib/proxy.mjs` adds it. At 0 there is no proxy. `cf` is the
 Cloudflare relay in workerd, `rust` the self-hosted one (`vendor/pill-link`), and `direct` the hub's own feed with no
@@ -49,7 +55,7 @@ relay, no tunnel and no bridge.
 | `reconnect.*` | The same for a device whose line dropped and which holds its copy |
 | `read.*`, `command.*` | A small read (`places.list`) and a small command (`item.set_scope`), one every 20 ms whether or not the last was answered: with the line idle, and with a 10 MiB file going down or up the same line without a pause |
 | `bulk.*` | 10 MiB as the app moves a file, one unmeasured first. `hub_cpu_ms_per_mib` is the hub process's own CPU |
-| `wire.up.*` | A command with that much Markdown in it: the bytes that left the device over its plain JSON, and the CPU `encode` takes |
+| `wire.up.*` | A command with that much Markdown in it: the bytes that left the device over its JSON's own (never what `encode` makes of it), and the CPU `encode` takes, deflating included |
 | `wire.down.catch_up.*` | A new device's first catch-up: its bytes on the line over its plain JSON, and the CPU all of it takes to read |
 | `streams.open.*` | What each of 50 devices adds to the hub's memory while quiet, and the CPU its opening and catch-up take |
 | `streams.reading.*` | The hub's memory at its highest while all 50 read a 1 MiB file at once |
@@ -78,5 +84,8 @@ browser's next visit. Times are from asking for the page.
 
 - **Cloudflare's network**: where a Durable Object is placed, how it is woken there, and how long Pages takes to answer
   (`--html-delay-ms` adds a wait for the page).
-- **A real link**: no loss, no TCP slow start, no bottleneck. A phone's CPU.
+- **A real link**: no loss, no TCP slow start, no bottleneck. A phone's CPU. The proxy takes up to 64 MiB before it pushes
+  back, so what a sender puts first on a slow link would hardly show.
+- **`preconnect`**: the pinned headless shell opens no early connection for it, where full Chrome of the same version
+  does. What such a hint saves is not in the app's start here.
 - **Limits per address and per minute**, which one machine would meet at once.
