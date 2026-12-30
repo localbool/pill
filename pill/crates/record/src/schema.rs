@@ -858,6 +858,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps, check: bool) -> r
     create_composer(conn)?;
     create_job_columns(conn)?;
     ensure_rollback_tables(conn)?;
+    ensure_job_key_scrub(conn)?;
     mark_view_consent(conn)?;
     mark_fractional_ram_gb(conn)?;
     #[cfg(feature = "next-schema")]
@@ -911,6 +912,17 @@ pub(crate) fn ensure_rollback_tables(conn: &Connection) -> rusqlite::Result<()> 
         "CREATE TABLE IF NOT EXISTS board_seq_floor (project TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;\n\
          CREATE TABLE IF NOT EXISTS rollback_reconciled (rollback_id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;\n\
          CREATE TABLE IF NOT EXISTS rollback_rev_gaps (rollback_id TEXT PRIMARY KEY, restored_rev INTEGER NOT NULL, floor_rev INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;",
+    )
+}
+
+/// How far the jobs and their events are cut of links' keys, one row
+/// (`reduce::upkeep::scrub_job_keys`, which a hub's start runs); none until
+/// a start has read them all. Made on every open and no step of its own, as
+/// [`ensure_rollback_tables`]'s are: a build before may open the record all
+/// the same, leaves the row as it is, and what it writes is past it.
+pub(crate) fn ensure_job_key_scrub(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS job_key_scrub (id INTEGER PRIMARY KEY CHECK (id = 1), rules_version INTEGER NOT NULL, job_rev INTEGER NOT NULL, event_seq INTEGER NOT NULL);",
     )
 }
 
@@ -1693,6 +1705,7 @@ const CORE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ("board_seq_floor", &[("project", "TEXT"), ("seq", "INTEGER")]),
     ("rollback_reconciled", &[("rollback_id", "TEXT"), ("at", "INTEGER")]),
     ("rollback_rev_gaps", &[("rollback_id", "TEXT"), ("restored_rev", "INTEGER"), ("floor_rev", "INTEGER"), ("at", "INTEGER")]),
+    ("job_key_scrub", &[("id", "INTEGER"), ("rules_version", "INTEGER"), ("job_rev", "INTEGER"), ("event_seq", "INTEGER")]),
 ];
 
 /// The indexes beside the rows, with their columns.
@@ -4500,6 +4513,44 @@ mod tests {
             // own order.
             let pushed = plan(conn, &list(&crate::reduce::job::pushed_out()));
             assert!(pushed.contains("INDEX r_job_j0") && !pushed.contains("TEMP B-TREE"), "{when}: {pushed}");
+        });
+    }
+
+    /// A start's cut of the links' keys kept in jobs reads what is new since
+    /// the last one alone: the jobs down `r_job_rev` from a revision, their
+    /// events by number from one, and where each ends, whatever the jobs and
+    /// with statistics or none. Only with no mark does it read every job, in
+    /// the table's own order.
+    #[test]
+    fn a_starts_cut_of_the_jobs_keys_reads_only_what_is_new() {
+        use crate::reduce::upkeep::{job_events_that_may_hold_a_key_sql, jobs_that_may_hold_a_key_sql, NEWEST_EVENT_REV, NEWEST_EVENT_SEQ, NEWEST_JOB_REV};
+        use rusqlite::types::Value;
+        let events = "INSERT INTO events (seq, rev, at, actor, kind, row_kind, row_id, detail) \
+             WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 4000) \
+             SELECT n, n, n, '{}', CASE n % 4 WHEN 0 THEN 'job.asked' WHEN 1 THEN 'job.ended' ELSE 'thread.renamed' END, \
+             CASE WHEN n % 4 < 2 THEN 'job' ELSE 'thread' END, 'row_' || (n / 4), json_object('command', 'make') FROM n";
+        on_records_of_jobs(|conn, when| {
+            conn.execute_batch("SAVEPOINT events").unwrap();
+            conn.execute_batch(events).unwrap();
+            if when.contains("analyzed") {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let jobs = jobs_that_may_hold_a_key_sql(true);
+            let told = job_events_that_may_hold_a_key_sql(true);
+            // Bound to nothing, and as a start binds them: near the end.
+            for at in [Value::Null, Value::Integer(2_990)] {
+                assert_eq!(bound_steps(conn, &jobs, vec![at]), ["SEARCH r_job USING INDEX r_job_rev (rev>?)"], "{when}");
+            }
+            for at in [Value::Null, Value::Integer(3_990)] {
+                let params = vec![Value::Text("job".into()), Value::Text("job.asked".into()), Value::Text("job.ended".into()), at];
+                assert_eq!(bound_steps(conn, &told, params), ["SEARCH events USING INTEGER PRIMARY KEY (rowid>?)"], "{when}");
+            }
+            assert_eq!(plan(conn, NEWEST_JOB_REV), "SEARCH r_job USING COVERING INDEX r_job_rev", "{when}");
+            assert_eq!(plan(conn, NEWEST_EVENT_REV), "SEARCH events USING COVERING INDEX events_rev", "{when}");
+            assert_eq!(plan(conn, NEWEST_EVENT_SEQ), "SEARCH events", "{when}");
+            assert_eq!(plan(conn, &jobs_that_may_hold_a_key_sql(false)), "SCAN r_job", "{when}");
+            assert!(!plan(conn, &job_events_that_may_hold_a_key_sql(false)).contains("rowid>"), "{when}");
+            conn.execute_batch("ROLLBACK TO events; RELEASE events").unwrap();
         });
     }
 

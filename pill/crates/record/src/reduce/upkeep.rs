@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pill_proto::command::*;
 use pill_proto::*;
+use rusqlite::OptionalExtension;
 use serde_json::json;
 
 use super::named;
@@ -490,6 +491,9 @@ pub(crate) fn scrub_tool_userinfo(ctx: &mut Ctx) -> R<usize> {
 /// A job's text fields a key may be in.
 const JOB_TEXTS: [&str; 3] = ["command", "log", "output_tail"];
 
+/// Those of what its events tell.
+const EVENT_TEXTS: [&str; 2] = ["command", "reason"];
+
 /// What of `column` (a row's body, an event's detail, as kept) may hold a
 /// link's key or an address's user part: a wide net, each it finds then
 /// decided by the cut itself. `LIKE` takes either case.
@@ -524,9 +528,18 @@ fn may_hold_a_key(column: &str) -> String {
 /// the cut one; the caller tells of them all in one event of the hub's. One
 /// already cut is left as it is, so a later start writes nothing. How many
 /// rows and events changed.
+///
+/// Reading every job and its events takes many seconds of a large record's
+/// only writer, so a start reads only what was written since the last one
+/// that cut them ([`JobKeysMark`]), and all of it when that is not known.
 pub(crate) fn scrub_job_keys(ctx: &mut Ctx) -> R<usize> {
+    let kept = JobKeysMark::kept(ctx.conn)?;
+    let past = match &kept {
+        Some(mark) if mark.holds(ctx.conn)? => Some(mark),
+        _ => None,
+    };
     let mut changed = 0;
-    for (id, gone, body) in jobs_that_may_hold_a_key(ctx)? {
+    for (id, gone, body) in jobs_that_may_hold_a_key(ctx, past.map(|mark| mark.job_rev))? {
         let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&body) else { continue };
         let ended = matches!(body["state"].as_str(), Some("done" | "failed" | "stopped"));
         if !(gone || ended) || !cut_texts(&mut body, &JOB_TEXTS) {
@@ -550,16 +563,110 @@ pub(crate) fn scrub_job_keys(ctx: &mut Ctx) -> R<usize> {
         }
         changed += 1;
     }
-    changed += cut_job_events(ctx)?;
+    changed += cut_job_events(ctx, past.map(|mark| mark.event_seq))?;
+    let mark = JobKeysMark::after(ctx, changed > 0)?;
+    if kept != Some(mark) {
+        mark.keep(ctx.conn)?;
+    }
     Ok(changed)
 }
 
-/// The jobs [`may_hold_a_key`] finds, there or removed (`gone`), in one read
-/// of them all: each by its key, whether it is removed, and its body.
-fn jobs_that_may_hold_a_key(ctx: &Ctx) -> R<Vec<(String, bool, String)>> {
-    let mut stmt = ctx.conn.prepare(&format!("SELECT id, gone, body FROM r_job WHERE {}", may_hold_a_key("body")))?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
+/// The version of the rules a job's keys are cut by: what is looked for
+/// ([`may_hold_a_key`]), in which fields ([`JOB_TEXTS`], [`EVENT_TEXTS`]),
+/// and what is cut of it ([`pill_proto::link_tokens::redact`] and the
+/// [`pill_proto::userinfo`] it goes by). Raised with any change to what they
+/// find, so the next start reads every job and event again by the new ones:
+/// a test holds it to their source.
+const JOB_KEY_RULES_VERSION: i64 = 1;
+
+/// How far the jobs and their events are cut, as the last start that cut
+/// them left it (`job_key_scrub`), kept in the same change as the cuts. A
+/// start reads only what lies past it:
+///
+/// - `job_rev`: no job written at this revision or before it holds a key,
+///   but one queued or running, which keeps its command until its end. Its
+///   end is a write like any other, at the revision of its change, so past
+///   this. The one write that leaves a job at the revision it had is
+///   [`super::job::retire`], of a job ended before, and it drops every text
+///   of it.
+/// - `event_seq`: no event up to this number holds one. The newest event is
+///   never let go of (`retention`), so no number is ever given again.
+///
+/// A hub from before this mark leaves it as it is, and what it writes is
+/// past it, so the next start of one that reads it cuts that too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JobKeysMark {
+    rules_version: i64,
+    job_rev: i64,
+    event_seq: i64,
+}
+
+impl JobKeysMark {
+    /// The mark the record keeps; none before the first start that cut by it.
+    fn kept(conn: &rusqlite::Connection) -> R<Option<JobKeysMark>> {
+        let read = |row: &rusqlite::Row<'_>| Ok(JobKeysMark { rules_version: row.get(0)?, job_rev: row.get(1)?, event_seq: row.get(2)? });
+        Ok(conn.query_row("SELECT rules_version, job_rev, event_seq FROM job_key_scrub", [], read).optional()?)
+    }
+
+    /// Whether what is up to the mark need not be read again: it was cut by
+    /// the rules as they are now, and the record still reaches it. One that
+    /// does not is not the record the mark was made on (put together from
+    /// two copies, say), so nothing is taken as cut.
+    fn holds(&self, conn: &rusqlite::Connection) -> R<bool> {
+        Ok(self.rules_version == JOB_KEY_RULES_VERSION && newest(conn, NEWEST_JOB_REV)? >= self.job_rev && newest(conn, NEWEST_EVENT_SEQ)? >= self.event_seq)
+    }
+
+    /// The mark once this change has cut every key there was; `cut`: it cut
+    /// one, so the caller's event takes this change's revision.
+    ///
+    /// A change that writes a job and says no event (where a sandbox moved
+    /// to, who read its end) leaves the record's revision as it was: the
+    /// next change writes at that job's revision again. So the mark is never
+    /// past the newest revision the history holds, however new the newest
+    /// job is: past that, a job written later could be at it.
+    fn after(ctx: &Ctx, cut: bool) -> R<JobKeysMark> {
+        let taken = if cut { ctx.rev.0 as i64 } else { newest(ctx.conn, NEWEST_EVENT_REV)? };
+        Ok(JobKeysMark {
+            rules_version: JOB_KEY_RULES_VERSION,
+            job_rev: newest(ctx.conn, NEWEST_JOB_REV)?.min(taken),
+            event_seq: newest(ctx.conn, NEWEST_EVENT_SEQ)?,
+        })
+    }
+
+    fn keep(&self, conn: &rusqlite::Connection) -> R<()> {
+        conn.execute(
+            "INSERT OR REPLACE INTO job_key_scrub (id, rules_version, job_rev, event_seq) VALUES (1, ?1, ?2, ?3)",
+            rusqlite::params![self.rules_version, self.job_rev, self.event_seq],
+        )?;
+        Ok(())
+    }
+}
+
+/// The newest of each, read from the end of its index alone; 0 of none.
+pub(crate) const NEWEST_JOB_REV: &str = "SELECT COALESCE(MAX(rev), 0) FROM r_job";
+pub(crate) const NEWEST_EVENT_REV: &str = "SELECT COALESCE(MAX(rev), 0) FROM events";
+pub(crate) const NEWEST_EVENT_SEQ: &str = "SELECT COALESCE(MAX(seq), 0) FROM events";
+
+fn newest(conn: &rusqlite::Connection, sql: &str) -> R<i64> {
+    Ok(conn.query_row(sql, [], |row| row.get(0))?)
+}
+
+/// The jobs [`may_hold_a_key`] finds, there or removed (`gone`): each by its
+/// key, whether it is removed, and its body. Of those written past the
+/// revision `past` alone, or, with none, of them all in one read.
+fn jobs_that_may_hold_a_key(ctx: &Ctx, past: Option<i64>) -> R<Vec<(String, bool, String)>> {
+    let mut stmt = ctx.conn.prepare(&jobs_that_may_hold_a_key_sql(past.is_some()))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(past), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
     Ok(rows)
+}
+
+/// [`jobs_that_may_hold_a_key`]'s read. Past a revision (`?1`) it walks
+/// `r_job_rev` from there, by name: with statistics SQLite may weigh the
+/// revision and read the whole table instead. With none it reads the table in
+/// its own order, where that index would go back to it for every row.
+pub(crate) fn jobs_that_may_hold_a_key_sql(past: bool) -> String {
+    let (index, past) = if past { ("INDEXED BY r_job_rev ", "rev > ?1 AND ") } else { ("", "") };
+    format!("SELECT id, gone, body FROM r_job {index}WHERE {past}({})", may_hold_a_key("body"))
 }
 
 /// The text fields `keys` of `body`, each cut
@@ -581,22 +688,33 @@ fn cut_texts(body: &mut serde_json::Value, keys: &[&str]) -> bool {
 /// `job.asked` and `job.ended`, the only ones that say either (`job.started`
 /// names a thread and a placement; `project.sandbox_job_failed`, a project's,
 /// the job's id alone). How many events changed.
-fn cut_job_events(ctx: &Ctx) -> R<usize> {
-    let sql = format!("SELECT seq, detail FROM events WHERE row_kind = ?1 AND kind IN (?2, ?3) AND ({})", may_hold_a_key("detail"));
+/// Of those numbered past `past` alone, or, with none, of them all.
+fn cut_job_events(ctx: &Ctx, past: Option<i64>) -> R<usize> {
+    let mut params: Vec<rusqlite::types::Value> = [RowKind::Job.as_str(), EventKind::JobAsked.as_str(), EventKind::JobEnded.as_str()].map(|name| name.to_owned().into()).into();
+    params.extend(past.map(Into::into));
     let events = ctx
         .conn
-        .prepare(&sql)?
-        .query_map([RowKind::Job.as_str(), EventKind::JobAsked.as_str(), EventKind::JobEnded.as_str()], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .prepare(&job_events_that_may_hold_a_key_sql(past.is_some()))?
+        .query_map(rusqlite::params_from_iter(params), |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<Vec<(i64, String)>, _>>()?;
     let mut changed = 0;
     for (seq, detail) in events {
         let Ok(mut detail) = serde_json::from_str::<serde_json::Value>(&detail) else { continue };
-        if cut_texts(&mut detail, &["command", "reason"]) {
+        if cut_texts(&mut detail, &EVENT_TEXTS) {
             ctx.conn.prepare_cached("UPDATE events SET detail = ?1 WHERE seq = ?2")?.execute(rusqlite::params![serde_json::to_string(&detail)?, seq])?;
             changed += 1;
         }
     }
     Ok(changed)
+}
+
+/// [`cut_job_events`]'s read, its parameters the jobs' kind of row and the two
+/// kinds of event. Past a number (`?4`) it walks the events from there by
+/// that number alone: `NOT INDEXED` keeps it off `events_row`, which would
+/// read every event of every job.
+pub(crate) fn job_events_that_may_hold_a_key_sql(past: bool) -> String {
+    let (index, past) = if past { ("NOT INDEXED ", "seq > ?4 AND ") } else { ("", "") };
+    format!("SELECT seq, detail FROM events {index}WHERE {past}row_kind = ?1 AND kind IN (?2, ?3) AND ({})", may_hold_a_key("detail"))
 }
 
 /// What a start's cut of a row's skills and MCP servers says: what was set,
@@ -1406,4 +1524,38 @@ pub(crate) fn move_threads_off_hub(ctx: &mut Ctx) -> R<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+
+    /// A source file's code: its tests, comments and layout left out.
+    fn code(source: &str) -> String {
+        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
+        source.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The rules a job's keys are cut by, held to their version: a record
+    /// cut by the old ones is read whole again only when it is raised.
+    #[test]
+    fn the_rules_a_jobs_keys_are_cut_by_are_held_to_their_version() {
+        let rules = [
+            code(include_str!("../../../proto/src/link_tokens.rs")),
+            code(include_str!("../../../proto/src/userinfo.rs")),
+            may_hold_a_key("body"),
+            JOB_TEXTS.join(","),
+            EVENT_TEXTS.join(","),
+        ];
+        assert!(rules.iter().all(|rule| !rule.is_empty()));
+        let digest: String = Sha256::digest(rules.join("\n\n")).iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            (JOB_KEY_RULES_VERSION, digest.as_str()),
+            (1, "46df7b276a31a4c21a62500ce2f6170071124955fa440e415b43356878ec376e"),
+            "What is cut from a job, or how it is found, has changed. If anything is found or cut now that was not, raise JOB_KEY_RULES_VERSION, \
+             or no record already cut is ever read again for it; then put the version and the digest here."
+        );
+    }
 }
