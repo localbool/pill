@@ -1290,11 +1290,10 @@ pub(crate) struct Runner {
     /// The message from its queue each thread's running turn was handed,
     /// until that turn's end says whether its harness took it: one that
     /// fails before its harness wrote anything puts it back at the head of
-    /// the queue rather than losing it ([`Runner::unanswered`]). Kept in
-    /// memory only: a hub restarted during a turn that already began and
-    /// then fails before any output does not put its message back; only a
-    /// turn that never began is covered, by the reconcile's `never-began`
-    /// notice, as before.
+    /// the queue rather than losing it ([`Runner::unanswered`]). Kept on
+    /// disk too, so a hub restarted meanwhile does the same
+    /// ([`Runner::keep_in_flight`], and with its hold once it is held,
+    /// [`Runner::keep_unread`]).
     pub in_flight: HashMap<ThreadId, InFlight>,
     /// The hub's own carry-on (an `AGAIN` id) each thread's turn was last
     /// handed with no in-flight entry kept for it, and the last piece its
@@ -3462,11 +3461,16 @@ impl Runner {
                     let held = self.retrying.remove(&thread).is_some_and(|r| r.held);
                     // What was kept on disk of how it was held goes too,
                     // unless it is of the turn the thread runs now (one
-                    // that began before this end was read).
-                    if let Some(kept) = self.transcripts.view(&thread).and_then(|view| view.retry) {
+                    // that began before this end was read). So does the
+                    // message it was handed, kept there while it ran.
+                    let (held_for, handed_for) = self.transcripts.view(&thread).map_or((None, None), |view| (view.retry.map(|kept| kept.turn), view.in_flight.map(|kept| kept.turn.clone())));
+                    if held_for.is_some() || handed_for.is_some() {
                         let current = self.thread(&thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn).map(|turn| turn.to_string());
-                        if current.as_deref() != Some(kept.turn.as_str()) {
+                        if held_for.is_some() && held_for != current {
                             self.transcripts.set(&thread, Meta::Retry(None));
+                        }
+                        if handed_for.is_some() && handed_for != current {
+                            self.transcripts.set(&thread, Meta::InFlight(None));
                         }
                     }
                     // The end of a turn read after the next was handed to

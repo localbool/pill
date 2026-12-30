@@ -4926,6 +4926,7 @@ impl Runner {
         if message.id.starts_with(AGAIN) {
             if !self.in_flight.get(thread).is_some_and(|flight| flight.held && message.id.starts_with(&format!("{AGAIN}retry-"))) {
                 self.in_flight.remove(thread);
+                self.forget_in_flight(thread);
                 // A carry-on of the hub's own, in no queue: kept by its id
                 // and the piece it was handed after, so one that fails
                 // before its harness writes takes back what it was handed
@@ -4948,6 +4949,7 @@ impl Runner {
             let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
             let since_seq = self.transcripts.view(thread).map_or(0, |view| view.last_seq);
             self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone().taken(), requeued: None, held: false, requeues, since_seq });
+            self.keep_in_flight(thread);
         }
         if !message.id.starts_with(AGAIN) {
             self.carry_on_flight.remove(thread);
@@ -5401,6 +5403,7 @@ impl Runner {
             self.carry_on_flight.remove(thread);
             self.busy.remove(thread);
             flight = self.in_flight.remove(thread);
+            self.forget_in_flight(thread);
             self.transcripts.set(thread, Meta::Sent(String::new()));
         }
         // Parked, or queued since for the turn its project's stop ended (a
@@ -6600,6 +6603,7 @@ impl Runner {
         // try, so it is put back (once), never lost with the carry-on.
         // What it carried (the message, and the answers and steers joined
         // into the run again) is what is put back.
+        self.forget_in_flight(thread);
         let held = self.in_flight.remove(thread).filter(|flight| flight.held && message.starts_with(AGAIN));
         let mut still_queued = true;
         // What the notice says of what it was to run: put back in its
@@ -6709,6 +6713,7 @@ impl Runner {
         self.context_rejections.forget(thread);
         self.dead_turns.forget(thread);
         self.in_flight.remove(thread);
+        self.forget_in_flight(thread);
         self.carry_on_flight.remove(thread);
         forget_requeue_tries(&mut self.requeue_tries, thread, !interrupt);
         // Nor does a run again's wait, nor the epoch it was bound to.

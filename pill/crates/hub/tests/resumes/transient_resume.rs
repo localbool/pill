@@ -450,7 +450,13 @@ async fn untold_silence(name: &str, how: Untold, restart: bool) {
         no_turn(&mut node).await;
     } else {
         let again = a_turn(&mut node).await;
-        assert!(carries_on_after_silence(&again), "{how:?} restart {restart}: {:?}", again.message.text);
+        if how == Untold::Unanswered {
+            // Its harness never read the message: run again with it, as when
+            // that end is told.
+            assert_eq!(again.message.text, "Build the release", "{how:?} restart {restart}");
+        } else {
+            assert!(carries_on_after_silence(&again), "{how:?} restart {restart}: {:?}", again.message.text);
+        }
         assert_eq!(client.thread(&thread).0["state"], "running", "{how:?} restart {restart}");
     }
 }

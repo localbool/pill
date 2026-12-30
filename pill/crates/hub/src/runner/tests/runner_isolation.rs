@@ -7365,6 +7365,58 @@ async fn a_wakes_end_never_ends_the_turn_compacted_before_its_message() {
     let start = node.last_start(&thread).unwrap();
     assert_eq!(start.turn_id().as_ref(), Some(&turn), "in the turn it was let in for");
     assert!(start.compact.is_none() && start.message.text.contains("Where were we?"), "{}", start.message.text);
+    // The record was told it runs once, as the compaction went ahead of it:
+    // it knew what the turn takes, so nothing was said beside that since.
+    use pill_record::RecordStore as _;
+    let row = pill_proto::RowRef::new(RowKind::Thread, thread.as_str());
+    let told = hub.record.read(move |store| store.events_of(&row, EventKind::TurnRunning)).await.unwrap();
+    let of_it: Vec<_> = told.iter().filter(|event| event.detail["turn"] == turn.as_str()).map(|event| &event.detail).collect();
+    assert_eq!(of_it.len(), 1, "{of_it:?}");
+    stopped(hub, dir).await;
+}
+
+/// A wake that failed as the lease it ran on lapsed on its node: that lease
+/// is dropped before the message behind it is handed, which is leased one
+/// afresh, never handed the lapsed one. However the hub learns of that end:
+/// told of it, found by a reconcile, or as the message's own turn, prepared
+/// as it was written, is about to be handed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_failed_on_a_lapsed_lease_drops_it_before_the_turn_behind_it() {
+    const LAPSED: &str = "Antigravity ended the turn on a provider error: HTTP 410 UNAVAILABLE \u{2014} Antigravity leased token expired before renewal.";
+    let (url, asked) = a_broker().await;
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("wake-ahead-lapsed", "antigravity", clock, |config| {
+        config.antigravity_grant_broker = Some(crate::grant_broker::BrokerSettings { url, key: None });
+    })
+    .await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let leases = || asked.lock().unwrap().len();
+    for how in ["told", "reconciled", "handed", "sound"] {
+        let (thread, turn, gate) = woken_ahead(&hub, &owner, &node, how).await;
+        let before = leases();
+        assert!(before > 0, "the premise: {how}: its node holds a lease");
+        let untold = matches!(how, "reconciled" | "handed");
+        hub.nodes.outbox().drop_ends_of(&thread, untold);
+        if how != "handed" {
+            gate.release();
+            node.caught_up(&hub).await;
+        }
+        let error = if how == "sound" { "400: This model requires adaptive thinking." } else { LAPSED };
+        marks(&hub, &node, &thread, 4, failed_on(error)).await;
+        match how {
+            "reconciled" => reconciled(&hub, || tell(&hub, Msg::Reconcile { node: None, conn: None })).await,
+            "handed" => {
+                preps(&hub).await;
+                gate.release();
+            }
+            _ => {}
+        }
+        node.started(&thread, 2).await;
+        hub.nodes.outbox().drop_ends_of(&thread, false);
+        let afresh = usize::from(how != "sound");
+        assert_eq!(leases() - before, afresh, "{how}: leased afresh only where the lease lapsed");
+        runs_second(&hub, &node, &thread, &turn, 5, how).await;
+    }
     stopped(hub, dir).await;
 }
 

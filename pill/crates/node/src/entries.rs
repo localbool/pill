@@ -2775,7 +2775,9 @@ impl Merge {
     /// of its own is to run: the end of the turn open, or of the next to
     /// begin, is its end, or the hub would wait for one that never comes.
     /// Never in place of a turn of the record's newer than it, nor on a turn
-    /// the node began by itself, whose end ends whichever the record runs.
+    /// the node began by itself: its end names none, and ends the turn the
+    /// record runs only where that one was handed over or is the one the node
+    /// began, never one let in and not handed yet (the hub's `never_handed`).
     pub(crate) fn ends_for(&mut self, message: &str, turn_id: Option<TurnId>) {
         let Some(turn_id) = turn_id else { return };
         if self.st.turn_open {

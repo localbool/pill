@@ -88,6 +88,64 @@ impl Shown {
         self.node.until("the piece, acknowledged", |frame| acked(frame, &tid, seq)).await;
     }
 
+    /// [`Shown::start_with`], on a hub whose runner can be kept from hearing
+    /// a turn's end ([`Shown::misses`]).
+    async fn start_missing(scratch: &Scratch, env: &[(&str, &str)]) -> Shown {
+        let dropped = scratch.dir.join("dropped-ends");
+        std::fs::create_dir_all(&dropped).unwrap();
+        let dropped = dropped.display().to_string();
+        Shown::start_with(scratch, &[&[("PILL_HUB_TEST_DROP_END_MARKS", dropped.as_str())], env].concat()).await
+    }
+
+    /// The file that keeps the ends of the thread's turns from the runner.
+    fn dropped(&self, scratch: &Scratch) -> std::path::PathBuf {
+        scratch.dir.join("dropped-ends").join(self.tid.as_str())
+    }
+
+    /// The node runs `turn` to its `end`, its harness writing `words` first
+    /// where given, and that end never reaches the runner: a reconcile reads
+    /// it first, as the node's line drops and it comes back, or as the hub
+    /// starts again (`restart`). [`Shown::hears_again`] lets the next through.
+    async fn misses(&mut self, scratch: &Scratch, turn: &StartTurn, words: Option<&str>, end: TurnMark, restart: bool) {
+        std::fs::write(self.dropped(scratch), b"").unwrap();
+        self.node.applied(&turn.id).await;
+        self.opens(turn).await;
+        self.writes(None, Some(started())).await;
+        if let Some(words) = words {
+            self.writes(Some(EntryBody::Text { text: words.into() }), None).await;
+        }
+        self.writes(None, Some(end)).await;
+        if restart {
+            self.restarts();
+        }
+    }
+
+    /// The hub stops and starts again.
+    fn restarts(&mut self) {
+        self.hub.stop();
+        self.hub.start_again();
+        self.client = self.hub.client();
+    }
+
+    /// The node dials the hub again.
+    async fn comes_back(&mut self) {
+        self.node = StandIn::welcomed(&self.hub.address(), &self.node_id, &self.key).await.0;
+    }
+
+    /// Ends reach the runner again: only once what was settled of the one
+    /// missed is seen, as its mark was ahead of it.
+    fn hears_again(&self, scratch: &Scratch) {
+        std::fs::remove_file(self.dropped(scratch)).unwrap();
+    }
+
+    /// What the hub's store keeps on disk of the thread in `column`: nothing,
+    /// or the JSON it wrote.
+    fn kept(&self, column: &str) -> Value {
+        let db = rusqlite::Connection::open_with_flags(self.hub.data.join("transcripts.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).expect("the transcripts");
+        let kept: String = db.query_row(&format!("SELECT {column} FROM thread WHERE thread = ?"), [&self.thread], |row| row.get(0)).unwrap_or_default();
+        serde_json::from_str(&kept).unwrap_or(Value::Null)
+    }
+
     /// The turn's message, as a node writes it above the turn's start.
     async fn opens(&mut self, turn: &StartTurn) {
         if !turn.message.silent {
@@ -317,6 +375,173 @@ async fn what_joined_a_held_turn_is_shown_once_though_its_end_was_missed() {
         s.answers(&third).await;
         assert_eq!(s.shown(), ["Count the links".to_owned(), joined], "restart {restart}");
     }
+}
+
+/// The hub restarts after a reconcile held the turn whose end was missed,
+/// before it runs again: what the run before wrote of the message is kept
+/// with the hold on disk, so the run again shows none of it anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_missed_end_wrote_is_kept_with_its_hold_over_a_restart() {
+    let scratch = Scratch::new("shown-once-held-restart");
+    let mut s = Shown::start_missing(&scratch, &[]).await;
+    s.says("Count the links");
+    let first = s.turn().await;
+    s.runs(&first, failed(LIMIT)).await;
+    s.client.done("thread.steer", json!({ "thread": s.thread, "text": "Skip the docs" }));
+    let second = s.turn().await;
+    let joined = second.message.text.clone();
+    assert!(joined.contains("Skip the docs") && !second.message.silent, "{joined:?}");
+    // Long enough for the hub to restart before the run again is due.
+    s.misses(&scratch, &second, None, failed("429 Too Many Requests: rate limit reached. Retry-After: 4"), false).await;
+    let ended = s.pieces.len() as u64;
+    s.comes_back().await;
+    let kept = wait("the turn held from the end that was missed", QUICK, || Some(s.kept("retry")).filter(|kept| kept["seq"] == ended && kept["unread"].is_object()));
+    assert_eq!((&kept["unread"]["text"], &kept["unread"]["in_transcript"]), (&json!(joined), &json!(true)), "{kept}");
+    s.restarts();
+    s.comes_back().await;
+    let third = s.turn().await;
+    s.hears_again(&scratch);
+    assert_eq!((third.message.text.as_str(), third.message.silent), (joined.as_str(), true));
+    s.answers(&third).await;
+    assert_eq!(s.shown(), ["Count the links".to_owned(), joined]);
+}
+
+/// The end of a message's first run, which its harness failed before
+/// reading it, never reaches the runner. Read by a reconcile, the hub up all
+/// along or started again since, it comes to what it would have told: held
+/// at a limit or run again after a passing fault, the message itself runs
+/// again, never the hub's word to carry on; rejected outright, it waits in
+/// its queue. It is shown once whichever it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_unread_by_its_first_run_is_kept_though_its_end_was_missed() {
+    for restart in [false, true] {
+        for (n, error, again) in [(0, LIMIT, Some("again-")), (1, PASSING, Some("failed-")), (2, REJECTED, None)] {
+            let what = format!("restart {restart}, {error}");
+            let scratch = Scratch::new(&format!("shown-once-first-{restart}-{n}"));
+            let mut s = Shown::start_missing(&scratch, &[]).await;
+            s.says("Count the links");
+            let first = s.turn().await;
+            assert!(!first.message.silent, "{what}");
+            s.misses(&scratch, &first, None, failed(error), restart).await;
+            // A hub started again settles it before its node is back, which
+            // may take up what waits then.
+            if !(restart && again.is_none()) {
+                s.comes_back().await;
+            }
+            let next = match again {
+                Some(id) => {
+                    let next = s.turn().await;
+                    assert!(next.message.id.starts_with(id), "{what}: {}", next.message.id);
+                    next
+                }
+                None => {
+                    assert_eq!(s.put_back(), ("Count the links".into(), true), "{what}");
+                    if restart {
+                        s.comes_back().await;
+                    }
+                    s.says("Any news?");
+                    s.turn().await
+                }
+            };
+            s.hears_again(&scratch);
+            assert_eq!((next.message.text.as_str(), next.message.silent), ("Count the links", true), "{what}: shown by the run before");
+            s.answers(&next).await;
+            assert_eq!(s.shown(), ["Count the links"], "{what}");
+            // What waited behind it runs next, and is what is kept then.
+            if again.is_none() {
+                let after = s.turn().await;
+                assert_eq!(after.message.text, "Any news?", "{what}");
+                wait("the message after it kept on disk", QUICK, || (s.kept("in_flight")["message"]["text"] == "Any news?").then_some(()));
+                s.answers(&after).await;
+            }
+            wait("nothing of it kept on disk", QUICK, || s.kept("in_flight").is_null().then_some(()));
+        }
+    }
+}
+
+/// A run that began before the hub restarted and fails unread after it, its
+/// end told: its message is kept as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_run_failing_unread_after_a_restart_keeps_its_message() {
+    let scratch = Scratch::new("shown-once-first-told");
+    let mut s = Shown::start(&scratch).await;
+    s.says("Count the links");
+    let first = s.turn().await;
+    s.node.applied(&first.id).await;
+    s.opens(&first).await;
+    s.writes(None, Some(started())).await;
+    s.restarts();
+    s.node = StandIn::welcomed_live(&s.hub.address(), &s.node_id, &s.key, std::slice::from_ref(&s.tid)).await.0;
+    s.writes(None, Some(failed(LIMIT))).await;
+    let again = s.turn().await;
+    assert_eq!((again.message.text.as_str(), again.message.silent), ("Count the links", true));
+    s.answers(&again).await;
+    assert_eq!(s.shown(), ["Count the links"]);
+}
+
+/// A run that wrote output of its own read its message, though its end was
+/// missed: a first run's or a held one's, its turn held at the limit is told
+/// to carry on, never handed the message again. Nor is it once that run
+/// fails with nothing written, its end missed too: the message is gone for
+/// good, on disk as in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_answered_by_a_run_whose_end_was_missed_is_never_run_again() {
+    for restart in [false, true] {
+        for held in [false, true] {
+            let what = format!("restart {restart}, held before {held}");
+            let scratch = Scratch::new(&format!("shown-once-answered-{restart}-{held}"));
+            let mut s = Shown::start_missing(&scratch, &[]).await;
+            s.says("Count the links");
+            let mut turn = s.turn().await;
+            if held {
+                s.runs(&turn, failed(LIMIT)).await;
+                turn = s.turn().await;
+                assert_eq!(turn.message.text, "Count the links", "{what}: run again with it");
+            }
+            s.misses(&scratch, &turn, Some("Twelve so far."), failed(LIMIT), restart).await;
+            s.comes_back().await;
+            let carries_on = |turn: &StartTurn| turn.message.text.contains("Carry on") && !turn.message.text.contains("Count the links");
+            let next = s.turn().await;
+            assert!(carries_on(&next), "{what}: {:?}", next.message.text);
+            assert!(s.kept("in_flight").is_null() && s.kept("retry")["unread"].is_null(), "{what}: {} {}", s.kept("in_flight"), s.kept("retry"));
+            // The carry-on fails unread, its end missed as well.
+            s.misses(&scratch, &next, None, failed(LIMIT), restart).await;
+            s.comes_back().await;
+            let last = s.turn().await;
+            s.hears_again(&scratch);
+            assert!(carries_on(&last), "{what}, once more: {:?}", last.message.text);
+            s.answers(&last).await;
+            let row = wait("the turn's end", QUICK, || Some(s.row()).filter(|row| row["state"] != "running"));
+            assert_eq!(row["last_turn"]["how"], "completed", "{what}: {row}");
+            assert!(row["queued"].as_array().is_none_or(|queued| queued.is_empty()), "{what}: {row}");
+        }
+    }
+}
+
+/// A turn told how its project stands, held at a limit before its harness
+/// read any of it, its end missed: the run again is told it again, as when
+/// that end is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_held_from_a_missed_end_is_told_its_project_again() {
+    const PULSE: &str = "[Project pulse]";
+    let scratch = Scratch::new("shown-once-pulse");
+    let mut s = Shown::start_missing(&scratch, &[]).await;
+    let (project, _) = s.client.project_with("Spring launch", json!({ "harness": "a-harness" }));
+    s.client.done("board.create_channel", json!({ "project": project, "path": "waves/active" }));
+    s.client.done("board.task_create", json!({ "project": project, "channel": "waves/active", "text": "Gateway handoff ready for review" }));
+    s.thread = s.client.created("thread.create", json!({ "title": "Launch plan", "project": project }));
+    s.tid = thread_id(&s.thread);
+    s.says("Plan the launch");
+    let told = |turn: &StartTurn| turn.message.context.as_deref().unwrap_or_default().contains(PULSE);
+    let first = s.turn().await;
+    assert!(told(&first), "the premise: {:?}", first.message.context);
+    s.misses(&scratch, &first, None, failed(LIMIT), false).await;
+    s.comes_back().await;
+    let again = s.turn().await;
+    s.hears_again(&scratch);
+    assert_eq!(again.message.text, "Plan the launch");
+    assert!(told(&again), "told it again: {:?}", again.message.context);
+    s.answers(&again).await;
 }
 
 /// A held turn's run again its node refuses before anything is written: the

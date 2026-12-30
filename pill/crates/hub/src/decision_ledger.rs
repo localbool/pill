@@ -515,6 +515,10 @@ fn shown_before_seq(transcripts: &Transcripts, thread: &ThreadId, started: u64, 
             return Some(piece.seq);
         }
         below = pieces.first()?.seq;
+        // Its first pieces were on this page: nothing is before them.
+        if pieces.len() < SHOWN_PAGE || below <= 1 {
+            break;
+        }
     }
     None
 }

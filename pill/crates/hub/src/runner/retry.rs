@@ -958,6 +958,16 @@ pub(super) fn parked_unread(kept: Option<&KeptRetry>, last_turn: Option<&str>) -
     (last_turn == Some(kept.turn.as_str())).then_some(InFlight { turn: None, message, requeued: None, held: true, requeues: kept.requeues, since_seq: kept.seq })
 }
 
+/// The message `turn` was handed, as `view` keeps it on disk: with the hold
+/// of a turn held at a limit ([`KeptRetry::unread`]), held still; else as a
+/// turn never held was handed it ([`ThreadView::in_flight`]). None kept, or
+/// kept for another turn: none.
+pub(super) fn kept_unread(view: &ThreadView, turn: &pill_proto::TurnId) -> Option<InFlight> {
+    let flight = |message: &QueuedMessage, held, requeues, since_seq| InFlight { turn: Some(turn.clone()), message: message.clone(), requeued: None, held, requeues, since_seq };
+    let held = view.retry.as_ref().filter(|kept| kept.turn == turn.as_str()).and_then(|kept| Some(flight(kept.unread.as_ref()?, true, kept.requeues, kept.seq)));
+    held.or_else(|| view.in_flight.as_deref().filter(|kept| kept.turn == turn.as_str()).map(|kept| flight(&kept.message, false, kept.requeues, kept.since_seq)))
+}
+
 /// A held turn's unread message (`message`) taken up again from disk after
 /// a restart ([`KeptRetry::unread`]). It was marked as it left the queue
 /// ([`QueuedMessage::taken`]), so `opened_file` alone says what it is: the
@@ -3087,7 +3097,7 @@ impl Runner {
         // a restart: this hub holds it again before anything decides the
         // turn's fate, so it is run again with it, or given back if not.
         if before.is_none() {
-            self.restore_unread(thread, seq).await;
+            self.restore_unread(thread, seq, Some(error)).await;
         }
         let since = before.as_ref().map(|held| held.since).or(kept.as_ref().map(|kept| kept.since)).unwrap_or(now);
         let held_for = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
@@ -3622,23 +3632,31 @@ impl Runner {
         }
     }
 
-    /// After a restart, the message a held turn's harness never read is
-    /// held again as it was before ([`KeptRetry::unread`]): for the record's
-    /// turn the thread runs now, when this hub holds nothing of the turn
-    /// itself, and unless the run that ended at `seq` wrote anything of its
-    /// own (its harness read it then).
-    pub(super) async fn restore_unread(&mut self, thread: &ThreadId, seq: u64) {
+    /// After a restart, the message the running turn was handed is in hand
+    /// again as it was before ([`kept_unread`]): a held turn's, held again
+    /// ([`KeptRetry::unread`]), or that of a turn never held
+    /// ([`crate::transcripts::KeptInFlight`]). For the record's turn the
+    /// thread runs now alone, when this hub holds nothing of the turn itself.
+    ///
+    /// Not where the run that ended at `seq` wrote anything of its own (its
+    /// harness read it then; words that were only the provider's `error` it
+    /// streamed are nothing written), nor where the message waits in the
+    /// queue all the same, nor where a member stopped the turn: what is kept
+    /// of it is let go, so nothing later in the same turn takes it up.
+    pub(super) async fn restore_unread(&mut self, thread: &ThreadId, seq: u64, error: Option<&str>) {
         if self.in_flight.contains_key(thread) || self.retrying.contains_key(thread) {
             return;
         }
-        let Some(kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
-        let Some(message) = kept.unread.clone() else { return };
-        let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else { return };
-        if turn.to_string() != kept.turn || self.ended_run_wrote(thread, seq, None).await {
+        let Some(view) = self.transcripts.view(thread).filter(|view| view.in_flight.is_some() || view.retry.as_ref().is_some_and(|kept| kept.unread.is_some())) else { return };
+        let Some(row) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running) else { return };
+        let Some(flight) = row.turn.as_ref().and_then(|turn| kept_unread(&view, turn)) else { return };
+        let queued = row.queued.iter().any(|queued| queued.id == flight.message.id);
+        if queued || self.is_user_stopped(thread, row.turn.as_ref()) || self.ended_run_wrote(thread, seq, error).await {
+            self.let_go_unread(thread);
             return;
         }
-        note_restored(&mut self.again_steered, thread, &message);
-        self.in_flight.insert(thread.clone(), InFlight { turn: Some(turn), message, requeued: None, held: true, requeues: kept.requeues, since_seq: kept.seq });
+        note_restored(&mut self.again_steered, thread, &flight.message);
+        self.in_flight.insert(thread.clone(), flight);
     }
 
     /// A held turn's run again `again_id` answered by its node, taken or
@@ -3900,6 +3918,84 @@ impl Runner {
         let Some(mut kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
         if kept.unread.take().is_some() {
             self.transcripts.set(thread, Meta::Retry(Some(Box::new(kept))));
+        }
+    }
+
+    /// The message `thread`'s running turn was handed from its queue, kept on
+    /// disk as it is in hand ([`crate::transcripts::KeptInFlight`]), so a hub
+    /// restarted before that turn ends still has it
+    /// ([`Runner::restore_unread`]). Only once its turn is known, and never
+    /// one kept with its hold ([`Runner::keep_unread`]) or put back already.
+    pub(super) fn keep_in_flight(&self, thread: &ThreadId) {
+        let Some(flight) = self.in_flight.get(thread).filter(|flight| !flight.held && flight.requeued.is_none()) else { return };
+        let Some(turn) = &flight.turn else { return };
+        let kept = crate::transcripts::KeptInFlight { turn: turn.to_string(), message: flight.message.clone(), requeues: flight.requeues, since_seq: flight.since_seq };
+        if self.transcripts.view(thread).is_none_or(|view| view.in_flight.as_deref() != Some(&kept)) {
+            self.transcripts.set(thread, Meta::InFlight(Some(Box::new(kept))));
+        }
+    }
+
+    /// What is kept on disk of the message a turn never held was handed goes
+    /// ([`Runner::keep_in_flight`]).
+    pub(super) fn forget_in_flight(&self, thread: &ThreadId) {
+        if self.transcripts.view(thread).is_some_and(|view| view.in_flight.is_some()) {
+            self.transcripts.set(thread, Meta::InFlight(None));
+        }
+    }
+
+    /// The message `thread`'s turn was handed is no longer the hub's to hold
+    /// or put back: its harness read it, it waits in its queue, or its turn
+    /// is over. In memory and on disk, held or not, so no later look at the
+    /// same turn, before a restart or after one, takes it up again
+    /// ([`Runner::restore_unread`]).
+    pub(super) fn let_go_unread(&mut self, thread: &ThreadId) {
+        self.in_flight.remove(thread);
+        self.forget_unread(thread);
+        self.forget_in_flight(thread);
+    }
+
+    /// `thread`'s turn, ended at `seq` with its message (`message`, an id)
+    /// unread, is held now ([`Runner::hold`]): it is run again with that
+    /// message rather than told to carry on with what its harness never read.
+    /// The message is kept with the hold from here on, and what its next run
+    /// writes of it is looked for after this end. What it was told of its
+    /// project was not read either: the run again is told it again.
+    pub(super) fn held_unread(&mut self, thread: &ThreadId, seq: u64, message: &str) {
+        if let Some(flight) = self.in_flight.get_mut(thread) {
+            flight.held = true;
+            flight.since_seq = seq;
+        }
+        self.keep_unread(thread);
+        self.forget_in_flight(thread);
+        self.unsee_project_pulse(thread, message);
+    }
+
+    /// `message`, which `thread`'s turn was handed and its harness never read
+    /// before that turn failed for good at `seq`, waits at the head of the
+    /// queue again, and is not tried again until something changes (a new
+    /// message, an account signed in, the routing, a node), so it never runs
+    /// round in a loop. Failed (`error`) on a limit or an outage its
+    /// harness's watch waits out, it is kept for the watch, never let go.
+    ///
+    /// What is kept of it on disk stays until the end of its turn is told: an
+    /// end the record could not take yet is settled again from it, and puts
+    /// it back under the same id, so once.
+    pub(super) async fn put_back_unanswered(&mut self, thread: &ThreadId, seq: u64, message: &QueuedMessage, how: Option<wire::TurnEnd>, error: Option<&str>) {
+        let flight = self.in_flight.remove(thread);
+        let requeues = flight.as_ref().map_or(0, |flight| flight.requeues);
+        let turn = self.thread(thread).await.and_then(|row| row.turn).map(|turn| turn.to_string()).unwrap_or_default();
+        let watched = how != Some(wire::TurnEnd::Stopped) && self.keeps_watched(thread, error).await;
+        match flight.and_then(|flight| flight.requeued) {
+            // Put back already for a run once more that could not be cut: it
+            // waits there, counted as put back.
+            Some(head) => {
+                let counted = if watched { requeues } else { requeues.saturating_add(1) };
+                self.requeue_tries.insert(head.clone(), (thread.clone(), counted));
+                self.refused.insert(thread.clone(), head);
+            }
+            None => {
+                self.keep_unanswered_as(thread, message, requeues, &format!("{turn}:{seq}"), watched).await;
+            }
         }
     }
 
