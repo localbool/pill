@@ -98,9 +98,9 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => None,
         // A piece of a file the hub keeps goes to the read that waits.
         HubFrame::AttachmentPiece(_) => None,
-        // So does a piece of a skill's file; a look at the node's own skill
-        // folders is answered under its own id.
-        HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_) => None,
+        // So does a piece of a skill's file or bundle; a look at the node's
+        // own skill folders is answered under its own id.
+        HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => None,
         // The hub's MCP servers' frames are taken beside the line
         // (`crate::mcp_proxy`), never as orders.
         HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_) => None,
@@ -167,6 +167,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::GatewayHttpEnd(_)
         | HubFrame::AttachmentPiece(_)
         | HubFrame::SkillBlobPiece(_)
+        | HubFrame::SkillBundlePiece(_)
         | HubFrame::DetectLocalSkills(_)
         | HubFrame::McpHostCatalog(_)
         | HubFrame::McpProxyReq(_)
@@ -391,6 +392,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::GitCheckpointBranches(_) => "GitCheckpointBranches",
         HubFrame::PageActionRun(_) => "PageActionRun",
         HubFrame::SkillBlobPiece(_) => "SkillBlobPiece",
+        HubFrame::SkillBundlePiece(_) => "SkillBundlePiece",
         HubFrame::DetectLocalSkills(_) => "DetectLocalSkills",
         HubFrame::McpHostCatalog(_) => "McpHostCatalog",
         HubFrame::McpProxyReq(_) => "McpProxyReq",
@@ -1318,7 +1320,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::ToolCatalog(_) => Ok(()),
         // Taken by the line itself (`link`), never an order.
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => Ok(()),
-        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
+        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
         // Taken beside the line (`crate::mcp_proxy`); one that came this
         // way anyway goes to it still.
         frame @ (HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_)) => {

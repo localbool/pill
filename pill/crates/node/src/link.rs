@@ -2602,6 +2602,8 @@ where
     // The node's own skills linked before are taken away only on a hub
     // that gives turns the hub's skills.
     node.shared.set_hub_skills(welcome.features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE));
+    // A skill is asked for whole only of a hub that sends one so.
+    node.skill_cache.hub_packs(welcome.features.iter().any(|feature| feature == pill_proto::wire::SKILL_BUNDLES_FEATURE));
     // A hub that has macOS asked by an order of its own, or one from before.
     crate::integrations::welcomed(&config.data, &welcome.features);
     // The hub's MCP servers are reached through a hub that carries them,
@@ -2805,11 +2807,11 @@ where
                     // call that waits, never behind the orders, and on a
                     // node that is stopping too.
                     Ok(HubFrame::ToolResult(result)) => crate::drive::take_tool_result(&node, result),
-                    // A piece of a skill's file goes straight to the start of
-                    // a turn that waits for it; a look at the node's own
-                    // skill folders is taken off the line.
-                    Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_))) => {
-                        if !node.closing.load(Ordering::Acquire) || matches!(frame, HubFrame::SkillBlobPiece(_)) {
+                    // A piece of a skill's file or bundle goes straight to the
+                    // start of a turn that waits for it; a look at the node's
+                    // own skill folders is taken off the line.
+                    Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_))) => {
+                        if !node.closing.load(Ordering::Acquire) || !matches!(frame, HubFrame::DetectLocalSkills(_)) {
                             crate::skill_sync::take(&node, &frame);
                         }
                     }

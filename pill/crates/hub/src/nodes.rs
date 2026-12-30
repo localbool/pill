@@ -335,7 +335,7 @@ struct Inner {
     staging: std::sync::OnceLock<(std::sync::Weak<crate::way_in::WayIn>, crate::attachments::Granted)>,
     /// The way in (the record, the skills' files) and the hub's skills each
     /// thread's last turn was given, for the files a node or link reads of
-    /// them ([`NodeFrame::ReadSkillBlob`]).
+    /// them ([`NodeFrame::ReadSkillBlob`], [`NodeFrame::ReadSkillBundle`]).
     skills: std::sync::OnceLock<(std::sync::Weak<crate::way_in::WayIn>, Arc<crate::hub_skills::SkillGrants>)>,
     /// The hub's MCP servers ([`crate::mcp_proxy`]): each host sent what it
     /// runs as it is welcomed, and every proxied call and its answer.
@@ -5412,6 +5412,44 @@ impl Inner {
         });
     }
 
+    /// A piece of a whole skill packed in one archive, for a node or a
+    /// sandbox's link that lacks several of its files: only a skill
+    /// [`Inner::read_skill_blob`] would serve every file of
+    /// ([`crate::hub_skills::authorized_bundle`]), refused in the same words,
+    /// and let in by the same count of the node's reads.
+    fn read_skill_bundle(&self, node: &NodeId, req: pill_proto::ReadSkillBundle) {
+        use crate::hub_skills::{refused_bundle, NOT_GIVEN};
+        let Some((way, grants)) = self.skills.get() else {
+            self.outbox.send(node, &HubFrame::SkillBundlePiece(refused_bundle(&req, NOT_GIVEN)));
+            return;
+        };
+        let Some(ticket) = self.reads.enter(node) else {
+            let busy = pill_proto::SkillBundlePiece { busy: true, ..refused_bundle(&req, crate::attachments::READS_BUSY) };
+            self.outbox.send(node, &HubFrame::SkillBundlePiece(busy));
+            return;
+        };
+        let held = self.transcripts.thread_ids_on(node);
+        let given = grants.given_on(node, &held);
+        let (way, grants, outbox, node) = (way.upgrade(), grants.clone(), self.outbox.clone(), node.clone());
+        tokio::spawn(async move {
+            let piece = async {
+                let way = way?;
+                let (weighed, hash) = (grants.clone(), req.bundle_hash.clone());
+                let files = way.record.read(move |store| crate::hub_skills::authorized_bundle(store, &weighed.index, &given, &hash)).await.ok().flatten()?;
+                let _turn = ticket.permit().await?;
+                let (blobs, asked) = (way.skill_blobs.clone(), req.clone());
+                tokio::task::spawn_blocking(move || crate::hub_skills::read_bundle_piece(&grants.packs, &blobs, &files, &asked)).await.ok()
+            }
+            .await
+            .unwrap_or_else(|| refused_bundle(&req, NOT_GIVEN));
+            drop(ticket);
+            if piece.error.is_some() {
+                eprintln!("pill-hub: {node} was refused a skill's bundle");
+            }
+            outbox.send(&node, &HubFrame::SkillBundlePiece(piece));
+        });
+    }
+
     /// Takes one frame from a node, or hands it to its lane ([`Lanes`]).
     /// `conn`: the connection it was read on; `state_noted`: what it says of
     /// a thread was taken into its seat as it was read
@@ -6147,6 +6185,7 @@ impl Inner {
             NodeFrame::GatewayHttpReqChunk(_) | NodeFrame::GatewayHttpReqEnd(_) | NodeFrame::GatewayHttpCancel(_) => {}
             NodeFrame::ReadAttachment(req) => self.read_attachment(node, req),
             NodeFrame::ReadSkillBlob(req) => self.read_skill_blob(node, req),
+            NodeFrame::ReadSkillBundle(req) => self.read_skill_bundle(node, req),
             // Routines' scripts on a node: what its watchers print, how
             // they stand, and how a gate or script ran. Taken only from the
             // node each was sent to (`crate::routines`).

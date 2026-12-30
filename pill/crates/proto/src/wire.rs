@@ -345,6 +345,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     CREATE_BASE_FEATURE,
     crate::integrations_exec::INTEGRATION_PROFILES_V2_FEATURE,
     HUB_SKILLS_FEATURE,
+    SKILL_BUNDLES_FEATURE,
     HUB_MCP_PROXY_FEATURE,
     GIT_HANDOFF_FEATURE,
     GIT_FETCH_REFS_FEATURE,
@@ -496,6 +497,13 @@ pub const STEER_ONLY_RUNNING_FEATURE: &str = "steer_only_running";
 /// (`architecture/centralized-skills-and-mcp`, Slice 2); it answers
 /// [`HubFrame::DetectLocalSkills`] too.
 pub const HUB_SKILLS_FEATURE: &str = "hub_skills";
+
+/// `skill_bundles` (with [`HUB_SKILLS_FEATURE`]): a skill whose files a node
+/// lacks is sent whole, packed in one archive
+/// ([`NodeFrame::ReadSkillBundle`]). A node asks for one only of a hub whose
+/// welcome names this: an older hub would pass the frame over and never
+/// answer, so it is asked for the files one by one, as before.
+pub const SKILL_BUNDLES_FEATURE: &str = "skill_bundles";
 
 /// `cross_harness_handoff`: the node takes [`StartTurn::handoff`] (a
 /// thread handed from one harness to another between turns, its earlier
@@ -1238,6 +1246,10 @@ pub enum NodeFrame {
     /// (`StartTurn::skills`), answered by [`HubFrame::SkillBlobPiece`] under
     /// its id. Sent only by a node that says [`HUB_SKILLS_FEATURE`].
     ReadSkillBlob(crate::ReadSkillBlob),
+    /// Part of the archive of a whole skill the hub gave one of this node's
+    /// turns, answered by [`HubFrame::SkillBundlePiece`] under its id. Sent
+    /// only to a hub that says [`SKILL_BUNDLES_FEATURE`].
+    ReadSkillBundle(crate::ReadSkillBundle),
     /// The answer to [`HubFrame::DetectLocalSkills`], under its id.
     LocalSkillsDetected(crate::LocalSkillsDetected),
     /// One message of a thread's harness to a hub MCP server hosted
@@ -2692,6 +2704,10 @@ pub enum HubFrame {
     /// the file, or why not (the same words for a file no skill given to a
     /// turn there holds as for one that does not exist).
     SkillBlobPiece(crate::SkillBlobPiece),
+    /// The answer to [`NodeFrame::ReadSkillBundle`], under its id: a piece
+    /// of the archive, or why not (in the words [`HubFrame::SkillBlobPiece`]
+    /// refuses in).
+    SkillBundlePiece(crate::SkillBundlePiece),
     /// List the skill folders on the node's own disk, read and never
     /// changed, answered by [`NodeFrame::LocalSkillsDetected`] under its id.
     /// Only to a node that says [`HUB_SKILLS_FEATURE`].
@@ -9638,6 +9654,7 @@ mod tests {
         // MCP servers (Slice 3).
         assert_ne!(HUB_SKILLS_FEATURE, HUB_MCP_PROXY_FEATURE);
         assert!(WIRE_FEATURES.contains(&HUB_SKILLS_FEATURE) && WIRE_FEATURES.contains(&HUB_MCP_PROXY_FEATURE));
+        assert!(WIRE_FEATURES.contains(&SKILL_BUNDLES_FEATURE) && known_features().contains(&SKILL_BUNDLES_FEATURE));
         assert_eq!(BLOCK_RETRACT_FEATURE, "block_retract");
         let thread = ThreadId::from_ulid(ulid::Ulid::from_parts(1, 2));
         let retract = EntryFrame { thread: thread.clone(), seq: 9, at: 5, block: 4, open: false, entry: None, detail: None, turn: None, ask: None, retract: true };
@@ -10728,6 +10745,7 @@ mod tests {
                 error: None,
             }),
             NodeFrame::ReadSkillBlob(crate::ReadSkillBlob { id: "sk-1".into(), sha256: "ab".repeat(32), offset: 1 << 20, length: 1 << 20 }),
+            NodeFrame::ReadSkillBundle(crate::ReadSkillBundle { id: "sb-1".into(), bundle_hash: format!("sha256:{}", "ab".repeat(32)), offset: 1 << 20, length: 1 << 20 }),
             NodeFrame::LocalSkillsDetected(crate::LocalSkillsDetected {
                 id: "skills:1".into(),
                 skills: vec![crate::LocalSkillDetected { slug: "notes".into(), path: "/home/a/.claude/skills/notes".into(), file_count: 2, total_bytes: 40, has_skill_md: true, already_on_hub: false }],
@@ -10832,6 +10850,7 @@ mod tests {
                 compact: None,
             }),
             HubFrame::SkillBlobPiece(crate::SkillBlobPiece { id: "sk-1".into(), sha256: "ab".repeat(32), offset: 0, size: 3, length: 3, base64: "AAEC".into(), error: None, busy: false }),
+            HubFrame::SkillBundlePiece(crate::SkillBundlePiece { id: "sb-1".into(), bundle_hash: format!("sha256:{}", "ab".repeat(32)), offset: 0, size: 3, length: 3, base64: "AAEC".into(), error: None, busy: false }),
             HubFrame::DetectLocalSkills(crate::DetectLocalSkills { id: "skills:1".into() }),
             HubFrame::McpHostCatalog(crate::McpHostCatalog {
                 id: "mcp-catalog-1".into(),
