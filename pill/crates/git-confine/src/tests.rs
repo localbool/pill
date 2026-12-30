@@ -4403,8 +4403,10 @@ mod real_git {
     fn met_late(own: &Path, path: &str, all: &[&str]) -> (Vec<PathBuf>, Result<(), String>) {
         let run = held(own, &["log"]).unwrap();
         let confined = run.confined.as_ref().unwrap();
-        let mut walk = walk(confined);
-        let (until, all): (_, Vec<PathBuf>) = (walk.until, all.iter().map(|name| own.join(name)).collect());
+        // (Half of it is gone: any that began anew would have longer.)
+        let until = Instant::now() + LISTED_WAIT / 2;
+        let mut walk = Walk::new(confined.work_tree.as_ref().unwrap(), until);
+        let all: Vec<PathBuf> = all.iter().map(|name| own.join(name)).collect();
         let met = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = met.clone();
         let slow = move |at: &Path, listed: bool| {
