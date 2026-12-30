@@ -10,6 +10,8 @@
 //   2b-qr-live            the QR, what to do with it, Stop waiting
 //   2c-qr-stopped         Stop waiting pressed
 //   3a-phone-idle         the phone number
+//   3a-phone-sending      the number with Telegram, its code not sent yet: Stop waiting alone
+//   3a-phone-refused      a number Telegram does not know: Send code is back
 //   3b-phone-code         the code, and where Telegram sent it
 //   3c-phone-code-wrong   a wrong one
 //   3d-phone-code-refused one its machine would not take, in its own words (owner_step.rs), closed as a sentence: the one
@@ -153,6 +155,15 @@ async function walk(app, node, bare, tag, mode) {
   await openSheet(app, { node: node.id });
   await on(app, "phone");
   await shot(app, "3a-phone-idle", tag, { must: ["Phone number", "Send code"], never: ["Show a QR code"] });
+  await type(app, "Phone number", "+1 555 555 0199");
+  node.holdCode(true);
+  const asked = node.codesAsked();
+  await press(app, /^Send code$/);
+  await until(() => node.codesAsked() > asked, 60_000);
+  await shot(app, "3a-phone-sending", tag, { must: ["Asking for a code…", "Stop waiting"], never: ["Send code"] });
+  node.holdCode(false);
+  await until(async () => (await field(app, "Phone number"))?.bad, 60_000);
+  await shot(app, "3a-phone-refused", tag, { must: ["Send code", "Stop waiting"] });
   await type(app, "Phone number", PHONE);
   await press(app, /^Send code$/);
   await until(() => field(app, "Code"), 60_000);

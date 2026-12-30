@@ -4432,6 +4432,7 @@ async function telegramRig(run) {
   let tree;
   let dispose;
   const answers = [];
+  let refusal = "";
   // As the frame has it: every timer of a stage ends with it.
   const to = (s) => ((timers = []), setStage(s));
   const x = {
@@ -4439,13 +4440,20 @@ async function telegramRig(run) {
     stage, to, fall: () => {}, say: () => {}, now: () => now, gen: () => 0, live: () => true,
     after: (ms, fn) => timers.push({ at: now + ms, fn }),
     host: () => "m", hostName: () => "Mac Studio", here: () => false, machine: () => MAC,
-    installing: () => false, installSlow: () => false, answer: async (kind, value) => (answers.push([kind, value]), ""),
+    installing: () => false, installSlow: () => false, answer: async (kind, value) => (answers.push([kind, value]), refusal),
     run: async (f) => ((flow = f), to("working")), use: (p) => (parts = p), Can: () => null,
   };
   const draw = () => (SOLID.flush(), drawn(tree));
   const r = {
     answers,
     flow: () => flow,
+    /** The foot's primary, as the sheet draws it: its label, "(off)" where it cannot be pressed, or none. */
+    primary: () => {
+      const a = parts.act();
+      return a && `${a.label}${a.disabled ? " (off)" : ""}`;
+    },
+    /** What the machine says to the answers from here on: "" takes them. */
+    refuses: (why) => (refusal = why),
     begins: () => (flow.phase("login"), SOLID.flush()),
     shows: (found) => (flow.found(found), SOLID.flush()),
     /** The number typed, and its button pressed. */
@@ -4519,6 +4527,34 @@ test("Telegram by phone number: a number put right is waited on for as long agai
       r.pass(1);
       assert.equal(r.late(), LATE);
     });
+});
+
+test("Telegram by phone number: nothing to press while the number is with Telegram, and Send code is back once it is refused", async () => {
+  await telegramRig(async (r) => {
+    assert.equal(r.primary(), "Send code");
+    r.sends("+1 555 555 0199");
+    assert.equal(r.primary(), null, "its tool is being readied");
+    r.begins();
+    r.shows(ASKS(1));
+    assert.equal(r.primary(), null, "handed over at once: Stop waiting stands alone");
+    r.shows(ASKS(2, "Telegram does not know that phone number."));
+    assert.equal(r.primary(), "Send code", "refused by Telegram: to be put right and sent again");
+    r.sends("+1 555 555 0100");
+    assert.equal(r.primary(), null, "and alone again while the new one is out");
+    r.shows({ prompt: { kind: "code", seq: 3 } });
+    assert.equal(r.primary(), "Continue", "the code is the member's to type");
+  });
+  // Not taken by the machine itself: the same prompt still waits, so its button does too.
+  await telegramRig(async (r) => {
+    r.refuses("That sign-in is not asking for that now.");
+    r.sends("+1 555 555 0100");
+    r.begins();
+    r.shows(ASKS(1));
+    assert.equal(r.primary(), null);
+    await new Promise((ok) => setImmediate(ok));
+    SOLID.flush();
+    assert.equal(r.primary(), "Send code");
+  });
 });
 
 test("Telegram: a late phone number's note is not carried into the QR chosen instead, while that is set up", async () => {

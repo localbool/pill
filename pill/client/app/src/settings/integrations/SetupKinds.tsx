@@ -2735,6 +2735,9 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       // Nothing to sign in with there: the other way in is the one thing to do.
       if (without()) return other() ? { label: useWay(other()!), on: () => x.pick(other()!.id!) } : null;
       const q = prompt();
+      // A number on its way to Telegram leaves nothing to press: Stop waiting stands alone, as beside a QR. One refused
+      // is asked for again, and Send code comes back with it.
+      if (q?.kind === "phone" && busy()) return null;
       if (q) return { label: q.kind === "phone" ? t("settingsInline.setupKinds.sendCode") : t("settingsInline.places.continue"), on: submit, disabled: busy() };
       if (working(x)) return null;
       return mode() === "phone" ? { label: t("settingsInline.setupKinds.sendCode"), on: () => start() } : { label: x.stage() === "expired" ? t("settingsInline.setupKinds.showNewCode") : t("settingsInline.setupKinds.showQrCode"), on: () => start() };
