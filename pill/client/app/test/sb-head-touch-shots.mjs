@@ -5,8 +5,10 @@
 //   - a desktop window under a finger, and with a mouse (1440x900); an iPad upright (834x1194), each at its default
 //     column, and the mouse's Settings at 180;
 //   - a phone (390x844): its root list and Settings;
+//   - an iPad on its side at 1194x834, where Inspect's inspector floats and the board's bar has its button;
 //   - the iPad with a trackpad, Search under the pointer; and in Windows' High Contrast, close up.
-// Each screen whole, and its top line close up (`zoom/`). What each head measured goes to notes.json.
+// Each screen whole, and its top line close up (`zoom/`); a Board's whole top line too, the head and the board's bar on it
+// (`line/`), with Stream and with Inspect chosen. What each head measured goes to notes.json.
 // `--dist <folder>`: another build of the app (main's, for the "before" pictures); `--tag <word>` starts each name.
 //
 //   CHROME=… node test/sb-head-touch-shots.mjs <folder> [--dist <folder>] [--tag before]
@@ -20,7 +22,7 @@ const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 
 const root = resolve(process.argv[2] ?? "shots/sb-head-touch");
 const tag = arg("tag") || "after";
 const dist = arg("dist") ? resolve(arg("dist")) : "";
-mkdirSync(join(root, "zoom"), { recursive: true });
+for (const d of ["zoom", "line"]) mkdirSync(join(root, d), { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const TRACKPAD = ["--blink-settings=primaryHoverType=1,availableHoverTypes=3,primaryPointerType=2,availablePointerTypes=6"];
 const theme = (mode) => (mode === "ink" ? "dark" : "light");
@@ -32,6 +34,7 @@ const VIEWS = [
   { name: "desktop-1440x900-fine-col180", width: 1440, height: 900, pointer: "fine", col: 180 },
   { name: "tablet-834x1194-coarse", width: 834, height: 1194, pointer: "coarse" },
   { name: "phone-390x844-coarse", width: 390, height: 844, pointer: "coarse", phone: true },
+  { name: "ipad-landscape-1194x834-coarse", width: 1194, height: 834, pointer: "coarse" },
   { name: "ipad-landscape-1366x1024-trackpad-col180", width: 1366, height: 1024, pointer: "trackpad", col: 180 },
 ];
 
@@ -92,6 +95,18 @@ for (const v of VIEWS) {
             await wait(400);
           } else await grab(name);
           await grab(`zoom/${name}`, await corner(dir, s.screen));
+          if (s.screen === "board") {
+            const line = { x: 0, y: 0, width: v.width, height: 72 };
+            await grab(`line/${name}`, line);
+            const other = `[...document.querySelectorAll('.s10m .ab-seg [data-slot=segmented-control-item]')].find((e) => e.getAttribute('aria-checked') !== 'true')`;
+            if (v.pointer === "coarse" && (await app.run(`!!${other}`))) {
+              await app.run(`(${other}.click(), true)`);
+              await wait(900);
+              await grab(`line/${name}-inspect`, line);
+              await app.run(`(${other}.click(), true)`);
+              await wait(400);
+            }
+          }
           notes.push({ name, ...(await app.run(READ)) });
         }
       }
@@ -100,6 +115,8 @@ for (const v of VIEWS) {
         const name = `${tag}-${v.name}-high-contrast-${theme(mode)}`;
         await grab(`zoom/${name}`, await corner("ltr", "settings"));
         notes.push({ name, ...(await app.run(READ)) });
+        await open(mode, "ltr", SCREENS[0].hash, SCREENS[0].ready, true);
+        await grab(`line/${name}`, { x: 0, y: 0, width: v.width, height: 72 });
       }
     }
   } finally {

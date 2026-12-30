@@ -104,8 +104,8 @@
        and + (`.us-step`); the chevron of a Settings row with a help mark (`.us-row-go`, a press drawn over the end of the
        row's value, with no fill at all); an integration session ID's Copy (`.um-int-session`); and an outcome head's Copy ID and More (`.mh.omh`) and an open task's Find
        (`.tkd`), 32px circles in a finger's 44px box on an iPad (tablet-touch.css; More's is its `::after`). They still rise a pixel and take their hover fill.
-       So are the sidebar head's Search and New (sidebar-ux.css: 36px circles in a finger's 44px boxes); a mouse's are 32
-       whole, and take the shade in the rule after this one.
+       The sidebar head's Search and New take no shade under a finger either (sidebar-ux.css: 36px circles in 44px boxes); a
+       mouse's are 32 whole, and take theirs in the rule after this one.
        The composer's Send and Stop and its recording's Done (composer-next.css, 36px circles in 44px boxes), and the Done of
        a file's comment that records (dictation.css), stand under no head, so take no shade anyway: named from their own row,
        never heavier than the list's heaviest, which sets what both rules weigh. */
