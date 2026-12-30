@@ -7654,6 +7654,15 @@ const PEER_LABEL_CHARS: usize = 80;
 /// Nor any in a contact's conversation, whose messages are each told under
 /// bounds of their own.
 fn eligible_peer_coalesce(row: &Thread, m: &QueuedMessage) -> bool {
+    plain_peer_message(row, m) && m.coalesced_ids.is_empty() && !m.in_transcript
+}
+
+/// Whether `m`, in `row`'s queue, is only what another thread sent it, on
+/// its own or taken together with others' ([`coalesce_peers`]), shown
+/// already or not: none of what [`eligible_peer_coalesce`] says means more
+/// than its words. What an item's worker lets go of once the item is
+/// settled is such a message (`hub::prune_settled_backlog`).
+pub(crate) fn plain_peer_message(row: &Thread, m: &QueuedMessage) -> bool {
     !row.contact_conversation()
         && matches!(&m.by, Actor::Thread { thread } if *thread != row.id)
         && pill_proto::is_ulid(&m.id)
@@ -7666,8 +7675,6 @@ fn eligible_peer_coalesce(row: &Thread, m: &QueuedMessage) -> bool {
         && row.cut_for.as_ref().and_then(|cut| cut.message.as_deref()) != Some(m.id.as_str())
         && !row.versions.iter().any(|v| v.message.as_deref() == Some(m.id.as_str()))
         && m.job_ended.is_empty()
-        && m.coalesced_ids.is_empty()
-        && !m.in_transcript
         && !m.tells_opened_file()
 }
 

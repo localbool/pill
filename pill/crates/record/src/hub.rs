@@ -2334,10 +2334,12 @@ fn item_done(ctx: &mut Ctx, id: &str, closed: bool, skipped: bool) -> R<()> {
         }
     }
     // Over: a lapse its worker was told and has not taken up yet is news
-    // no more. What it was told of the close itself stays.
+    // no more, and neither is a report on its work. What it was told of the
+    // close itself stays.
     if let Some(project) = &item.project {
         if matches!(item.state, ItemState::Closed | ItemState::Dropped) {
             prune_stale_lapse_tells(ctx, project, &item.id)?;
+            prune_settled_backlog(ctx, project, &item.id)?;
         }
     }
     Ok(())
@@ -8817,6 +8819,53 @@ fn lapse_leases(ctx: &mut Ctx) -> R<()> {
         if let Some(claim) = &claim {
             notify_lease_lapsed(ctx, &item, &claim.thread)?;
         }
+    }
+    Ok(())
+}
+
+/// Why a report its item's worker had not read yet is taken off its queue
+/// ([`prune_settled_backlog`]).
+const ITEM_SETTLED: &str = "its item was closed or dropped";
+
+/// An item closed or dropped: what other threads sent its own hidden workers
+/// (`run::plain_peer_message`) and the ends of their jobs
+/// ([`JOB_ENDED_MSG`]) that no turn took yet are about work that is settled,
+/// and are taken off their queues, so a worker whose item is over never
+/// takes turn after turn on them. All else stays, in order: what the hub
+/// told it (the close itself), a wake, a message put back, a person's or a
+/// channel's, a peer's question, a routine's run's, one that carries a
+/// member's word ([`QueuedMessage::directed_by`], or the hub's local key), a
+/// cut turn's carry-on, and the message a running turn takes ([`waits`]).
+///
+/// A worker at rest with nothing left is archived now, one that runs as its
+/// turn ends (`run::archive_done_check_in`), and one that waited in the
+/// queue for these alone waits no more. What is sent once the item is over
+/// is read as ever, and a thread anyone sees keeps all it holds.
+fn prune_settled_backlog(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) -> R<()> {
+    for mut worker in scope_workers(ctx, project, &ReactionScope::Item { item: item.clone() })? {
+        let carries_on = worker.cut_for.as_ref().and_then(|cut| cut.message.clone());
+        let stale = |m: &QueuedMessage| {
+            (crate::reduce::run::plain_peer_message(&worker, m) || job_ended_waiting(&worker, m))
+                && waits(&worker, m)
+                && m.from_routine.is_none()
+                && m.directed_by.is_none()
+                && !m.local_key
+                && carries_on.as_ref() != Some(&m.id)
+        };
+        let gone: Vec<String> = worker.queued.iter().filter(|m| stale(m)).map(|m| m.id.clone()).collect();
+        if gone.is_empty() {
+            continue;
+        }
+        if worker.state == ThreadState::Queued && gone.len() == worker.queued.len() {
+            crate::reduce::run::cancel_queued_turn_wait(ctx, &mut worker, ITEM_SETTLED)?;
+        } else {
+            worker.queued.retain(|m| !gone.contains(&m.id));
+            crate::reduce::run::put_queue_changed(ctx, &mut worker)?;
+        }
+        for message in &gone {
+            ctx.emit(EventKind::ThreadQueuedCancelled, ctx::row_ref(&worker), json!({ "message": message, "why": ITEM_SETTLED }));
+        }
+        crate::reduce::run::archive_done_check_in(ctx, &worker.id)?;
     }
     Ok(())
 }
@@ -24751,5 +24800,107 @@ mod peer_answers_waiting {
         assert_eq!(peer_answer_waits_on(&asker(clean.clone(), routine.clone()), "q2", Some(&turn)), PeerAnswerWaits::No, "another question's");
         let hubs = json!({ "by": { "kind": "hub" } });
         assert_eq!(peer_answer_waits_on(&asker(clean, hubs), "q1", Some(&turn)), PeerAnswerWaits::No, "no thread's word, as `hub.peer_observed` reads it");
+    }
+}
+
+#[cfg(test)]
+mod settled_backlog_tests {
+    use pill_proto::*;
+    use serde_json::json;
+
+    use super::{prune_settled_backlog, ITEM_SETTLED, JOB_ENDED_MSG, TOLD};
+    use crate::{RecordStore, SqliteStore};
+
+    /// Of all that may wait for a settled item's hidden worker, only other
+    /// threads' plain reports (one alone, several taken together and put
+    /// back) and its jobs' ends go, each said so; the rest stays in order.
+    /// A worker of another item and a thread anyone sees keep it all.
+    #[test]
+    fn only_reports_and_jobs_ends_leave_a_settled_items_worker() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", 1).unwrap();
+        let mut n = 0;
+        let mut make = |store: &mut SqliteStore, command: serde_json::Value| {
+            n += 1;
+            let command: Command = serde_json::from_value(command).unwrap();
+            match store.apply(&Envelope::new(format!("c{n}"), Actor::Member { member: owner.clone() }, command), 1).unwrap().output {
+                Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let project: ProjectId = make(&mut store, json!({ "name": "project.create", "args": { "name": "Launch" } })).parse().unwrap();
+        let ids: Vec<ThreadId> = ["Hive: the photos", "Shown", "Hive: the copy", "A peer"]
+            .iter()
+            .map(|title| make(&mut store, json!({ "name": "thread.create", "args": { "project": project, "title": title } })).parse().unwrap())
+            .collect();
+        let item: ItemId = "itm_01JD0000000000000000000001".parse().unwrap();
+        let other_item: ItemId = "itm_01JD0000000000000000000002".parse().unwrap();
+        let routine = "rtn_01JD0000000000000000000001";
+        let peer = json!({ "kind": "thread", "thread": ids[3] });
+        let member = json!({ "kind": "member", "member": owner });
+        let hub = json!({ "kind": "hub" });
+        let ulid = |k: usize| format!("01JD00000000000000000000{k:02}");
+        let word = json!({ "member": owner, "depth": 1 });
+        // Each waiting message: its id, who sent it, what else it says, and
+        // whether it goes.
+        let waiting: Vec<(String, &serde_json::Value, serde_json::Value, bool)> = vec![
+            (ulid(1), &peer, json!({}), false), // the turn may be taking it
+            (ulid(2), &peer, json!({}), true),
+            (ulid(3), &member, json!({}), false),
+            (format!("{JOB_ENDED_MSG}{}", ulid(4)), &hub, json!({}), true),
+            (ulid(5), &peer, json!({ "coalesced_ids": [ulid(90)], "coalesced_from": [peer], "in_transcript": true }), true),
+            (ulid(6), &peer, json!({}), false), // a peer's open question
+            (ulid(7), &peer, json!({ "from_routine": routine }), false),
+            (ulid(8), &peer, json!({ "directed_by": word }), false),
+            (ulid(9), &peer, json!({ "local_key": true }), false),
+            (ulid(10), &peer, json!({ "via": "Telegram" }), false),
+            (ulid(11), &peer, json!({ "opened_file": true }), false),
+            (ulid(12), &peer, json!({}), false), // a cut turn's carry-on
+            (format!("{JOB_ENDED_MSG}{}", ulid(13)), &hub, json!({ "from_routine": routine }), false),
+            (format!("{JOB_ENDED_MSG}{}", ulid(14)), &hub, json!({ "directed_by": word }), false),
+            (format!("{TOLD}{}", ulid(15)), &hub, json!({}), false),
+            (format!("board:{}", ulid(16)), &hub, json!({}), false),
+            (format!("{}{}", crate::FAILED, ulid(17)), &peer, json!({}), false),
+            (format!("{}{}", crate::FOLDED, ulid(18)), &peer, json!({}), false),
+            (ulid(19), &peer, json!({}), true),
+        ];
+        let queued: Vec<QueuedMessage> = waiting
+            .iter()
+            .map(|(id, by, more, _)| {
+                let mut said = json!({ "id": id, "text": "words", "by": by, "at": 1 });
+                said.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                serde_json::from_value(said).unwrap()
+            })
+            .collect();
+        let of = |goes: bool| waiting.iter().filter(|w| w.3 == goes).map(|w| w.0.clone()).collect::<Vec<_>>();
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                for (id, hidden, scoped) in [(&ids[0], true, &item), (&ids[1], false, &item), (&ids[2], true, &other_item)] {
+                    let mut row: Thread = ctx.need(id.as_str())?;
+                    row.origin = ThreadOrigin::Hub { why: "a test's worker".into(), hidden, scope: Some(ReactionScope::Item { item: scoped.clone() }) };
+                    row.state = ThreadState::Running;
+                    row.turn_message = None;
+                    row.turn_unsaid = true;
+                    row.queued = queued.clone();
+                    row.peer_questions = vec![serde_json::from_value(json!({ "id": ulid(6), "from": ids[3], "text": "Which one?", "at": 1 })).unwrap()];
+                    row.cut_for = Some(serde_json::from_value(json!({ "by": hub, "message": ulid(12) })).unwrap());
+                    ctx.put(&mut row)?;
+                }
+                let before = ctx.events.len();
+                prune_settled_backlog(ctx, &project, &item)?;
+                let left = |ctx: &crate::ctx::Ctx, id: &ThreadId| ctx.need::<Thread>(id.as_str()).map(|t| t.queued.into_iter().map(|m| m.id).collect::<Vec<_>>());
+                assert_eq!(left(ctx, &ids[0])?, of(false));
+                let said: Vec<String> = ctx.events[before..]
+                    .iter()
+                    .filter(|e| e.kind == EventKind::ThreadQueuedCancelled && e.detail["why"] == ITEM_SETTLED)
+                    .map(|e| e.detail["message"].as_str().unwrap().to_owned())
+                    .collect();
+                assert_eq!(said, of(true));
+                for id in &ids[1..3] {
+                    assert_eq!(left(ctx, id)?.len(), waiting.len(), "{id} keeps all it holds");
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }
