@@ -191,9 +191,8 @@ fn a_queued_helper_is_told_with_its_place_in_line_its_wait_and_why() {
 /// A shared router serving every maker's models: a harness on it is
 /// told only the models it may run, as the record has it. Antigravity is
 /// never told of the router's Claude or GPT, Codex of no other maker's,
-/// OpenCode of all, Muse Code of Meta's and those of no maker's; a
-/// harness's own name for a model wins, and
-/// a model with no row goes by the id the router serves it as.
+/// OpenCode and Muse Code of all; a harness's own name for a model wins,
+/// and a model with no row goes by the id the router serves it as.
 #[test]
 fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     let router: pill_proto::Account = serde_json::from_value(serde_json::json!({
@@ -216,15 +215,15 @@ fn a_turn_on_a_shared_router_is_told_only_the_models_its_harness_may_run() {
     let accounts = vec![router];
     let mut routing = pill_proto::Routing::default();
     // Muse Code too: an OpenAI-compatible provider fits it (it sends the
-    // Responses API), and it is told of Meta's models and those of no
-    // maker's, never another maker's.
+    // Responses API), and off its own account it is told of any maker's
+    // models, never of one a row names for another harness alone.
     for harness in ["antigravity", "codex", "opencode", "muse"] {
         routing.harnesses.insert(harness.into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::Api, provider: Some("shared-router".into()) });
     }
     let told = |harness: &str| api_models_for(harness, &wire::TurnAuth::Api, &routing, &accounts, std::slice::from_ref(&named), None, None);
     assert_eq!(told("antigravity"), ["gemini-4-carbon", "glm-5.3"]);
     assert_eq!(told("codex"), ["claude-for-codex", "glm-5.3", "gpt-6-sol"]);
-    assert_eq!(told("muse"), ["glm-5.3", "muse-spark-1.3"]);
+    assert_eq!(told("muse"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);
     assert_eq!(told("Muse Code"), told("muse"));
     assert_eq!(told("opencode"), ["claude-haiku-5-5", "gemini-4-carbon", "glm-5.3", "gpt-6-sol", "house-large", "muse-spark-1.3"]);
 }
