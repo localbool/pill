@@ -16,7 +16,7 @@ import { useRows } from "../../sync";
 import { hasFeature } from "../../features";
 import { Ic, str } from "../../ui";
 import { Btn, Confirm, Search, phone, toast } from "../../kit";
-import { plainWords } from "../../shell/refusals";
+import { whySays } from "./lateAnswer";
 import { LPage, LRow, LRows } from "../DetailParts";
 import { connHealth, runsOnLabel } from "../connections";
 import { gitLabel, gitReason, gitRows } from "../Git";
@@ -659,7 +659,7 @@ function LeaveRemoved(props: { k: ConnectionRow | null; routines: readonly Row[]
     const done = await disconnect(id);
     setOut((ids) => ids.filter((x) => x !== id));
     const asking = props.k?.id === id ? props.k : null;
-    if (!done.ok) return void (asking && setRefused({ k: asking, why: plainWords(done.reason, t("settingsInline.agentManagedSandboxes.notDisconnected")) || t("settingsInline.agentManagedSandboxes.notDisconnected") }));
+    if (!done.ok) return void (asking && setRefused({ k: asking, why: whySays(done.reason, t("settingsInline.agentManagedSandboxes.notDisconnected")) }));
     if (asking) close(true);
     const left = removedLeft(a.hosts, machines(), machines.loaded());
     toast(left ? t("settings.area.disconnected", { name: a.name, left }) : t("settingsInline.detail.disconnected.yes", { name: a.name }));

@@ -10,6 +10,7 @@
 //     other one is not connected, so none can keep it
 //   &answer= open, resolved (the record's own, `through: "integration_health"`) or no
 //   &error= long: a check's error that says more than its line, so Last error has Details
+//   &renamed= 1: its profile named after its machine, which was renamed since ("Studio server", now Studio)
 //   &target= profile, or connection (a sign-in ask from before the integrations)
 //   &reauth= all (or 1: the whole integration's standing approval), some (one profile's alone), or ignored (approvals
 //     the hub does not honour for the assistant: ended, a role's, a project's);  &mode= ink or paper
@@ -38,6 +39,7 @@ const machine = q.get("machine") ? { id: "nod_new", name: "Mini" } : { id: "nod_
 const up = q.get("machine") !== "alone";
 const target = q.get("target") ?? "profile";
 const reauth = q.get("reauth") === "1" ? "all" : (q.get("reauth") ?? "");
+const renamed = q.get("renamed") === "1";
 const mode = q.get("mode") === "paper" ? "paper" : "ink";
 const phone = innerWidth <= 600;
 
@@ -62,9 +64,9 @@ const error = q.get("error") === "long" ? LONG : ERROR[state];
 const PROFILE = {
   id: "ipr_work",
   integration_id: integration,
-  name: "Work",
+  name: renamed ? "Studio server" : "Work",
   slug: "work",
-  account_label: integration === "imessage" ? "Studio" : "sam@northfield.example",
+  account_label: renamed ? `${NAME[integration] ?? integration} on Studio server` : integration === "imessage" ? "Studio" : "sam@northfield.example",
   node_id: integration === "notion" ? undefined : "nod_mac",
   capability_tier: "standard",
   auth_state: state,

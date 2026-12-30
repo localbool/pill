@@ -21,7 +21,7 @@ import { Btn, Chip, toast } from "../kit";
 import { Ic, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { connectionOf, integrationRows, testProfiles, useCatalog, useMachines } from "../settings/integrations/api";
-import { authStateOf, authTone, checkedAt, checkedSays, healthError, healthErrorDetails, hostedByHub, machineName, namedEntry, profileMachine, settingsPathOf, stateWordFor } from "../settings/integrations/catalog";
+import { authStateOf, authTone, checkedAt, checkedSays, healthError, healthErrorDetails, hostedByHub, machineName, namedEntry, profileMachine, profileShown, settingsPathOf, stateWordFor } from "../settings/integrations/catalog";
 import { openIntegrations, openSetup } from "../settings/integrations/launch";
 import { IntegrationIcon, WhyDetails } from "../settings/integrations/parts";
 import { SetupHost } from "../settings/integrations/SetupSheet";
@@ -73,15 +73,23 @@ export function useConnect(part: () => Row) {
   // record's rows.
   const catalog = useCatalog();
   const rows = integrationRows();
+  const machines = useMachines();
   const integration = () => {
     const t = target();
     return t.kind === "profile" ? t.integration : "";
   };
   const entry = createMemo(() => (integration() ? namedEntry(catalog(), integration()) : undefined));
-  const profile = createMemo(() => {
-    const t = target();
-    return t.kind === "profile" ? rows.profiles().find((p) => p.id === t.profile) : undefined;
-  });
+  // By its machine's name now, as Settings says it. The machines' list is made anew at each beat of their health, and so
+  // is a profile named after one renamed since: kept while it says the same, so no beat draws the facts again.
+  const profile = createMemo(
+    () => {
+      const t = target();
+      if (t.kind !== "profile") return undefined;
+      const e = entry();
+      return profileShown(e, e && connectionOf(rows.connections(), e.id), rows.profiles().find((p) => p.id === t.profile), machines());
+    },
+    { equals: (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b) },
+  );
   // A connection from before the integrations: its own row.
   const connRow = useRow("connection", () => {
     const t = target();
@@ -128,7 +136,7 @@ export function useConnect(part: () => Row) {
   };
   /** Its heading, as its action names it. Answered, it no longer follows the profile's state (`answeredHeading`). */
   const heading = () => (part().answer ? answeredHeading(target(), entry()?.auth ?? "") : connectHeading(fix()));
-  return { target, integration, entry, profile, connRow, rows, name, status, fix, heading };
+  return { target, integration, entry, profile, connRow, rows, machines, name, status, fix, heading };
 }
 
 /** The heading of a sign-in part on the ask's page, as its action names it (Allow again, Test connection, Sign in again). */
@@ -141,9 +149,8 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
   const id = `cnp-${++drawn}`;
   const askId = () => str(props.ask.id);
   const pid = () => str(props.part.id);
-  const { target, integration, entry, profile, connRow, rows, name, status, fix, heading } = useConnect(() => props.part);
+  const { target, integration, entry, profile, connRow, rows, machines, name, status, fix, heading } = useConnect(() => props.part);
   const answer = () => props.part.answer as Row | undefined;
-  const machines = useMachines();
   /**
    * Its machine, named only where that is what stands in the way: its tool is gone from it, or it is gone itself.
    * Answered, nothing is. One word, kept: the machines' list is made anew at each beat of their health, and read

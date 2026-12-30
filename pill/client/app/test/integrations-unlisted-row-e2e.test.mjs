@@ -114,10 +114,12 @@ test("a profile's Remove names the routines that watch it alone, a routine that 
     await app.send("Page.reload", {});
     await app.until("typeof __pill !== 'undefined' && !!document.querySelector('.col')", 30_000);
 
-    const ask = async (path, label) => {
+    const ask = async (path, label, title) => {
       const press = `[...document.querySelectorAll('.us-danger button')].find((b) => b.textContent.trim() === ${J(label)})`;
       await app.run(goTo(path));
-      await app.until(`!!${press}`, 15_000);
+      // Every profile's button says the same: its own page first.
+      if (title) await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(title)}`, 15_000);
+      await app.until(`!!${press} && !${press}.disabled`, 15_000);
       await app.run(`(${press}.click(), true)`);
       await app.until(`!!${DIALOG}?.querySelector('.us-stops')`, 10_000);
       return { places: await app.run(stops("Places")), routines: await app.run(stops("Routines")) };
@@ -128,12 +130,12 @@ test("a profile's Remove names the routines that watch it alone, a routine that 
     };
 
     // One of two: a place given every profile keeps the other, so only its routines are said to stop.
-    const work = await ask(["github", "work"], "Remove Work");
+    const work = await ask(["github", "work"], "Remove profile", "Work");
     assert.deepEqual(work.places, [project.name, "1"]);
     assert.deepEqual([work.routines[1], WOKEN.github.every((w) => work.routines[0].includes(w))], ["2", true], work.routines[0]);
     assert.doesNotMatch(work.routines[0], /Read my own reviews|Turned off/);
     await cancel();
-    assert.deepEqual((await ask(["github", "personal"], "Remove Personal")).routines, ["Won't run: Read my own reviews", "1"]);
+    assert.deepEqual((await ask(["github", "personal"], "Remove profile", "Personal")).routines, ["Won't run: Read my own reviews", "1"]);
     await cancel();
     // The whole integration: every live one, still not the one that is off.
     const all = await ask(["github"], "Disconnect GitHub");

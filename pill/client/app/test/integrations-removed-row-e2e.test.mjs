@@ -142,13 +142,15 @@ test("a refused or slow disconnect is told in its own confirm alone; one on an a
     const release = async () => assert.equal(await app.run("globalThis.__wbRelease()"), 1, "Docusign's was still out");
     const sent = () => app.run(`globalThis.__wbSent.filter((s) => s.name === "integration.disconnect")`);
     const NO = "The sign-in is in use";
+    // Said as a sentence, closed as the ones it stands beside are.
+    const SAID = `${NO}.`;
 
     // Refused: why is in the confirm, which stays, ready for another try; opened again, it says nothing of it.
     await set(NO, 0);
     await ask("Docusign");
     await press("Disconnect");
     await app.until(`!!${DIALOG}?.querySelector('[role="alert"]')`, 10_000);
-    assert.deepEqual(await now(), { asks: "Disconnect Docusign?", busy: false, why: NO });
+    assert.deepEqual(await now(), { asks: "Disconnect Docusign?", busy: false, why: SAID });
     assert.equal(kept("docusign"), 1);
     await cancel();
     await ask("Docusign");
@@ -178,7 +180,7 @@ test("a refused or slow disconnect is told in its own confirm alone; one on an a
     assert.deepEqual(await now(), { asks: "Disconnect Docusign?", busy: true, why: "" });
     await release();
     await app.until(`!!${DIALOG}?.querySelector('[role="alert"]')`, 10_000);
-    assert.deepEqual(await now(), { asks: "Disconnect Docusign?", busy: false, why: NO });
+    assert.deepEqual(await now(), { asks: "Disconnect Docusign?", busy: false, why: SAID });
 
     // One that succeeds behind Actual Budget's confirm leaves that one open.
     await set("", true);

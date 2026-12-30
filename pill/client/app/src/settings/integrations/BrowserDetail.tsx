@@ -11,7 +11,7 @@
 
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Confirm, Spin, toast } from "../../kit";
+import { Confirm, Spin, dismissToast, isToastOpen, toast } from "../../kit";
 import { useRows } from "../../sync";
 import { LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
@@ -21,14 +21,16 @@ import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRow
 import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
-import { lateAnswer, refusedToast, whySays } from "./lateAnswer";
+import { REFUSED_MS, lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import type { Refused } from "./lateAnswer";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
-import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, lastErrorOf, profileState, stopsWith, wakesOf, wokenNames } from "./Detail";
+import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, lastErrorOf, listedName, profileState, stopsWith, wakesOf, wokenNames } from "./Detail";
 import { ErrorDetailsRow, FactRows } from "./parts";
 import "../../i18n/catalogs/en/settingsInline";
+import { noteAfter } from "../../i18n/join";
+import { joined } from "../../i18n/spacing";
 import { t } from "../../i18n/t";
 import { nameComma } from "../commas";
 import { andNames } from "../listWords";
@@ -102,6 +104,10 @@ export interface Gone {
   /** Whether `names` is one browser's: its sentence says "its". */
   one: boolean;
   left: string;
+  /** Its integration, by id. */
+  of?: string;
+  /** Connected again since: what it left behind still stands, but it is not said to be disconnected. */
+  again?: boolean;
 }
 
 /**
@@ -109,7 +115,14 @@ export interface Gone {
  * (`named`), "its sign-in" says whose: "Dia's sign-in is still on Mac Studio, which is not connected."
  */
 export const leftAcross = (gone: readonly Gone[], named = gone.length > 1): string =>
-  [...new Set(gone.map((g) => (g.one && named ? g.left.replace(/\b[Ii]ts sign-in\b/, () => t("settingsInline.browserDetail.sSign", { names: g.names })) : g.left)))].join("");
+  [...new Set(gone.map((g) => (g.one && named ? whoseLeft(g) : g.left)))].join("");
+
+/** One browser's sentence of what was left, "its sign-in" said by its name: "Dia's sign-in is still on Mac Studio, …". */
+function whoseLeft(g: Gone): string {
+  const its = t("settingsInline.browserDetail.itsSign");
+  const at = g.left.toLowerCase().indexOf(its.toLowerCase());
+  return at < 0 ? g.left : joined(joined(g.left.slice(0, at), t("settingsInline.browserDetail.sSign", { names: g.names })), g.left.slice(at + its.length));
+}
 
 /**
  * Disconnect before it is pressed: what goes, where, and what stops with it. `names`: the browsers, else Your Browser
@@ -129,7 +142,7 @@ export interface Stopped {
 function standSays(gone: readonly Gone[], names: string): string {
   // Two or more take the plural, where the language has one.
   const many = (n: string) => n.includes(" and ");
-  const done = andNames(gone.flatMap((g) => g.names || []));
+  const done = andNames(gone.flatMap((g) => (g.again ? [] : g.names || [])));
   const still = t(many(names) ? "settingsInline.browserDetail.stillConnected.many" : "settingsInline.browserDetail.stillConnected.one", { names });
   return done ? t(many(done) ? "settingsInline.browserDetail.disconnectedThen.many" : "settingsInline.browserDetail.disconnectedThen.one", { names: done, still }) : still;
 }
@@ -151,8 +164,26 @@ export function stoppedSays(gone: readonly Gone[], names: string, reason: string
  * stand, then any sign-in left behind and why. `name`: Your Browser, where nothing had gone yet.
  */
 export function refusedSays(name: string, gone: readonly Gone[], names: string, reason: string): Refused {
-  return refusedToast(gone.length ? standSays(gone, names) : t("settingsInline.browserDetail.didNotDisconnect2", { name }), leftAcross(gone, true), reason);
+  return refusedToast(gone.some((g) => !g.again) ? standSays(gone, names) : t("settingsInline.browserDetail.didNotDisconnect2", { name }), leftAcross(gone, true), reason);
 }
+
+/**
+ * Every browser disconnected, as its one toast: that, and under it any sign-in left behind, whose it is, by this
+ * Disconnect or by one that stopped part way before it. It stays up as long as a refusal then: nothing else says it.
+ */
+export function doneSays(name: string, gone: readonly Gone[]): Refused & { duration?: number; data?: Record<string, string> } {
+  const text = t("settingsInline.detail.disconnected.yes", { name });
+  const left = leftAcross(gone, true).trim();
+  return left ? { text, subtitle: left, heard: noteAfter(text, left), duration: REFUSED_MS, data: { full: "1" } } : { text, heard: text };
+}
+
+/** The toast a refused Disconnect goes up under. */
+const REFUSED = "your-browser-refused";
+/**
+ * What had gone as that toast went up, kept past the page, which is made again each time it is come to: read only while
+ * the toast is up, by the Disconnect that takes its place.
+ */
+let kept: readonly Gone[] = [];
 
 // ------------------------------------------------------------------ the page
 
@@ -272,7 +303,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const [stopped, setStopped] = createSignal<Stopped | null>(null);
   /** What went before it stopped, kept while the confirm is open: a second refusal, or the end, says it too. */
   let gone: Gone[] = [];
-  const late = lateAnswer({ id: () => "your-browser-refused", open: asking });
+  const late = lateAnswer({ id: () => REFUSED, open: asking });
   const [busy, setBusy] = createSignal(false);
   /** The browsers' machines; with none paired and no Dia, the connection's own. */
   const host = () => {
@@ -282,9 +313,13 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const wakes = () => props.sides.flatMap((s) => wokenNames(wakesOf(routines(), s.e, places())));
   const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
   const leave = async () => {
+    // Never over a list still on its way: a browser not known of yet would keep its pairing, and Dia its sign-in.
+    if (!rows.profilesLoaded()) return;
     setBusy(true);
     const stayed = late.pressed();
     const over = props.sides;
+    // Left behind by one that stopped part way before the page was left, where its toast still says so.
+    const earlier = (isToastOpen(REFUSED) ? kept : []).map((g) => ({ ...g, again: g.again || over.some((s) => s.e.id === g.of) }));
     for (const s of over) {
       const names = browsersSay([s]);
       const one = s.ps.length === 1;
@@ -295,18 +330,28 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         stayed();
         setBusy(false);
         const reason = plainWords(a.reason, "");
-        const part = gone.length ? stoppedSays(gone, names, reason) : null;
+        const all = [...earlier, ...gone];
+        // The toast that goes up takes the earlier one's place, so it says both; and so does the confirm, opened again.
+        if (late.refused(over.map((x) => x.k.id), refusedSays(e().name, all, names, reason))) {
+          kept = all;
+          gone = [...all];
+        }
+        const part = gone.some((g) => !g.again) ? stoppedSays(gone, names, reason) : null;
         setStopped(part);
         setWhy(part?.why ?? whySays(a.reason, t("settingsInline.agentManagedSandboxes.notDisconnected")));
-        return late.refused(over.map((x) => x.k.id), refusedSays(e().name, gone, names, reason));
+        return;
       }
-      gone.push({ names, one, left: leftSays(a, at, one) });
+      gone.push({ names, one, left: leftSays(a, at, one), of: s.e.id });
+      // Its browsers went with it, and so what a Revoke or a Remove of theirs was refused.
+      for (const p of s.ps) dismissToast(refusedId(p.id));
     }
-    const behind = leftAcross(gone);
     const still = stayed();
     setBusy(false);
     setAsking(false);
-    toast(behind ? t("settingsInline.browserDetail.disconnected", { name: e().name, behind }) : t("settingsInline.detail.disconnected.yes", { name: e().name }));
+    // None is still connected, so an earlier refusal's toast goes; what it said was left behind is said here instead.
+    late.done();
+    toast(doneSays(e().name, [...earlier, ...gone]));
+    kept = [];
     if (still) props.go("integrations");
   };
 
@@ -336,7 +381,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         </LRows>
       </LSection>
       <LSection find="Profiles" name={t("settingsInline.detail.profiles")} id="int-profiles" action={can() && !reading() && !firstPair() ? { label: t("settingsInline.browserDetail.addBrowser"), add: true, onPress: () => openSetup({ integration: e().id }) } : undefined}>
-        <Show when={listed().length} fallback={reading() ? null : <LEmpty text={t("settingsInline.accessSheet.nonePairedYet")} />}>
+        <Show when={!reading() && listed().length} fallback={reading() ? null : <LEmpty text={t("settingsInline.accessSheet.nonePairedYet")} />}>
           <LRows label={t("settingsInline.detail.profiles")}>
             <For each={listed()} keyed={(r) => r.key}>
               {(r) => {
@@ -350,7 +395,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
                 return (
                   <LRow
                     name={r().name}
-                    line={withReason(machineName(machines(), r().node), s().detail) || undefined}
+                    line={withReason(listedName(machines, r().node), s().detail) || undefined}
                     value={s().word || undefined}
                     fault={s().fault}
                     onOpen={slug() ? () => props.go("integrations", [r().integration, slug()!]) : undefined}
@@ -387,7 +432,9 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       <WhatRuns entry={first().e} go={props.go} also={props.sides.slice(1).map((s) => s.e)} />
       <LDanger
         label={t("settingsInline.area.disconnect", { name: e().name })}
+        disabled={!rows.profilesLoaded()}
         onPress={() => {
+          if (!rows.profilesLoaded()) return;
           // Cancelled and opened again while it runs: it is the same disconnect, and its end still says what was left. One
           // refused while this was closed says so now, unless a browser was connected since: that is another disconnect.
           const news = late.opened(props.sides.map((s) => s.k.id));
@@ -405,7 +452,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         lead={stopped()?.lead ?? disconnectSays(browsersSay(props.sides) || e().name, host(), !!pair()?.ps.length)}
         ok={stopped()?.ok ?? t("settingsInline.agentManagedSandboxes.disconnect2")}
         danger
-        busy={busy()}
+        busy={busy() || !rows.profilesLoaded()}
         why={why()}
         onOk={() => void leave()}
         onCancel={() => setAsking(false)}

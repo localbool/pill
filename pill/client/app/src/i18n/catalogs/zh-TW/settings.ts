@@ -1899,6 +1899,8 @@ export const settings: Translated<typeof en> = {
   "profile.notRevoked": "未撤回",
   "profile.pairingNotRevoked": "{name}的配對未撤回。",
   "profile.profileNotRemoved": "設定檔「{name}」未移除。",
+  "profile.removeProfile2": "移除設定檔",
+  "profile.profileRemoved": "設定檔「{name}」已移除",
   "profile.revokePairing": "撤回配對",
 
   "vaultSources.cloud247": "雲端 24/7",

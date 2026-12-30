@@ -59,9 +59,10 @@ const L = await load(`${DIR}/lateAnswer`, {
   "solid-js": "const createRoot = (f) => f(() => {}), onCleanup = (f) => void globalThis.__ybuKit.cleanups.push(f);",
   "../../kit": "const toast = (t) => void globalThis.__ybuKit.up.push(t), dismissToast = (id) => void globalThis.__ybuKit.down.push(id), onAddressChange = (f) => void globalThis.__ybuKit.moves.push(f);",
 });
-const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D, "./lateAnswer": L, "../listWords": await load("settings/listWords"), "./sentence": await load(`${DIR}/sentence`), "../../shell/refusals": await load("shell/refusals") });
+const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D, "./lateAnswer": L, "../listWords": await load("settings/listWords"), "./sentence": await load(`${DIR}/sentence`), "../../shell/refusals": await load("shell/refusals"), "../../i18n/join": await load("i18n/join"), "../../i18n/spacing": await load("i18n/spacing") });
 
 const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C });
+const R = await loadTsx(`${DIR}/AccessRequestCard`, { "./catalog": C });
 
 const MAC = { id: "nod_mac", name: "Mac Studio", os: "macOS", connected: true, heard: true, hub: true, screen: true, sandboxes: true };
 const LINUX = { id: "nod_lin", name: "Linux box", os: "Linux", connected: true, heard: true, hub: false, screen: true, sandboxes: true };
@@ -383,10 +384,13 @@ test("Health's rows say which browser and which machine, as every other integrat
   assert.deepEqual(says([healthOf(all(one, { auth_state: "expired" }))]), ["Not paired", []]);
   // A Dia from before profiles counts as a browser beside it.
   assert.deepEqual(says([unchecked(one), healthOf({ ...dia, ps: [] })]), ["Unchecked", [["Affects", "Chrome"]]]);
-  // Your Browser connected with no browser paired yet is no browser to name, never "Your".
+  // Your Browser connected with no browser paired yet, beside a Dia: the browsers paired later, never "Your".
   const none = healthOf({ ...yb, ps: [] });
   assert.ok(none.h.word && none.h.word !== "Connected", "not usable yet");
-  assert.deepEqual(says([none, healthOf(dia)])[1], []);
+  assert.deepEqual(says([none, healthOf(dia)]), ["Not paired", [["Affects", "Other browsers"]]]);
+  assert.deepEqual(says([none, healthOf({ ...dia, ps: [] })])[1], [["Affects", "Other browsers"]], "a Dia from before profiles too");
+  // Alone it is all the page is about, and nothing is named.
+  assert.deepEqual(says([none])[1], []);
   // Connected: no line and no rows.
   assert.deepEqual(says([healthOf(yb), healthOf(dia)]), [undefined, []]);
   // A browser that does not answer: the short line, then what and where.
@@ -396,6 +400,58 @@ test("Health's rows say which browser and which machine, as every other integrat
   const off = (s) => ({ ...s, h: C.health(s.e, s.k, s.ps, [{ ...MAC, connected: false }], Date.now()) });
   assert.deepEqual(says([off(one), off(dia)]), ["Not answering", [["Machine", "Mac Studio"]]]);
   assert.equal(says([heard(one), off(dia)])[0], "Not answering");
+});
+
+test("a profile named outside Settings is named as Settings names it now: its machine renamed, a Dia as Dia, the member's words as they are", () => {
+  const [IM, GH] = ["imessage", "github"].map((id) => C.entryOf(CAT, id));
+  const mac = [{ id: "nod_mac", name: "Editing Mac" }];
+  const shown = (e, p, k = conn(e?.id ?? "x", "nod_mac"), m = mac) => {
+    const x = C.profileShown(e, k, p, m);
+    return x && [x.name, x.account_label];
+  };
+  const im = prof("imessage", "i1", "Studio server", "nod_mac", { account_label: "iMessage on Studio server" });
+  assert.deepEqual(shown(IM, im), ["Editing Mac", "iMessage on Editing Mac"]);
+  assert.deepEqual(shown(IM, { ...im, node_id: undefined }), ["Editing Mac", "iMessage on Editing Mac"], "on its connection's machine");
+  assert.equal(C.profileShown(IM, conn("imessage", "nod_mac"), im, mac).id, "i1", "the same profile");
+  // What the member gave stays, each on its own.
+  assert.deepEqual(shown(IM, { ...im, name: "Work" }), ["Work", "iMessage on Editing Mac"]);
+  assert.deepEqual(shown(IM, { ...im, name: "Work", account_label: "Client work" }), ["Work", "Client work"]);
+  assert.deepEqual(shown(GH, prof("github", "g1", "Northfield", "nod_mac", { account_label: "GitHub on Northfield" })), ["Northfield", "GitHub on Northfield"], "an account, no machine's");
+  // Dia by one name, however its row was made, on a Mac renamed since or not.
+  for (const name of ["Default", "Studio server"]) assert.equal(shown(DIA, prof("dia", "d1", name, "nod_mac", { account_label: "Dia Browser on Studio server" }))[0], "Dia", name);
+  assert.equal(shown(DIA, prof("dia", "d1", "Work", "nod_mac", { account_label: "Dia on Studio server" }))[0], "Work");
+  // Nothing to say otherwise: the very row, so nothing drawn from it is drawn again.
+  const same = prof("imessage", "i1", "Editing Mac", "nod_mac", { account_label: "iMessage on Editing Mac" });
+  assert.equal(C.profileShown(IM, conn("imessage", "nod_mac"), same, mac), same);
+  assert.equal(C.profileShown(IM, conn("imessage", "nod_mac"), im, []), im, "its machine not listed (yet)");
+  assert.equal(C.profileShown(undefined, undefined, im, mac), im, "the catalog not come yet");
+  assert.equal(C.profileShown(IM, conn("imessage", "nod_mac"), undefined, mac), undefined);
+});
+
+test("every card, Inbox row and toast that names a profile reads it so", () => {
+  const card = source(`${DIR}/AccessRequestCard.tsx`);
+  assert.match(card, /return profileShown\(entry\(\), conn\(\), profilesOf\(/, "the request's card, its page and a desktop's row");
+  assert.match(card, /profileShown\(entry, connectionOf\(ctx\.rows\.connections\(\), r\.integration_id\), profiles\.find\([^\n]*, ctx\.machines\(\)\)/, "a grant's toast");
+  assert.match(source("asks/NeedsYou.tsx"), /answerRequests\(granted, \{ catalog, rows: integrations, machines, projects: m\.projects \}/);
+  assert.match(source("asks/MobileInbox.tsx"), /profileShown\(entry\(\), connectionOf\(rows\.connections\(\), r\(\)\.integration_id\), /, "a phone's row");
+  assert.match(source("asks/ConnectPart.tsx"), /return profileShown\(e, e && connectionOf\(rows\.connections\(\), e\.id\), /, "a sign-in ask's facts");
+  const suggest = source(`${DIR}/ThreadSuggestCard.tsx`);
+  assert.match(suggest, /health\(x, k, profilesNow\(x, k, /);
+  assert.match(suggest, /const of = entryOf\(catalog\(\), id\) \?\? x;\s*const profiles = profilesNow\(of, connectionOf\(rows\.connections\(\), id\), /, "Dia's own entry and connection where the card's is Your Browser");
+});
+
+test("Disconnect waits for the profiles: never pressed, nor finished, over a list still on its way", () => {
+  const page = source(`${DIR}/BrowserDetail.tsx`);
+  const leave = /const leave = async \(\) => \{[^]*?\n  \};/.exec(page)[0];
+  assert.ok(leave.indexOf("if (!rows.profilesLoaded()) return;") > 0 && leave.indexOf("if (!rows.profilesLoaded()) return;") < leave.indexOf("props.sides"), "before the browsers are read");
+  assert.match(page, /disabled=\{!rows\.profilesLoaded\(\)\}\s*onPress=\{\(\) => \{\s*if \(!rows\.profilesLoaded\(\)\) return;/);
+  assert.match(page, /busy=\{busy\(\) \|\| !rows\.profilesLoaded\(\)\}/, "nor pressed in a dialog open while the line catches up");
+  const detail = source(`${DIR}/Detail.tsx`);
+  const go = /const go = async \(\) => \{[^]*?\n  \};/.exec(detail.slice(detail.indexOf("function Leave(")))[0];
+  assert.ok(go.indexOf("if (!rows.profilesLoaded()) return;") > 0 && go.indexOf("if (!rows.profilesLoaded()) return;") < go.indexOf("disconnectAll("));
+  assert.match(detail, /label=\{`\$\{ok\(\)\}\$\{nameGap\(ok\(\), props\.entry\.name\)\}\$\{props\.entry\.name\}`\}\s*disabled=\{!rows\.profilesLoaded\(\)\}/);
+  assert.match(detail, /const ok = \(\) => \(rows\.profilesLoaded\(\) \? says\(\)\.ok : "Disconnect"\);/, "and says Disconnect until then: what it keeps is not known yet");
+  assert.match(detail, /busy=\{busy\(\) \|\| !rows\.profilesLoaded\(\)\}/);
 });
 
 test("a browser closed and another on a machine that is away: both are named, over both machines (#71315 M2)", () => {
@@ -506,6 +562,29 @@ test("a refusal that came with the confirm closed says how things stand, what wa
   assert.deepEqual(says([], "Chrome", ""), { text: "Your Browser did not disconnect.", heard: "Your Browser did not disconnect." });
 });
 
+test("Your Browser disconnected is one toast: what is still true of an earlier refusal is under it, whose it is", () => {
+  const chrome = { names: "Chrome", one: true, left: " Its sign-in is still on Studio server, which is not connected.", of: "your-browser" };
+  const dia = { names: "Dia", one: true, left: "", of: "dia" };
+  const text = "Your Browser disconnected";
+  const subtitle = "Chrome's sign-in is still on Studio server, which is not connected.";
+  assert.deepEqual(BD.doneSays("Your Browser", [dia]), { text, heard: text }, "nothing left: an ordinary toast, for an ordinary time");
+  assert.deepEqual(BD.doneSays("Your Browser", [chrome, dia]), { text, subtitle, heard: `${text}. ${subtitle}`, duration: 10_000, data: { full: "1" } }, "as long as the refusal it takes the place of, and never cut short");
+  assert.equal(BD.doneSays("Your Browser", [chrome]).subtitle, subtitle, "named though it is the only one");
+  assert.equal(BD.doneSays("Your Browser", [chrome, { ...chrome }]).subtitle, subtitle, "said once");
+  // Refused again after the page was left: the toast that takes the earlier one's place says what that one had.
+  assert.equal(BD.refusedSays("Your Browser", [chrome], "Dia", "").subtitle, subtitle);
+  // Chrome paired again since: its old sign-in is still there, and it is never called disconnected.
+  const back = { ...chrome, again: true };
+  assert.deepEqual(BD.refusedSays("Your Browser", [back], "Chrome", ""), { text: "Your Browser did not disconnect.", subtitle, heard: `Your Browser did not disconnect. ${subtitle}` });
+  assert.equal(BD.refusedSays("Your Browser", [back, { ...chrome, left: "" }], "Dia", "").text, "Chrome is disconnected. Dia is still connected.", "named once, as this one disconnected it");
+  // Read only while the toast that said it is up; that toast then goes, before the one that takes its place.
+  const page = source(`${DIR}/BrowserDetail.tsx`);
+  assert.match(page, /const earlier = \(isToastOpen\(REFUSED\) \? kept : \[\]\)/);
+  // The confirm opened again offers what is left only where some of it went: with every one of them there again, the press is for them all.
+  assert.match(page, /const part = gone\.some\(\(g\) => !g\.again\) \? stoppedSays\(gone, names, reason\) : null;/);
+  assert.match(page, /late\.done\(\);\n    toast\(doneSays\(e\(\)\.name, \[\.\.\.earlier, \.\.\.gone\]\)\);/);
+});
+
 test("why a press was refused is one sentence, the same whether all of it was refused or a part", () => {
   for (const [reason, says] of [["The hub refused it (e2e).", "The hub refused it (e2e)."], ["Mac Studio is away", "Mac Studio is away."], ["Still in use. Stop it first.", "Still in use. Stop it first."], ["", "Not disconnected."], ["bad thr_01MAWQC9Q2NRG325FKBACDQ0XT", "Not disconnected."]]) {
     assert.equal(L.whySays(reason, "Not disconnected"), says);
@@ -572,7 +651,7 @@ test("a late refusal's toast goes up under what was pressed, though its row has 
   assert.doesNotMatch(after, /props\.(?!go\()|\bpair\(\)|\blast\(\)/);
 });
 
-test("done after a refusal: the old toast goes, whichever page put it up; Your Browser's stays, as it may be all that says what was left", () => {
+test("done after a refusal: the old toast goes, whichever page put it up", () => {
   Object.assign(kit, { up: [], down: [], cleanups: [], moves: [] });
   const make = () => L.lateAnswer({ id: () => L.refusedId("imessage"), open: () => false });
   const one = make();
@@ -590,7 +669,8 @@ test("done after a refusal: the old toast goes, whichever page put it up; Your B
   // Each before its own toast, and the last profile's Remove takes the integration's down too.
   assert.match(source(`${DIR}/Detail.tsx`), /late\.done\(\.\.\.profiles\.map\(\(p\) => refusedId\(p\.id\)\)\);[^]*?toast\(left/);
   assert.match(source(`${DIR}/Profile.tsx`), /late\.done\(\.\.\.\(wasLast \? \[refusedId\(entry\.id\)\] : \[\]\)\);[^]*?toast\(left/);
-  assert.doesNotMatch(source(`${DIR}/BrowserDetail.tsx`), /late\.done\(/);
+  // Its browsers' own refusals go with each backend as it goes, by their ids alone, before its toast.
+  assert.match(source(`${DIR}/BrowserDetail.tsx`), /gone\.push\([^\n]*\n[^]*?for \(const p of s\.ps\) dismissToast\(refusedId\(p\.id\)\);\n    \}[^]*?toast\(doneSays/);
 });
 
 test("what is done takes the member on only where they still are: read from the app's place, not from the page's cleanup", () => {
@@ -608,6 +688,41 @@ test("what is done takes the member on only where they still are: read from the 
     assert.equal((page.match(/if \(still\) props\.go\("integrations"/g) ?? []).length, 1, f);
     assert.doesNotMatch(page, /\n\s+props\.go\("integrations"/, `${f}: never without asking`);
   }
+});
+
+test("a card names a connection and its profile without saying a name twice, where Pill wrote the label by the machine", () => {
+  const [IM, GH] = ["imessage", "github"].map((id) => C.entryOf(CAT, id));
+  const says = (name, e, p) => [C.connectedAs(name, e, p), R.profileSays(p, e)];
+  assert.deepEqual(says("iMessage", IM, { name: "Editing Mac", account_label: "iMessage on Editing Mac" }), ["iMessage on Editing Mac", "Editing Mac"], "named after its Mac");
+  assert.deepEqual(says("Your Browser", YB, { name: "Chrome", account_label: "Chrome on Studio server", fields: { browser_name: "Chrome" } }), ["Chrome on Studio server", "Chrome on Studio server"]);
+  for (const label of ["Dia on Studio server", "Dia Browser on Studio server"]) assert.deepEqual(says("Your Browser", DIA, { name: "Dia", account_label: label }), ["Dia on Studio server", "Dia on Studio server"], label);
+  // A name the member gave is said beside it; an account, and the member's own label, as they were.
+  assert.deepEqual(says("iMessage", IM, { name: "Venue", account_label: "iMessage on Editing Mac" }), ["iMessage on Editing Mac", "Venue, iMessage on Editing Mac"]);
+  assert.deepEqual(says("iMessage", IM, { name: "Editing Mac", account_label: "Client work" }), ["iMessage as Client work", "Editing Mac, Client work"]);
+  assert.deepEqual(says("GitHub", GH, { name: "Personal", account_label: "okafor-at-home" }), ["GitHub as okafor-at-home", "Personal, okafor-at-home"]);
+  assert.deepEqual(says("GitHub", GH, { name: "Northfield", account_label: "GitHub on Northfield" }), ["GitHub as GitHub on Northfield", "Northfield, GitHub on Northfield"], "an account, no machine's");
+  assert.deepEqual(says("GitHub", GH, { name: "Personal" }), ["", "Personal"]);
+  assert.equal(C.connectedAs("GitHub", GH, undefined), "");
+  assert.equal(R.profileSays({ name: "Editing Mac", account_label: "iMessage on Editing Mac" }), "Editing Mac, iMessage on Editing Mac", "the catalog not come yet: as it is kept");
+});
+
+test("Dia's own page says Dia, never Dia Browser, as it is removed; every other integration keeps its name", () => {
+  const p = { name: "Dia" };
+  assert.equal(P.removeSays(DIA, undefined, p, true, "Mac Studio").title, "Disconnect Dia?");
+  assert.match(P.removeSays(DIA, undefined, p, false, "Mac Studio").lead, /Other Dia profiles stay\.$/);
+  assert.equal(P.removeSays(CAT.find((e) => e.id === "imessage"), undefined, { name: "Mac Studio" }, true, "Mac Studio").title, "Disconnect iMessage?");
+  const go = /const go = async \(\) => \{[^]*?\n  \};/.exec(source(`${DIR}/Profile.tsx`))[0];
+  assert.match(go, /const name = backendName\(entry\);/);
+  assert.doesNotMatch(go, /entry\.name/, "its toasts too");
+});
+
+test("a profile's Remove waits for the profiles, as Disconnect does: one of two is never taken for the last", () => {
+  const page = source(`${DIR}/Profile.tsx`);
+  const remove = page.slice(page.indexOf("function Remove("));
+  assert.match(remove, /if \(!rows\.profilesLoaded\(\)\) return;[^]*?const wasLast = last\(\);/, "before the last is told");
+  assert.match(remove, /label=\{pair\(\) \? "Revoke pairing" : "Remove profile"\}\n\s+disabled=\{!rows\.profilesLoaded\(\)\}/);
+  assert.match(remove, /busy=\{busy\(\) \|\| !rows\.profilesLoaded\(\)\}/);
+  assert.match(source(`${DIR}/Detail.tsx`), /const ok = \(\) => \(rows\.profilesLoaded\(\) \? says\(\)\.ok : "Disconnect"\);/, "and Disconnect is called that from the first");
 });
 
 test("a machine renamed since: what Pill wrote by its name says the new one, and nothing the member or a vendor wrote changes", () => {
@@ -647,6 +762,8 @@ test("nothing paired yet: Health's Pair browser is the one way to it; Add browse
   assert.equal(BD.pairsFirst([none, healthOf({ ...dia, ps: [{ ...dia.ps[0], auth_state: "permission_revoked" }] })]), false, "Dia's Allow again is said first");
   const page = source(`${DIR}/BrowserDetail.tsx`);
   assert.match(page, /const reading = \(\) => !all\(\)\.length && !rows\.profilesLoaded\(\);/);
+  assert.match(page, /<Show when=\{!reading\(\) && listed\(\)\.length\}/, "nor a Dia whose profile has not come said to be Disconnected");
+  assert.match(page, /line=\{withReason\(listedName\(machines, r\(\)\.node\), s\(\)\.detail\)/, "nor a machine said to be gone before they have come");
   assert.match(page, /fallback=\{reading\(\) \? null : <LEmpty text="None paired yet" \/>\}/, "never said before the profiles have come");
 });
 

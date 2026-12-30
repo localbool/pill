@@ -9,7 +9,7 @@ import { plainWords } from "../../shell/refusals";
 import { asSentence } from "./sentence";
 
 /** Longer than a word's: where the page was left, nothing else says it. */
-const REFUSED_MS = 10_000;
+export const REFUSED_MS = 10_000;
 
 /**
  * Why a confirm's press was refused, as every confirm here says it: a sentence, closed as the ones it stands beside
@@ -56,11 +56,15 @@ export function lateAnswer(o: { id: () => string; open: () => boolean }) {
         return !moved;
       };
     },
-    /** Refused: said in a toast where the confirm is closed, else by the confirm alone. `over`: what it was over, by id. */
-    refused(over: readonly string[], said: Refused): void {
-      if (!left && o.open()) return;
+    /**
+     * Refused: said in a toast where the confirm is closed, else by the confirm alone. `over`: what it was over, by id.
+     * Answers whether the toast went up.
+     */
+    refused(over: readonly string[], said: Refused): boolean {
+      if (!left && o.open()) return false;
       unseen = new Set(over);
       toast({ id, ...said, tone: "fault", duration: REFUSED_MS, data: { full: "1" } });
+      return true;
     },
     /**
      * As it is opened, over `now`: whether it still has a refusal to say. Its toast gives way only then: one from before
@@ -74,8 +78,8 @@ export function lateAnswer(o: { id: () => string; open: () => boolean }) {
       return true;
     },
     /**
-     * Done: an earlier refusal's toast goes, as it no longer holds. `also`: others' that went with it, by toast id. Never
-     * called for Your Browser, whose toast may be all that says what sign-in was left behind.
+     * Done: an earlier refusal's toast goes, as it no longer holds. `also`: others' that went with it, by toast id. Your
+     * Browser's may be all that says what sign-in was left behind, so its own words carry that over (`doneSays`).
      */
     done(...also: string[]): void {
       unseen = null;

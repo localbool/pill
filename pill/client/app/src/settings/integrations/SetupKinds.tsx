@@ -3241,7 +3241,8 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
   const connectIt = () =>
     void x.run({
       step: "probe",
-      account: () => (x.entry.local ? savedLabel(inEnglishName(x.entry), x.hostName()) : ""),
+      // Allowed again, a label it has stays: it may be the member's own ("Client work").
+      account: () => (x.entry.local ? x.again?.account_label?.trim() || savedLabel(inEnglishName(x.entry), x.hostName()) : ""),
       fail: () => t("settingsInline.setupKinds.didNotAnswer", { name, hostName: x.hostName() }),
       // What is the machine's own has no account to name a profile after: it goes by the machine, and is not asked.
       made: () => ({ ...(x.entry.local ? { lead: "Connected to ", given: x.hostName() } : {}), ...(x.again ? { toast: t("settingsInline.setupKinds.allowedAgain", { name }) } : {}) }),

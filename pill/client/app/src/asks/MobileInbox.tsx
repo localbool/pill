@@ -55,8 +55,8 @@ import "./inbox-rows.css";
 import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { dropNotices } from "./noticeDismiss";
 import { answerWord, answeringRequests, placeWord, requestTitle } from "../settings/integrations/AccessRequestCard";
-import { profilesOf, integrationRows, useCatalog } from "../settings/integrations/api";
-import { namedEntry } from "../settings/integrations/catalog";
+import { connectionOf, profilesOf, integrationRows, useCatalog, useMachines } from "../settings/integrations/api";
+import { namedEntry, profileShown } from "../settings/integrations/catalog";
 import type { AccessRequestRow } from "../settings/integrations/types";
 import { chooseTab, emptyWords, landingTab, metaWords, noticePreviewParts, pickedTab, tabCounts, tabLabel } from "./mobileInbox";
 import { shortAgo } from "../shell/threadOrder";
@@ -586,11 +586,13 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
   const m = useModel();
   const catalog = useCatalog();
   const rows = integrationRows();
+  const machines = useMachines();
   const r = () => props.request;
   const thread = useRow("thread", () => str(r().thread) || null);
   const role = useRow("role", () => str(thread()?.role) || null);
   const entry = createMemo(() => namedEntry(catalog(), r().integration_id));
-  const profile = createMemo(() => (r().profile && !r().all_profiles ? profilesOf(rows.profiles(), r().integration_id).find((p) => p.id === r().profile) : undefined));
+  // By its machine's name now, as Settings and the request's own page say it.
+  const profile = createMemo(() => (r().profile && !r().all_profiles ? profileShown(entry(), connectionOf(rows.connections(), r().integration_id), profilesOf(rows.profiles(), r().integration_id).find((p) => p.id === r().profile), machines()) : undefined));
   const place = () => placeWord(r().place, m.projects());
   const title = () => requestTitle(place(), entry()?.name ?? t("asks.anIntegration"), profile()?.name);
   const pid = () => (r().place?.kind === "project" ? (r().place as { project: string }).project : "");

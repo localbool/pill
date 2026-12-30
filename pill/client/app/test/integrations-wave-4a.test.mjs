@@ -103,7 +103,7 @@ const API = {
   useCatalog: () => () => CAT,
   useMachines: () => machines,
   useRules: () => ({ rows: () => [], loaded: () => true }),
-  integrationRows: () => ({ connections: () => world.connections, profiles: () => world.profiles, policies: () => [], grants: () => world.grants, loaded: () => true }),
+  integrationRows: () => ({ connections: () => world.connections, profiles: () => world.profiles, policies: () => [], grants: () => world.grants, loaded: () => true, profilesLoaded: () => true }),
   connectionOf: (rows, id) => rows.find((k) => k.integration_id === id),
   profilesOf: (rows, id) => rows.filter((p) => p.integration_id === id),
   profileBySlug: (rows, id, slug) => rows.find((p) => p.integration_id === id && p.slug === slug),

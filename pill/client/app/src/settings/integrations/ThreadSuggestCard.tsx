@@ -27,7 +27,7 @@ import { the, useRow } from "../../sync";
 import { useModel } from "../../model";
 import type { Block } from "../../thread/blocks";
 import { connectionOf, declineSuggestion, integrationRows, profilesOf, useCatalog, useMachines } from "./api";
-import { AUTH_STATE_WORD, inEnglishName, accessOf, eligible, entryOf, health, levelWord, policyFor, readyHealth, said } from "./catalog";
+import { AUTH_STATE_WORD, inEnglishName, accessOf, connectedAs, eligible, entryOf, health, levelWord, policyFor, profilesNow, readyHealth, said } from "./catalog";
 import { openIntegrations, openSetup } from "./launch";
 import { IntegrationIcon } from "./parts";
 import type { Entry, Place, ProfileRow } from "./types";
@@ -248,7 +248,7 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
   /** Its connection's state now (`health`), as Settings says it: ready only when a profile is signed in and checked. */
   const stateOf = (x: Entry) => {
     const k = connectionOf(rows.connections(), x.id);
-    return k ? health(x, k, profilesOf(rows.profiles(), x.id), machines(), Date.now(), undefined, hasFeature("vault_lease")) : undefined;
+    return k ? health(x, k, profilesNow(x, k, profilesOf(rows.profiles(), x.id), machines()), machines(), Date.now(), undefined, hasFeature("vault_lease")) : undefined;
   };
   // A connection whose profiles are all Unchecked (or signed out, or not installed) is never said Connected: it is listed
   // with its own word (Review: itm_01MACQPEW11Z32P18T5JZ460FE, itm_01MAC5AX2KN3E9VK3SH8X41BVQ). Before the rows come, the
@@ -314,10 +314,12 @@ export function ThreadSuggestCard(props: { block: Extract<Block, { kind: "integr
     const mine = kept().made?.find((y) => y.id === x.id);
     // Dia connected from Your Browser's sheet: its own profile, on its own address (which goes back to Your Browser).
     const id = mine?.via || x.id;
-    const profiles = profilesOf(rows.profiles(), id);
+    // Its machine by the name it has now, as its page in Settings says it.
+    const of = entryOf(catalog(), id) ?? x;
+    const profiles = profilesNow(of, connectionOf(rows.connections(), id), profilesOf(rows.profiles(), id), machines());
     const usable = accessOf(policyFor(rows.policies(), place(), id), profiles).map((a) => a.p);
     const p = profileFor(profiles, mine?.profile, usable);
-    const name = p?.account_label ? t("settingsInline.accessRequestCard.as", { name: x.name, accountLabel: p.account_label }) : t("settingsInline.sandboxes.connected", { name: x.name });
+    const name = connectedAs(x.name, of, p) || t("settingsInline.sandboxes.connected", { name: x.name });
     const path = p ? [id, p.slug || p.id] : [x.id];
     return { key: x.id, name, level: levelWord(p?.capability_tier), href: hashOf(settingsAt("integrations", ...path)), go: () => openIntegrations(...path) };
   };

@@ -2360,8 +2360,21 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
    Connect buttons at 390). */
 html[data-u-at="phone"] .um-int-card > .ue-card-h {
   flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: center;
   row-gap: 0;
   padding: 6px 0;
+}
+/* A long title wraps beside the icon and the chevron, which stand on its first line: asked for its whole width, it
+   would take a line of its own under the one and over the other. */
+html[data-u-at="phone"] .um-int-card .ue-card-t {
+  flex: 1 1 0;
+}
+html[data-u-at="phone"] .um-int-card > .ue-card-h > .ue-card-i {
+  margin-block: calc((1lh - 16px) / 2);
+}
+html[data-u-at="phone"] .um-int-card > .ue-card-h > .ue-chev {
+  margin-block: calc((1lh - 14px) / 2);
 }
 html[data-u-at="phone"] .um-int-card .ue-card-2 {
   display: block;

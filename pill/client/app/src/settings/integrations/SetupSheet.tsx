@@ -795,7 +795,8 @@ function UnifiedSheet(props: FrameProps & { parent: Entry; child: Entry }): JSX.
   /** The entry a backend's frame is drawn for: Dia by its browser's name in every sentence of it, never "Dia Browser". */
   const entryFor = (id: string): Entry => {
     const x = entryOf(catalog(), id) ?? entry;
-    return x.id === child.id ? { ...x, name: DIA.name } : x;
+    // Its English name too: the label saved on the hub is made of that one (`savedLabel`).
+    return x.id === child.id ? { ...x, name: DIA.name, ...(x.en ? { en: { ...x.en, name: DIA.name } } : {}) } : x;
   };
   return (
     <SheetShell open={open()} inPlace={props.inPlace} title={slot()?.title() ?? ""} onClose={() => slot()?.close()} foot={slot()?.foot() ?? null}>

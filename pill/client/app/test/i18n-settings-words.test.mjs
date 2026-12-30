@@ -227,11 +227,71 @@ test("the label saved on a profile is the same in every language, and follows it
   for (const locale of CHINESE) assert.deepEqual(await inLocale(locale, read), read(), locale);
   // Both places that save one use it: a translated label is one nothing here could read back.
   assert.match(source("settings/integrations/ExtensionPairSetup.tsx"), /const account = savedLabel\(b, x\.hostName\(\)\);/);
-  assert.match(source("settings/integrations/SetupKinds.tsx"), /account: \(\) => \(x\.entry\.local \? savedLabel\(inEnglishName\(x\.entry\), x\.hostName\(\)\) : ""\)/);
+  assert.match(source("settings/integrations/SetupKinds.tsx"), /account: \(\) => \(x\.entry\.local \? x\.again\?\.account_label\?\.trim\(\) \|\| savedLabel\(inEnglishName\(x\.entry\), x\.hostName\(\)\) : ""\)/);
   // One whose name is a description, said in Chinese on its own page: the label has the English one.
   const mail = { id: "emails", name: "电子邮件", en: { name: "Email", line: "" }, local: true, auth: "local_permission" };
   assert.equal(C.savedLabel(C.inEnglishName(mail), "Mac Studio"), "Email on Mac Studio");
   assert.equal(C.inEnglishName(imessage), "iMessage");
+  // Dia goes by its browser's name through Your Browser's sheet, in the label it saves too: never "Dia Browser on Mac Studio".
+  const line = source("settings/integrations/SetupSheet.tsx").match(/const entryFor = \(id: string\): Entry => \{\n([\s\S]*?)\n  \};/)?.[1];
+  assert.ok(line, "the entry each browser's part of the sheet is drawn for");
+  const dia = { id: "dev.pill.dia", name: "Dia Browser", en: { name: "Dia Browser", line: "" }, local: true };
+  const entryFor = new Function("entryOf", "catalog", "entry", "child", "DIA", "id", line);
+  const drawn = (id) => entryFor((all, x) => all.find((e) => e.id === x), () => [dia, imessage], imessage, dia, { id: "dia", name: "Dia" }, id);
+  assert.equal(drawn(dia.id).name, "Dia");
+  assert.equal(C.savedLabel(C.inEnglishName(drawn(dia.id)), "Mac Studio"), "Dia on Mac Studio");
+  assert.equal(drawn("imessage"), imessage, "any other as it is");
+});
+
+test("a card names a connection in the language: whose account it is, or what Pill itself wrote, its machine by name", async () => {
+  const [github, imessage, dia] = [{ id: "github", name: "GitHub" }, { id: "imessage", name: "iMessage", local: true }, { id: "dia", name: "Dia Browser", local: true }];
+  const says = () => [
+    C.connectedAs("iMessage", imessage, { name: "Editing Mac", account_label: C.savedLabel("iMessage", "Editing Mac") }),
+    C.connectedAs("Your Browser", dia, { name: "Dia", account_label: C.savedLabel("Dia Browser", "Editing Mac") }),
+    C.connectedAs("GitHub", github, { name: "Personal", account_label: "okafor" }),
+  ];
+  assert.deepEqual(says(), ["iMessage on Editing Mac", "Dia on Editing Mac", "GitHub as okafor"]);
+  assert.deepEqual(await inLocale("zh-CN", says), ["Editing Mac 上的 iMessage", "Editing Mac 上的 Dia", "GitHub，账号为 okafor"]);
+  assert.deepEqual(await inLocale("zh-TW", says), ["Editing Mac 上的 iMessage", "Editing Mac 上的 Dia", "GitHub，帳號為 okafor"]);
+  // Named in Chinese here, and known all the same by the English its label was saved in.
+  const own = { id: "mail", name: "电子邮件", en: { name: "Email" }, local: true };
+  const read = () => C.ownLabel(own, { name: "Editing Mac", account_label: C.savedLabel("Email", "Editing Mac") });
+  assert.deepEqual(await inLocale("zh-CN", read), { title: "电子邮件", machine: "Editing Mac", says: "Editing Mac 上的电子邮件" });
+});
+
+test("Your Browser disconnected says whose sign-in was left behind, in every language", async () => {
+  const page = source("settings/integrations/BrowserDetail.tsx");
+  const part = page.slice(page.indexOf("export interface Gone"), page.indexOf("/** The toast a refused Disconnect goes up under. */"));
+  const js = ts.transpileModule(part.replace(/^export /gm, ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const { joined } = await load("i18n/spacing.ts");
+  const { noteAfter } = await load("i18n/join.ts");
+  const { doneSays, stoppedSays } = new Function("t", "joined", "noteAfter", "andNames", "asSentence", "REFUSED_MS", `${js}\nreturn { doneSays, stoppedSays };`)(t, joined, noteAfter, andNames, asSentence, 10_000);
+  const says = (name) => () => {
+    const machine = "Studio server";
+    const chrome = { names: "Chrome", one: true, left: t("settingsInline.api.signStillWhichNotConnected", { machine }) };
+    const dia = { names: "Dia", one: true, left: t("settingsInline.api.pillCouldNotConfirmSign", { machine }) };
+    const done = doneSays(name, [chrome, dia]);
+    return [done.text, done.subtitle, done.heard, stoppedSays([chrome], "Dia", "").lead];
+  };
+  const [en, cn, tw] = [says("Your Browser")(), await inLocale("zh-CN", says("你的浏览器")), await inLocale("zh-TW", says("你的瀏覽器"))];
+  assert.deepEqual(en, [
+    "Your Browser disconnected",
+    "Chrome's sign-in is still on Studio server, which is not connected. Pill could not confirm Dia's sign-in was removed from Studio server.",
+    "Your Browser disconnected. Chrome's sign-in is still on Studio server, which is not connected. Pill could not confirm Dia's sign-in was removed from Studio server.",
+    "Chrome is disconnected. Dia is still connected. Chrome's sign-in is still on Studio server, which is not connected.",
+  ]);
+  assert.deepEqual(cn, [
+    "你的浏览器已断开连接",
+    "Chrome 的登录信息仍在 Studio server 上，该机器未连接。Pill 无法确认 Dia 的登录信息已从 Studio server 中移除。",
+    "你的浏览器已断开连接。Chrome 的登录信息仍在 Studio server 上，该机器未连接。Pill 无法确认 Dia 的登录信息已从 Studio server 中移除。",
+    "Chrome 已断开连接。Dia 仍保持连接。Chrome 的登录信息仍在 Studio server 上，该机器未连接。",
+  ]);
+  assert.deepEqual(tw, [
+    "你的瀏覽器已中斷連線",
+    "Chrome 的登入資訊仍在 Studio server 上，該機器未連線。Pill 無法確認 Dia 的登入資訊已從 Studio server 中移除。",
+    "你的瀏覽器已中斷連線。Chrome 的登入資訊仍在 Studio server 上，該機器未連線。Pill 無法確認 Dia 的登入資訊已從 Studio server 中移除。",
+    "Chrome 已中斷連線。Dia 仍保持連線。Chrome 的登入資訊仍在 Studio server 上，該機器未連線。",
+  ]);
 });
 
 test("a line is closed once, with the stop of the language it ends in", () => {

@@ -44,6 +44,7 @@ import { StripeLinkProfileWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
 import "../../i18n/catalogs/en/settings";
 import "../../i18n/catalogs/en/settingsInline";
+import { noteAfter } from "../../i18n/join";
 import { t } from "../../i18n/t";
 import { colon, sentences } from "../commas";
 
@@ -200,20 +201,21 @@ export function autoReauthSays(at: "integration" | "profile" | "off"): { value: 
 
 /**
  * The confirm before a profile goes: the last one disconnects the integration; a browser's pairing is revoked. One that
- * signs in to nothing has no sign-in to remove, so none is said.
+ * signs in to nothing has no sign-in to remove, so none is said. Dia is "Dia", as its page is titled (`backendName`).
  */
-export function removeSays(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "setup">>, k: Pick<ConnectionRow, "way"> | undefined, p: Pick<ProfileRow, "name" | "provider">, last: boolean, here: string): { title: string; lead: string; ok: string } {
+export function removeSays(e: Pick<Entry, "id" | "auth" | "name"> & Partial<Pick<Entry, "setup">>, k: Pick<ConnectionRow, "way"> | undefined, p: Pick<ProfileRow, "name" | "provider">, last: boolean, here: string): { title: string; lead: string; ok: string } {
   const stays = t("settings.profile.extensionStaysBrowserUntilRemove");
+  const name = backendName(e);
   if (e.auth === "extension_pair")
     return {
-      title: last ? t("settingsInline.profile.disconnect", { name: e.name }) : t("settings.profile.revokeSPairing", { name: p.name }),
+      title: last ? t("settingsInline.profile.disconnect", { name }) : t("settings.profile.revokeSPairing", { name: p.name }),
       lead: t("settings.profile.agentsCanNoLongerUse", { v: last ? t("settings.profile.onlyBrowser", { name: p.name }) : "", name: p.name, here, stays }),
       ok: last ? t("settingsInline.agentManagedSandboxes.disconnect2") : t("settings.places.revoke"),
     };
   const goes = profileSignsIn(e, p, k) ? t("settings.profile.signRemoved", { here }) : "";
   const lead = (...parts: string[]) => parts.filter(Boolean).join(" ");
-  if (last) return { title: t("settingsInline.profile.disconnect", { name: e.name }), lead: lead(t("settings.profile.onlyProfile", { name: p.name }), goes), ok: t("settingsInline.agentManagedSandboxes.disconnect2") };
-  return { title: t("settings.profile.removeProfile", { name: p.name }), lead: lead(goes, t("settings.profile.otherProfilesStay", { name: e.name })), ok: t("settingsInline.settings.remove3") };
+  if (last) return { title: t("settingsInline.profile.disconnect", { name }), lead: lead(t("settings.profile.onlyProfile", { name: p.name }), goes), ok: t("settingsInline.agentManagedSandboxes.disconnect2") };
+  return { title: t("settings.profile.removeProfile", { name: p.name }), lead: lead(goes, t("settings.profile.otherProfilesStay", { name })), ok: t("settingsInline.settings.remove3") };
 }
 
 /**
@@ -714,6 +716,9 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const go = async () => {
     // Read before the call: the profiles change under the page as soon as it is answered.
     const { entry, k, p, here } = props;
+    // Never over a list still on its way: one of two would be taken for the last, and the other's pairing left behind.
+    if (!rows.profilesLoaded()) return;
+    const name = backendName(entry);
     const wasLast = last();
     const paired = pair();
     setBusy(true);
@@ -725,27 +730,28 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     setBusy(false);
     if (!a.ok) {
       setWhy(whySays(a.reason, wasLast ? t("settingsInline.agentManagedSandboxes.notDisconnected") : paired ? t("settings.profile.notRevoked") : t("settingsInline.places.notRemoved")));
-      return late.refused([p.id], refusedToast(wasLast ? t("settingsInline.browserDetail.didNotDisconnect2", { name: entry.name }) : paired ? t("settings.profile.pairingNotRevoked", { name: p.name }) : t("settings.profile.profileNotRemoved", { name: p.name }), plainWords(a.reason, "")));
+      return late.refused([p.id], refusedToast(wasLast ? t("settingsInline.browserDetail.didNotDisconnect2", { name }) : paired ? t("settings.profile.pairingNotRevoked", { name: p.name }) : t("settings.profile.profileNotRemoved", { name: p.name }), plainWords(a.reason, "")));
     }
     setAsking(false);
     // The last one takes the integration with it, and so what its own Disconnect was refused.
     late.done(...(wasLast ? [refusedId(entry.id)] : []));
-    const done = wasLast ? t("settingsInline.detail.disconnected.yes", { name: entry.name }) : paired ? t("settings.profile.sPairingRevoked", { name: p.name }) : t("settings.sandboxes.removed", { name: p.name });
+    const done = wasLast ? t("settingsInline.detail.disconnected.yes", { name }) : paired ? t("settings.profile.sPairingRevoked", { name: p.name }) : t("settings.profile.profileRemoved", { name: p.name });
     const left = leftAfter(entry, k, [p], a, here);
-    toast(left ? `${done}.${left}` : done);
+    toast(left ? noteAfter(done, left.trim()) : done);
     if (still) props.go("integrations", wasLast ? [] : [entry.id]);
   };
   return (
     <>
       <LDanger
-        label={pair() ? t("settings.profile.revokePairing") : t("settingsInline.form.remove", { name: props.p.name })}
+        label={pair() ? t("settings.profile.revokePairing") : t("settings.profile.removeProfile2")}
+        disabled={!rows.profilesLoaded()}
         onPress={() => {
           // Opened again while it runs, it is the same press; one refused while this was closed says why once.
           if (!late.opened([props.p.id]) && !busy()) setWhy("");
           setAsking(true);
         }}
       />
-      <Confirm open={asking()} title={says().title} lead={says().lead} ok={says().ok} danger busy={busy()} why={why()} onOk={() => void go()} onCancel={() => setAsking(false)}>
+      <Confirm open={asking()} title={says().title} lead={says().lead} ok={says().ok} danger busy={busy() || !rows.profilesLoaded()} why={why()} onOk={() => void go()} onCancel={() => setAsking(false)}>
         <StopsRows groups={groups()} />
       </Confirm>
     </>

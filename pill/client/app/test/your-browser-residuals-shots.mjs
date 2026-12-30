@@ -29,7 +29,7 @@
 //                    and Access to a browser paired there
 //   confirm-shared   another integration's Disconnect with nothing using it; refused-shared: refused
 //   stopped          Disconnect refused for Dia after Chrome's went through
-//   dia-profile      a Dia named after its machine: Dia in its title; dia-profile-remove: and in its Remove
+//   dia-profile      a Dia named after its machine: Dia in its title; dia-profile-remove: its Remove profile
 //   page-ocrmypdf / page-flighty   their Setup; connect-flighty: the same note in Flighty's sheet
 //
 //   CHROME=… node test/your-browser-residuals-shots.mjs <folder>     SHOTS_VIEWS=desktop,tablet,phone
@@ -207,7 +207,7 @@ await scene({
     if (/Dia on Studio server/.test(await app.run(`document.querySelector('.us-page').innerText`))) missed.push(`dia-profile-${tag}: Account says the title and the Machine row again`);
     await shot(app, "dia-profile", tag, `(() => { const t = document.querySelector('.us-page #us-t'); const r = t?.getBoundingClientRect(); return t?.textContent.trim() === 'Dia' && r.top >= 0 && r.bottom <= innerHeight; })()`);
     await app.run(`([...document.querySelectorAll('.us-page button')].find((b) => /^Remove/.test(b.textContent.trim()))?.scrollIntoView({ block: 'end' }), true)`);
-    await shot(app, "dia-profile-remove", tag, `/Remove Dia/.test(document.querySelector('.us-page')?.innerText ?? '')`);
+    await shot(app, "dia-profile-remove", tag, `/Remove profile/.test(document.querySelector('.us-page')?.innerText ?? '')`);
     await app.run(`(globalThis.__wbFail["integration.owner_step"] = "pill-dia-mcp is not installed on this machine", true)`);
     await settings(app, "Your Browser", "your-browser");
     await pressed(app, ".us-page", /^Add browser$/);
@@ -413,7 +413,7 @@ await scene({
   draw: async (app, tag) => {
     for (const [title, button, ok, call, name, text, ...path] of [
       ["iMessage", "Disconnect iMessage", /^Disconnect$/, "integration.disconnect", "leave", "iMessage did not disconnect.", "imessage"],
-      ["Second Mac", "Remove Second Mac", /^Remove$/, "integration.profile_remove", "remove", "The Second Mac profile was not removed.", "imessage", "mac-2"],
+      ["Second Mac", "Remove profile", /^Remove$/, "integration.profile_remove", "remove", "The Second Mac profile was not removed.", "imessage", "mac-2"],
     ]) {
       await settings(app, title, ...path);
       await app.run(`(globalThis.__wbFail[${J(call)}] = "The hub refused it (e2e).", globalThis.__wbHold = { ${J(call)}: true }, true)`);

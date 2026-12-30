@@ -1898,6 +1898,8 @@ export const settings = english("settings", {
   "profile.notRevoked": "Not revoked",
   "profile.pairingNotRevoked": "{name}'s pairing not revoked.",
   "profile.profileNotRemoved": "The {name} profile was not removed.",
+  "profile.removeProfile2": "Remove profile",
+  "profile.profileRemoved": "{name} profile removed",
   "profile.revokePairing": "Revoke pairing",
 
   "vaultSources.cloud247": "Cloud 24/7",

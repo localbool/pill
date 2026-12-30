@@ -127,6 +127,8 @@ test("the primaries and the waits each kind says (6.2, the state matrix)", () =>
     assert.ok(KINDS.includes(w), w);
   assert.match(KINDS, /class="um-int-code" role="group" aria-label=\{link \? `Phrase for \$\{x\.entry\.name\}` : `Code for \$\{x\.entry\.name\}`\}/);
   assert.match(KINDS, /class="um-int-code-v"/);
+  // Allowed again, a label the profile has stays (it may be the member's own); a first one, or a blank, is its machine's.
+  assert.match(KINDS, /account: \(\) => \(x\.entry\.local \? x\.again\?\.account_label\?\.trim\(\) \|\| savedLabel\(inEnglishName\(x\.entry\), x\.hostName\(\)\) : ""\),/);
   assert.match(KINDS, /class="um-int-clock"/);
   assert.match(KINDS, /class="um-int-qr"/);
   assert.doesNotMatch(KINDS, /<TierChip/, "no tier chip on a sheet: the vendor's server is said in words");

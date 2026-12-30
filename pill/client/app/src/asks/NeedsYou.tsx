@@ -68,7 +68,7 @@ import { HistoryLink } from "./HistoryLink";
 import { InboxScopePicker } from "./InboxScopePicker";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope, matchesInboxScope } from "./inboxScope";
 import type { InboxScopeId } from "./inboxScope";
-import { integrationRows, useCatalog } from "../settings/integrations/api";
+import { integrationRows, useCatalog, useMachines } from "../settings/integrations/api";
 import "../design/asks-focus.css";
 import "../design/ask-gist.css";
 import "./inbox-rows.css";
@@ -817,6 +817,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   const integrations = integrationRows();
   const requests = createMemo(() => inboxRequests(integrations.requests(), where));
   const catalog = useCatalog();
+  const machines = useMachines();
 
   // The list in view: the desktop's or the phone's, and a crossing of 600px swaps one for the other, so what
   // watches it (below) follows the element itself (an effect on it, never the ref), letting the old one go.
@@ -846,7 +847,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     approve: (keys) => {
       const granted = keys.map((k) => requestAt().get(k)).filter((r) => r !== undefined);
       const answered = keys.map((k) => askAt().get(k)).filter((a) => a !== undefined);
-      if (granted.length) void answerRequests(granted, { catalog, rows: integrations, projects: m.projects }, answered.length > 0);
+      if (granted.length) void answerRequests(granted, { catalog, rows: integrations, machines, projects: m.projects }, answered.length > 0);
       if (answered.length) void answerRows(answered);
       // Several taken together never leave the list, though only one of them is an ask (a yes to a proposed project goes
       // on into its setup: `answerRows`).

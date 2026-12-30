@@ -42,7 +42,7 @@ import type { InboxSweep } from "../../asks/inboxSweep";
 import { reqKey } from "../../asks/sweepApprove";
 import { plainWords } from "../../shell/refusals";
 import { connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, profilesOf, resolveAccessRequest, revokeOnce, sandboxesIntegrations, setAccess, useAccessRequest, useCatalog, useMachines } from "./api";
-import { levelWord, machineIn, namedEntry, offeredLevels, placeKey, policyFor, profileMachine, settingsPathOf } from "./catalog";
+import { connectedAs, levelWord, machineIn, namedEntry, offeredLevels, ownLabel, placeKey, policyFor, profileMachine, profileShown, settingsPathOf } from "./catalog";
 import { UNHEARD_HOST, entryLetsIn, hostsOf, othersCannot, othersGate } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { grantsOf, wholeOf } from "./AccessSheet";
@@ -91,9 +91,17 @@ export function answerSays(d: AccessDecision, place: string, level: Level | unde
   return t("settingsInline.accessRequestCard.carriesWithout", { who });
 }
 
-/** The profile fact: "Personal, okafor-at-home", or "Every profile" for the whole integration. */
-export function profileSays(p: Pick<ProfileRow, "name" | "account_label"> | null | undefined): string {
-  return p ? [p.name, p.account_label].filter(Boolean).join(factComma()) : t("settingsInline.accessRequestCard.everyProfile");
+/**
+ * The profile fact: "Personal, okafor-at-home", or "Every profile" for the whole integration. A label Pill wrote by the
+ * machine's name (`ownLabel`) says no name twice: iMessage's profile named after its Mac is that Mac, "Editing Mac", and
+ * a browser's is "Chrome on Mac Studio".
+ */
+export function profileSays(p: Pick<ProfileRow, "name" | "account_label" | "fields"> | null | undefined, e?: Entry): string {
+  if (!p) return t("settingsInline.accessRequestCard.everyProfile");
+  const own = e && ownLabel(e, p);
+  if (own && p.name === own.machine) return p.name;
+  if (own && p.name === own.title) return own.says;
+  return [p.name, own ? own.says : p.account_label].filter(Boolean).join(factComma());
 }
 
 /**
@@ -187,16 +195,17 @@ function useRequest(id: () => string) {
   const node = useRow("node", () => str(thread()?.node) || null);
   const entry = createMemo((): Entry | undefined => namedEntry(catalog(), row()?.integration_id));
   const name = () => entry()?.name ?? t("settingsInline.accessRequestCard.integration");
+  const conn = () => connectionOf(rows.connections(), str(entry()?.id));
+  // By its machine's name now, as Settings says it.
   const profile = createMemo((): ProfileRow | undefined => {
     const r = row();
     if (!r?.profile || r.all_profiles) return undefined;
-    return profilesOf(rows.profiles(), r.integration_id).find((p) => p.id === r.profile);
+    return profileShown(entry(), conn(), profilesOf(rows.profiles(), r.integration_id).find((p) => p.id === r.profile), machines());
   });
   const place = () => placeWord(row()?.place, m.projects());
   const title = () => requestTitle(place(), name(), profile()?.name);
   const named = () => cap(str(role()?.name));
   const who = () => named() || t("settingsInline.accessRequestCard.agent");
-  const conn = () => connectionOf(rows.connections(), str(entry()?.id));
   // The asking thread runs elsewhere than the machine that keeps it (P2-4), whatever the owner's switch says.
   const remote = createMemo((): boolean => {
     const e = entry();
@@ -323,7 +332,7 @@ function Made(props: { entry: Entry | undefined; profile: ProfileRow | undefined
     const path = grantedAt(e, p, props.decision);
     if (!e || !path.length) return null;
     return {
-      name: p?.account_label ? t("settingsInline.accessRequestCard.as", { name: e.name, accountLabel: p.account_label }) : p ? t("settingsInline.accessRequestCard.as2", { name: e.name, name2: p.name }) : e.name,
+      name: connectedAs(e.name, e, p) || (p ? t("settingsInline.accessRequestCard.as2", { name: e.name, name2: p.name }) : e.name),
       side: props.decision === "allow_once" ? t("settingsInline.accessRequestCard.threadOnly2") : levelWord(props.level),
       href: hashOf(settingsAt("integrations", ...path)),
       go: () => openIntegrations(...path),
@@ -360,7 +369,7 @@ function Made(props: { entry: Entry | undefined; profile: ProfileRow | undefined
  * turned them off for a thread that runs elsewhere (with its Remote cap, where its manifest holds calls from elsewhere
  * to a level); and, on its page once answered, the answer (`answer`). The title names the place.
  */
-function Asked(props: { name: string; profile: ProfileRow | undefined; level: Level | undefined; others?: string; cap?: string; answer?: string }): JSX.Element {
+function Asked(props: { name: string; entry: Entry | undefined; profile: ProfileRow | undefined; level: Level | undefined; others?: string; cap?: string; answer?: string }): JSX.Element {
   return (
     <dl class="u-facts um-int-asked">
       <div>
@@ -369,7 +378,7 @@ function Asked(props: { name: string; profile: ProfileRow | undefined; level: Le
       </div>
       <div>
         <dt>{t("settingsInline.accessRequestCard.profile")}</dt>
-        <dd>{profileSays(props.profile)}</dd>
+        <dd>{profileSays(props.profile, props.entry)}</dd>
       </div>
       <Show when={levelWord(props.level)}>
         {(w) => (
@@ -486,7 +495,7 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
                 </div>
               )}
             </Show>
-            <Asked name={q.name()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} />
+            <Asked name={q.name()} entry={q.entry()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} />
             <Show when={open()}>
               <OnlyOn says={q.onlyOn()} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
             </Show>
@@ -531,10 +540,11 @@ export function AccessRequestCard(props: { id: string }): JSX.Element {
 const [answeringRequests, setAnsweringRequests] = createSignal<ReadonlySet<string>>(new Set(), { ownedWrite: true });
 export { answeringRequests };
 
-/** What granting from a list reads: the catalog, the integrations' rows and the projects, as the Inbox holds them. */
+/** What granting from a list reads: the catalog, the integrations' rows, the machines and the projects, as the Inbox holds them. */
 export interface GrantContext {
   catalog: () => readonly Entry[];
-  rows: Pick<ReturnType<typeof integrationRows>, "policies" | "policiesLoaded" | "profiles" | "profilesLoaded">;
+  rows: Pick<ReturnType<typeof integrationRows>, "policies" | "policiesLoaded" | "profiles" | "profilesLoaded" | "connections">;
+  machines: () => readonly Machine[];
   projects: () => readonly Row[];
 }
 
@@ -542,7 +552,7 @@ export interface GrantContext {
 function toldOf(r: AccessRequestRow, ctx: GrantContext): Told {
   const entry = namedEntry(ctx.catalog(), r.integration_id);
   const profiles = profilesOf(ctx.rows.profiles(), r.integration_id);
-  const profile = r.profile && !r.all_profiles ? profiles.find((p) => p.id === r.profile) : undefined;
+  const profile = r.profile && !r.all_profiles ? profileShown(entry, connectionOf(ctx.rows.connections(), r.integration_id), profiles.find((p) => p.id === r.profile), ctx.machines()) : undefined;
   const place = placeWord(r.place, ctx.projects());
   return { row: () => r, entry: () => entry, name: () => entry?.name ?? t("settingsInline.accessRequestCard.integration"), profile: () => profile, profiles: () => profiles, place: () => place, projectId: () => (r.place?.kind === "project" ? r.place.project : "") };
 }
@@ -910,7 +920,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                   <span class="akv-q">{asks()}</span>
                 </h2>
                 <div class="akq-b">
-                  <Asked name={q.name()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} answer={open() ? "" : answerWord(decision(), q.place())} />
+                  <Asked name={q.name()} entry={q.entry()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} answer={open() ? "" : answerWord(decision(), q.place())} />
                   <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
                   <Show
                     when={open()}

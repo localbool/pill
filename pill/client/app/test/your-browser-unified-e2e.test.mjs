@@ -734,7 +734,7 @@ test("Disconnect refused for Dia after Chrome's went through: who is gone and wh
     await app.run(`(globalThis.__wbHold = {}, globalThis.__wbRelease())`);
     const toasts = () => app.run(`document.querySelector('.u-toasts')?.innerText ?? ''`);
     assert.ok(await until(async () => (await toasts()).includes("Your Browser disconnected"), 15_000), `the toast: ${await toasts()}`);
-    assert.ok((await toasts()).includes(`Your Browser disconnected. ${LEFT}`), `with Chrome's sign-in: ${await toasts()}`);
+    assert.ok((await toasts()).replace(/\s+/g, " ").includes(`Your Browser disconnected ${LEFT}`), `with Chrome's sign-in: ${await toasts()}`);
     await until(() => !conns(app.hub, "dia").length, 15_000);
     assert.equal(conns(app.hub, "dia").length, 0);
   } finally {
@@ -835,7 +835,7 @@ test("Disconnect cancelled while it runs, then refused for Dia: a toast says so,
     step("finished: the last word still has what the first press left behind");
     await app.run(`(delete globalThis.__wbFail["integration.profile_secret_clear"], globalThis.__wbRefuse = {}, true)`);
     assert.ok(await until(() => pressIn(/^Disconnect Dia$/), 5_000), "Disconnect Dia");
-    assert.ok(await until(async () => (await toasts()).includes(`Your Browser disconnected. ${LEFT}`), 15_000), `the toast: ${await toasts()}`);
+    assert.ok(await until(async () => (await toasts()).replace(/\s+/g, " ").includes(`Your Browser disconnected ${LEFT}`), 15_000), `the toast: ${await toasts()}`);
     assert.ok(await until(() => !conns(app.hub, "dia").length, 15_000), "Dia is gone too");
   } finally {
     await app.close();
@@ -1077,7 +1077,7 @@ test("another integration's Disconnect and a profile's Remove, refused once clos
     await stub(app, { here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
     for (const [title, button, ok, call, text, ...path] of [
       ["iMessage", "Disconnect iMessage", /^Disconnect$/, "integration.disconnect", "iMessage did not disconnect.", "imessage"],
-      ["Second Mac", "Remove Second Mac", /^Remove$/, "integration.profile_remove", "The Second Mac profile was not removed.", "imessage", "mac-2"],
+      ["Second Mac", "Remove profile", /^Remove$/, "integration.profile_remove", "The Second Mac profile was not removed.", "imessage", "mac-2"],
     ]) {
       step(title);
       await app.run(`(globalThis.__wbFail[${J(call)}] = ${J(WHY)}, true)`);
@@ -1116,7 +1116,7 @@ test("another integration's Disconnect and a profile's Remove, refused once clos
       assert.ok(Date.now() - at < 9_000, "inside the old toast's own time, or this proves nothing");
     };
     step("Second Mac: removed after all");
-    await doneNow("Second Mac", "Remove Second Mac", /^Remove$/, "The Second Mac profile was not removed.", "Second Mac removed", "imessage", "mac-2");
+    await doneNow("Second Mac", "Remove profile", /^Remove$/, "The Second Mac profile was not removed.", "Second Mac profile removed", "imessage", "mac-2");
     step("iMessage: disconnected after all");
     await app.run(`(globalThis.__wbFail["integration.disconnect"] = ${J(WHY)}, true)`);
     await pageOf(app, "iMessage", "Disconnect iMessage", "imessage");
@@ -1165,7 +1165,7 @@ test("a Mac renamed after iMessage and Chrome were set up on it: every page and 
     assert.match(says, /Editing Mac\s+iMessage on Editing Mac/, "iMessage's Access");
     assert.doesNotMatch(says, /Studio server/);
     await settings(app, "imessage", "mac-1");
-    assert.ok(await until(async () => (await titleOf(app)) === "Editing Mac" && /Remove Editing Mac/.test(await page()), 15_000), `its own page: ${await titleOf(app)}`);
+    assert.ok(await until(async () => (await titleOf(app)) === "Editing Mac" && /Remove profile/.test(await page()), 15_000), `its own page: ${await titleOf(app)}`);
     assert.doesNotMatch(await page(), /Studio server/);
     step("a label and a name the member gave");
     cmd(app.hub, "integration.profile_update", { profile: im, account_label: "Client work", name: "Work" });

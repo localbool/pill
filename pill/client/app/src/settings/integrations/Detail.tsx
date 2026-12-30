@@ -53,7 +53,7 @@ import { BrowserDetail } from "./BrowserDetail";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
 import { colon, semicolon } from "../commas";
-import { fullStop, nameGap } from "../../i18n/join";
+import { fullStop, nameGap, noteAfter } from "../../i18n/join";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
 
@@ -955,6 +955,9 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
   );
 }
 
+/** A machine's name on its own, one that is not listed being gone only once the machines have come: "" before then. */
+export const listedName = (machines: (() => readonly Machine[]) & { loaded: () => boolean }, id: string | undefined): string => (machines.loaded() || machines().some((m) => m.id === id) ? machineName(machines(), id) : "");
+
 /** The machine under a profile's name in its list: nothing where the profile is named after it, and so says it already. */
 export const machineUnder = (name: string, machine: string): string => (machine === name ? "" : machine);
 
@@ -977,7 +980,7 @@ function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: read
           onPress: () => openSetup(pair() ? { integration: props.entry.id, stage: "working" } : { integration: props.entry.id }),
         }
       : undefined;
-  const line = (p: ProfileRow) => (each() ? machineUnder(p.name, machineName(machines(), profileMachine(props.k, p))) : [who(p), p.host].filter(Boolean).join(" on "));
+  const line = (p: ProfileRow) => (each() ? machineUnder(p.name, listedName(machines, profileMachine(props.k, p))) : [who(p), p.host].filter(Boolean).join(" on "));
   return (
     <Show when={props.profiles.length || legacy()}>
       <LSection find="Profiles" name={t("settingsInline.detail.profiles")} id="int-profiles" action={action()}>
@@ -1001,7 +1004,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
   const catalog = useCatalog();
   const e = () => props.entry;
   // No machine named at all is said as that, never as one gone.
-  const here = () => (props.k.default_node_id ? machineName(machines(), props.k.default_node_id) : t("settingsInline.detail.noMachineYet"));
+  const here = () => (props.k.default_node_id ? listedName(machines, props.k.default_node_id) : t("settingsInline.detail.noMachineYet"));
   /** The same, inside a sentence. */
   const hereIn = () => machineIn(machines(), props.k.default_node_id);
   const hosts = () => hostsOf(e(), props.k, props.profiles);
@@ -1176,6 +1179,8 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
   const go = async () => {
     // Read before the call: the connection goes from under the page as soon as it is answered.
     const { entry, k, profiles } = props;
+    // Never over a list still on its way: a pairing or a sign-in not known of yet would be left behind.
+    if (!rows.profilesLoaded()) return;
     const at = host();
     const signed = profiles.length > 0;
     setBusy(true);
@@ -1193,20 +1198,23 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
     late.done(...profiles.map((p) => refusedId(p.id)));
     const done = t(signed ? "settingsInline.detail.disconnected.yes" : "settingsInline.detail.disconnected.no", { name: entry.name });
     const left = leftAfter(entry, k, profiles, a, at);
-    toast(left ? `${done}.${left}` : done);
+    toast(left ? noteAfter(done, left.trim()) : done);
     if (still) props.go("integrations");
   };
+  /** "Remove" is for one with no profile, which is not known before they have come: until then it is "Disconnect". */
+  const ok = () => (rows.profilesLoaded() ? says().ok : t("settingsInline.agentManagedSandboxes.disconnect2"));
   return (
     <>
       <LDanger
-        label={`${says().ok}${nameGap(says().ok, props.entry.name)}${props.entry.name}`}
+        label={`${ok()}${nameGap(ok(), props.entry.name)}${props.entry.name}`}
+        disabled={!rows.profilesLoaded()}
         onPress={() => {
           // Opened again while it runs, it is the same press; one refused while this was closed says why once.
           if (!late.opened([props.k.id]) && !busy()) setWhy("");
           setAsking(true);
         }}
       />
-      <Confirm open={asking()} title={says().title} lead={says().lead} ok={says().ok} danger busy={busy()} why={why()} onOk={() => void go()} onCancel={() => setAsking(false)}>
+      <Confirm open={asking()} title={says().title} lead={says().lead} ok={says().ok} danger busy={busy() || !rows.profilesLoaded()} why={why()} onOk={() => void go()} onCancel={() => setAsking(false)}>
         <StopsRows groups={groups()} />
       </Confirm>
     </>

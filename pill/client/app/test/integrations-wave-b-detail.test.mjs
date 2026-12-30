@@ -481,8 +481,14 @@ test("a profile at or above the one level offered is told its level, with nothin
 test("the four entries that keep a machine for each profile show it under the profile's name", () => {
   for (const id of ["your-browser", "docker", "tailscale", "imessage"]) assert.equal(D.keepsEach(byId(id)), true, id);
   for (const id of ["github", "notion", "agent-browser"]) assert.equal(D.keepsEach(byId(id)), false, id);
-  assert.match(detail, /const line = \(p: ProfileRow\) => \(each\(\) \? machineUnder\(p\.name, machineName\(machines\(\), profileMachine\(props\.k, p\)\)\) :/);
+  assert.match(detail, /const line = \(p: ProfileRow\) => \(each\(\) \? machineUnder\(p\.name, listedName\(machines, profileMachine\(props\.k, p\)\)\) :/);
   // iMessage's is named after its machine: said once. One the member named keeps the machine under it, and a warning is said either way.
+  // Not listed is gone only once the machines have come: before then nothing is said, under a profile's name or in Runs on.
+  const list = (loaded, ...m) => Object.assign(() => m, { loaded: () => loaded });
+  const studio = { id: "nod_mac", name: "Editing Mac" };
+  assert.deepEqual([D.listedName(list(false), "nod_mac"), D.listedName(list(true), "nod_mac")], ["", "A machine that is gone"]);
+  assert.deepEqual([D.listedName(list(false, studio), "nod_mac"), D.listedName(list(true, studio), "nod_mac")], ["Editing Mac", "Editing Mac"]);
+  assert.match(detail, /const here = \(\) => \(props\.k\.default_node_id \? listedName\(machines, props\.k\.default_node_id\) : "No machine yet"\);/);
   assert.deepEqual([D.machineUnder("Editing Mac", "Editing Mac"), D.machineUnder("Work", "Editing Mac")], ["", "Editing Mac"]);
   assert.equal(C.withReason(D.machineUnder("Editing Mac", "Editing Mac"), "Full Disk Access is off"), "Full Disk Access is off");
   assert.match(detail, /line=\{withReason\(line\(p\(\)\), s\(\)\.detail\) \|\| undefined\}/);
@@ -624,7 +630,7 @@ test("Disconnect says a sign-in goes only where there is one, and where it is ke
   assert.match(detail, /if \(hostedByHub\(props\.entry\)\) return hubIn\(machines\(\)\);\s*const hosts = hostsOf\(/);
   assert.match(profile, /const here = \(\) => \(hostedByHub\(e\(\)\) \? hubIn\(machines\(\)\) : machineIn\(/);
   // What is left behind is said through the one rule for both, of the profiles as they were before the call.
-  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:profiles|\[p\]), a, (?:at|here)\);\s*toast\(left \? `\$\{done\}\.\$\{left\}` : done\);/);
+  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:profiles|\[p\]), a, (?:at|here)\);\s*toast\(left \? noteAfter\(done, left\.trim\(\)\) : done\);/);
 });
 
 test("Disconnect is last, and its confirm lists what stops", () => {
@@ -862,7 +868,7 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.equal(lead("wp-cli", SITE, false, "Studio"), "Its sign-in is removed from Studio. Other WordPress profiles stay.");
   // Revoked by the browser_id the row's fields keep, then its secrets forgotten, then its row (P1-2, P1-4).
   assert.match(profile, /const paired = pair\(\);[^]*?await removeProfile\(entry\.id, p, \{ pair: paired, node \}\)/, "read before the call");
-  assert.match(profile, /label=\{pair\(\) \? "Revoke pairing" : `Remove \$\{props\.p\.name\}`\}/);
+  assert.match(profile, /label=\{pair\(\) \? "Revoke pairing" : "Remove profile"\}/);
 });
 
 // ------------------------------------------------------------------ a place's access, a routine, a plugin

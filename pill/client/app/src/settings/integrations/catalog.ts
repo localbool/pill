@@ -1538,13 +1538,31 @@ export const savedLabel = (title: string, machine: string): string => [title, ma
  * older sheet wrote it, whichever name Dia goes by here. Any other label is an account, or the member's own words
  * ("GitHub on Northfield", "Client work"), and names no machine.
  */
-function machineWritten(e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): string {
+const machineWritten = (e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): string => ownLabel(e, p)?.machine ?? "";
+
+/**
+ * The label Pill wrote itself, read: what is on the machine as it is called here (`title`: "iMessage", "Chrome", and "Dia"
+ * whichever name its sheet gave it), the machine, and both, in the app's language ("Chrome on Mac Studio"). None for an
+ * account's or the member's own words. `says` is to be shown, never saved: what is kept is `savedLabel`'s.
+ */
+export function ownLabel(e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): { title: string; machine: string; says: string } | undefined {
   const label = p.account_label ?? "";
   // Your Browser runs on the member's machine too, but its labels are each browser's.
   const titles = e.auth === "extension_pair" ? [p.fields?.browser_name, p.name] : e.local ? [inEnglishName(e), e.name, backendName(e), ...(isUnifiedChild(e.id) ? [`${backendName(e)} Browser`] : [])] : [];
-  const title = titles.find((t) => t && label.startsWith(`${t} on `));
-  return title ? label.slice(title.length + 4) : "";
+  const written = titles.find((t) => t && label.startsWith(`${t} on `));
+  const machine = written ? label.slice(written.length + 4) : "";
+  if (!written || !machine) return undefined;
+  const title = e.auth === "extension_pair" ? written : backendName(e);
+  return { title, machine, says: t("settingsInline.catalog.on", { name: title, on: machine }) };
 }
+
+/**
+ * A connection in one line that names its integration (`name`) too: whose account it is, "GitHub as okafor", or, where
+ * Pill wrote the label by the machine's name, that alone: "iMessage on Editing Mac", never "iMessage as iMessage on …".
+ * "" for a profile with no label.
+ */
+export const connectedAs = (name: string, e: Pick<Entry, "id" | "name" | "en" | "local" | "auth">, p: (Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>) | undefined): string =>
+  p?.account_label ? (ownLabel(e, p)?.says ?? t("settingsInline.accessRequestCard.as", { name, accountLabel: p.account_label })) : "";
 
 /**
  * Profiles as their machines are called now. A rename (`node.rename`) changes the machine's row alone, so the label Pill
@@ -1566,6 +1584,17 @@ export function profilesNow<P extends Pick<ProfileRow, "name" | "node_id"> & Par
     return { ...p, account_label: `${p.account_label!.slice(0, -was.length)}${name}`, ...(p.name === was ? { name } : {}) };
   });
   return changed ? now : ps;
+}
+
+/**
+ * One profile as Settings names it now, for a card or a row that names it elsewhere (an ask, an Inbox row): its machine
+ * by the name it has now (`profilesNow`), and a Dia made as "Default" as "Dia" (`shownProfileName`). As it is kept
+ * until the catalog has its integration.
+ */
+export function profileShown(e: Entry | undefined, k: Pick<ConnectionRow, "default_node_id"> | undefined, p: ProfileRow | undefined, machines: readonly Pick<Machine, "id" | "name">[]): ProfileRow | undefined {
+  const now = e && p ? profilesNow(e, k, [p], machines)[0]! : p;
+  const name = e && now ? shownProfileName(e.id, now) : "";
+  return now && name && name !== now.name ? { ...now, name } : now;
 }
 
 /**
@@ -1696,12 +1725,13 @@ const machineAway = (h: Health): boolean => !h.line && !!h.facts?.some((f) => f.
 
 /**
  * A backend's rows (`Health.facts`) as the page says them. Its one browser is named where the page lists others: the
- * backend alone leaves that out, its own page being about it already. A machine that is away names itself instead.
+ * backend alone leaves that out, its own page being about it already. With no browser paired yet beside a Dia, it is
+ * the "Other browsers" that Runs on and Access call it. A machine that is away names itself instead.
  */
 function factsOf(s: HealthSide, many: boolean): readonly Fact[] {
   const facts = s.h.facts ?? [];
   if (!many || machineAway(s.h) || !s.h.word || s.h.word === STATUS_WORD.connected || facts.some((f) => f.name === t("settingsInline.catalog.affects"))) return facts;
-  return [...affects(nameAll(browsersOf(s, s.named ?? s.ps), "browsers")), ...facts];
+  return [...affects(nameAll(browsersOf(s, s.named ?? s.ps), "browsers") || OTHER_BROWSERS()), ...facts];
 }
 
 /** A state with its rows, or as it was with none. */

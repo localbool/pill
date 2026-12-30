@@ -941,7 +941,7 @@ const INTEGRATIONS_ASK = "show me integrations";
 /**
  * The two integration tools, called from the thread's seat as its agent would: a suggestion for a job nothing
  * connected does (Better Stack), and a request for GitHub (or the integration `asked` names, or its `profile` alone) at
- * Standard. What each answered is kept as the hub said it.
+ * Standard. Asked for iMessage, the suggestion names it too, as an agent may. What each answered is kept as the hub said it.
  */
 async function integrationCalls(thread, asked = "github", profile = "") {
   const call = async (tool, args) => {
@@ -952,8 +952,8 @@ async function integrationCalls(thread, asked = "github", profile = "") {
     }
   };
   const calls = {
-    suggest: await call("integration_suggest", { task: "Watch the checkout service's errors in Better Stack" }),
-    access: await call("integration_request_access", { integration: asked, reason: "Open a pull request with the fix", tier: "standard", ...(profile ? { profile } : {}) }),
+    suggest: await call("integration_suggest", asked === "imessage" ? { task: "Text the venue the final headcount", integrations: [asked] } : { task: "Watch the checkout service's errors in Better Stack" }),
+    access: await call("integration_request_access", { integration: asked, reason: asked === "imessage" ? "Text the venue the final headcount" : "Open a pull request with the fix", tier: "standard", ...(profile ? { profile } : {}) }),
   };
   // What the hub answered, for a reader of the demo's folder (a screenshot run says it): nothing secret is in it.
   writeFileSync(join(DIR, "integration-calls.json"), JSON.stringify(calls));

@@ -249,8 +249,10 @@ test("an answered ask names no machine, gone since or its tool gone from it: not
 });
 
 test("a machine's heartbeat leaves an open Details open, its rows the same ones", async () => {
-  for (const answer of ["open", "resolved"]) {
-    await open({ surface: "inbox", state: "expired", error: "long", answer });
+  // One named after its machine, renamed since, is worked out anew at each beat: it says the same, and nothing is drawn again.
+  for (const [answer, more] of [["open", {}], ["resolved", {}], ["open", { integration: "imessage", renamed: "1" }], ["resolved", { integration: "imessage", renamed: "1" }]]) {
+    await open({ surface: "inbox", state: "expired", error: "long", answer, ...more });
+    if (more.renamed) assert.deepEqual(await b.run(`[...document.querySelectorAll(".cnp-kv > div")].slice(0, 2).map((x) => x.querySelector("dd").textContent.trim())`), ["Studio", "iMessage on Studio"], "by its name now");
     await b.run(`(() => { const d = document.querySelector(".cnp-err details"); d.querySelector("summary").click(); d.querySelector("pre").focus(); globalThis.__was = [...document.querySelectorAll(".cnp-kv > div")]; return true; })()`);
     assert.equal(await b.run(`document.querySelector(".cnp-err details").open`), true, `${answer}: Details is opened`);
     for (let n = 1; n <= 3; n++) {
