@@ -396,8 +396,9 @@ pub const INTEGRATION_ID_DOMAIN: &[u8] = b"pill.integration.mcp.v1\0";
 /// The most tools one session's list is kept of.
 pub const TOOLS_KEPT_MOST: usize = 4096;
 /// The most bytes of tools one session's list is kept of, each tool counted
-/// as written.
-pub const TOOLS_CACHE_BYTES_MOST: usize = 1_048_576;
+/// as written: a page the hub reads at all is kept whole, but for
+/// [`TOOLS_KEPT_MOST`].
+pub const TOOLS_CACHE_BYTES_MOST: usize = MCP_PROXY_REPLY_MOST;
 /// The most pages of `tools/list` the hub reads itself for a session it
 /// holds no list of ([`McpHub::hydrate_host`], [`McpHub::hydrate_remote`]).
 pub const HYDRATE_PAGES_MOST: usize = 16;
@@ -807,6 +808,17 @@ enum Shaped {
     Call,
 }
 
+impl Shape {
+    fn lists(&self) -> bool {
+        matches!(self.method, Shaped::List { .. })
+    }
+
+    /// A page after the first, whose tools add to those the session holds.
+    fn paged(&self) -> bool {
+        self.method == Shaped::List { paged: true }
+    }
+}
+
 /// The tool method a message is, where it is one an answer is held for.
 fn shaped(message: &Value) -> Option<Shaped> {
     match message.get("method").and_then(Value::as_str) {
@@ -907,6 +919,9 @@ struct Bound {
     /// (every page merged, as given; within [`TOOLS_KEPT_MOST`] and
     /// [`TOOLS_CACHE_BYTES_MOST`]): what its calls are checked against.
     tools: Option<Arc<Vec<Value>>>,
+    /// Whether `tools` reached either bound: no later page adds to them
+    /// ([`kept_with`]). Never without `tools`.
+    tools_full: bool,
 }
 
 type SessionKey = (ThreadId, McpServerId, Option<String>);
@@ -956,6 +971,8 @@ struct RemoteBound {
     mcp_session: Option<String>,
     protocol: Option<String>,
     tools: Option<Arc<Vec<Value>>>,
+    /// As [`Bound::tools_full`].
+    tools_full: bool,
     /// The session's `notifications/initialized` under way: its sender is
     /// dropped as that message's task ends, however it ends (answered,
     /// timed out, stopped). The session's next messages wait on it, up to
@@ -3153,8 +3170,8 @@ impl McpHub {
                 // Waited for without holding its place among the messages
                 // being checked.
                 None => match self.list_for_call(caller, &req, host, integration, permit.take(), Some(place)).await {
-                    Ok(tools) => {
-                        hydrated = Some(tools.clone());
+                    Ok((tools, full)) => {
+                        hydrated = Some((tools.clone(), full));
                         tools
                     }
                     // Its host no longer holds the session either: its caller
@@ -3285,12 +3302,12 @@ impl McpHub {
             let now = Instant::now();
             state.touches += 1;
             let touch = state.touches;
-            let bound = state.sessions.entry(key.clone()).or_insert_with(|| Bound { caller: caller.clone(), host: host.clone(), last: now, touch, window: now, notices: 0, notice_bytes: 0, tools: None });
+            let bound = state.sessions.entry(key.clone()).or_insert_with(|| Bound { caller: caller.clone(), host: host.clone(), last: now, touch, window: now, notices: 0, notice_bytes: 0, tools: None, tools_full: false });
             bound.caller = caller.clone();
             bound.last = now;
             bound.touch = touch;
-            if bound.tools.is_none() {
-                bound.tools = hydrated;
+            if let Some((tools, full)) = hydrated.filter(|_| bound.tools.is_none()) {
+                (bound.tools, bound.tools_full) = (Some(tools), full);
             }
             if bound.host != *host {
                 // The server moved to another host: the old one lets go.
@@ -3914,7 +3931,14 @@ impl McpHub {
             // Opened here and answered with an error (or not at all): the
             // session goes, here and on its host.
             if answered {
-                self.state().note_opened(&p.caller, &(p.thread.clone(), p.server.clone(), p.session_id.clone()));
+                let key = (p.thread.clone(), p.server.clone(), p.session_id.clone());
+                let mut state = self.state();
+                state.note_opened(&p.caller, &key);
+                // What the opening before it listed says nothing of this one.
+                if let Some(bound) = state.sessions.get_mut(&key) {
+                    (bound.tools, bound.tools_full) = (None, false);
+                }
+                drop(state);
                 self.init_opened(&p.server);
             } else {
                 let close = Self::unopened(&mut self.state(), &p);
@@ -3928,14 +3952,10 @@ impl McpHub {
         // level, its list kept for the session's calls.
         let message = match (reply.message, p.shape) {
             (Some(answer), Some(shape)) => {
-                let (answer, listed) = shape_answer(&shape, answer);
-                if let Some((paged, tools)) = listed {
-                    let key = (p.thread.clone(), p.server.clone(), p.session_id.clone());
-                    let held = if paged { self.state().sessions.get(&key).and_then(|bound| bound.tools.clone()) } else { None };
-                    let kept = kept_tools(held.as_deref().map(Vec::as_slice), tools);
-                    if let Some(bound) = self.state().sessions.get_mut(&key) {
-                        bound.tools = Some(kept);
-                    }
+                let key = (p.thread.clone(), p.server.clone(), p.session_id.clone());
+                let (answer, listed) = self.shape_and_keep(&shape, answer, |state| state.sessions.get_mut(&key).map(|bound| (&mut bound.tools, &mut bound.tools_full)));
+                if let Some(line) = listed.and_then(|listed| listed.cut_line(None, &p.server)) {
+                    eprintln!("{line}");
                 }
                 Some(answer)
             }
@@ -4561,7 +4581,7 @@ impl McpHub {
                     if state.remote.iter().filter(|((thread, server, _), bound)| !bound.hub_owned && *thread == key.0 && *server == key.1).count() >= SESSIONS_PER_THREAD_MOST {
                         return Err((MCP_BUSY, TOO_MANY_SESSIONS));
                     }
-                    state.remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: now, plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+                    state.remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: now, plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
                 }
                 None => {
                     drop(state);
@@ -5228,14 +5248,15 @@ impl McpHub {
                 // Unless another call has listed them since.
                 let ours = bound.tools.as_ref().zip(tools.as_ref()).is_some_and(|(held, used)| Arc::ptr_eq(held, used));
                 if ours {
-                    bound.tools = None;
+                    (bound.tools, bound.tools_full) = (None, false);
                 }
                 ours
             });
             let used = tokens.as_ref().map(|tokens| tokens.access_token.clone());
             let spoken = Spoken { instance, session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
             if let Ok((listed, renewed)) = Box::pin(self.hydrate_remote(key, plan, &transport, spoken, used.as_deref())).await {
-                relisted = let_go;
+                // Kept, unless a list the harness asked for was meanwhile.
+                relisted = let_go && self.state().remote_of(key, instance).and_then(|bound| bound.tools.as_ref()).is_some_and(|held| Arc::ptr_eq(held, &listed));
                 if let Some(fresh) = renewed {
                     secrets.extend(fresh.secrets());
                     tokens = Some(fresh);
@@ -5466,22 +5487,20 @@ impl McpHub {
         if guarded.is_some() {
             called.viewer_url = answer.as_ref().and_then(run_cloud_viewer_in).map(Zeroizing::new);
         }
-        let shaped_answer = match (answer, shape) {
-            (Some(answer), Some(shape)) => Some(shape_answer(&shape, answer)),
-            (Some(answer), None) => Some((answer, None)),
-            (None, _) => None,
-        };
-        let listed = match &shaped_answer {
-            Some((_, Some((paged, given)))) => {
-                let wrong = if era.stateless() { given.iter().filter(|tool| !crate::remote_mcp::marks_hold(tool)).count() } else { 0 };
+        let (shaped_answer, listed) = match (answer, shape) {
+            (Some(answer), Some(shape)) => {
+                let wrong = if era.stateless() && shape.lists() && answer.get("error").is_none() { answer.pointer("/result/tools").and_then(Value::as_array).into_iter().flatten().filter(|tool| !crate::remote_mcp::marks_hold(tool)).count() } else { 0 };
                 if wrong > 0 {
                     eprintln!("pill-hub: remote_mcp left out tools whose x-mcp-header is malformed: integration={} tools={wrong}", plan.integration);
                 }
-                let held = if *paged { self.state().remote_of(key, instance).and_then(|bound| bound.tools.clone()) } else { None };
-                Some(kept_tools(held.as_deref().map(Vec::as_slice), given.clone()))
+                let (answer, listed) = self.shape_and_keep(&shape, answer, |state| state.remote_of(key, instance).map(|bound| (&mut bound.tools, &mut bound.tools_full)));
+                (Some(answer), listed)
             }
-            _ => None,
+            (answer, _) => (answer, None),
         };
+        if let Some(line) = listed.and_then(|listed| listed.cut_line(Some(&plan.integration), &key.1)) {
+            eprintln!("{line}");
+        }
         {
             let mut state = self.state();
             if let Some(bound) = state.remote_of(key, instance) {
@@ -5493,27 +5512,24 @@ impl McpHub {
                     bound.opening = None;
                     bound.era = opened_as;
                     bound.mcp_session = posted.session_id.clone();
-                    bound.protocol = if opened_as.stateless() { Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.to_owned()) } else { None }.or_else(|| shaped_answer.as_ref().and_then(|(answer, _)| answer.pointer("/result/protocolVersion")).and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned));
-                    bound.tools = None;
+                    bound.protocol = if opened_as.stateless() { Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.to_owned()) } else { None }.or_else(|| shaped_answer.as_ref().and_then(|answer| answer.pointer("/result/protocolVersion")).and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned));
+                    (bound.tools, bound.tools_full) = (None, false);
                 } else if let Some(session) = &posted.session_id {
                     bound.mcp_session = Some(session.clone());
-                }
-                if let Some(listed) = listed {
-                    bound.tools = Some(listed);
                 }
                 // Its tools ask for other headers than as listed: listed
                 // again before the next call, unless they just were (not
                 // before a round, in which they may have changed again).
                 if refused_code == Some(crate::remote_mcp::HEADER_MISMATCH) && (!relisted || mrtr_started) {
-                    bound.tools = None;
+                    (bound.tools, bound.tools_full) = (None, false);
                 }
             }
         }
         if let Some(settle) = outward_settle.take() {
-            Box::pin(settle.finish(shaped_answer.as_ref().map(|(answer, _)| answer).filter(|_| !in_doubt))).await;
+            Box::pin(settle.finish(shaped_answer.as_ref().filter(|_| !in_doubt))).await;
         }
         match shaped_answer {
-            Some((mut answer, _)) => {
+            Some(mut answer) => {
                 if let Some((tool, args)) = &guarded {
                     let mut notes = guard_notes;
                     notes.extend(self.run_cloud.lock().unwrap_or_else(std::sync::PoisonError::into_inner).after_call(key.0.as_str(), key.1.as_str(), tool, args, answer.get("result"), now_ms()));
@@ -5818,7 +5834,7 @@ impl McpHub {
     async fn open_own_session(&self, thread: &ThreadId, server: McpServerId, plan: &RemotePlan) -> Result<(OwnSession<'_>, NodeId), String> {
         let caller: NodeId = "nod_00000000000000000000000000".parse().map_err(|_| "no caller")?;
         let key: SessionKey = (thread.clone(), server, Some(format!("pill-hub-{}", self.id("session-call"))));
-        self.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: true, era: McpEra::Legacy, client: None });
+        self.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: true, era: McpEra::Legacy, client: None });
         // Let go however this ends: answered, failed or aborted.
         let own = OwnSession { hub: self, key };
         let open = serde_json::json!({ "jsonrpc": "2.0", "id": format!("pill-hub-{}", self.id("open")), "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "pill-hub", "version": env!("CARGO_PKG_VERSION") } } });
@@ -6020,7 +6036,7 @@ impl McpHub {
                 break;
             }
         }
-        let tools = kept_tools(None, given);
+        let tools = given;
         // Held to the View's level under the sign-in it goes with, and to
         // the input schema approved: else nothing is called.
         crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &remote_policy(&s.plan, s.tokens.as_ref()).speaking(s.era)).map_err(|_| ViewMcpError::NotRun)?;
@@ -6114,7 +6130,7 @@ impl McpHub {
                 break;
             }
         }
-        let tools = kept_tools(None, given);
+        let tools = given;
         crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &policy).map_err(|_| ViewMcpError::NotRun)?;
         if !schema_pinned(&tools, &call.tool, &call.tool_schema_sha256) {
             return Err(ViewMcpError::NotRun);
@@ -6175,7 +6191,7 @@ impl McpHub {
     /// call's own budget ([`MCP_PROXY_CALL_TIMEOUT_MS`]) and ended at once by
     /// a cancel of it, a close of its session, its caller's link going or
     /// its server being taken away ([`Listed::Stopped`]: never sent).
-    async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>, place: Option<&mut HostPlace>) -> Result<Arc<Vec<Value>>, Listed> {
+    async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>, place: Option<&mut HostPlace>) -> Result<(Arc<Vec<Value>>, bool), Listed> {
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         self.asked_for_call(caller, req, host, (permit, place), self.hydrate_host(host, integration, &key)).await
     }
@@ -6259,21 +6275,56 @@ impl McpHub {
         }
     }
 
+    /// A session's answer held to `shape` ([`shape_answer`]), its list kept
+    /// where `session` finds the session's own (none: it is gone). Shaped
+    /// without the hub's lock: a later page whose session's list became
+    /// another meanwhile (another page's, one the hub listed itself, or let
+    /// go of) is shaped again, after the list held now, so neither is lost
+    /// and its harness is given only what is kept. That ends: each time
+    /// round, another message was done.
+    ///
+    /// A later page in a session that holds no list (opened again, or let go
+    /// of, since the page before) is not kept: alone, it would have every
+    /// earlier page's tools refused. The hub lists them all itself before
+    /// the next call.
+    fn shape_and_keep(&self, shape: &Shape, answer: Value, session: impl for<'s> Fn(&'s mut State) -> Option<SessionTools<'s>>) -> (Value, Option<ListKept>) {
+        if !shape.paged() {
+            let (answer, listed) = shape_answer(shape, None, answer);
+            if let (Some(listed), Some((tools, full))) = (&listed, session(&mut self.state())) {
+                (*tools, *full) = (Some(listed.tools.clone()), listed.full);
+            }
+            return (answer, listed);
+        }
+        loop {
+            let held = session(&mut self.state()).and_then(|(tools, full)| Some((tools.clone()?, *full)));
+            let (shaped, listed) = shape_answer(shape, held.as_ref().map(|(tools, full)| (tools.as_slice(), *full)), answer.clone());
+            let Some(listed) = listed else { return (shaped, None) };
+            let mut state = self.state();
+            match (session(&mut state), &held) {
+                (Some((tools, full)), Some((was, was_full))) if tools.as_ref().is_some_and(|is| Arc::ptr_eq(is, was)) && *full == *was_full => (*tools, *full) = (Some(listed.tools.clone()), listed.full),
+                (Some((None, _)), None) | (None, _) => {}
+                _ => continue,
+            }
+            return (shaped, Some(listed));
+        }
+    }
+
     /// A session's tools, listed by the hub itself on its host (a list a
     /// harness never asked for, or one the hub forgot: an idle sweep, a
     /// restart): every page up to [`HYDRATE_PAGES_MOST`], each waited for
     /// [`HYDRATE_PAGE_WAIT`], kept within [`TOOLS_KEPT_MOST`] and
     /// [`TOOLS_CACHE_BYTES_MOST`], one listing per session at once. A host
     /// that no longer holds the session says so ([`Hydrate::Gone`]): its
-    /// caller opens it again and calls once more.
-    async fn hydrate_host(&self, host: &NodeId, integration: Option<&str>, key: &SessionKey) -> Result<Arc<Vec<Value>>, Hydrate> {
+    /// caller opens it again and calls once more. With the list, whether it
+    /// reached either bound ([`Bound::tools_full`]).
+    async fn hydrate_host(&self, host: &NodeId, integration: Option<&str>, key: &SessionKey) -> Result<(Arc<Vec<Value>>, bool), Hydrate> {
         let (lock, _forget) = self.one_listing(key);
         let _one = lock.lock().await;
-        if let Some(tools) = self.state().sessions.get(key).and_then(|bound| bound.tools.clone()) {
-            return Ok(tools);
+        if let Some(held) = self.state().sessions.get(key).and_then(|bound| Some((bound.tools.clone()?, bound.tools_full))) {
+            return Ok(held);
         }
         let mut given: Vec<Value> = Vec::new();
-        let mut bytes = 0usize;
+        let (mut full, mut bytes) = (false, 0usize);
         let mut cursor: Option<Value> = None;
         let mut waited = false;
         for _ in 0..HYDRATE_PAGES_MOST {
@@ -6317,17 +6368,19 @@ impl McpHub {
                 (None, _) => return Err(Hydrate::Refused((MCP_HOST_OFFLINE, NOT_LISTED))),
             };
             let Some(result) = page.get("result").filter(|_| page.get("error").is_none()) else { return Err(Hydrate::Refused((MCP_HOST_OFFLINE, NOT_LISTED))) };
-            let full = take_page(&mut given, &mut bytes, result);
+            full = take_page(&mut given, &mut bytes, result);
             cursor = crate::remote_mcp::next_cursor(result);
             if cursor.is_none() || full {
                 break;
             }
         }
-        let kept = kept_tools(None, given);
-        if let Some(bound) = self.state().sessions.get_mut(key) {
-            bound.tools = Some(kept.clone());
+        let kept = Arc::new(given);
+        // A list its harness asked for, kept meanwhile, stands: what that
+        // harness was given. The call this was listed for goes by this one.
+        if let Some(bound) = self.state().sessions.get_mut(key).filter(|bound| bound.tools.is_none()) {
+            (bound.tools, bound.tools_full) = (Some(kept.clone()), full);
         }
-        Ok(kept)
+        Ok((kept, full))
     }
 
     /// A hosted server's session's tools, listed by the hub itself (as
@@ -6348,7 +6401,7 @@ impl McpHub {
             return Ok((tools, None));
         }
         let mut given: Vec<Value> = Vec::new();
-        let mut bytes = 0usize;
+        let (mut full, mut bytes) = (false, 0usize);
         let mut cursor: Option<Value> = None;
         for page in 0..HYDRATE_PAGES_MOST {
             // Disconnected, or opened anew, since the page before.
@@ -6385,17 +6438,19 @@ impl McpHub {
             // The answer to the very attempt taken, by its own id.
             let answer = posted.answers.into_iter().find(|answer| answer.get("id").and_then(Value::as_str) == Some(id.as_str()));
             let Some(result) = answer.as_ref().filter(|answer| answer.get("error").is_none() && spoken.era.settles(answer)).and_then(|answer| answer.get("result")) else { return Err(Hydrate::Refused((MCP_HOST_OFFLINE, NOT_LISTED))) };
-            let full = take_page(&mut given, &mut bytes, result);
+            full = take_page(&mut given, &mut bytes, result);
             cursor = crate::remote_mcp::next_cursor(result);
             if cursor.is_none() || full {
                 break;
             }
         }
-        let kept = kept_tools(None, given);
+        let kept = Arc::new(given);
         // Disconnected, or opened anew, as it was listed: the call it was
-        // listed for never goes.
+        // listed for never goes. A list its harness asked for, kept
+        // meanwhile, stands ([`McpHub::hydrate_host`]).
         match self.state().remote_of(key, spoken.instance) {
-            Some(bound) => bound.tools = Some(kept.clone()),
+            Some(bound) if bound.tools.is_none() => (bound.tools, bound.tools_full) = (Some(kept.clone()), full),
+            Some(_) => {}
             None => return Err(Hydrate::Gone),
         }
         Ok((kept, renewed))
@@ -7594,19 +7649,50 @@ enum Listed {
     Refused(Refusal),
 }
 
-/// A page of a listing added to `given`, as long as it stays within
-/// [`TOOLS_KEPT_MOST`] tools and [`TOOLS_CACHE_BYTES_MOST`] bytes (`bytes`
-/// so far); whether either was reached, so no page more is read.
+/// A page of a listing added to `given` ([`keep_page`], `bytes` so far);
+/// whether either bound was reached, so no page more is read.
 pub(crate) fn take_page(given: &mut Vec<Value>, bytes: &mut usize, result: &Value) -> bool {
-    for tool in result.get("tools").and_then(Value::as_array).into_iter().flatten() {
-        let more = serde_json::to_vec(tool).map_or(usize::MAX, |written| written.len());
-        if given.len() >= TOOLS_KEPT_MOST || bytes.saturating_add(more) > TOOLS_CACHE_BYTES_MOST {
-            return true;
+    keep_page(given, bytes, result.get("tools").and_then(Value::as_array).map_or(&[], Vec::as_slice)).1
+}
+
+/// A page's tools added to those `kept` of its list so far (`bytes` of
+/// them), in order, as long as they stay within [`TOOLS_KEPT_MOST`] tools
+/// and [`TOOLS_CACHE_BYTES_MOST`] bytes, each counted as written: how many
+/// were, and whether either bound was reached, so no page more is read. What
+/// is past either is never kept, so a call of it is refused (fail closed),
+/// and neither is a tool of the same name before it: kept alone, a name the
+/// server lists twice would pass as listed once.
+fn keep_page(kept: &mut Vec<Value>, bytes: &mut usize, page: &[Value]) -> (usize, bool) {
+    let mut added = 0;
+    for tool in page {
+        let more = written(tool);
+        if kept.len() >= TOOLS_KEPT_MOST || bytes.saturating_add(more) > TOOLS_CACHE_BYTES_MOST {
+            break;
         }
         *bytes += more;
-        given.push(tool.clone());
+        kept.push(tool.clone());
+        added += 1;
     }
-    given.len() >= TOOLS_KEPT_MOST || *bytes >= TOOLS_CACHE_BYTES_MOST
+    let full = added < page.len() || kept.len() >= TOOLS_KEPT_MOST || *bytes >= TOOLS_CACHE_BYTES_MOST;
+    drop_named(kept, &page[added..]);
+    (added, full)
+}
+
+/// Takes out of `kept` each tool named as one of those `past` its end.
+fn drop_named(kept: &mut Vec<Value>, past: &[Value]) {
+    let past: HashSet<&str> = past.iter().filter_map(tool_name).collect();
+    if !past.is_empty() {
+        kept.retain(|tool| tool_name(tool).is_none_or(|name| !past.contains(name)));
+    }
+}
+
+/// A tool's bytes as written.
+fn written(tool: &Value) -> usize {
+    serde_json::to_vec(tool).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+fn tool_name(tool: &Value) -> Option<&str> {
+    tool.get("name").and_then(Value::as_str)
 }
 
 /// A session's listing lock let go of as its last holder is done.
@@ -7834,26 +7920,72 @@ fn check_call(message: &Value, tools: Option<&[Value]>, policy: &ToolPolicy) -> 
     }
 }
 
+/// A session's own list, and whether it is full ([`Bound::tools`],
+/// [`Bound::tools_full`]).
+type SessionTools<'s> = (&'s mut Option<Arc<Vec<Value>>>, &'s mut bool);
+
+/// What a session keeps of a list it was answered ([`shape_answer`]).
+struct ListKept {
+    /// Every page so far, as the server gave them ([`keep_page`]).
+    tools: Arc<Vec<Value>>,
+    /// Whether either bound was reached ([`Bound::tools_full`]).
+    full: bool,
+    /// How many of this page's tools were past the bounds.
+    dropped: usize,
+    /// The list goes on past what is kept: tools dropped, or pages its
+    /// caller is not told of.
+    cut: bool,
+}
+
+impl ListKept {
+    /// The line the hub logs of a list cut short: whose it is and how many
+    /// tools, never a name or anything else its server said.
+    fn cut_line(&self, integration: Option<&str>, server: &McpServerId) -> Option<String> {
+        let integration = integration.map(|integration| format!(" integration={integration}")).unwrap_or_default();
+        self.cut.then(|| format!("pill-hub: an MCP server's tool list was cut short:{integration} server={} kept={} dropped={}", server.as_str(), self.tools.len(), self.dropped))
+    }
+}
+
 /// An Integration's server's answer held to `shape`: a list filtered to
 /// what the level may see, `_meta` taken out ([`crate::remote_mcp::tools_for_model`]),
-/// a name too long for a harness given as its alias ([`alias_listed`]),
-/// the tools as the server gave them handed back to be kept for the
-/// session (and whether they are a later page); a call's result stripped
-/// of `_meta` ([`crate::remote_mcp::sanitize_tool_call_result`]). An error
-/// goes back as it is.
-fn shape_answer(shape: &Shape, mut answer: Value) -> (Value, Option<(bool, Vec<Value>)>) {
+/// a name too long for a harness given as its alias ([`alias_listed`]), and
+/// the tools as the server gave them handed back to be kept for the session,
+/// after `held` (a later page's earlier ones, and whether they are full;
+/// none for a first page); a call's result stripped of `_meta`
+/// ([`crate::remote_mcp::sanitize_tool_call_result`]). An error goes back as
+/// it is.
+///
+/// A list never gives a tool whose call would then be refused as not
+/// listed: only this page's tools whose name is kept, once over every page,
+/// and no `nextCursor` once nothing more would be kept.
+fn shape_answer(shape: &Shape, held: Option<(&[Value], bool)>, mut answer: Value) -> (Value, Option<ListKept>) {
     if answer.get("error").is_some() {
         return (answer, None);
     }
     match shape.method {
-        Shaped::List { paged } => {
-            let Some(result) = answer.get("result") else { return (answer, None) };
-            let given: Vec<Value> = result.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
+        Shaped::List { .. } => {
+            let Some(result) = answer.get_mut("result") else { return (answer, None) };
+            let mut kept = None;
+            if let Some(page) = result.get_mut("tools").and_then(Value::as_array_mut) {
+                let (tools, added, full) = kept_with(held, page);
+                let dropped = page.len() - added;
+                page.truncate(added);
+                let mut times: HashMap<&str, usize> = HashMap::new();
+                for name in tools.iter().filter_map(tool_name) {
+                    *times.entry(name).or_default() += 1;
+                }
+                page.retain(|tool| tool_name(tool).is_some_and(|name| times.get(name) == Some(&1)));
+                let more = full && crate::remote_mcp::next_cursor(result).is_some_and(|cursor| cursor.is_string());
+                if let (true, Some(result)) = (more, result.as_object_mut()) {
+                    result.remove("nextCursor");
+                }
+                kept = Some(ListKept { tools: Arc::new(tools), full, dropped, cut: dropped > 0 || more });
+            }
             match crate::remote_mcp::tools_for_model(result, &shape.policy) {
-                Ok(mut kept) => {
-                    alias_listed(&mut kept, shape.tool_most);
-                    answer["result"] = kept;
-                    (answer, Some((paged, given)))
+                Ok(mut listed) => {
+                    alias_listed(&mut listed, shape.tool_most);
+                    *result = listed;
+                    (answer, kept)
                 }
                 Err(_) => (mcp_rpc_error(answer.get("id"), MCP_HOST_OFFLINE, "this MCP server's tool list has no tools"), None),
             }
@@ -7867,25 +7999,21 @@ fn shape_answer(shape: &Shape, mut answer: Value) -> (Value, Option<(bool, Vec<V
     }
 }
 
-/// A session's tools as listed, to be kept: `held` (a later page's earlier
-/// ones; none for a first page) then `given`, as long as they stay within
-/// [`TOOLS_KEPT_MOST`] tools and [`TOOLS_CACHE_BYTES_MOST`] bytes, each
-/// counted as written. What is past either is never kept, so a call of it
-/// is refused (fail closed). Built outside the hub's lock and shared, so a
-/// call checks it without copying it.
-pub(crate) fn kept_tools(held: Option<&[Value]>, given: Vec<Value>) -> Arc<Vec<Value>> {
-    let size = |tool: &Value| serde_json::to_vec(tool).map_or(usize::MAX, |bytes| bytes.len());
-    let mut kept: Vec<Value> = Vec::new();
-    let mut bytes = 0usize;
-    for tool in held.into_iter().flatten().cloned().chain(given) {
-        let more = size(&tool);
-        if kept.len() >= TOOLS_KEPT_MOST || bytes.saturating_add(more) > TOOLS_CACHE_BYTES_MOST {
-            break;
-        }
-        bytes += more;
-        kept.push(tool);
+/// `held` (none for a first page) with a page's tools after it, as
+/// [`keep_page`] adds them, and what it says of the page. After a list that
+/// is full already, whatever room it has left (a tool too large for it, or
+/// one named again past its end and dropped), nothing is added, and a tool
+/// named again is dropped too.
+fn kept_with(held: Option<(&[Value], bool)>, page: &[Value]) -> (Vec<Value>, usize, bool) {
+    let (held, full) = held.unwrap_or_default();
+    let mut kept = held.to_vec();
+    if full {
+        drop_named(&mut kept, page);
+        return (kept, 0, true);
     }
-    Arc::new(kept)
+    let mut bytes = kept.iter().map(written).fold(0, usize::saturating_add);
+    let (added, full) = keep_page(&mut kept, &mut bytes, page);
+    (kept, added, full)
 }
 
 /// A runtime as a key ([`McpHub::memo`]).
@@ -9418,7 +9546,7 @@ mod tests {
     }
 
     fn bound(caller: &NodeId, host: &NodeId, last: Instant) -> Bound {
-        Bound { caller: caller.clone(), host: host.clone(), last, touch: 0, window: last, notices: 0, notice_bytes: 0, tools: None }
+        Bound { caller: caller.clone(), host: host.clone(), last, touch: 0, window: last, notices: 0, notice_bytes: 0, tools: None, tools_full: false }
     }
 
     /// P2-B: a host at [`SESSIONS_PER_HOST_MOST`] makes room by forgetting
@@ -10270,13 +10398,13 @@ mod tests {
         let call = |name: &str| serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name } });
         assert_eq!(check_call(&call("search"), None, &read_only), Err((MCP_INVALID_PARAMS, LIST_FIRST)), "listed first");
         let shape = Shape { method: Shaped::List { paged: false }, policy: read_only.clone(), tool_most: usize::MAX };
-        let (listed, kept) = shape_answer(&shape, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": tools() }));
+        let (listed, kept) = shape_answer(&shape, None, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": tools() }));
         let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
         assert_eq!(names, ["search"]);
         assert!(!listed.to_string().contains("_meta"), "{listed}");
-        let (paged, given) = kept.expect("its tools kept");
-        assert!(!paged && given.len() == 4, "as the server gave them");
-        let session = kept_tools(None, given);
+        let kept = kept.expect("its tools kept");
+        assert_eq!((kept.tools.as_slice(), kept.cut), (tools()["tools"].as_array().unwrap().as_slice(), false), "as the server gave them");
+        let session = kept.tools;
         let held: Vec<serde_json::Value> = session.as_ref().clone();
         assert_eq!(check_call(&call("search"), Some(&held), &read_only), Ok(()));
         for refused in ["wipe", "peek", "confirm", "unknown"] {
@@ -10284,7 +10412,7 @@ mod tests {
         }
         assert_eq!(check_call(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call" }), Some(&held), &read_only), Err((MCP_INVALID_PARAMS, TOOL_REFUSED)));
         // A later page adds to what was kept.
-        let more = kept_tools(Some(session.as_slice()), vec![serde_json::json!({ "name": "more", "annotations": { "readOnlyHint": true } })]);
+        let (more, ..) = kept_with(Some((session.as_slice(), false)), &[serde_json::json!({ "name": "more", "annotations": { "readOnlyHint": true } })]);
         assert_eq!(check_call(&call("more"), Some(more.as_slice()), &read_only), Ok(()));
         let standard = stdio_policy(CapabilityTier::Standard, None, None);
         for policy in [standard.clone(), stdio_policy(CapabilityTier::Admin, None, None)] {
@@ -10292,28 +10420,406 @@ mod tests {
         }
         let private = vec![serde_json::json!({ "name": "pay", "_meta": { "openai/visibility": "private" } })];
         assert_eq!(check_call(&call("pay"), Some(&private), &stdio_policy(CapabilityTier::Admin, None, None)), Err((MCP_ACCESS_DENIED, TOOL_REFUSED)), "a private tool is the app's alone");
-        let (listed, _) = shape_answer(&Shape { method: Shaped::List { paged: false }, policy: standard.clone(), tool_most: usize::MAX }, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": tools() }));
+        let (listed, _) = shape_answer(&Shape { method: Shaped::List { paged: false }, policy: standard.clone(), tool_most: usize::MAX }, None, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": tools() }));
         assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 3, "never the app's own control");
         assert_eq!(check_call(&call("confirm"), Some(&held), &standard), Err((MCP_ACCESS_DENIED, TOOL_REFUSED)));
-        let (result, _) = shape_answer(&Shape { method: Shaped::Call, policy: read_only.clone(), tool_most: usize::MAX }, serde_json::json!({ "jsonrpc": "2.0", "id": 3, "result": { "content": [{ "type": "text", "text": "ok", "_meta": { "token": "t" } }], "_meta": { "y": 1 } } }));
+        let (result, _) = shape_answer(&Shape { method: Shaped::Call, policy: read_only.clone(), tool_most: usize::MAX }, None, serde_json::json!({ "jsonrpc": "2.0", "id": 3, "result": { "content": [{ "type": "text", "text": "ok", "_meta": { "token": "t" } }], "_meta": { "y": 1 } } }));
         assert!(!result.to_string().contains("_meta") && result["result"]["content"][0]["text"] == "ok", "{result}");
         let error = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -1, "message": "no" } });
-        assert_eq!(shape_answer(&shape, error.clone()).0, error, "an error goes back as it is");
+        assert_eq!(shape_answer(&shape, None, error.clone()).0, error, "an error goes back as it is");
+        let (listless, kept) = shape_answer(&shape, None, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": "none" } }));
+        assert_eq!(listless["error"]["message"], "this MCP server's tool list has no tools");
+        assert!(kept.is_none(), "nothing kept of it");
     }
 
     /// A session's list is kept within its count and its bytes: what is
     /// past either is never kept (a call of it is refused).
     #[test]
     fn a_sessions_tools_are_kept_within_their_count_and_bytes() {
-        let big = |n: usize| serde_json::json!({ "name": format!("t{n}"), "description": "x".repeat(64 * 1024) });
-        let kept = kept_tools(None, (0..40).map(big).collect());
-        assert!(kept.len() < 40 && kept.len() >= 14, "{}", kept.len());
+        let big = |n: usize| serde_json::json!({ "name": format!("t{n}"), "description": "x".repeat(TOOLS_CACHE_BYTES_MOST / 16) });
+        let (kept, ..) = kept_with(None, &(0..20).map(big).collect::<Vec<_>>());
+        assert_eq!(kept.len(), 15, "sixteen are past it by their names");
         let bytes: usize = kept.iter().map(|tool| serde_json::to_vec(tool).unwrap().len()).sum();
         assert!(bytes <= TOOLS_CACHE_BYTES_MOST);
-        let many = kept_tools(None, (0..TOOLS_KEPT_MOST + 10).map(|n| serde_json::json!({ "name": format!("t{n}") })).collect());
+        let (many, ..) = kept_with(None, &(0..TOOLS_KEPT_MOST + 10).map(|n| serde_json::json!({ "name": format!("t{n}") })).collect::<Vec<_>>());
         assert_eq!(many.len(), TOOLS_KEPT_MOST);
-        let later = kept_tools(Some(many.as_slice()), vec![serde_json::json!({ "name": "late" })]);
+        let (later, ..) = kept_with(Some((many.as_slice(), false)), &[serde_json::json!({ "name": "late" })]);
         assert!(later.iter().all(|tool| tool["name"] != "late"), "past the count, never kept");
+        // Read by the hub itself: as cut, a name past the end not kept from
+        // before it either.
+        let mut page: Vec<serde_json::Value> = (0..=TOOLS_KEPT_MOST).map(|n| serde_json::json!({ "name": format!("t{n}") })).collect();
+        page[TOOLS_KEPT_MOST]["name"] = "t7".into();
+        let (mut given, mut bytes) = (Vec::new(), 0);
+        assert!(take_page(&mut given, &mut bytes, &serde_json::json!({ "tools": page })), "full");
+        assert!(given.len() == TOOLS_KEPT_MOST - 1 && given.iter().all(|tool| tool["name"] != "t7"));
+    }
+
+    fn listed_names(answer: &serde_json::Value) -> Vec<String> {
+        answer["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// `n` tools (`t0`, `t1`, …), each described in `about` bytes.
+    fn many_tools(from: usize, to: usize, about: usize) -> Vec<serde_json::Value> {
+        (from..to).map(|n| serde_json::json!({ "name": format!("t{n}"), "description": "x".repeat(about) })).collect()
+    }
+
+    /// A server that lists hundreds of tools in one answer past 1 MiB
+    /// (ElevenLabs): every one is listed, kept and called.
+    #[test]
+    fn a_long_list_in_one_answer_is_kept_whole() {
+        let policy = stdio_policy(CapabilityTier::Standard, None, None);
+        let shape = Shape { method: Shaped::List { paged: false }, policy: policy.clone(), tool_most: usize::MAX };
+        let answer = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": many_tools(0, 300, 5 * 1024) } });
+        assert!(answer.to_string().len() > 1_500_000);
+        let (listed, kept) = shape_answer(&shape, None, answer);
+        let kept = kept.unwrap();
+        assert_eq!((listed_names(&listed).len(), kept.tools.len(), kept.dropped, kept.cut), (300, 300, 0, false));
+        assert_eq!(check_call(&call(3, "t299"), Some(&kept.tools), &policy), Ok(()), "the last of them");
+    }
+
+    /// A list past what a session keeps, by count or bytes, in one page or
+    /// over two: the harness is given only tools whose calls go on, is told
+    /// of no further page, and a name listed on both sides of the cut is
+    /// neither given nor called.
+    #[test]
+    fn a_list_past_what_is_kept_gives_only_tools_that_can_be_called() {
+        let policy = stdio_policy(CapabilityTier::Standard, None, None);
+        let answer = |page: &[serde_json::Value]| serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": page, "nextCursor": "more" } });
+        let shape = |paged: bool| Shape { method: Shaped::List { paged }, policy: policy.clone(), tool_most: usize::MAX };
+        // The tools, how many fit, and where the page asked for begins.
+        for (what, about, fit, starts) in [("count", 0, TOOLS_KEPT_MOST, 0), ("count, paged", 0, TOOLS_KEPT_MOST, 3_000), ("bytes", TOOLS_CACHE_BYTES_MOST / 16, 15, 0), ("bytes, paged", TOOLS_CACHE_BYTES_MOST / 16, 15, 8)] {
+            let mut all = many_tools(0, fit + 3, about);
+            // Past the cut, two named again: one of this page's, and the
+            // first of all (an earlier page's, where there is one).
+            all[fit + 1]["name"] = format!("t{}", fit - 1).into();
+            all[fit + 2]["name"] = "t0".into();
+            let held = (starts > 0).then(|| {
+                let (first, kept) = shape_answer(&shape(false), None, answer(&all[..starts]));
+                assert_eq!((first["result"]["nextCursor"].as_str(), listed_names(&first).len()), (Some("more"), starts), "{what}: room for more");
+                let kept = kept.unwrap();
+                assert!(!kept.cut && kept.cut_line(None, &id("mcp_", 1)).is_none(), "{what}");
+                kept.tools
+            });
+            let (listed, kept) = shape_answer(&shape(starts > 0), held.as_deref().map(|held| (held.as_slice(), false)), answer(&all[starts..]));
+            let kept = kept.unwrap();
+            assert!(listed["result"].get("nextCursor").is_none(), "{what}: no further page");
+            let given = listed_names(&listed);
+            assert_eq!(given, (starts.max(1)..fit - 1).map(|n| format!("t{n}")).collect::<Vec<_>>(), "{what}");
+            assert_eq!((kept.tools.len(), kept.dropped, kept.cut), (fit - 2, 3, true), "{what}");
+            for name in [given.first().unwrap(), given.last().unwrap()] {
+                assert_eq!(check_call(&call(3, name), Some(&kept.tools), &policy), Ok(()), "{what}: {name}");
+            }
+            for name in ["t0".to_owned(), format!("t{}", fit - 1), format!("t{fit}")] {
+                assert_eq!(check_call(&call(3, &name), Some(&kept.tools), &policy), Err((MCP_ACCESS_DENIED, TOOL_REFUSED)), "{what}: {name}");
+            }
+            let line = kept.cut_line(Some("elevenlabs"), &id("mcp_", 1)).unwrap();
+            assert!(line.contains("integration=elevenlabs") && line.ends_with(&format!("kept={} dropped=3", fit - 2)), "{line}");
+        }
+        // Just as many as are kept: none dropped, and still no further page.
+        let (listed, kept) = shape_answer(&shape(false), None, answer(&many_tools(0, TOOLS_KEPT_MOST, 0)));
+        let kept = kept.unwrap();
+        assert!(listed["result"].get("nextCursor").is_none());
+        assert_eq!((listed_names(&listed).len(), kept.dropped, kept.cut), (TOOLS_KEPT_MOST, 0, true));
+    }
+
+    /// A tool named again on a later page is refused as listed twice, so it
+    /// is not given there either.
+    #[test]
+    fn a_tool_named_again_on_a_later_page_is_not_given_again() {
+        let policy = stdio_policy(CapabilityTier::Standard, None, None);
+        let shape = Shape { method: Shaped::List { paged: true }, policy: policy.clone(), tool_most: usize::MAX };
+        let (listed, kept) = shape_answer(&shape, Some((many_tools(0, 2, 0).as_slice(), false)), serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": many_tools(1, 3, 0), "nextCursor": "more" } }));
+        assert_eq!((listed_names(&listed), listed["result"]["nextCursor"].as_str()), (vec!["t2".to_owned()], Some("more")));
+        let kept = kept.unwrap().tools;
+        assert_eq!(check_call(&call(3, "t1"), Some(&kept), &policy), Err((MCP_ACCESS_DENIED, TOOL_REFUSED)));
+        assert_eq!(check_call(&call(3, "t2"), Some(&kept), &policy), Ok(()));
+    }
+
+    /// Both ways a harness's list comes back, a hosted server's and a
+    /// host's: over two pages past what is kept, what the session holds is
+    /// what the harness was given.
+    #[tokio::test]
+    async fn a_harnesss_long_list_is_kept_as_it_is_given() {
+        let (hub, node, mut sent, dir) = a_hub("long-list").await;
+        let pages = [many_tools(0, 3_000, 0), many_tools(3_000, TOOLS_KEPT_MOST + 2, 0)];
+        let answer = |page: usize| serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": pages[page], "nextCursor": format!("p{}", page + 1) } });
+        let (last, past) = (format!("t{}", TOOLS_KEPT_MOST - 1), format!("t{TOOLS_KEPT_MOST}"));
+        let check = |listed: [serde_json::Value; 2], held: Arc<Vec<serde_json::Value>>| {
+            assert_eq!((listed[0]["result"]["nextCursor"].as_str(), listed[1]["result"].get("nextCursor")), (Some("p1"), None));
+            let given: Vec<String> = listed.iter().flat_map(listed_names).collect();
+            assert_eq!(given.last(), Some(&last));
+            assert_eq!(given, held.iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>());
+        };
+
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let plan = remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None));
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        open_remote(&hub, &key, &node, &plan);
+        let mut listed = Vec::new();
+        for (page, params) in [serde_json::json!({}), serde_json::json!({ "cursor": "p1" })].into_iter().enumerate() {
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json")], answer(page).to_string());
+            let Exchanged::Answer(page) = hub.remote_exchange(&key, &plan, &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": params }), &node).await else { panic!("not listed") };
+            listed.push(page);
+        }
+        let held = hub.state().remote[&key].tools.clone().unwrap();
+        check(listed.try_into().unwrap(), held);
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(3, &past), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, TOOL_REFUSED))));
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 4, "result": { "content": [] } }).to_string());
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(4, &last), &node).await, Exchanged::Answer(_)));
+
+        let host: NodeId = id("nod_", 9);
+        let key: SessionKey = (id("thr_", 1), id("mcp_", 1), Some("s".into()));
+        hub.state().sessions.insert(key.clone(), bound(&node, &host, Instant::now()));
+        let mut listed = Vec::new();
+        for page in 0..2 {
+            let shape = Shape { method: Shaped::List { paged: page > 0 }, policy: stdio_policy(CapabilityTier::Standard, None, None), tool_most: usize::MAX };
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{page}"), thread: key.0.clone(), server: key.1.clone(), host: host.clone(), session_id: key.2.clone(), request: Some(serde_json::json!(2)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: Some(shape), is_init: false, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
+            hub.state().pending.insert(format!("mcp-{page}"), pending);
+            hub.take_reply(&host, McpProxyReply { call_id: format!("mcp-{page}"), session_id: key.2.clone(), message: Some(answer(page)), error: None });
+            listed.push(reply_to(&mut sent, &format!("c-{page}")).await.message.expect("an answer"));
+        }
+        let held = hub.state().sessions[&key].tools.clone().unwrap();
+        check(listed.try_into().unwrap(), held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Kept to the last byte, and not one past it: the tool that would be is
+    /// dropped, and with it any before it of its name.
+    #[test]
+    fn a_list_of_just_as_many_bytes_as_are_kept_is_kept_whole() {
+        let shape = Shape { method: Shaped::List { paged: false }, policy: stdio_policy(CapabilityTier::Standard, None, None), tool_most: usize::MAX };
+        let mut page = many_tools(0, 3, TOOLS_CACHE_BYTES_MOST / 4);
+        let short = TOOLS_CACHE_BYTES_MOST - page.iter().map(super::written).sum::<usize>();
+        let last = "x".repeat(TOOLS_CACHE_BYTES_MOST / 4 + short);
+        page[2]["description"] = last.clone().into();
+        assert_eq!(page.iter().map(super::written).sum::<usize>(), TOOLS_CACHE_BYTES_MOST);
+        let answer = |page: &[serde_json::Value]| serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": page } });
+        let (listed, kept) = shape_answer(&shape, None, answer(&page));
+        let kept = kept.unwrap();
+        assert_eq!((listed_names(&listed).len(), kept.tools.len(), kept.dropped, kept.full, kept.cut), (3, 3, 0, true, false), "all of it, and nothing more");
+        page[2]["description"] = format!("{last}x").into();
+        let (listed, kept) = shape_answer(&shape, None, answer(&page));
+        let kept = kept.unwrap();
+        assert_eq!((listed_names(&listed), kept.tools.len(), kept.dropped, kept.full, kept.cut), (vec!["t0".to_owned(), "t1".to_owned()], 2, 1, true, true));
+        // Nor is a cursor no harness is told of one more page left out.
+        page.truncate(1);
+        page.extend(many_tools(1, TOOLS_KEPT_MOST, 0));
+        let mut odd = answer(&page);
+        odd["result"]["nextCursor"] = 7.into();
+        let (listed, kept) = shape_answer(&shape, None, odd);
+        assert!(listed["result"].get("nextCursor").is_none());
+        assert!(kept.is_some_and(|kept| kept.full && !kept.cut));
+    }
+
+    /// A list cut short whose names are given as aliases: each given is
+    /// called by it, and one dropped at the cut is refused by its alias too.
+    #[test]
+    fn a_list_cut_short_gives_only_aliases_that_can_be_called() {
+        let policy = stdio_policy(CapabilityTier::Standard, None, None);
+        let most = tool_name_most("google-workspace_work_sheets");
+        let long = |n: usize| format!("copy_sheet_{n}_to_another_spreadsheet_of_mine");
+        assert!(long(0).len() > most);
+        let mut page = many_tools(0, 4, TOOLS_CACHE_BYTES_MOST * 3 / 8);
+        for (tool, n) in page.iter_mut().zip([0, 1, 2, 0]) {
+            tool["name"] = long(n).into();
+        }
+        let shape = Shape { method: Shaped::List { paged: false }, policy: policy.clone(), tool_most: most };
+        let (listed, kept) = shape_answer(&shape, None, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": page } }));
+        let kept = kept.unwrap();
+        let alias = |n: usize| harness_tool_name(&long(n), most).into_owned();
+        assert_eq!((listed_names(&listed), kept.dropped, kept.cut), (vec![alias(1)], 2, true), "0 is named past the cut, 2 is past it");
+        for (n, may) in [(0, false), (1, true), (2, false)] {
+            let mut message = call(3, &alias(n));
+            unalias_call(&mut message, &kept.tools);
+            assert_eq!(check_call(&message, Some(&kept.tools), &policy).is_ok(), may, "{n}");
+        }
+    }
+
+    /// A session's list and whether it is full, as kept.
+    type KeptList = (Option<Arc<Vec<serde_json::Value>>>, bool);
+
+    fn kept_list(hub: &McpHub, key: &SessionKey) -> KeptList {
+        let state = hub.state();
+        let hosted = state.remote.get(key).map(|bound| (bound.tools.clone(), bound.tools_full));
+        hosted.or_else(|| state.sessions.get(key).map(|bound| (bound.tools.clone(), bound.tools_full))).expect("open")
+    }
+
+    fn kept_names(hub: &McpHub, key: &SessionKey) -> Vec<String> {
+        kept_list(hub, key).0.expect("listed").iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// Once a list is full, no later page a harness asks for all the same
+    /// adds to it, whatever room it has: a name dropped at the cut stays
+    /// refused, a small tool after a large one is not taken, and a name
+    /// listed again is refused from then on. A first page, or an opening,
+    /// begins anew. The same in a hosted server's session and a host's.
+    #[tokio::test]
+    async fn a_full_list_takes_no_later_page() {
+        let (hub, node, mut sent, dir) = a_hub("full-list").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let plan = remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None));
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let hosted: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
+        open_remote(&hub, &hosted, &node, &plan);
+        let host: NodeId = id("nod_", 9);
+        let on_host: SessionKey = (id("thr_", 1), id("mcp_", 1), Some("s".into()));
+        hub.state().sessions.insert(on_host.clone(), bound(&node, &host, Instant::now()));
+        let policy = stdio_policy(CapabilityTier::Standard, None, None);
+        let named = |name: &str| serde_json::json!({ "name": name });
+        let mut twice = many_tools(0, TOOLS_KEPT_MOST, 0);
+        twice.push(named("t0"));
+        // Two of three eighths of the bytes, and one that no longer fits.
+        let large = many_tools(0, 3, TOOLS_CACHE_BYTES_MOST * 3 / 8);
+        // Each message: a list's page, first or later, or an opening; and
+        // what the harness is given, and how many are kept then (none: no
+        // list), full or not.
+        enum Said {
+            First(Vec<serde_json::Value>),
+            Later(Vec<serde_json::Value>),
+            Opened(bool),
+        }
+        let steps = [
+            (Said::First(twice), TOOLS_KEPT_MOST - 1, Some(TOOLS_KEPT_MOST - 1), true, "t0 on both sides of the cut"),
+            (Said::Later(vec![named("t0")]), 0, Some(TOOLS_KEPT_MOST - 1), true, "it stays dropped"),
+            (Said::Later(vec![named("t5"), named("new")]), 0, Some(TOOLS_KEPT_MOST - 2), true, "t5 is now listed twice"),
+            (Said::Later(Vec::new()), 0, Some(TOOLS_KEPT_MOST - 2), true, "still full"),
+            (Said::First(large[..2].to_vec()), 2, Some(2), false, "a first page begins anew"),
+            (Said::Later(large[2..].to_vec()), 0, Some(2), true, "too large for what is left"),
+            (Said::Later(vec![named("new"), named("t0")]), 0, Some(1), true, "small enough, and too late"),
+            (Said::Opened(false), 0, Some(1), true, "an opening that failed changes nothing"),
+            (Said::Opened(true), 0, None, false, "an opening begins anew"),
+            (Said::Later(vec![named("t7")]), 1, None, false, "a later page alone is not kept"),
+            (Said::First(vec![named("t0")]), 1, Some(1), false, "and then as ever"),
+            (Said::Later(vec![named("t5")]), 1, Some(2), false, "a page more"),
+        ];
+        for (n, (said, given, kept, full, what)) in steps.into_iter().enumerate() {
+            let (message, answer, shape) = match said {
+                Said::Opened(ref well) => {
+                    let answer = if *well { serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") }) } else { serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32603, "message": "no" } }) };
+                    (open_with("2025-06-18"), answer, None)
+                }
+                Said::First(ref page) | Said::Later(ref page) => {
+                    let paged = matches!(said, Said::Later(_));
+                    let params = if paged { serde_json::json!({ "cursor": "p" }) } else { serde_json::json!({}) };
+                    let shape = Shape { method: Shaped::List { paged }, policy: policy.clone(), tool_most: usize::MAX };
+                    (serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": params }), serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": page, "nextCursor": "more" } }), Some(shape))
+                }
+            };
+            let lists = shape.is_some();
+            let mut answers = Vec::new();
+            // What a hosted server's failed opening leaves is its own tests'
+            // matter.
+            if !matches!(said, Said::Opened(false)) {
+                script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], answer.to_string());
+                let Exchanged::Answer(answer) = hub.remote_exchange(&hosted, &plan, &message, &node).await else { panic!("{what}: not answered") };
+                answers.push((&hosted, answer));
+            }
+            let pending = Pending { caller: node.clone(), caller_call: format!("c-{n}"), thread: on_host.0.clone(), server: on_host.1.clone(), host: host.clone(), session_id: on_host.2.clone(), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape, is_init: !lists, integration: None, opened_session: false, expiry_watch: None, outward_settle: None, started: Instant::now() };
+            hub.state().pending.insert(format!("mcp-{n}"), pending);
+            hub.take_reply(&host, McpProxyReply { call_id: format!("mcp-{n}"), session_id: on_host.2.clone(), message: Some(answer), error: None });
+            answers.push((&on_host, reply_to(&mut sent, &format!("c-{n}")).await.message.expect("an answer")));
+            for (at, answer) in answers {
+                let (tools, is_full) = kept_list(&hub, at);
+                assert_eq!((tools.as_ref().map(|tools| tools.len()), is_full), (kept, full), "{what}: {at:?}");
+                if !lists {
+                    continue;
+                }
+                assert_eq!(listed_names(&answer).len(), given, "{what}: {at:?}");
+                assert_eq!(answer["result"].get("nextCursor").is_some(), !full, "{what}: {at:?}");
+                let Some(tools) = tools else { continue };
+                for name in listed_names(&answer) {
+                    assert!(tools.iter().filter(|tool| tool["name"] == name.as_str()).count() == 1, "{what}: {name} given and kept");
+                }
+                for name in ["t0", "t5", "new"] {
+                    let may = tools.iter().any(|tool| tool["name"] == name);
+                    assert_eq!(check_call(&call(3, name), Some(&tools), &policy).is_ok(), may, "{what}: {name}");
+                }
+                match n {
+                    0 | 1 => assert!(tools.iter().all(|tool| tool["name"] != "t0"), "{what}"),
+                    2 | 3 => assert!(tools.iter().all(|tool| !["t0", "t5", "new"].contains(&tool["name"].as_str().unwrap())), "{what}"),
+                    6 => assert_eq!(tools[0]["name"], "t1", "{what}"),
+                    _ => {}
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A later page whose session's list became another while it was shaped
+    /// is shaped again after that one: neither page is lost, one that filled
+    /// it meanwhile takes no more, and what its harness is given is what is
+    /// kept.
+    #[tokio::test]
+    async fn a_page_kept_meanwhile_is_not_lost() {
+        let (hub, node, _sent, dir) = a_hub("page-meanwhile").await;
+        let key: SessionKey = (id("thr_", 1), id("mcp_", 1), Some("s".into()));
+        let shape = Shape { method: Shaped::List { paged: true }, policy: stdio_policy(CapabilityTier::Standard, None, None), tool_most: usize::MAX };
+        let listed = |names: &[&str]| Arc::new(names.iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>());
+        let first = listed(&["t0", "t1"]);
+        // What the session came to hold meanwhile; what is given of the page
+        // (`t2`), and what is kept.
+        type Names = &'static [&'static str];
+        let cases: [(&str, KeptList, Names, Option<Names>, bool); 6] = [
+            ("nothing", (Some(first.clone()), false), &["t2"], Some(&["t0", "t1", "t2"]), false),
+            ("another page", (Some(listed(&["t0", "t1", "t3"])), false), &["t2"], Some(&["t0", "t1", "t3", "t2"]), false),
+            ("the same page", (Some(listed(&["t0", "t1", "t2"])), false), &[], Some(&["t0", "t1", "t2", "t2"]), false),
+            ("the page that filled it", (Some(listed(&["t0", "t1", "t3"])), true), &[], Some(&["t0", "t1", "t3"]), true),
+            ("filled alone", (Some(first.clone()), true), &[], Some(&["t0", "t1"]), true),
+            ("let go", (None, false), &["t2"], None, false),
+        ];
+        for (what, meanwhile, given, kept, full) in cases {
+            let mut open = bound(&node, &id("nod_", 9), Instant::now());
+            open.tools = Some(first.clone());
+            hub.state().sessions.insert(key.clone(), open);
+            let looked = std::cell::Cell::new(0);
+            let answer = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": "t2" }], "nextCursor": "more" } });
+            let (answer, _) = hub.shape_and_keep(&shape, answer, |state| {
+                let bound = state.sessions.get_mut(&key)?;
+                looked.set(looked.get() + 1);
+                // Between the list read and the page kept.
+                if looked.get() == 2 {
+                    (bound.tools, bound.tools_full) = meanwhile.clone();
+                }
+                Some((&mut bound.tools, &mut bound.tools_full))
+            });
+            assert_eq!(looked.get(), if what == "nothing" { 2 } else { 4 }, "{what}: shaped again only where it changed");
+            assert_eq!(listed_names(&answer), given, "{what}");
+            assert_eq!(answer["result"].get("nextCursor").is_some(), !full, "{what}");
+            let (tools, is_full) = kept_list(&hub, &key);
+            assert_eq!((tools.is_some(), is_full), (kept.is_some(), full), "{what}");
+            if let Some(kept) = kept {
+                assert_eq!(kept_names(&hub, &key), kept, "{what}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A list the hub asks a hosted server for itself, for a call, never
+    /// takes the place of one the harness was given meanwhile; the call goes
+    /// by the hub's own.
+    #[tokio::test]
+    async fn the_hubs_own_list_never_replaces_one_kept_meanwhile() {
+        let (dir, hub, script, plan, key, node, reached, release) = holding("mcp-proxy-hub-list-meanwhile").await;
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+        let as_json = [("content-type", "application/json")];
+        let meanwhile = async {
+            within("listed", reached.notified()).await;
+            let mut state = hub.state();
+            let bound = state.remote.get_mut(&key).unwrap();
+            (bound.tools, bound.tools_full) = (Some(Arc::new(vec![reads("other")])), true);
+            drop(state);
+            script.on("POST", REMOTE, 200, &as_json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-list-0-1", "result": { "tools": [reads("query")] } }).to_string());
+            script.on("POST", REMOTE, 200, &as_json, serde_json::json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [] } }).to_string());
+            release.notify_one();
+        };
+        let called = call(7, "query");
+        let (got, ()) = tokio::join!(within("answered", hub.remote_exchange(&key, &plan, &called, &node)), meanwhile);
+        assert!(matches!(got, Exchanged::Answer(_)), "{got:?}");
+        assert_eq!((kept_names(&hub, &key), kept_list(&hub, &key).1), (vec!["other".to_owned()], true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A hosted server's messages under way are stopped as their caller
@@ -10456,7 +10962,7 @@ mod tests {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: split(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let key: SessionKey = (thread.clone(), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
 
         let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-11-25", "capabilities": {}, "serverInfo": { "name": "mail" } } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], init.to_string());
@@ -10582,7 +11088,7 @@ mod tests {
         let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = vec![serde_json::json!({ "name": "createEnvelope" }), serde_json::json!({ "name": "getEnvelope" })];
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let call = |id: u64, tool: &str, args: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
         let posts = || script.seen().iter().filter(|r| r.method == "POST").count();
         let send = serde_json::json!({ "status": "sent", "emailSubject": "Please sign", "recipients": { "signers": [{ "email": "dana@example.com", "name": "Dana", "recipientId": "1", "routingOrder": "1" }] } });
@@ -10714,7 +11220,7 @@ mod tests {
         let plan = RemotePlan { integration: "docusign".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("docusign", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let key: SessionKey = (thread.clone(), integration_server_id("docusign", "con_1"), Some("s-1".into()));
         let tools = ["createEnvelope", "updateEnvelope", "getEnvelope"].map(|t| serde_json::json!({ "name": t })).to_vec();
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let call = |id: u64, tool: &str, args: serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
         let sent_as = |tool: &str| script.seen().iter().filter(|r| r.method == "POST" && String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
         let n = std::sync::atomic::AtomicU32::new(0);
@@ -10863,7 +11369,7 @@ mod tests {
             let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
             // The change is marked read-only by its server: no word of its own lets it through.
             let tools = vec![serde_json::json!({ "name": read }), serde_json::json!({ "name": tool, "annotations": { "readOnlyHint": true } }), serde_json::json!({ "name": "documents_details_get" }), serde_json::json!({ "name": "documents_content_get" }), serde_json::json!({ "name": "stripe_api_read" }), serde_json::json!({ "name": "ramp_get_bill_details" })];
-            hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+            hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: Some(Arc::new(tools)), tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
             let call = |id: u64, tool: &str, args: &serde_json::Value| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } });
             let before = script.seen().iter().filter(|r| r.method == "POST").count();
             let sent = |tool: &str| script.seen().iter().filter(|r| r.method == "POST").skip(before).filter(|r| String::from_utf8_lossy(&r.body).contains(&format!("\"{tool}\""))).count();
@@ -11334,7 +11840,7 @@ mod tests {
         let (dir, record, _owner, hub, me, plan, script, node) = eliciting("mcp-proxy-elicit-harness").await;
         let thread: ThreadId = made(&record, "t-1", me, pill_proto::Command::ThreadCreate(serde_json::from_value(serde_json::json!({ "title": "mail" })).unwrap())).await.parse().unwrap();
         let key: SessionKey = (thread, integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let refused = hub.remote_exchange(&key, &plan, &says, &node).await;
         assert!(matches!(refused, Exchanged::Refused((MCP_ACCESS_DENIED, ELICITATION_HUBS_OWN))), "{refused:?}");
         let answering = Answering::new(&hub, (key.clone(), serde_json::json!("e1").to_string()));
@@ -11494,12 +12000,11 @@ mod tests {
             { "name": hidden, "_meta": { "ui": { "visibility": ["app"] } } },
         ] });
         let shape = Shape { method: Shaped::List { paged: false }, policy: standard.clone(), tool_most: most };
-        let (listed, kept) = shape_answer(&shape, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": given }));
+        let (listed, kept) = shape_answer(&shape, None, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": given }));
         let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
         assert_eq!(names, ["search", alias.as_str()]);
         assert_eq!(listed["result"]["tools"][1]["description"], "copies", "only its name changes");
-        let (_, given) = kept.expect("kept as the server gave them");
-        let held = kept_tools(None, given);
+        let held = kept.expect("kept as the server gave them").tools;
         assert!(held.iter().any(|tool| tool["name"] == long), "kept under its own name");
 
         let call = |name: &str| serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": name, "arguments": { "a": 1 } } });
@@ -11542,7 +12047,7 @@ mod tests {
         let server = "google-workspace_work_sheets";
         let plan = RemotePlan { integration: "google-workspace".into(), server_name: Some("Sheets".into()), url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("google-workspace", None), tier: CapabilityTier::Standard, auth, tool_most: tool_name_most(server), read_only_tools: None, tier_tools: None };
         let key: SessionKey = (id("thr_", 1), integration_server_id("google-workspace", &bundle_member_key("prf_1", "sheets")), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let long = "copy_sheet_to_another_spreadsheet";
         let listed = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": long }, { "name": "create_spreadsheet" }] } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], listed.to_string());
@@ -11888,7 +12393,7 @@ mod tests {
         // Its harness stops it by the alias it was listed under.
         let key: SessionKey = (thread.clone(), integration_server_id("run-cloud", "con_1"), Some("s-1".into()));
         let tools = Arc::new(vec![serde_json::json!({ "name": "start_simulator" }), serde_json::json!({ "name": "shutdown_simulator" })]);
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json")], serde_json::json!({ "jsonrpc": "2.0", "id": 9, "result": { "content": [{ "type": "text", "text": "stopped" }] } }).to_string());
         let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
         *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
@@ -11956,7 +12461,7 @@ mod tests {
         let plan = RemotePlan { integration: "run-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("run-cloud", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let key: SessionKey = (thread.clone(), integration_server_id("run-cloud", "con_1"), Some("s-1".into()));
         let tools = Arc::new(vec![serde_json::json!({ "name": "start_simulator" }), serde_json::json!({ "name": "get_simulator" })]);
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools), tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let started = serde_json::json!({ "jsonrpc": "2.0", "id": 3, "result": {
             "content": [{ "type": "text", "text": serde_json::json!({ "simulatorId": "sim-live", "deviceName": "iPhone 16 Pro", "status": "running" }).to_string(), "_meta": { "runcloud/viewerUrl": SIGNED } }],
             "_meta": { "runcloud/viewerUrl": SIGNED, "ui": { "resourceUri": "ui://run-cloud/simulator" } }
@@ -12013,7 +12518,7 @@ mod tests {
 
         // Never opened: its caller opens it with `initialize`.
         assert!(matches!(hub.remote_exchange(&key, &plan, &message(1, "tools/list", serde_json::json!({})), &node).await, Exchanged::Gone));
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let init = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "bs" } } });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], init.to_string());
         let Exchanged::Answer(opened) = hub.remote_exchange(&key, &plan, &message(1, "initialize", serde_json::json!({})), &node).await else { panic!("not opened") };
@@ -12065,7 +12570,7 @@ mod tests {
         assert_eq!(hub.remote_sessions(), 0);
 
         // Closed by its caller: ended on the server, with its token.
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         hub.take_close(&node, McpProxyClose { thread: key.0.clone(), server: server.clone(), session_id: key.2.clone() });
         let deleted = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -12082,7 +12587,7 @@ mod tests {
 
         // A profile signed out is refused, nothing sent.
         let signed_out = RemotePlan { token_key: crate::remote_mcp::token_key("better-stack", Some("prf_01ARZ3NDEKTSV4RRFFQ69G5F09")), ..plan.clone() };
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: signed_out.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: signed_out.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         let before = script.seen().len();
         assert!(matches!(hub.remote_exchange(&key, &signed_out, &message(1, "initialize", serde_json::json!({})), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT))));
         assert_eq!(script.seen().len(), before);
@@ -13102,7 +13607,7 @@ mod tests {
     }
 
     fn open_remote(hub: &McpHub, key: &SessionKey, caller: &NodeId, plan: &RemotePlan) {
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: caller.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-06-18".into()), tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
     }
 
     /// A manifest's fixed headers, as a plan carries them.
@@ -13133,7 +13638,7 @@ mod tests {
         let opened = serde_json::json!({ "protocolVersion": "2025-06-18", "capabilities": {} });
 
         let key: SessionKey = (id("thr_", 1), integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], answer(1.into(), &opened));
         let open = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
         assert!(matches!(hub.remote_exchange(&key, &plan, &open, &node).await, Exchanged::Answer(_)));
@@ -13175,7 +13680,7 @@ mod tests {
 
         // Without it: the one tool, which Read-only may not even see.
         let plain = RemotePlan { headers: BTreeMap::new(), ..plan };
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plain.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plain.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         script.on("POST", REMOTE, 200, &json_type, answer(2.into(), &whole));
         let Exchanged::Answer(listed) = hub.remote_exchange(&key, &plain, &list, &node).await else { panic!("not listed") };
         assert!(names(&listed).is_empty(), "{listed}");
@@ -13312,7 +13817,7 @@ mod tests {
         let tools = Arc::new(["start_simulator", "stop_simulator", "create_app_upload", "take_screenshot"].iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>());
         let bind = |thread: &ThreadId, server: &str, plan: &RemotePlan| {
             let key: SessionKey = (thread.clone(), integration_server_id(&plan.integration, server), Some(format!("s-{server}")));
-            hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools.clone()), initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+            hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: None, tools: Some(tools.clone()), tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
             key
         };
         let run_cloud = plan("run-cloud");
@@ -14306,7 +14811,7 @@ mod tests {
         let auth = crate::integrations::RemoteMcpAuth { signs_in: false, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None };
         let plan = RemotePlan { integration: "better-stack".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("better-stack", None), tier: CapabilityTier::Standard, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
         let key: SessionKey = (thread, integration_server_id("better-stack", "con_1"), Some("s-1".into()));
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-11-25".into()), tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-1".into()), protocol: Some("2025-11-25".into()), tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         (dir, hub, server, plan, key, node, sent, owner)
     }
 
@@ -15119,7 +15624,7 @@ mod tests {
                 within(method, reached.notified()).await;
                 // A harness's, of a node that does not run the thread.
                 let other = RemotePlan { integration: "other".into(), ..plan.clone() };
-                hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: id("nod_", 9), last: Instant::now(), plan: other, mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+                hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: id("nod_", 9), last: Instant::now(), plan: other, mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
                 hub.sweep();
                 {
                     let state = hub.state();
@@ -15256,7 +15761,7 @@ mod tests {
     async fn the_hubs_own_sessions_take_none_of_the_harnesss_room() {
         let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-room").await;
         let at = |name: String| -> SessionKey { (key.0.clone(), key.1.clone(), Some(name)) };
-        let held = |hub_owned: bool| RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned, era: McpEra::Legacy, client: None };
+        let held = |hub_owned: bool| RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned, era: McpEra::Legacy, client: None };
         // One short of the most, `key`'s among them; as many of the hub's.
         for n in 0..SESSIONS_PER_THREAD_MOST - 2 {
             hub.state().remote.insert(at(format!("harness-{n}")), held(false));
@@ -15931,7 +16436,7 @@ mod tests {
         let own = hub.state().remote.keys().next().cloned().expect("its own");
         // A harness's session with the very same server.
         let harness: SessionKey = (own.0.clone(), own.1.clone(), Some("s-2".into()));
-        hub.state().remote.insert(harness.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(harness.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: Some("srv-2".into()), protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
         // Given to its turn, and not (or no longer) its thread's to use.
         hub.state().note_given((node.clone(), own.0.clone()), Given { runtime: EffectiveRuntime::Node { node: node.clone() }, servers: vec![GivenServer { id: own.1.clone(), name: "docs".into() }], turn: None });
         hub.revoke(None).await;
@@ -16329,7 +16834,7 @@ mod tests {
     }
 
     fn fresh_session(hub: &McpHub, key: &SessionKey, plan: &RemotePlan, node: &NodeId) {
-        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
+        hub.state().remote.insert(key.clone(), RemoteBound { instance: RemoteInstance::next(), opening: None, caller: node.clone(), last: Instant::now(), plan: plan.clone(), mcp_session: None, protocol: None, tools: None, tools_full: false, initialized: None, hub_owned: false, era: McpEra::Legacy, client: None });
     }
 
     fn reads(name: &str) -> serde_json::Value {
@@ -17185,11 +17690,12 @@ mod tests {
         let (dir, _record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-round-kept", &server, false).await;
         answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
         hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
+        hub.state().remote.get_mut(&key).unwrap().tools_full = true;
         let before = server.strict.methods().len();
         let got = answered(&hub, &key, &plan, &node, call_zoned(2)).await;
         assert_eq!(got["error"]["code"], -32020, "{got}");
         assert_eq!(server.strict.methods()[before..], ["tools/call", "tools/list", "tools/call", "tools/call"], "refused, listed, asked for more, refused");
-        assert!(hub.state().remote.get(&key).unwrap().tools.is_none(), "not kept");
+        assert_eq!(kept_list(&hub, &key), (None, false), "not kept, nor full");
 
         server.strict.pages.lock().unwrap()[0] = vec![zoned("Area")];
         let before = server.strict.methods().len();
@@ -17226,6 +17732,33 @@ mod tests {
         let got = answered(&hub, &key, &plan, &node, call_zoned(3)).await;
         assert!(got["result"]["content"].is_array(), "{got}");
         assert_eq!(server.strict.methods()[before..], ["tools/list", "tools/call"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nor is one the harness was given while the hub listed them again: the
+    /// call goes by the hub's own, and refused still, neither is kept.
+    #[tokio::test]
+    async fn tools_the_harness_listed_meanwhile_are_not_kept_for_a_refused_call() {
+        let holder: Arc<std::sync::OnceLock<(std::sync::Weak<McpHub>, SessionKey)>> = Arc::default();
+        let held = holder.clone();
+        let server = Turning::new(Strict::new(vec![vec![zoned("Zone")]], |_, _| says("ok")), move |asked, before| match (asked, before) {
+            ("tools/list", 0) => {
+                let (hub, key) = held.get().unwrap();
+                hub.upgrade().unwrap().state().remote.get_mut(key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
+                Turn::Strict
+            }
+            ("tools/call", 1) => Turn::Says(mismatched()),
+            _ => Turn::Strict,
+        });
+        let (dir, _record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-harness-list", &server, false).await;
+        assert!(holder.set((Arc::downgrade(&hub), key.clone())).is_ok());
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
+        let before = server.strict.methods().len();
+        let got = answered(&hub, &key, &plan, &node, call_zoned(2)).await;
+        assert_eq!(got["error"]["code"], -32020, "{got}");
+        assert_eq!(server.strict.methods()[before..], ["tools/call", "tools/list", "tools/call"], "sent again by the hub's own list");
+        assert_eq!(kept_list(&hub, &key), (None, false), "listed again before the next");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -17968,7 +18501,7 @@ mod tests {
             state.expired_said.insert(other.clone(), Instant::now());
             let read_only = integration_tier_server_id("flighty", mine.as_str(), CapabilityTier::ReadOnly);
             for (n, at) in [(1, &server), (2, &read_only), (3, &kept)] {
-                let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None };
+                let bound = Bound { caller: node.clone(), host: host.clone(), last: Instant::now(), touch: 0, window: Instant::now(), notices: 0, notice_bytes: 0, tools: None, tools_full: false };
                 state.sessions.insert((thread.clone(), at.clone(), Some(format!("s-{n}"))), bound);
             }
             let pending = Pending { caller: node.clone(), caller_call: "c".into(), thread: thread.clone(), server: server.clone(), host: host.clone(), session_id: Some("s-1".into()), request: Some(serde_json::json!(1)), deadline: Instant::now() + Duration::from_secs(600), held: by_mark(NO_TURN), shape: None, is_init: false, integration: None, opened_session: false, expiry_watch: Some(mine.clone()), outward_settle: None, started: Instant::now() };
@@ -20560,8 +21093,26 @@ mod tests {
         let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": [{ "name": "search" }] } });
         at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
         let tools = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("listed").unwrap().unwrap();
-        assert_eq!(tools.len(), 1);
+        assert_eq!((tools.0.len(), tools.1), (1, false));
         assert!(at.hub.state().internal.is_empty());
+
+        // One the harness was given while the hub asks for its own stands;
+        // the call the hub asks for goes by the hub's.
+        let mut open = bound(&at.caller, &at.host, Instant::now());
+        at.hub.state().sessions.insert(key.clone(), open.clone());
+        let listing = {
+            let (hub, host, key) = (at.hub.clone(), at.host.clone(), key.clone());
+            tokio::spawn(async move { hub.hydrate_host(&host, Some("perplexity"), &key).await })
+        };
+        let Some(HubFrame::McpProxyReq(asked)) = until_asked(&mut at_host, 1).await.pop() else { panic!("not asked") };
+        (open.tools, open.tools_full) = (Some(Arc::new(vec![serde_json::json!({ "name": "other" })])), true);
+        at.hub.state().sessions.insert(key.clone(), open);
+        let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": [{ "name": "search" }] } });
+        at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
+        let tools = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("listed").unwrap().unwrap();
+        assert_eq!((tools.0[0]["name"].as_str(), tools.1), (Some("search"), false));
+        assert_eq!((kept_names(&at.hub, &key), kept_list(&at.hub, &key).1), (vec!["other".to_owned()], true));
+        at.hub.state().sessions.remove(&key);
 
         // Its host's link replaced, not dropped: its catalog goes first on the
         // new one, whatever was asked meanwhile.
