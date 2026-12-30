@@ -49,7 +49,7 @@ use pill_proto::{
 use pill_record::SqliteStore;
 use serde_json::Value;
 
-use super::lifecycle::mark_matches_turn;
+use super::lifecycle::{end_accounted, mark_matches_turn};
 use super::{Msg, Runner};
 
 /// How often claimed items are looked over for orphans, unless
@@ -1760,6 +1760,14 @@ impl Runner {
             return;
         }
         if !matches!(mark, TurnMark::Ended { .. }) {
+            return Box::pin(self.on_mark(thread, seq, mark)).await;
+        }
+        // Nor is one its node began by itself before the record's was handed,
+        // nor an end accounted for already, which ends nothing: probed as the
+        // running turn's, what it left behind would be told as that one's,
+        // whose own is then never told.
+        let accounted = end_accounted(self.transcripts.view(&thread).as_ref(), self.cut_from.get(&thread).copied(), seq);
+        if accounted || self.ends_ahead(&thread, &mark).await {
             return Box::pin(self.on_mark(thread, seq, mark)).await;
         }
         // An end of another turn than the one that runs left nothing of this

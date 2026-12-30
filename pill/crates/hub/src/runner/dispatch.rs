@@ -2710,6 +2710,15 @@ impl Runner {
             self.close_left_turn(thread);
             view = self.transcripts.view(thread).unwrap_or_default();
         }
+        // A turn its node began by itself before this one was handed is over
+        // there, its mark still to be taken: accounted for now, or that end
+        // would be this turn's once handed. This one is looked at as just
+        // started, whatever it was held back by.
+        let ahead = self.let_go_untold_ahead(&row, &view);
+        if ahead {
+            view.told_seq = view.ended_seq;
+        }
+        let fresh = fresh || ahead;
         // A turn that was cut runs again first.
         let Some(message) = self.again.get(thread).cloned().or_else(|| row.queued.first().cloned()) else {
             // Started with nothing to say to it. When the hub is looking
@@ -3981,7 +3990,11 @@ impl Runner {
             // of the hub's other writes, as its message did, since nothing
             // is sent to the node before it is applied.
             let member_priority = matches!(row.turn_by, Some(Actor::Member { .. })) || person_waits_on(&message, &row.queued);
-            let id = format!("turn-started:{thread}:{turn}:{at}");
+            // Told already of a turn its node began by itself there, ahead of
+            // this one ([`Self::note_begun_on_link`]): what this one takes is
+            // said beside it, never answered as that was.
+            let behind = if !row.turn_unsaid && row.turn_message.is_none() && never_handed(&row, &view) { ":behind" } else { "" };
+            let id = format!("turn-started:{thread}:{turn}:{at}{behind}");
             let started = if member_priority { self.record.hub_priority(id, start).await } else { self.record.hub(id, start).await };
             // Its turn is over (taken out of the queue as it was placed,
             // say): nothing of it is sent. Its end is on its way here.

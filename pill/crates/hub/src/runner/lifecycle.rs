@@ -248,6 +248,25 @@ pub(super) fn mark_matches_turn(mark_turn: Option<&TurnId>, current_turn: Option
     }
 }
 
+/// Whether `row` runs a turn let in for a message of its queue, and nothing
+/// of that turn was handed to its node: what was kept of the message last
+/// handed (`view`'s `sent`) does not say so, and the message waits in the
+/// queue still. The record may be told already which one it takes
+/// (`turn_message`): it is before a compaction goes ahead of it, and that one
+/// waits still. Read from what is kept on disk, so a hub restarted since says
+/// the same.
+///
+/// Never a turn its node began by itself and the record let in, nor a
+/// helper's first, which its parent's harness runs: neither takes a message,
+/// so neither is anyone's ([`Thread::turn_by`]), whatever waits behind it. Not
+/// [`Thread::turn_unsaid`], which says nothing of either on its own: a
+/// helper's stays unsaid, and a queued message's is said to take none where
+/// its node was found to run a turn on a sandbox's link
+/// ([`Runner::note_begun_on_link`]).
+pub(super) fn never_handed(row: &Thread, view: &ThreadView) -> bool {
+    row.state == ThreadState::Running && row.turn.is_some() && row.turn_by.is_some() && !row.queued.is_empty() && row.turn_message.as_ref().is_none_or(|taken| row.queued.iter().any(|message| message.id == *taken)) && !sent_for_turn(&view.sent, row.turn.as_ref())
+}
+
 /// Whether the late end of a turn the hub cut, or of a compaction of its own
 /// lost with its node (`compaction`), may let go of the refusal that stands
 /// in its thread ([`Runner::lift_late_ends_refusal`]). `of`: the record's
@@ -285,6 +304,10 @@ pub(super) fn late_end_lifts(row: &Thread, of: Option<&TurnId>, began: bool, com
 enum MarkStands {
     /// The running turn's, or one that names no turn.
     Running,
+    /// The end, naming no turn, of one the node began by itself ahead of the
+    /// running turn, of which nothing was handed yet
+    /// ([`Runner::begun_ahead`]): it never ends that one.
+    Ahead,
     /// The start of the record's last turn, which it has ended already (an
     /// unnamed end met it first, say), and which runs on its node now: let
     /// in again, so no turn runs that the hub does not hold open.
@@ -1286,7 +1309,7 @@ impl Runner {
                 // go of it off the wire, before its end is read here.
                 // Another turn's end lifts none here, but for the last turn's
                 // own ([`Runner::lift_last_turns_refusal`]).
-                if stands == MarkStands::Running {
+                if matches!(stands, MarkStands::Running | MarkStands::Ahead) {
                     self.tokens.lift_refusal(&thread, seq);
                 }
                 // An end accounted for already ([`ThreadView::told_seq`]): a
@@ -1316,6 +1339,7 @@ impl Runner {
                     // sweep settles it once the thread can be read.
                     MarkStands::Unread => return,
                     MarkStands::Astray => return Box::pin(self.astray_end(&thread, seq, of.as_ref())).await,
+                    MarkStands::Ahead => return Box::pin(self.ahead_end(&thread, seq)).await,
                     // Only a start stands so.
                     MarkStands::Running | MarkStands::Late | MarkStands::Stopped => {}
                 }
@@ -1775,7 +1799,7 @@ impl Runner {
     /// there still.
     async fn mark_stands(&self, thread: &ThreadId, seq: u64, mark: &TurnMark, of: Option<&TurnId>) -> MarkStands {
         if of.is_none() {
-            return MarkStands::Running;
+            return if self.ends_ahead(thread, mark).await { MarkStands::Ahead } else { MarkStands::Running };
         }
         #[cfg(test)]
         if let Some(stands) = stands_for_test::take(thread) {
@@ -1865,6 +1889,76 @@ impl Runner {
         if self.transcripts.view(thread).is_some_and(|view| !view.turn_open && !sent_for_turn(&view.sent, row.turn.as_ref())) {
             Box::pin(self.dispatch(thread, None, false)).await;
         }
+    }
+
+    /// Whether `row`'s running turn was never handed to its node
+    /// ([`never_handed`]), so what the node runs or ended there, named by no
+    /// turn, is one it began by itself ahead of it (its harness woke as the
+    /// message was let in). Never where the end is the running turn's to
+    /// settle all the same: a pickup of it the hub still holds, in memory
+    /// (`again`) or on disk alone, which that turn overtook
+    /// ([`Runner::overtaken`]), or a stop of the running turn, sent to what
+    /// runs there. Nor where it may be of a compaction let go that ran after
+    /// all: its own marks say so ([`Runner::adopt_compaction_for_mark`]), and
+    /// its end accounted for before them would leave it held with none to
+    /// come. A message put back to run again is in no pickup: it waits as any.
+    fn begun_ahead(&self, row: &Thread, view: &ThreadView) -> bool {
+        never_handed(row, view)
+            && !self.again.contains_key(&row.id)
+            && !view.pending_recovery.as_deref().is_some_and(|pending| pending.held && row.turn.as_ref().is_some_and(|turn| turn.as_str() == pending.turn))
+            && !self.compacting_let_go.contains_key(&row.id)
+            && !self.is_user_stopped(&row.id, row.turn.as_ref())
+    }
+
+    /// Whether `mark` of `thread` is the end of a turn its node began by
+    /// itself ahead of the record's ([`Runner::begun_ahead`]).
+    pub(super) async fn ends_ahead(&self, thread: &ThreadId, mark: &TurnMark) -> bool {
+        if !matches!(mark, TurnMark::Ended { turn_id: None, .. }) {
+            return false;
+        }
+        let (Some(row), Some(view)) = (self.thread(thread).await, self.transcripts.view(thread)) else { return false };
+        self.begun_ahead(&row, &view)
+    }
+
+    /// Whether the last end `view` shows is one of a turn begun ahead of the
+    /// running one ([`Runner::begun_ahead`]), and the record was not told of
+    /// it. Not one the running turn runs again from.
+    fn untold_ahead(&self, row: &Thread, view: &ThreadView) -> bool {
+        let (resumed_from, cut_from, _) = self.untold_flags(row, view);
+        ends_untold(view, resumed_from, false) && view.ended_turn_id.is_none() && !cut_from && !self.retrying.contains_key(&row.id) && self.begun_ahead(row, view)
+    }
+
+    /// The end `view` shows of a turn begun ahead of the running one is
+    /// accounted for ([`Runner::untold_ahead`]), before that one is handed:
+    /// its mark, still to be taken, would end it then. Whether there was one.
+    pub(super) fn let_go_untold_ahead(&mut self, row: &Thread, view: &ThreadView) -> bool {
+        let ahead = self.untold_ahead(row, view);
+        if ahead {
+            self.let_go_ahead(&row.id, view.ended_seq);
+        }
+        ahead
+    }
+
+    /// The end at `seq` of a turn of `thread` its node began by itself ahead
+    /// of the running one: accounted for, and nothing of the running turn's
+    /// begun by it. A refusal of it goes with it, as when its mark is taken:
+    /// found by a reconcile, that may never come.
+    fn let_go_ahead(&mut self, thread: &ThreadId, seq: u64) {
+        self.tokens.lift_refusal(thread, seq);
+        self.transcripts.set(thread, Meta::Told(seq));
+        self.busy.remove(thread);
+        self.handed_over.remove(thread);
+        self.started_turn.remove(thread);
+        crate::reply_media::snapshot_after_turn(self.tools.way().clone(), thread.clone(), seq);
+    }
+
+    /// The end at `seq` of a turn of `thread` its node began by itself ahead
+    /// of the running one ([`MarkStands::Ahead`]) ends, holds and runs again
+    /// nothing. The running turn, held back while that one showed open, is
+    /// looked at as one just started: nothing of it was handed.
+    async fn ahead_end(&mut self, thread: &ThreadId, seq: u64) {
+        self.let_go_ahead(thread, seq);
+        Box::pin(self.dispatch(thread, None, true)).await;
     }
 
     /// The record's turn the start its node wrote at `seq` names, read from
@@ -4431,6 +4525,11 @@ impl Runner {
         let of = view.record_turn(view.ended_turn_id.as_ref());
         if !mark_matches_turn(of, row.turn.as_ref()) {
             return false;
+        }
+        // Nor of one its node began by itself before this one was handed.
+        if self.untold_ahead(row, view) {
+            Box::pin(self.ahead_end(&row.id, view.ended_seq)).await;
+            return true;
         }
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
         let retried = self.retrying.get(&row.id).cloned();
