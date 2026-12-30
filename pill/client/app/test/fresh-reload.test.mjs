@@ -1,8 +1,8 @@
 // Reloading into the hub's newer app with no page (`src/shell/freshReload.ts`): when a page brought back to the front
 // may reload by itself (nothing to lose or interrupt, the hub reached, no loop), the guard of one reload per version a
 // minute and none into a version that did not take, the page's own address asked first, a chunk that will not load
-// (`chunkReload`) reloaded for only where the page's address answers, and the reload itself letting go of a service
-// worker left from an earlier build, never waiting on one for long.
+// (`chunkReload`) and an app that could not start (`bootReload`) reloaded for only where the page's address answers, and
+// the reload itself letting go of a service worker left from an earlier build, never waiting on one for long.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -133,7 +133,7 @@ test("with no app named, the page's own address need only answer well: whichever
 const GONE = new TypeError("Failed to fetch dynamically imported module: https://hub.example.com/assets/x.js");
 /** A page a chunk fails on: nothing to lose, its address answering, unless `over` says so. `did` is what was done. */
 const chunkPage = (over = {}) => {
-  const did = { said: [], offers: 0, probes: [], reloads: 0 };
+  const did = { said: [], offers: [], probes: [], reloads: 0 };
   const s = over.kept ?? store();
   const at = { now: T0, held: false, bundled: false };
   const failed = f.chunkReload({
@@ -141,7 +141,7 @@ const chunkPage = (over = {}) => {
     catalog: () => false,
     bundled: () => at.bundled,
     held: () => at.held,
-    offer: () => void did.offers++,
+    offer: (why) => void did.offers.push(why),
     store: () => s,
     address: () => "https://hub.example.com/healthz",
     probe: async (url) => (did.probes.push(url), "ok"),
@@ -152,7 +152,7 @@ const chunkPage = (over = {}) => {
   });
   return { failed, did, at, s, guard: () => s.getItem(f.CHUNK_RELOAD_KEY) };
 };
-const nothing = { said: [], offers: 0, probes: [], reloads: 0 };
+const nothing = { said: [], offers: [], probes: [], reloads: 0 };
 
 test("a chunk that will not load, its page's address answering and nothing to lose: one reload, its guard kept first", async () => {
   assert.equal(f.CHUNK_RELOAD_KEY, "pill.chunk-reload");
@@ -161,7 +161,7 @@ test("a chunk that will not load, its page's address answering and nothing to lo
   await p.failed(GONE);
   assert.deepEqual(p.did.probes, ["https://hub.example.com/healthz"]);
   assert.deepEqual(order, [`reload, guard ${T0}`]);
-  assert.equal(p.did.offers, 0);
+  assert.deepEqual(p.did.offers, []);
 });
 
 test("a chunk that threw is said and left; the language's own and a bundled app's are left: none asks or reloads", async () => {
@@ -207,9 +207,9 @@ test("a page a reload would lose something on offers it at once, its address not
   const p = chunkPage();
   p.at.held = true;
   const done = p.failed(GONE);
-  assert.equal(p.did.offers, 1, "in the same call");
+  assert.deepEqual(p.did.offers, ["held"], "in the same call");
   await done;
-  assert.deepEqual(p.did, { ...nothing, offers: 1 });
+  assert.deepEqual(p.did, { ...nothing, offers: ["held"] });
   assert.equal(p.guard(), null);
 });
 
@@ -217,7 +217,7 @@ test("nothing answering at the page's address: it stays and offers, with no guar
   let says = "unreachable";
   const p = chunkPage({ probe: async () => says });
   await p.failed(GONE);
-  assert.deepEqual(p.did, { ...nothing, offers: 1 });
+  assert.deepEqual(p.did, { ...nothing, offers: ["unreachable"] });
   assert.equal(p.guard(), null);
   says = "ok";
   await p.failed(GONE);
@@ -230,7 +230,7 @@ test("nothing answering at the page's address: it stays and offers, with no guar
     broken = true;
     const q = chunkPage(over);
     await q.failed(GONE);
-    assert.equal(q.did.offers, 1);
+    assert.deepEqual(q.did.offers, ["unreachable"]);
     assert.equal(q.did.reloads, 0);
     broken = false;
     await q.failed(GONE);
@@ -239,19 +239,21 @@ test("nothing answering at the page's address: it stays and offers, with no guar
 });
 
 test("what changes while the page's address is asked is read again before the reload", async () => {
-  const during = async (change) => {
-    const p = chunkPage({ probe: async () => (change(p), "ok") });
+  const during = async (change, says = "ok") => {
+    const p = chunkPage({ probe: async () => (change(p), says) });
     await p.failed(GONE);
     assert.equal(p.did.reloads, 0);
     return p;
   };
   const held = await during((p) => (p.at.held = true));
-  assert.equal(held.did.offers, 1, "words typed meanwhile");
+  assert.deepEqual(held.did.offers, ["held"], "words typed meanwhile");
   assert.equal(held.guard(), null);
+  const both = await during((p) => (p.at.held = true), "unreachable");
+  assert.deepEqual(both.did.offers, ["held"], "words typed meanwhile, and nothing answering: the words keep the offer up");
   const bundled = await during((p) => (p.at.bundled = true));
-  assert.equal(bundled.did.offers, 0);
+  assert.deepEqual(bundled.did.offers, []);
   const recent = await during((p) => p.s.setItem(f.CHUNK_RELOAD_KEY, String(T0)));
-  assert.equal(recent.did.offers, 0, "reloaded for already");
+  assert.deepEqual(recent.did.offers, [], "reloaded for already");
 });
 
 test("a tab that cannot keep the guard never reloads by itself: the reload is offered", async () => {
@@ -261,19 +263,19 @@ test("a tab that cannot keep the guard never reloads by itself: the reload is of
   for (const [why, over] of [["storage that throws", { store: refused }], ["no storage", { store: () => null }], ["reads that throw", { store: () => ({ getItem: refused, setItem: () => {} }) }]]) {
     const p = chunkPage(over);
     await p.failed(GONE);
-    assert.deepEqual(p.did, { ...nothing, offers: 1 }, `${why}: not even asked`);
+    assert.deepEqual(p.did, { ...nothing, offers: ["held"] }, `${why}: not even asked`);
   }
   for (const [why, kept] of [["writes refused", store({ refuse: true })], ["writes dropped", store({ drop: true })]]) {
     const p = chunkPage({ kept });
     await p.failed(GONE);
     assert.equal(p.did.probes.length, 1, why);
     assert.equal(p.did.reloads, 0, why);
-    assert.equal(p.did.offers, 1, why);
+    assert.deepEqual(p.did.offers, ["held"], why);
   }
 });
 
 test("chunks failing together ask the page's address once, and it is offered, or reloaded, once", async () => {
-  for (const [says, want] of [["unreachable", { offers: 1, reloads: 0 }], ["ok", { offers: 0, reloads: 1 }]]) {
+  for (const [says, want] of [["unreachable", { offers: ["unreachable"], reloads: 0 }], ["ok", { offers: [], reloads: 1 }]]) {
     let answer;
     let asked = 0;
     const p = chunkPage({ probe: () => (asked++, new Promise((r) => (answer = r))) });
@@ -283,6 +285,160 @@ test("chunks failing together ask the page's address once, and it is offered, or
     await Promise.all(all);
     assert.equal(asked, 1);
     assert.deepEqual({ offers: p.did.offers, reloads: p.did.reloads }, want, says);
+  }
+});
+
+/** A page whose app could not start: its address answering, its tab with no guard, unless `over` says so. */
+const bootPage = (over = {}) => {
+  const did = { failed: 0, probes: [], reloads: 0 };
+  const s = over.kept ?? store();
+  const at = { now: T0, bundled: false };
+  const again = f.bootReload({
+    bundled: () => at.bundled,
+    store: () => s,
+    address: () => "https://hub.example.com/healthz",
+    probe: async (url) => (did.probes.push(url), "ok"),
+    reload: () => void did.reloads++,
+    now: () => at.now,
+    failed: () => void did.failed++,
+    ...over,
+  });
+  return { again, did, at, s, guard: () => s.getItem(f.BOOT_RELOAD_KEY) };
+};
+
+test("an app that could not start, its page's address answering: one reload, its guard kept first", async () => {
+  assert.equal(f.BOOT_RELOAD_KEY, "pill.boot-reload", "the boot loader's guard keeps the same (public/boot-guard.js)");
+  const order = [];
+  const p = bootPage({ reload: () => order.push(`reload, guard ${p.guard()}`) });
+  await p.again();
+  assert.deepEqual(p.did, { failed: 0, probes: ["https://hub.example.com/healthz"], reloads: 0 });
+  assert.deepEqual(order, [`reload, guard ${T0}`]);
+});
+
+test("an app that could not start where the screens come with it reloads once too, its page's address never asked", async () => {
+  const order = [];
+  const p = bootPage({ probe: async (url) => (p.did.probes.push(url), "unreachable"), reload: () => order.push(`reload, guard ${p.guard()}`) });
+  p.at.bundled = true;
+  const done = p.again();
+  assert.deepEqual(order, [`reload, guard ${T0}`], "in the same call, its guard kept first");
+  await done;
+  // The page that comes back fails as well: it says so, until a minute on.
+  p.at.now = T0 + 12_000;
+  await p.again();
+  assert.deepEqual(p.did, { failed: 1, probes: [], reloads: 0 });
+  assert.equal(order.length, 1, "never in a loop");
+  p.at.now = T0 + f.AUTO_RELOAD_MS;
+  await p.again();
+  assert.deepEqual(order, [`reload, guard ${T0}`, `reload, guard ${T0 + f.AUTO_RELOAD_MS}`]);
+  assert.deepEqual(p.did.probes, []);
+});
+
+test("within a minute of a reload for the start or for a chunk, or by a clock gone back past it, a start that fails says so", async () => {
+  for (const bundled of [false, true]) {
+    for (const key of [f.BOOT_RELOAD_KEY, f.CHUNK_RELOAD_KEY]) {
+      const why = `${key}${bundled ? ", the screens with the app" : ""}`;
+      for (const now of [T0, T0 + f.AUTO_RELOAD_MS - 1, T0 - 1, T0 - 60 * 60_000]) {
+        const p = bootPage();
+        p.s.setItem(key, String(T0));
+        Object.assign(p.at, { now, bundled });
+        await p.again();
+        assert.deepEqual(p.did, { failed: 1, probes: [], reloads: 0 }, `${why} at ${now - T0} ms`);
+        assert.equal(p.s.getItem(key), String(T0));
+      }
+      const p = bootPage();
+      p.s.setItem(key, String(T0));
+      Object.assign(p.at, { now: T0 + f.AUTO_RELOAD_MS, bundled });
+      await p.again();
+      assert.deepEqual([p.did.failed, p.did.reloads], [0, 1], `${why}: a minute on, once more`);
+    }
+  }
+});
+
+test("nothing answering at the page's address, or no address: a start that fails says so, with no guard kept", async () => {
+  for (const [why, over] of [["unreachable", { probe: async () => "unreachable" }], ["an ask that fails", { probe: () => Promise.reject(new Error("no")) }], ["no address", { address: () => new URL("/healthz", "null").href }]]) {
+    const p = bootPage(over);
+    await p.again();
+    assert.equal(p.did.failed, 1, why);
+    assert.equal(p.did.reloads, 0, why);
+    assert.equal(p.guard(), null, why);
+  }
+});
+
+test("a tab that cannot keep the guard never reloads for a start that failed: it says so", async () => {
+  const refused = () => {
+    throw new DOMException("The operation is insecure.", "SecurityError");
+  };
+  for (const [why, over] of [["storage that throws", { store: refused }], ["no storage", { store: () => null }], ["reads that throw", { store: () => ({ getItem: refused, setItem: () => {} }) }]]) {
+    for (const bundled of [false, true]) {
+      const p = bootPage(over);
+      p.at.bundled = bundled;
+      await p.again();
+      assert.deepEqual(p.did, { failed: 1, probes: [], reloads: 0 }, `${why}: not even asked`);
+    }
+  }
+  for (const [why, kept] of [["writes refused", store({ refuse: true })], ["writes dropped", store({ drop: true })]]) {
+    for (const bundled of [false, true]) {
+      const p = bootPage({ kept });
+      p.at.bundled = bundled;
+      await p.again();
+      assert.deepEqual([p.did.probes.length, p.did.failed, p.did.reloads], [bundled ? 0 : 1, 1, 0], why);
+    }
+  }
+});
+
+test("a start that fails while its page's address is asked asks once; what changed meanwhile is read again", async () => {
+  for (const [says, want] of [["unreachable", { failed: 1, reloads: 0 }], ["ok", { failed: 0, reloads: 1 }]]) {
+    let answer;
+    let asked = 0;
+    const p = bootPage({ probe: () => (asked++, new Promise((r) => (answer = r))) });
+    const all = [p.again(), p.again(), p.again()];
+    assert.equal(asked, 1);
+    answer(says);
+    await Promise.all(all);
+    assert.equal(asked, 1);
+    assert.deepEqual({ failed: p.did.failed, reloads: p.did.reloads }, want, says);
+  }
+  // The chunk that stopped it reloads the page meanwhile: neither a second reload, nor said as failed just before it.
+  for (const says of ["ok", "unreachable"]) {
+    for (const before of [null, String(T0 - f.AUTO_RELOAD_MS)]) {
+      const p = bootPage({ probe: async () => (p.s.setItem(f.CHUNK_RELOAD_KEY, String(T0)), says) });
+      if (before) p.s.setItem(f.CHUNK_RELOAD_KEY, before);
+      await p.again();
+      assert.deepEqual([p.did.failed, p.did.reloads], [0, 0], `${says}, the last one ${before}`);
+      assert.equal(p.guard(), null);
+    }
+  }
+  // An old chunk's guard the clock went back past is no reload under way: said, never a "Connecting…" for good.
+  const back = bootPage({ probe: async () => ((back.at.now = T0 - 2 * f.AUTO_RELOAD_MS), "ok") });
+  back.s.setItem(f.CHUNK_RELOAD_KEY, String(T0 - f.AUTO_RELOAD_MS));
+  await back.again();
+  assert.deepEqual([back.did.failed, back.did.reloads], [1, 0]);
+  // Nor is a guard that no longer reads.
+  let reads = true;
+  const lost = bootPage({ store: () => (reads ? lost.s : null), probe: async () => ((reads = false), "ok") });
+  lost.s.setItem(f.CHUNK_RELOAD_KEY, String(T0 - f.AUTO_RELOAD_MS));
+  await lost.again();
+  assert.deepEqual([lost.did.failed, lost.did.reloads], [1, 0]);
+  // Nor is one for the start itself, kept by another frame of the tab.
+  const other = bootPage({ probe: async () => (other.s.setItem(f.BOOT_RELOAD_KEY, String(T0)), "ok") });
+  await other.again();
+  assert.deepEqual([other.did.failed, other.did.reloads], [1, 0]);
+});
+
+test("the chunk's reload and the start's, failing over one chunk: one reload, and nothing said", async () => {
+  for (const first of ["chunk", "boot"]) {
+    const s = store();
+    const answer = {};
+    const p = chunkPage({ kept: s, probe: () => new Promise((r) => (answer.chunk = r)) });
+    const q = bootPage({ kept: s, probe: () => new Promise((r) => (answer.boot = r)) });
+    const both = { chunk: p.failed(GONE), boot: q.again() };
+    answer[first]("ok");
+    await both[first];
+    assert.equal(p.did.reloads + q.did.reloads, 1, first);
+    if (first === "boot") continue; // The page is on its way out: what the chunk's ask would do no longer matters.
+    answer.boot("ok");
+    await both.boot;
+    assert.deepEqual([p.did.reloads, q.did], [1, { failed: 0, probes: [], reloads: 0 }]);
   }
 });
 

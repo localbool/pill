@@ -9,7 +9,8 @@
 // back-forward cache) with nothing to lose, the page takes it by itself, once
 // per version a minute (`shell/freshReload.ts`). A chunk that will not load reloads
 // the page only while its own address answers: with its hub stopped it stays, offers
-// the reload, and connects again as the hub comes back.
+// the reload, and connects again as the hub comes back, the offer gone with it unless
+// words would be lost. Reload itself, pressed while nothing answers, leaves the page.
 // (When the line sets `updateAvailable` is @pill/sync's test: version.test.ts.)
 
 import { test } from "node:test";
@@ -743,6 +744,85 @@ test("a chunk that will not load while the page's address does not answer: no re
   }
 });
 
+const press = `(document.querySelector('.u-toast-item:not([data-leaving]) .u-toast-card[data-update=ready] .u-toast-a').click(), true)`;
+
+test("Reload pressed while the page's address does not answer leaves the page and the offer; once it answers, the page loads again", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    await home(app);
+    await app.run(WATCH_STAMP);
+    await app.run(`(window.__page = 1, __pill.showUpdate("9.9.9"), true)`);
+    await app.until(READY, 5_000);
+    const swapping = `new Response(JSON.stringify({ ok: false, phase: 'swapping' }), { status: 503, headers: { 'content-type': 'application/json' } })`;
+    await app.run(HEALTHZ(`return new Promise((done) => (window.__answer = () => done(${swapping})));`));
+    for (let i = 0; i < 3; i++) await app.run(press);
+    assert.equal(await app.run(`window.__probes`), 1, "pressed again while it is asked: asked once");
+    await app.run(`(window.__answer(), true)`);
+    await settle(2_500);
+    assert.equal(await app.run(`window.__page`), 1, "no reload into a hub that is swapping");
+    assert.ok(await app.run(READY), "the offer stays");
+    assert.equal(await app.run(`localStorage.getItem('__test.stamped')`), null, "no handoff to What's New for a reload not made");
+
+    // Refused, it is asked again at the next press.
+    await app.run(HEALTHZ(`return Promise.reject(new TypeError('Failed to fetch'));`));
+    await app.run(press);
+    await app.until(`window.__probes === 1`, 5_000);
+    await settle(2_500);
+    assert.equal(await app.run(`window.__page`), 1, "no reload with nothing there");
+    assert.ok(await app.run(READY));
+
+    await app.run(HEALTHZ(`return window.__fetch(u, o);`));
+    await app.run(press);
+    await app.until(reloaded, 30_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("an app that cannot start stays on its own page while its address does not answer, Reload pressed or not", async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    await home(app);
+    // From the next load on: the engine's worker does not start, and the page's address answers as the test says.
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+      const says = localStorage.getItem('__test.start');
+      if (!says) return;
+      sessionStorage.setItem('__test.loads', String(Number(sessionStorage.getItem('__test.loads') ?? 0) + 1));
+      window.Worker = class { constructor() { throw new Error('no worker (test)'); } };
+      const real = window.fetch;
+      window.__probes = 0;
+      window.__down = says === 'down';
+      window.fetch = (u, o) => {
+        if (!String(u).endsWith('/healthz')) return real(u, o);
+        window.__probes++;
+        return window.__down ? new Promise((_, no) => setTimeout(() => no(new TypeError('Failed to fetch')), 300)) : real(u, o);
+      };
+    })()` });
+    const loads = `Number(sessionStorage.getItem('__test.loads'))`;
+    const failed = `document.querySelector('.boot.now.failed[role=alert] button')`;
+    await app.run(`(localStorage.setItem('__test.start', 'down'), location.reload(), true)`);
+    await app.until(`!!${failed}`, 30_000);
+    assert.deepEqual(await app.run(`[${loads}, window.__probes, sessionStorage.getItem('pill.boot-reload')]`), [1, 1, null], "asked, and not loaded again");
+
+    // Reload pressed with nothing there: asked once however often it is pressed, and the page stays as it was.
+    await app.run(`(window.__page = 1, ${failed}.click(), ${failed}.click(), ${failed}.click(), true)`);
+    await settle(2_500);
+    assert.deepEqual(await app.run(`[window.__page, window.__probes, !!${failed}]`), [1, 2, true]);
+
+    // Its address answers again: the page loads, and, still failing, once more by itself, then says so.
+    await app.run(`(localStorage.setItem('__test.start', 'up'), window.__down = false, ${failed}.click(), true)`);
+    await app.until(`!window.__page && ${loads} === 3 && !!${failed}`, 30_000);
+    await settle(2_500);
+    assert.equal(await app.run(loads), 3, "never in a loop");
+
+    // And with its worker back, Reload starts it.
+    await app.run(`(localStorage.removeItem('__test.start'), window.__page = 1, ${failed}.click(), true)`);
+    await app.until(reloaded, 30_000);
+  } finally {
+    await app.close();
+  }
+});
+
 /**
  * The app's address as a hub's own is: with the hub stopped, nothing listens there. (The demo's server stays up while
  * its hub is away.) Connections pass through to `to`; `down()` closes the port and cuts every one, `up()` opens it again.
@@ -768,7 +848,7 @@ async function front(to) {
   return { url: `http://127.0.0.1:${port}/`, down, up: () => listen(port) };
 }
 
-test("the hub stopped as a chunk is fetched: the page stays, never the browser's error page, and connects again as the hub starts", async (t) => {
+test("the hub stopped as a chunk is fetched: the page stays, Reload pressed or not, and connects again as the hub starts, the offer gone unless words would be lost", async (t) => {
   const app = await openApp({ restartable: true, signal: t.signal });
   const hub = await front(app.port);
   let up = true;
@@ -793,12 +873,54 @@ test("the hub stopped as a chunk is fetched: the page stays, never the browser's
     assert.equal(await app.run(`window.__page`), 1, "no reload");
     assert.equal(await app.run(`sessionStorage.getItem('pill.chunk-reload')`), null);
 
+    // Reload pressed with nothing there: the page and the offer stay.
+    await app.run(press);
+    await settle(3_000);
+    assert.ok((await app.run(`location.href`)).startsWith(hub.url), "Reload never leaves for the browser's error page");
+    assert.equal(await app.run(`window.__page`), 1);
+    assert.ok(await app.run(READY), "still offered");
+
     // The hub's own process stopped and started, then its address back.
     await app.restartHub();
     await hub.up();
     up = true;
     await app.until(`__pill.the().status.line === 'open'`, 60_000);
+    await app.until(`!${READY}`, 10_000);
+    assert.equal(await app.run(`__pill.the().status.updateAvailable`), null, "the same app: nothing to reload into");
     assert.equal(await app.run(`window.__page`), 1, "connected again with no reload");
+
+    const again = async () => {
+      await hub.down();
+      up = false;
+      await app.until(`__pill.the().status.line !== 'open'`, 15_000);
+    };
+    const back = async () => {
+      await hub.up();
+      up = true;
+      await app.until(`__pill.the().status.line === 'open'`, 60_000);
+      await settle();
+    };
+    // Offered as nothing answers, then words typed and another chunk failing: they keep the offer up past the line.
+    await again();
+    assert.equal(await app.run(BURST), false);
+    await app.until(READY, 10_000);
+    await app.run(typedAside);
+    assert.equal(await app.run(BURST), false);
+    await back();
+    assert.ok(await app.run(READY), "words typed while the hub was away: still offered");
+
+    // Offered for the words alone, the line open: it stays, and past a line closed and open again too.
+    await app.run(`(document.querySelector('.u-toast-item:not([data-leaving]) .u-toast-card[data-update=ready] button[aria-label=Dismiss]').click(), true)`);
+    await app.until(`!${READY}`, 5_000);
+    assert.equal(await app.run(BURST), false);
+    await app.until(READY, 5_000);
+    await settle();
+    assert.ok(await app.run(READY), "the line open: still offered");
+    await again();
+    await back();
+    assert.ok(await app.run(READY), "the line open again: still offered");
+    assert.equal(await app.run(`window.__page`), 1);
+    assert.equal(await app.run(`document.getElementById('typed-here').value`), "half a thought");
   } finally {
     if (up) await hub.down();
     await app.close();

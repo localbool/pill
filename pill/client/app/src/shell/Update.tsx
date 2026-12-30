@@ -17,8 +17,8 @@ import { dockSettled } from "./dockOn";
 import { announce } from "./Announcer";
 import { unsaved } from "./unsaved";
 import { isTypingActive } from "./typing";
-import { MIN_AWAY_MS, RESUME_MS, autoReloadHold, freshReload, markAutoReload, probeHub } from "./freshReload";
-import type { Hold, Probe } from "./freshReload";
+import { MIN_AWAY_MS, RESUME_MS, answers, autoReloadHold, freshReload, markAutoReload, ownHealthz, probeHub } from "./freshReload";
+import type { ChunkOfferReason, Hold, Probe } from "./freshReload";
 import { screensComeWithApp } from "../platform";
 import { str } from "../ui";
 import { TOAST_ACTION_MS } from "../kit/say";
@@ -117,10 +117,14 @@ const [viewed, setViewed] = createSignal<string | null>(null, { ownedWrite: true
  * A chunk this page asked for did not come (a newer build on a static host, a hub that stopped), and reloading by itself
  * would have lost something or landed nowhere (`main.tsx`): the reload offered. A failure after one waved away is a new
  * offer; while one stands, more of them (a hub down fails every screen fetched ahead) change nothing. Never in place of
- * the hub's own update, which comes first.
+ * the hub's own update, which comes first. One made only because nothing answered goes by itself once the line, seen
+ * closed, is open again (`UpdateBanner`): the page is connected, and its screens are asked for again as they open.
  */
 const [stale, setStale] = createSignal<string | null>(null, { ownedWrite: true });
 let staleCount = 0;
+/** Why the offer standing was made, and whether the line has been closed since (or was as it was made). */
+let staleFor: ChunkOfferReason = "held";
+let sawClosed = false;
 
 export function showUpdate(version: string | null): void {
   setShown(version);
@@ -193,7 +197,7 @@ export async function reloadIfIdle(): Promise<boolean> {
   if (!target || !inFront() || probing || otherApp.has(target)) return false;
   if (holdNow(target, { guard: true, focus: true })) return false;
   probing = true;
-  const probe: Probe = await probeHub(new URL("/healthz", location.origin).href, target).finally(() => (probing = false));
+  const probe: Probe = await probeHub(ownHealthz(), target).finally(() => (probing = false));
   if (probe === "other-app") otherApp.add(target);
   if (probe !== "ok" || status()?.updateAvailable !== target || !inFront()) return false;
   if (holdNow(target, { guard: true, focus: true })) return false;
@@ -227,9 +231,32 @@ export function watchResume(): void {
   window.addEventListener("pageshow", (e) => e.persisted && resumed());
 }
 
-export function offerChunkReload(): void {
-  if (stale() !== null && stale() !== dismissed()) return;
+export function offerChunkReload(reason: ChunkOfferReason = "held"): void {
+  if (stale() !== null && stale() !== dismissed()) {
+    // One that would lose something keeps the offer up, whatever the line does; never the other way.
+    if (reason === "held") staleFor = "held";
+    return;
+  }
+  staleFor = reason;
+  sawClosed = status()?.line !== "open";
   setStale(`chunk-${++staleCount}`);
+}
+
+/** "Update ready"'s Reload is asking the page's own address, or on its way: one press at a time. */
+let reloading = false;
+/** "Update ready"'s Reload: once the page's own address answers, whichever app it serves; else the page and the offer stay. */
+async function reloadAsked(): Promise<void> {
+  if (reloading) return;
+  reloading = true;
+  try {
+    if (!(await answers())) return;
+    // A hub serving a newer app: the page that comes back knows which version it updated from (What's New).
+    // A chunk-only reload (a static host's new build) is no update of the hub's.
+    if (status()?.updateAvailable) stampReload();
+    await freshReload();
+  } finally {
+    reloading = false;
+  }
 }
 
 /** A release found, as its toast and the announcer say it: "0.3.0 is available". */
@@ -278,6 +305,15 @@ export function UpdateBanner(): JSX.Element {
     },
     (now) => {
       if (now && resumedAt && Date.now() - resumedAt < RESUME_MS) void reloadIfIdle();
+    },
+  );
+  // A chunk's offer made only because nothing answered: gone once the line that closed is open again.
+  createEffect(
+    () => ({ chunk: stale(), open: status()?.line === "open" }),
+    ({ chunk, open }) => {
+      if (chunk === null || staleFor !== "unreachable") return;
+      if (!open) sawClosed = true;
+      else if (sawClosed) setStale(null);
     },
   );
   // Never "Update ready" in the iOS / Android app: a reload loads the same bundled screens again (`reloadIfIdle`).
@@ -473,12 +509,7 @@ export function UpdateBanner(): JSX.Element {
           label: t("common.reload"),
           primary: true,
           keepOpen: true,
-          run: () => {
-            // A hub serving a newer app: the page that comes back knows which version it updated from (What's New).
-            // A chunk-only reload (a static host's new build) is no update of the hub's.
-            if (status()?.updateAvailable) stampReload();
-            void freshReload();
-          },
+          run: () => void reloadAsked(),
         },
         onDismiss: () => setDismissed(v),
       });

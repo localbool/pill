@@ -15,7 +15,9 @@
 //
 // A chunk that will not load (`chunkReload`, for main.tsx's `vite:preloadError`) asks the page's own address first too:
 // a hub that stopped or is restarting fails the screens fetched ahead just as a deploy that replaced them does, and a
-// page reloaded into it is lost to the browser's error page, where one left alone connects again by itself.
+// page reloaded into it is lost to the browser's error page, where one left alone connects again by itself. So do an app
+// that could not start (`bootReload`, for main.tsx's `bootFailed`; not where the screens come with the app, which are
+// always there to load) and "Update ready"'s Reload.
 //
 // The reload itself (`freshReload`), whoever asks for it: a service worker left from an earlier build (the app has
 // none now) is let go first, with the caches it kept, so the page comes back from the hub and not from one.
@@ -24,6 +26,8 @@
 export const AUTO_RELOAD_KEY = "pill.update-reload";
 /** When this tab last reloaded by itself for a chunk that would not load (`chunkReload`): `"1765400000000"`. */
 export const CHUNK_RELOAD_KEY = "pill.chunk-reload";
+/** When this tab last reloaded by itself for an app that could not start (`bootReload`, `public/boot-guard.js`): the same. */
+export const BOOT_RELOAD_KEY = "pill.boot-reload";
 /** At most one reload by itself per version, and one for a chunk, in this long. */
 export const AUTO_RELOAD_MS = 60_000;
 /** How long after the page comes back to the front a welcome naming another app still counts as met on coming back. */
@@ -138,6 +142,52 @@ export async function probeHub(url: string, target?: string | null, fetcher: typ
   }
 }
 
+/** The page's own `/healthz`; throws where the page has no address of its own. */
+export const ownHealthz = (): string => new URL("/healthz", location.origin).href;
+
+/** Whether the page's own address answers well, whichever app it serves: an ask that fails, or no address, is a no. */
+export async function answers(address: () => string = ownHealthz, probe: (url: string) => Promise<Probe> = probeHub): Promise<boolean> {
+  try {
+    return (await probe(address())) === "ok";
+  } catch {
+    return false;
+  }
+}
+
+/** The tab's guards under `keys`: a reload within the minute (or a clock gone back past it), none, or no storage to say. */
+function guardOf(from: () => Store | null, keys: readonly string[], at: number): "recent" | "clear" | "unkept" {
+  try {
+    const store = from();
+    if (!store) return "unkept";
+    const recent = keys.some((key) => {
+      const kept = store.getItem(key);
+      const last = kept === null ? NaN : Number(kept);
+      return Number.isFinite(last) && (at < last || at - last < AUTO_RELOAD_MS);
+    });
+    return recent ? "recent" : "clear";
+  } catch {
+    return "unkept";
+  }
+}
+
+/** Keeps the guard `key`, just before the reload: false when storage refuses it or drops it. */
+function keepGuard(from: () => Store | null, key: string, now: number): boolean {
+  try {
+    const store = from();
+    const at = String(now);
+    store?.setItem(key, at);
+    return store?.getItem(key) === at;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why a chunk's reload is offered instead of made: nothing answered at the page's address (the offer goes once the line
+ * is open again), or something else held it (it stays until the person answers it).
+ */
+export type ChunkOfferReason = "unreachable" | "held";
+
 /** What `chunkReload` reads of the page and does to it. */
 export interface ChunkPage {
   /** Whether what an import failed with is a file that did not come (`isChunkLoadError`), not code that came and threw. */
@@ -149,7 +199,7 @@ export interface ChunkPage {
   /** Whether a reload would lose something, or has no network to land on. */
   held: () => boolean;
   /** Offers the reload to the person instead ("Update ready"). */
-  offer: () => void;
+  offer: (reason?: ChunkOfferReason) => void;
   /** The tab's storage; may throw where the browser refuses it. */
   store: () => Store | null;
   /** The page's own `/healthz`; may throw where the page has no address of its own. */
@@ -178,56 +228,74 @@ export interface ChunkPage {
  * waits on it (`kit/later.tsx`) could not ask again on a page that stays.
  */
 export function chunkReload(page: ChunkPage): (payload: unknown) => Promise<void> {
-  const { probe = probeHub, reload = () => void freshReload(), now = Date.now, say = console.error } = page;
+  const { probe, reload = () => void freshReload(), now = Date.now, say = console.error } = page;
   let probing = false;
-
-  /** The guard: a reload within the minute (or a clock gone back past it), none, or no storage to say. */
-  const guard = (): "recent" | "clear" | "unkept" => {
-    try {
-      const store = page.store();
-      if (!store) return "unkept";
-      const kept = store.getItem(CHUNK_RELOAD_KEY);
-      const last = kept === null ? NaN : Number(kept);
-      const at = now();
-      return Number.isFinite(last) && (at < last || at - last < AUTO_RELOAD_MS) ? "recent" : "clear";
-    } catch {
-      return "unkept";
-    }
-  };
-  /** Keeps the guard, just before the reload: false when storage refuses it or drops it. */
-  const mark = (): boolean => {
-    try {
-      const store = page.store();
-      const at = String(now());
-      store?.setItem(CHUNK_RELOAD_KEY, at);
-      return store?.getItem(CHUNK_RELOAD_KEY) === at;
-    } catch {
-      return false;
-    }
-  };
-  const reachable = async (): Promise<boolean> => {
-    probing = true;
-    try {
-      return (await probe(page.address())) === "ok";
-    } catch {
-      return false;
-    } finally {
-      probing = false;
-    }
-  };
+  const guard = () => guardOf(page.store, [CHUNK_RELOAD_KEY], now());
 
   return async (payload) => {
     if (!page.notLoaded(payload)) return say(payload);
     if (page.catalog(payload) || page.bundled()) return;
     const before = guard();
     if (before === "recent") return;
-    if (before === "unkept" || page.held()) return page.offer();
+    if (before === "unkept" || page.held()) return page.offer("held");
     // Several fail together (the screens fetched ahead, a chunk and its sheet): one ask speaks for them all.
     if (probing) return;
-    const answers = await reachable();
+    probing = true;
+    const reachable = await answers(page.address, probe).finally(() => (probing = false));
     // Read again: the page went on while its address was asked.
     if (page.bundled() || guard() === "recent") return;
-    if (!answers || page.held() || !mark()) return page.offer();
+    if (page.held()) return page.offer("held");
+    if (!reachable) return page.offer("unreachable");
+    if (!keepGuard(page.store, CHUNK_RELOAD_KEY, now())) return page.offer("held");
+    reload();
+  };
+}
+
+/** What `bootReload` reads of the page and does to it: `ChunkPage`'s, and what is said when it does not reload. */
+export interface BootPage extends Pick<ChunkPage, "bundled" | "store" | "address" | "probe" | "reload" | "now"> {
+  /** Says the app could not start, with a Reload for the person. */
+  failed: () => void;
+}
+
+/** The tab's guard `key` as it is kept, or null: none, or storage that does not say. */
+function keptAt(from: () => Store | null, key: string): string | null {
+  try {
+    return from()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the page does when the app could not start: it reloads, once a minute at most, when its own address answers; else
+ * it says so (`failed`), as it does where the tab cannot keep the guard. A reload for a chunk counts too
+ * (`CHUNK_RELOAD_KEY`): one the start needs, and that never loads, fails both ways, and would reload the page once for
+ * each.
+ *
+ * Where the screens come with the app (`bundled`), its address is not asked, as no hub is there and the screens always
+ * load; the one reload is made all the same. What failed is most often no file but the sync engine, late or thrown, which
+ * a second try can start, and the phone app counts on that try: an update that has not started within its window
+ * (`OtaManager`) is taken back for good.
+ */
+export function bootReload(page: BootPage): () => Promise<void> {
+  const { probe, reload = () => location.reload(), now = Date.now } = page;
+  let probing = false;
+  const may = () => guardOf(page.store, [BOOT_RELOAD_KEY, CHUNK_RELOAD_KEY], now()) === "clear";
+
+  return async () => {
+    if (probing) return;
+    if (!may()) return page.failed();
+    if (!page.bundled()) {
+      const chunk = keptAt(page.store, CHUNK_RELOAD_KEY);
+      probing = true;
+      const reachable = await answers(page.address, probe).finally(() => (probing = false));
+      // The chunk that stopped the start was asked for too, and its reload is under way (`chunkReload` keeps its guard
+      // just before): nothing to say. By the guard written meanwhile, not by its age, which a clock gone back changes.
+      const since = keptAt(page.store, CHUNK_RELOAD_KEY);
+      if (since !== null && since !== chunk) return;
+      if (!reachable || !may()) return page.failed();
+    }
+    if (!keepGuard(page.store, BOOT_RELOAD_KEY, now())) return page.failed();
     reload();
   };
 }

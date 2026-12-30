@@ -21,8 +21,9 @@
 // and, through the page's network going quiet (`networkidle`, bounded) and a further --settle-ms after that, the page
 // had no uncaught error (`pageerror`), no `console.error`, no request of its own that failed or answered 400 or more,
 // no `vite:preloadError` (a lazy chunk that would not load or threw as it evaluated: under the tests App.tsx loads
-// every screen's chunk as it starts and swallows a failure; main.tsx reloads the page once, silently, for one that did
-// not load, and leaves one that threw, saying it in the console; the gate logs each as a console.error), and was never
+// every screen's chunk as it starts and swallows a failure; main.tsx never cancels the event, so the import still fails
+// for whoever asked; for one that did not load it reloads the page once, silently, if the page's own `/healthz` answers,
+// as it does here; one that threw it leaves, saying it in the console; the gate logs each as a console.error), and was never
 // loaded a second time (a reload, main.tsx's or any other). Then every chunk the page's own module graph reaches only
 // through a dynamic `import()` (a screen, a viewer, a language: the ones a person opens on demand, which the boot itself
 // never evaluates; never a worker's script, nor a chunk only a worker imports, which run in a worker and never in the

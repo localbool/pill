@@ -50,6 +50,20 @@ test("the phone app never reloads itself into a newer app: Update ready and the 
   assert.match(update, /const ready = \(\) => \(screensComeWithApp\(\) \? null : /);
   assert.match(read("shell/Updating.tsx"), /s\.waiting === 0 && !screensComeWithApp\(\) && !holdNow/);
   assert.match(read("platform/index.ts"), /export function screensComeWithApp[^}]*return isConnectOnly\(kind\) \|\| /, "the phone app always, and the desktop app connected to another device");
+  // Nor for a chunk that will not load. An app that could not start is loaded again once there too, as its update counts
+  // on (mobile/scripts/ota-contract.test.mjs), its address not asked. Both are told whose screens these are.
+  const main = read("main.tsx");
+  for (const [name, wired] of [["chunkFailed", "chunkReload"], ["bootAgain", "bootReload"]]) {
+    const from = main.indexOf(`const ${name} = ${wired}({`);
+    assert.ok(from > 0, `main.tsx makes ${name} with ${wired}`);
+    assert.match(main.slice(from, main.indexOf("\n});", from)), /\n  bundled: \(\) => screensComeWithApp\(\),/, wired);
+  }
+  assert.match(main, /addEventListener\("vite:preloadError", \(e\) => void chunkFailed\(e\.payload\)\);/);
+  const failed = main.slice(main.indexOf("function bootFailed(e: unknown): void {"));
+  assert.match(failed.slice(0, failed.indexOf("\n}")), /void bootAgain\(\);/);
+  // Nor is it asked at the Reload of "Pill couldn't start".
+  const said = main.slice(main.indexOf("function sayBootFailed(): void {"));
+  assert.match(said.slice(0, said.indexOf("\n}")), /if \(screensComeWithApp\(\) \|\| \(await answers\(\)\)\) location\.reload\(\);/);
 });
 
 test("the built app (what ships in the phone's bundle) names neither internal endpoint", (t) => {

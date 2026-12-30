@@ -137,7 +137,7 @@ import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
-import { chunkReload } from "./shell/freshReload";
+import { answers, bootReload, chunkReload, ownHealthz } from "./shell/freshReload";
 import { isChunkLoadError } from "./shell/chunkLoadError";
 import { showUpdating } from "./shell/Updating";
 import { assumeRunning } from "./shell/whatsNewState";
@@ -211,7 +211,8 @@ watchResume();
  * whose storage cannot keep count of that never reloads by itself. Only when a reload loses nothing and lands somewhere:
  * words typed and not kept, a hold (`unsaved.ts`), commands not yet answered, no network to a hub elsewhere, or nothing
  * healthy at the page's own `/healthz` (its hub stopped, or restarting), and the import fails as it is, the page stays
- * to connect again, and "Update ready" offers the reload instead. Screens that come with the app
+ * to connect again, and "Update ready" offers the reload instead (until the line is open again, where nothing answering
+ * was all that held it). Screens that come with the app
  * (`screensComeWithApp`) are never reloaded for one: the same ones would load. A chunk that came and threw as it was
  * evaluated is not this: a reload would bring the same one, so its error is left to whoever asked, and said in the
  * console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
@@ -223,7 +224,7 @@ const chunkFailed = chunkReload({
   held: () => unsaved() || (status()?.waiting ?? 0) > 0 || cutOff(),
   offer: offerChunkReload,
   store: () => sessionStorage,
-  address: () => new URL("/healthz", location.origin).href,
+  address: ownHealthz,
 });
 window.addEventListener("vite:preloadError", (e) => void chunkFailed(e.payload));
 
@@ -719,30 +720,39 @@ function showBoot(): void {
 
 /**
  * The app could not start after the boot loader went up (its copy would not open, its worker would not load): the
- * page loads again, once, from what is kept; a second failure within a minute says so with a Reload, never a
- * "Connecting…" that waits for good.
+ * page loads again, once, from what is kept, when its own address answers (`bootReload`; not asked where the screens
+ * come with the app, which loads again all the same); a second failure within a minute, or nothing there to load it
+ * from, says so with a Reload, never a "Connecting…" that waits for good.
  */
-const BOOT_RELOADED = "pill.boot-reload";
+const bootAgain = bootReload({
+  bundled: () => screensComeWithApp(),
+  store: () => sessionStorage,
+  address: ownHealthz,
+  failed: sayBootFailed,
+});
 function bootFailed(e: unknown): void {
   console.error("Pill could not start", e);
-  let last = 0;
-  try {
-    last = Number(sessionStorage.getItem(BOOT_RELOADED) ?? 0);
-    if (Date.now() - last >= 60_000) {
-      sessionStorage.setItem(BOOT_RELOADED, String(Date.now()));
-      location.reload();
-      return;
-    }
-  } catch {
-    /* no session storage: said below, with no reload in a loop */
-  }
+  void bootAgain();
+}
+
+/**
+ * "Pill couldn't start", with a Reload, in place of the boot loader. Pressed, the page's own address is asked first, as
+ * above: with nothing there, this stays, and it is asked again at the next press.
+ */
+function sayBootFailed(): void {
   const root = document.getElementById("root");
   if (!root) return;
   const boot = document.createElement("div");
   boot.className = "boot now failed";
   boot.setAttribute("role", "alert");
   const again = Object.assign(document.createElement("button"), { type: "button", textContent: bootWord("reload") });
-  again.addEventListener("click", () => location.reload());
+  let asking = false;
+  again.addEventListener("click", async () => {
+    if (asking) return;
+    asking = true;
+    if (screensComeWithApp() || (await answers())) location.reload();
+    asking = false;
+  });
   boot.append(Object.assign(document.createElement("b"), { textContent: bootWord("failed") }), again);
   root.replaceChildren(boot);
 }
