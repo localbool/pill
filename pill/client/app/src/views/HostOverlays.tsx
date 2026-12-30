@@ -196,6 +196,7 @@ export function makeOverlays(at?: MenuAt): Overlays {
     for (const l of lines) l === "-" ? out.push([]) : out[out.length - 1]!.push(l);
     return out;
   };
+  const menuGroups = () => groups(menuOf()?.lines ?? []);
 
   /**
    * Holds the menu just opened inside the frame, before it is first painted: its size is known only once it is drawn.
@@ -333,8 +334,8 @@ export function makeOverlays(at?: MenuAt): Overlays {
     view: () => (
       <>
         <Sheet open={!!menuOf()} title={t("views.change.choose")} onClose={dismiss} class="vw-sheet vw-ov-menu">
-          <div role="group" aria-label={t("views.change.choices")}>
-            <For each={groups(menuOf()?.lines ?? [])}>
+          <div role="group" aria-label={t("views.change.choices")} data-grouped={menuGroups().length > 1 ? "" : undefined}>
+            <For each={menuGroups()}>
               {(items, n) => (
                 <ul class="u-list vw-ledger" style={n() ? { "margin-top": "8px", "padding-top": "8px", "border-top": "1px solid var(--u-rule)" } : undefined}>
                   <For each={items}>

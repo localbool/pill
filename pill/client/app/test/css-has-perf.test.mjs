@@ -190,14 +190,17 @@ export function rules(css) {
 }
 
 /**
- * The frame `:has()` rules kept, by sheet and selector, each with why: a View's page that ends in a filling split
- * (sidebar-pages/kit.css): its `html` is the View's own iframe's, never the app's document, so nothing the app appends
- * re-tests it (held below: the app never loads kit.css as a sheet). The app's own frame has none: once one was asked of
- * it, Blink asks it again at every change under it, though the rule holds no more (the phone's dock, a Terminal's rows).
+ * The frame `:has()` rules kept, by sheet and selector, each with why: a View's page that ends in a filling split on a
+ * desk, or shows a workbench's detail on a phone (sidebar-pages/kit.css). Either way its `html` is the View's own
+ * iframe's, never the app's document, so nothing the app appends re-tests it (held below: the app never loads kit.css as
+ * a sheet). The app's own frame has none: once one was asked of it, Blink asks it again at every change under it, though
+ * the rule holds no more (the phone's dock, a Terminal's rows).
  */
 const ALLOW = new Map([
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack]))", "a View's own iframe, not the app's document"],
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack])) body", "a View's own iframe, not the app's document"],
+  ['sidebar-pages/kit.css  html[data-frame="phone"]:has(.u-wb > .u-split[data-show="detail"])', "a View's own iframe, not the app's document"],
+  ['sidebar-pages/kit.css  html[data-frame="phone"]:has(.u-wb > .u-split[data-show="detail"]) body', "a View's own iframe, not the app's document"],
 ]);
 
 function scan() {
@@ -416,6 +419,14 @@ test("an outcome's open row (`data-cur`) is its button's aria-current, the same 
   assert.ok(row, "the row and its button");
   assert.equal(row[1].replace(/ \? ""/, " ?"), row[2].replace(/ \? "true"/, " ?"), "one condition for both");
   assert.equal((oc.match(/aria-current=/g) ?? []).length, 1, "the row's button is the one aria-current here");
+});
+
+test("a View's menu sheet says it is in groups (`data-grouped`) exactly when it draws more than one .vw-ledger", () => {
+  // Was `[role="group"]:has(> .vw-ledger + .vw-ledger)`: one .vw-ledger a group, and nothing else in the box.
+  const host = src("views/HostOverlays.tsx");
+  assert.match(host, /const menuGroups = \(\) => groups\(menuOf\(\)\?\.lines \?\? \[\]\);/);
+  assert.match(host, /<div role="group" [^>]*?data-grouped=\{menuGroups\(\)\.length > 1 \? "" : undefined\}>\s*<For each=\{menuGroups\(\)\}>\s*\{\(items, n\) => \(\s*<ul class="u-list vw-ledger"[\s\S]*?<\/ul>\s*\)\}\s*<\/For>\s*<\/div>/);
+  assert.match(src("design/views.css"), /\n\.vw-ov-menu \[role="group"\]\[data-grouped\] \.vw-ledger > li \+ li \{\n {2}border-top: 0;\n\}/);
 });
 
 test("a sheet says it is filtered (`data-has-filter`) exactly when some header cell is `has-filter`", () => {

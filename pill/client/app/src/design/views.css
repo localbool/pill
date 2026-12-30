@@ -234,7 +234,7 @@ button.vw-lrow.danger {
   display: contents;
 }
 /* Where a menu is in groups, the lines between them are the only ones. */
-.vw-ov-menu [role="group"]:has(> .vw-ledger + .vw-ledger) .vw-ledger > li + li {
+.vw-ov-menu [role="group"][data-grouped] .vw-ledger > li + li {
   border-top: 0;
 }
 .vw-ov-menu .vw-le > .u-ic {
