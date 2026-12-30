@@ -90,6 +90,46 @@ test("what a View asked of each is kept, and driven as a person would", async ()
   assert.deepEqual([ui.splitButtons.length, ui.checksLedgers.length, ui.agentActivities[0].destroyed, ui.patchViewers[0].wentTo], [1, 1, true, "src/a.rs"]);
 });
 
+test("a tab that is not there cannot be pressed, and tells the View nothing", async () => {
+  const { ui, doc } = await runBundle(
+    page(`
+      const el = (id) => document.getElementById(id);
+      pill.ui.tabs(document.body, { label: "Detail", tabs: [{ id: "one", label: "One", panel: el("a") }, { id: "two", label: "Two", panel: el("b") }], active: "two", onChange: (id) => { document.body.setAttribute("data-tab", id); } });
+    `),
+    {},
+  );
+  const [tabs] = ui.tabs;
+  assert.throws(() => tabs.pick("tow"), /no tab "tow" in the tabs "Detail"/);
+  assert.deepEqual([tabs.active, doc.body.getAttribute("data-tab")], ["two", null]);
+  assert.deepEqual(["a", "b"].map((id) => doc.getElementById(id).hidden), [true, false], "the panels stay as they were");
+});
+
+test("tabs put a panel back as the kit does: once no tab holds it, and all of them as they are destroyed", async () => {
+  // The stand-in, then the kit's own tabs, over the same panels: `b` hidden by the View's own markup.
+  const steps = async (tabsOf) => {
+    const { doc, win } = await runBundle(`<main class="u-page"><div id="bar"></div><div id="a"></div><div id="b" hidden></div><div id="c"></div></main><script></script>`, {});
+    const el = (id) => doc.getElementById(id);
+    const hidden = () => ["a", "b", "c"].map((id) => el(id).hidden);
+    const all = ["a", "b", "c"].map((id) => ({ id, label: id, panel: el(id) }));
+    const seen = [hidden()];
+    const h = tabsOf(win)(el("bar"), { label: "Detail", tabs: all, active: "b" });
+    seen.push(hidden());
+    h.update({ tabs: all.slice(0, 2) });
+    seen.push(hidden());
+    h.destroy();
+    seen.push(hidden());
+    return seen;
+  };
+  const mine = await steps((win) => win.pill.ui.tabs);
+  assert.deepEqual(mine, [
+    [false, true, false],
+    [true, false, true],
+    [true, false, false],
+    [false, true, false],
+  ]);
+  assert.deepEqual(await steps(() => kit.tabs), mine, "and the kit's own say the same");
+});
+
 test("menu takes what the app takes, refuses what it refuses, and keeps what it was asked", async () => {
   // The app's own side, given the same menus.
   const got = [];

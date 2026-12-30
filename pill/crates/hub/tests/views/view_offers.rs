@@ -246,6 +246,7 @@ async fn a_committed_framing_earns_one_card_once_and_previewing_it_makes_nothing
     assert_eq!((previewed["ok"].as_bool(), previewed["state"].as_str(), previewed["cas_rev"].as_u64()), (Some(true), Some("active"), Some(1)), "{previewed}");
     let bundle = read(&mut w.ana, "view_offer.preview_bundle", json!({ "template_id": "finance.budget" }));
     assert_eq!((bundle["template_id"].as_str(), bundle["template_version"].as_str(), bundle["layout"].as_str()), (Some("finance.budget"), Some("1.0.0"), Some("wide")));
+    assert_eq!(bundle["kit"], 2, "the kit its html is made with");
     assert!(bundle["html"].as_str().unwrap().contains("pill.ready()") && bundle["sample_json"].as_str().unwrap().contains("Sample row"), "{bundle}");
     assert_eq!(views_in(&w.hub).await, before, "a preview makes no View");
     assert!(read_refused(&mut w.ana, "view_offer.preview_bundle", json!({ "template_id": "finance.nothing" })).contains("no stock View"));
@@ -583,6 +584,36 @@ async fn a_kit_3_version_is_offered_only_by_a_hub_that_offers_kit_3() {
             assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": kept, "expected_version": before.version }))["code"], "invalid");
             assert_eq!(page_row(&w.hub, &kept).await, before);
         }
+    }
+}
+
+/// A template made with kit 3 earns a card only on a hub that offers kit 3,
+/// and one shown before is let go when read on a hub that does not. Its
+/// preview says which kit its bundle is made with on either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kit_3_template_earns_a_card_only_on_a_hub_that_offers_kit_3() {
+    for (name, features, offered) in [("view-offers-card-kit-2", "-views_kit_3", false), ("view-offers-card-kit-3", "views_kit_3", true)] {
+        let mut w = world_with(name, Some(features)).await;
+        let scope = project(&w.household);
+        // A kit 2 template earns its card on either hub.
+        let shown = card(&evaluate(&mut w.ana, scope.clone(), "creation_or_ideation", None, budget_said()));
+
+        // The same template, now shipped in kit 3.
+        let budget = template("finance.budget", "Budget", "wallet", StockViewScope::Project);
+        let three: &'static [StockViewSpec] = Box::leak(vec![StockViewSpec { template_version: "2.0.0", kit: 3, ..budget }].into_boxed_slice());
+        w.hub.way.view_offers().register_stock_registry(three);
+        let now = current(&mut w.ana, scope.clone());
+        let hers = evaluate(&mut w.bea, scope.clone(), "creation_or_ideation", None, budget_said());
+        if offered {
+            assert_eq!(card(&now), shown);
+            assert_eq!(card(&hers)["template_version"], "2.0.0");
+        } else {
+            assert_eq!(quiet(&now), "template_gone");
+            assert_eq!(quiet(&hers), "no_fit");
+        }
+
+        let bundle = read(&mut w.ana, "view_offer.preview_bundle", json!({ "template_id": "finance.budget" }));
+        assert_eq!((bundle["template_version"].as_str(), bundle["kit"].as_u64()), (Some("2.0.0"), Some(3)));
     }
 }
 

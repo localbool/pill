@@ -133,6 +133,13 @@ class Elem extends Node {
     this.append(n);
     return n;
   }
+  insertBefore(n, at) {
+    if (!at) return this.appendChild(n);
+    const i = this.childNodes.indexOf(at);
+    if (i < 0) throw new Error("insertBefore: not a child of this element");
+    this.append(n, ...this.childNodes.slice(i).filter((c) => c !== n));
+    return n;
+  }
   prepend(...nodes) {
     const rest = this.childNodes.slice();
     this.childNodes = [];
@@ -328,7 +335,8 @@ function agoAt(at, now) {
 /**
  * Kit 3's helpers (`Ui3` in `src/sidebar-pages/ui.ts`) as stand-ins: options the kit refuses are refused in its words;
  * the rest is kept as `opts`, each `update` merged in, for a test to read and to call (`opts.onSelect("a")`) as a person
- * would. Nothing is drawn, but for the panels `tabs` shows and hides (`active`: the tab chosen; `pick(id)` chooses one).
+ * would. Nothing is drawn, but for the panels `tabs` shows and hides (`active`: the tab chosen; `pick(id)` presses one of
+ * its tabs), each put back as it was once a tab no longer holds it or the tabs are destroyed.
  * `groupedList` keeps the `groups` it was last given; `select(id)` presses one of their rows.
  */
 function kit3StandIns(ui, clock) {
@@ -356,9 +364,22 @@ function kit3StandIns(ui, clock) {
     })),
     tabs: handle(ui.tabs, "tabs", "tabs", (h) => {
       const has = (id) => h.opts.tabs.some((t) => t.id === id);
+      /** Each panel held, and whether it was hidden before. */
+      const panels = new Map();
+      const letGo = (p) => {
+        p.hidden = panels.get(p);
+        panels.delete(p);
+      };
       const show = (id) => {
         h.active = has(id) ? id : (h.opts.tabs[0]?.id ?? null);
-        for (const t of h.opts.tabs) if (t.panel) t.panel.hidden = t.id !== h.active;
+        const held = new Set();
+        for (const { id: tab, panel } of h.opts.tabs) {
+          if (!panel) continue;
+          held.add(panel);
+          if (!panels.has(panel)) panels.set(panel, panel.hidden);
+          panel.hidden = tab !== h.active;
+        }
+        for (const p of [...panels.keys()]) if (!held.has(p)) letGo(p);
       };
       show(h.opts.active);
       return {
@@ -367,9 +388,14 @@ function kit3StandIns(ui, clock) {
           show(next.active ?? h.active);
         },
         pick(id) {
+          if (!has(id)) throw new Error(`no tab ${JSON.stringify(id)} in the tabs "${h.opts.label}"`);
           const other = id !== h.active;
           show(id);
           if (other) h.opts.onChange?.(id);
+        },
+        destroy() {
+          h.destroyed = true;
+          for (const p of [...panels.keys()]) letGo(p);
         },
       };
     }),

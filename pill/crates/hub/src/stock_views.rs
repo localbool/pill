@@ -180,9 +180,9 @@ impl StockViewSpec {
 /// [`StockViewSpec::upgrade`]): checked and staged as any publish
 /// ([`crate::sidebar_pages::stage`]: this release's registry, its exact
 /// contracts, a kit this hub offers, a sidebar its template is for, a new
-/// View's or an upgraded one's), taken by the record as the hub's, then its bundle written to
-/// disk, so the sweep keeps it while a version names it. The record
-/// refuses `Actor::Hub` nowhere here, unlike the way in
+/// View's or an upgraded one's), taken by the record as the hub's, then its
+/// bundle written to disk, so the sweep keeps it while a version names it.
+/// The record refuses `Actor::Hub` nowhere here, unlike the way in
 /// (`way_in::apply_now_unboxed`), which takes no hub command.
 ///
 /// Taken, it runs the one hook every command does
