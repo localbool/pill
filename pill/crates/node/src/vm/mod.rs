@@ -6401,7 +6401,8 @@ mod share_tests {
     }
 
     /// Nor is it done with one whose shell would not go, which says that it is isolated once
-    /// who is kept in is lost: that is asked for again.
+    /// who is kept in is lost: that is asked for again. Nor is it kept in again for that shell,
+    /// as a node starts that finds who is kept in lost.
     #[cfg(unix)]
     #[test]
     fn a_removed_thread_whose_shell_would_not_go_is_owed_still() {
@@ -6410,16 +6411,22 @@ mod share_tests {
         let node = manager(&w);
         kept_in(&w, "thr_a");
         shell_of(&w, "thr_a", "vm-gone");
-        let at = w.data.join("vm").join(SHIMS).join("thr_a");
-        let writable = |mode| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        let shims = w.data.join("vm").join(SHIMS);
+        let at = shims.join("thr_a");
+        // (Of them all: its own is opened up as it goes.)
+        let writable = |mode| std::fs::set_permissions(&shims, std::fs::Permissions::from_mode(mode)).unwrap();
         writable(0o500);
-        if std::fs::write(at.join("probe"), "").is_ok() {
+        if std::fs::write(shims.join("probe"), "").is_ok() {
             eprintln!("not looked at: root writes there all the same");
             return;
         }
         node.removed("thr_a");
-        assert_eq!((node.has_mark("thr_a"), at.join(SHIM).exists()), (false, true), "the premise");
+        assert_eq!((node.has_mark("thr_a"), at.exists()), (false, true), "the premise");
         assert_eq!((node.owed.threads(), owed::Owed::load(&w.data).threads()), (vec!["thr_a".to_owned()], vec!["thr_a".to_owned()]));
+        std::fs::remove_dir_all(w.data.join("vm").join(KEPT_IN)).unwrap();
+        let node = manager(&w);
+        assert_eq!((node.has_mark("thr_a"), at.exists()), (false, true));
+        assert_eq!(node.owed.threads(), ["thr_a"]);
         writable(0o700);
         node.remove_leftovers();
         assert!(!at.exists() && !w.data.join("vm-owed.json").exists());
@@ -6571,6 +6578,7 @@ mod share_tests {
             node.remove_leftovers();
             assert_eq!((node.owed.threads(), owed::Owed::load(&w.data).threads()), (vec!["thr_a".to_owned()], vec!["thr_a".to_owned()]), "{away_first} {restarted}");
             assert!(elsewhere.join("thr_a").exists());
+            assert!(node.shim_at("thr_a").unwrap().exists(), "all there may be to say so: {away_first} {restarted}");
             swap(false);
             assert!(node.has_mark("thr_a"), "the premise");
             node.remove_leftovers();
@@ -6656,7 +6664,7 @@ mod share_tests {
                 assert_eq!(std::fs::read_to_string(all.join("thr_a").join(sessions::CODEX).join("s.jsonl")).unwrap(), "vm-b");
             } else {
                 node.remove_leftovers();
-                assert!(!there()[1]);
+                assert_eq!(there(), [true, false], "the earlier one is asked for as often, from then on");
                 (1..SESSIONS_TRIES).for_each(|_| node.remove_leftovers());
             }
             assert_eq!(there(), [false, false], "{ends}");
@@ -6687,6 +6695,32 @@ mod share_tests {
             node.remove_leftovers();
             assert!(!node.sessions_at("thr_a").unwrap().exists() && !w.data.join("vm-owed.json").exists(), "{removed}");
         }
+    }
+
+    /// An earlier VM than its thread's last goes as the node starts, though what is owed does
+    /// not read then: that its thread is kept in still asks nothing of that.
+    #[cfg(unix)]
+    #[test]
+    fn an_earlier_vm_goes_though_what_is_owed_is_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = World::new();
+        left(&w, "vm-a", "thr_a", 1);
+        has(&w, "vm-a", sessions::CODEX, "vm-a");
+        shell_of(&w, "thr_a", "vm-last");
+        owed::Owed::load(&w.data).owe_thread("thr_b");
+        let at = w.data.join("vm-owed.json");
+        let readable = |mode| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        readable(0o000);
+        if std::fs::read(&at).is_ok() {
+            eprintln!("not looked at: root reads it all the same");
+            return;
+        }
+        let node = manager(&w);
+        assert!(node.id_for("thr_a").is_none() && node.has_mark("thr_a"));
+        assert!(!image::instances_dir(&w.data).join("vm-a").exists());
+        assert!(node.sessions_at("thr_a").unwrap().join(sessions::CODEX).join("s.jsonl").exists());
+        readable(0o600);
+        assert_eq!(owed::Owed::load(&w.data).threads(), ["thr_b"]);
     }
 
     /// A VM that was to go, and was loaded for that did not read as the node started, is its
