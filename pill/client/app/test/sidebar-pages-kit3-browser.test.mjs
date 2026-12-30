@@ -10,10 +10,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchBrowser } from "./playwright-launch.mjs";
+import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +22,9 @@ const { PALETTES } = await load("appearance/palettes");
 const { FACES, faceRule } = await load("views/fonts");
 /** The faces a View's frame has in the app, for a test that measures words. */
 const FONTS = FACES.map((f) => faceRule(f.family, f.weight, readFileSync(resolve(HERE, "../public", `.${f.file}`)).toString("base64"), f.unicodeRange)).join("");
+/** Every built-in View's own page, as it ships: `<niche>/<slug>` to its html. */
+const STOCK = resolve(HERE, "../../../crates/hub/stock_views");
+const stockViews = () => new Map(readdirSync(STOCK).sort().flatMap((n) => readdirSync(resolve(STOCK, n)).sort().map((s) => [`${n}/${s}`, readFileSync(resolve(STOCK, n, s, "index.html"), "utf8")])));
 const paletteOf = (id) => PALETTES.find((p) => p.id === id);
 
 async function bundle() {
@@ -89,14 +92,20 @@ const PHONE = { mode: "dark", frame: "phone", pointer: "coarse", safeB: 34, kb: 
 
 /**
  * Mounts a View whose body is `html` and whose script is `script` (with `$` for an id), and answers its page and frame.
+ * With `script` null the View is whole as it is, its own names and `pill.ready()` its own.
+ * `scale` is the pixels of a screen's CSS pixel, as the screen itself has them. Chromium stands text on a screen's own pixels but on whole
+ * CSS ones where Playwright only emulates the scale, so there it is a browser of its own; WebKit's is the same either way.
  * Everything a View adds to the window, the document or a clock is counted from before its script runs (`held()`; what Playwright adds as it presses is left out).
  */
-async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {}, fonts = "" } = {}) {
-  const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: theme.pointer === "coarse", ...context });
-  t.after(() => ctx.close());
+async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {}, fonts = "", scale = 0 } = {}) {
+  const real = scale && BROWSER === "chromium" ? await launchBrowser({ flags: [`--force-device-scale-factor=${scale}`, `--window-size=${Math.max(width, 500)},${height + 160}`] }) : null;
+  const ctx = await (real ?? browser).newContext({ viewport: real ? null : { width, height }, hasTouch: theme.pointer === "coarse", ...(scale && !real ? { deviceScaleFactor: scale } : {}), ...context });
+  t.after(() => (real ?? ctx).close());
   const page = await ctx.newPage();
   await page.goto(base);
   await page.waitForFunction(() => window.hostReady === true);
+  if (real) await page.addStyleTag({ content: `iframe { width: ${width}px !important; height: ${height}px !important; }` });
+  if (scale) assert.equal(await page.evaluate(() => devicePixelRatio), scale);
   const count = `<script>
     window.__held = { on: new Map(), timers: new Set() };
     for (const [name, on] of [["window", window], ["document", document]]) {
@@ -112,7 +121,7 @@ async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, heig
     }
     window.held = () => ({ on: [...__held.on].filter(([k, n]) => n !== 0 && !/__playwright|:(?:mouse|pointer|touch|click|auxclick|dblclick|contextmenu)[a-z]*:true$/.test(k)), timers: __held.timers.size });
   </script>`;
-  await page.evaluate(([h, th, k, f]) => window.mount(h, th, k, f), [`${count}${html}<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`, theme, kit, fonts]);
+  await page.evaluate(([h, th, k, f]) => window.mount(h, th, k, f), [`${count}${html}${script === null ? "" : `<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`}`, theme, kit, fonts]);
   await page.waitForFunction(() => window.rec.ready === 1 || window.rec.faults.length > 0, null, { timeout: 10_000 });
   assert.deepEqual(await page.evaluate(() => [window.rec.faults, window.rec.errors]), [[], []]);
   const frame = await (await page.$("iframe")).contentFrame();
@@ -924,6 +933,101 @@ test("`‹` and `›` are Pill's chevron on a button and at a row's end, and quo
   const said = JSON.stringify(at);
   for (const k of ["back", "end", "chev"]) assert.ok(at[k].chevron < 50 && at[k].quotation > 1000 && Math.abs(at[k].wider) <= 0.01, `${k}: ${said}`);
   for (const k of ["prose", "title"]) assert.ok(at[k].quotation < 50 && at[k].chevron > 1000, `${k}: ${said}`);
+});
+
+test("a button pressed is a tone past the same button pointed at under every built-in View's own styles too; one that is off is not", async (t) => {
+  const views = [...stockViews()].map(([name, html]) => ({ name, css: html.match(/<style>([\s\S]*?)<\/style>/)[1], cls: html.match(/<main class="([^"]+)"/)[1] }));
+  assert.equal(views.length, 56);
+  // Two controls some of those Views style by a name of their own, then the kit's kinds. (Findings' `.fx-attn-a > .soft` is
+  // not here: its hover is the press tone already.)
+  const KINDS = { quiet: "quiet", state: "quiet ob-state", soft: "soft", danger: "danger", pri: "pri" };
+  const one = (id, c, more = "") => `<button class="u-btn ${c}" id="${id}" ${more}>State</button>`;
+  const row = (at) => Object.entries(KINDS).map(([k, c]) => one(`${at}-${k}`, c)).join("");
+  const page = `<style id="own"></style><main id="v"><div style="position:fixed;inset:0;z-index:99"><div>${row("page")}<span class="ct-nb">${one("nudge", "quiet")}</span>${one("off", "quiet", 'aria-disabled="true"')}</div><div class="u-panel">${row("panel")}</div></div></main><style>*{transition:none!important}</style>`;
+  const ids = ["nudge", ...["page", "panel"].flatMap((at) => Object.keys(KINDS).map((k) => `${at}-${k}`))];
+  for (const [mode, theme, context] of [["dark", DESK, {}], ["light", { ...DESK, mode: "light" }, {}], ["High Contrast", DESK, { forcedColors: "active" }]]) {
+    const v = await view(t, page, "", { theme, context, kit: 2 });
+    /** A button's tone once it is in the state asked for. */
+    const tone = (id, state) => v.run(async ([i, s]) => {
+      const b = document.getElementById(i);
+      for (let n = 0; n < 60 && !(b.matches(":hover") && b.matches(":active") === (s === "press")); n++) await new Promise((ok) => setTimeout(ok, 16));
+      return b.matches(":hover") && b.matches(":active") === (s === "press") ? getComputedStyle(b).backgroundColor : `never in ${s}`;
+    }, [id, state]);
+    const bad = [];
+    for (const { name, css, cls } of views) {
+      const at = await v.run(([c, k, all]) => {
+        document.getElementById("own").textContent = c;
+        document.getElementById("v").className = k;
+        return Object.fromEntries(all.map((i) => { const r = document.getElementById(i).getBoundingClientRect(); return [i, [r.left + r.width / 2, r.top + r.height / 2]]; }));
+      }, [css, cls, [...ids, "off"]]);
+      for (const id of [...ids, "off"]) {
+        await v.page.mouse.move(...at[id]);
+        const hover = await tone(id, "hover");
+        await v.page.mouse.down();
+        const press = await tone(id, "press");
+        await v.page.mouse.up();
+        if (/never/.test(hover + press) || (press === hover) !== (id === "off")) bad.push(`${name} ${id}: ${hover} then ${press}`);
+      }
+    }
+    assert.deepEqual(bad, [], mode);
+  }
+});
+
+test("a row's end chevron is on the row's middle in the six built-in Views that lifted a quotation mark there, and no row's height moves", async (t) => {
+  const views = stockViews();
+  const SIX = ["software_devops/incident_room", "software_devops/release_readiness", "software_devops/service_catalog", "product_management/journey_map", "product_management/feedback_themes", "product_management/research_evidence"];
+  // Three more have the same sign and never lifted it.
+  const SALES = ["sales/deal_room", "sales/objections", "sales/pipeline"];
+  const TABLET = { ...DESK, pointer: "coarse" };
+  // As wide as the app gives a View beside its sidebar on a tablet, and as a phone does, each at its screen's own scale.
+  for (const [device, theme, width, height, scale] of [["tablet", TABLET, 509, 1138, 2], ["phone", PHONE, 390, 740, 3]]) {
+    const offs = [];
+    for (const name of [...SIX, ...SALES]) {
+      const who = `${name}, ${device}`;
+      const v = await view(t, views.get(name), null, { theme, width, height, kit: 2, fonts: FONTS, scale });
+      await v.run(() => document.fonts.ready.then(() => true));
+      await wait(300);
+      const rows = await v.run((plain) => {
+        const signs = [...document.querySelectorAll(":is(.sv-chev, .jm-chev, .ft-chev, .re-chev)")].filter((e) => e.getClientRects().length);
+        const all = signs.map((e) => [e, e.closest("[data-id]")]);
+        const tall = () => all.map(([, r]) => r.getBoundingClientRect().height);
+        const now = tall();
+        // What those Views ask for themselves, put back for a moment.
+        for (const e of signs) e.style.cssText = e.matches(".sv-chev") ? `padding: 0 0 ${plain ? 0 : 4}px` : "margin-top: -4px";
+        const lifted = tall();
+        for (const e of signs) e.style.cssText = "";
+        const seen = all.map(([e, r]) => ({ c: e.getBoundingClientRect(), r: r.getBoundingClientRect(), top: r.contains(document.elementFromPoint(e.getBoundingClientRect().x + 2, r.getBoundingClientRect().top + 2)) && r.contains(document.elementFromPoint(e.getBoundingClientRect().x + 2, r.getBoundingClientRect().bottom - 2)) }));
+        return { now, lifted, at: seen.filter((x) => x.top).slice(0, 5).map(({ c, r }) => ({ x: c.left, w: c.width, y: r.top, h: r.height })) };
+      }, SALES.includes(name));
+      assert.ok(rows.at.length >= 2, `${who}: ${JSON.stringify(rows)}`);
+      assert.deepEqual(rows.now, rows.lifted, `${who}: a row's height`);
+      for (const r of rows.at) {
+        // What is drawn, not its box: the middle of the ink in the strip of the row the sign stands in.
+        const clip = { x: Math.floor(r.x), y: Math.ceil(r.y), width: Math.ceil(r.w) + 1, height: Math.floor(r.y + r.h) - Math.ceil(r.y) };
+        const png = (await v.page.screenshot({ clip })).toString("base64");
+        const ink = await v.app(async (b64) => {
+          const i = new Image();
+          i.src = `data:image/png;base64,${b64}`;
+          await i.decode();
+          const c = Object.assign(document.createElement("canvas"), { width: i.width, height: i.height }), g = c.getContext("2d");
+          g.drawImage(i, 0, 0);
+          const d = g.getImageData(0, 0, i.width, i.height).data;
+          let sum = 0, at = 0;
+          for (let y = 0; y < i.height; y++) for (let x = 0; x < i.width; x++) { const k = 4 * (y * i.width + x), n = Math.abs(d[k] - d[0]) + Math.abs(d[k + 1] - d[1]) + Math.abs(d[k + 2] - d[2]); if (n > 24) { sum += n; at += n * (y + 0.5); } }
+          return { sum, y: at / sum / i.height };
+        }, png);
+        const off = clip.y + ink.y * clip.height - (r.y + r.h / 2);
+        // Half a pixel, read to a twentieth.
+        assert.ok(ink.sum > 0 && Math.abs(off) <= 0.55, `${who}: ${off.toFixed(2)}px off the middle ${JSON.stringify({ r, clip, ink })}`);
+        offs.push(off);
+      }
+    }
+    // Each row starts a fifth of a pixel further on than the last, and rounds by it: up to five rows of a View are read, so
+    // together they say whether the sign itself is high or low. Chromium and WebKit stand this line half a pixel apart. With
+    // the sign between them they read about 0.3 low and 0.2 high; nearer to either, the other is about 0.5 off.
+    const mean = offs.reduce((a, b) => a + b, 0) / offs.length;
+    assert.ok(Math.abs(mean) <= 0.4, `${device}: ${mean.toFixed(2)}px off the middle over ${offs.length} rows: ${offs.map((o) => o.toFixed(2)).join(" ")}`);
+  }
 });
 
 test("a composer in a panel has no box of its own, at rest, pointed at or in focus; one outside it, and kit 2's, keep theirs", async (t) => {
