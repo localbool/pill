@@ -8504,7 +8504,7 @@ fn sign_in_ended_as(state: pill_proto::ProfileAuthState) -> bool {
 /// to be found, signed out, by a thread that would have it.
 fn access_were_it_good(store: &SqliteStore, row: &Thread, connections: &[IntegrationConnectionRow], profile: &IntegrationProfileRow, runtime: &EffectiveRuntime, now: Millis) -> Result<Option<pill_proto::EffectiveIntegrationAccess>, StoreError> {
     let good = [IntegrationProfileRow { auth_state: pill_proto::ProfileAuthState::Ok, ..profile.clone() }];
-    let (policies, thread_grants) = (store.all::<pill_proto::IntegrationAccessPolicy>()?, store.integration_grants_of(&row.id)?);
+    let (policies, thread_grants) = (store.integration_policies_of(&profile.integration_id)?, store.integration_grants_of(&row.id)?);
     let view = pill_proto::IntegrationAccessView { connections, profiles: &good, policies: &policies, thread_grants: &thread_grants };
     let reaching = crate::reach::reaching_any(store, row)?;
     Ok(pill_proto::resolve_integration_access(&view, &pill_proto::IntegrationWork::thread(&reaching, row, Some(runtime)), &profile.integration_id, Some(&profile.id), now))
@@ -8515,10 +8515,10 @@ fn access_were_it_good(store: &SqliteStore, row: &Thread, connections: &[Integra
 /// given them, so a `stdio_mcp` run its host could not plan is left out;
 /// a call's check needs no run planned (its host was sent one, or not).
 ///
-/// Each integration's connection and profiles are read alone
-/// ([`enabled_rows_of`]): one whose own do not read is given to no thread,
-/// said in the hub's log, and keeps no other from being. Any other error is
-/// the whole's.
+/// Each integration's connection and profiles ([`enabled_rows_of`]), and what
+/// each place may use of it, are read alone: one whose own do not read is
+/// given to no thread, none of its profiles either, said in the hub's log,
+/// and keeps no other from being. Any other error is the whole's.
 #[allow(clippy::too_many_arguments)]
 fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &EffectiveRuntime, node: Option<&NodeId>, in_place: bool, resolving: bool) -> Result<Vec<BridgedServer>, StoreError> {
     let mut out: Vec<BridgedServer> = Vec::new();
@@ -8537,10 +8537,20 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
         for profile in candidates {
             let ended = profile.filter(|profile| sign_in_found_ended(profile));
             let access = match ended {
-                Some(profile) => access_were_it_good(store, row, std::slice::from_ref(&connection), profile, runtime, bridge.now)?,
-                None => pill_record::resolve_integration_access_for_thread(store, &row.id, &connection.integration_id, profile.map(|p| &p.id), Some(runtime), bridge.now)?,
+                Some(profile) => access_were_it_good(store, row, std::slice::from_ref(&connection), profile, runtime, bridge.now),
+                None => pill_record::resolve_integration_access_for_thread(store, &row.id, &connection.integration_id, profile.map(|p| &p.id), Some(runtime), bridge.now),
             };
-            let Some(access) = access else { continue };
+            let access = match access {
+                Ok(Some(access)) => access,
+                Ok(None) => continue,
+                // None of its profiles, those worked out before this one too.
+                Err(err) if is_unreadable_row_error(&err) => {
+                    eprintln!("pill-hub: {}'s MCP server is not given to thread {}, as what it may use of it could not be read: {err}", entry.name(), row.id);
+                    usable.clear();
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
             let own_tier = profile.map_or(CapabilityTier::Admin, |p| p.capability_tier);
             // The machine that runs it: a `stdio_mcp` server's host; a hosted
             // one is called by the hub, never by the caller's machine.
@@ -20405,6 +20415,9 @@ mod tests {
     /// The tables an integration's own rows are in.
     const OWN_ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
 
+    /// The table what each place may use of an integration is in.
+    const ACCESS_ROWS: &str = "r_integration_access";
+
     /// The body of the one row of `integration` in `table` made no JSON, or
     /// (`mended`) what it was.
     fn spoil(record: &std::path::Path, table: &str, integration: &str, mended: bool) {
@@ -20494,13 +20507,30 @@ mod tests {
             hub.push_catalogs(Some(&node), true).await;
             assert_eq!(catalogs_told(&mut sent), [["exa"]], "{table}: answered again");
         }
+
+        // Nor is what a place may use of it, read for a profile signed in and
+        // for one whose sign-in ended.
+        apply("a-1", serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "home" }, "integration_id": "exa", "all_profiles": true, "max_capability_tier": "read_only" } })).await;
+        let Output::Created { row: profile } = apply("pa-1", serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": "exa", "name": "Work", "slug": "work", "capability_tier": "read_only" } })).await else { panic!("no profile") };
+        let given = || bridged(&fresh, &hub.bridge(), &row, &runtime, None, false, false);
+        for state in [pill_proto::ProfileAuthState::Ok, pill_proto::ProfileAuthState::Expired] {
+            let checked = pill_proto::IntegrationProfileChecked::found(profile.id.parse().unwrap(), state, None);
+            record.hub(format!("found-{state:?}"), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            assert_eq!(given().unwrap().len(), 1, "{state:?}: the premise");
+            raw.execute_batch(&format!("ALTER TABLE {ACCESS_ROWS} RENAME TO its_away")).unwrap();
+            let refused = given();
+            assert!(matches!(&refused, Err(err @ StoreError::Sql(_)) if !is_unreadable_row_error(err)), "{state:?}: {refused:?}");
+            raw.execute_batch(&format!("ALTER TABLE its_away RENAME TO {ACCESS_ROWS}")).unwrap();
+            assert_eq!(given().unwrap().len(), 1, "{state:?}: answered again");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A thread is given its Integrations' MCP servers past another
-    /// integration, a program or an MCP server, whose profile or connection
-    /// does not read; of one whose own does not, none, and the rest all the
-    /// same. Read again, it is given them all.
+    /// integration, a program or an MCP server, whose profile, connection or
+    /// policy does not read; of one whose own does not, none, and the rest all
+    /// the same. Read again, it is given them all. So it is of those whose
+    /// sign-in ended, found signed out.
     #[tokio::test]
     async fn a_thread_is_given_its_servers_past_an_integration_whose_rows_do_not_read() {
         use pill_proto::{Actor, Command, Envelope, Output};
@@ -20541,11 +20571,22 @@ mod tests {
         assert_eq!(given().await.unwrap(), SERVERS, "the premise: in name order");
 
         let path = dir.join("record.db");
-        for table in OWN_ROWS {
+        let whole = |table: &'static str| {
+            let record = record.clone();
+            async move {
+                record
+                    .read(move |store| match table {
+                        ACCESS_ROWS => store.all::<pill_proto::IntegrationAccessPolicy>().map(|rows| rows.len()),
+                        "r_integration_profile" => store.all::<IntegrationProfileRow>().map(|rows| rows.len()),
+                        _ => store.all::<IntegrationConnectionRow>().map(|rows| rows.len()),
+                    })
+                    .await
+            }
+        };
+        for table in OWN_ROWS.into_iter().chain([ACCESS_ROWS]) {
             for integration in ["github", "exa", "notion", "perplexity"] {
                 spoil(&path, table, integration, false);
-                let unread = record.read(move |store| if table == OWN_ROWS[0] { store.all::<IntegrationProfileRow>().map(|rows| rows.len()) } else { store.all::<IntegrationConnectionRow>().map(|rows| rows.len()) }).await;
-                assert!(unread.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
+                assert!(whole(table).await.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
                 let rest: Vec<&str> = SERVERS.into_iter().filter(|of| *of != integration).collect();
                 assert_eq!(given().await.unwrap(), rest, "{integration}'s {table}");
                 // Its access alone, as every use of an integration is resolved.
@@ -20569,6 +20610,23 @@ mod tests {
                 spoil(&path, table, integration, true);
                 assert_eq!(given().await.unwrap(), SERVERS, "{integration}'s {table}: read again");
             }
+        }
+
+        // Each one's sign-in ended: worked out as it would be were it good.
+        for (integration, profile) in &ids {
+            let checked = pill_proto::IntegrationProfileChecked::found(profile.clone(), pill_proto::ProfileAuthState::Expired, None);
+            record.hub(format!("ended-{integration}"), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+        }
+        let (bridge, of, at) = (hub.bridge(), row.clone(), runtime.clone());
+        assert!(record.read(move |store| bridged_for(store, &bridge, &of, &at, None, false)).await.unwrap().is_empty(), "the premise: none is signed in");
+        assert_eq!(given().await.unwrap(), SERVERS, "the premise: each found, signed out");
+        for integration in ["github", "exa", "notion", "perplexity"] {
+            spoil(&path, ACCESS_ROWS, integration, false);
+            assert!(whole(ACCESS_ROWS).await.is_err(), "{integration}: the premise, the whole table does not read");
+            let rest: Vec<&str> = SERVERS.into_iter().filter(|of| *of != integration).collect();
+            assert_eq!(given().await.unwrap(), rest, "{integration}'s policy, sign-ins ended");
+            spoil(&path, ACCESS_ROWS, integration, true);
+            assert_eq!(given().await.unwrap(), SERVERS, "{integration}'s policy, sign-ins ended: read again");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

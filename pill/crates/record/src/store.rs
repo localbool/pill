@@ -1940,6 +1940,13 @@ impl SqliteStore {
         Ok(ctx::list::<IntegrationConnectionRow>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?.into_iter().next())
     }
 
+    /// What each place may use of `integration`, read as its profiles are
+    /// ([`SqliteStore::integration_profiles_of`]): another integration's that
+    /// does not read is no error here, and its own is.
+    pub fn integration_policies_of(&self, integration: &str) -> Result<Vec<IntegrationAccessPolicy>, StoreError> {
+        Ok(ctx::list::<IntegrationAccessPolicy>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?)
+    }
+
     /// Whether `integration` had a connection that was removed since: the
     /// marker it leaves (`gone`), never one there now. Told by the row's own
     /// columns, so one whose body does not read is told all the same.
@@ -9789,6 +9796,69 @@ mod integration_connection_tests {
 
         spoil(&store, "github", false);
         assert!(store.integration_connection_of("github").is_err(), "its own does not read");
+    }
+}
+
+#[cfg(test)]
+mod integration_policies_tests {
+    use pill_proto::{Actor, Command, Envelope, IntegrationAccessPolicy, IntegrationPlace, Output};
+
+    use super::{RecordStore, SqliteStore};
+
+    /// What each place may use of an integration is read alone: every place's
+    /// there now, none taken back since, and none of another integration's,
+    /// which is no error where it does not read. Its own that does not is one.
+    #[test]
+    fn an_integrations_policies_are_read_past_all_but_its_own() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = Actor::Member { member: store.init("A workspace", "Its owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut tell = |store: &mut SqliteStore, name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c-{sent}"), owner.clone(), command), 1_000).unwrap().output
+        };
+        let mut project = |store: &mut SqliteStore, name: &str| match tell(store, "project.create", serde_json::json!({ "name": name })) {
+            Output::Created { row } => IntegrationPlace::Project { project: row.id.parse().unwrap() },
+            other => panic!("{other:?}"),
+        };
+        let (atlas, borealis) = (project(&mut store, "Atlas"), project(&mut store, "Borealis"));
+        for integration in ["github", "linear"] {
+            tell(&mut store, "integration.connect", serde_json::json!({ "integration_id": integration }));
+        }
+        let mut give = |store: &mut SqliteStore, place: &IntegrationPlace, integration: &str, all: bool| {
+            tell(store, "integration.set_access", serde_json::json!({ "place": place, "integration_id": integration, "all_profiles": all, "max_capability_tier": "read_only" }));
+        };
+        for place in [&IntegrationPlace::Home, &atlas, &borealis] {
+            give(&mut store, place, "github", true);
+        }
+        give(&mut store, &atlas, "linear", true);
+        give(&mut store, &borealis, "github", false);
+        let places = |store: &SqliteStore, integration: &str| {
+            let policies = store.integration_policies_of(integration).unwrap();
+            assert!(policies.iter().all(|policy| policy.integration_id == integration), "{policies:?}");
+            let mut places: Vec<IntegrationPlace> = policies.into_iter().map(|policy| policy.place).collect();
+            places.sort();
+            places
+        };
+        let mut githubs = vec![IntegrationPlace::Home, atlas.clone()];
+        githubs.sort();
+        assert_eq!(places(&store, "github"), githubs, "not the one taken back");
+        assert_eq!(places(&store, "linear"), [atlas]);
+        assert!(places(&store, "notion").is_empty(), "given nowhere");
+
+        let spoil = |store: &SqliteStore, integration: &str, place: &str| {
+            let sql = "UPDATE r_integration_access SET body = '~' || body WHERE integration_id = ?1 AND place = ?2 AND gone = 0";
+            assert_eq!(store.conn.execute(sql, [integration, place]).unwrap(), 1, "{integration} at {place}");
+        };
+        let linears = store.integration_policies_of("linear").unwrap().remove(0).place;
+        spoil(&store, "linear", &linears.key());
+        assert!(store.all::<IntegrationAccessPolicy>().is_err(), "the premise: another's does not read");
+        assert_eq!(places(&store, "github"), githubs);
+        assert!(store.integration_policies_of("linear").is_err(), "its own does not read");
+
+        spoil(&store, "github", &IntegrationPlace::Home.key());
+        assert!(store.integration_policies_of("github").is_err(), "one of its own does not read");
     }
 }
 

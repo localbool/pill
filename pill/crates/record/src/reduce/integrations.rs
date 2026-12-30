@@ -2457,18 +2457,20 @@ impl ReachLookup for StoreLook<'_> {
     }
 }
 
-/// What a store holds of an integration: its connection and profiles, read
-/// alone, so another integration's that does not read is no error here; and
-/// the Allow once grants of `thread`, or, for a place alone, of every one.
+/// What a store holds of an integration: its connection, its profiles and
+/// what each place may use of it, read alone, so another integration's that
+/// does not read is no error here; and the Allow once grants of `thread`. For
+/// a place alone, none are read: a grant is a thread's, and gives a place
+/// nothing (`resolve_integration_access`).
 fn held_in(store: &SqliteStore, thread: Option<&ThreadId>, integration_id: &str) -> Result<Held, StoreError> {
     let grants = match thread {
         Some(thread) => store.integration_grants_of(thread)?,
-        None => store.all::<IntegrationThreadGrant>()?,
+        None => Vec::new(),
     };
     Ok(Held {
         connections: store.integration_connection_of(integration_id)?.into_iter().collect(),
         profiles: store.integration_profiles_of(integration_id)?,
-        policies: store.all::<IntegrationAccessPolicy>()?.into_iter().filter(|p| p.integration_id == integration_id).collect(),
+        policies: store.integration_policies_of(integration_id)?,
         grants: grants.into_iter().filter(|g| g.integration_id == integration_id).collect(),
     })
 }

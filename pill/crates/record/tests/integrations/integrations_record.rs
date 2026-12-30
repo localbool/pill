@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{integration_given_level_for_thread, resolve_integration_access_for_place, resolve_integration_access_for_thread, verify_schema, RecordStore, SqliteStore, INTEGRATION_ACCESS_REQUEST_REFUSED};
+use pill_record::{integration_given_level_for_thread, resolve_integration_access_for_place, resolve_integration_access_for_place_at, resolve_integration_access_for_thread, verify_schema, RecordStore, SqliteStore, INTEGRATION_ACCESS_REQUEST_REFUSED};
 
 const DAY: Millis = 24 * 60 * 60 * 1_000;
 
@@ -508,6 +508,66 @@ fn the_whole_integration_covers_profiles_added_later_each_at_the_lower_tier() {
     w.ok(w.member(), set_access(&place, "notion", None, &[(&work, CapabilityTier::ReadOnly)]));
     assert!(access(&w, &place, None, "notion", Some(&personal)).is_none());
     assert_eq!(access(&w, &place, None, "notion", Some(&work)).unwrap().via, IntegrationAccessVia::NamedProfile);
+}
+
+// ------------------------------------------------- rows that do not read
+
+/// What a place, and a thread of it, may use of an integration is told past
+/// another integration's policy that does not read; a place's, past an Allow
+/// once grant that does not either, which gives a place nothing. A policy of
+/// the integration's own that does not read is an error for each.
+#[test]
+fn an_integrations_access_is_told_past_rows_that_have_no_say_in_it() {
+    use CapabilityTier::ReadOnly;
+    let dir = folder("access-past");
+    let path = dir.join("record.db");
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let studio = node(&mut w, "Mac Studio", 1);
+    let atlas = w.project("Atlas");
+    let place = project_place(&atlas);
+    let (thread, sibling) = (w.thread(Some(&atlas), "Fix the retries"), w.thread(Some(&atlas), "Another task"));
+    let mut profiles = Vec::new();
+    for integration in ["github", "notion"] {
+        connect(&mut w, integration, Some(&studio));
+        profiles.push(profile(&mut w, integration, "Work", None, CapabilityTier::Standard));
+        w.ok(w.member(), set_access(&place, integration, Some(ReadOnly), &[]));
+    }
+    let work = profiles.remove(0);
+    // Allow once, of the same integration, to another thread.
+    let request: IntegrationRequestId = made(&w.hub(ask_for(&sibling, "github", Some(&work), CapabilityTier::Standard)).unwrap());
+    w.ok(w.member(), answer(&request, IntegrationAccessDecision::AllowOnce));
+
+    let on = EffectiveRuntime::Node { node: studio };
+    // The place's, the place's at a runtime, the thread's, and the level the
+    // thread was given: none where the store does not read.
+    let told = || {
+        let level = |access: Result<Option<EffectiveIntegrationAccess>, _>| access.ok().map(|access| access.map(|access| access.capability_tier));
+        [
+            level(resolve_integration_access_for_place(&w.store, &place, "github", Some(&work), w.now)),
+            level(resolve_integration_access_for_place_at(&w.store, &place, "github", Some(&work), &on, w.now)),
+            level(resolve_integration_access_for_thread(&w.store, &thread, "github", Some(&work), Some(&on), w.now)),
+            integration_given_level_for_thread(&w.store, &thread, "github", Some(&work), Some(&on), w.now).ok(),
+        ]
+    };
+    let all = [Some(Some(ReadOnly)); 4];
+    assert_eq!(told(), all, "the premise");
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let spoil = |table: &str, integration: &str| {
+        let sql = format!("UPDATE {table} SET body = '~' || body WHERE integration_id = ?1 AND gone = 0");
+        assert_eq!(raw.execute(&sql, [integration]).unwrap(), 1, "{integration}'s {table}");
+    };
+    spoil("r_integration_access", "notion");
+    assert!(w.store.all::<IntegrationAccessPolicy>().is_err(), "the premise: another's does not read");
+    assert_eq!(told(), all, "past another integration's policy");
+
+    spoil("r_integration_thread_grant", "github");
+    assert!(w.store.all::<IntegrationThreadGrant>().is_err(), "the premise: a grant does not read");
+    assert_eq!(told(), all, "past another thread's grant");
+
+    spoil("r_integration_access", "github");
+    assert_eq!(told(), [None; 4], "its own policy");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ----------------------------------------------------------- Allow once
