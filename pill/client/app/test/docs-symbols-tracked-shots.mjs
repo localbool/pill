@@ -6,17 +6,23 @@
 //   - `all`: what was struck where it stood, its symbols too, before what was put in for it; each in its author's colour.
 //   - `chosen` (Desktop): a struck symbol pressed, and the card it opens.
 //   - `simple`, `clean` (Desktop): no struck symbol in either.
-//   - `moved`, `contrast` (Desktop, Light): the strikes as a move's double line, and under a high-contrast theme.
+//   - `dimmed` (Desktop, Dark): the page dimmed, as Dim paper in the file's menu has it.
+//   - `moved` (Desktop): a passage moved in the file, struck where it was and put in where it went, and the card it opens.
+//   - `contrast` (Desktop, Light): under a high-contrast theme.
 //
 // Checked beside each (`docs-symbols-tracked-facts.json`): the page's text holds nothing struck and no symbol, each mark
-// has its author's colour, a struck symbol has the struck words' own colour, one line at one height runs through all
-// that was struck together (read off the pixels; two for a move, and still there under a high-contrast theme), no
-// sideways scroll. Exits 1 on any fault.
+// has its author's colour, a struck symbol has the struck words' own colour, the line through a symbol (or under one put
+// in) stands on the very pixel rows of the line through the words beside it (two for a move, and still there under a
+// high-contrast theme), no sideways scroll. The rows are read on two files: the checklist, and one set in Calibri, whose
+// line stands lower, with the face the app ships for it. A screen's scale is its browser's from its launch, so another
+// (`scale`: 1, 3) is a run of its own, which reads the rows on each device in Light and takes no pictures. Exits 1 on any
+// fault.
 //
-//   CHROME=… node test/docs-symbols-tracked-shots.mjs <folder>
+//   CHROME=… node test/docs-symbols-tracked-shots.mjs <folder> [scale]
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { cmd, registerKept, rows } from "./deliverables-seed.mjs";
 import { apart, pngPixels } from "./docs-paper-selection-probe.mjs";
@@ -25,10 +31,14 @@ import { docxOf, para, section } from "./docx-fixture.mjs";
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const out = resolve(process.argv[2] ?? "docs-symbols-tracked-shots");
+const SCALE = Number(process.argv[3] ?? 2);
+const PICTURES = SCALE === 2;
 mkdirSync(out, { recursive: true });
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const MAIN = "section.dlv:not([data-placement=inline])";
 const DOC = `${MAIN} .dlv-office-doc`;
+/** The file's menu, where Dim paper is. */
+const MORE = `${MAIN} [data-does=more]`;
 const DEVICES = [
   { name: "desktop", width: 1440, height: 900, touch: false, mobile: false },
   { name: "tablet", width: 834, height: 1194, touch: true, mobile: false },
@@ -37,7 +47,7 @@ const DEVICES = [
 const MAYA = "Maya Haddad";
 const DANIEL = "Daniel Okafor";
 
-const look = ({ size = 22, color, bold } = {}) => `<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos" w:cs="Aptos"/>${bold ? "<w:b/>" : ""}${color ? `<w:color w:val="${color}"/>` : ""}<w:sz w:val="${size}"/>`;
+const look = ({ size = 22, color, bold, font = "Aptos" } = {}) => `<w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="${font}"/>${bold ? "<w:b/>" : ""}${color ? `<w:color w:val="${color}"/>` : ""}<w:sz w:val="${size}"/>`;
 const say = (t, o) => `<w:r><w:rPr>${look(o)}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`;
 const gone = (t, o) => `<w:r><w:rPr>${look(o)}</w:rPr><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
 const sym = (font, char, o) => `<w:r><w:rPr>${look(o)}</w:rPr><w:sym w:font="${font}" w:char="${char}"/></w:r>`;
@@ -68,10 +78,26 @@ const LINES = [
   [line(say("Runs on "), del(MAYA, LOGO), say(" and "), ins(DANIEL, LOGO)), "Runs on  and ", [[MAYA, true, ""], [DANIEL, false, ""]]],
   [line(del(DANIEL, sym("Webdings", "F059", { size: 36 }) + sym("Wingdings", "F0AB", { size: 36 }))), "", [[DANIEL, true, "\u{1F394}\u2605"]]],
 ];
+/** A passage moved, by its ends' own marks: Word pairs the two by the name, and each is a Move. */
+const moved = (tag, name, inner) => `<w:${tag}RangeStart w:id="${++id}" w:author="${MAYA}" w:date="2026-12-14T09:30:00Z" w:name="${name}"/>${change(tag)(MAYA, inner)}<w:${tag}RangeEnd w:id="${id - 1}"/>`;
+const CALIBRI = { font: "Calibri" };
+/** Its words, none with a stroke below the line, where an underline is broken. */
+const MOVED = TICK + say(" contract sent to ", CALIBRI) + LOGO + say(" for review", CALIBRI);
+/** A second file, in Calibri: a passage moved with its symbols, a symbol among words struck and among words put in. */
+const NOTES = [
+  line(say("Handover notes", { ...CALIBRI, size: 40, bold: true })),
+  line(say("Before launch: ", CALIBRI), moved("moveFrom", "move1", MOVED), say(" and support is staffed.", CALIBRI)),
+  line(say("After launch: ", CALIBRI), moved("moveTo", "move1", MOVED), say(" within a week.", CALIBRI)),
+  line(say("Backups: ", CALIBRI), del(DANIEL, TICK + gone(" tested ", CALIBRI) + CROSS + gone(" restored", CALIBRI)), say(" daily", CALIBRI)),
+  line(say("Owner: ", CALIBRI), ins(DANIEL, LOGO + say(" main team", CALIBRI)), say(" from Monday", CALIBRI)),
+  line(del(MAYA, sym("Wingdings", "F0AB", { size: 52 }) + gone(" Pilot", { ...CALIBRI, size: 52 }))),
+];
+const HANDOVER = docxOf(NOTES.join("") + section(11906, 16838), Buffer.alloc(0));
+const CALIBRI_FACE = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/deliverables/office/fonts/CelebornCF-Regular.ttf")).toString("base64");
 const FILE = docxOf([...LINES.map(([x]) => x), TABLE, line(say("Signed off."))].join("") + section(11906, 16838), Buffer.alloc(0));
 
 process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}"), PILL_HUB_FEATURES: "docx_track_changes_ui" });
-const app = await openApp({ width: 1440, height: 900, hover: true });
+const app = await openApp({ width: 1440, height: 900, hover: true, scale: SCALE });
 const facts = [];
 const faults = [];
 try {
@@ -81,6 +107,7 @@ try {
   const thread = rows(app.hub, "thread").find((t) => t.title === title)?.id;
   const until = (expr, ms = 30_000) => app.until(expr, ms);
   const shot = async (name, said) => {
+    if (!PICTURES) return;
     await app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`).catch(() => {});
     await sleep(400);
     const { data } = await app.send("Page.captureScreenshot", { format: "png" });
@@ -111,27 +138,71 @@ try {
   })()`;
 
   /**
-   * The rows of `sel` that are its author's colour from side to side, as shares of its height from the top: where the
-   * line through it is seen. None where the line steps from the words to a symbol, or is lost on a solid one. A line
-   * under it stands past 0.6.
+   * Each tracked symbol in `sel` and the words of its own change on its line: the pixel rows that are the change's colour
+   * from side to side (`ink`, else its line's own, as `dim` leaves it), counted from one top. The line through a symbol is
+   * the one through its words where the two are the same rows; none where it is lost on a solid symbol, or falls short.
    */
-  const lineOf = async (sel, as) => {
-    const at = await app.run(`(() => { const e = document.querySelector(${J(sel)}); const b = e.getBoundingClientRect(); const c = getComputedStyle(e).textDecorationColor.match(/\\d+/g).map(Number); return { x: b.left, y: b.top - 14, width: b.width, height: b.height + 28, ink: c.slice(0, 3) }; })()`);
-    const { ink: own, ...clip } = at;
-    const ink = as ?? own;
-    const { data } = await app.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
-    const px = pngPixels(Buffer.from(data, "base64"));
-    const rows = [];
-    for (let y = 0; y < px.h; y++) {
-      let hit = 0;
-      for (let x = 3; x < px.w - 3; x++) if (apart(px.rgb(x, y), ink) < 40) hit++;
-      if (hit / (px.w - 6) > 0.97) rows.push(Math.round((y / px.h) * 1000) / 1000);
+  const linesOf = async (sel, { ink: as, dim = 1 } = {}) => {
+    const at = await app.run(`(() => {
+      const root = document.querySelector(${J(sel)});
+      const inkOf = (e) => getComputedStyle(e).textDecorationColor.match(/[\\d.]+/g).slice(0, 3).map(Number);
+      const box = (b) => ({ x: b.left, y: b.top, width: b.width, height: b.height });
+      const marks = [...root.querySelectorAll(".dlv-rl-del,.dlv-rl-ins")].map((m) => {
+        const syms = [...m.querySelectorAll(".dlv-doc-sym")].filter((e) => m.matches(".dlv-rl-del") || e.matches(".is-unknown"));
+        const said = [...m.querySelectorAll("[data-words]")].flatMap((e) => [...e.getClientRects()]);
+        if (m.matches(".dlv-rl-ins") && !m.querySelector(".dlv-doc-sym")) { const r = document.createRange(); r.selectNodeContents(m); said.push(...r.getClientRects()); }
+        return { rev: m.dataset.rev, struck: m.matches(".dlv-rl-del"), move: m.matches(".is-move"), ink: inkOf(m), syms: syms.map((e) => ({ sym: e.dataset.sym, ...box(e.getBoundingClientRect()) })), said: said.map(box) };
+      });
+      return marks.flatMap((m) => m.syms.map((s) => {
+        const line = (b) => b.width > 6 && b.y < s.y + s.height && s.y < b.y + b.height;
+        const near = (b) => Math.min(Math.abs(b.x - s.x - s.width), Math.abs(s.x - b.x - b.width));
+        const words = marks.filter((o) => o.rev === m.rev && o.struck === m.struck).flatMap((o) => o.said).filter(line).sort((a, b) => near(a) - near(b))[0] ?? null;
+        return { sym: s.sym, struck: m.struck, move: m.move, ink: m.ink, box: box({ left: s.x, top: s.y, width: s.width, height: s.height }), words };
+      }));
+    })()`);
+    const seen = [];
+    for (const { box, words, ink: own, ...m } of at) {
+      const all = [box, ...(words ? [words] : [])];
+      const [left, top] = [Math.min(...all.map((b) => b.x)), Math.min(...all.map((b) => b.y)) - 8].map(Math.floor);
+      const clip = { x: left, y: top, width: Math.ceil(Math.max(...all.map((b) => b.x + b.width)) - left), height: Math.ceil(Math.max(...all.map((b) => b.y + b.height)) - top + 8) };
+      const { data } = await app.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
+      const px = pngPixels(Buffer.from(data, "base64"));
+      const ink = (as ?? own).map((c) => c * dim);
+      const rows = (b) => {
+        const [from, to] = [Math.ceil((b.x - left) * SCALE) + 1, Math.floor((b.x + b.width - left) * SCALE) - 1];
+        return [...Array(px.h).keys()].filter((y) => {
+          let hit = 0;
+          for (let x = from; x < to; x++) if (apart(px.rgb(x, y), ink) < 40) hit++;
+          return hit / (to - from) > 0.97;
+        });
+      };
+      seen.push({ ...m, rows: rows(box), words: words && rows(words), tall: px.h });
     }
-    return rows;
+    return seen;
   };
 
   /** How many lines those rows are: rows that touch are one. */
-  const linesIn = (rows) => rows.filter((y, i) => !i || y - rows[i - 1] > 0.016).length;
+  const linesIn = (rows) => rows.filter((y, i) => y - 1 !== rows[i - 1]).length;
+
+  /** Every line through, or under, a symbol in the paragraphs `blocks`, held to its words' own; `least`: how many stand by words. */
+  const heldLines = async (fault, view, blocks, least, how) => {
+    let beside = 0;
+    for (const k of blocks) {
+      for (const s of await linesOf(`${DOC} [data-block="${k}"]`, how)) {
+        const what = `${view}, line ${k}: the line ${s.struck ? "through" : "under"} ${s.sym || "a capsule"}`;
+        // A capsule put in is as black as its underline under a high-contrast theme: the underline is the last band.
+        const last = (rows) => rows.filter((y, i) => rows.slice(i).every((z, n) => z === y + n));
+        const mine = !s.struck && how?.ink ? last(s.rows) : s.rows;
+        console.log(`LINE ${SCALE}x ${what}: ${J(mine)}, its words' ${J(s.words)}`);
+        if (!mine.length) fault(`${what} is not there`);
+        if (linesIn(mine) !== (s.move ? 2 : 1)) fault(`${what} is ${linesIn(mine)} lines`);
+        if (!s.words) continue;
+        beside++;
+        if (J(mine) !== J(s.words)) fault(`${what} is on rows ${J(mine)}, its words' on ${J(s.words)}`);
+      }
+    }
+    if (beside < least) fault(`${view}: ${beside} symbols read beside their words, of ${least}`);
+  };
 
   /** How many pixels inside `sel` are bare paper: none in a change that is chosen, which its tint fills. */
   const paperIn = async (sel) => {
@@ -144,17 +215,20 @@ try {
   };
 
   for (const device of DEVICES) {
-    await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: SCALE, mobile: device.mobile });
     await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
-    for (const theme of ["dark", "light"]) {
+    for (const theme of PICTURES ? ["dark", "light"] : ["light"]) {
       const base = `docs-symbols-tracked-${device.name}-${theme}`;
       const fault = (what) => faults.push(`${base}: ${what}`);
       await app.run(`(localStorage.setItem("pill.theme", ${J(theme)}), true)`);
       await app.send("Page.reload", { ignoreCache: false });
       await sleep(500);
       await until("typeof __pill !== 'undefined' && !!document.querySelector('.col, .main') && !!__pill.the()?.status?.features");
-      const file = registerKept(app.hub, { project, thread, name: `Release checklist (${device.name} ${theme}).docx`, mime: DOCX, bytes: Buffer.from(FILE) });
-      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "deliverable", id: ${J(file)} } })`);
+      await app.run(`(async () => { const b = Uint8Array.from(atob(${J(CALIBRI_FACE)}), (c) => c.charCodeAt(0)); document.fonts.add(await new FontFace("Calibri", b).load()); return true; })()`);
+      const keep = (name, bytes) => registerKept(app.hub, { project, thread, name: `${name} (${device.name} ${theme}).docx`, mime: DOCX, bytes: Buffer.from(bytes) });
+      const open = (file) => app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "deliverable", id: ${J(file)} } })`);
+      const checklist = keep("Release checklist", FILE);
+      await open(checklist);
       await until(`document.querySelectorAll(${J(`${DOC} .dlv-rl-del .dlv-doc-sym`)}).length >= 8`).catch(() => fault("struck symbols were not drawn"));
       await until(`[...document.fonts].some((f) => /Pill Office Symbols/.test(f.family) && f.status === "loaded")`);
 
@@ -170,25 +244,61 @@ try {
       if (new Set(colours.values()).size !== 2) fault(`two people, colours ${J([...colours])}`);
       if (J(seen.cells.map((c) => c.map(([, s, d]) => [s, d]))) !== J([[[true, "\u2713"], [false, "\u{1F5F6}"]], [[true, "\u2713 with notes"]]])) fault(`the cells are marked ${J(seen.cells)}`);
       for (const s of seen.struck) if (!s.own || s.wide < 3 || Math.abs(s.line - s.wide) > 0.5) fault(`a struck symbol ${J(s)}`);
-      for (const k of [1, 2, 4, 5, 6]) {
-        const rows = await lineOf(`${DOC} [data-block="${k}"] .dlv-rl-del`);
-        console.log(`LINE ${base} ${k}: ${J(rows)}`);
-        if (!rows.length || rows[0] < 0.38 || rows.at(-1) > 0.58) fault(`line ${k}: what was struck is lined through at ${J(rows)}`);
-      }
+      await heldLines(fault, "all", [1, 2, 4, 5, 6], 4);
+      const cells = await linesOf(`${DOC} td[data-cell="2:2"]`);
+      if (cells.length !== 1 || !cells[0].words || J(cells[0].rows) !== J(cells[0].words)) fault(`the cell's symbol is lined through at ${J(cells)}`);
       if (seen.bars) fault(`${seen.bars} change bars beside changes the words show`);
       if (seen.overflowX) fault("scrolls sideways");
 
+      await open(keep("Handover notes", HANDOVER));
+      await until(`document.querySelectorAll(${J(`${DOC} :is(.dlv-rl-del,.dlv-rl-ins).is-move .dlv-doc-sym`)}).length === 4 && document.querySelector(${J(`${DOC} [data-block="5"] .dlv-rl-del .dlv-doc-sym`)})`).catch(() => fault("the moved symbols were not drawn"));
+      await sleep(400);
+      const face = await app.run(`getComputedStyle(document.querySelector(${J(`${DOC} [data-block="3"] .dlv-rl-del`)})).fontFamily`);
+      if (!/^"?Calibri/.test(face)) fault(`the second file is set in ${face}`);
+      await heldLines(fault, "Calibri", [1, 2, 3, 4, 5], 7);
+      if (device.name === "desktop" && PICTURES) {
+        await press(`${DOC} [data-block="1"] .dlv-rl-del .dlv-doc-sym`);
+        await until(`document.querySelector(".dlv-rl-card[data-on]")`).catch(() => fault("a moved symbol pressed did not open its card"));
+        await sleep(1200);
+        const cards = await app.run(`[...document.querySelectorAll(".dlv-rl-card")].map((e) => e.textContent)`);
+        await shot(`${base}-moved`, { cards });
+        if (cards.filter((c) => /Move/.test(c)).length !== 2) fault(`the moved passage's cards read ${J(cards)}`);
+      }
+      const contrast = async (view, blocks, least) => {
+        await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
+        if (view === "contrast") await shot(`${base}-contrast`, { forced: await app.run(`matchMedia("(forced-colors: active)").matches`) });
+        await heldLines(fault, view, blocks, least, { ink: [0, 0, 0] });
+        await app.send("Emulation.setEmulatedMedia", { features: [] });
+      };
+      if (theme === "light") await contrast("contrast, Calibri", [1, 2, 3, 4, 5], 7);
+      await open(checklist);
+      await until(`document.querySelectorAll(${J(`${DOC} .dlv-rl-del .dlv-doc-sym`)}).length >= 8 && document.querySelector(${J(`${DOC} [data-block="7"] td`)})`).catch(() => fault("the checklist did not open again"));
+      await sleep(400);
       if (device.name !== "desktop") continue;
+      if (theme === "light") await contrast("contrast", [1, 2, 4, 5, 6], 4);
+      if (!PICTURES) continue;
+      if (theme === "dark") {
+        const dim = async () => {
+          await press(MORE);
+          await until(`[...document.querySelectorAll("[role=menuitemcheckbox]")].some((e) => /Dim paper/.test(e.textContent))`).catch(() => fault("the menu has no Dim paper"));
+          await press("[role=menuitemcheckbox]", "Dim paper");
+          await sleep(500);
+        };
+        await dim();
+        if ((await app.run(`document.querySelector(${J(DOC)}).dataset.paper`)) !== "dim") fault("the paper was not dimmed");
+        await shot(`${base}-dimmed`, {});
+        await heldLines(fault, "dimmed", [1, 2, 4, 5, 6], 4, { dim: 0.82 });
+        await dim();
+      }
       await press(`${DOC} [data-block="2"] .dlv-rl-del .dlv-doc-sym`);
       await until(`document.querySelector(".dlv-rl-card[data-on]")?.textContent.includes("passed")`).catch(() => fault("a struck symbol pressed did not open its card"));
       await sleep(1200);
       await shot(`${base}-chosen`, { card: await app.run(`document.querySelector(".dlv-rl-card[data-on]")?.textContent ?? null`) });
       const on = `${DOC} [data-block="2"] .dlv-rl-del.is-on`;
       const bare = await paperIn(on);
-      const through = await lineOf(on);
-      console.log(`CHOSEN ${base}: ${bare} bare pixels, line ${J(through)}`);
+      console.log(`CHOSEN ${base}: ${bare} bare pixels`);
       if (bare) fault(`${bare} pixels of a chosen change are bare paper`);
-      if (!through.length || through[0] < 0.38 || through.at(-1) > 0.58) fault(`a chosen change is lined through at ${J(through)}`);
+      await heldLines(fault, "chosen", [2], 1);
       await press(`${DOC} [data-block="3"] .dlv-rl-ins .dlv-doc-sym`);
       const cardOf = await app.run(`document.querySelector(".dlv-rl-card[data-on]")?.textContent ?? ""`);
       if (theme === "dark") console.log(`CARD of a symbol put in alone: ${J(cardOf)}`);
@@ -203,30 +313,6 @@ try {
         if (left.symbols !== "\u{1F5F6} \u2713  \u2713 \u{1F5F6} \u2713" || left.marks) fault(`${view}: ${J(left)}`);
         if ((view === "Simple") !== left.bars > 0) fault(`${view}: ${left.bars} change bars`);
       }
-      await press(".dlv-rl-row [role=radio]", "All");
-      if (theme === "dark") continue;
-      /** One run of `lines` lines through all that was struck together, in `view`. */
-      const struckBy = async (view, lines, ink) => {
-        for (const k of [1, 2, 4, 5, 6]) {
-          const rows = await lineOf(`${DOC} [data-block="${k}"] .dlv-rl-del`, ink);
-          console.log(`LINE ${base} ${view} ${k}: ${J(rows)}`);
-          if (linesIn(rows) !== lines || rows[0] < 0.38 || rows.at(-1) > 0.58) fault(`${view}, line ${k}: what was struck is lined through at ${J(rows)}`);
-        }
-      };
-      const strikes = `document.querySelectorAll(${J(`${DOC} .dlv-rl-del`)})`;
-      await until(`${strikes}.length > 0`).catch(() => fault("All shows nothing struck again"));
-      await app.run(`(${strikes}.forEach((e) => e.classList.add("is-move")), true)`);
-      await shot(`${base}-moved`, { strikes: await app.run(`${strikes}.length`) });
-      await struckBy("moved", 2);
-      await app.run(`(${strikes}.forEach((e) => e.classList.remove("is-move")), true)`);
-      await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }] });
-      await shot(`${base}-contrast`, { forced: await app.run(`matchMedia("(forced-colors: active)").matches`) });
-      await struckBy("contrast", 1, [0, 0, 0]);
-      // The capsule put in is as black as its underline: two bands, or the underline is gone.
-      const under = await lineOf(`${DOC} [data-block="5"] .dlv-rl-ins`, [0, 0, 0]);
-      console.log(`UNDER ${base} contrast: ${J(under)}`);
-      if (linesIn(under) !== 2) fault(`contrast: the capsule put in is underlined at ${J(under)}`);
-      await app.send("Emulation.setEmulatedMedia", { features: [] });
     }
   }
 } catch (e) {
@@ -237,6 +323,6 @@ try {
   await app.close();
 }
 writeFileSync(join(out, "docs-symbols-tracked-facts.json"), J({ facts, faults }, null, 2));
-console.log(`docs-symbols-tracked-shots: ${facts.length} pictures, ${faults.length} faults`);
+console.log(`docs-symbols-tracked-shots at ${SCALE}x: ${facts.length} pictures, ${faults.length} faults`);
 for (const f of faults) console.log(`FAULT ${f}`);
-process.exit(faults.length || facts.length !== 14 ? 1 : 0);
+process.exit(faults.length || facts.length !== (PICTURES ? 16 : 0) ? 1 : 0);
