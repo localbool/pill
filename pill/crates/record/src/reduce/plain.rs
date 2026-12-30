@@ -1835,7 +1835,7 @@ fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> 
     let mut lines = vec![Say(match strategy.as_str() {
         "github_release" => format!("Downloads {}, checked by SHA-256", if version.is_empty() { "it".to_owned() } else { format!("version {version}") }),
         "npm" => format!("npm package {package}{}, scripts off", with("@")),
-        "uv" => format!("Python package {package}{}, with uv{}", with("=="), python.as_deref().map(|python| format!(" on Python {}", visible(python))).unwrap_or_default()),
+        "uv" => format!("Python package {package}{}, with uv", with("==")),
         "cargo" => format!("Rust crate {package}{}, with cargo", with(" ")),
         "brew_fallback" => format!("Homebrew package {package}{}", with(", version ")),
         "system_binary" if package.is_empty() => "Nothing: uses a program already on the machine".to_owned(),
@@ -1853,6 +1853,9 @@ fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> 
             other => visible(other),
         };
         lines.extend([Head(platform), Code(visible(url))]);
+    }
+    if let Some(python) = python.as_deref().filter(|python| !python.is_empty()) {
+        lines.extend([Head("Python".to_owned()), Code(visible(python))]);
     }
     if !constraints.is_empty() {
         lines.push(Head("Held to".to_owned()));

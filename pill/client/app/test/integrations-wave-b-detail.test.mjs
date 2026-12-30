@@ -1362,8 +1362,7 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.equal(W.installSays(runs.install), "Downloads version 1.4.2, checked by SHA-256");
   assert.equal(W.installSays({ strategy: "npm", package: "weatherdesk", version: "1.0.0", downloads: [], constraints: [] }), "npm package weatherdesk@1.0.0, scripts off");
   assert.equal(W.installSays({ strategy: "uv", package: "edgartools[ai]", version: "2.0", downloads: [], constraints: [] }), "Python package edgartools[ai]==2.0, with uv");
-  assert.equal(W.installSays({ strategy: "uv", package: "edgartools[ai]", version: "2.0", downloads: [], constraints: [], python: "3.13" }), "Python package edgartools[ai]==2.0, with uv on Python 3.13");
-  assert.equal(W.installSays({ strategy: "uv", package: "edgartools", downloads: [], constraints: [], python: "3.1\u202e3" }), "Python package edgartools, with uv on Python 3.1\\u{202e}3");
+  assert.equal(W.installSays({ strategy: "uv", package: "edgartools[ai]", version: "2.0", downloads: [], constraints: [], python: "3.13" }), "Python package edgartools[ai]==2.0, with uv", "the Python it pins is a line of its own");
   assert.equal(W.installSays({ strategy: "system_binary", downloads: [], constraints: [] }, "ffmpeg"), "Nothing: uses ffmpeg already on the machine");
   assert.equal(W.installSays({ strategy: "remote_mcp", downloads: [], constraints: [] }), "Nothing: the server is hosted");
   assert.equal(W.everySays({ kind: "poll", every_secs: 60 }), "Polls every 1 min");
@@ -1668,6 +1667,14 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   assert.equal(says(held), "Python package mailroom==2.0, with uvHeld tonumpy<3lxml>=5");
   assert.equal(says(all(held, "um-int-runs-k")), "Held to");
   assert.match(readFileSync(new URL("../../../crates/record/src/reduce/plain.rs", import.meta.url), "utf8"), /Head\("Held to"\.to_owned\(\)\)/);
+  // So is the Python it pins, before it: the manifest's own word, escaped once, and nothing of it where none is pinned.
+  const pinned = (install) => fact({ ...base, install: { strategy: "uv", package: "mailroom", version: "2.0", downloads: [], constraints: ["numpy<3"], ...install } }, "What it runs: Installs").v;
+  assert.equal(says(pinned({ python: "3.13" })), "Python package mailroom==2.0, with uvPython3.13Held tonumpy<3");
+  assert.deepEqual([all(pinned({ python: "3.13" }), "um-int-runs-k").map(says), all(pinned({ python: "3.13" }), "code").map(says)], [["Python", "Held to"], ["3.13", "numpy<3"]]);
+  assert.deepEqual(all(pinned({ python: "3.1\u202e3" }), "code").map(says), ["3.1\\u{202e}3", "numpy<3"]);
+  assert.equal(says(pinned({ python: "3.13", constraints: [] })), "Python package mailroom==2.0, with uvPython3.13");
+  assert.equal(says(pinned({ python: "" })), says(pinned({})));
+  assert.match(readFileSync(new URL("../../../crates/record/src/reduce/plain.rs", import.meta.url), "utf8"), /Head\("Python"\.to_owned\(\)\)/);
   const hostedPolls = { ...polls, mode: "remote_mcp", command: undefined, args: [], remote_mcp_url: "https://mcp.example.com" };
   assert.equal(says(fact(hostedPolls, "What it runs: Triggers").v), says(fact(polls, "What it runs: Triggers").v), "hosted, the same");
   assert.deepEqual(args(fact(base, "Plugin file: File", { file: "/Users/sam/x-y/pill-plugin.json" }).v), ["/", "Users/", "sam/", "x-y/", "pill-plugin.json"]);

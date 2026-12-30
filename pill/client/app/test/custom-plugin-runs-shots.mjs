@@ -29,7 +29,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { NOT_HELD, SHUT, factsMisread, linesMisread } from "./plugin-ask-world.mjs";
+import { NOT_HELD, PINNED_INSTALLS, SHUT, factsMisread, installsMisread, linesMisread } from "./plugin-ask-world.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
@@ -814,12 +814,12 @@ async function uses(app, tag, mode, conn) {
   cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: true });
 }
 
-/** What a Python package's install says, on its page and in Approve's confirm: the Python it pins, and nothing of it where none is. */
+/** What a Python package's install says, on its page and in Approve's confirm: the Python it pins on lines of its own, and nothing of it where none is. */
 async function installs(app, tag) {
-  for (const [id, slug, want] of [[PYDESK, "pinned", "Python package pydesk-cli==2.3.0, with uv on Python 3.13"], [PYDESK_PLAIN, "unpinned", "Python package pydesk-cli==2.3.0, with uv"]]) {
+  for (const [id, slug, want] of [[PYDESK, "pinned", PINNED_INSTALLS], [PYDESK_PLAIN, "unpinned", PINNED_INSTALLS.filter((l) => l !== "Python" && l !== "3.13")]]) {
     const says = async (scope, name) => {
-      const said = await app.run(`(() => { const d = [...document.querySelectorAll('${scope} .um-int-tech dt')].find((d) => d.textContent === 'Installs'); d?.scrollIntoView({ block: 'center' }); return d?.nextElementSibling?.querySelector('.um-int-runs-l')?.textContent ?? d?.nextElementSibling?.textContent ?? null; })()`);
-      if (said !== want) failed.push(`${name}-${tag}: Installs says ${said}`);
+      await app.run(`[...document.querySelectorAll('${scope} .um-int-tech dt')].find((d) => d.textContent === 'Installs')?.scrollIntoView({ block: 'center' })`);
+      for (const w of await app.run(installsMisread(`document.querySelector('${scope}')`, want))) failed.push(`${name}-${tag}: ${w}`);
       await shot(app, name, null, tag);
     };
     await settings(app, "integrations", "plugins", id);

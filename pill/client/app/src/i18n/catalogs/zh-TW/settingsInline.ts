@@ -962,7 +962,6 @@ export const settingsInline: Translated<typeof en> = {
   "pluginRuns.downloadsCheckedSha256": "下載，經 SHA-256 驗證",
   "pluginRuns.npmPackageScriptsOff": "npm 套件{pkg}{v}，不執行指令碼",
   "pluginRuns.pythonPackageUv": "Python 套件{pkg}{v}，使用 uv",
-  "pluginRuns.pythonPackageUvOn": "Python 套件{pkg}{v}，使用 uv 和 Python {python}",
   "pluginRuns.rustCrateCargo": "Rust crate {pkg}{v}，使用 cargo",
   "pluginRuns.homebrewPackage": "Homebrew 套件{pkg}{v}",
   "pluginRuns.version": "，版本{v}",

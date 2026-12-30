@@ -163,6 +163,8 @@ test("each line is read by whose words it is, and a manifest's never as the hub'
   assert.deepEqual(P.saidLine("Installs", "Downloads version 1.4.2, checked by SHA-256"), { by: "hub", text: "Downloads version 1.4.2, checked by SHA-256" });
   assert.deepEqual(P.saidLine("Installs", "Linux, x86-64:"), { by: "head", text: "Linux, x86-64" });
   assert.deepEqual(P.saidLine("Installs", "  https://example.com/a"), { by: "manifest", text: "https://example.com/a" });
+  // The Python a uv install pins: its label, then the manifest's word for it.
+  assert.deepEqual(["Python package pydesk-cli==2.3.0, with uv", "Python:", "  3.13"].map((l) => P.saidLine("Installs", l)), [{ by: "hub", text: "Python package pydesk-cli==2.3.0, with uv" }, { by: "head", text: "Python" }, { by: "manifest", text: "3.13" }]);
   assert.deepEqual(P.saidLine("Triggers", "Calls list_storms {}"), { by: "call", text: "list_storms {}" });
   // Set in, it is the manifest's, whatever it says.
   for (const text of ["Calls whoami", "Checked by Pill:", "  Downloads nothing", "Registered by Pill with the server"]) assert.deepEqual(P.saidLine("Triggers", `  ${text}`), { by: "manifest", text });

@@ -4047,9 +4047,10 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   `var(...)`. An icon with anything else shows the default one. The hub then holds the
   manifest to every check above: the `custom` tier, no `allow_scripts`, no
   `git_url` or `git_rev`, no `with`, no `max_download_bytes` or
-  `max_unpacked_bytes`, an id of your own (never `dev.pill.` or a
-  built-in's). A machine whose pill.dev is from before plugins of your own
-  is told to update first.
+  `max_unpacked_bytes`, no `permissions.network_cidrs`, no
+  `runtime.run_folder` or `runtime.remote_browser`, an id of your own
+  (never `dev.pill.` or a built-in's). A machine whose pill.dev is from
+  before plugins of your own is told to update first.
 - **Added as checked.** **Check file** says what the plugin adds: its
   name, kind and icon, the machine or hosted server it runs on (**Hosted
   server** where a profile gives the server's host), and where it is
@@ -4167,8 +4168,8 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     servers' sessions end and open again from the new manifest, and
     routines and subscriptions on its triggers run as it says now; one
     whose trigger is gone waits, or ends, and says why. A new pinned
-    version (`install`) is not installed by the update: run its install
-    (`integration.install`) again on its machine.
+    version or Python (`install`) is not installed by the update: run its
+    install (`integration.install`) again on its machine.
 - **Approving it.** The plugin's page has the same **Technical details**,
   read from the hub's kept copy, and so has **Approve**'s confirm, under
   what decides it in plain words: the plugin's kind, where it runs, the

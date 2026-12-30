@@ -59,6 +59,11 @@ export const MANIFESTS = {
     const mac = (by) => Object.fromEntries(Object.entries(by).filter(([platform]) => platform.startsWith("darwin")));
     return { ...m, install: { ...m.install, download_urls: mac(m.install.download_urls), sha256: mac(m.install.sha256) }, runtime: { ...m.runtime, command: "notedesk", os_support: ["macos"], execution_locality: "macos_node_only" }, permissions: { ...m.permissions, files: ["~/Library/Group Containers/group.com.example.notedesk", "~/Documents/Notedesk"], os_permissions: ["full_disk_access", "calendars"] } };
   })(),
+  // Only where it is asked for (`more`): a Python package uv installs, on a Python it pins.
+  pydesk: (() => {
+    const m = own("template-integration", { id: "com.example.pydesk", name: "Pydesk", summary: "Tickets and their replies, for agents and routines.", binary_name: "pydesk" });
+    return { ...m, install: { strategy: "uv", package_spec: "pydesk-cli", version: "2.3.0", python: "3.13", constraints: ["httpx>=0.27,<1"], no_auto_update: true }, runtime: { ...m.runtime, command: "pydesk" } };
+  })(),
   // Only where it is asked for (`more`): a wall of names, one that starts as a line of the manifest's would, and one that
   // says its text was cut.
   tidewatch: own("template-integration", {
@@ -160,6 +165,27 @@ export const factsMisread = (el) => `(() => {
     }
     if (edges.size > 1) wrong.push('its values start at ' + [...edges].join(', '));
   }
+  return wrong;
+})()`;
+
+/** What Pydesk's Installs says, a line each: the Python it pins between what it installs and what that is held to. */
+export const PINNED_INSTALLS = ["Python package pydesk-cli==2.3.0, with uv", "Python", "3.13", "Held to", "httpx>=0.27,<1"];
+/**
+ * What of the Installs under `el` is not `want`, every line of it from the top down; and, as drawn, what it installs on one
+ * line and each label as far under what is above it.
+ */
+export const installsMisread = (el, want) => `(() => {
+  const want = ${JSON.stringify(want)}, wrong = [];
+  const row = [...((${el})?.querySelectorAll('.um-int-tech dt') ?? [])].find((d) => d.textContent === 'Installs' && d.getClientRects().length)?.parentElement;
+  if (!row) return ['Installs: not said'];
+  const lines = [...row.querySelectorAll('.um-int-runs-l')], says = lines.map((l) => l.textContent);
+  if (JSON.stringify(says) !== JSON.stringify(want)) return ['Installs: says ' + JSON.stringify(says)];
+  const words = document.createRange();
+  words.selectNodeContents(lines[0]);
+  const tops = new Set([...words.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round((r.top + r.bottom) / 2)));
+  if (tops.size !== 1) wrong.push('Installs: what it installs is on ' + tops.size + ' lines');
+  const gaps = lines.flatMap((l, i) => (i && l.querySelector('.um-int-runs-k') ? [l.querySelector('.um-int-runs-k').getBoundingClientRect().top - lines[i - 1].getBoundingClientRect().bottom] : []));
+  if (gaps.some((g) => Math.abs(g - gaps[0]) > 0.5)) wrong.push('Installs: its labels are ' + gaps.map((g) => g.toFixed(1)).join(', ') + 'px under what is above them');
   return wrong;
 })()`;
 

@@ -964,7 +964,6 @@ export const settingsInline = english("settingsInline", {
   "pluginRuns.downloadsCheckedSha256": "Downloads it, checked by SHA-256",
   "pluginRuns.npmPackageScriptsOff": "npm package {pkg}{v}, scripts off",
   "pluginRuns.pythonPackageUv": "Python package {pkg}{v}, with uv",
-  "pluginRuns.pythonPackageUvOn": "Python package {pkg}{v}, with uv on Python {python}",
   "pluginRuns.rustCrateCargo": "Rust crate {pkg}{v}, with cargo",
   "pluginRuns.homebrewPackage": "Homebrew package {pkg}{v}",
   "pluginRuns.version": ", version {v}",
