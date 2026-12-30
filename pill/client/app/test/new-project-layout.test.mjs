@@ -24,6 +24,9 @@ async function opened(t, v, capsules) {
 
 const J = JSON.stringify;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Something to open it with: the rail's +, or the opener, whose own part of the app loads after the page. Pressed before
+// either is there, nothing opens.
+const OPENER = `!!(document.querySelector('.rail button.npr') || window.__pillNewProject)`;
 const OPEN = `(document.querySelector('.rail button.npr') ? (document.querySelector('.rail button.npr').click(), true) : (window.__pillNewProject?.open(), true))`;
 
 for (const v of VIEWS) {
@@ -34,7 +37,7 @@ for (const v of VIEWS) {
         // With motion reduced: a pal's jump and the sheet's way in play out frame by frame, and a busy machine with no GPU
         // draws less than one a second. Where they come to rest is the same; that a jump never moves a pal out of its
         // place is pillpal-click.test.mjs's to check, with motion on.
-        await at(app, { ...v, mode, hash: "", still: true, ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp` });
+        await at(app, { ...v, mode, hash: "", still: true, ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp && ${OPENER}` });
         await app.run(OPEN);
         await app.until(`${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 15_000);
         await app.run(`(() => { document.activeElement?.blur?.(); return true; })()`);
@@ -68,7 +71,7 @@ for (const v of VIEWS) {
     const app = await opened(t, v, true);
     try {
       for (const mode of ["ink", "paper"]) {
-        await at(app, { ...v, mode, hash: "", still: true, ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp && document.documentElement.hasAttribute('data-capsule')` });
+        await at(app, { ...v, mode, hash: "", still: true, ready: `typeof __pill !== 'undefined' && __pill.the().status.caughtUp && document.documentElement.hasAttribute('data-capsule') && ${OPENER}` });
         await app.run(OPEN);
         await app.until(`${SHEET}?.querySelectorAll('.np-role .nst').length === 2`, 15_000);
         const m = await app.until(atRest(CAPSULED), 20_000);
