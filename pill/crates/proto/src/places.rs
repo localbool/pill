@@ -1923,7 +1923,8 @@ pub fn heavy_jobs_rule_for(providers: &[SandboxProvider], reaching: Option<&crat
         "Heavy jobs run on {on}, never on the machine you run on. This is strict: every full build, test suite (beyond one narrow test), \
 dependency install, and Docker, container or compose run goes there. Start it there with `job_start` and `sandbox: {{}}` (`sandbox: {{folder: \"...\"}}` if outside your thread's folder) \
 then end your turn (or do other work): Pill wakes you once when it finishes, with its exit status, `output_bytes`, `next` cursor and failure tail \
-(use `job_output` only to read more of its output). Never run background `Bash(sleep ...)` timers or fixed-interval polling wakes to wait on a job. \
+(use `job_output` only to read more of its output). A folder is sent without `.git`, so `git` finds no repository in the job: \
+check out the commit you want before you start it (`PILL_JOB_GIT_*` says which it was). Never run background `Bash(sleep ...)` timers or fixed-interval polling wakes to wait on a job. \
 Do not run it here, and do not fall back to here when it is slow. Only quick commands (reading files, git, \
 one small test, a short script) stay local. If it cannot run there, stop and say why instead of running it here.{}",
         sizing_said(&heavy)
@@ -3018,6 +3019,9 @@ mod tests {
         assert!(one.contains("(`sandbox: {folder: \"...\"}` if outside your thread's folder)") && !one.contains("add `folder`"), "{one}");
         assert!(one.contains("Pill wakes you once when it finishes") && one.contains("Never run background `Bash(sleep ...)`"), "it says to wait for the wake, never to sleep-poll: {one}");
         assert!(!one.contains("wait for its result with `job_output`"), "never told to wait with `job_output`: {one}");
+        // Every project's threads are told that no `.git` is sent, what to do
+        // instead, and what names the commit in the job.
+        assert!(one.contains("A folder is sent without `.git`") && one.contains("check out the commit you want before you start it (`PILL_JOB_GIT_*` says which it was)."), "{one}");
         let two = heavy_jobs_rule(&[provider("boat.dev", true), provider("Fly", true)]).unwrap();
         assert!(two.contains("Heavy jobs run on the cloud sandbox `boat.dev` (with automatic failover to `Fly`), never on the machine"), "{two}");
         // Three or more: the first, then the rest in the order they are kept.

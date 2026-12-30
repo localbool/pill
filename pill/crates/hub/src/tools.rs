@@ -421,7 +421,9 @@ fn clean_tree(schema: &Value) -> Value {
 /// One schema without what says nothing to a model: `$schema`, `title`,
 /// `"default": null`, an empty description, a number's Rust width and
 /// `type` beside a `const` of that type; and a value that may be null
-/// (`anyOf: [X, {"type": "null"}]`, X a plain schema) as X's type or null.
+/// (`anyOf: [X, {"type": "null"}]`, X a plain schema) as X's type or null,
+/// or, where X has a shape of its own, with X's words said by the place
+/// ([`said_by_its_place`]).
 fn clean(mut schema: serde_json::Map<String, Value>) -> Value {
     schema.remove("$schema");
     schema.remove("title");
@@ -458,6 +460,7 @@ fn clean(mut schema: serde_json::Map<String, Value>) -> Value {
             }
             break;
         }
+        said_by_its_place(&mut schema, keyword);
     }
     let empty = |value: &Value| match value {
         Value::String(text) => text.is_empty(),
@@ -510,7 +513,8 @@ fn words_of(schema: &serde_json::Map<String, Value>, keyword: &str) -> Option<Ve
 /// after the place's own description, as `` `word`: what it says `` each,
 /// within [`FIELD_DESCRIPTION_CHARS`]. Else the options stay as they are,
 /// each with its own words. Run on a compacted schema, every schema in it
-/// (its definitions too), once its descriptions are final.
+/// (its definitions too), once its descriptions are final. What an optional
+/// choice's options say is then its place's to say ([`said_by_its_place`]).
 fn words_as_enums(schema: &mut Value) {
     let Value::Object(map) = schema else { return };
     for (key, value) in map.iter_mut() {
@@ -524,6 +528,9 @@ fn words_as_enums(schema: &mut Value) {
                 other => words_as_enums(other),
             }
         }
+    }
+    for keyword in ["anyOf", "oneOf"] {
+        said_by_its_place(map, keyword);
     }
     for keyword in ["oneOf", "anyOf"] {
         let Some(words) = words_of(map, keyword) else { continue };
@@ -551,20 +558,46 @@ fn words_as_enums(schema: &mut Value) {
     }
 }
 
+/// Where the one option of two that is not `{"type": "null"}` is in `options`
+/// (either order). None for any other options.
+fn beside_null(options: &[Value]) -> Option<usize> {
+    let [a, b] = options else { return None };
+    let is_null = |v: &Value| v.as_object().is_some_and(|m| m.len() == 1 && m.get("type").and_then(Value::as_str) == Some("null"));
+    match (is_null(a), is_null(b)) {
+        (false, true) => Some(0),
+        (true, false) => Some(1),
+        _ => None,
+    }
+}
+
+/// For `anyOf: [X, {"type": "null"}]` (either order) that [`nullable`] left
+/// as it is (an optional struct: `job_start`'s `sandbox`): X's description
+/// moved to the place itself, after the place's own ([`merge_description`]).
+/// A harness that shows a field by its own `description` never reads one
+/// inside an option. Where the two do not fit [`FIELD_DESCRIPTION_CHARS`]
+/// together each stays where it is, so nothing either says is cut.
+fn said_by_its_place(schema: &mut serde_json::Map<String, Value>, keyword: &str) {
+    let Some(Value::Array(options)) = schema.get(keyword) else { return };
+    let Some(at) = beside_null(options) else { return };
+    let Some(def) = options[at].get("description").and_then(Value::as_str).filter(|def| !def.trim().is_empty()) else { return };
+    let site = schema.get("description").and_then(Value::as_str).unwrap_or_default();
+    let said = one_line(&merge_description(site, def));
+    if said.chars().count() > FIELD_DESCRIPTION_CHARS {
+        return;
+    }
+    if let Some(option) = schema.get_mut(keyword).and_then(|options| options.get_mut(at)).and_then(Value::as_object_mut) {
+        option.remove("description");
+    }
+    schema.insert("description".into(), Value::String(said));
+}
+
 /// For `anyOf: [X, {"type": "null"}]` (either order) where X is a plain
 /// schema of one type, with no enum or const that null would fall outside
 /// of and nothing the outer schema says too: X, its type made X's or
 /// null. None otherwise.
 fn nullable(schema: &serde_json::Map<String, Value>, keyword: &str) -> Option<serde_json::Map<String, Value>> {
     let Some(Value::Array(options)) = schema.get(keyword) else { return None };
-    let [a, b] = options.as_slice() else { return None };
-    let is_null = |v: &Value| v.as_object().is_some_and(|m| m.len() == 1 && m.get("type").and_then(Value::as_str) == Some("null"));
-    let other = match (is_null(a), is_null(b)) {
-        (false, true) => a,
-        (true, false) => b,
-        _ => return None,
-    };
-    let Value::Object(other) = other else { return None };
+    let Value::Object(other) = &options[beside_null(options)?] else { return None };
     let kind = other.get("type").and_then(Value::as_str)?;
     let plain = !other.contains_key("$ref") && !other.contains_key("enum") && !other.contains_key("const") && !other.keys().any(|key| SCHEMA_MAPS.contains(&key.as_str()) || SCHEMA_KEYS.contains(&key.as_str()));
     let clash = other.keys().any(|key| key != "description" && schema.contains_key(key));
@@ -929,12 +962,15 @@ fn read_description(read: &str, description: &str) -> String {
     }
 }
 
-/// A read's compacted input as its thread's tool shows it: `threads_index`
-/// shows its everyday filters alone ([`THREADS_INDEX_ADVERTISED`]), two of
-/// them as their words alone ([`THREADS_INDEX_FLATTENED`]) and `project` in
-/// one line ([`THREADS_INDEX_PROJECT_SAYS`]). Display only: what the hub reads is unchanged, a call being read by the read's own
-/// schema ([`argument_schemas`]).
-fn for_read_threads(read: &str, mut input: Value) -> Value {
+/// A read's input (`args`), compacted as its thread's tool shows it:
+/// `threads_index` shows its everyday filters alone
+/// ([`THREADS_INDEX_ADVERTISED`]), two of them as their words alone
+/// ([`THREADS_INDEX_FLATTENED`]) and `project` in one line
+/// ([`THREADS_INDEX_PROJECT_SAYS`]). Display only: what the hub reads is
+/// unchanged, a call being read by the read's own schema
+/// ([`argument_schemas`]).
+fn for_read_threads(read: &str, args: &Value) -> Value {
+    let mut input = compact_schema(args.clone());
     if read != "threads.index" {
         return input;
     }
@@ -943,7 +979,7 @@ fn for_read_threads(read: &str, mut input: Value) -> Value {
         properties.retain(|name, _| THREADS_INDEX_ADVERTISED.contains(&name.as_str()));
         for name in THREADS_INDEX_FLATTENED {
             if let Some(property) = properties.get_mut(*name) {
-                *property = words_alone(property, &defs);
+                *property = words_alone(property, &defs, args["properties"][*name].get("description"));
             }
         }
     }
@@ -957,8 +993,10 @@ fn for_read_threads(read: &str, mut input: Value) -> Value {
 
 /// A field that takes one of some words, as a string `enum` of every word
 /// it takes (each `const` or `enum` word anywhere in it, through `$ref`s to
-/// `defs`), with the field's own description and nothing each word says.
-fn words_alone(field: &Value, defs: &Value) -> Value {
+/// `defs`), with the field's own description (`own`, as written: a compacted
+/// field may say its type's too, [`said_by_its_place`]) and nothing each word
+/// or their type says.
+fn words_alone(field: &Value, defs: &Value, own: Option<&Value>) -> Value {
     fn gather(schema: &Value, defs: &Value, words: &mut Vec<Value>, seen: &mut HashSet<String>) {
         match schema {
             Value::Object(map) => {
@@ -999,8 +1037,8 @@ fn words_alone(field: &Value, defs: &Value) -> Value {
     let mut out = serde_json::Map::new();
     out.insert("type".into(), json!("string"));
     out.insert("enum".into(), Value::Array(words));
-    if let Some(said) = field.get("description").filter(|said| said.as_str().is_some_and(|said| !said.trim().is_empty())) {
-        out.insert("description".into(), said.clone());
+    if let Some(said) = own.and_then(Value::as_str).filter(|said| !said.trim().is_empty()) {
+        out.insert("description".into(), Value::String(one_line(said)));
     }
     Value::Object(out)
 }
@@ -2198,7 +2236,7 @@ fn sandbox_read_tools_from(reads: &[pill_proto::reads::ReadSpec]) -> Vec<(ToolSp
 
 /// A read as a tool.
 fn read_tool(spec: &pill_proto::reads::ReadSpec) -> (ToolSpec, &'static str) {
-    let mut input = without_own_description(for_read_threads(spec.name, compact_schema(spec.args.clone())));
+    let mut input = without_own_description(for_read_threads(spec.name, &spec.args));
     say_how_integrations_are_listed(&mut input);
     let tool = ToolSpec {
         name: tool_name(spec.name),
@@ -13678,6 +13716,67 @@ pub(crate) mod tests {
         assert_eq!(merge_description(" Its own. ", "\nIts type.\n"), "Its own.\nIts type.");
     }
 
+    /// An optional field with a shape of its own (`anyOf: [X, null]`, either
+    /// order) says X's words itself, after its own, and X no longer does;
+    /// the two that do not fit together stay where they are; an optional
+    /// choice's glosses, made last, are its place's too. Compacting again
+    /// changes nothing.
+    #[test]
+    fn an_optional_shape_is_described_by_its_field() {
+        let none = json!({ "type": "null" });
+        let shape = |said: &str| json!({ "type": "object", "description": said, "properties": { "a": { "type": "string" } } });
+        let bare = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
+        let long = "word ".repeat(25);
+        let out = compact_schema(json!({
+            "type": "object",
+            "properties": {
+                "silent": { "anyOf": [shape("What it is.\n\nFor maintainers."), none] },
+                "said": { "oneOf": [none, shape("What it is.")], "description": "Its own." },
+                "again": { "anyOf": [shape("Its own."), none], "description": "Its own. And more." },
+                "wordless": { "anyOf": [bare, none], "description": "Its own." },
+                "full": { "anyOf": [shape(&long), none], "description": format!("Its own, {long}") },
+                "over": { "anyOf": [shape(&format!("Its type's, {long}")), none], "description": format!("Its own, {long}") },
+                "choice": { "anyOf": [{ "oneOf": [{ "type": "string", "const": "a", "description": "A." }, { "type": "string", "const": "b" }], "description": "Which." }, none] },
+                "either": { "anyOf": [shape("One."), shape("Other.")] }
+            }
+        }));
+        let p = &out["properties"];
+        assert_eq!(p["silent"], json!({ "anyOf": [bare, none], "description": "What it is." }));
+        assert_eq!(p["said"], json!({ "oneOf": [none, bare], "description": "Its own. What it is." }));
+        assert_eq!(p["again"], json!({ "anyOf": [bare, none], "description": "Its own. And more." }), "never said twice");
+        assert_eq!(p["wordless"], json!({ "anyOf": [bare, none], "description": "Its own." }));
+        assert_eq!(p["full"], json!({ "anyOf": [bare, none], "description": format!("Its own, {}", long.trim()) }));
+        assert_eq!(p["over"], json!({ "anyOf": [shape(&format!("Its type's, {}", long.trim())), none], "description": format!("Its own, {}", long.trim()) }), "neither is cut");
+        assert_eq!(p["choice"], json!({ "anyOf": [{ "type": "string", "enum": ["a", "b"] }, none], "description": "Which. `a`: A." }));
+        assert_eq!(p["either"], json!({ "anyOf": [shape("One."), shape("Other.")] }), "a choice of shapes is each option's to say");
+        assert_eq!(compact_schema(out.clone()), out);
+    }
+
+    /// `job_start` says that no `.git` is sent wherever a model may read of
+    /// its sandbox: the tool, its `sandbox` field itself (Codex shows no
+    /// description inside an `anyOf`) and the `folder` in it, none of them
+    /// cut.
+    #[test]
+    fn job_start_says_no_git_is_sent_wherever_it_is_read() {
+        let catalog = Catalog::build(None);
+        let job = catalog.list.iter().find(|tool| tool.name == "job_start").expect("job_start is offered");
+        let sandbox = &job.input["properties"]["sandbox"];
+        let shape = &sandbox["anyOf"][0];
+        assert!(shape.get("description").is_none(), "said once, by the field: {shape}");
+        for (at, said, most, wants) in [
+            ("the tool", &json!(job.description), TOOL_DESCRIPTION_CHARS, "no `.git`"),
+            ("`sandbox`", &sandbox["description"], FIELD_DESCRIPTION_CHARS, "no `.git`"),
+            ("`sandbox.folder`", &shape["properties"]["folder"]["description"], FIELD_DESCRIPTION_CHARS, "Omits `.git`"),
+        ] {
+            let said = said.as_str().unwrap_or_else(|| panic!("{at} has no description: {}", job.input));
+            assert!(said.contains(wants), "{at}: {said}");
+            assert!(said.chars().count() <= most && !said.contains(['…', '\n']), "{at}: {} chars: {said}", said.chars().count());
+        }
+        for said in [&sandbox["description"], &shape["properties"]["folder"]["description"]] {
+            assert!(said.as_str().unwrap().contains("PILL_JOB_GIT_*"), "{said}");
+        }
+    }
+
     /// A place that says one of its definition's keywords too keeps its
     /// `$ref`, and the definition is kept, so neither is lost.
     #[test]
@@ -16264,6 +16363,9 @@ pub(crate) mod tests {
             assert_eq!(field["type"], "string", "{name}: {field}");
             assert!(field["enum"].as_array().is_some_and(|words| !words.is_empty()), "{name}: {field}");
         }
+        // The field's own words, none of its type's.
+        assert_eq!(index.input["properties"]["status"]["description"], "Default: `all`.");
+        assert_eq!(index.input["properties"]["relation"]["description"], "Relative to the calling thread.");
         assert_eq!(index.description, THREADS_INDEX_SAYS);
         for (at, piece) in THREADS_INDEX_SAYS.split('`').enumerate() {
             if at % 2 == 1 && piece != "thread_ask_peer" {

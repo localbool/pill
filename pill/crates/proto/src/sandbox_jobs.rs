@@ -201,7 +201,7 @@ pub struct JobSandbox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
     /// A folder on the thread's machine to upload, not a path in the
-    /// sandbox. Never with `upload: false`.
+    /// sandbox. Omits `.git` (`PILL_JOB_GIT_*` set). Never with `upload: false`.
     ///
     /// Absolute or under `~`. Left out: the thread's own.
     ///
@@ -285,10 +285,10 @@ pub struct JobSandbox {
     /// GPU type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
-    /// Default true: reuse this tree, command and base's newest run if it passed, under a day ago. False if more than the folder decides it.
+    /// Default true: reuse this tree/cmd/base's newest run if a pass <24h old. False if more than the folder decides it.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// True: run even if reusable; its result is the newest.
+    /// True: run anyway; its result is newest.
     ///
     /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2766,6 +2766,9 @@ mod tests {
         for said in ["thread's machine", "upload", "not a path in the sandbox", "Never with `upload: false`"] {
             assert!(folder.contains(said), "{said:?} in {folder:?}");
         }
+        // It is where a caller names a repository, so it says itself that no
+        // `.git` goes with it, and what says where the files came from.
+        assert!(folder.contains("Omits `.git`") && folder.contains("`PILL_JOB_GIT_*`"), "{folder}");
         let upload = first("upload");
         assert!(upload.chars().count() <= 160, "{} chars: {upload}", upload.chars().count());
         assert!(upload.contains("leave out `folder`"), "{upload}");
