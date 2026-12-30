@@ -53,7 +53,7 @@
   --u-rule: color-mix(in srgb, var(--u-text) 10%, transparent); /* the one hairline: bars, panes, table rows */
   --u-button: var(--u-paper); /* a primary action's fill (`Btn kind="pri"`) */
   --u-on-button: var(--u-ink);
-  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved) */
+  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved); and in a diagram, a critical Gantt task's tint and outline and a very-high Kanban card's stripe (wiki/diagramLook.ts, owner-approved) */
   --u-shade: rgb(18 19 17 / 0.4);
   --u-scrim: color-mix(in srgb, #121311 56%, transparent);
   /* Find's matches, one tint wherever words are searched (a thread, a Wiki doc, a file): every match a tone of the
@@ -160,7 +160,7 @@ html[data-mode="paper"],
   --u-line: #d6d6d0;
   --u-button: var(--u-ink);
   --u-on-button: var(--u-paper);
-  --u-fault: #c0182a; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved) */
+  --u-fault: #c0182a; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved); and in a diagram, a critical Gantt task's tint and outline and a very-high Kanban card's stripe (wiki/diagramLook.ts, owner-approved) */
   --u-shade: rgb(18 19 17 / 0.1);
   --u-scrim: color-mix(in srgb, #121311 32%, transparent);
   /* Heavier than Dark's 18%: the same wash is a smaller step in lightness on a light surface, and a dimmed one is lost. */
@@ -185,7 +185,7 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   --u-line: var(--u-ink-3);
   --u-button: var(--u-paper);
   --u-on-button: var(--u-ink);
-  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved) */
+  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved); and in a diagram, a critical Gantt task's tint and outline and a very-high Kanban card's stripe (wiki/diagramLook.ts, owner-approved) */
   --u-shade: rgb(18 19 17 / 0.4);
   --u-scrim: color-mix(in srgb, #121311 56%, transparent);
   --u-switch-mix: 18%;
