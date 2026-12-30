@@ -172,3 +172,243 @@ fn a_parent_is_told_why_its_helper_failed_only_as_it_may_be_told() {
         assert_eq!(said.contains("SECRET"), told && why.contains("SECRET"), "{said}");
     }
 }
+
+const UNTOLD_RUN: &str = "it could not go through where it runs, which this thread is not told of";
+const UNTOLD_WATCH: &str = "it cannot run where it is to run, which this thread is not told of";
+
+/// A routine of `project` that runs when asked, or while it watches.
+fn routine(w: &mut World, project: &ProjectId, when: RoutineWhen, does: RoutineDoes) -> RoutineId {
+    let create = RoutineCreate { id: None, scope: Scope::Project { project: project.clone() }, name: "Night sweep".into(), note: String::new(), reads: None, when, does, settings: RoutineSettings::default(), gate: None };
+    made(&w.ok(w.member(), Command::RoutineCreate(create)))
+}
+
+fn turning() -> RoutineDoes {
+    RoutineDoes::Turn { text: "Look over the night.".into(), thread: None, role: None, to: RoutineTarget::SameThread, model: None, harness: None, effort: None, speed: None }
+}
+
+fn inline(content: &str) -> RoutineScript {
+    RoutineScript::Inline { interpreter: "bash".into(), content: content.into() }
+}
+
+fn run_now(w: &mut World, routine: &RoutineId) -> Routine {
+    w.pass(2 * MINUTE);
+    w.ok(w.member(), Command::RoutineRunNow(OnRoutine { routine: routine.clone() }));
+    w.store.find::<Routine>(routine.as_str()).unwrap().unwrap()
+}
+
+/// The error kept on the routine's one run.
+fn kept(w: &World, routine: &RoutineId) -> String {
+    let runs: Vec<Run> = w.store.all::<Run>().unwrap().into_iter().filter(|run| &run.routine == routine).collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    runs[0].error.clone().expect("it failed")
+}
+
+/// A routine of `project` whose turn failed for `why`.
+fn turn_fails(w: &mut World, project: &ProjectId, why: &str) {
+    let id = routine(w, project, RoutineWhen::Manual, turning());
+    let thread = run_now(w, &id).last_thread.expect("the thread it turns in");
+    fails(w, &thread, why);
+    assert_eq!(kept(w, &id), format!("its turn failed: {why}"), "the premise: kept on its run as said");
+}
+
+/// A routine of `project` whose script, pinned to `node`, failed for `why`.
+fn script_fails(w: &mut World, project: &ProjectId, node: &NodeId, why: &str) {
+    let does = RoutineDoes::Script { script: inline("make backup"), runs_on: RoutineRunsOn::Node { node: node.clone() }, timeout_ms: None, env_keys: vec![], env_secrets: Default::default(), on_error: None };
+    let id = routine(w, project, RoutineWhen::Manual, does);
+    let run = run_now(w, &id).running.expect("a run waits on its script").run;
+    w.hub(Command::HubRoutineScriptFinished(RoutineScriptFinished { run, exit_code: None, timed_out: false, duration_ms: 1_200, summary: None, error: Some(why.into()), node: None, infra: false })).unwrap();
+    assert!(kept(w, &id).contains(why), "the premise: kept on its run as said: {}", kept(w, &id));
+}
+
+/// A routine of `project` whose watcher, pinned nowhere, went down for `why`
+/// on `node`, for good (`crashed`) or to be started again.
+fn watcher_fails(w: &mut World, project: &ProjectId, node: &NodeId, why: &str, crashed: bool) {
+    let when = RoutineWhen::Watch(RoutineWatch { script: inline("tail -F app.log"), runs_on: RoutineRunsOn::ProjectDefault, debounce_ms: None, coalesce: true, env_keys: vec![], env_secrets: Default::default() });
+    let id = routine(w, project, when, turning());
+    w.hub(Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine: id.clone(), report: RoutineWatchReport::Failed { node: node.clone(), error: why.into(), parked: crashed } })).unwrap();
+    let status = w.store.find::<Routine>(id.as_str()).unwrap().unwrap().watch.unwrap().status;
+    let (RoutineWatchStatus::Crashed { last_error, .. } | RoutineWatchStatus::Backoff { last_error, .. }) = &status else { panic!("{status:?}") };
+    assert_eq!((last_error.as_str(), matches!(status, RoutineWatchStatus::Crashed { .. })), (why, crashed), "the premise: kept as said");
+}
+
+/// What the next periodic check-in of `project` opens with, and nothing told
+/// to its Hive before it. A worker's failed claim there is something to open
+/// for.
+fn digest(w: &mut World, project: &ProjectId) -> String {
+    let (worker, _) = worker(w, project);
+    fails(w, &worker, "it lost its way");
+    for thread in w.store.all::<Thread>().unwrap().into_iter().filter(|thread| thread.project.as_ref() == Some(project)) {
+        for message in &thread.queued {
+            w.ok(w.member(), Command::ThreadQueuedCancel(QueuedOne { thread: thread.id.clone(), message: message.id.clone() }));
+        }
+    }
+    assert_eq!(waiting(w, project), "", "the premise");
+    w.pass(12 * MINUTE);
+    w.tick();
+    let digest = waiting(w, project);
+    assert!(digest.contains("Night sweep") && digest.contains("Failed claims"), "{digest}");
+    digest
+}
+
+/// `machine` can run Isolated VMs.
+fn vm_ready(w: &mut World, machine: &NodeId) {
+    let report = pill_proto::vm::VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+    w.hub(Command::HubNodeVmReported(NodeVmReported { node: machine.clone(), report })).unwrap();
+}
+
+/// The digest says why a routine's run or its watcher failed as the project's
+/// Hive may be told it as the check-in opens, whatever was kept as it failed:
+/// not where the words name a machine it is not told of, though the routine
+/// runs nowhere in particular; not where it runs on a bare machine and its
+/// Hive in an Isolated VM; nor what the machine's reach no longer lets it be
+/// told. A Hive told of the machine hears why.
+#[test]
+fn a_periodic_digest_says_why_a_routine_failed_as_hive_may_be_told_it() {
+    let named = format!("{MAC} went away");
+    for what in ["turn", "watcher crashed", "watcher backing off"] {
+        for told in [true, false] {
+            let Two { mut w, launch, office, .. } = two(&format!("routine-{}-{told}", what.replace(' ', "-")));
+            let shared: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Shared Box".into(), public_key: format!("sha256:{}", "02".repeat(32)) })));
+            let project = if told { &office } else { &launch };
+            let untold = match what {
+                "turn" => {
+                    turn_fails(&mut w, project, &named);
+                    UNTOLD_RUN
+                }
+                watcher => {
+                    watcher_fails(&mut w, project, &shared, &named, watcher == "watcher crashed");
+                    UNTOLD_WATCH
+                }
+            };
+            let digest = digest(&mut w, project);
+            assert!(digest.contains(if told { &named } else { untold }), "{what}: {digest}");
+            assert_eq!(digest.contains("SECRET"), told, "{what}: {digest}");
+        }
+    }
+}
+
+#[test]
+fn a_periodic_digest_tells_a_hive_in_a_vm_nothing_of_a_routine_on_a_bare_machine() {
+    for in_vm in [false, true] {
+        let Two { mut w, office, mac, .. } = two(&format!("routine-vm-{in_vm}"));
+        if in_vm {
+            vm_ready(&mut w, &mac);
+            let hive = w.project_role(&office, ProjectRole::Hive);
+            w.ok(w.member(), command("role.update", json!({ "role": hive, "target": format!("vm:{mac}") })));
+        }
+        script_fails(&mut w, &office, &mac, FULL);
+        let digest = digest(&mut w, &office);
+        assert_eq!((digest.contains(FULL), digest.contains(UNTOLD_RUN)), (!in_vm, in_vm), "{digest}");
+    }
+}
+
+#[test]
+fn a_periodic_digest_says_nothing_of_a_machine_kept_from_its_project_since() {
+    let named = format!("{MAC} went away");
+    for what in ["turn", "watcher"] {
+        let Two { mut w, launch, office, mac, .. } = two(&format!("routine-narrowed-{what}"));
+        if what == "turn" {
+            turn_fails(&mut w, &office, &named);
+        } else {
+            watcher_fails(&mut w, &office, &mac, FULL, false);
+        }
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|place| place.node.as_ref() == Some(&mac)).expect("its place").id;
+        w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [launch] }, "threads": { "kind": "none" } }, "force": true })));
+        let digest = digest(&mut w, &office);
+        assert!(digest.contains(if what == "turn" { UNTOLD_RUN } else { UNTOLD_WATCH }), "{what}: {digest}");
+        assert!(!digest.contains("SECRET") && !digest.contains(FULL), "{what}: {digest}");
+    }
+}
+
+/// A check-in there to hear what is told may be kept in an Isolated VM of its
+/// own, though its role runs in none: it is told of no bare machine then.
+#[test]
+fn a_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
+    let Two { mut w, office, mac, path, .. } = two("check-in-vm");
+    let named = format!("{MAC} went away");
+    let (first, _) = worker(&mut w, &office);
+    let told = hive_told(&fails(&mut w, &first, &named).events, "A worker failed holding its claim");
+    assert!(told.ends_with(&format!(": {named}")), "the premise: its role is told: {told}");
+    let check_in = w.store.find::<Project>(office.as_str()).unwrap().unwrap().check_in.expect("the check-in told of it");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.target', ?1) WHERE id = ?2", [format!("vm:{mac}").as_str(), check_in.as_str()]).unwrap(), 1);
+    drop(raw);
+    let (second, _) = worker(&mut w, &office);
+    let failed = fails(&mut w, &second, &named);
+    let told = events_of(&failed.events, EventKind::HiveTold);
+    let told: Vec<&str> = told.iter().filter_map(|event| event.detail["why"].as_str()).filter(|why| why.contains(second.as_str())).collect();
+    assert!(told.len() == 1 && told[0].ends_with(&format!(": {UNTOLD}")), "{told:?}");
+    let waits: String = row(&w, &check_in).queued.iter().map(|message| message.text.as_str()).collect();
+    assert!(waits.contains(told[0]), "told to that check-in: {waits}");
+}
+
+/// A thread set to run in any sandbox ran in one of a provider its reader is
+/// not told of: why it failed is not told, though the words name nothing. Nor
+/// is it kept on a routine's run for work the provider no longer serves.
+#[test]
+fn a_turn_in_any_sandbox_is_weighed_by_the_provider_it_ran_in() {
+    let Two { mut w, launch, office, .. } = two("sandbox");
+    w.ok(w.member(), command("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/lab", "name": "SECRET Lab", "fields": {} })));
+    let lab = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    let kept_for = |w: &mut World, project: &ProjectId| {
+        w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true })));
+    };
+    kept_for(&mut w, &office);
+    w.ok(w.member(), command("project.set_target", json!({ "project": office, "target": "sandbox:auto" })));
+    // Its turn, begun in the provider's sandbox and not ended.
+    let begins = |w: &mut World, thread: &ThreadId| {
+        if row(w, thread).state != ThreadState::Running {
+            w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        }
+        let turn = row(w, thread).turn.expect("its turn");
+        w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: None, harness: None, model: None, after: None, place: None, message: None, sandbox_provider: Some(lab.clone()), sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+        let on = row(w, thread);
+        assert_eq!((on.node.as_ref(), on.target.as_ref(), on.sandbox_provider.as_ref()), (None, None, Some(&lab)), "the premise: in its sandbox, set to none by name");
+    };
+    let ends = |w: &mut World, thread: &ThreadId| {
+        let turn = row(w, thread).turn;
+        w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: HowEnded::Failed, reason: Some(FULL.into()) })).unwrap();
+    };
+    for (parents, told) in [(&launch, false), (&office, true)] {
+        let parent = w.thread(Some(parents), "Parent");
+        let mut create = new_thread(Some(&office), "Helper");
+        create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+        w.ok(w.member(), command("thread.wait_helpers", json!({ "thread": parent, "indefinite": true })));
+        begins(&mut w, &helper);
+        ends(&mut w, &helper);
+        let said: String = row(&w, &parent).queued.iter().map(|message| message.text.as_str()).collect();
+        assert!(said.contains(&format!("({helper}) failed: {}. Check its thread", if told { FULL } else { UNTOLD })), "told {told}: {said}");
+    }
+
+    let id = routine(&mut w, &office, RoutineWhen::Manual, turning());
+    let thread = run_now(&mut w, &id).last_thread.expect("the thread it turns in");
+    begins(&mut w, &thread);
+    kept_for(&mut w, &launch);
+    ends(&mut w, &thread);
+    let error = kept(&w, &id);
+    assert!(error.starts_with("its turn failed: no such sandbox provider reaches this work") && !error.contains(FULL), "{error}");
+}
+
+/// A contact's conversation is told of no place, one on no machine that
+/// serves everyone too.
+#[test]
+fn a_contacts_conversation_is_told_of_no_place() {
+    let Two { mut w, office, path, .. } = two("contact");
+    for contact in [false, true] {
+        let parent = w.thread(Some(&office), "Parent");
+        let mut create = new_thread(Some(&office), "Helper");
+        create.parent = Some(ThreadParent { thread: parent.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
+        w.ok(w.member(), command("thread.wait_helpers", json!({ "thread": parent, "indefinite": true })));
+        if contact {
+            let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD00000000000000000000ZZ", "contact_name": "A contact", "contact_tier": "trusted", "line": "iMessage" });
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?1)) WHERE id = ?2", [tag.to_string().as_str(), parent.as_str()]).unwrap(), 1);
+            assert!(row(&w, &parent).contact_conversation(), "the premise");
+        }
+        fails(&mut w, &helper, "Anywhere is full");
+        let said: String = row(&w, &parent).queued.iter().map(|message| message.text.as_str()).collect();
+        assert!(said.contains(&format!("failed: {}. Check its thread", if contact { UNTOLD } else { "Anywhere is full" })), "contact {contact}: {said}");
+    }
+}

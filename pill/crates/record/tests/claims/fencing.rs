@@ -112,7 +112,10 @@ fn only_a_stuck_verdict_with_a_reason_hands_a_task_on() {
     assert!(item.claim.is_none());
     let fenced = item.fenced.expect("the stuck run is fenced");
     assert_eq!(fenced.thread, writer);
-    assert!(fenced.why.contains("waits on nothing"));
+    // Never the verdict, which is its thread's own: other projects' threads
+    // read the item.
+    assert_eq!(fenced.why, pill_record::QUIET);
+    assert_eq!(row(&w, &writer).last_turn.unwrap().reason.as_deref(), Some("judged stuck: it waits on nothing that will come"));
     let refused = w.refused(World::agent(&writer), close(&text, None));
     assert!(refused.to_string().contains("stale run"), "{refused}");
     // Claimed again, the same thread may finish it.

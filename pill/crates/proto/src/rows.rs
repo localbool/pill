@@ -7085,6 +7085,12 @@ impl Thread {
         }
     }
 
+    /// The providers whose cloud sandboxes its turns are in: the one it lives
+    /// in, and the one its turn now is in.
+    pub fn sandbox_providers(&self) -> impl Iterator<Item = &SandboxProviderId> {
+        self.sandbox_provider.iter().chain(&self.turn_sandbox_provider)
+    }
+
     /// A contact's own conversation: the Assistant talking with someone not
     /// of the owner's tier. The owner's own assistant thread is tagged too,
     /// with the owner's tier, and is not one.

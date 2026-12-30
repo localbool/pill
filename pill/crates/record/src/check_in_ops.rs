@@ -1350,7 +1350,7 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
         // Why it failed is said to the project's Hive alone, as it may be
         // told it (`why_told`). The item and its events are read by threads
         // of other projects too: they say that it failed, and which turn.
-        let reason = why_told::last_turn(ctx, &why_told::Reader::hive(ctx, &project.id), &thread).map(|r| cut(&r, FAILURE_CHARS)).filter(|r| !r.is_empty());
+        let reason = why_told::last_turn(ctx, &why_told::Reader::check_in(ctx, &project.id), &thread).map(|r| cut(&r, FAILURE_CHARS)).filter(|r| !r.is_empty());
         let why = format!("its thread failed {} ago", span(failed_ms));
         let title = item.title.clone();
         reclaim_claim(

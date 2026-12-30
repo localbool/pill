@@ -9871,6 +9871,12 @@ fn told_check_in(ctx: &Ctx, project: &ProjectId, scope: &ReactionScope, why: &st
     Ok(scope_worker(ctx, project, scope, why)?.filter(|t| told_lines(t) < MAX_FOLDED_LINES))
 }
 
+/// The project's check-in that would hear what is told of the project now
+/// ([`tell_hive`]). None: a fresh one opens for it.
+pub(crate) fn check_in_told(ctx: &Ctx, project: &ProjectId) -> R<Option<Thread>> {
+    told_check_in(ctx, project, &ReactionScope::Project { project: project.clone() }, "")
+}
+
 /// Whether a hidden worker may still be told `why` for a turn of its own
 /// soon: not archived, not held by an ask it is blocked on, not taken over
 /// by a member talking in it, and, for an agent's question, not running a
@@ -12686,17 +12692,17 @@ fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPer
     // The project's own Hive check-in reads its own wiki: the rules page is
     // inlined. A digest that cannot be counted never stops the check-in: it
     // hears what is ready instead, as it did before digests.
-    // Why a claim's thread failed is told as the Hive may be told it. A
-    // routine's words are kept as its project's work may be told them
-    // already (`routine::said_of_program`, `targets::turn_untold`).
+    // Why a claim's thread, a routine's run or its watcher failed is told as
+    // the Hive may be told it now. By its role alone: the check-in this is
+    // told to is always a fresh one ([`open_check_in_shown`]).
     let reader = OnceCell::new();
-    let why = |wrong: crate::check_in::WentWrong<'_>| match wrong {
-        crate::check_in::WentWrong::Turn(thread) => why_told::last_turn(ctx, reader.get_or_init(|| why_told::Reader::hive(ctx, &row.id)), thread),
-        crate::check_in::WentWrong::Run(run) => run.error.clone(),
-        crate::check_in::WentWrong::Watch(routine) => match routine.watch.as_ref().map(|watch| &watch.status) {
-            Some(RoutineWatchStatus::Crashed { last_error, .. } | RoutineWatchStatus::Backoff { last_error, .. }) => Some(last_error.clone()),
-            _ => None,
-        },
+    let why = |wrong: crate::check_in::WentWrong<'_>| {
+        let reader = reader.get_or_init(|| why_told::Reader::hive(ctx, &row.id));
+        match wrong {
+            crate::check_in::WentWrong::Turn(thread) => why_told::last_turn(ctx, reader, thread),
+            crate::check_in::WentWrong::Run(run) => why_told::run(ctx, reader, run),
+            crate::check_in::WentWrong::Watch(routine) => why_told::watch(ctx, reader, routine),
+        }
     };
     Ok(match crate::check_in::digest_with_ready(ctx, row, opened.since, opened.since_at, None, Some(&gate), None, Some(&why), Some(ready), counted, true) {
         Ok(mut digest) => {
@@ -18272,7 +18278,7 @@ fn tell_failed_worker(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event
         by_mark.entry(mark).or_default().push(item);
     }
     // Why, as the project's Hive may be told it.
-    let reason = event.detail["reason"].as_str().filter(|r| !r.trim().is_empty()).map(|r| why_told::words(ctx, &why_told::Reader::hive(ctx, project), thread, r));
+    let reason = event.detail["reason"].as_str().filter(|r| !r.trim().is_empty()).map(|r| why_told::words(ctx, &why_told::Reader::check_in(ctx, project), thread, r));
     let reason = reason.map(|r| crate::check_in::cut(&r, crate::check_in_ops::FAILURE_CHARS)).filter(|r| !r.is_empty());
     for (mark, mut group) in by_mark {
         group.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));

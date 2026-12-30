@@ -22,7 +22,7 @@ use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, ExecTarget, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{stands_in, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, UNTOLD_TURN};
+use pill_record::{stands_in, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, CUT_SHORT, QUIET, UNTOLD_RUN, UNTOLD_TURN, UNTOLD_WATCH};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
@@ -4235,7 +4235,8 @@ struct Machines {
     /// what the next would. Read only with the routines.
     turns: HashMap<String, Vec<ExecTarget>>,
     /// Where each thread runs whose last turn's reason a read is to tell, by
-    /// its id ([`About::load_turn_ends`]).
+    /// its id ([`About::load_turn_ends`]), and each a claim was taken from
+    /// ([`About::load_fenced`]).
     threads: HashMap<String, Vec<ExecTarget>>,
 }
 
@@ -4284,14 +4285,20 @@ impl Machines {
         Ok(())
     }
 
-    /// Where a thread's turns run: what it runs at, whoever set it, and the
-    /// machine it lives on.
+    /// Where a thread's turns run, as the record has it (`targets::runs_at`):
+    /// what it runs at, whoever set it (a contact's conversation by its pin
+    /// alone), the machine it lives on, and the provider of the cloud sandbox
+    /// it is or lives in.
     fn runs_at(&self, store: &SqliteStore, thread: &Thread) -> Result<Vec<ExecTarget>, StoreError> {
         let project = match &thread.project {
             Some(project) => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
             None => None,
         };
-        let mut at: Vec<ExecTarget> = crate::targets::effective_of(store, thread, project.as_ref(), self.default.as_ref())?.into_iter().collect();
+        let placed = match pill_proto::targets::contact_pin(thread.assistant.as_ref(), thread.runs_at.as_ref()) {
+            Some(pin) => pin,
+            None => crate::targets::effective_of(store, thread, project.as_ref(), self.default.as_ref())?,
+        };
+        let mut at: Vec<ExecTarget> = placed.into_iter().collect();
         // A provider's sandbox it lives in is told of by its provider: that
         // node is no other thread's to be told of.
         let sandbox = |node: &pill_proto::NodeId| self.nodes.iter().find(|row| &row.id == node)?.sandbox.clone();
@@ -4299,6 +4306,7 @@ impl Machines {
             Some(provider) => ExecTarget::Sandbox { provider },
             None => ExecTarget::Node { node: node.clone() },
         }));
+        at.extend(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() }));
         Ok(at)
     }
 }
@@ -4770,10 +4778,16 @@ impl About {
     }
 
     /// What these item rows' `fenced` words are weighed by
-    /// ([`Seer::scrub_fenced`]): read only where one has any.
-    fn load_fenced<'r>(&mut self, store: &SqliteStore, mut rows: impl Iterator<Item = &'r Value>) -> Result<(), StoreError> {
-        if rows.any(|row| row["fenced"].is_object()) {
+    /// ([`Seer::scrub_fenced`]), where the thread each claim was taken from
+    /// runs too: read only where one has any.
+    fn load_fenced<'r>(&mut self, store: &SqliteStore, rows: impl Iterator<Item = &'r Value>) -> Result<(), StoreError> {
+        for fenced in rows.map(|row| &row["fenced"]).filter(|fenced| fenced.is_object()) {
             self.machines.load(store)?;
+            let Some(id) = fenced["thread"].as_str().filter(|id| !self.machines.threads.contains_key(*id)) else { continue };
+            if let Some(thread) = store.find::<Thread>(id)? {
+                let at = self.machines.runs_at(store, &thread)?;
+                self.machines.threads.insert(thread.id.to_string(), at);
+            }
         }
         Ok(())
     }
@@ -5965,6 +5979,9 @@ impl<'a> Seer<'a> {
                 if seen {
                     own_rev_told(&mut row, true);
                     redact_job_ask(&mut row);
+                    if let Some(Value::String(note)) = row.pointer_mut("/withdrawn/note") {
+                        *note = withdrawal_told(note).to_owned();
+                    }
                 }
                 if seen && behind_raw(&row) > 0 {
                     let counted = ask_counted_item(&row).map(str::to_owned).map_or(0, |item| self.behind_of(&item));
@@ -6411,10 +6428,15 @@ impl<'a> Seer<'a> {
     }
 
     /// Why another thread's claim on an item was taken back (`fenced`), as
-    /// [`UNTOLD_FENCED`] where it names what the caller is not told of, or
-    /// where that cannot be weighed ([`About::load_fenced`]). Where its last
-    /// turn failed, never why: that is told on the thread's row
-    /// ([`Seer::scrub_last_turn`]). A thread's own is told whole.
+    /// [`UNTOLD_FENCED`] where the caller does not see that thread, where the
+    /// words name what it is not told of, or where that cannot be weighed
+    /// ([`About::load_fenced`]); and, where that thread runs on what the caller
+    /// is not told of, unless the words are the hub's own that say nothing of
+    /// its turn: a hub from before kept its verdict on a quiet turn here.
+    /// Where its last turn failed, never why: that is told on the thread's row
+    /// ([`Seer::scrub_last_turn`]). A thread's own is told whole. Asked before
+    /// a thread the caller does not see is taken off the row
+    /// ([`scrub_item_threads`]).
     fn scrub_fenced(&self, row: &mut Value) {
         if self.member() {
             return;
@@ -6427,7 +6449,11 @@ impl<'a> Seer<'a> {
         if let Some(failed) = failed.map(|(ago, _)| format!("{FAILED_CLAIM}{ago}")) {
             fenced["why"] = json!(failed);
         }
-        self.told_words(fenced, "why", self.about.machines.loaded, UNTOLD_FENCED);
+        let thread = fenced["thread"].as_str().unwrap_or_default();
+        let bare = fenced["why"].as_str().is_some_and(|why| why == QUIET || why.starts_with(HUB_RECLAIMED));
+        let there = || self.about.machines.threads.get(thread).is_some_and(|at| at.iter().all(|target| self.told_target(target)));
+        let told = self.about.machines.loaded && self.thread(thread) && (bare || there());
+        self.told_words(fenced, "why", told, UNTOLD_FENCED);
     }
 
     /// The words at `key` of a row as the caller is told them: `untold` in
@@ -6451,8 +6477,15 @@ impl<'a> Seer<'a> {
         }
     }
 
+    /// Whether the caller is told of a place: of the machine it is on, where
+    /// it is on one, and by the place's own reach. A contact's conversation of
+    /// none.
     fn told_place(&self, place: &pill_proto::Place) -> bool {
-        place.node.as_ref().is_none_or(|node| self.sight.machine(node)) && self.sight.reached(&place.reach)
+        let machine = match &place.node {
+            Some(node) => self.sight.machine(node),
+            None => !self.contact_conversation(),
+        };
+        machine && self.sight.reached(&place.reach)
     }
 
     /// Whether the caller is told of the machine, the machine whose Isolated
@@ -7043,19 +7076,25 @@ impl<'a> Seer<'a> {
     }
 }
 
-/// What a thread reads in place of why a run failed, where the run was, or
-/// was to be, on a machine, at a place or with a sandbox provider it is not
-/// told of ([`Seer::scrub_failure`]).
-const UNTOLD_RUN: &str = "it could not go through where it runs, which this thread is not told of";
-/// The same of why a watcher waits, or failed ([`Seer::scrub_watch`]).
-const UNTOLD_WATCH: &str = "it cannot run where it is to run, which this thread is not told of";
-
-/// The same of why a thread's claim on an item was taken back
-/// ([`Seer::scrub_fenced`]).
+/// What a thread reads in place of why another thread's claim on an item was
+/// taken back, where that is not its to be told ([`Seer::scrub_fenced`]).
 const UNTOLD_FENCED: &str = "it was taken back over something this thread is not told of";
 /// How the hub says it took a claim back from a thread whose last turn
 /// failed; a record from before that said no reason says why after it.
 const FAILED_CLAIM: &str = "reclaimed by the hub: its thread failed ";
+/// How every claim the hub took back by itself is said to be, in words that
+/// name nothing ([`FAILED_CLAIM`]'s reason cut).
+const HUB_RECLAIMED: &str = "reclaimed by the hub: ";
+
+/// Why an ask was withdrawn, as a thread is told it: with the turn it was
+/// raised in, that alone, never why that turn was cut short, which a hub from
+/// before said after it.
+pub(crate) fn withdrawal_told(note: &str) -> &str {
+    match note.strip_prefix(CUT_SHORT) {
+        Some(why) if why.starts_with(" (") => CUT_SHORT,
+        _ => note,
+    }
+}
 
 /// Takes `key` out of a row unless it names nothing (left out, null or
 /// empty) or names an id `seen` lets the caller see: one that is not a
@@ -14874,6 +14913,137 @@ pub(crate) mod turn_reasons {
             let mut row = item.clone();
             Seer::new(&sight, &about).scrub_fenced(&mut row);
             assert_eq!(row["fenced"]["why"] == item["fenced"]["why"], whole, "{reader:?}: {row}");
+        }
+    }
+
+    /// Why a claim was taken back, kept by a hub from before as its verdict on
+    /// a quiet turn, which names nothing: told by where the thread it was
+    /// taken from runs, as that thread's own reason is. The hub's own words,
+    /// which say nothing of the turn, are told of a thread that is seen; none
+    /// of one that is not.
+    #[test]
+    fn a_taken_claims_words_are_told_by_where_its_thread_runs() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        two.run("project.set_target", json!({ "project": office, "target": format!("node:{}", two.mac) }));
+        let worker = two.thread(&office, "Worker");
+        let gone: ThreadId = "thr_01JD0000000000000000000098".parse().unwrap();
+        let idle = "reclaimed by the hub: its thread was idle 2h00m";
+        let failed = "reclaimed by the hub: its thread failed 31m00s ago";
+        let verdict = "it waits on `make` in /srv/books, which hung";
+        let raw = format!("{failed}: its disk is full");
+        for (from, why, to_outside, to_inside) in [
+            (&worker, verdict, UNTOLD_FENCED, verdict),
+            (&worker, QUIET, QUIET, QUIET),
+            (&worker, idle, idle, idle),
+            (&worker, raw.as_str(), failed, failed),
+            (&gone, verdict, UNTOLD_FENCED, UNTOLD_FENCED),
+            (&gone, idle, UNTOLD_FENCED, UNTOLD_FENCED),
+        ] {
+            let item = json!({ "fenced": { "thread": from, "epoch": 1, "why": why } });
+            let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+            about.load_fenced(&two.store, std::iter::once(&item)).unwrap();
+            for (reader, told) in [(&two.outside, to_outside), (&two.inside, to_inside)] {
+                let sight = sight_of(&two.store, two.row(reader)).unwrap();
+                let mut row = item.clone();
+                Seer::new(&sight, &about).scrub_fenced(&mut row);
+                assert_eq!(row["fenced"]["why"], told, "{why}, from {from}, to {reader}");
+            }
+        }
+    }
+
+    /// A thread set to run in any sandbox is weighed by the provider it lives
+    /// in, or its turn is in; a contact's conversation by its pin, whatever
+    /// the workspace is set to.
+    #[test]
+    fn a_threads_provider_and_a_contacts_pin_say_where_it_runs() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/lab", "name": "SECRET Lab", "fields": {} }));
+        let lab = two.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
+        two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
+        let worker = two.thread(&office, "Worker");
+        let row = two.failed(&worker, "its disk is full");
+        let runs_at = |two: &Two, row: &Thread| {
+            let mut machines = Machines::default();
+            machines.load(&two.store).unwrap();
+            machines.runs_at(&two.store, row).unwrap()
+        };
+        let its = ExecTarget::Sandbox { provider: lab.clone() };
+        assert_eq!(runs_at(&two, &row), [ExecTarget::SandboxAuto], "the premise: in none yet");
+        for (lives_in, turn_in) in [(Some(&lab), None), (None, Some(&lab))] {
+            let row = Thread { sandbox_provider: lives_in.cloned(), turn_sandbox_provider: turn_in.cloned(), ..row.clone() };
+            assert_eq!(runs_at(&two, &row), [ExecTarget::SandboxAuto, its.clone()]);
+            assert_eq!(last_turn_told(&two.store, &two.outside, &row).as_deref(), Some(UNTOLD_TURN));
+            assert_eq!(last_turn_told(&two.store, &two.inside, &row).as_deref(), Some("its disk is full"));
+        }
+
+        let mac: pill_proto::NodeId = two.mac.parse().unwrap();
+        two.run("workspace.set_target", json!({ "target": "sandbox:auto" }));
+        let contact = contacts(Thread { project: None, runs_at: Some(pill_proto::RunsAt::Vm(mac.clone())), ..row });
+        assert_eq!(runs_at(&two, &contact), [ExecTarget::Vm { node: mac }]);
+        assert_eq!(last_turn_told(&two.store, &two.outside, &contact).as_deref(), Some(UNTOLD_TURN));
+    }
+
+    /// `row` as a contact's own conversation.
+    fn contacts(row: Thread) -> Thread {
+        let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD00000000000000000000ZZ", "contact_name": "A contact", "contact_tier": "trusted", "line": "iMessage" });
+        let row = Thread { assistant: Some(serde_json::from_value(tag).unwrap()), ..row };
+        assert!(row.contact_conversation());
+        row
+    }
+
+    /// A contact's conversation is told of no place, one on no machine that
+    /// serves everyone too.
+    #[test]
+    fn a_contacts_conversation_is_told_of_no_place() {
+        let two = Two::new();
+        let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+        about.machines.load(&two.store).unwrap();
+        let place: pill_proto::Place = serde_json::from_value({
+            let mut row = serde_json::to_value(&about.machines.places[0]).unwrap();
+            row["name"] = json!("Anywhere");
+            row["node"] = Value::Null;
+            row["reach"] = serde_json::to_value(Reach::default()).unwrap();
+            row
+        })
+        .unwrap();
+        about.machines.places.push(place);
+        for (reader, told) in [(two.row(&two.outside), true), (contacts(two.row(&two.outside)), false)] {
+            let sight = sight_of(&two.store, reader).unwrap();
+            assert_eq!(!Seer::new(&sight, &about).names_untold("Anywhere is full"), told);
+        }
+    }
+
+    /// An ask a hub from before withdrew with its turn, with why that turn was
+    /// cut after it: no thread reads why, in the rows or the Inbox's history,
+    /// nor finds the ask by it. The member reads it whole, and a note of
+    /// anyone's own is everyone's.
+    #[test]
+    fn an_old_cut_asks_note_never_says_why_to_a_thread() {
+        use crate::inbox_history::told;
+        let mut two = Two::new();
+        let inside = two.inside.clone();
+        let raw = format!("{CUT_SHORT} ({MAC} went away)");
+        assert_eq!(withdrawal_told(&raw), CUT_SHORT);
+        for kept in [CUT_SHORT, "the turn it was asked in was cut shorter (by me)", "no longer needed (we moved)"] {
+            assert_eq!(withdrawal_told(kept), kept);
+        }
+        let ask = two.run("ask.raise", json!({ "thread": inside, "title": "Which paper?", "blocking": false, "context": "A thread asks so its work can go on: this ask is a test fixture.", "parts": [{ "kind": "text", "question": "Which paper?", "multiline": false, "required": true }] }));
+        let ask = serde_json::to_value(&ask).unwrap().pointer("/ask/id").and_then(Value::as_str).expect("an ask").to_owned();
+        two.run("ask.withdraw", json!({ "ask": ask, "note": raw }));
+        let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+        let (outside, own) = (sight_of(&two.store, two.row(&two.outside)).unwrap(), sight_of(&two.store, two.row(&inside)).unwrap());
+        for (sight, note) in [(&member, raw.as_str()), (&outside, CUT_SHORT), (&own, CUT_SHORT)] {
+            let rows = seen_rows(&two.store, sight, RowCollection::Asks).unwrap();
+            assert_eq!(rows.iter().find(|row| row["id"] == ask.as_str()).expect("the ask")["withdrawn"]["note"], note);
+            let history = |query: Option<&str>| {
+                let asked = pill_proto::reads::InboxHistoryArgs { query: query.map(str::to_owned), ..Default::default() };
+                serde_json::to_string(&told(&two.store, sight, &two.member, &asked, None).unwrap()).unwrap()
+            };
+            assert!(history(None).contains(note), "{}", history(None));
+            assert_eq!((history(None).contains(MAC), history(Some("SECRET")).contains(&ask)), (note == raw, note == raw));
         }
     }
 }

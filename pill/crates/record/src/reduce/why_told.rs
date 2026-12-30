@@ -20,6 +20,10 @@ use crate::ctx::{Ctx, R};
 /// was interrupted, where that turn ran, or was to run, on a machine, at a
 /// place or with a sandbox provider the reader is not told of.
 pub const UNTOLD_TURN: &str = "it ran, or was to run, where this thread is not told of";
+/// The same of why a routine's run failed ([`run`]).
+pub const UNTOLD_RUN: &str = "it could not go through where it runs, which this thread is not told of";
+/// The same of why a routine's watcher waits, or failed ([`watch`]).
+pub const UNTOLD_WATCH: &str = "it cannot run where it is to run, which this thread is not told of";
 
 /// Whether `name` stands in `words` as words of its own, not within another.
 pub fn stands_in(words: &str, name: &str) -> bool {
@@ -51,16 +55,85 @@ impl Reader {
         Ok(Reader { sight: Sight::of_work(ctx, Some(project))?, in_vm })
     }
 
+    /// [`Reader::hive`], for what is told to the project's check-in
+    /// (`hub::tell_hive`): one there to hear it may be kept in an Isolated VM
+    /// of its own, whatever its role is set to.
+    pub(crate) fn check_in(ctx: &Ctx, project: &ProjectId) -> R<Reader> {
+        let mut hive = Reader::hive(ctx, project)?;
+        if let Some(hears) = crate::hub::check_in_told(ctx, project)? {
+            hive.in_vm |= targets::caller_in_vm(ctx, &hears)?;
+        }
+        Ok(hive)
+    }
+
     /// `words`, why `of`'s last turn ended, as this reader is told them:
     /// [`UNTOLD_TURN`] in their place where `of` runs, or is to run, on what
     /// it is not told of, or where they name any such thing.
     fn told(&self, ctx: &Ctx, of: &Thread, words: &str) -> R<String> {
-        for target in runs_at(ctx, of)? {
-            if !self.told_target(ctx, &target)? {
-                return Ok(UNTOLD_TURN.to_owned());
+        let told = self.told_each(ctx, &targets::runs_at(ctx, of)?)? && !self.names_untold(ctx, words)?;
+        Ok(if told { words } else { UNTOLD_TURN }.to_owned())
+    }
+
+    /// Whether it is told of where the stage of `run` that failed runs, as
+    /// the hub's reads weigh it (`Seer::scrub_failure`): a gate, a script or
+    /// a watcher where it is pinned, a turn where its thread runs, one
+    /// refused at dispatch any of them. Only the hub's own words name a
+    /// machine, but no row says which words are whose.
+    fn told_run(&self, ctx: &Ctx, run: &Run) -> R<bool> {
+        // One never begun is said why by the record, of no machine.
+        if run.result == Some(RunResult::Missed) {
+            return Ok(true);
+        }
+        let Some(routine) = ctx.get::<Routine>(run.routine.as_str())? else { return Ok(false) };
+        let failed_at = match &run.outcome {
+            Some(RoutineRunOutcome::Error { stage, .. }) => Some(*stage),
+            _ => None,
+        };
+        let of = |stage: RoutineErrorStage| failed_at.is_none_or(|at| at == RoutineErrorStage::Dispatch || at == stage);
+        if let Some(gate) = routine.gate.as_ref().filter(|_| of(RoutineErrorStage::Gate)) {
+            if !self.told_runs_on(ctx, &gate.runs_on)? {
+                return Ok(false);
             }
         }
-        Ok(if self.names_untold(ctx, words)? { UNTOLD_TURN.to_owned() } else { words.to_owned() })
+        if let RoutineWhen::Watch(watch) = &routine.when {
+            if of(RoutineErrorStage::Watch) && !self.told_runs_on(ctx, &watch.runs_on)? {
+                return Ok(false);
+            }
+        }
+        match &routine.does {
+            RoutineDoes::Script { runs_on, .. } if of(RoutineErrorStage::Script) => self.told_runs_on(ctx, runs_on),
+            RoutineDoes::Turn { .. } if of(RoutineErrorStage::Turn) => self.told_each(ctx, &targets::routine_runs_at(ctx, &routine)?),
+            _ => Ok(true),
+        }
+    }
+
+    /// Whether it is told of where a program is pinned; one pinned nowhere
+    /// names none.
+    fn told_runs_on(&self, ctx: &Ctx, runs_on: &RoutineRunsOn) -> R<bool> {
+        match runs_on {
+            RoutineRunsOn::Node { node } => self.told_machine(ctx, node, false),
+            RoutineRunsOn::Place { place } => ctx.get::<Place>(place.as_str())?.map_or(Ok(false), |place| self.told_place(ctx, &place)),
+            RoutineRunsOn::Kind { .. } | RoutineRunsOn::ProjectDefault => Ok(true),
+        }
+    }
+
+    /// Whether it is told of a place: of the machine it is on, where it is on
+    /// one, and by the place's own reach. A contact's conversation of none.
+    fn told_place(&self, ctx: &Ctx, place: &Place) -> R<bool> {
+        let machine = match &place.node {
+            Some(node) => self.told_machine(ctx, node, false)?,
+            None => !self.sight.contact(),
+        };
+        Ok(machine && self.sight.covers(&place.reach))
+    }
+
+    fn told_each(&self, ctx: &Ctx, targets: &[ExecTarget]) -> R<bool> {
+        for target in targets {
+            if !self.told_target(ctx, target)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn told_machine(&self, ctx: &Ctx, node: &NodeId, isolated: bool) -> R<bool> {
@@ -87,14 +160,7 @@ impl Reader {
             }
         }
         for place in ctx.list::<Place>("1", &[])? {
-            if !stands_in(words, &place.name) {
-                continue;
-            }
-            let machine = match &place.node {
-                Some(node) => self.told_machine(ctx, node, false)?,
-                None => true,
-            };
-            if !machine || !self.sight.covers(&place.reach) {
+            if stands_in(words, &place.name) && !self.told_place(ctx, &place)? {
                 return Ok(true);
             }
         }
@@ -106,19 +172,6 @@ impl Reader {
         }
         Ok(false)
     }
-}
-
-/// Where a thread's turns run: what places them, whoever set it, and the
-/// machine it lives on, a provider's sandbox told of by its provider.
-fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
-    let mut at: Vec<ExecTarget> = targets::placed_target(ctx, thread)?.into_iter().collect();
-    if let Some(node) = &thread.node {
-        at.push(match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
-            Some(provider) => ExecTarget::Sandbox { provider },
-            None => ExecTarget::Node { node: node.clone() },
-        });
-    }
-    Ok(at)
 }
 
 /// `words`, why `of`'s turn ended, as `reader` is told them. Failing closed:
@@ -140,4 +193,43 @@ pub(crate) fn last_turn(ctx: &Ctx, reader: &R<Reader>, of: &Thread) -> Option<St
 pub(crate) fn last_turn_to(ctx: &Ctx, reader: Option<&ThreadId>, of: &Thread) -> Option<String> {
     let row = ctx.get::<Thread>(reader?.as_str()).ok().flatten()?;
     last_turn(ctx, &Reader::thread(ctx, &row), of)
+}
+
+/// Why a routine's `run` failed, as `reader` is told it, failing closed as
+/// [`words`] does; none where it said no reason. The words were weighed as
+/// they were kept too (`routine::said_of_program`, `targets::turn_untold`),
+/// but by the routine's work alone, by where it ran and never by what they
+/// name, and as things stood then.
+pub(crate) fn run(ctx: &Ctx, reader: &R<Reader>, run: &Run) -> Option<String> {
+    let said = run.error.as_deref().filter(|said| !said.trim().is_empty())?;
+    let told = |reader: &Reader| -> R<bool> { Ok(reader.told_run(ctx, run)? && !reader.names_untold(ctx, said)?) };
+    Some(if weighed(reader, told) { said } else { UNTOLD_RUN }.to_owned())
+}
+
+/// Why `routine`'s watcher crashed or backs off, as `reader` is told it: by
+/// where it is pinned, the machine it last ran on, and what the words name,
+/// failing closed as [`words`] does; none where it did neither.
+pub(crate) fn watch(ctx: &Ctx, reader: &R<Reader>, routine: &Routine) -> Option<String> {
+    let (said, on) = match routine.watch.as_ref().map(|watch| &watch.status) {
+        Some(RoutineWatchStatus::Crashed { last_error, .. }) => (last_error.as_str(), None),
+        Some(RoutineWatchStatus::Backoff { node, last_error, .. }) => (last_error.as_str(), Some(node)),
+        _ => return None,
+    };
+    let told = |reader: &Reader| -> R<bool> {
+        let pinned = match &routine.when {
+            RoutineWhen::Watch(watch) => reader.told_runs_on(ctx, &watch.runs_on)?,
+            _ => true,
+        };
+        let there = match on {
+            Some(node) => reader.told_machine(ctx, node, false)?,
+            None => true,
+        };
+        Ok(pinned && there && !reader.names_untold(ctx, said)?)
+    };
+    Some(if weighed(reader, told) { said } else { UNTOLD_WATCH }.to_owned())
+}
+
+/// Whether `reader` is `told`; one that cannot be read or weighed is not.
+fn weighed(reader: &R<Reader>, told: impl Fn(&Reader) -> R<bool>) -> bool {
+    reader.as_ref().is_ok_and(|reader| told(reader).unwrap_or(false))
 }

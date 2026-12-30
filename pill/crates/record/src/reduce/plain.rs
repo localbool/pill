@@ -933,6 +933,11 @@ impl Sight {
         self.reaching.covers(reach)
     }
 
+    /// Whether it is a contact's conversation.
+    pub(super) fn contact(&self) -> bool {
+        self.contact
+    }
+
     /// The work it is told of sandbox providers by; none for a contact's
     /// conversation, told of none.
     pub(super) fn told_providers_by(&self) -> Option<&Reaching> {

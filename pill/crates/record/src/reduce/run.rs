@@ -10583,7 +10583,7 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
     // Not why: threads of other projects may read the ask, and the reason may
     // name where the turn ran. It is on the thread's own row, told as each
     // reader may be told it.
-    let note = "the turn it was asked in was cut short";
+    let note = CUT_SHORT;
     // Waiting in the queue for a resource, it wants no turn until it has it
     // (below): no carry-on runs soon, so nothing is held for one.
     let who = Runner::Thread {
@@ -10724,6 +10724,10 @@ pub(crate) fn nudged(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// What is said of an ask withdrawn with the turn it was raised in. A hub
+/// from before said why after it, in brackets.
+pub const CUT_SHORT: &str = "the turn it was asked in was cut short";
+
 /// What a screen says of an item whose thread went quiet.
 pub const QUIET: &str = "The thread working on it went quiet after it was nudged";
 
@@ -10759,9 +10763,11 @@ pub(crate) fn stuck(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
             continue;
         }
         // The run that held it is fenced off: a late Done or Failed from it
-        // never overwrites what the next holder does.
+        // never overwrites what the next holder does. The verdict, which says
+        // what the turn was doing, is its thread's own: threads of other
+        // projects read the item.
         if let Some(claim) = &item.claim {
-            item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: verdict.clone() });
+            item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: QUIET.into() });
         }
         hub::clear_claim(ctx, &mut item, ClaimEndReason::Stopped);
         item.stuck = Some(StuckSaid {
