@@ -1,7 +1,7 @@
 // Views, pinned Deliverables and pinned Wiki docs in the sidebar's own nav list (Sidebar Pages S4, Surface 1): no heading of their own
 // (owner-locked), straight after the scope's built-in rows (under Roles in a project, under Usage at Home on the
-// desktop, directly under Home on a phone), interleaved by the member's order, at most five rows (three on a phone),
-// the one open kept in sight, and `All views (N)` when anything is left out. Each is a peer of the built-in rows (Hive
+// desktop, directly under Home on a phone), interleaved by the member's order, every pinned one however many (the column
+// scrolls), and `All views (N)` when some are hidden or suggested. Each is a peer of the built-in rows (Hive
 // #22269), on their own grid (`nvw`): its icon leads it, its name stands on their label column, and what waits in it
 // ends it where their counts sit (`ViewBadge`). A badge is its own row's alone: nothing is summed onto `All views (N)`,
 // the phone's More or the rail. On a hub that keeps no badges its icon stands at the row's end, as it did before them. A
@@ -21,7 +21,7 @@ import { announce } from "../shell/Announcer";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { Ic } from "../ui";
-import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
+import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
 import { nameDir } from "../hive/nameDir";
@@ -42,13 +42,10 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
   const open = useOpenView(props.views, slugs);
   // Home on a desktop or an iPad always keeps `All views (N)` (it has no other way to it); a phone's Home has
   // More → Views instead, and draws no list until something is pinned (#12231). A project's `…` menu has no Views: its
-  // sidebar draws `All views (N)` whenever the project holds a row the slot leaves out (hidden, suggested or past the
-  // cap; alone when nothing is pinned) and nothing at all when it holds none. Search (⌘K) opens Views anytime.
-  const slot = createMemo(() =>
-    slotOf(props.views(), props.project, viewCap(phone()), open(), !phone() && props.project === null, props.project !== null),
-  );
-  // The sidebar's whole order, rows past the fold included: a move is worked out against it, so one beside the open
-  // row drawn past the fold never skips the rows between (the record ranks against the whole list).
+  // sidebar draws `All views (N)` whenever the project holds a hidden or suggested row (alone when nothing is pinned)
+  // and nothing at all when it holds none. Search (⌘K) opens Views anytime.
+  const slot = createMemo(() => slotOf(props.views(), props.project, !phone() && props.project === null, props.project !== null));
+  // The sidebar's whole order, as drawn: what a move is worked out against.
   const order = () => pinnedIn(props.views(), props.project).map((v) => v.id);
   // A drag under way: the row lifted, and where it would land.
   const [lifted, setLifted] = createSignal<string | null>(null);

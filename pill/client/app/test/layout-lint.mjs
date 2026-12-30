@@ -4198,7 +4198,7 @@ async function rolesPage(app, project, vp, findings, shot) {
  * (`#/views`), and a View open on its own screen (`#/p/<project>/view/<slug>`), each audited as any view; and the
  * project's sidebar holding its pinned rows inline (no heading of their own). The lean demo has no View: the pass
  * publishes three in the project and one on Home first (from the app, as the member), and keeps them for the next
- * pass; `--realistic` already holds more than the sidebar's cap.
+ * pass; `--realistic` already holds seven.
  */
 async function viewsPages(app, project, vp, findings, shot) {
   let n = 0;
@@ -4240,11 +4240,8 @@ async function viewsPages(app, project, vp, findings, shot) {
     .catch(() => null);
   if (!slot) findings.push({ view, rule: "missing-view", detail: "no pinned View in the project's sidebar" });
   else {
-    const cap = Number(vp.split("x")[0]) <= PHONE_MAX ? 3 : 5;
     if (slot.heads) findings.push({ view, rule: "views-heading", detail: "a Views heading over the pinned rows (owner-locked: none)" });
     if (!slot.afterRoles) findings.push({ view, rule: "views-order", detail: "the pinned rows are not after Roles" });
-    // The open one past the fold takes the cap's last place, never a row of its own (#23868).
-    if (slot.rows > cap) findings.push({ view, rule: "views-cap", detail: `${slot.rows} pinned rows drawn (cap ${cap}, the open one included)` });
     if (slot.badges) findings.push({ view, rule: "views-badge", detail: `${slot.badges} pinned rows carry a count or a mark that is not the View's own badge` });
     if (slot.summed) findings.push({ view, rule: "views-badge", detail: "a count on All views: a badge is its own row's alone" });
   }
