@@ -212,6 +212,8 @@ pub struct Handshake<'a> {
     pub hello: &'a [u8],
     pub reply: &'a [u8],
     pub device_secret: [u8; 32],
+    /// The hub's key early data was sealed to (version 3's).
+    pub early: [u8; 32],
 }
 
 impl Handshake<'_> {
@@ -254,13 +256,13 @@ impl Handshake<'_> {
         let mut needles = Needles::default().secret("dh", dh.as_bytes());
         let mut ikm = dh.as_bytes().to_vec();
         if v3 {
-            let hub_key = x25519_of(&self.hub_key);
-            let es = device.diffie_hellman(&PublicKey::from(hub_key));
+            let es = device.diffie_hellman(&PublicKey::from(self.early));
             ikm.extend_from_slice(es.as_bytes());
             let head = &self.hello[..pill_link_crypto::HELLO_V3_LEN];
             let salt = Sha256::new()
                 .chain_update("pill-link/v3/e2e-early")
                 .chain_update(self.hub_key)
+                .chain_update(self.early)
                 .chain_update(head)
                 .finalize();
             let (prk, hk) = Hkdf::<Sha256>::extract(Some(&salt), es.as_bytes());
@@ -269,7 +271,7 @@ impl Handshake<'_> {
             needles = needles
                 .secret("es", es.as_bytes())
                 .hmac("early HKDF state", &prk.into())
-                .secret("early key", &key)
+                .secret("early seal key", &key)
                 .aes(&key);
         }
         let (prk, hk) = Hkdf::<Sha256>::extract(Some(&th), &ikm);
@@ -292,15 +294,6 @@ impl Handshake<'_> {
         }
         needles
     }
-}
-
-/// A hub key's X25519 form, which version 3's early data is sealed to.
-fn x25519_of(hub_key: &[u8; 32]) -> [u8; 32] {
-    pill_link_protocol::HubKey::from_bytes(hub_key)
-        .unwrap()
-        .verifying_key()
-        .to_montgomery()
-        .to_bytes()
 }
 
 /// The first block HMAC-SHA256 hashes, inside (`0x36`) or outside (`0x5C`).

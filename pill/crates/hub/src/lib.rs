@@ -864,6 +864,7 @@ impl Hub {
             subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
             device_auth: Arc::new(device_auth::DeviceAuth::new(keys.clone(), record.clone(), offered.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(pill_proto::features::WEB_TOKEN_HARDENING_FEATURE)), places.hub_key())),
+            early_keys: Arc::default(),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
             oauth_capture: oauth_capture::Captures::default(),
             pages: pages::Pages::new(config.data.join("pages")),
@@ -1747,7 +1748,7 @@ impl Hub {
         // (`/e2e`) as through the relay.
         let unauth = config.relay_unauth_ms.map(Duration::from_millis).unwrap_or(relay::UNAUTH_TUNNEL_TIMEOUT).max(Duration::from_millis(1));
         let unauth_limit = relay::unauth_limit(config.relay_unauth_limit);
-        let relaying = relay::Relay::new(places.relay_identity(), unauth, unauth_limit);
+        let relaying = relay::Relay::new(places.relay_identity(), way.early_keys.clone(), unauth, unauth_limit);
         // Screens straight to the hub, end to end with its Ed25519 key: never
         // on a copy a move left.
         let direct = places.relay_identity().filter(|_| runs_here).map(|identity| e2e::Direct::new(identity, unauth, unauth_limit, places.demoted()));
@@ -1853,6 +1854,7 @@ impl Hub {
                 relaying.set_downloads(way.downloads.clone());
             }
             let _ = places.relay.set(relaying.clone());
+            tasks.push(relay::turn_early_keys(way.early_keys.clone()));
             tasks.push(relaying.run(record.clone(), clients.clone(), places.demoted()));
 
             let counting = places.counting(Duration::from_secs(60));

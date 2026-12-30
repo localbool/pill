@@ -270,11 +270,11 @@ and what followed its review, up to
   (`docs/protocol.md`, "End-to-end encryption"): it never counted towards
   the largest message. A message refused part way through is let go of.
 
-## Since then: regions, priority lanes, early hellos (pill-link `c39266f`)
+## Since then: regions, priority lanes, early hellos (pill-link `1d2ac40`)
 
 All four crates, `docs/protocol.md` and `web/test/vectors-v3.json` are
 pill-link's at
-[`c39266f`](https://github.com/pill-tech/pill-link/commit/c39266f11cf8eb9d0e5684599643869602c8899f), but for MCP
+[`1d2ac40`](https://github.com/pill-tech/pill-link/commit/1d2ac40a7e33d41570fe69b17746d050da3d8bc2), but for MCP
 (left out as before), `crates/client`'s own changes (below) and each
 `Cargo.toml` (adapted as before). Upstream's changes since the earlier copy:
 
@@ -286,15 +286,17 @@ pill-link's at
   Android the system holds at most 128 KiB not yet sent, so an urgent frame
   waits behind no more than that. `Welcome::region` says where the relay keeps
   the hub (`docs/protocol.md`, "Regions").
-- `c39266f`: a device's hello may come with its WebSocket upgrade
+- `7f18f2b` to `1d2ac40`: a device's hello may come with its WebSocket upgrade
   (`crates/protocol/src/upgrade.rs`, "The hello in the upgrade"), and version 3
   of the handshake (`PLK3`, "Early data") carries the device's first messages
-  in the hello. `HubOptions::early` (an `EarlyGuard`) has a hub read them, each
-  hello once, and `SecureStream::take_early` gives them apart from the rest,
-  since a relay can play them again. The hub takes only a `hello`, `pace` and
-  `open` there (`crates/hub/src/relay.rs`, `may_come_early`).
-  `accept_direct` answers a version 3 hello and reads nothing said early, so a
-  hello recorded at the relay is of no use on `/e2e`.
+  in the hello, sealed to a key the hub's process keeps in memory alone and
+  wipes within a day (`EarlyKeys`, "Early keys"). `HubOptions::early` has a hub
+  read them, each hello once, and `SecureStream::take_early` gives them apart
+  from the rest, since a relay can play them again. The hub says its key in
+  every welcome (`relay_early_key`, `crates/hub/src/clients.rs`) and takes only a
+  `hello`, `pace` and `open` there (`crates/hub/src/relay.rs`,
+  `may_come_early`). `accept_direct` answers a version 3 hello and reads nothing
+  said early.
 - `35b447b` to `3899a15` were copied before, on their own (above).
 
 With MCP left out, `HubConnection`'s card queue holds plain `CardRequest`s, as

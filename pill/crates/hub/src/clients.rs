@@ -16,6 +16,7 @@
 //! The feed itself is not built here. [`Clients::start`] starts it over
 //! these four and hands it each connection a client makes.
 
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Weak};
@@ -1832,6 +1833,12 @@ impl PairedDevices {
 }
 
 impl Devices for PairedDevices {
+    fn relay_early_key(&self) -> Option<pill_proto::client::RelayEarlyKey> {
+        let pill_link_client::EarlyKey { id, key, ttl_ms } = self.way.early_keys.current();
+        let text = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        Some(pill_proto::client::RelayEarlyKey { id: text(&id), key: text(&key), ttl_ms })
+    }
+
     fn secret_intake(&self, frame: pill_proto::vault::SecretIntake) -> Fut<'_, pill_proto::vault::SecretIntakeReply> {
         let intake = self.intake.clone();
         // The screen's own address keys its failed tries; a stream through

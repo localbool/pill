@@ -146,9 +146,7 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `device_node_link`: see [`DEVICE_NODE_LINK_FEATURE`].
 ///
 /// `sidebar_page_approval_policy`: see [`PAGE_APPROVAL_POLICY_FEATURE`].
-///
-/// `relay_early_hello`: see [`RELAY_EARLY_HELLO_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, RELAY_EARLY_HELLO_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -242,14 +240,6 @@ pub const DELIVERABLES_WATCH_FEATURE: &str = "deliverables_watch";
 /// catch-up, and what is sent deflated harder. A client says either only to
 /// a hub whose welcome said this.
 pub const SLOW_LINK_TUNING_FEATURE: &str = "slow_link_tuning";
-
-/// The feature that says a hub takes a line's first frames inside the
-/// end-to-end hello of a stream through a relay (pill.link's version 3,
-/// `vendor/pill-link/docs/protocol.md`, "Early data"): its [`Hello`], and
-/// after it only [`Pace`] and [`ClientFrame::Open`]. They can be played again
-/// by whoever carries them, so nothing that acts is ever taken there. A client
-/// sends them so only to a hub whose welcome said this before.
-pub const RELAY_EARLY_HELLO_FEATURE: &str = "relay_early_hello";
 
 /// The feature that says a hub holds back the live pictures of a screen
 /// ([`FeedFrame::CuaPip`], [`FeedFrame::IntegrationPip`]) from a line on a
@@ -2330,6 +2320,30 @@ pub struct Welcome {
     /// before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_e2e_key: Option<String>,
+    /// The key to seal the first frames of the next line through a relay to.
+    /// None from a hub that reads none said there, and from one from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_early_key: Option<RelayEarlyKey>,
+}
+
+/// A hub's short-lived key for what a client says inside the end-to-end hello
+/// of a stream through a relay (pill.link's version 3,
+/// `vendor/pill-link/docs/protocol.md`, "Early data"): its [`Hello`], and after
+/// it only [`Pace`] and [`ClientFrame::Open`]. Whoever carries them can play
+/// them again, so nothing that acts is ever taken there.
+///
+/// The hub keeps the secret half in memory alone, and wipes it `ttl_ms` from
+/// now at the latest. A client keeps this only from a line on which the hub
+/// proved its Ed25519 key ([`Welcome::hub_e2e_key`]), and uses it for that hub.
+/// One the hub no longer has costs a round trip, never the line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayEarlyKey {
+    /// Which key it is: 8 bytes, unpadded base64url.
+    pub id: String,
+    /// The X25519 public key: 32 bytes, unpadded base64url.
+    pub key: String,
+    /// How long the hub still reads what is sealed to it, in milliseconds.
+    pub ttl_ms: u64,
 }
 
 /// Changes to rows. Apply `reset`, then `changes` in order.
@@ -3233,7 +3247,7 @@ mod tests {
 
         let gone = Change::Gone { row: RowRef::new(RowKind::Thread, thread().to_string()), rev: Revision(12) };
         let hub = [
-            FeedFrame::Welcome(Welcome { member, rev: Revision(12), batch_ms: 100, screenful: 400, warm_most: 64, version: Some(1), features: vec![], app_version: None, device: None, hub_key: None, hub_e2e_key: None }),
+            FeedFrame::Welcome(Welcome { member, rev: Revision(12), batch_ms: 100, screenful: 400, warm_most: 64, version: Some(1), features: vec![], app_version: None, device: None, hub_key: None, hub_e2e_key: None, relay_early_key: None }),
             FeedFrame::Rows(Rows {
                 from: Some(Revision(11)),
                 to: Some(Revision(12)),
@@ -3752,6 +3766,8 @@ mod tests {
             ("hub-welcome", json!({"t": "welcome", "member": MEM, "rev": 22221, "batch_ms": 100, "screenful": 400, "warm_most": 64,
                 "version": 1, "features": ["app_version", "catch_up_parts"], "app_version": "0.1.0+a1b2c3", "device": "dev_01JD0000000000000000000015", "hub_key": "hpk_0123456789abcdef0123",
                 "hub_e2e_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"})),
+            ("hub-welcome-early_key", json!({"t": "welcome", "member": MEM, "rev": 22221, "batch_ms": 100, "screenful": 400, "warm_most": 64, "version": 1,
+                "relay_early_key": {"id": "AAECAwQFBgc", "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "ttl_ms": 86400000}})),
             ("hub-paired", json!({"t": "paired", "device": "dev_01JD0000000000000000000015", "member": MEM, "token": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123"})),
             ("hub-paired-hardens", json!({"t": "paired", "device": "dev_01JD0000000000000000000015", "member": MEM, "token": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123", "hardens": true})),
             ("hub-device_challenge", json!({"t": "device_challenge", "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"})),
@@ -4128,8 +4144,6 @@ mod tests {
     #[test]
     fn live_screens_are_held_back_only_when_asked() {
         assert_eq!(CUA_FRAME_DEFERRAL_FEATURE, "cua_frame_deferral", "as the app's `frames.ts` says it");
-        assert_eq!(RELAY_EARLY_HELLO_FEATURE, "relay_early_hello", "as the app's `frames.ts` says it");
-        assert!(CLIENT_FEATURES.contains(&RELAY_EARLY_HELLO_FEATURE));
         for feature in [CUA_FRAME_DEFERRAL_FEATURE, SLOW_LINK_TUNING_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE] {
             assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == feature).count(), 1, "{feature}");
         }

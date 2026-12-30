@@ -196,9 +196,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   that same relay for its hub's status (`/v1/hub/<hub>/status`), which says the region the hub is in and
   what the relay can do, so the next connection takes fewer round trips. To the same end, a screen that
   has connected before sends the first thing it says (its device token, what it already holds and the
-  threads on screen) along with the encrypted greeting itself. That one message is sealed to the hub's
-  long-term key, so the relay cannot read it, and the hub acts on each only once; but unlike everything
-  after it, someone who recorded it and later stole that key from the hub could read it. When enabled,
+  threads on screen) along with the encrypted greeting itself. That one message is sealed to a key the
+  hub gave the screen for it, so the relay cannot read it, and the hub reads each only once. The hub keeps
+  that key in memory alone, hands it out for 12 hours and wipes it 12 hours later. For that long, someone
+  who can read the memory of the running hub and recorded the message could open it; after that nobody
+  can, whoever holds the hub's other keys too. A browser that signs in by a session or a key of its own
+  ("A browser's sign-in", below) sends nothing that way. When enabled,
   `pill.link` records connection events (a hub or
   screen connecting or leaving, a pairing link opened, and a periodic heartbeat while connected) with
   their duration, client count, coarse traffic size, country and the hub's release channel (`stable` or

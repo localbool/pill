@@ -559,8 +559,7 @@ var VIEW_REF = "view_ref";
 var CUA_FRAME_DEFERRAL = "cua_frame_deferral";
 var DEVICE_NODE_LINK = "device_node_link";
 var PAGE_APPROVAL_POLICY = "sidebar_page_approval_policy";
-var RELAY_EARLY_HELLO = "relay_early_hello";
-var FEATURES = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, RELAY_EARLY_HELLO];
+var FEATURES = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY];
 var WORKING_SET_FEATURE = "working_set";
 var WORKING_SET_JOBS_FEATURE = "working_set_jobs";
 var FLAG_DEFLATE = 1;
@@ -1440,13 +1439,6 @@ function isOnCurve(bytes) {
 function isCanonicalScalar(bytes) {
   return bytes.length === 32 && littleEndian(bytes, false) < L2;
 }
-function montgomery(key) {
-  const y = littleEndian(key, true);
-  let u = (1n + y) * modPow(1n - y + P2, P2 - 2n, P2) % P2;
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 32; i++, u >>= 8n) out[i] = Number(u & 0xffn);
-  return out;
-}
 function decodeHubKey(hubKey) {
   if (hubKey.length !== 43) throw new TunnelError("a hub key is 43 characters of base64url");
   const bytes = base64urlDecode(hubKey);
@@ -1741,7 +1733,7 @@ var Initiator = class _Initiator {
   hubKey;
   /** Version 2's offer (the most data per frame this side takes); null: a version 1 hello. */
   offer = null;
-  /** Version 3's: the whole hello, and the secret shared with the hub's long-term key (wiped as `secret` is); null: an earlier version. */
+  /** Version 3's: the whole hello, and the secret shared with the hub's early key (wiped as `secret` is); null: an earlier version. */
   early = null;
   /** Set by the first `finish()`: an ephemeral key makes one session, never two. */
   finished = false;
@@ -1753,31 +1745,30 @@ var Initiator = class _Initiator {
   }
   /**
    * Starts a handshake with the hub whose key the pairing link named: version 1, or version 2 offering fragments of
-   * up to `opts.maxFragment` bytes (16 KiB to 512 KiB). With `opts.early`, version 3: those messages are said in the
-   * hello, unless they are more than one carries (`Initiator.version` tells). `opts.now` is this side's clock, which the
-   * hub holds them to. `ephemeralSecret` is for test vectors only: never reuse one.
+   * up to `opts.maxFragment` bytes (16 KiB to 512 KiB). With `opts.early`, version 3: `messages` are said in the
+   * hello, sealed to `to`, unless they are more than one carries or `to` is no key (`Initiator.version` tells).
+   * `opts.now` is this side's clock, which the hub holds them to. `ephemeralSecret` is for test vectors only: never reuse one.
    */
   static async create(hubKey, ephemeralSecret, opts = {}) {
     const init = await _Initiator.make(hubKey, ephemeralSecret);
     if (opts.maxFragment === void 0) return init;
     init.offer = Math.min(MAX_FRAGMENT_V2, Math.max(MAX_FRAGMENT, Math.floor(opts.maxFragment)));
-    const packed = opts.early ? packEarly(opts.early) : null;
+    const packed = opts.early ? packEarly(opts.early.messages) : null;
     if (!packed) return init;
     try {
-      await init.sayEarly(packed, opts.now ?? Date.now());
-    } catch (e) {
-      init.dispose();
-      throw e;
+      await init.sayEarly(opts.early.to, packed, opts.now ?? Date.now());
+    } catch {
     } finally {
       packed.fill(0);
     }
     return init;
   }
-  async sayEarly(packed, now) {
-    const head = concat(MAGIC_V3, new Uint8Array([HELLO]), this.publicKey, u32(this.offer), u64(now));
-    const es = await this.agree(montgomery(this.hubKey));
+  async sayEarly(to, packed, now) {
+    if (to.id.length !== 8 || to.key.length !== 32) throw new TunnelError("not an early key");
+    const head = concat(MAGIC_V3, new Uint8Array([HELLO]), this.publicKey, u32(this.offer), u64(now), to.id);
+    const es = await this.agree(copy(to.key));
     if (es.every((b) => b === 0)) throw new TunnelError("non-contributory key exchange");
-    const salt = await sha256(encoder.encode("pill-link/v3/e2e-early"), this.hubKey, head);
+    const salt = await sha256(encoder.encode("pill-link/v3/e2e-early"), this.hubKey, to.key, head);
     const raw = await hkdf(es, salt, "pill-link/v3 early", 32);
     const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt"]);
     raw.fill(0);
@@ -1848,7 +1839,7 @@ var Initiator = class _Initiator {
     this.secret = null;
     this.early?.es.fill(0);
   }
-  /** The hello to send first: 37 bytes (version 1), 41 (version 2: the offer after the key), or up to 4,145 (version 3). */
+  /** The hello to send first: 37 bytes (version 1), 41 (version 2: the offer after the key), or up to 4,153 (version 3). */
   hello() {
     if (this.early) return this.early.hello;
     if (this.offer === null) return concat(MAGIC, new Uint8Array([HELLO]), this.publicKey);
@@ -1892,7 +1883,8 @@ var Initiator = class _Initiator {
     const agreed = await this.agree(hubEphemeral);
     secrets.push(agreed);
     if (agreed.every((b) => b === 0)) throw new TunnelError("non-contributory key exchange");
-    const shared = early ? concat(agreed, early.es) : agreed;
+    const taken = early !== null && reply[41] === 1;
+    const shared = taken ? concat(agreed, early.es) : agreed;
     secrets.push(shared);
     const c2h = await hkdf(shared, th, `pill-link/${v} c2h`, 32);
     const h2c = await hkdf(shared, th, `pill-link/${v} h2c`, 32);
@@ -1909,7 +1901,7 @@ var Initiator = class _Initiator {
       sessionId,
       version: early ? 3 : 2,
       fragment,
-      earlyTaken: early !== null && reply[41] === 1
+      earlyTaken: taken
     };
   }
 };
@@ -2061,7 +2053,7 @@ var PillLinkTunnel = class _PillLinkTunnel {
   static async connectUrl(url, hubKey, options = {}) {
     const hub = `${url.split("?")[0]} ${hubKey}`;
     if (!offersVersionTwo(hub, options.version)) return _PillLinkTunnel.connectOnce(url, hubKey, options, false);
-    const early = options.early?.() ?? null;
+    const early = options.early?.messages() ?? null;
     if (early) {
       try {
         return await _PillLinkTunnel.connectOnce(url, hubKey, options, true, early);
@@ -2081,7 +2073,7 @@ var PillLinkTunnel = class _PillLinkTunnel {
   static async connectOnce(url, hubKey, options, v2, early) {
     const WS = options.WebSocket ?? globalThis.WebSocket;
     const timeoutMs = options.handshakeTimeoutMs ?? 3e4;
-    const initiator = await Initiator.create(hubKey, void 0, v2 ? { maxFragment: MAX_FRAGMENT_V2, ...early ? { early } : {} } : {});
+    const initiator = await Initiator.create(hubKey, void 0, v2 ? { maxFragment: MAX_FRAGMENT_V2, ...early && options.early ? { early: { to: options.early.to, messages: early } } : {} } : {});
     try {
       return await _PillLinkTunnel.handshake(url, initiator, options, v2, WS, timeoutMs, initiator.version === 3 ? early : void 0);
     } finally {
@@ -2187,6 +2179,7 @@ var PillLinkTunnel = class _PillLinkTunnel {
       throw err;
     }
     tunnel = new _PillLinkTunnel(ws, session, inbox, options.maxMessage ?? DEFAULT_MAX_MESSAGE, options.onFragment, early ?? null);
+    if (early) options.told?.(session.earlyTaken ? "early_taken" : "early_declined");
     if (early && !session.earlyTaken) for (const message of early) tunnel.send(message);
     return tunnel;
   }
@@ -2360,15 +2353,35 @@ function relayLineUrl(target) {
 }
 var RELAY_HINT_FOR = 60 * 6e4;
 var CARRY_MISSES = 2;
+var NO_CARRY_FOR = 24 * 60 * 6e4;
+var EARLY_REFUSALS = 2;
+var EARLY_KEY_MOST = 48 * 60 * 6e4;
 var hints = /* @__PURE__ */ new Map();
 var misses = /* @__PURE__ */ new Map();
 var hintWatchers = /* @__PURE__ */ new Set();
 var hintKey = (t) => `${t.relayUrl.replace(/\/+$/, "")} ${t.hubKey}`;
 function readRelayHint(v) {
   if (!v || typeof v !== "object") return null;
-  const { region, hello, early, at } = v;
+  const { region, hello, noCarry, early, at } = v;
   if (typeof at !== "number" || !Number.isFinite(at)) return null;
-  return { at, ...isRegion(region) ? { region } : {}, ...hello === true ? { hello } : {}, ...early === true ? { early } : {} };
+  const key = readEarly(early);
+  const now = Date.now();
+  return {
+    at,
+    ...isRegion(region) ? { region } : {},
+    ...hello === true ? { hello } : {},
+    // Further off than it is ever put: a clock that has changed since.
+    ...typeof noCarry === "number" && noCarry > now && noCarry <= now + NO_CARRY_FOR ? { noCarry } : {},
+    ...key ? { early: key } : {}
+  };
+}
+function readEarly(v) {
+  if (!v || typeof v !== "object") return null;
+  const { id, key, until, refused } = v;
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id) || typeof key !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(key)) return null;
+  const now = Date.now();
+  if (typeof until !== "number" || !(until > now && until <= now + EARLY_KEY_MOST)) return null;
+  return { id, key, until, ...typeof refused === "number" && refused > 0 ? { refused } : {} };
 }
 function isRegion(v) {
   return typeof v === "string" && /^[a-z0-9_-]{1,32}$/.test(v);
@@ -2376,24 +2389,41 @@ function isRegion(v) {
 function relayHint(target) {
   return hints.get(hintKey(target)) ?? null;
 }
+function sameRelayHint(a, b) {
+  const said = (h) => JSON.stringify([h?.region, h?.hello, h?.noCarry, h?.early?.id, h?.early?.key, h?.early?.until, h?.early?.refused]);
+  return said(a) === said(b);
+}
 function hinted(target, change) {
   const was = relayHint(target);
   const next = readRelayHint({ at: 0, ...was, ...change });
-  if (was && was.region === next.region && was.hello === next.hello && was.early === next.early && was.at === next.at) return;
+  if (was && was.at === next.at && sameRelayHint(was, next)) return;
   hints.set(hintKey(target), next);
   for (const fn of [...hintWatchers]) fn(target);
 }
-function dialNews(target, what) {
+function dialNews(target, what, to) {
   const key = hintKey(target);
-  if (what === "early_refused") return hinted(target, { early: false });
-  if (what === "carried") return void misses.delete(key);
-  if (what === "unopened") {
-    const n = (misses.get(key) ?? 0) + 1;
-    misses.set(key, n);
-    if (n < CARRY_MISSES) return;
+  const early = relayHint(target)?.early;
+  switch (what) {
+    case "carried":
+      misses.delete(key);
+      return;
+    case "unopened": {
+      const n = (misses.get(key) ?? 0) + 1;
+      misses.set(key, n);
+      if (n < CARRY_MISSES) return;
+    }
+    // falls through
+    case "uncarried":
+      misses.delete(key);
+      hinted(target, { noCarry: Date.now() + NO_CARRY_FOR });
+      return;
+    case "early_refused":
+      hinted(target, { early: void 0 });
+      return;
+    case "early_taken":
+    case "early_declined":
+      if (early && early.id === to) hinted(target, { early: { ...early, refused: what === "early_taken" ? 0 : (early.refused ?? 0) + 1 } });
   }
-  misses.delete(key);
-  hinted(target, { hello: false, at: 0 });
 }
 async function learnRelay(target, get) {
   const known = relayHint(target);
@@ -2430,12 +2460,14 @@ function tunnelFailureLine(kind, code, e) {
   return `pill.dev: ${kind} tunnel failed: ${code} ${name}: ${said}`;
 }
 var RelaySocket = class {
-  constructor(url, connect, options, kind = "relay") {
+  constructor(url, connect, hubKey, options, kind = "relay") {
     this.url = url;
+    this.hubKey = hubKey;
     this.kind = kind;
-    void this.run(() => connect({ ...options, WebSocket: this.outerClass(options.WebSocket), onFragment: both(options.onFragment, () => this.onactivity?.()) }));
+    void this.run(() => connect({ ...options, WebSocket: this.outerClass(options.WebSocket), onFragment: both(options.onFragment, () => this.onactivity?.()) }, () => !this.closedOnce && this.readyState < 2));
   }
   url;
+  hubKey;
   kind;
   static CONNECTING = 0;
   static OPEN = 1;
@@ -2454,7 +2486,7 @@ var RelaySocket = class {
   onMessage = null;
   onclose = null;
   onerror = null;
-  /** Someone listens for messages now: what waited for that goes on (`heard`). */
+  /** Someone listens for messages now, or nobody will: what waited for that goes on (`heard`). */
   listening = null;
   /**
    * Not a WebSocket's: called for each frame from the hub that opened, a piece of a long message as much as a whole
@@ -2479,6 +2511,10 @@ var RelaySocket = class {
    */
   get saidEarly() {
     return this.tunnel?.saidEarly ?? null;
+  }
+  /** The hub's Ed25519 key, once it proved it on this socket; null before. */
+  get provenKey() {
+    return this.tunnel ? this.hubKey : null;
   }
   get onmessage() {
     return this.onMessage;
@@ -2522,7 +2558,7 @@ var RelaySocket = class {
    * taken the socket on (`MultiLine` races it first), and a welcome told to nobody would be lost.
    */
   async heard() {
-    if (this.onMessage || this.listeners.get("message")?.size) return;
+    if (this.onMessage || this.listeners.get("message")?.size || this.readyState !== 1) return;
     await new Promise((resolve2) => this.listening = resolve2);
     this.listening = null;
   }
@@ -2569,6 +2605,7 @@ var RelaySocket = class {
     if (this.closedOnce) return;
     this.closedOnce = true;
     this.readyState = 3;
+    this.listening?.();
     if (failed) this.fire("error", { type: "error" });
     this.fire("close", { type: "close", code, reason, wasClean: !failed });
   }
@@ -2580,6 +2617,7 @@ var RelaySocket = class {
   close(code = 1e3, reason = "") {
     if (this.readyState >= 2) return;
     this.readyState = 2;
+    this.listening?.();
     this.tunnel?.close(reason);
     try {
       this.outer?.close(1e3);
@@ -2607,13 +2645,19 @@ function relaySocket(target, options = {}, line) {
   const fixed = { relayUrl: target.relayUrl, hubKey: target.hubKey };
   const bounded = { maxMessage: RELAY_MAX_MESSAGE, maxQueued: RELAY_MAX_QUEUED, ...options };
   if ((bounded.maxQueued ?? 0) < (bounded.maxMessage ?? 0)) bounded.maxQueued = bounded.maxMessage;
-  const dial2 = async (options2) => {
+  const dial2 = async (options2, wanted) => {
+    const now = Date.now();
     const hint = relayHint(fixed);
+    const early = hint?.early && hint.early.until > now && (hint.early.refused ?? 0) < EARLY_REFUSALS ? hint.early : void 0;
+    const to = early && { id: base64urlDecode(early.id), key: base64urlDecode(early.key) };
     const tunnel = await PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, {
       ...hint?.region ? { region: hint.region } : {},
-      ...hint?.hello ? { carry: true } : {},
-      ...hint?.early && line?.early ? { early: line.early } : {},
-      told: (what) => dialNews(fixed, what),
+      ...hint?.hello && !(hint.noCarry && hint.noCarry > now) ? { carry: true } : {},
+      ...to && line?.early ? { early: { to, messages: line.early } } : {},
+      // A dial its owner closed (a race lost, a wake that dials anew) did not fail to open.
+      told: (what) => {
+        if (what !== "unopened" || wanted()) dialNews(fixed, what, early?.id);
+      },
       ...options2
     });
     if (line) void learnRelay(fixed, line.fetch ?? globalThis.fetch.bind(globalThis));
@@ -2621,7 +2665,7 @@ function relaySocket(target, options = {}, line) {
   };
   class Through extends RelaySocket {
     constructor(url) {
-      super(String(url), (options2) => dial2(options2), bounded, "relay");
+      super(String(url), dial2, fixed.hubKey, bounded, "relay");
     }
   }
   return Through;

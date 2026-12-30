@@ -21,8 +21,9 @@
 // hello with a signed version 1 reply, taken as such.
 //
 // Version 3 (`PLK3`) is version 2 with this side's first messages sealed into
-// the hello, to the hub's long-term key: only for messages that may reach the
-// hub twice, and only to a hub known to read them there (`TunnelOptions.early`).
+// the hello, to a short-lived key the hub gave it on an earlier stream
+// (`TunnelOptions.early`). A hub that no longer has that key does the handshake
+// all the same, and is sent them again.
 // And a relay known to take it is given the hello in the WebSocket upgrade
 // itself (`TunnelOptions.carry`), a round trip sooner.
 //
@@ -40,6 +41,11 @@ export const MAGIC_V3 = new Uint8Array([0x50, 0x4c, 0x4b, 0x33]); // "PLK3"
 /** The most early data a version 3 hello carries, sealed, and the most messages in it. */
 export const MAX_EARLY = 4096;
 export const MAX_EARLY_MESSAGES = 16;
+/** A hub's short-lived key for early messages, and its name (8 bytes), as the hub gave them on a stream it proved itself on. */
+export interface EarlyKey {
+  id: Uint8Array;
+  key: Uint8Array;
+}
 /** The subprotocol a relay answers when it passed on the hello that came with the upgrade. */
 export const CARRIED_PROTOCOL = "pill-link";
 export const KIND_FINAL = 0;
@@ -224,15 +230,6 @@ export function isCanonicalScalar(bytes: Uint8Array): boolean {
  */
 export function isUsableHubKey(bytes: Uint8Array): boolean {
   return isUsablePoint(bytes) && isOnCurve(bytes);
-}
-
-/** The X25519 form of an Ed25519 key: `u = (1 + y) / (1 - y)`, 32 bytes. For a key `decodeHubKey` took: y is not 1. */
-export function montgomery(key: Uint8Array): Bytes {
-  const y = littleEndian(key, true);
-  let u = ((1n + y) * modPow(1n - y + P, P - 2n, P)) % P;
-  const out = new Uint8Array(32);
-  for (let i = 0; i < 32; i++, u >>= 8n) out[i] = Number(u & 0xffn);
-  return out;
 }
 
 /** The 32 bytes of a hub key (43 characters of unpadded base64url). */
@@ -609,7 +606,7 @@ export class Initiator {
   private readonly hubKey: Bytes;
   /** Version 2's offer (the most data per frame this side takes); null: a version 1 hello. */
   private offer: number | null = null;
-  /** Version 3's: the whole hello, and the secret shared with the hub's long-term key (wiped as `secret` is); null: an earlier version. */
+  /** Version 3's: the whole hello, and the secret shared with the hub's early key (wiped as `secret` is); null: an earlier version. */
   private early: { hello: Bytes; es: Bytes } | null = null;
   /** Set by the first `finish()`: an ephemeral key makes one session, never two. */
   private finished = false;
@@ -623,32 +620,32 @@ export class Initiator {
 
   /**
    * Starts a handshake with the hub whose key the pairing link named: version 1, or version 2 offering fragments of
-   * up to `opts.maxFragment` bytes (16 KiB to 512 KiB). With `opts.early`, version 3: those messages are said in the
-   * hello, unless they are more than one carries (`Initiator.version` tells). `opts.now` is this side's clock, which the
-   * hub holds them to. `ephemeralSecret` is for test vectors only: never reuse one.
+   * up to `opts.maxFragment` bytes (16 KiB to 512 KiB). With `opts.early`, version 3: `messages` are said in the
+   * hello, sealed to `to`, unless they are more than one carries or `to` is no key (`Initiator.version` tells).
+   * `opts.now` is this side's clock, which the hub holds them to. `ephemeralSecret` is for test vectors only: never reuse one.
    */
-  static async create(hubKey: string, ephemeralSecret?: Uint8Array, opts: { maxFragment?: number; early?: readonly Uint8Array[]; now?: number } = {}): Promise<Initiator> {
+  static async create(hubKey: string, ephemeralSecret?: Uint8Array, opts: { maxFragment?: number; early?: { to: EarlyKey; messages: readonly Uint8Array[] }; now?: number } = {}): Promise<Initiator> {
     const init = await Initiator.make(hubKey, ephemeralSecret);
     if (opts.maxFragment === undefined) return init;
     init.offer = Math.min(MAX_FRAGMENT_V2, Math.max(MAX_FRAGMENT, Math.floor(opts.maxFragment)));
-    const packed = opts.early ? packEarly(opts.early) : null;
+    const packed = opts.early ? packEarly(opts.early.messages) : null;
     if (!packed) return init;
     try {
-      await init.sayEarly(packed, opts.now ?? Date.now());
-    } catch (e) {
-      init.dispose();
-      throw e;
+      await init.sayEarly(opts.early!.to, packed, opts.now ?? Date.now());
+    } catch {
+      // Nothing is lost but the round trip: the hello goes without them.
     } finally {
       packed.fill(0);
     }
     return init;
   }
 
-  private async sayEarly(packed: Bytes, now: number): Promise<void> {
-    const head = concat(MAGIC_V3, new Uint8Array([HELLO]), this.publicKey, u32(this.offer!), u64(now));
-    const es = await this.agree(montgomery(this.hubKey));
+  private async sayEarly(to: EarlyKey, packed: Bytes, now: number): Promise<void> {
+    if (to.id.length !== 8 || to.key.length !== 32) throw new TunnelError("not an early key");
+    const head = concat(MAGIC_V3, new Uint8Array([HELLO]), this.publicKey, u32(this.offer!), u64(now), to.id);
+    const es = await this.agree(copy(to.key));
     if (es.every((b) => b === 0)) throw new TunnelError("non-contributory key exchange");
-    const salt = await sha256(encoder.encode("pill-link/v3/e2e-early"), this.hubKey, head);
+    const salt = await sha256(encoder.encode("pill-link/v3/e2e-early"), this.hubKey, to.key, head);
     const raw = await hkdf(es, salt, "pill-link/v3 early", 32);
     const key = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt"]);
     raw.fill(0);
@@ -728,7 +725,7 @@ export class Initiator {
     this.early?.es.fill(0);
   }
 
-  /** The hello to send first: 37 bytes (version 1), 41 (version 2: the offer after the key), or up to 4,145 (version 3). */
+  /** The hello to send first: 37 bytes (version 1), 41 (version 2: the offer after the key), or up to 4,153 (version 3). */
   hello(): Bytes {
     if (this.early) return this.early.hello;
     if (this.offer === null) return concat(MAGIC, new Uint8Array([HELLO]), this.publicKey);
@@ -786,7 +783,9 @@ export class Initiator {
     const agreed = await this.agree(hubEphemeral);
     secrets.push(agreed);
     if (agreed.every((b) => b === 0)) throw new TunnelError("non-contributory key exchange");
-    const shared = early ? concat(agreed, early.es) : agreed;
+    // What sealed the early messages goes in only when the hub read them: else it may not have had the key.
+    const taken = early !== null && reply[41] === 1;
+    const shared = taken ? concat(agreed, early.es) : agreed;
     secrets.push(shared);
     const c2h = await hkdf(shared, th, `pill-link/${v} c2h`, 32);
     const h2c = await hkdf(shared, th, `pill-link/${v} h2c`, 32);
@@ -804,7 +803,7 @@ export class Initiator {
       sessionId,
       version: early ? 3 : 2,
       fragment,
-      earlyTaken: early !== null && reply[41] === 1,
+      earlyTaken: taken,
     };
   }
 }
@@ -907,11 +906,11 @@ export interface TunnelOptions {
    */
   carry?: boolean;
   /**
-   * Messages to say in the hello itself (version 3), asked for as each is made; null for none. Only to a hub known to
-   * read them there. They reach it once and first, sent again on the stream if it did not read them there, but a relay
-   * can play them to it again, and they have no forward secrecy: say nothing here that must not happen twice.
+   * `messages` to say in the hello itself (version 3), asked for as each is made; null for none. `to` is the key this very
+   * hub gave for them, on a stream it proved itself on. They reach it once and first, sent again on the stream if it did
+   * not read them there, but a relay can play them to it again: say nothing here that must not happen twice.
    */
-  early?: () => readonly Uint8Array[] | null;
+  early?: { to: EarlyKey; messages: () => readonly Uint8Array[] | null };
   /** Told how a dial that used `carry` or `early` went, for whoever keeps what the relay and the hub can do. */
   told?: (what: DialNews) => void;
 }
@@ -919,9 +918,10 @@ export interface TunnelOptions {
 /**
  * What a dial learned. `carried`: the relay passed on the hello in the upgrade; `uncarried`: it took the upgrade and not
  * the hello (sent as a message then); `unopened`: an upgrade with a hello in it never opened, for that or any other
- * reason; `early_refused`: the hub knows no version 3 (it was dialled again without).
+ * reason; `early_taken`: the hub read what was said early; `early_declined`: it did not (it no longer has the key, or this
+ * side's clock is off), and was sent it again; `early_refused`: it knows no version 3 (it was dialled again without).
  */
-export type DialNews = "carried" | "uncarried" | "unopened" | "early_refused";
+export type DialNews = "carried" | "uncarried" | "unopened" | "early_taken" | "early_declined" | "early_refused";
 
 /** A frame, and once the session is version 2, its opening (started as it came in). */
 type Item = { frame: Uint8Array; opened?: Promise<Opened> } | { closed: { code: number; reason: string } };
@@ -1036,7 +1036,7 @@ export class PillLinkTunnel {
     // Whatever region is named, it is the same hub.
     const hub = `${url.split("?")[0]!} ${hubKey}`;
     if (!offersVersionTwo(hub, options.version)) return PillLinkTunnel.connectOnce(url, hubKey, options, false);
-    const early = options.early?.() ?? null;
+    const early = options.early?.messages() ?? null;
     if (early) {
       try {
         return await PillLinkTunnel.connectOnce(url, hubKey, options, true, early);
@@ -1057,7 +1057,7 @@ export class PillLinkTunnel {
   private static async connectOnce(url: string, hubKey: string, options: TunnelOptions, v2: boolean, early?: readonly Uint8Array[]): Promise<PillLinkTunnel> {
     const WS = options.WebSocket ?? globalThis.WebSocket;
     const timeoutMs = options.handshakeTimeoutMs ?? 30_000;
-    const initiator = await Initiator.create(hubKey, undefined, v2 ? { maxFragment: MAX_FRAGMENT_V2, ...(early ? { early } : {}) } : {});
+    const initiator = await Initiator.create(hubKey, undefined, v2 ? { maxFragment: MAX_FRAGMENT_V2, ...(early && options.early ? { early: { to: options.early.to, messages: early } } : {}) } : {});
     try {
       return await PillLinkTunnel.handshake(url, initiator, options, v2, WS, timeoutMs, initiator.version === 3 ? early : undefined);
     } finally {
@@ -1182,6 +1182,7 @@ export class PillLinkTunnel {
     }
     tunnel = new PillLinkTunnel(ws, session, inbox, options.maxMessage ?? DEFAULT_MAX_MESSAGE, options.onFragment, early ?? null);
     // Not read where they were said: said again, ahead of anything else.
+    if (early) options.told?.(session.earlyTaken ? "early_taken" : "early_declined");
     if (early && !session.earlyTaken) for (const message of early) tunnel.send(message);
     return tunnel;
   }

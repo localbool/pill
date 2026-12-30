@@ -251,12 +251,13 @@ test("through the real relay and the real hub: a screen pairs, its engine catche
       assert.equal(ws.connection.prefer_tailnet, false);
 
       // What the relay and the hub said they take shortens the next dial: the hello in the upgrade, the line's own
-      // inside it. A hub this young reads none there (`EarlyGuard`), so it is said again: once, and welcomed.
-      await until(() => relayHint(paired.connection)?.hello === true && relayHint(paired.connection)?.early === true, 5_000, "what the relay and the hub take");
+      // inside it, sealed to the key the hub's welcome gave, and read there.
+      await until(() => relayHint(paired.connection)?.hello === true && relayHint(paired.connection)?.early !== undefined, 5_000, "what the relay and the hub take");
       const { line } = engine as unknown as { line: Line };
       line.restart("dialled again");
       await until(() => engine.welcomes === 2 && pill.status.caughtUp, 15_000, "caught up again");
       assert.ok((line.socket as unknown as { saidEarly: unknown }).saidEarly, "said early");
+      assert.equal(relayHint(paired.connection)!.early!.refused, undefined, "and read");
       assert.equal((await pill.send("workspace.set_connection", { prefer_tailnet: false }).answer).ok, true);
 
       // A device revoked through the relay is signed out by the close code

@@ -55,8 +55,9 @@
 // offline. Choosing a way moves the line the same way.
 
 import { authOf, setAuth } from "./deviceAuth.js";
+import type { Welcome } from "./frames.js";
 import type { Line, LineState } from "./line.js";
-import { RELAY_DIAL_MOST, E2E_KEY_MISMATCH, e2eSocket, hubTakesEarly, relayHint, relaySocket, rememberRelayHint, watchRelayHints } from "./relay.js";
+import { RELAY_DIAL_MOST, E2E_KEY_MISMATCH, e2eSocket, hubGaveEarlyKey, relayHint, relaySocket, rememberRelayHint, watchRelayHints } from "./relay.js";
 import type { Activity, RelayLine, RelayTarget } from "./relay.js";
 import { ROUTE_ORDER, SLOW_ROUTE_RTT, e2eUrlOf, feedOf, isE2eKey, isHubKey, kindOfFeed, mixedContentBlocked, needsE2e, pageIsSecure, pillJsonOf, relayRoute, routeRank, sortRoutes, wayOf } from "./routes.js";
 import type { LastRoute, Route, RouteKind, RouteState, RouteStatus } from "./routes.js";
@@ -232,6 +233,11 @@ class RaceSocket {
   /** The most data one sealed frame carries on the way this line won (`RelaySocket.fragment`); 0 when not sealed. */
   get fragment(): number {
     return (this.ws as { fragment?: number } | null)?.fragment ?? 0;
+  }
+
+  /** The hub's Ed25519 key, where the way proved it end to end (`RelaySocket.provenKey`). */
+  get provenKey(): string | null {
+    return (this.ws as { provenKey?: string | null } | null)?.provenKey ?? null;
   }
 
   /** The line's first frames went in the way's end-to-end hello (`RelaySocket.saidEarly`). */
@@ -414,9 +420,9 @@ export class MultiLine {
     this.unwatchHints = watchRelayHints((target) => this.sawHint(target));
   }
 
-  /** The hub's welcome said whether it reads a hello said early: so of every relay way to it. */
-  takesEarly(takes: boolean): void {
-    for (const r of this.list) if (r.relay) hubTakesEarly(r.relay, takes);
+  /** A hub that proved `proven` on the line gave the key to say the next hello to: good for every relay way to that hub. */
+  gaveEarlyKey(proven: string, said: Welcome["relay_early_key"]): void {
+    for (const r of this.list) if (r.relay?.hubKey === proven) hubGaveEarlyKey(r.relay, said);
   }
 
   /** More is known of a relay's way: kept with it, when it is the way that answered last. */

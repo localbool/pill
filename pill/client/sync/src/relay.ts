@@ -11,8 +11,8 @@
 // The fragment never leaves the screen: browsers do not send it.
 
 import { isTailscaleIp } from "./tailnet.js";
-import { HubKeyMismatchError, PillLinkTunnel, TunnelError, hubIdFromKey, parsePairingLink } from "./pill_link/tunnel.js";
-import type { DialNews, TunnelOptions } from "./pill_link/tunnel.js";
+import { HubKeyMismatchError, PillLinkTunnel, TunnelError, base64urlDecode, hubIdFromKey, parsePairingLink } from "./pill_link/tunnel.js";
+import type { DialNews, EarlyKey, TunnelOptions } from "./pill_link/tunnel.js";
 
 export { HubKeyMismatchError, TunnelError } from "./pill_link/tunnel.js";
 export type { TunnelOptions } from "./pill_link/tunnel.js";
@@ -155,21 +155,44 @@ export function relayLineUrl(target: RelayTarget & { hubId?: string }): string {
 export interface RelayHint {
   /** The region the relay said the hub is in: named as it is dialled, so the relay looks nowhere else first. */
   region?: string;
-  /** The relay takes the end-to-end hello in the WebSocket upgrade. */
+  /** The relay says it takes the end-to-end hello in the WebSocket upgrade. */
   hello?: boolean;
-  /** The hub reads the line's hello inside the end-to-end one (`relay_early_hello` in its welcome). */
-  early?: boolean;
-  /** When the relay last said its part of this (milliseconds since 1970); 0: it is to be asked again. */
+  /**
+   * Until when the hello is not sent there all the same (milliseconds since 1970): dials with it did not open. Apart from
+   * what the relay says it takes, as the browser, or a proxy on the way, may not.
+   */
+  noCarry?: number;
+  /** The key the hub gave to say the line's hello to, inside the end-to-end one. */
+  early?: EarlyHint;
+  /** When the relay last said its part of this (milliseconds since 1970). */
   at: number;
+}
+
+/** A hub's short-lived key (`relay_early_key` in its welcome), as it is kept: nothing secret. */
+export interface EarlyHint {
+  /** Its name and the key, unpadded base64url. */
+  id: string;
+  key: string;
+  /** When the hub will have wiped its half, by this device's clock (milliseconds since 1970). */
+  until: number;
+  /** How many times running the hub did not read what was said to it. */
+  refused?: number;
 }
 
 /** How long what a relay said is gone by before it is asked again, once a line is open. */
 const RELAY_HINT_FOR = 60 * 60_000;
-/**
- * How many dials in a row with the hello in their upgrade may fail to open before it is left out. One may be the network
- * (a phone waking up); a relay rolled back to one that does not take it fails them all in Chromium.
- */
+/** How many dials in a row with the hello in their upgrade may fail to open before it is left out: one may be the network (a phone waking up). */
 const CARRY_MISSES = 2;
+/** How long it is left out then. */
+const NO_CARRY_FOR = 24 * 60 * 60_000;
+/**
+ * How many times running a hub may leave unread what is said to one key before no more is said to it. One may be a hub
+ * that started again, and its welcome gives another key; more are this device's clock, which the next key does not mend
+ * either, but by then it may be right.
+ */
+const EARLY_REFUSALS = 2;
+/** The longest a key is kept, whatever is said of it. */
+const EARLY_KEY_MOST = 48 * 60 * 60_000;
 
 const hints = new Map<string, RelayHint>();
 const misses = new Map<string, number>();
@@ -179,9 +202,27 @@ const hintKey = (t: RelayTarget): string => `${t.relayUrl.replace(/\/+$/, "")} $
 /** Reads a hint kept on the device; null for anything else. */
 export function readRelayHint(v: unknown): RelayHint | null {
   if (!v || typeof v !== "object") return null;
-  const { region, hello, early, at } = v as Record<string, unknown>;
+  const { region, hello, noCarry, early, at } = v as Record<string, unknown>;
   if (typeof at !== "number" || !Number.isFinite(at)) return null;
-  return { at, ...(isRegion(region) ? { region } : {}), ...(hello === true ? { hello } : {}), ...(early === true ? { early } : {}) };
+  const key = readEarly(early);
+  const now = Date.now();
+  return {
+    at,
+    ...(isRegion(region) ? { region } : {}),
+    ...(hello === true ? { hello } : {}),
+    // Further off than it is ever put: a clock that has changed since.
+    ...(typeof noCarry === "number" && noCarry > now && noCarry <= now + NO_CARRY_FOR ? { noCarry } : {}),
+    ...(key ? { early: key } : {}),
+  };
+}
+
+function readEarly(v: unknown): EarlyHint | null {
+  if (!v || typeof v !== "object") return null;
+  const { id, key, until, refused } = v as Record<string, unknown>;
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id) || typeof key !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(key)) return null;
+  const now = Date.now();
+  if (typeof until !== "number" || !(until > now && until <= now + EARLY_KEY_MOST)) return null;
+  return { id, key, until, ...(typeof refused === "number" && refused > 0 ? { refused } : {}) };
 }
 
 function isRegion(v: unknown): v is string {
@@ -210,30 +251,64 @@ export function watchRelayHints(fn: (target: RelayTarget) => void): () => void {
   return () => void hintWatchers.delete(fn);
 }
 
-function hinted(target: RelayTarget, change: Partial<RelayHint>): void {
+/** Whether two hints say the same, but for when the relay said it. */
+export function sameRelayHint(a: RelayHint | null | undefined, b: RelayHint | null | undefined): boolean {
+  const said = (h: RelayHint | null | undefined) => JSON.stringify([h?.region, h?.hello, h?.noCarry, h?.early?.id, h?.early?.key, h?.early?.until, h?.early?.refused]);
+  return said(a) === said(b);
+}
+
+function hinted(target: RelayTarget, change: { [K in keyof RelayHint]?: RelayHint[K] | undefined }): void {
   const was = relayHint(target);
   const next = readRelayHint({ at: 0, ...was, ...change })!;
-  if (was && was.region === next.region && was.hello === next.hello && was.early === next.early && was.at === next.at) return;
+  if (was && was.at === next.at && sameRelayHint(was, next)) return;
   hints.set(hintKey(target), next);
   for (const fn of [...hintWatchers]) fn(target);
 }
 
-/** The hub's welcome, over any way, said whether it reads a hello said early. */
-export function hubTakesEarly(target: RelayTarget, takes: boolean): void {
-  if (takes || relayHint(target)?.early) hinted(target, { early: takes });
+/**
+ * The key a hub's welcome gave to say the next hello to; none, and what was kept goes. Only of a line on which the hub
+ * proved the very key `target` names (`RelaySocket.provenKey`): anyone else's word of it would have this device seal its
+ * hello to them.
+ */
+export function hubGaveEarlyKey(target: RelayTarget, said: { id: string; key: string; ttl_ms: number } | undefined): void {
+  const was = relayHint(target)?.early;
+  const now = Date.now();
+  const given = said ? readEarly({ ...said, until: now + Math.min(said.ttl_ms, EARLY_KEY_MOST) }) : null;
+  if (!given) {
+    if (was) hinted(target, { early: undefined });
+    return;
+  }
+  // The same as before: as refused as it was, and not kept anew for a few milliseconds' difference in when it ends.
+  if (was?.id === given.id && was.key === given.key) return;
+  hinted(target, { early: given });
 }
 
-function dialNews(target: RelayTarget, what: DialNews): void {
+/** What a dial learned; `to`: the key it said something early to. */
+function dialNews(target: RelayTarget, what: DialNews, to: string | undefined): void {
   const key = hintKey(target);
-  if (what === "early_refused") return hinted(target, { early: false });
-  if (what === "carried") return void misses.delete(key);
-  if (what === "unopened") {
-    const n = (misses.get(key) ?? 0) + 1;
-    misses.set(key, n);
-    if (n < CARRY_MISSES) return;
+  const early = relayHint(target)?.early;
+  switch (what) {
+    case "carried":
+      misses.delete(key);
+      return;
+    case "unopened": {
+      const n = (misses.get(key) ?? 0) + 1;
+      misses.set(key, n);
+      if (n < CARRY_MISSES) return;
+    }
+    // falls through
+    case "uncarried":
+      misses.delete(key);
+      hinted(target, { noCarry: Date.now() + NO_CARRY_FOR });
+      return;
+    case "early_refused":
+      hinted(target, { early: undefined });
+      return;
+    case "early_taken":
+    case "early_declined":
+      // Of the key it was said to, not of one given since.
+      if (early && early.id === to) hinted(target, { early: { ...early, refused: what === "early_taken" ? 0 : (early.refused ?? 0) + 1 } });
   }
-  misses.delete(key);
-  hinted(target, { hello: false, at: 0 });
 }
 
 /**
@@ -330,7 +405,7 @@ class RelaySocket {
   private onMessage: ((event: MessageEvent) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
-  /** Someone listens for messages now: what waited for that goes on (`heard`). */
+  /** Someone listens for messages now, or nobody will: what waited for that goes on (`heard`). */
   private listening: (() => void) | null = null;
   /**
    * Not a WebSocket's: called for each frame from the hub that opened, a piece of a long message as much as a whole
@@ -359,6 +434,11 @@ class RelaySocket {
     return this.tunnel?.saidEarly ?? null;
   }
 
+  /** The hub's Ed25519 key, once it proved it on this socket; null before. */
+  get provenKey(): string | null {
+    return this.tunnel ? this.hubKey : null;
+  }
+
   get onmessage(): ((event: MessageEvent) => void) | null {
     return this.onMessage;
   }
@@ -370,12 +450,14 @@ class RelaySocket {
 
   constructor(
     readonly url: string,
-    connect: (options: TunnelOptions) => Promise<PillLinkTunnel>,
+    /** Opens the tunnel; `wanted` says whether this socket still is, not closed by its owner meanwhile. */
+    connect: (options: TunnelOptions, wanted: () => boolean) => Promise<PillLinkTunnel>,
+    private readonly hubKey: string,
     options: TunnelOptions,
     /** Which way it goes, for a failure said on the console: through a relay, or straight to the hub's `/e2e`. */
     private readonly kind: TunnelKind = "relay",
   ) {
-    void this.run(() => connect({ ...options, WebSocket: this.outerClass(options.WebSocket), onFragment: both(options.onFragment, () => this.onactivity?.()) }));
+    void this.run(() => connect({ ...options, WebSocket: this.outerClass(options.WebSocket), onFragment: both(options.onFragment, () => this.onactivity?.()) }, () => !this.closedOnce && this.readyState < 2));
   }
 
   /**
@@ -417,7 +499,7 @@ class RelaySocket {
    * taken the socket on (`MultiLine` races it first), and a welcome told to nobody would be lost.
    */
   private async heard(): Promise<void> {
-    if (this.onMessage || this.listeners.get("message")?.size) return;
+    if (this.onMessage || this.listeners.get("message")?.size || this.readyState !== 1) return;
     await new Promise<void>((resolve) => (this.listening = resolve));
     this.listening = null;
   }
@@ -476,6 +558,7 @@ class RelaySocket {
     if (this.closedOnce) return;
     this.closedOnce = true;
     this.readyState = 3;
+    this.listening?.();
     if (failed) this.fire("error", { type: "error" });
     this.fire("close", { type: "close", code, reason, wasClean: !failed });
   }
@@ -494,6 +577,7 @@ class RelaySocket {
   close(code = 1000, reason = ""): void {
     if (this.readyState >= 2) return;
     this.readyState = 2;
+    this.listening?.();
     this.tunnel?.close(reason);
     try {
       this.outer?.close(1000);
@@ -560,13 +644,19 @@ export function relaySocket(target: RelayTarget, options: TunnelOptions = {}, li
   // As large as the feed takes over a socket, unless told otherwise.
   const bounded: TunnelOptions = { maxMessage: RELAY_MAX_MESSAGE, maxQueued: RELAY_MAX_QUEUED, ...options };
   if ((bounded.maxQueued ?? 0) < (bounded.maxMessage ?? 0)) bounded.maxQueued = bounded.maxMessage;
-  const dial = async (options: TunnelOptions): Promise<PillLinkTunnel> => {
+  const dial = async (options: TunnelOptions, wanted: () => boolean): Promise<PillLinkTunnel> => {
+    const now = Date.now();
     const hint = relayHint(fixed);
+    const early = hint?.early && hint.early.until > now && (hint.early.refused ?? 0) < EARLY_REFUSALS ? hint.early : undefined;
+    const to: EarlyKey | undefined = early && { id: base64urlDecode(early.id), key: base64urlDecode(early.key) };
     const tunnel = await PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, {
       ...(hint?.region ? { region: hint.region } : {}),
-      ...(hint?.hello ? { carry: true } : {}),
-      ...(hint?.early && line?.early ? { early: line.early } : {}),
-      told: (what) => dialNews(fixed, what),
+      ...(hint?.hello && !(hint.noCarry && hint.noCarry > now) ? { carry: true } : {}),
+      ...(to && line?.early ? { early: { to, messages: line.early } } : {}),
+      // A dial its owner closed (a race lost, a wake that dials anew) did not fail to open.
+      told: (what) => {
+        if (what !== "unopened" || wanted()) dialNews(fixed, what, early?.id);
+      },
       ...options,
     });
     if (line) void learnRelay(fixed, line.fetch ?? globalThis.fetch.bind(globalThis));
@@ -574,7 +664,7 @@ export function relaySocket(target: RelayTarget, options: TunnelOptions = {}, li
   };
   class Through extends RelaySocket {
     constructor(url: string | URL) {
-      super(String(url), (options) => dial(options), bounded, "relay");
+      super(String(url), dial, fixed.hubKey, bounded, "relay");
     }
   }
   return Through as unknown as typeof WebSocket;
@@ -600,7 +690,7 @@ export function e2eSocket(hubKey: string, options: TunnelOptions = {}): typeof W
   class Straight extends RelaySocket {
     constructor(url: string | URL) {
       const at = String(url);
-      super(at, (options) => PillLinkTunnel.connectUrl(at, hubKey, options), bounded, "e2e");
+      super(at, (options) => PillLinkTunnel.connectUrl(at, hubKey, options), hubKey, bounded, "e2e");
     }
   }
   return Straight as unknown as typeof WebSocket;

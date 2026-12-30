@@ -4,8 +4,8 @@
 // subscribed to whenever that changes.
 
 import { MAX_EARLY } from "./pill_link/tunnel.js";
-import { RELAY_DIAL_MOST, hubTakesEarly, relaySocket, rememberRelayHint } from "./relay.js";
-import type { RelayHint, RelayTarget } from "./relay.js";
+import { RELAY_DIAL_MOST, hubGaveEarlyKey, relaySocket, rememberRelayHint, sameRelayHint } from "./relay.js";
+import type { RelayTarget } from "./relay.js";
 import { Copy, fresh, placeOf, splitPlace } from "./copy.js";
 import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
@@ -17,7 +17,7 @@ import { WEB_TOKEN_HARDENING } from "./browserKeys.js";
 import type { DeviceAuth } from "./browserKeys.js";
 import { Credentials, authOf } from "./deviceAuth.js";
 import type { HelloAuth } from "./deviceAuth.js";
-import { BINARY_BYTES, COLLECTIONS, CUA_FRAME_DEFERRAL, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, RELAY_EARLY_HELLO, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, CUA_FRAME_DEFERRAL, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
 import type { Hello, AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, LiveScreenHeld, LiveScreenReceived, Pace, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
@@ -279,11 +279,6 @@ const NOTHING_EARLY = {};
 /** All of a hello that another cannot be taken for: not its tails (only what is not sent again) nor its project (`view` changes it). */
 function helloKey({ tails: _, project: __, ...rest }: Hello): string {
   return JSON.stringify(rest);
-}
-
-/** Whether what is known of a relay's way is the same, whenever it was learned. */
-function sameHint(a: RelayHint | undefined, b: RelayHint | undefined): boolean {
-  return a?.region === b?.region && a?.hello === b?.hello && a?.early === b?.early && Math.abs((a?.at ?? 0) - (b?.at ?? 0)) < 60_000;
 }
 
 /** The mode given, or `auto` for anything that is none. */
@@ -2011,9 +2006,12 @@ export class Engine {
         this.device = frame.device ?? null;
         this.features = Array.isArray(frame.features) ? frame.features.filter((f): f is string => typeof f === "string") : [];
         this.notificationsV1 = this.features.includes("notifications_v1");
-        // Said over any way: it is the same hub through its relay.
-        this.multi?.takesEarly(this.features.includes(RELAY_EARLY_HELLO));
-        if (this.opts.relay) hubTakesEarly(this.opts.relay, this.features.includes(RELAY_EARLY_HELLO));
+        // Taken only where this hub proved its key end to end on this very line.
+        const proven = (this.line.socket as { provenKey?: string | null } | null)?.provenKey;
+        if (proven) {
+          this.multi?.gaveEarlyKey(proven, frame.relay_early_key);
+          if (this.opts.relay?.hubKey === proven) hubGaveEarlyKey(this.opts.relay, frame.relay_early_key);
+        }
         this.binaryLine = this.features.includes(BINARY_BYTES);
         this.jobsLine = this.workingSetActive && this.features.includes(WORKING_SET_JOBS_FEATURE);
         this.forgetJobsAsked();
@@ -5021,7 +5019,7 @@ export class Engine {
   /** A way to the hub answered (`MultiLine`): kept on the device, to be dialled first and at once next time. */
   private wonRoute(route: LastRoute) {
     const last = this.lastRoute;
-    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined) && sameHint(last.relay, route.relay)) return;
+    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined) && sameRelayHint(last.relay, route.relay) && Math.abs((last.relay?.at ?? 0) - (route.relay?.at ?? 0)) < 60_000) return;
     this.lastRoute = route;
     if (!this.disk.saveRoute) return;
     void this.decided

@@ -58,8 +58,10 @@ Sixth, `tunnel.ts` speaks version 3 (`PLK3`) and carries hellos in the
 WebSocket upgrade, neither of which upstream's web client does (its Rust side
 has both, and pins version 3 in `vectors-v3.json`). `TunnelOptions.carry` and
 `TunnelOptions.early` ask for them, and `TunnelOptions.told` says how it went;
-with none of them given, a dial is as it was. `montgomery` is the X25519 form of
-a hub's key. `test/relay-early.test.ts` checks all of it.
+with none of them given, a dial is as it was. The key
+`early` seals to is one the hub's welcome gave (`relay_early_key`); `../relay.ts`
+keeps it, and what else is known of a relay (`RelayHint`).
+`test/relay-early.test.ts` checks all of it.
 
 `../relay.ts` builds on them: pairing links, and a WebSocket-shaped transport
 over a tunnel for `Line`, `Engine` and `pair`. The tests in

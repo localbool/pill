@@ -7,11 +7,9 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { RELAY_EARLY_HELLO } from "../src/frames.js";
 import { startLocal } from "../src/local.js";
 import { MultiLine } from "../src/multiline.js";
 import {
@@ -26,10 +24,9 @@ import {
   base64urlDecode,
   base64urlEncode,
   concat,
-  montgomery,
 } from "../src/pill_link/tunnel.js";
-import type { DialNews } from "../src/pill_link/tunnel.js";
-import { forgetRelayHints, hubTakesEarly, readRelayHint, relayHint, relaySocket, rememberRelayHint, watchRelayHints } from "../src/relay.js";
+import type { DialNews, EarlyKey } from "../src/pill_link/tunnel.js";
+import { e2eSocket, forgetRelayHints, hubGaveEarlyKey, readRelayHint, relayHint, relaySocket, rememberRelayHint, watchRelayHints } from "../src/relay.js";
 import type { RelayHint } from "../src/relay.js";
 import { relayRoute } from "../src/routes.js";
 import type { LastRoute } from "../src/routes.js";
@@ -50,10 +47,10 @@ const v = JSON.parse(readFileSync(resolve(PILL, "vendor/pill-link/web/test/vecto
   hub_to_client: { kind: number; data: string; sealed: string }[];
 };
 const b = base64urlDecode;
-const vectors = () => Initiator.create(v.hub_key!, b(v.client_ephemeral_secret!), { maxFragment: v.max_fragment, early: v.early.map(b), now: v.ts });
+const TO: EarlyKey = { id: b(v.hub_early_key_id!), key: b(v.hub_early_key!) };
+const vectors = () => Initiator.create(v.hub_key!, b(v.client_ephemeral_secret!), { maxFragment: v.max_fragment, early: { to: TO, messages: v.early.map(b) }, now: v.ts });
 
 test("version 3: the hello, the session and its frames are the Rust side's, byte for byte", async () => {
-  assert.equal(base64urlEncode(montgomery(b(v.hub_key!))), v.hub_x25519);
   const init = await vectors();
   assert.equal(init.version, 3);
   assert.equal(base64urlEncode(init.hello()), v.hello);
@@ -64,7 +61,10 @@ test("version 3: the hello, the session and its frames are the Rust side's, byte
   assert.deepEqual(sealed.map(base64urlEncode), v.client_to_hub.map((f) => f.sealed));
   const opened = await Promise.all(v.hub_to_client.map((f) => session.opener.openAsync(b(f.sealed))));
   assert.deepEqual(opened.map((o) => base64urlEncode(o.data)), v.hub_to_client.map((f) => f.data));
-  assert.equal((await (await vectors()).finish(b(v.reply_not_taken!))).earlyTaken, false);
+  // Not read: a session of the ephemeral keys alone, so a hub that lost the key can make it too.
+  const declined = await (await vectors()).finish(b(v.reply_not_taken!));
+  assert.equal(declined.earlyTaken, false);
+  assert.equal(base64urlEncode(declined.sessionId), v.session_id_not_taken);
 });
 
 test("version 3: a reply changed anywhere, or of another version, is refused", async () => {
@@ -83,14 +83,16 @@ test("version 3: a reply changed anywhere, or of another version, is refused", a
 });
 
 test("more than a hello carries is not said early", async () => {
-  const make = (early: Uint8Array[]) => Initiator.create(v.hub_key!, undefined, { maxFragment: 1 << 16, early });
+  const make = (messages: Uint8Array[], to = TO) => Initiator.create(v.hub_key!, undefined, { maxFragment: 1 << 16, early: { to, messages } });
   const most = MAX_EARLY - 16 - 4;
-  assert.equal((await make([new Uint8Array(most)])).hello().length, 49 + MAX_EARLY);
+  assert.equal((await make([new Uint8Array(most)])).hello().length, 57 + MAX_EARLY);
   for (const early of [[new Uint8Array(most + 1)], [], Array.from({ length: 17 }, () => new Uint8Array(1))]) {
     const init = await make(early);
     assert.equal(init.version, 2);
     assert.equal(init.hello().length, 41);
   }
+  // Nor to what is no key: one of another length, and one that agrees on nothing.
+  for (const to of [{ ...TO, id: new Uint8Array(7) }, { ...TO, key: new Uint8Array(31) }, { ...TO, key: new Uint8Array(32) }]) assert.equal((await make([new Uint8Array(1)], to)).version, 2);
 });
 
 // ------------------------------------------------------------------ a relay and a hub made up here
@@ -112,7 +114,7 @@ const starts = (bytes: Uint8Array, magic: Uint8Array) => magic.every((c, i) => b
 interface Behaviour {
   /** The relay: passes on a carried hello; ignores it, naming no subprotocol; or fails the upgrade, as Chromium does over that; or has no such hub. */
   relay: "carries" | "ignores" | "fails" | "offline";
-  /** The hub: reads version 3's early data; answers version 3 and does not; or knows no version 3. */
+  /** The hub: reads version 3's early data; has the key and does not (a clock that is off); or knows no version 3. */
   hub: "reads" | "declines" | "older";
 }
 
@@ -138,10 +140,16 @@ const unpacked = (bytes: Uint8Array): Record<string, unknown> => JSON.parse(new 
 async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial) => void) {
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
   const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-  const seed = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).slice(-32);
-  const scalar = createHash("sha512").update(seed).digest().subarray(0, 32);
-  const long = await crypto.subtle.importKey("pkcs8", Buffer.concat([Buffer.from("302e020100300506032b656e04220420", "hex"), scalar]), { name: "X25519" }, false, ["deriveBits"]);
   const dials: Dial[] = [];
+  /** The hub's key for early messages: the one it has now, and no other. */
+  let early!: { id: Bytes; key: Bytes; secret: CryptoKey };
+  /** The hub starts again, or a day passes: another key. */
+  const turn = async () => {
+    const made = (await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
+    early = { id: crypto.getRandomValues(new Uint8Array(8)), key: new Uint8Array(await crypto.subtle.exportKey("raw", made.publicKey)), secret: made.privateKey };
+  };
+  await turn();
+  const given = () => ({ id: base64urlEncode(early.id), key: base64urlEncode(early.key), ttl_ms: 24 * 60 * 60_000 });
 
   const agree = async (key: CryptoKey, peer: Uint8Array) => {
     const other = await crypto.subtle.importKey("raw", peer as BufferSource, { name: "X25519" }, false, []);
@@ -157,24 +165,27 @@ async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial
     const eph = (await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"])) as CryptoKeyPair;
     const ephPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
     const fragment = u32(64 * 1024);
-    const early: Uint8Array[] = [];
+    const said: Uint8Array[] = [];
     let ikm: Uint8Array = await agree(eph.privateKey, client);
     let tail: Uint8Array = new Uint8Array();
     let transcript: Uint8Array = hello;
     if (v3) {
-      const head = hello.slice(0, 49);
-      const es = await agree(long, client);
-      const key = await aesKey(await hkdf(es, await sha256(text.encode("pill-link/v3/e2e-early"), pub, head), "pill-link/v3 early", 32));
-      const plain = new Uint8Array(await crypto.subtle.decrypt(aes(0, head), key, hello.slice(49)));
-      assert.ok(Math.abs(Number(new DataView(head.buffer).getBigUint64(41)) - Date.now()) < 60_000);
-      for (let at = 0; at < plain.length; ) {
-        const len = new DataView(plain.buffer).getUint32(at);
-        early.push(plain.slice(at + 4, at + 4 + len));
-        at += 4 + len;
+      const head = hello.slice(0, 57);
+      if (base64urlEncode(head.slice(49)) === base64urlEncode(early.id)) {
+        const es = await agree(early.secret, client);
+        const key = await aesKey(await hkdf(es, await sha256(text.encode("pill-link/v3/e2e-early"), pub, early.key, head), "pill-link/v3 early", 32));
+        const plain = new Uint8Array(await crypto.subtle.decrypt(aes(0, head), key, hello.slice(57)));
+        assert.ok(Math.abs(Number(new DataView(head.buffer).getBigUint64(41)) - Date.now()) < 60_000);
+        if (behaviour.hub === "reads") {
+          for (let at = 0; at < plain.length; ) {
+            const len = new DataView(plain.buffer).getUint32(at);
+            said.push(plain.slice(at + 4, at + 4 + len));
+            at += 4 + len;
+          }
+          ikm = concat(ikm, es);
+        }
       }
-      if (behaviour.hub === "declines") early.length = 0;
-      tail = new Uint8Array([early.length ? 1 : 0]);
-      ikm = concat(ikm, es);
+      tail = new Uint8Array([said.length ? 1 : 0]);
       transcript = await sha256(hello);
     }
     const n = v3 ? "v3" : "v2";
@@ -182,7 +193,7 @@ async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial
     const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, concat(text.encode(`pill-link/${n}/e2e-signature`), th)));
     const up = await aesKey(await hkdf(ikm, th, `pill-link/${n} c2h`, 32));
     const down = await aesKey(await hkdf(ikm, th, `pill-link/${n} h2c`, 32));
-    return { reply: concat(v3 ? MAGIC_V3 : MAGIC_V2, new Uint8Array([2]), ephPub, fragment, tail, sig), up, down, early, version: v3 ? 3 : 2 };
+    return { reply: concat(v3 ? MAGIC_V3 : MAGIC_V2, new Uint8Array([2]), ephPub, fragment, tail, sig), up, down, early: said, version: v3 ? 3 : 2 };
   };
 
   class Socket {
@@ -281,7 +292,7 @@ async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial
     forgetRelayHints();
   });
   const hubKey = base64urlEncode(pub);
-  return { target: { relayUrl: RELAY, hubKey }, hubKey, dials, asked, status, behaviour };
+  return { target: { relayUrl: RELAY, hubKey }, hubKey, dials, asked, status, behaviour, given, turn, to: (): EarlyKey => ({ id: early.id, key: early.key }), hint: (): RelayHint => ({ hello: true, early: { id: given().id, key: given().key, until: Date.now() + 60 * 60_000 }, at: Date.now() }) };
 }
 
 const HELLO = packed({ t: "hello", token: "x" });
@@ -294,7 +305,7 @@ test("each way a hello can go, what is said early is heard once, first, and befo
     for (const hub of ["reads", "declines", "older"] as const) {
       const w = await world(t, { relay, hub });
       const news: DialNews[] = [];
-      const tunnel = await PillLinkTunnel.connect(RELAY, w.hubKey, { carry: true, region: "weur", early: () => [HELLO, OPEN], told: (n) => news.push(n) });
+      const tunnel = await PillLinkTunnel.connect(RELAY, w.hubKey, { carry: true, region: "weur", early: { to: w.to(), messages: () => [HELLO, OPEN] }, told: (n) => news.push(n) });
       const what = `${relay}, ${hub}`;
       const last = w.dials.at(-1)!;
       assert.equal(w.dials.length, hub === "older" ? 2 : 1, what);
@@ -303,7 +314,7 @@ test("each way a hello can go, what is said early is heard once, first, and befo
       assert.equal(last.version, hub === "older" ? 2 : 3, what);
       assert.equal(last.early, hub === "reads" ? 2 : 0, what);
       const each = relay === "carries" ? "carried" : "uncarried";
-      assert.deepEqual(news, hub === "older" ? [each, "early_refused", each] : [each], what);
+      assert.deepEqual(news, hub === "older" ? [each, "early_refused", each] : [each, hub === "reads" ? "early_taken" : "early_declined"], what);
       // A hub that refused the version is told nothing yet: its caller says it all, as ever.
       assert.equal(tunnel.saidEarly !== null, hub !== "older", what);
       tunnel.send(packed({ t: "ping", n: 1 }));
@@ -354,7 +365,7 @@ test("a relay is asked what it can do once a line is open, and the next dial goe
   assert.partialDeepStrictEqual(relayHint(w.target), { region: "weur", hello: true });
   first.ws.close();
 
-  hubTakesEarly(w.target, true);
+  hubGaveEarlyKey(w.target, w.given());
   const early = [HELLO];
   const second = await line(w.target, () => early);
   assert.equal(second.ws.saidEarly, early);
@@ -370,13 +381,13 @@ test("a relay is asked what it can do once a line is open, and the next dial goe
   (await line(w.target)).ws.close();
   await until(() => relayHint(w.target)?.region === "me", 5_000, "the new region");
   assert.match(w.asked[1]!, /\/status\?r=weur$/);
-  assert.equal(relayHint(w.target)!.early, true, "what the hub said stands");
+  assert.equal(relayHint(w.target)!.early!.id, w.given().id, "what the hub said stands");
   t.mock.timers.reset();
 });
 
 test("a relay's answer that is no help changes nothing it should not", async (t) => {
   const w = await world(t, { relay: "carries", hub: "reads" });
-  const kept: RelayHint = { region: "weur", hello: true, early: true, at: 1 };
+  const kept: RelayHint = { ...w.hint(), region: "weur", at: 1 };
   const ask = async () => {
     forgetRelayHints();
     rememberRelayHint(w.target, kept);
@@ -396,43 +407,131 @@ test("a relay's answer that is no help changes nothing it should not", async (t)
   w.status.online = true;
   w.status.headers = { "X-Pill-Relay-Region": "no such place!" };
   const after = await ask();
-  assert.deepEqual([after.region, after.hello, after.early], [undefined, undefined, true]);
+  assert.deepEqual([after.region, after.hello, after.early], [undefined, undefined, kept.early]);
 });
 
-test("a relay that no longer takes hellos is given up on after two dials, not one", async (t) => {
+test("dials that fail with the hello in them are given up on after two, for a day, whatever the relay says it takes", async (t) => {
+  // The relay takes it and says so throughout; this browser, or a proxy on the way, does not.
   const w = await world(t, { relay: "fails", hub: "reads" });
-  rememberRelayHint(w.target, { hello: true, region: "me", at: Date.now() });
-  assert.equal((await line(w.target)).opened, false);
-  assert.equal(relayHint(w.target)!.hello, true, "one failure may be the network");
-  assert.equal((await line(w.target)).opened, false);
-  assert.deepEqual([relayHint(w.target)!.hello, relayHint(w.target)!.region], [undefined, "me"]);
-  delete w.status.headers["X-Pill-Relay-Hello"];
-  const { ws, opened } = await line(w.target);
-  assert.equal(opened, true);
-  await until(() => w.asked.length === 1, 5_000, "asked again at once");
-  await until(() => relayHint(w.target)!.at > 0, 5_000, "its answer");
-  assert.equal(relayHint(w.target)!.hello, undefined);
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  rememberRelayHint(w.target, { hello: true, region: "me", at: 1 });
+  const opened: boolean[] = [];
+  for (let n = 0; n < 9; n++) {
+    const got = await line(w.target);
+    opened.push(got.opened);
+    if (got.opened) await until(() => relayHint(w.target)!.at === start, 5_000, "the relay's word");
+    got.ws.close();
+  }
+  assert.deepEqual(opened, [false, false, ...Array(7).fill(true)], "one failure may be the network; two cost no more than two");
+  assert.partialDeepStrictEqual(relayHint(w.target), { region: "weur", hello: true });
+
+  // Kept with the way, so the next start does not find out again.
+  const kept = JSON.parse(JSON.stringify(relayHint(w.target))) as RelayHint;
+  forgetRelayHints();
+  rememberRelayHint(w.target, kept);
+  assert.equal((await line(w.target)).opened, true);
+  // A day later it is tried once more, and two dials are all it costs.
+  t.mock.timers.setTime(start + 24 * 60 * 60_000);
+  const again = [];
+  for (let n = 0; n < 4; n++) again.push((await line(w.target)).opened);
+  assert.deepEqual(again, [false, false, true, true]);
+  t.mock.timers.reset();
+});
+
+test("a relay that passes no hello on is sent none for a day", async (t) => {
+  const w = await world(t, { relay: "ignores", hub: "reads" });
+  rememberRelayHint(w.target, w.hint());
+  (await line(w.target)).ws.close();
+  (await line(w.target)).ws.close();
+  assert.deepEqual(w.dials.map((d) => d.offered.length), [2, 0]);
+});
+
+test("a dial its owner closed is no failure of the hello in it", async (t) => {
+  const w = await world(t, { relay: "carries", hub: "reads" });
+  rememberRelayHint(w.target, w.hint());
+  const Socket = relaySocket(w.target, {}, {});
+  for (let n = 0; n < 5; n++) {
+    const ws = new Socket("x");
+    // Once it is being dialled, and before it opens.
+    await until(() => w.dials.length === n + 1, 5_000, "a dial");
+    ws.close();
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(relayHint(w.target)!.noCarry, undefined);
+  const { ws } = await line(w.target);
+  assert.equal(w.dials.at(-1)!.offered.length, 2);
   ws.close();
 });
 
 test("a hub gone back to an older version is said nothing early after the dial that shows it", async (t) => {
   const w = await world(t, { relay: "carries", hub: "older" });
-  rememberRelayHint(w.target, { hello: true, early: true, at: Date.now() });
+  rememberRelayHint(w.target, w.hint());
   const { ws, opened } = await line(w.target, () => [HELLO]);
   assert.deepEqual([opened, ws.saidEarly, w.dials.length], [true, null, 2]);
   assert.equal(relayHint(w.target)!.early, undefined);
   ws.close();
 });
 
+test("a hub that lost the key takes the hello on the same line; one that never reads it is said nothing more to that key", async (t) => {
+  const w = await world(t, { relay: "carries", hub: "reads" });
+  rememberRelayHint(w.target, w.hint());
+  const dial = async () => {
+    const { ws, opened } = await line(w.target, () => [HELLO]);
+    assert.equal(opened, true);
+    const dial = w.dials.at(-1)!;
+    if (dial.version === 3) await until(() => dial.heard.length === 1, 5_000, "the hello, once");
+    ws.close();
+    return [dial.version, dial.early];
+  };
+  // The hub starts again: nothing is refused, no line is lost, and the welcome's new key is as good as the first.
+  await w.turn();
+  assert.deepEqual(await dial(), [3, 0]);
+  hubGaveEarlyKey(w.target, w.given());
+  assert.deepEqual(await dial(), [3, 1]);
+  assert.equal(w.dials.length, 2, "each on the line it was dialled");
+
+  // This device's clock is off: the hub reads none of it, and its welcome gives the same key each time.
+  w.behaviour.hub = "declines";
+  const versions = [];
+  for (let n = 0; n < 5; n++) {
+    versions.push((await dial())[0]);
+    hubGaveEarlyKey(w.target, w.given());
+  }
+  assert.deepEqual(versions, [3, 3, 2, 2, 2]);
+  // The next key is tried afresh, and one read in between starts the count again.
+  await w.turn();
+  hubGaveEarlyKey(w.target, w.given());
+  assert.equal((await dial())[0], 3);
+  w.behaviour.hub = "reads";
+  assert.deepEqual(await dial(), [3, 1]);
+  assert.equal(relayHint(w.target)!.early!.refused, undefined);
+});
+
+test("a key past its time is said nothing", async (t) => {
+  const w = await world(t, { relay: "carries", hub: "reads" });
+  hubGaveEarlyKey(w.target, { ...w.given(), ttl_ms: 60_000 });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 61_000 });
+  const { ws } = await line(w.target, () => [HELLO]);
+  assert.equal(w.dials[0]!.version, 2);
+  ws.close();
+  t.mock.timers.reset();
+});
+
 test("a hint read from the device is taken only when it is one", () => {
   for (const bad of [null, 1, "x", {}, { at: "1" }, { at: Number.NaN }]) assert.equal(readRelayHint(bad), null);
-  assert.deepEqual(readRelayHint({ at: 1, region: "a&b=c", hello: "yes", early: 1, more: 2 }), { at: 1 });
-  assert.deepEqual(readRelayHint({ at: 1, region: "weur", hello: true, early: true }), { at: 1, region: "weur", hello: true, early: true });
+  const early = { id: "A".repeat(11), key: "B".repeat(43), until: Date.now() + 60_000 };
+  // `early: true` is what a build from before the key kept.
+  for (const bad of [true, 1, {}, { ...early, id: "A" }, { ...early, key: `${"B".repeat(42)}=` }, { ...early, until: "x" }, { ...early, until: Date.now() - 1 }, { ...early, until: Date.now() + 1e12 }]) {
+    assert.deepEqual(readRelayHint({ at: 1, region: "a&b=c", hello: "yes", noCarry: Date.now() + 1e12, early: bad, more: 2 }), { at: 1 });
+  }
+  const good = { at: 1, region: "weur", hello: true, noCarry: Date.now() + 60_000, early: { ...early, refused: 1 } };
+  assert.deepEqual(readRelayHint(good), good);
 });
 
 test("a welcome that comes before anyone listens waits for them", async (t) => {
   const w = await world(t, { relay: "carries", hub: "reads" }, (dial) => void dial.say({ t: "welcome" }));
-  rememberRelayHint(w.target, { hello: true, early: true, at: Date.now() });
+  rememberRelayHint(w.target, w.hint());
   const { ws } = await line(w.target, () => [HELLO]);
   await new Promise((r) => setTimeout(r, 30));
   const got = await new Promise<ArrayBuffer>((done) => (ws.onmessage = (e: MessageEvent) => done(e.data as ArrayBuffer)));
@@ -440,22 +539,46 @@ test("a welcome that comes before anyone listens waits for them", async (t) => {
   ws.close();
 });
 
+test("a socket closed with its welcome waiting for a listener waits no more, and tells nobody", async (t) => {
+  for (const by of ["owner", "hub"] as const) {
+    const w = await world(t, { relay: "carries", hub: "reads" }, (dial) => void dial.say({ t: "welcome" }));
+    rememberRelayHint(w.target, w.hint());
+    const { ws } = await line(w.target, () => [HELLO]);
+    const inner = ws as unknown as { listening: unknown; ended(code: number, reason: string, failed: boolean): void };
+    await until(() => inner.listening !== null, 5_000, "the welcome waiting");
+    if (by === "owner") ws.close();
+    else inner.ended(1006, "gone", true);
+    await until(() => inner.listening === null, 5_000, "let go");
+    let told = 0;
+    ws.onmessage = () => told++;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(told, 0, by);
+  }
+});
+
 // ------------------------------------------------------------------ the engine
 
 const PROJECT = "prj_01JD0000000000000000000002";
 const OTHER = "prj_01JD0000000000000000000003";
-const welcome = (features: string[] = [RELAY_EARLY_HELLO]) => ({ t: "welcome", member: "m", rev: 5, batch_ms: 1, screenful: 1, warm_most: 1, version: 1, features });
-const greeted = (dial: Dial) => void dial.say(welcome()).then(() => dial.say({ t: "caught_up", rev: 5 }));
+type Given = { id: string; key: string; ttl_ms: number };
+const welcome = (given?: Given) => ({ t: "welcome", member: "m", rev: 5, batch_ms: 1, screenful: 1, warm_most: 1, version: 1, features: [], ...(given ? { relay_early_key: given } : {}) });
+/** Welcomes each hello, giving the key `given` says (none: a hub from before it). */
+const greets = (given: () => Given | undefined) => (dial: Dial) => void dial.say(welcome(given())).then(() => dial.say({ t: "caught_up", rev: 5 }));
+/** A world whose hub does. */
+async function greeting(t: TestContext) {
+  const w: Awaited<ReturnType<typeof world>> = await world(t, { relay: "carries", hub: "reads" }, greets(() => w.given()));
+  return w;
+}
 const quick = { waitFirst: 20, waitMost: 50, dialMost: 5_000 };
 
 for (const routes of [undefined, []]) {
   test(`the engine's hello goes early once its hub takes one there, and is said once (${routes ? "many ways" : "one way"})`, async (t) => {
-    const w = await world(t, { relay: "carries", hub: "reads" }, greeted);
+    const w = await greeting(t);
     const { pill, engine, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", project: PROJECT, relay: w.target, ...(routes ? { routes } : {}), ...quick });
     try {
       await until(() => pill.status.caughtUp, 5_000, "caught up");
       assert.deepEqual([w.dials[0]!.version, w.dials[0]!.heard[0]!.t], [2, "hello"]);
-      await until(() => relayHint(w.target)?.hello === true && relayHint(w.target)?.early === true, 5_000, "what the relay and the hub can do");
+      await until(() => relayHint(w.target)?.hello === true && relayHint(w.target)?.early !== undefined, 5_000, "what the relay and the hub can do");
 
       w.dials[0]!.shut(1006);
       await until(() => engine.welcomes === 2 && pill.status.caughtUp, 5_000, "caught up again");
@@ -472,8 +595,8 @@ for (const routes of [undefined, []]) {
 }
 
 test("what changed while the line was dialled is said when it opens", async (t) => {
-  const w = await world(t, { relay: "carries", hub: "reads" }, greeted);
-  rememberRelayHint(w.target, { hello: true, early: true, at: Date.now() });
+  const w = await greeting(t);
+  rememberRelayHint(w.target, w.hint());
   const { pill, engine, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", project: PROJECT, relay: w.target, ...quick });
   try {
     // Dialled as the engine started: its hello is on its way with the project it had.
@@ -491,8 +614,8 @@ test("what changed while the line was dialled is said when it opens", async (t) 
 
 test("an early hello that no longer says what the device holds is never built on: the line is dialled again", async (t) => {
   let held = 0;
-  const w = await world(t, { relay: "carries", hub: "reads" }, greeted);
-  rememberRelayHint(w.target, { hello: true, early: true, at: Date.now() });
+  const w = await greeting(t);
+  rememberRelayHint(w.target, w.hint());
   const { engine, pill, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", relay: w.target, ...quick, offline: true } as never);
   try {
     const copy = (engine as unknown as { copy: { have: { core: number } } }).copy;
@@ -523,7 +646,7 @@ async function race(t: TestContext, fastWait: number) {
   const m = new MultiLine({
     primary: { url: route.url, relay: w.target },
     routes: [relayRoute("https://second.test", w.hubKey)],
-    lastRoute: { id: route.id, kind: "relay", url: route.url, hubKey: null, at: 1, relay: { region: "me", hello: true, early: true, at: 1 } },
+    lastRoute: { id: route.id, kind: "relay", url: route.url, hubKey: null, at: 1, relay: { ...w.hint(), region: "me", at: 1 } },
     fastWait,
     early: () => [HELLO],
     relaySocket: (target, _options, line) => {
@@ -545,15 +668,16 @@ test("only the first way of a race may say anything early", async (t) => {
 });
 
 test("what the device kept of a relay is gone by, and what the relay says since is kept", async (t) => {
-  const { dials, m, ws, won, route, target } = await race(t, 5_000);
+  const { m, ws, won, route, ...w } = await race(t, 5_000);
+  const { dials, target } = w;
   assert.equal(dials.length, 1);
   assert.match(dials[0]!.url, /^wss:\/\/relay\.test\/.*\?r=me$/);
   assert.ok(ws.saidEarly);
   await until(() => won.at(-1)?.relay?.region === "weur", 5_000, "what the relay said since, kept");
-  assert.partialDeepStrictEqual(won.at(-1), { id: route.id, relay: { region: "weur", hello: true, early: true } });
+  assert.partialDeepStrictEqual(won.at(-1), { id: route.id, relay: { region: "weur", hello: true, early: { id: w.given().id } } });
   const before = won.length;
   m.stop();
-  hubTakesEarly(target, false);
+  hubGaveEarlyKey(target, undefined);
   assert.equal(won.length, before, "a line stopped keeps nothing more");
   ws.close();
 });
@@ -562,12 +686,113 @@ test("whoever watches is told of a change, and of nothing else", async (t) => {
   const w = await world(t, { relay: "carries", hub: "reads" });
   let told = 0;
   const stop = watchRelayHints(() => told++);
-  hubTakesEarly(w.target, false);
-  assert.equal(told, 0, "a hub that never took one");
-  hubTakesEarly(w.target, true);
-  hubTakesEarly(w.target, true);
+  hubGaveEarlyKey(w.target, undefined);
+  assert.equal(told, 0, "a hub that never gave one");
+  hubGaveEarlyKey(w.target, w.given());
+  hubGaveEarlyKey(w.target, w.given());
   assert.equal(told, 1);
+  hubGaveEarlyKey(w.target, { id: "no", key: "key", ttl_ms: 1 });
+  assert.deepEqual([told, relayHint(w.target)!.early], [2, undefined]);
   stop();
-  hubTakesEarly(w.target, false);
-  assert.equal(told, 1);
+  hubGaveEarlyKey(w.target, w.given());
+  assert.equal(told, 2);
+});
+
+test("a key is taken only from a line on which its hub proved itself", async (t) => {
+  const w = await greeting(t);
+  // Over a plain way: the welcome names a key, and whoever answers there could be anyone.
+  const sealed = globalThis.WebSocket;
+  const plain = await startLocal({ url: "wss://somewhere.test/", token: "tok", relay: w.target, socket: plainTo(welcome(w.given())), ...quick });
+  await until(() => plain.engine.welcomes === 1, 5_000, "welcomed there");
+  assert.equal(relayHint(w.target), null);
+  await plain.close();
+  assert.equal(globalThis.WebSocket, sealed);
+  // Straight to the hub, end to end: good for its relay.
+  const Straight = e2eSocket(w.hubKey);
+  const direct = await startLocal({ url: "wss://lan.test/e2e", token: "tok", relay: w.target, socket: Straight, ...quick });
+  await until(() => relayHint(w.target)?.early !== undefined, 5_000, "the key");
+  await direct.close();
+  forgetRelayHints();
+  // End to end to another hub: not this one's.
+  const other = await startLocal({ url: "wss://lan.test/e2e", token: "tok", relay: { ...w.target, hubKey: "A".repeat(43) }, socket: Straight, ...quick });
+  await until(() => other.engine.welcomes === 1, 5_000, "welcomed there");
+  assert.equal(relayHint({ ...w.target, hubKey: "A".repeat(43) }), null);
+  await other.close();
+});
+
+/** A plain WebSocket class whose far end answers a hello with `frame`. */
+function plainTo(frame: object): typeof WebSocket {
+  return class {
+    readyState = 0;
+    bufferedAmount = 0;
+    onopen: ((e: unknown) => void) | null = null;
+    onmessage: ((e: unknown) => void) | null = null;
+    onclose: ((e: unknown) => void) | null = null;
+    constructor() {
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.({ type: "open" });
+      }, 1);
+    }
+    send(data: Uint8Array) {
+      if (unpacked(new Uint8Array(data)).t === "hello") setTimeout(() => this.onmessage?.({ type: "message", data: packed(frame).buffer }), 1);
+    }
+    close() {
+      this.readyState = 3;
+    }
+  } as unknown as typeof WebSocket;
+}
+
+test("a hub that starts again, or lets its key go, loses no line and no hello of a device's", async (t) => {
+  const w = await greeting(t);
+  const { pill, engine, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", relay: w.target, ...quick });
+  try {
+    await until(() => pill.status.caughtUp && relayHint(w.target)?.hello === true && relayHint(w.target)?.early !== undefined, 5_000, "what the relay and the hub take");
+    // The key turns while the line is up: nothing of the line's changes, and nothing is said of it.
+    await w.turn();
+    engine.handle({ op: "view", project: OTHER } as never);
+    await until(() => w.dials[0]!.heard.some((f) => f.t === "view"), 5_000, "the line, as ever");
+    assert.deepEqual([w.dials.length, engine.welcomes, w.dials[0]!.closed], [1, 1, false]);
+    for (const [version, early] of [[3, 0], [3, 1]] as const) {
+      w.dials.at(-1)!.shut(1006);
+      const welcomes = engine.welcomes;
+      await until(() => engine.welcomes === welcomes + 1 && pill.status.caughtUp, 5_000, "back");
+      const dial = w.dials.at(-1)!;
+      assert.deepEqual([dial.version, dial.early], [version, early]);
+      assert.equal(dial.heard.filter((f) => f.t === "hello").length, 1);
+    }
+    assert.equal(w.dials.length, 3, "one dial each time");
+  } finally {
+    await close();
+  }
+});
+
+test("with a hub from before all this, every line is as it was", async (t) => {
+  const w = await world(t, { relay: "carries", hub: "older" }, greets(() => undefined));
+  const { pill, engine, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", relay: w.target, ...quick });
+  try {
+    for (let n = 1; n <= 3; n++) {
+      await until(() => engine.welcomes === n && pill.status.caughtUp, 5_000, "welcomed");
+      if (n < 3) w.dials.at(-1)!.shut(1006);
+    }
+    assert.deepEqual(w.dials.map((d) => d.version), [2, 2, 2]);
+    assert.equal(relayHint(w.target)!.early, undefined);
+  } finally {
+    await close();
+  }
+});
+
+test("a browser that proves which device it is says nothing early, and its token goes nowhere", async (t) => {
+  const w = await greeting(t);
+  rememberRelayHint(w.target, w.hint());
+  // Nothing it can sign in with is left: its hello says so, once the line is open.
+  const auth = { id: "a", bind: "b", device: "dev_1" } as never;
+  const { engine, close } = await startLocal({ url: `${RELAY}/pair/hub`, token: "tok", auth, relay: w.target, ...quick });
+  try {
+    await until(() => engine.welcomes === 1, 5_000, "welcomed");
+    assert.deepEqual([w.dials[0]!.version, w.dials[0]!.offered.length], [2, 2], "in the upgrade all the same");
+    assert.equal(w.dials[0]!.heard[0]!.token, "");
+  } finally {
+    await close();
+  }
 });

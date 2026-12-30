@@ -169,13 +169,7 @@ export const DEVICE_NODE_LINK = "device_node_link";
  * the hub refuses a yes to an action published again since it was shown (`sidebar_page.action_approve`'s `expected_*`).
  */
 export const PAGE_APPROVAL_POLICY = "sidebar_page_approval_policy";
-/**
- * The feature a hub says when it takes a line's first frames inside the end-to-end hello of a stream through a relay
- * (pill.link's version 3): the hello, then `pace` and `open` alone, as a relay can play them again. Said early only to a
- * hub whose welcome said this before (`relay.ts`, `RelayHint.early`).
- */
-export const RELAY_EARLY_HELLO = "relay_early_hello";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY, RELAY_EARLY_HELLO];
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -702,6 +696,11 @@ export interface Welcome {
   hub_key?: string;
   /** The hub's Ed25519 key, while it takes end-to-end streams straight to it (`/e2e`): pinned like `hub_key`, and what a way to the local network is checked against. */
   hub_e2e_key?: string;
+  /**
+   * The key to say the next line's hello to inside the end-to-end one, through a relay: unpadded base64url, and how long the
+   * hub still reads what is sealed to it. Kept only from a line on which the hub proved its Ed25519 key (`relay.ts`).
+   */
+  relay_early_key?: { id: string; key: string; ttl_ms: number };
 }
 export interface Rows {
   t: "rows";
@@ -1221,7 +1220,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
 };
 
 export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, readonly string[]>> = {
-  welcome: ["member", "rev", "batch_ms", "screenful", "warm_most", "version", "features", "app_version", "device", "hub_key", "hub_e2e_key"],
+  welcome: ["member", "rev", "batch_ms", "screenful", "warm_most", "version", "features", "app_version", "device", "hub_key", "hub_e2e_key", "relay_early_key"],
   paired: ["device", "member", "token", "hub_key", "hardens"],
   device_challenge: ["nonce"],
   device_key_kept: ["key", "hub_key", "error"],
