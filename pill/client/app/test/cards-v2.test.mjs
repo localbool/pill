@@ -199,7 +199,7 @@ test("a scale written as a word is each point's too; other words are not one", (
   // The unit itself is no scale, and is said once.
   assert.deepEqual(under("1.2 million", { unit: "million" }), ["0.8 million", "1.2 million"]);
   assert.equal(M.scaleIn("1.2 million", 1.2, "million"), null);
-  for (const words of ["1.2 people", "1.2 millionaires", "1.2 and rising", "1.2 million 5", "1.2 of a million"]) assert.equal(M.scaleIn(words, 1.2), null, words);
+  for (const words of ["1.2 people", "1.2 millionaires", "1.2 and rising", "1.2 of a million"]) assert.equal(M.scaleIn(words, 1.2), null, words);
   for (const words of ["1st", "2nd", "3rd", "4th"]) assert.equal(M.scaleIn(words, parseInt(words, 10)), null, words);
 });
 
@@ -251,6 +251,36 @@ test("a scale is read from the start of what follows the number, whatever comes 
     ["3 \u767e\u5206\u70b9\u4e0a\u5347", null],
     ["5 \uc870\uac01 \ub0a8\uc74c", null],
     ["5 พันธุ์ไทย", null],
+    // A number after a space is another figure's; one that touches the scale is not.
+    ["1.2 million 5", " million"],
+    ["1.2B 24h volume", "B"],
+    ["1.2M 30-day active users", "M"],
+    ["1.2M 2025 sales", "M"],
+    ["1.2\u4e07 2025\u5e74", "\u4e07"],
+    ["1\u4e072\u5343\u4eba", null],
+    // Any counter may follow \ub9cc or \uc5b5, but for the few that make another word of it.
+    ["1.2\ub9cc\uac00\uad6c \uacf5\uae09", "\ub9cc"],
+    ["1.2\ub9cc\uc7a5 \ud310\ub9e4", "\ub9cc"],
+    ["1.2\ub9cc\uc2dc\uac04 \uc774\uc0c1", "\ub9cc"],
+    ["1.2\uc2ed\ub9cc\uac00\uad6c", "\uc2ed\ub9cc"],
+    ["1.2\ub9cc\uc870\uc6d0 \uaddc\ubaa8", "\ub9cc\uc870"],
+    ["1.2\uc870\uc6d0 \ub9e4\ucd9c", "\uc870"],
+    ["5 \ub9cc\ud654 \ucd94\ucc9c", null],
+    ["5 \ub9cc\ub450 \uc138\ud2b8", null],
+    ["3 \ub9cc\ub0a8 \uc774\ud6c4", null],
+    // A thousand characters, not a kilobyte.
+    ["1.2\u5343\u5b57\u7684\u6587\u7ae0", "\u5343"],
+    ["5\u5343\u5b57\u8282\u5927\u5c0f", null],
+    ["5\u5343\u5b57\u7bc0\u5927\u5c0f", null],
+    ["5\u5146\u5b57\u8282\u5927\u5c0f", null],
+    // A long dash starts other words; a short one joins.
+    ["1.2M\u2014up 5%", "M"],
+    ["1.2M\u20131.5M", null],
+    ["1.2M\u20101.5M", null],
+    ["1.2M.Up again", null],
+    ["5 m'a dit", null],
+    ["5 m\u2019a dit", null],
+    ["5 \u0e25\u0e49\u0e32\u0e19\u0e35\u0e49\u0e04\u0e19", null],
     // Letters that are part of something else.
     ["5 T-shirts sold", null],
     ["3 K-12 schools", null],
@@ -259,6 +289,7 @@ test("a scale is read from the start of what follows the number, whatever comes 
     ["5 m\u00b2 of floor", null],
     ["5 m/s of wind", null],
     ["3 m 20 s", null],
+    ["3 m20 long", null],
   ]) assert.equal(scale(words, unit), is, `${words} in ${unit ?? "nothing"}`);
   const b = M.blocksOf("stat", { value: "1.2 million users", points: [0.8, 1.2] })[0];
   assert.deepEqual(b.ranges[0].pts.map(([, v]) => M.said(b.num, v)), ["0.8 million", "1.2 million"]);
@@ -295,6 +326,7 @@ test("a currency after the scale is said once, before it, and the scale is kept"
     ["1.2\u4e07\u5186", "JPY", ["\u00a50.8\u4e07", "\u00a51.2\u4e07"]],
     ["1.2 ล้านบาท", "THB", ["THB 0.8 ล้าน", "THB 1.2 ล้าน"]],
     ["1.2M/h", "USD", ["$0.8M/h", "$1.2M/h"]],
+    ["$1.2B 24h volume", "USD", ["$0.8B", "$1.2B"]],
   ]) assert.deepEqual(under(words, currency), is, `${words} in ${currency}`);
   assert.deepEqual(under("1.2M\u20ac", undefined), ["0.8M\u20ac", "1.2M\u20ac"], "the words alone say it");
   assert.deepEqual(under("1.2M AED/mo", "AED", { unit: "/mo" }), ["AED 0.8M /mo", "AED 1.2M /mo"], "its unit after it");
@@ -576,7 +608,7 @@ test("a stat's words with a long run of spaces in them are read in one pass", ()
     assert.ok(performance.now() - started < 2000, "never cubic");
   }
   // Nor by a long run of what a scale is made of, whether it ends as one or not.
-  for (const run of ["mil ", "M", "\u5341", "\u4e07", "\uc2ed\ub9cc", "\ub9cc", "แสน", "ล้าน", "\u0301"]) for (const end of ["", "x", " 5", "\uac01"]) {
+  for (const run of ["mil ", "M", "\u5341", "\u5343", "\u4e07", "\uc870", "\uc2ed\ub9cc", "\ub9cc", "แสน", "ล้าน", "\u0301"]) for (const end of ["", "x", " 5", "\uac01"]) {
     const value = `1.2${run.repeat(1990 / run.length)}${end}`;
     for (const more of [{}, { unit: value.slice(3) }, { currency: "AED" }]) assert.equal(M.blocksOf("stat", { value, points: [0.8, 1.2], ...more })[0].ranges[0].pts.length, 2);
     assert.ok(performance.now() - started < 2000, "in one pass");

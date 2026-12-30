@@ -147,13 +147,16 @@ const SCALES = new Set(
 const DOTTED = new Set(ABBREVIATED.split("|"));
 /**
  * One that may be a scale, after its space: "%", a whole word, or a Han, Hangul or Thai scale, which its counter follows
- * with no space ("1.2万人"). Not one that begins another word: a kilogram ("千克"), a piece ("조각"), a breed ("พันธุ์").
- * No part of it can match in two ways, so it is read in one pass.
+ * with no space ("1.2万人"). Not one that begins another word: a kilogram ("千克"), a piece ("조각"), comics ("만화"), a
+ * breed ("พันธุ์"). Read in one pass, but for a run of Thai scales with no "ล้าน" to end it, which each of them reads
+ * again: two milliseconds or so at the most words the hub keeps.
  */
 const TOKEN =
-  /\s*(?:([\p{Script=Latin}\p{Script=Cyrillic}\p{M}]+)|%|[十百千]*[万萬億亿]+|[千兆](?![兆克米瓦卡赫焦帕字伏])|(?:[십백천]*[만억조]+|천)(?=[명원개건회대번권표달유엔위톤인여]|(?!\p{Script=Hangul}))|(?:สิบ|ร้อย|พัน|หมื่น|แสน)*(?:ล้าน)+|พัน(?!ธ)|หมื่น|แสน)/uy;
-/** What makes a scale's letters part of something else: "m²", "3 m 20 s", "T-shirts", "K-12", "M&Ms". */
-const JOINED = /[\p{M}\p{No}]|\s*\p{Nd}|[-\u2010-\u2014'\u2019&.][\p{L}\p{Nd}]/uy;
+  /\s*(?:([\p{Script=Latin}\p{Script=Cyrillic}\p{M}]+)|%|[十百千]*[万萬億亿]+|[千兆](?![千兆克米瓦卡赫焦帕伏]|字[节節])|[십백천]*[만억]+(?![만억화두남])|(?:[십백천]*조+|천)(?=[명원개건회대번권표달유엔위톤인여]|(?!\p{Script=Hangul}))|(?:สิบ|ร้อย|พัน|หมื่น|แสน)*(?:ล้าน)+|พัน(?!ธ)|หมื่น|แสน)/uy;
+/** What makes a scale's letters part of something else: "m²", "T-shirts", "K-12", "M&Ms". A digit is, where it touches them. */
+const JOINED = /[\p{M}\p{No}\p{Nd}]|[-\u2010-\u2013'\u2019&.][\p{L}\p{Nd}]/uy;
+/** And an "m": "5 m/s", "3 m 20 s". */
+const METRES = /^(?:\/s|\s*\p{Nd})/u;
 /** The scale that stands at `from`, without its space, and where it ends; null for none. */
 function tokenAt(tail: string, from: number): { text: string; end: number } | null {
   TOKEN.lastIndex = from;
@@ -161,7 +164,7 @@ function tokenAt(tail: string, from: number): { text: string; end: number } | nu
   if (all === undefined || (word && !SCALES.has(word.toLowerCase()))) return null;
   const end = from + all.length + (word && DOTTED.has(word.toLowerCase()) && tail[from + all.length] === "." ? 1 : 0);
   JOINED.lastIndex = end;
-  return JOINED.test(tail) || (word === "m" && tail.startsWith("/s", end)) ? null : { text: all.trim(), end };
+  return JOINED.test(tail) || (word === "m" && METRES.test(tail.slice(end))) ? null : { text: all.trim(), end };
 }
 /** The scale that words after a number start with, as written with its space, whatever follows it: " million" of
  *  " million users", all of " lakh crore". Up to the unit said beside the figure, where that is one ("t", "million"). */
