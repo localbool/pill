@@ -4059,15 +4059,15 @@ impl Runner {
         // may come back to it), but nothing from it is the thread's now.
         // Looked at once the machine is noted, never as `view` was read: its
         // sandbox reached meanwhile may have noted its link since.
-        if !in_sandbox {
-            if self.transcripts.view(thread).is_some_and(|view| view.link.is_some()) {
-                self.transcripts.set(thread, Meta::Link(None));
-            }
-            // Nor as a helper of the thread whose sandbox that is, placed
-            // here by this turn or by one before links let go of theirs.
-            if let Some(links) = &self.sandbox_links {
-                links.unbind_helper(thread);
-            }
+        if !in_sandbox && self.transcripts.view(thread).is_some_and(|view| view.link.is_some()) {
+            self.transcripts.set(thread, Meta::Link(None));
+        }
+        // Nor, on a machine or in a sandbox of its own, does the link of the
+        // thread it helped, placed here by this turn or by one before links
+        // let go of theirs: that link is not gone back to once this machine
+        // or this sandbox is left.
+        if let Some(links) = &self.sandbox_links {
+            links.unbind_helper(thread);
         }
         // What the node that held it before said it holds, kept while that
         // node might be back in a moment, counts no longer: only the node
@@ -5550,6 +5550,12 @@ impl Runner {
     /// not placed itself yet that began in that machine's Isolated VM, where
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
+    ///
+    /// Let run over the link of the thread it helps, that link is where it last
+    /// ran ([`crate::transcripts::ThreadView::last_host`]): no turn the hub
+    /// sends would say so, and a hub started again tells by it a helper run
+    /// there last from one noted there once
+    /// ([`crate::sandbox_links::SandboxLinks::start`]).
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
         let on_sandbox = self.outbox.is_sandbox_link(&link);
@@ -5584,7 +5590,7 @@ impl Runner {
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
-        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
+        let let_run = match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
             Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
             Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
                 let on = if on_sandbox { "a sandbox link" } else { "a machine" };
@@ -5595,7 +5601,12 @@ impl Runner {
                 eprintln!("pill-hub: where thread {thread}'s turn its node began runs was not told: {err}");
                 Ok(())
             }
+        };
+        let helps_there = self.sandbox_links.as_ref().is_some_and(|links| links.helper_link(thread).as_ref() == Some(&link));
+        if let_run.is_ok() && helps_there {
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Sandbox(link)));
         }
+        let_run
     }
 
     /// Where what runs over the sandbox `link` for `row`'s thread runs: that

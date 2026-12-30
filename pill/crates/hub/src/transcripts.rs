@@ -249,10 +249,11 @@ pub struct ThreadView {
     /// restarts. Kept on disk.
     pub handoff_swept: u64,
     /// Where its last turn was handed and taken: a machine, or a cloud
-    /// sandbox's link. The harness session there is the one that holds its
-    /// conversation, so a turn placed anywhere else is handed it whole
-    /// (Thread Mobility). Kept on disk; a row from before it reads as its
-    /// node ([`ThreadView::prev_host`]).
+    /// sandbox's link; or the link of the thread it helps, whose agent was
+    /// given leave to run it there since (`Runner::note_begun_on_link`). The
+    /// harness session there is the one that holds its conversation, so a turn
+    /// placed anywhere else is handed it whole (Thread Mobility). Kept on disk;
+    /// a row from before it reads as its node ([`ThreadView::prev_host`]).
     pub last_host: Option<Host>,
     /// The fresh session (or fresh start in place of a rotation) its last
     /// such frame was sent, as the hub kept it in memory
@@ -275,8 +276,9 @@ pub struct ThreadView {
     pub sent_to_vm: Option<Box<NodeId>>,
 }
 
-/// Where a thread's turn ran: on a machine, or in a cloud sandbox of its
-/// own, over that sandbox's link (a new sandbox has a new link).
+/// Where a thread's turn ran: on a machine, or in a cloud sandbox, its own or
+/// the one of the thread it helps, over that sandbox's link (a new sandbox has
+/// a new link).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Host {
     Node(NodeId),

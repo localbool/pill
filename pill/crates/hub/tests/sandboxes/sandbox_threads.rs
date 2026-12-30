@@ -1944,8 +1944,8 @@ async fn helps_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Re
 
 /// A helper a sandbox's link ran, run on a machine since and then let go of
 /// by it, is nobody's after a restart, never the link's again. Given leave
-/// over the link once more, it is the link's after a restart, though it last
-/// ran on that machine as far as was noted. And a thread of the sandbox's own,
+/// over the link once more, it is noted as last run there, and is the link's
+/// after a restart. And a thread of the sandbox's own,
 /// noted on a machine whose turn there was not taken yet, is the machine's
 /// alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1994,7 +1994,7 @@ async fn a_restart_binds_only_what_a_sandboxes_link_still_runs() {
     m.member.done("thread.set_target", json!({ "thread": helper, "target": null }));
     let mut conn = m.provs[0].sandboxd.next().await;
     assert_eq!(helps_over(&mut conn, &thread, &helper).await, Ok(()));
-    assert_eq!(m.hub.transcripts.view(&helper).unwrap().last_host, Some(Host::Node(mac.clone())), "the premise: a run over the link notes no host");
+    assert_eq!(m.hub.transcripts.view(&helper).unwrap().last_host, Some(Host::Sandbox(link.clone())), "the leave says where it ran last");
     m.hub.transcripts.flush().await;
     let mut m = m.restart().await;
     before.push(conn);

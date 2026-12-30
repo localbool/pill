@@ -60,7 +60,7 @@ use crate::placement::{Scheduler, ThreadCap, ThreadSlot, ThreadWait, Turn};
 use crate::runner::Msg;
 use crate::sandbox_bin::{is_push_limiter_wait, EnsureError, EnsureErrorKind, MayReplace, Push, PushTurn};
 use crate::sandboxes::{redact_token, ResumeOutcome, SandboxEndpoint, Sandboxes, StopOutcome, ThreadSandbox};
-use crate::transcripts::{Meta, Transcripts};
+use crate::transcripts::{Host, Meta, Transcripts};
 
 /// The name a thread's sandbox secret is kept under in `keys.db`, before
 /// the thread's id. The hub's own: never listed, never named by a member.
@@ -1951,29 +1951,41 @@ impl SandboxLinks {
             links.insert(b.link);
         }
         for (helper, link) in store.helpers() {
-            // One noted on a machine is that machine's. One that has left it
-            // again is not bound here any more ([`SandboxLinks::unbind_helper`]):
-            // `last_host` does not say so, as a run its parent's agent starts
-            // over the link never notes it. Nor is one whose last turn the
-            // hub sent was taken in its own sandbox another's: no run of it
-            // is let over another link then. A sandbox of its own that took
-            // none yet says nothing: it may have been made for a message that
-            // waits still, or was cancelled, while its parent's agent runs it
-            // over this link. One handed there, not taken yet, is noted as it
-            // is found ([`SandboxLinks::prepare_recovering`]). What is left
-            // of the others (noted before links let go of theirs, or by a hub
-            // stopped as it did) goes now, as does what is left of a link
-            // that is gone. Not of one still going: its helpers' turns end
-            // with it ([`SandboxLinks::forget_helpers`]).
-            let view = transcripts.view(&helper);
-            let on_machine = view.as_ref().is_some_and(|view| view.node.is_some());
-            let ran_in_own = view.is_some_and(|view| matches!((&view.last_host, &view.link), (Some(crate::transcripts::Host::Sandbox(on)), Some(link)) if on == link));
-            if on_machine || own.contains(&helper) && (ran_in_own || !links.contains(&link)) {
+            // Where it last ran says whose it is ([`ThreadView::last_host`]):
+            // noted as it is given leave to run over a link, and as a turn
+            // of its own is taken anywhere else. So one that last ran over
+            // this link is its, though it has a sandbox of its own, made for
+            // a message that waits still or was cancelled, or left before.
+            // One a machine holds, or that last ran in another sandbox, its
+            // own there still or not, is this link's no more. What is left
+            // of those was noted before its placing elsewhere let go of it
+            // ([`SandboxLinks::unbind_helper`]), and goes now.
+            //
+            // A hub from before leave was noted so says nothing of one that
+            // never took a turn of its own: with a sandbox of its own it is
+            // this link's only while a turn of it is open, unless that one
+            // was handed in its own ([`SandboxLinks::prepare_recovering`]).
+            // Nor of one that last took a turn on a machine it has left: it
+            // is the link's still.
+            //
+            // One of a link that is gone goes too. Not of one still going:
+            // its turn there ends with it ([`SandboxLinks::forget_helpers`]),
+            // so its own sandbox's link is not noted as what runs it before.
+            let view = transcripts.view(&helper).unwrap_or_default();
+            let left = match &view.last_host {
+                _ if view.node.is_some() => true,
+                Some(Host::Sandbox(on)) => on != &link,
+                Some(Host::Node(_)) => false,
+                None => own.contains(&helper) && !view.turn_open,
+            };
+            if left {
                 store.remove_helper(&helper);
             } else if links.contains(&link) {
                 transcripts.set(&helper, Meta::Link(Some(link)));
             } else if !going.contains(&link) {
                 store.remove_helper(&helper);
+            } else if own.contains(&helper) {
+                transcripts.set(&helper, Meta::Link(None));
             }
         }
         let warm = crate::sandbox_warm::Warm::new(config.warm.clone());
@@ -2510,11 +2522,13 @@ impl SandboxLinks {
     /// is never reached again for it. One to run here is placed by its
     /// dispatch, which reaches the sandbox itself. So is each another
     /// sandbox's link runs: `b`'s own, as a helper over its parent's, or one
-    /// that was a helper over `b`'s and runs in its own sandbox since.
+    /// that was a helper over `b`'s and runs in its own sandbox since. One on
+    /// no link, noted as a helper over another's still, waits for its turn
+    /// there to end with that sandbox ([`SandboxLinks::forget_helpers`]).
     fn leave_out_moved_off(&self, b: &Binding, threads: &mut Vec<ThreadId>) {
         threads.retain(|thread| {
             let Some(view) = self.transcripts.view(thread) else { return true };
-            let elsewhere = view.link.as_ref().is_some_and(|link| link != &b.link);
+            let elsewhere = view.link.clone().or_else(|| self.store.helper_link(thread)).is_some_and(|link| link != b.link);
             !view.moved_off_sandbox() && !elsewhere
         });
     }
@@ -3655,9 +3669,10 @@ impl SandboxLinks {
         }
     }
 
-    /// `helper` was placed on a machine: no sandbox's link runs it any more,
-    /// not after a restart nor once it leaves that machine, unless one is
-    /// given leave to again ([`SandboxLinks::bind_helper`]).
+    /// `helper` was placed on a machine, or in a sandbox of its own: no other
+    /// sandbox's link runs it any more, not after a restart nor once it leaves
+    /// that machine or its sandbox is gone, unless one is given leave to again
+    /// ([`SandboxLinks::bind_helper`]).
     pub fn unbind_helper(&self, helper: &ThreadId) {
         self.store.remove_helper(helper);
     }
@@ -6971,7 +6986,12 @@ impl SandboxLinks {
             let Some(_held) = self.try_hold(&b.thread) else { continue };
             let Some(b) = self.binding(&b.thread).filter(|cur| cur.link == b.link) else { continue };
             match b.state {
-                BindingState::Destroying => self.destroy_now(&b).await,
+                BindingState::Destroying => {
+                    // The hub may have stopped before its helpers' turns
+                    // were ended ([`SandboxLinks::teardown`]).
+                    self.forget_helpers(&b.link, "the thread's sandbox is destroyed").await;
+                    self.destroy_now(&b).await
+                }
                 // The hub stopped as it was let go.
                 BindingState::Expired => self.expire(&b, None).await,
                 _ => {}
