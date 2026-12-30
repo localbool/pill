@@ -3163,6 +3163,7 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
         device: who.device.clone(),
         hub_key: config.hub_key.clone(),
         hub_e2e_key: config.hub_e2e_key.clone(),
+        relay_early_key: inner.needs.devices.relay_early_key(),
     })));
     // Followed from before it is let in, so a stop is either seen there or
     // heard in the loop below.

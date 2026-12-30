@@ -124,6 +124,10 @@ pub struct WayIn {
     pub(crate) advertised_features: Vec<String>,
     /// How a browser is known without its device's token.
     pub(crate) device_auth: Arc<crate::device_auth::DeviceAuth>,
+    /// What screens seal their first frames through a relay to, in this
+    /// process's memory alone: said in every welcome, read by
+    /// [`crate::relay::Relay`], and turned by [`crate::relay::turn_early_keys`].
+    pub(crate) early_keys: Arc<pill_link_client::EarlyKeys>,
     /// The hosted MCP servers' sign-ins the hub runs itself (Bridge 2),
     /// waiting for the browser's return: in memory alone, never the
     /// record's. The HTTP front stages a return here ([`crate::front`]).

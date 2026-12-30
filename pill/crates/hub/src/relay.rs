@@ -30,6 +30,14 @@
 //!   screen by its link, a secret form as one of the few served at once) gives
 //!   its slot back then, welcomed or not: a pairing screen that waits for the
 //!   owner's yes, and a form that waits for its secret, hold none.
+//! - A screen may say its first frames inside the end-to-end hello itself
+//!   (`vendor/pill-link/docs/protocol.md`, "Early data"), a round trip
+//!   sooner, sealed to a key the hub gave it in its last welcome and keeps in
+//!   memory alone, a day at most ([`EarlyKeys`]). Whoever carries that hello
+//!   can play it again, so each is read once, and only a `hello` with `pace`
+//!   and `open` after it is taken there ([`may_come_early`]): nothing that
+//!   acts. A key that turns, or a hub that starts again, ends no line: a
+//!   screen that says its hello to one that is gone says it once more.
 //! - How the connection is right now (connecting, connected, …) is kept in
 //!   memory ([`Relay::status`]) and read live, never written to the
 //!   record: a flaky network does not fill the event log.
@@ -50,9 +58,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use pill_link_client::{Accepted, CardResponseHead, ClientError, HubConnection, HubIdentity, HubOptions, PendingStream, SecureReceiver, SecureStream};
+use pill_link_client::{Accepted, CardResponseHead, ClientError, EarlyKeys, HubConnection, HubIdentity, HubOptions, PendingStream, SecureReceiver, SecureStream};
+use pill_proto::client::ClientFrame;
 use pill_proto::{Millis, Workspace, WORKSPACE_KEY};
-use pill_sync::{DirectLine, DirectMessage};
+use pill_sync::{DirectLine, DirectMessage, LineEnded, ToFeed};
 use serde::Serialize;
 use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
@@ -340,8 +349,9 @@ impl Drop for Session {
 impl Relay {
     /// `identity` is None when the hub's key could not be read or made: the
     /// relay is then unavailable, and says so when turned on. At most
-    /// `unauth_limit` screens may be proving themselves at once.
-    pub fn new(identity: Option<Arc<HubIdentity>>, unauth: Duration, unauth_limit: usize) -> Arc<Relay> {
+    /// `unauth_limit` screens may be proving themselves at once. `early` are the
+    /// process's keys for what they say in their end-to-end hello.
+    pub fn new(identity: Option<Arc<HubIdentity>>, early: Arc<EarlyKeys>, unauth: Duration, unauth_limit: usize) -> Arc<Relay> {
         let limits = Limits::default();
         // Before a screen is welcomed nothing larger than a hello is taken
         // from it; the bridge raises the bound once the feed welcomes it.
@@ -356,6 +366,7 @@ impl Relay {
             user_agent: Some(crate::release::outbound_user_agent()),
             cards: true,
             downloads: true,
+            early: Some(early),
             ..HubOptions::default()
         };
         let hub_id = identity.as_ref().map(|i| i.hub_id().to_string());
@@ -871,6 +882,48 @@ fn is_welcome(message: &[u8], most: usize) -> bool {
     pill_sync::codec::unpack(message, most).ok().and_then(|json| serde_json::from_slice::<Tag>(&json).ok().map(|tag| tag.t == "welcome")).unwrap_or(false)
 }
 
+/// How often the hub looks whether a key for early frames is past its time.
+const EARLY_KEYS_LOOKED_AT: Duration = Duration::from_secs(60);
+
+/// Has `keys` turn when they are due, for as long as the hub runs: a hub no
+/// screen comes to would otherwise keep one past its time.
+pub(crate) fn turn_early_keys(keys: Arc<EarlyKeys>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(EARLY_KEYS_LOOKED_AT).await;
+            keys.turn();
+        }
+    })
+}
+
+/// Hands the feed a screen's `first` frame, and then the `rest` it said with
+/// it. An error only when the feed took not even the first. One that let the
+/// line go over the first (a device whose access is gone, say) takes no more:
+/// why is on its way to the screen, and is the bridge's to pass on.
+async fn tell_first(to_feed: &ToFeed, first: Vec<u8>, rest: impl Iterator<Item = Vec<u8>>) -> Result<(), LineEnded> {
+    to_feed.send(first).await?;
+    for message in rest {
+        if to_feed.send(message).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Whether what a screen said in its end-to-end hello is only what may be
+/// played again: a `hello`, then `pace` and `open` alone. Read as the feed
+/// reads frames, so the two never take one message for different things.
+fn may_come_early(messages: &[Vec<u8>], most: usize) -> bool {
+    messages.iter().enumerate().all(|(at, message)| {
+        let frame = pill_sync::codec::decode::<ClientFrame>(message, most);
+        if at == 0 {
+            matches!(frame, Ok(ClientFrame::Hello(_)))
+        } else {
+            matches!(frame, Ok(ClientFrame::Pace(_) | ClientFrame::Open(_)))
+        }
+    })
+}
+
 /// The reason the screen is given in the stream's own close: the feed's
 /// close code first when it is not a plain close (`4001 …` for a device
 /// whose token no longer opens the hub), so the screen acts on it as it
@@ -941,12 +994,23 @@ where
 /// not taken all it was sent by then (a form's picture is more than waits
 /// anywhere on the way), it needs a place there and then. A stream through the
 /// relay is counted the same way.
-pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
+///
+/// What the screen said in its end-to-end hello comes first, when it is what
+/// may come there ([`may_come_early`]); anything else ends the stream with
+/// nothing told to the feed.
+pub(crate) async fn bridge(mut stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
     let Bridging { deadline, limits, mut slot, mut over, counts, leaving, socket } = bridging;
     // Its place among those never welcomed, as it leaves.
     let mut place: Option<OwnedSemaphorePermit> = None;
+    let early = stream.take_early();
     let (mut to_screen, mut from_screen) = stream.split();
     from_screen.set_max_message(limits.before);
+    if !may_come_early(&early, limits.before) {
+        slot.take();
+        let _ = to_screen.close_at_once("1002 only a hello and reads may come early").await;
+        return from_screen.let_go().await;
+    }
+    let mut early = early.into_iter();
     // A frame already waiting is not taken past the deadline either.
     let first = if tokio::time::Instant::now() >= deadline {
         None
@@ -954,7 +1018,12 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
         tokio::select! {
             biased;
             () = &mut over => return from_screen.let_go().await,
-            first = tokio::time::timeout_at(deadline, from_screen.recv()) => first.ok(),
+            first = async {
+                match early.next() {
+                    Some(first) => Some(Ok(Some(first))),
+                    None => tokio::time::timeout_at(deadline, from_screen.recv()).await.ok(),
+                }
+            } => first,
         }
     };
     let first = match first {
@@ -969,7 +1038,7 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
     let (line, to_feed, mut from_feed) = DirectLine::new(LINE_BYTES);
     serve(line);
     let line_open = Held::new(&counts, |c| &c.lines);
-    if to_feed.send(first).await.is_err() {
+    if tell_first(&to_feed, first, early).await.is_err() {
         slot.take();
         let _ = to_screen.close_at_once("the hub is not taking screens now").await;
         return from_screen.let_go().await;
@@ -1119,7 +1188,7 @@ mod tests {
     #[test]
     fn the_relay_is_sent_the_release_user_agent_alone() {
         let identity = Arc::new(HubIdentity::generate());
-        for relay in [Relay::new(Some(identity.clone()), Duration::from_secs(5), 4), Relay::new(None, Duration::from_secs(5), 4)] {
+        for relay in [Relay::new(Some(identity.clone()), Arc::default(), Duration::from_secs(5), 4), Relay::new(None, Arc::default(), Duration::from_secs(5), 4)] {
             let agent = relay.options.user_agent.clone().expect("a user agent");
             assert_eq!(agent, crate::release::outbound_user_agent());
             if env!("PILL_BUILD_VERSION_SET").is_empty() {
@@ -1199,7 +1268,7 @@ mod tests {
 
     #[test]
     fn the_status_says_since_when_and_why_and_forgets_the_error_once_connected() {
-        let relay = Relay::new(Some(Arc::new(HubIdentity::generate())), UNAUTH_TUNNEL_TIMEOUT, UNAUTH_TUNNEL_LIMIT);
+        let relay = Relay::new(Some(Arc::new(HubIdentity::generate())), Arc::default(), UNAUTH_TUNNEL_TIMEOUT, UNAUTH_TUNNEL_LIMIT);
         assert_eq!(relay.status().state, RelayState::Off);
         assert!(relay.status().since.is_some(), "off says since when, from the start");
         assert_eq!(relay.status().hub_id.as_ref().map(String::len), Some(32));
@@ -1496,6 +1565,43 @@ mod tests {
     /// The feed's welcome, as it packs one.
     fn welcome() -> Vec<u8> {
         pill_sync::codec::pack(br#"{"t":"welcome","rev":1}"#, pill_sync::codec::Packing::default()).to_vec()
+    }
+
+    #[test]
+    fn only_a_hello_and_reads_may_come_early() {
+        let said = |frames: &[&str]| -> Vec<Vec<u8>> { frames.iter().map(|f| pill_sync::codec::pack(f.as_bytes(), pill_sync::codec::Packing::default()).to_vec()).collect() };
+        let hello = r#"{"t":"hello","token":"x"}"#;
+        let open = r#"{"t":"open","thread":"thr_01JD0000000000000000000001","have":4}"#;
+        for good in [&[][..], &[hello], &[hello, r#"{"t":"pace","low_bandwidth":true}"#, open, open]] {
+            assert!(may_come_early(&said(good), 1 << 10), "{good:?}");
+        }
+        for bad in [&[open][..], &[open, hello], &[hello, hello], &[hello, r#"{"t":"ping","n":1}"#], &[hello, r#"{"t":"from_a_later_app"}"#], &[hello, "{"], &[""]] {
+            assert!(!may_come_early(&said(bad), 1 << 10), "{bad:?}");
+        }
+        // Raw bytes, no frame at all; and one past the bound.
+        assert!(!may_come_early(&[b"nonsense".to_vec()], 1 << 10));
+        assert!(!may_come_early(&said(&[hello]), 8));
+    }
+
+    /// The feed refuses a device whose access is gone at its hello, with more
+    /// said behind it: the screen hears why, not that the hub is busy.
+    #[tokio::test]
+    async fn a_line_let_go_at_the_hello_is_no_hub_that_takes_no_screens() {
+        let rest = || vec![vec![2; 64], vec![3; 64]].into_iter();
+        // Room for one message at a time, so the second waits for the first to be read.
+        let (mut line, to_feed, mut from_feed) = DirectLine::new(8);
+        let feed = async {
+            assert_eq!(line.recv().await.unwrap(), vec![1; 64]);
+            line.close(4001, "that token is no paired device's").await;
+            drop(line);
+        };
+        let (told, ()) = tokio::join!(soon(tell_first(&to_feed, vec![1; 64], rest())), feed);
+        assert_eq!(told, Ok(()));
+        assert_eq!(soon(from_feed.recv()).await, Some(DirectMessage::Close(4001, "that token is no paired device's".into())));
+        // One that takes nothing at all says nothing either.
+        let (line, to_feed, _from_feed) = DirectLine::new(8);
+        drop(line);
+        assert_eq!(soon(tell_first(&to_feed, vec![1; 64], rest())).await, Err(LineEnded));
     }
 
     async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {

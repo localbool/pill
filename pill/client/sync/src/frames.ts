@@ -696,6 +696,11 @@ export interface Welcome {
   hub_key?: string;
   /** The hub's Ed25519 key, while it takes end-to-end streams straight to it (`/e2e`): pinned like `hub_key`, and what a way to the local network is checked against. */
   hub_e2e_key?: string;
+  /**
+   * The key to say the next line's hello to inside the end-to-end one, through a relay: unpadded base64url, and how long the
+   * hub still reads what is sealed to it. Kept only from a line on which the hub proved its Ed25519 key (`relay.ts`).
+   */
+  relay_early_key?: { id: string; key: string; ttl_ms: number };
 }
 export interface Rows {
   t: "rows";
@@ -1217,7 +1222,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
 };
 
 export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, readonly string[]>> = {
-  welcome: ["member", "rev", "batch_ms", "screenful", "warm_most", "version", "features", "app_version", "device", "hub_key", "hub_e2e_key"],
+  welcome: ["member", "rev", "batch_ms", "screenful", "warm_most", "version", "features", "app_version", "device", "hub_key", "hub_e2e_key", "relay_early_key"],
   paired: ["device", "member", "token", "hub_key", "hardens"],
   device_challenge: ["nonce"],
   device_key_kept: ["key", "hub_key", "error"],
