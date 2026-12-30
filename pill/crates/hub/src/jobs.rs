@@ -16562,6 +16562,47 @@ esac
         assert_eq!(w.ended(&holder).await.state, JobState::Done);
     }
 
+    /// A job past its first provider, at its cap, turned away by the next
+    /// is said to go where it then goes: the third, with room, never the
+    /// first.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_turned_away_behind_a_provider_at_its_cap_names_the_one_it_goes_to() {
+        let mut w = World::new("cap-full-third").await;
+        let mut pace = test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY);
+        // Secondary cools down for the whole test: only Tertiary is given.
+        pace.placement.cooldown = Duration::from_secs(120);
+        pace.placement.requeue_most = Duration::from_secs(120);
+        let named = [("Primary", PRIMARY_SECRET), ("Secondary", SECONDARY_SECRET), ("Tertiary", "tertiary-secret")];
+        let (jobs, [primary, secondary, tertiary], _) = w.providers_pausing(named, pace, crate::sandboxes::PROVIDER_PAUSE_TTL).await;
+        let first = w.provider_id("Primary").await;
+        for (provider, mut args) in [(first.clone(), json!({ "max_jobs": 1 })), (w.provider_id("Secondary").await, json!({ "overflow": "when_full" })), (w.provider_id("Tertiary").await, json!({ "overflow": "when_full" }))] {
+            args["provider"] = json!(provider);
+            let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": args })).unwrap();
+            assert!(matches!(w.member(set).await, pill_proto::Output::Done));
+        }
+        let gate = w.dir.join("primary-gate");
+        std::fs::write(&gate, "").unwrap();
+        let holder = w.sandbox_job(&held_while(&gate), json!({ "provider": first, "upload": false })).await;
+        jobs.start(holder.clone()).await;
+        until("the holder is made", || lines(&primary.join("made")).len() == 1).await;
+        full_once(&secondary, &w.dir.join("no-gate"));
+        let job = w.sandbox_job("echo ran", json!({ "upload": false })).await;
+        jobs.start(job.clone()).await;
+        // Ended while Primary is still held.
+        let row = w.ended(&job).await;
+        let text = all_text(&jobs, &job);
+        assert_eq!(row.state, JobState::Done, "{text} {:?}", row.log);
+        let said = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
+        let (asked, turned, given) = (said("sandbox: on Secondary (overflow)\n"), said("sandbox: Secondary unavailable ("), said("sandbox: on Tertiary (overflow)\n"));
+        assert!(asked < turned && turned < given, "{text}");
+        assert!(text[turned..given].contains("); failing over to Tertiary\n") && !text.contains("failing over to Primary") && text.contains("ran\n"), "{text}");
+        assert_eq!((creates(&primary), creates(&secondary), creates(&tertiary)), (1, 1, 1), "{text}");
+        assert!(!w.row(&holder).await.state.ended());
+        std::fs::remove_file(&gate).unwrap();
+        assert_eq!(w.ended(&holder).await.state, JobState::Done);
+    }
+
     /// A job asking a full provider again, then in line behind that one's
     /// cap for longer than a job keeps asking, still asks again should it be
     /// turned away then: pinned there, or with no other provider left.

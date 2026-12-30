@@ -2089,12 +2089,15 @@ impl Scheduler {
     }
 
     /// Whether a job turned away by a provider has another it may go to as
-    /// it asks now, room or not: the first such, skipping any it passed
-    /// over (one out of capacity too, though its cooldown is over: it is
-    /// asked again only by the job's own backoff), failing, cooling down,
-    /// spent, or closed to its overflow. Err: none, and why each one it did
-    /// not pass over before was skipped (it waits for those that turned it
-    /// away, or fails saying so).
+    /// it asks now, and which: the first with room that would be given it
+    /// now, as [`Self::scan`] has it, else the first at its cap, which it
+    /// waits in line for. Skips any it passed over (one out of capacity
+    /// too, though its cooldown is over: it is asked again only by the
+    /// job's own backoff), failing, cooling down, spent, or closed to its
+    /// overflow; one that takes overflow only after a wait is not named
+    /// over one at its cap until the job waited that long. Err: none, room
+    /// or not, and why each one it did not pass over before was skipped (it
+    /// waits for those that turned it away, or fails saying so).
     pub fn elsewhere(&self, ask: &Ask) -> Result<SandboxProviderId, Vec<String>> {
         if ask.pinned {
             return Err(Vec::new());
@@ -2102,6 +2105,7 @@ impl Scheduler {
         let now = Instant::now();
         let st = self.state();
         let (mut busy, mut failed) = (false, false);
+        let mut first_at_cap: Option<SandboxProviderId> = None;
         let mut skipped: Vec<String> = Vec::new();
         for id in &ask.candidates {
             let Some(known) = st.providers.get(id) else {
@@ -2145,13 +2149,25 @@ impl Scheduler {
                     skipped.push(Self::spent_words(&st, id, known));
                     continue;
                 }
+                // Past one merely busy, only once the job waited. Nothing to
+                // say of it: the one at its cap is named.
+                let waited = now.saturating_duration_since(ask.since);
+                if first_at_cap.is_some() && known.limits.overflow() == OverflowPolicy::AfterWait && waited < Duration::from_secs(u64::from(known.limits.overflow_wait_s())) {
+                    continue;
+                }
             } else if failed && Self::spent(&st, id, known) {
                 skipped.push(Self::spent_words(&st, id, known));
                 continue;
             }
+            // Healthy but at its cap: any after it takes the job as overflow.
+            if !Self::has_room(&st, id, known, 0) {
+                first_at_cap.get_or_insert_with(|| id.clone());
+                busy = true;
+                continue;
+            }
             return Ok(id.clone());
         }
-        Err(skipped)
+        first_at_cap.ok_or(skipped)
     }
 
     /// Whether `ask` may wait in line for a provider it did not pass over,
@@ -2623,11 +2639,11 @@ mod tests {
         SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n:02}")).unwrap()
     }
 
-    /// A workspace with providers `A`, `B` (and `C`), each with its limits.
+    /// A workspace with providers `A`, `B` (`C` and `D`), each with its limits.
     fn workspace(at_once: Option<u32>, limits: &[ProviderJobLimits]) -> Workspace {
         let mut w: Workspace = serde_json::from_value(json!({ "name": "W", "rev": 1, "created_rev": 1 })).unwrap();
         for (n, l) in limits.iter().enumerate() {
-            let name = ["A", "B", "C"][n];
+            let name = ["A", "B", "C", "D"][n];
             let p: pill_proto::SandboxProvider = serde_json::from_value(json!({ "id": id(n as u8 + 1), "name": name, "kind": "custom", "plugin": format!("/opt/p{n}"), "added_at": 1, "use_for_heavy_jobs": true })).unwrap();
             w.sandbox_providers.push(p);
             if !l.is_empty() {
@@ -4243,6 +4259,45 @@ mod tests {
         assert_eq!(s.elsewhere(&turned), Err(Vec::new()));
         turned.out.insert(id(3), Out::Failed);
         assert_eq!(s.elsewhere(&turned), Err(Vec::new()));
+    }
+
+    /// One at its cap is named only when none after it, with room, would be
+    /// given the job now: past it, those are overflow, held to their policy,
+    /// the wait it asks for and the job's own flag.
+    #[tokio::test]
+    async fn elsewhere_names_one_with_room_over_one_at_its_cap() {
+        use OverflowPolicy::{AfterWait, Never, WhenFull};
+        let after = |wait_s: u32| ProviderJobLimits { overflow_wait_s: Some(wait_s), ..limits(8, AfterWait) };
+        // Each with `at_cap`'s one slot taken by another job.
+        let held = |at_cap: u8, all: &[ProviderJobLimits]| {
+            let (s, _) = scheduler_paced(&workspace(None, all), steady());
+            let slot = s.ask(pinned("x", at_cap)).try_take().unwrap();
+            (s, slot)
+        };
+        let full_b = |a: Ask| Ask { out: HashMap::from([(id(2), Out::Full(Instant::now() + Duration::from_secs(60)))]), ..a };
+        let failed_a = |a: Ask| Ask { out: HashMap::from([(id(1), Out::Failed)]), ..a };
+
+        // A at its cap, B turned it away: C has room.
+        let (s, _slot) = held(1, &[limits(1, WhenFull), limits(8, WhenFull), limits(8, WhenFull)]);
+        let asks = full_b(ask("a", &[1, 2, 3]));
+        assert_eq!(s.elsewhere(&asks), Ok(id(3)));
+        assert_eq!(on(&s.ask(asks).try_take().unwrap()), ('C', PlacementReason::Overflow), "where it then goes");
+
+        // C takes overflow past a busy one only once the job waited.
+        let (s, _slot) = held(1, &[limits(1, WhenFull), limits(8, WhenFull), after(60)]);
+        assert_eq!(s.elsewhere(&full_b(ask("a", &[1, 2, 3]))), Ok(id(1)));
+        assert_eq!(s.elsewhere(&full_b(waited(ask("a", &[1, 2, 3]), 61))), Ok(id(3)));
+
+        // Not C yet, but D behind it.
+        let (s, _slot) = held(1, &[limits(1, WhenFull), limits(8, WhenFull), after(60), limits(8, WhenFull)]);
+        assert_eq!(s.elsewhere(&full_b(ask("a", &[1, 2, 3, 4]))), Ok(id(4)));
+
+        // A failed it, B is at its cap: past B it is overflow, no failover.
+        let (s, _slot) = held(2, &[limits(8, WhenFull), limits(1, WhenFull), limits(8, Never)]);
+        assert_eq!(s.elsewhere(&failed_a(ask("a", &[1, 2, 3]))), Ok(id(2)));
+        let (s, _slot) = held(2, &[limits(8, WhenFull), limits(1, WhenFull), limits(8, WhenFull)]);
+        assert_eq!(s.elsewhere(&failed_a(ask("a", &[1, 2, 3]))), Ok(id(3)));
+        assert_eq!(s.elsewhere(&failed_a(Ask { overflow: false, ..ask("a", &[1, 2, 3]) })), Ok(id(2)));
     }
 
     /// A group whose job was given a provider that then turned it away keeps
