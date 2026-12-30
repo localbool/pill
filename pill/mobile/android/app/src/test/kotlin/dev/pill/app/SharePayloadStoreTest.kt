@@ -229,6 +229,64 @@ class SharePayloadStoreTest {
         assertNull(Targets.parse("{not json"))
     }
 
+    private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3)
+    private fun at(digit: String) = "sha256:" + digit.repeat(64)
+    private fun b64(bytes: ByteArray) = java.util.Base64.getEncoder().encodeToString(bytes)
+    private fun pictured(vararg pictures: String?) = Targets.from(
+        null,
+        JSONArray().apply { pictures.forEachIndexed { i, p -> put(JSONObject().put("id", "prj_$i").put("name", "P$i").apply { p?.let { put("picture", it) } }) } },
+        1,
+    )
+
+    @Test
+    fun picturesThePlacesNameAreKeptAndTheRestForgotten() {
+        val icons = SharePayloadStore.iconsRoot(cache)
+        fun kept() = icons.list().orEmpty().sorted()
+        assertEquals("pill-share-icons", icons.name)
+        val sent = JSONObject().put(at("a"), b64(png)).put(at("b"), b64(png)).put(at("c"), b64(png))
+        SharePayloadStore.syncIcons(icons, sent, pictured(at("a"), at("b"), null))
+        assertEquals("one no project names is not kept", listOf("a".repeat(64), "b".repeat(64)), kept())
+        assertArrayEquals(png, SharePayloadStore.iconFile(icons, at("a"))!!.readBytes())
+        // Named still, sent no more: kept. Named no more, or left half written: gone.
+        File(icons, "b".repeat(64) + ".part").writeBytes(png)
+        SharePayloadStore.syncIcons(icons, null, pictured(at("b")))
+        assertEquals(listOf("b".repeat(64)), kept())
+        assertNull(SharePayloadStore.iconFile(icons, at("a")))
+        SharePayloadStore.clearIcons(icons)
+        assertFalse(icons.exists())
+        SharePayloadStore.clearIcons(icons)
+    }
+
+    @Test
+    fun onlyASmallPictureUnderAHashIsKept() {
+        val icons = SharePayloadStore.iconsRoot(cache)
+        for (bad in listOf("sha256:" + "A".repeat(64), "sha256:" + "a".repeat(63), "a".repeat(64), "sha256:../" + "a".repeat(61), at("a") + "\n", "sha512:" + "a".repeat(64), "")) {
+            assertNull(bad, SharePayloadStore.iconName(bad))
+            assertNull(bad, pictured(bad).projects[0].picture)
+        }
+        val most = png + ByteArray(SharePayloadStore.MAX_ICON_BYTES - png.size)
+        val sent = JSONObject().put(at("a"), b64(most + byteArrayOf(0))).put(at("b"), b64(most)).put(at("c"), b64("<svg/>".toByteArray())).put(at("d"), "").put(at("e"), "not base64!").put(at("f"), 7)
+        SharePayloadStore.syncIcons(icons, sent, pictured(at("a"), at("b"), at("c"), at("d"), at("e"), at("f")))
+        assertEquals(listOf("b".repeat(64)), icons.list().orEmpty().toList())
+        for (head in listOf("GIF87a", "GIF89a", "RIFF1234WEBP")) assertNotNull(head, SharePayloadStore.decodeIcon(b64(head.toByteArray())))
+        assertNotNull(SharePayloadStore.decodeIcon(b64(byteArrayOf(-1, 0xD8.toByte(), -1, 0xE0.toByte()))))
+        for (head in listOf("GIF8", "RIFF1234WAVE", "RIFF")) assertNull(head, SharePayloadStore.decodeIcon(b64(head.toByteArray())))
+    }
+
+    @Test
+    fun aPicturesHashAndACapsulesNameAreKept() {
+        assertEquals(8, SharePayloadStore.CAPSULES.size)
+        val projects = JSONArray()
+            .put(JSONObject().put("id", "prj_1").put("name", "One").put("picture", at("a")))
+            .put(JSONObject().put("id", "prj_2").put("name", "Two").put("glyph", "capsule_moss"))
+            .put(JSONObject().put("id", "prj_3").put("name", "Three").put("glyph", "capsule_rust").put("picture", 7))
+        val t = Targets.from(null, projects, 1)
+        assertEquals(listOf(at("a"), null, null), t.projects.map { it.picture })
+        assertEquals(listOf(null, "capsule_moss", null), t.projects.map { it.glyph })
+        assertEquals(t, Targets.parse(t.toJson().toString()))
+        assertFalse("no picture, no key", t.toJson().getJSONArray("projects").getJSONObject(1).has("picture"))
+    }
+
     @Test
     fun aGlyphIsKeptOnlyWhenTheAppDrawsIt() {
         assertEquals(22, SharePayloadStore.GLYPHS.size)

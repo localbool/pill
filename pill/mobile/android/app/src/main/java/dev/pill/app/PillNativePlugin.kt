@@ -506,6 +506,7 @@ class PillNativePlugin : Plugin() {
         if (key == HUB_TOKEN_KEY) {
             runCatching { vault.delete(KeystoreVault.SHARE_TARGETS) }
             runCatching { vault.delete(KeystoreVault.SHARE_RECENTS) }
+            forgetShareIcons()
             forgetPendingShare()
             // And a widget's Dictate not taken yet: this pairing's too.
             runCatching { vault.delete(KeystoreVault.SHARE_INTENT) }
@@ -954,7 +955,8 @@ class PillNativePlugin : Plugin() {
 
     /**
      * The destinations "Share to Pill" offers: the assistant's name and the open projects, as the page has them. Ids
-     * that are not safe ids, blank names and anything past 200 are dropped; `clear` forgets them (signed out).
+     * that are not safe ids, blank names and anything past 200 are dropped. `pictures`: the projects' pictures the page has
+     * not sent before, kept on disk while a project names them. `clear` forgets it all (signed out).
      */
     @PluginMethod
     fun syncShareTargets(call: PluginCall) {
@@ -962,13 +964,21 @@ class PillNativePlugin : Plugin() {
             if (call.getBoolean("clear", false) == true) {
                 vault.delete(KeystoreVault.SHARE_TARGETS)
                 vault.delete(KeystoreVault.SHARE_RECENTS)
+                forgetShareIcons()
                 forgetPendingShare()
                 runCatching { vault.delete(KeystoreVault.SHARE_INTENT) }
+                call.resolve(JSObject())
             } else {
                 val targets = SharePayloadStore.Targets.from(call.getString("assistantName"), call.getArray("projects"), System.currentTimeMillis())
                 vault.set(KeystoreVault.SHARE_TARGETS, targets.toJson().toString())
+                // The places are kept before this returns, so a sign-out right after forgets them; the pictures in turn on
+                // `fileIo`, where its forgetting them comes after. Answered once they are there: the page then counts them sent.
+                val pictures = call.getObject("pictures")
+                fileIo.execute {
+                    runCatching { SharePayloadStore.syncIcons(shareIcons, pictures, targets) }
+                    call.resolve(JSObject())
+                }
             }
-            call.resolve(JSObject())
         } catch (e: Exception) {
             call.reject("The share destinations could not be kept", "KEYCHAIN", e)
         }
@@ -989,6 +999,14 @@ class PillNativePlugin : Plugin() {
     }
 
     private val shareInbox: File get() = SharePayloadStore.inboxRoot(context.cacheDir)
+
+    /** The projects' pictures the share sheet draws; written on `fileIo` only. */
+    private val shareIcons: File get() = SharePayloadStore.iconsRoot(context.noBackupFilesDir)
+
+    /** Signed out: the projects' pictures go (off the main thread, after any still being written). */
+    private fun forgetShareIcons() {
+        fileIo.execute { runCatching { SharePayloadStore.clearIcons(shareIcons) } }
+    }
 
     /** Signed out: a share still waiting is forgotten, and its staged files let go of (off the main thread). */
     private fun forgetPendingShare() {

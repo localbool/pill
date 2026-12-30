@@ -61,40 +61,110 @@ enum DebugSharePreview {
         top.present(preview, animated: true)
     }
 
-    /// The sample places: the Assistant, Pill, Design System (glyph `star`), Mobile.
+    /// The sample places, one of every kind of icon: a capsule, the glyph `star`, a letter, and two pictures (`leaf` with
+    /// nothing behind it).
     static var targets: ShareTargets {
         ShareTargets(
             assistantName: "Assistant",
             projects: [
-                .init(id: "prj_preview_pill", name: "Pill"),
-                .init(id: "prj_preview_design", name: "Design System", glyph: "star"),
-                .init(id: "prj_preview_mobile", name: "Mobile"),
+                project("prj_preview_pill", "Pill", "capsule_moss"),
+                project("prj_preview_design", "Design System", "star"),
+                project("prj_preview_mobile", "Mobile", nil),
+                project("prj_preview_website", "Website", "picture_dusk"),
+                project("prj_preview_research", "Research", "picture_leaf"),
             ],
             updatedAt: 0
         )
     }
 
-    /// The fifty projects of #43189 section K, in the app's order, with their glyphs.
+    /// The fifty projects of #43189 section K, in the app's order, with their icons: a glyph, a capsule, a sample picture
+    /// (`picture_` and one of `pictures`), or none, a letter.
     static let fiftyNames: [(String, String?)] = [
-        ("Pill", nil), ("Design System", "star"), ("Mobile", nil), ("Billing Engine", "chart"),
-        ("Observability & Incident Response", "bolt"), ("API", "code"), ("Docs", "book"), ("Website", "laptop"),
-        ("Growth", nil), ("Support", nil), ("Infrastructure", "server"), ("Security", "shield"), ("Finance", "bag"),
-        ("Legal", nil), ("Research", "leaf"), ("Hiring", nil), ("Brand", nil), ("Partners", nil), ("Data Platform", nil),
-        ("Analytics", nil), ("Onboarding", nil), ("Payments", nil), ("Discovery", nil), ("Notifications", nil),
-        ("Localization", nil), ("Accessibility", nil), ("Performance", nil), ("Release Train", "flag"), ("QA Lab", nil),
+        ("Pill", "capsule_moss"), ("Design System", "star"), ("Mobile", nil), ("Billing Engine", "picture_orbit"),
+        ("Observability & Incident Response", "bolt"), ("API", "capsule_cobalt"), ("Docs", "book"),
+        ("Website", "picture_dusk"), ("Growth", "capsule_butter"), ("Support", "picture_tiles"),
+        ("Infrastructure", "server"), ("Security", "capsule_ink"), ("Finance", "bag"), ("Legal", nil),
+        ("Research", "picture_leaf"), ("Hiring", "capsule_lilac"), ("Brand", "picture_peak"), ("Partners", nil),
+        ("Data Platform", "capsule_porcelain"), ("Analytics", "chart"), ("Onboarding", nil),
+        ("Payments", "capsule_plum"), ("Discovery", nil), ("Notifications", "picture_wave"), ("Localization", nil),
+        ("Accessibility", "capsule_celadon"), ("Performance", nil), ("Release Train", "flag"), ("QA Lab", nil),
         ("Customer Stories", "heart"), ("Sales Ops", nil), ("People Ops", nil), ("Investor Updates", nil),
-        ("Compliance", nil), ("Vendor Review", nil), ("Office Move", "box"), ("Newsletter", nil), ("Zebra Ops", nil),
-        ("Field Notes", nil), ("Personal Finance", nil), ("Tax Returns", nil), ("House Renovation", "house"),
-        ("Travel", "mountain"), ("Reading List", nil), ("Side Projects", nil), ("Archive", nil), ("Experiments", nil),
-        ("Playground", nil), ("Conference Talks", "calendar"), ("Everything Else", nil),
+        ("Compliance", nil), ("Vendor Review", nil), ("Office Move", "box"), ("Newsletter", nil),
+        ("Zebra Ops", "picture_dusk"), ("Field Notes", "picture_tiles"), ("Personal Finance", nil),
+        ("Tax Returns", nil), ("House Renovation", "house"), ("Travel", "mountain"), ("Reading List", nil),
+        ("Side Projects", nil), ("Archive", nil), ("Experiments", nil), ("Playground", nil),
+        ("Conference Talks", "calendar"), ("Everything Else", nil),
     ]
 
     static var fiftyTargets: ShareTargets {
         ShareTargets(
             assistantName: "Assistant",
-            projects: fiftyNames.enumerated().map { i, p in ShareTargets.Project(id: "prj_fifty_\(i)", name: p.0, glyph: p.1) },
+            projects: fiftyNames.enumerated().map { i, p in project("prj_fifty_\(i)", p.0, p.1) },
             updatedAt: 0
         )
+    }
+
+    /// The sample pictures, each drawn here and named by a made-up hash that ends in its place in this list.
+    static let pictures = ["dusk", "orbit", "tiles", "leaf", "peak", "wave"]
+
+    private static func project(_ id: String, _ name: String, _ icon: String?) -> ShareTargets.Project {
+        guard let icon, icon.hasPrefix("picture_"), let i = pictures.firstIndex(of: String(icon.dropFirst("picture_".count))) else {
+            return ShareTargets.Project(id: id, name: name, glyph: icon)
+        }
+        return ShareTargets.Project(id: id, name: name, picture: "sha256:" + String(repeating: "0", count: 63) + "\(i)")
+    }
+
+    /// A sample picture by its made-up hash, 80 a side as the web app sends one.
+    static func picture(_ at: String) -> UIImage? {
+        guard let i = at.last?.wholeNumberValue, pictures.indices.contains(i) else { return nil }
+        if pictures[i] == "dusk" { return samplePhoto(side: 80) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80), format: format).image { ctx in
+            let cg = ctx.cgContext
+            let fill = { (hex: UInt32) in
+                cg.setFillColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+            }
+            let rect = { (hex: UInt32, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) in
+                fill(hex)
+                cg.fill(CGRect(x: x, y: y, width: w, height: h))
+            }
+            let disc = { (hex: UInt32, x: CGFloat, y: CGFloat, r: CGFloat) in
+                fill(hex)
+                cg.fillEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+            }
+            let shape = { (hex: UInt32, points: [CGPoint]) in
+                fill(hex)
+                cg.addLines(between: points)
+                cg.closePath()
+                cg.fillPath()
+            }
+            switch pictures[i] {
+            case "orbit":
+                rect(0x24409E, 0, 0, 80, 80)
+                disc(0xF2F5FF, 40, 40, 25)
+                disc(0x24409E, 40, 40, 17)
+                disc(0x8FD0FF, 58, 22, 9)
+            case "tiles":
+                rect(0x2B9C8A, 0, 0, 40, 40)
+                rect(0xF0C75E, 40, 0, 40, 40)
+                rect(0x34325E, 0, 40, 40, 40)
+                rect(0xD9607A, 40, 40, 40, 40)
+            case "leaf":
+                // Nothing behind it: the lane shows around it.
+                disc(0x3FA66B, 30, 46, 26)
+                disc(0x8FD18A, 54, 30, 20)
+            case "peak":
+                rect(0xDCE9F2, 0, 0, 80, 80)
+                shape(0x5B7C99, [CGPoint(x: 2, y: 80), CGPoint(x: 34, y: 22), CGPoint(x: 66, y: 80)])
+                shape(0x2E4A62, [CGPoint(x: 34, y: 80), CGPoint(x: 58, y: 40), CGPoint(x: 82, y: 80)])
+            default:
+                rect(0x7A4FC2, 0, 0, 80, 80)
+                disc(0xB89AF0, 20, 74, 34)
+                disc(0xE6DAFF, 66, 82, 32)
+            }
+        }
     }
 
     /// Zebra Ops, for `fifty-chosen`.
@@ -196,7 +266,8 @@ final class DebugSharePreviewController: UIViewController {
                 files: DebugSharePreview.severalFiles,
                 skipped: 0,
                 filesUnavailable: false,
-                targets: DebugSharePreview.targets
+                targets: DebugSharePreview.targets,
+                readPicture: DebugSharePreview.picture
             ))
         case .one:
             let model = ShareSheetModel(
@@ -205,7 +276,8 @@ final class DebugSharePreviewController: UIViewController {
                 skipped: 0,
                 filesUnavailable: false,
                 targets: DebugSharePreview.targets,
-                selected: DebugSharePreview.design
+                selected: DebugSharePreview.design,
+                readPicture: DebugSharePreview.picture
             )
             model.note = "Mood reference for the dark theme."
             showSheet(model)
@@ -224,7 +296,8 @@ final class DebugSharePreviewController: UIViewController {
                 filesUnavailable: false,
                 targets: DebugSharePreview.fiftyTargets,
                 selected: chosen ? .project(id: zebra.id, name: zebra.name) : .assistant,
-                picked: chosen ? zebra.id : nil
+                picked: chosen ? zebra.id : nil,
+                readPicture: DebugSharePreview.picture
             )
             if chosen { model.note = "Mood reference for the dark theme." }
             model.showingList = [.fiftyAll, .fiftySearch, .fiftyNone].contains(state)

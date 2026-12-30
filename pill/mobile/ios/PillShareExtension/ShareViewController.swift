@@ -118,7 +118,8 @@ final class ShareViewController: UIViewController {
             skipped: skipped,
             filesUnavailable: filesUnavailable,
             targets: targets,
-            recents: ShareRecents.load(from: store).ids
+            recents: ShareRecents.load(from: store).ids,
+            readPicture: { [icons = ShareIconStore.appGroup(AppGroupKeychain.accessGroup)] in icons?.url(for: $0).flatMap(Thumbnail.icon) }
         )
         model.onCancel = { [weak self] in self?.cancel() }
         model.onSave = { [weak self] destination, note in self?.save(words, files: files, destination: destination, note: note, targets: targets) }

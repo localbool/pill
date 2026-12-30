@@ -216,8 +216,13 @@ export interface PendingShare extends SharePayload {
 /** The places the native share sheet and Shortcuts offer (`share.targets`): the Assistant, then each open project. */
 export interface ShareTargets {
   assistantName?: string;
-  /** `glyph`: the project's built-in glyph (one of `SHARE_GLYPHS`), when its icon is one; a letter shows otherwise. */
-  projects: Array<{ id: string; name: string; glyph?: string }>;
+  /**
+   * `glyph`: the project's built-in glyph (one of `SHARE_GLYPHS`) or capsule (`SHARE_CAPSULES`), when its icon is one.
+   * `picture`: where its picture is kept (`sha256:` and 64 hex digits), when its icon is one. A letter shows otherwise.
+   */
+  projects: Array<{ id: string; name: string; glyph?: string; picture?: string }>;
+  /** Pictures the app may not have yet, by where they are kept: each a small PNG in base64. An app before them drops them. */
+  pictures?: Record<string, string>;
 }
 
 /** What a Shortcut asked for: a message, a dictation, or the Inbox. */
@@ -451,9 +456,9 @@ export interface PlatformBridge {
     pending(): Promise<PendingShare | null>;
     /**
      * Tells the native share sheet and Shortcuts which places to offer; null forgets them (signed out). Left out where
-     * there is no native share sheet (the web, desktop).
+     * there is no native share sheet (the web, desktop). Whether the app kept them.
      */
-    syncTargets?(targets: ShareTargets | null): Promise<void>;
+    syncTargets?(targets: ShareTargets | null): Promise<boolean>;
   };
 
   /** Shortcuts, Siri and the Action Button (iOS App Intents): the request the app was opened for, taken once. */

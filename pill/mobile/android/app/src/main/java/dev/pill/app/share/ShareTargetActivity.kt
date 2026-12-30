@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -109,6 +110,8 @@ class ShareTargetActivity : ComponentActivity() {
     private var targets: SharePayloadStore.Targets? = null
     /** Project ids last shared to on this phone, newest first (`share.recents`). */
     private var recents: List<String> = emptyList()
+    /** The projects' pictures, by where each is kept: those that are there and can be read. */
+    private var pictures: Map<String, Bitmap> = emptyMap()
     /** The project chosen from `All projects` in this sheet: it takes the grid's second cell. */
     private var picked: String? = null
     /** What is typed in the list's search field. */
@@ -140,7 +143,7 @@ class ShareTargetActivity : ComponentActivity() {
         object AllProjects : Shown()
     }
 
-    /** One place's lane and the parts its choice recolours. */
+    /** One place's lane and the parts its choice recolours (`glyph`: a tinted one, never a picture or a capsule). */
     private class Lane(
         val destination: SharePayloadStore.Destination,
         val view: View,
@@ -179,11 +182,13 @@ class ShareTargetActivity : ComponentActivity() {
             val paired = runCatching { isPaired() }.getOrDefault(true)
             val synced = runCatching { SharePayloadStore.Targets.parse(vault.get(KeystoreVault.SHARE_TARGETS)) }.getOrNull()
             val lastShared = runCatching { SharePayloadStore.parseRecents(vault.get(KeystoreVault.SHARE_RECENTS)) }.getOrDefault(emptyList())
+            val icons = synced?.let(::readPictures).orEmpty()
             val described = describe(pendingUris)
             main.post {
                 if (isFinishing || isDestroyed) return@post
                 targets = synced
                 recents = lastShared
+                pictures = icons
                 candidates = described
                 val noWords = title == null && text == null && url == null
                 when {
@@ -289,6 +294,30 @@ class ShareTargetActivity : ComponentActivity() {
             val mime = contentResolver.getType(uri) ?: intent?.type?.takeIf { !it.contains('*') } ?: "application/octet-stream"
             Candidate(uri, SharePayloadStore.cleanName(name ?: uri.lastPathSegment), mime, size)
         }.getOrNull()
+    }
+
+    /**
+     * Each synced project's picture, read once down to its size. It was sent at 80 a side: one that says it is far larger is
+     * not read at all, since few bytes can unpack to a great many.
+     */
+    private fun readPictures(synced: SharePayloadStore.Targets): Map<String, Bitmap> {
+        val root = SharePayloadStore.iconsRoot(noBackupFilesDir)
+        val out = HashMap<String, Bitmap>()
+        for (picture in synced.projects.mapNotNullTo(LinkedHashSet()) { it.picture }) {
+            val file = SharePayloadStore.iconFile(root, picture) ?: continue
+            val bitmap = runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.path, bounds)
+                if (bounds.outWidth !in 1..1024 || bounds.outHeight !in 1..1024) return@runCatching null
+                var sample = 1
+                while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxOf(80, dp(20))) sample *= 2
+                BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull() ?: continue
+            // Drawn smaller than it is kept on most screens: smooth, never jagged.
+            bitmap.setHasMipMap(true)
+            out[picture] = bitmap
+        }
+        return out
     }
 
     /** Whether Pill on this device is paired: the hub's device token, or a push registration's hub. */
@@ -478,6 +507,39 @@ class ShareTargetActivity : ComponentActivity() {
         scaleType = ImageView.ScaleType.FIT_CENTER
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    /**
+     * A project's icon in its own colours, 20 x 20 centred in the glyph's 18 box, the same chosen or not: its picture (cropped
+     * to a square, its corners the app's 22.5%) or its capsule (whole, for the sheet's own theme). Null when it has neither
+     * here: its glyph or its letter shows.
+     */
+    private fun ownIcon(t: SharePayloadStore.Target?): ImageView? {
+        val picture = t?.picture?.let { pictures[it] }
+        val capsule = if (picture == null) ShareGlyphs.capsule(t?.glyph, dark = palette == Palette.DARK) else null
+        if (picture == null && capsule == null) return null
+        return ImageView(this).apply {
+            if (picture != null) {
+                setImageBitmap(picture)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(0, 0, view.width, view.height, dpf(4.5f))
+                }
+                clipToOutline = true
+            } else if (capsule != null) {
+                // Read at its own 120, not scaled up for the screen and down again.
+                setImageBitmap(BitmapFactory.decodeResource(resources, capsule, BitmapFactory.Options().apply { inScaled = false })?.apply { setHasMipMap(true) })
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = tileParams()
+        }
+    }
+
+    /** A 20 x 20 icon's place: centred in the 18 box a glyph takes. */
+    private fun tileParams() = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+        marginStart = -dp(1)
+        marginEnd = -dp(1)
     }
 
     /** Glossy Buddy as supplied (`share_buddy_*`), at a height in dp, its own proportions kept. */
@@ -1212,14 +1274,14 @@ class ShareTargetActivity : ComponentActivity() {
             }
             setOnClickListener { pick(t) }
         }
+        val own = ownIcon(t)
         val res = ShareGlyphs.glyph(t.glyph)
-        if (res != null) {
+        if (own != null) {
+            row.addView(own)
+        } else if (res != null) {
             row.addView(glyph(res, 18, if (chosen) palette.onStrong else palette.second))
         } else {
-            row.addView(letterTile(t.name, chosen), LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginStart = -dp(1)
-                marginEnd = -dp(1)
-            })
+            row.addView(letterTile(t.name, chosen), tileParams())
         }
         row.addView(label(t.name, 16f, 24f, if (chosen) palette.onStrong else palette.text).apply {
             maxLines = 1
@@ -1266,21 +1328,22 @@ class ShareTargetActivity : ComponentActivity() {
             setOnClickListener { if (!saving) select(d, animate = true) }
         }
         val name = destinationName(d)
+        val own = ownIcon(target)
         val res = if (d == SharePayloadStore.Destination.Assistant) ShareGlyphs.BUBBLE else ShareGlyphs.glyph(target?.glyph)
         var glyphView: ImageView? = null
         var letter: TextView? = null
         var letterFill: GradientDrawable? = null
-        if (res != null) {
+        if (own != null) {
+            // In its own colours, chosen or not: `paint` never has it.
+            lane.addView(own)
+        } else if (res != null) {
             glyphView = glyph(res, 18, palette.second)
             lane.addView(glyphView)
         } else {
             // The letter tile: 20 x 20 centred in the glyph's 18 box, corner 4.5.
             letter = letterTile(name, chosen = false)
             letterFill = letter.background as GradientDrawable
-            lane.addView(letter, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                marginStart = -dp(1)
-                marginEnd = -dp(1)
-            })
+            lane.addView(letter, tileParams())
         }
         val words = label(name, 14f, 20f, palette.text, medium = true).apply {
             maxLines = 1
@@ -1417,28 +1480,23 @@ class ShareTargetActivity : ComponentActivity() {
     /**
      * The real sheet over the build spec's sample (section 12, and #43189 section K), for visual sign-off where an
      * emulator cannot pair (Run Cloud cannot reach a private hub). `several`: the dusk photo, `Quarterly-Report.pdf`
-     * 1.2 MB, pill.dev with no title, four places. `one`: a titled link, Design System chosen, a note. `saving`: `one`
+     * 1.2 MB, pill.dev with no title, six places. `one`: a titled link, Design System chosen, a note. `saving`: `one`
      * as Save copies. `message`: Pair Pill first. `fifty`: the `one` link with 50 projects; `fifty-all` the list;
      * `fifty-search` `ops` typed, keyboard up; `fifty-none` `zzz`; `fifty-chosen` Zebra Ops chosen from the list, with
      * a note. Nothing is read from the vault, staged, kept or opened.
      */
     private fun openDebugPreview() {
         if (!BuildConfig.DEBUG) return
-        targets = SharePayloadStore.Targets(
-            "Assistant",
-            listOf(
-                SharePayloadStore.Target("prj_preview_pill", "Pill"),
-                SharePayloadStore.Target("prj_preview_design", "Design System", "star"),
-                SharePayloadStore.Target("prj_preview_mobile", "Mobile"),
-            ),
-            0L,
-        )
+        // One of every kind of icon: a capsule, the glyph `star`, a letter, and two pictures (`leaf` with nothing behind it).
+        val places = listOf("Pill" to "capsule_moss", "Design System" to "star", "Mobile" to null, "Website" to "picture_dusk", "Research" to "picture_leaf")
+        targets = SharePayloadStore.Targets("Assistant", places.mapIndexed { i, (n, icon) -> sampleTarget("prj_preview_$i", n, icon) }, 0L)
+        pictures = SAMPLE_PICTURES.indices.associate { samplePictureAt(it) to samplePicture(SAMPLE_PICTURES[it]) }
         when (previewState) {
             "message" -> showMessage(MESSAGE_NOT_PAIRED)
             "one", "saving" -> {
                 url = "https://ridgeline.example/blue-hour"
                 title = "Blue hour on the ridge: a field guide to shooting after sunset"
-                destination = SharePayloadStore.Destination.Project("prj_preview_design", "Design System")
+                destination = SharePayloadStore.Destination.Project("prj_preview_1", "Design System")
                 noteDraft = "Mood reference for the dark theme."
                 showSheet()
                 if (previewState == "saving") {
@@ -1449,7 +1507,7 @@ class ShareTargetActivity : ComponentActivity() {
             "fifty", "fifty-all", "fifty-search", "fifty-none", "fifty-chosen" -> {
                 url = "https://ridgeline.example/blue-hour"
                 title = "Blue hour on the ridge: a field guide to shooting after sunset"
-                val fifty = FIFTY.mapIndexed { i, (n, g) -> SharePayloadStore.Target("prj_fifty_$i", n, g) }
+                val fifty = FIFTY.mapIndexed { i, (n, icon) -> sampleTarget("prj_fifty_$i", n, icon) }
                 targets = SharePayloadStore.Targets("Assistant", fifty, 0L)
                 if (previewState == "fifty-chosen") {
                     val zebra = fifty.first { it.name == "Zebra Ops" }
@@ -1481,6 +1539,65 @@ class ShareTargetActivity : ComponentActivity() {
         }
     }
 
+    /** A sample place: `icon` a glyph, a capsule, `picture_` and one of `SAMPLE_PICTURES`, or null (its letter). */
+    private fun sampleTarget(id: String, name: String, icon: String?): SharePayloadStore.Target {
+        val i = if (icon != null && icon.startsWith("picture_")) SAMPLE_PICTURES.indexOf(icon.removePrefix("picture_")) else -1
+        return if (i >= 0) SharePayloadStore.Target(id, name, picture = samplePictureAt(i)) else SharePayloadStore.Target(id, name, icon)
+    }
+
+    /** A made-up hash for a sample picture, ending in its place in the list. */
+    private fun samplePictureAt(i: Int): String = "sha256:" + "0".repeat(63) + i
+
+    /** A sample picture, 80 a side as the page sends one, drawn as iOS's `DebugSharePreview.picture`. */
+    private fun samplePicture(name: String): Bitmap {
+        if (name == "dusk") return samplePhoto(80).apply { setHasMipMap(true) }
+        val bitmap = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        fun rect(hex: Int, x: Float, y: Float, w: Float, h: Float) = canvas.drawRect(x, y, x + w, y + h, paint.apply { color = Color.BLACK or hex })
+        fun disc(hex: Int, x: Float, y: Float, r: Float) = canvas.drawCircle(x, y, r, paint.apply { color = Color.BLACK or hex })
+        fun peak(hex: Int, left: Float, top: Float, topY: Float, right: Float) = canvas.drawPath(
+            android.graphics.Path().apply {
+                moveTo(left, 80f)
+                lineTo(top, topY)
+                lineTo(right, 80f)
+                close()
+            },
+            paint.apply { color = Color.BLACK or hex },
+        )
+        when (name) {
+            "orbit" -> {
+                rect(0x24409E, 0f, 0f, 80f, 80f)
+                disc(0xF2F5FF, 40f, 40f, 25f)
+                disc(0x24409E, 40f, 40f, 17f)
+                disc(0x8FD0FF, 58f, 22f, 9f)
+            }
+            "tiles" -> {
+                rect(0x2B9C8A, 0f, 0f, 40f, 40f)
+                rect(0xF0C75E, 40f, 0f, 40f, 40f)
+                rect(0x34325E, 0f, 40f, 40f, 40f)
+                rect(0xD9607A, 40f, 40f, 40f, 40f)
+            }
+            // Nothing behind it: the lane shows around it.
+            "leaf" -> {
+                disc(0x3FA66B, 30f, 46f, 26f)
+                disc(0x8FD18A, 54f, 30f, 20f)
+            }
+            "peak" -> {
+                rect(0xDCE9F2, 0f, 0f, 80f, 80f)
+                peak(0x5B7C99, 2f, 34f, 22f, 66f)
+                peak(0x2E4A62, 34f, 58f, 40f, 82f)
+            }
+            else -> {
+                rect(0x7A4FC2, 0f, 0f, 80f, 80f)
+                disc(0xB89AF0, 20f, 74f, 34f)
+                disc(0xE6DAFF, 66f, 82f, 32f)
+            }
+        }
+        bitmap.setHasMipMap(true)
+        return bitmap
+    }
+
     /** A crisp sample photo, drawn here (no asset): a dusk sky over two hills. */
     private fun samplePhoto(side: Int): Bitmap {
         val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
@@ -1506,19 +1623,29 @@ class ShareTargetActivity : ComponentActivity() {
         const val EXTRA_DEBUG_PREVIEW_STATE = "dev.pill.app.debugSharePreviewState"
         val DEBUG_PREVIEW_STATES = setOf("several", "one", "saving", "message", "fifty", "fifty-all", "fifty-search", "fifty-none", "fifty-chosen")
 
-        /** Debug preview only: the fifty projects of #43189 section K, in the app's order, with their glyphs. */
+        /** Debug preview only: the sample pictures (`samplePicture`), the same as iOS's. */
+        private val SAMPLE_PICTURES = listOf("dusk", "orbit", "tiles", "leaf", "peak", "wave")
+
+        /**
+         * Debug preview only: the fifty projects of #43189 section K, in the app's order, with their icons: a glyph, a capsule,
+         * a sample picture (`picture_` and one of `SAMPLE_PICTURES`), or none, a letter.
+         */
         private val FIFTY: List<Pair<String, String?>> = listOf(
-            "Pill" to null, "Design System" to "star", "Mobile" to null, "Billing Engine" to "chart",
-            "Observability & Incident Response" to "bolt", "API" to "code", "Docs" to "book", "Website" to "laptop",
-            "Growth" to null, "Support" to null, "Infrastructure" to "server", "Security" to "shield", "Finance" to "bag",
-            "Legal" to null, "Research" to "leaf", "Hiring" to null, "Brand" to null, "Partners" to null, "Data Platform" to null,
-            "Analytics" to null, "Onboarding" to null, "Payments" to null, "Discovery" to null, "Notifications" to null,
-            "Localization" to null, "Accessibility" to null, "Performance" to null, "Release Train" to "flag", "QA Lab" to null,
-            "Customer Stories" to "heart", "Sales Ops" to null, "People Ops" to null, "Investor Updates" to null,
-            "Compliance" to null, "Vendor Review" to null, "Office Move" to "box", "Newsletter" to null, "Zebra Ops" to null,
-            "Field Notes" to null, "Personal Finance" to null, "Tax Returns" to null, "House Renovation" to "house",
-            "Travel" to "mountain", "Reading List" to null, "Side Projects" to null, "Archive" to null, "Experiments" to null,
-            "Playground" to null, "Conference Talks" to "calendar", "Everything Else" to null,
+            "Pill" to "capsule_moss", "Design System" to "star", "Mobile" to null,
+            "Billing Engine" to "picture_orbit", "Observability & Incident Response" to "bolt",
+            "API" to "capsule_cobalt", "Docs" to "book", "Website" to "picture_dusk", "Growth" to "capsule_butter",
+            "Support" to "picture_tiles", "Infrastructure" to "server", "Security" to "capsule_ink",
+            "Finance" to "bag", "Legal" to null, "Research" to "picture_leaf", "Hiring" to "capsule_lilac",
+            "Brand" to "picture_peak", "Partners" to null, "Data Platform" to "capsule_porcelain",
+            "Analytics" to "chart", "Onboarding" to null, "Payments" to "capsule_plum", "Discovery" to null,
+            "Notifications" to "picture_wave", "Localization" to null, "Accessibility" to "capsule_celadon",
+            "Performance" to null, "Release Train" to "flag", "QA Lab" to null, "Customer Stories" to "heart",
+            "Sales Ops" to null, "People Ops" to null, "Investor Updates" to null, "Compliance" to null,
+            "Vendor Review" to null, "Office Move" to "box", "Newsletter" to null, "Zebra Ops" to "picture_dusk",
+            "Field Notes" to "picture_tiles", "Personal Finance" to null, "Tax Returns" to null,
+            "House Renovation" to "house", "Travel" to "mountain", "Reading List" to null, "Side Projects" to null,
+            "Archive" to null, "Experiments" to null, "Playground" to null, "Conference Talks" to "calendar",
+            "Everything Else" to null,
         )
         /** Debug builds only: the link `MainActivity` turns into the visual preview (never forwarded to the page). */
         const val DEBUG_PREVIEW_HOST = "debug-share-preview"

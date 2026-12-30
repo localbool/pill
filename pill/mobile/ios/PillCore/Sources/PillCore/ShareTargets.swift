@@ -8,25 +8,30 @@ public struct ShareTargets: Codable, Equatable {
     public struct Project: Codable, Equatable {
         public var id: String
         public var name: String
-        /// The project's built-in glyph (one of `ShareTargets.glyphs`), or nil: a project with a picture, or none, shows
-        /// its first letter. An unknown name is dropped, never kept.
+        /// The project's built-in glyph (one of `ShareTargets.glyphs`) or capsule (`ShareTargets.capsules`), or nil. An
+        /// unknown name is dropped, never kept.
         public var glyph: String?
+        /// Where the project's picture is kept (`sha256:<64 hex>`), or nil: its bytes are on disk (`ShareIconStore`), never
+        /// here. A project with neither, or whose picture is not there, shows its first letter.
+        public var picture: String?
 
-        public init(id: String, name: String, glyph: String? = nil) {
+        public init(id: String, name: String, glyph: String? = nil, picture: String? = nil) {
             self.id = id
             self.name = name
-            self.glyph = glyph.flatMap { ShareTargets.glyphs.contains($0) ? $0 : nil }
+            self.glyph = glyph.flatMap { ShareTargets.glyphs.contains($0) || ShareTargets.capsules.contains($0) ? $0 : nil }
+            self.picture = picture.flatMap { ShareIconStore.name(of: $0) == nil ? nil : $0 }
         }
 
-        private enum CodingKeys: String, CodingKey { case id, name, glyph }
+        private enum CodingKeys: String, CodingKey { case id, name, glyph, picture }
 
-        /// A project synced before glyphs were (no `glyph`), or with a name this build cannot draw, still reads.
+        /// A project synced before glyphs or pictures were, or with a name this build cannot draw, still reads.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.init(
                 id: try c.decode(String.self, forKey: .id),
                 name: try c.decode(String.self, forKey: .name),
-                glyph: try? c.decodeIfPresent(String.self, forKey: .glyph)
+                glyph: try? c.decodeIfPresent(String.self, forKey: .glyph),
+                picture: try? c.decodeIfPresent(String.self, forKey: .picture)
             )
         }
 
@@ -35,6 +40,7 @@ public struct ShareTargets: Codable, Equatable {
             try c.encode(id, forKey: .id)
             try c.encode(name, forKey: .name)
             try c.encodeIfPresent(glyph, forKey: .glyph)
+            try c.encodeIfPresent(picture, forKey: .picture)
         }
     }
 
@@ -42,6 +48,11 @@ public struct ShareTargets: Codable, Equatable {
     public static let glyphs: Set<String> = [
         "anchor", "arrows", "shield", "house", "folder", "server", "laptop", "page", "gear", "star", "heart",
         "bolt", "flag", "book", "box", "chart", "code", "bag", "leaf", "mountain", "briefcase", "calendar",
+    ]
+
+    /// The capsules a project's icon can be (`CAPSULES`, client/app/src/craft/capsules.ts), drawn in full colour.
+    public static let capsules: Set<String> = [
+        "capsule_moss", "capsule_porcelain", "capsule_cobalt", "capsule_butter", "capsule_ink", "capsule_lilac", "capsule_plum", "capsule_celadon",
     ]
 
     public static let defaultAssistantName = "Assistant"
@@ -63,7 +74,7 @@ public struct ShareTargets: Codable, Equatable {
         for p in projects where kept.count < Self.maxProjects {
             guard SafeId.isValid(p.id), !seen.contains(p.id), let name = Self.cleanName(p.name) else { continue }
             seen.insert(p.id)
-            kept.append(Project(id: p.id, name: name, glyph: p.glyph))
+            kept.append(Project(id: p.id, name: name, glyph: p.glyph, picture: p.picture))
         }
         self.projects = kept
         self.updatedAt = updatedAt

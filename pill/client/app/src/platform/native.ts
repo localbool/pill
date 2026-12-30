@@ -15,6 +15,7 @@ import { VAULT_KEY, otaOff } from "./web";
 import type { WebEnv } from "./web";
 import type { AppNotice, BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OauthLinkEnd, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
+import { SHARE_PICTURE_MOST } from "./shareTargetSync";
 import "../i18n/catalogs/en/platform";
 import { t } from "../i18n/t";
 
@@ -232,10 +233,24 @@ export const SHARE_GLYPHS: readonly string[] = [
   "bolt", "flag", "book", "box", "chart", "code", "bag", "leaf", "mountain", "briefcase", "calendar",
 ];
 
-/** The places for the native side, checked: safe ids, trimmed names, no repeats, at most `SHARE_TARGETS_MOST`. */
-export function shareTargetsArgs(targets: ShareTargets): { assistantName?: string; projects: Array<{ id: string; name: string; glyph?: string }> } {
+/** The capsules the native share sheets draw in full colour: a project's capsule icon, by its kept name (`craft/capsules.ts`). */
+export const SHARE_CAPSULES: readonly string[] = [
+  "capsule_moss", "capsule_porcelain", "capsule_cobalt", "capsule_butter", "capsule_ink", "capsule_lilac", "capsule_plum", "capsule_celadon",
+];
+
+/** Where a project's picture is kept, as the native side takes it. */
+const SHARE_PICTURE = /^sha256:[0-9a-f]{64}$/;
+/** A picture's bytes in base64, and the most of it: `SHARE_PICTURE_MOST` bytes. */
+const SHARE_PICTURE_DATA = /^[A-Za-z0-9+/]+={0,2}$/;
+const SHARE_PICTURE_DATA_MOST = Math.ceil(SHARE_PICTURE_MOST / 3) * 4;
+
+/**
+ * The places for the native side, checked: safe ids, trimmed names, no repeats, at most `SHARE_TARGETS_MOST`; and the
+ * pictures of theirs that came along.
+ */
+export function shareTargetsArgs(targets: ShareTargets): { assistantName?: string; projects: ShareTargets["projects"]; pictures?: Record<string, string> } {
   const seen = new Set<string>();
-  const projects: Array<{ id: string; name: string; glyph?: string }> = [];
+  const projects: ShareTargets["projects"] = [];
   for (const p of targets.projects ?? []) {
     if (projects.length >= SHARE_TARGETS_MOST) break;
     if (!p || typeof p.id !== "string" || !SAFE_ID.test(p.id) || seen.has(p.id)) continue;
@@ -243,11 +258,17 @@ export function shareTargetsArgs(targets: ShareTargets): { assistantName?: strin
     if (!name) continue;
     seen.add(p.id);
     // A glyph the native sheets cannot draw is dropped (the letter shows), never sent.
-    const glyph = typeof p.glyph === "string" && SHARE_GLYPHS.includes(p.glyph) ? p.glyph : undefined;
-    projects.push({ id: p.id, name, ...(glyph ? { glyph } : {}) });
+    const glyph = typeof p.glyph === "string" && (SHARE_GLYPHS.includes(p.glyph) || SHARE_CAPSULES.includes(p.glyph)) ? p.glyph : undefined;
+    const picture = typeof p.picture === "string" && SHARE_PICTURE.test(p.picture) ? p.picture : undefined;
+    projects.push({ id: p.id, name, ...(glyph ? { glyph } : {}), ...(picture ? { picture } : {}) });
+  }
+  const pictures: Record<string, string> = {};
+  for (const { picture } of projects) {
+    const data = picture && targets.pictures?.[picture];
+    if (typeof data === "string" && data.length % 4 === 0 && data.length <= SHARE_PICTURE_DATA_MOST && SHARE_PICTURE_DATA.test(data)) pictures[picture!] = data;
   }
   const assistantName = typeof targets.assistantName === "string" ? targets.assistantName.trim().slice(0, SHARE_TARGET_NAME_MOST) : "";
-  return { ...(assistantName ? { assistantName } : {}), projects };
+  return { ...(assistantName ? { assistantName } : {}), projects, ...(Object.keys(pictures).length ? { pictures } : {}) };
 }
 
 /** A Shortcut's request from native code, checked; null when it is not one. */
@@ -696,11 +717,8 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
         }
       },
       async syncTargets(targets) {
-        if (targets === null) {
-          await call("syncShareTargets", { projects: [], clear: true });
-          return;
-        }
-        await call("syncShareTargets", shareTargetsArgs(targets));
+        if (targets === null) return (await call("syncShareTargets", { projects: [], clear: true })) !== null;
+        return (await call("syncShareTargets", shareTargetsArgs(targets))) !== null;
       },
     },
     intents: {

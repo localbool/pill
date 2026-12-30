@@ -96,6 +96,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// Files shared in by the share extension, staged in the App Group container (`ShareFileStore`); nil without the
     /// App Group. Read and let go on `shareQueue` only.
     private let shareFiles = ShareFileStore.appGroup(AppGroupKeychain.accessGroup)
+    /// The projects' pictures the share sheet draws (`ShareIconStore`); nil without the App Group. Written on `shareQueue` only.
+    private let shareIcons = ShareIconStore.appGroup(AppGroupKeychain.accessGroup)
     private let shareQueue = DispatchQueue(label: "dev.pill.app.share-files")
     /// A sign-in's return, caught on the loopback (`PillCore.OauthCapture`): each end is told to the page.
     private lazy var oauthCapture = OauthCapture { [weak self] event in
@@ -726,8 +728,9 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Where a share or a Shortcut may go: `{assistantName?, projects: [{id, name}], clear?}`, checked
-    /// (`ShareTargets`) and kept for the share extension and the App Intents. `clear: true` forgets them.
+    /// Where a share or a Shortcut may go: `{assistantName?, projects: [{id, name, glyph?, picture?}], pictures?, clear?}`,
+    /// checked (`ShareTargets`) and kept for the share extension and the App Intents. `pictures`: those the page has not
+    /// sent before, kept on disk (`ShareIconStore`) while a project names them. `clear: true` forgets it all.
     @objc func syncShareTargets(_ call: CAPPluginCall) {
         if call.getBool("clear") == true {
             forgetShareTargets()
@@ -737,16 +740,22 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let raw = call.options["projects"] as? [Any] ?? []
         let projects: [ShareTargets.Project] = raw.compactMap { entry in
             guard let o = entry as? [String: Any], let id = o["id"] as? String, let name = o["name"] as? String else { return nil }
-            // `glyph`: kept only when it is one of the 22 the app draws (`ShareTargets.glyphs`).
-            return ShareTargets.Project(id: id, name: name, glyph: o["glyph"] as? String)
+            // `glyph`: kept only when it is one the app draws; `picture`: only a hash (`ShareTargets.Project`).
+            return ShareTargets.Project(id: id, name: name, glyph: o["glyph"] as? String, picture: o["picture"] as? String)
         }
         let targets = ShareTargets(assistantName: call.getString("assistantName"), projects: projects, updatedAt: IntentHandoff.nowMs())
         do {
             try targets.save(to: store)
-            call.resolve([:])
         } catch {
             call.reject("The Keychain could not be written", "KEYCHAIN", error)
             return
+        }
+        // The places are kept before this returns, so a sign-out right after forgets them; the pictures in turn on
+        // `shareQueue`, where its forgetting them comes after. Answered once they are there: the page then counts them sent.
+        let pictures = (call.options["pictures"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+        shareQueue.async { [shareIcons] in
+            shareIcons?.sync(pictures, for: targets)
+            call.resolve([:])
         }
         PillAppShortcuts.updateAppShortcutParameters()
     }
@@ -762,13 +771,16 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Signed out: the destinations, any waiting Shortcut, and any waiting share with its staged files go.
+    /// Signed out: the destinations and their pictures, any waiting Shortcut, and any waiting share with its staged files go.
     private func forgetShareTargets() {
         try? ShareTargets.clear(from: store)
         // The projects last shared to are this pairing's too.
         try? ShareRecents.clear(from: store)
         try? store.delete(PillKeys.shareIntent)
-        shareQueue.async { [shareFiles, store] in PendingShare.discard(from: store, files: shareFiles) }
+        shareQueue.async { [shareFiles, shareIcons, store] in
+            PendingShare.discard(from: store, files: shareFiles)
+            shareIcons?.clear()
+        }
         PillAppShortcuts.updateAppShortcutParameters()
     }
 

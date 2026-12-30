@@ -21,7 +21,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
-import { ICONS, MARKS, glyphs, plan } from "./gen-share-assets.mjs";
+import { ICONS, MARKS, capsules, glyphs, holds, plan } from "./gen-share-assets.mjs";
 
 const MOBILE = resolve(import.meta.dirname, "..");
 const APP = resolve(MOBILE, "../client/app/src");
@@ -329,9 +329,9 @@ const previewSwift = () => read("ios/App/App/SceneDelegate.swift").split("#if DE
 
 test("round 2: the drawings are generated from the official files and are current", () => {
   const files = plan();
-  for (const [path, text] of files) {
+  for (const [path, want] of files) {
     assert.ok(existsSync(path), `written: ${path}`);
-    assert.equal(readFileSync(path, "utf8"), text, `current: ${path} (run node scripts/gen-share-assets.mjs)`);
+    assert.ok(holds(path, want), `current: ${path} (run node scripts/gen-share-assets.mjs)`);
   }
   assert.deepEqual(MARKS.map((m) => m.crop), [[76, 6, 360, 500], [91, 25, 330, 466]], "Glossy Buddy's view boxes");
   assert.deepEqual(ICONS.map((i) => `${i.symbol}@${i.stroke}`), ["i-x", "i-doc", "i-mic", "i-link", "i-words", "i-img", "i-bubble", "i-search", "i-back", "i-x"].map((i) => `${i}@2`), "the icon system's one line");
@@ -359,8 +359,58 @@ test("round 2: one glyph list on every side, and a glyph never carries a hue", (
   for (const [side, list] of [["web", web], ["iOS", swift], ["Android", kotlin]]) {
     assert.deepEqual([...list.matchAll(/"([a-z]+)"/g)].map((m) => m[1]).sort(), names, `${side}: the 22 glyphs`);
   }
+  // And one list of capsules, the app's own.
+  const kept = capsules().map((c) => `capsule_${c}`).sort();
+  const webCapsules = /export const SHARE_CAPSULES[^=]*=\s*\[([\s\S]*?)\];/.exec(readApp("platform/native.ts"))?.[1] ?? "";
+  const swiftCapsules = /public static let capsules: Set<String> = \[([\s\S]*?)\]/.exec(read("ios/PillCore/Sources/PillCore/ShareTargets.swift"))?.[1] ?? "";
+  const kotlinCapsules = /val CAPSULES: Set<String> = setOf\(([\s\S]*?)\)/.exec(read(`${KOTLIN}/share/SharePayloadStore.kt`))?.[1] ?? "";
+  for (const [side, list] of [["web", webCapsules], ["iOS", swiftCapsules], ["Android", kotlinCapsules]]) {
+    assert.deepEqual([...list.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort(), kept, `${side}: the eight capsules`);
+  }
   noMatch(readApp("platform/types.ts").match(/export interface ShareTargets \{[\s\S]*?\n\}/)?.[0] ?? "", /hue/, "no hue in share.targets");
-  match(read("ios/PillNativePlugin/PillNativePlugin.swift"), /ShareTargets\.Project\(id: id, name: name, glyph: o\["glyph"\] as\? String\)/);
+  match(read("ios/PillNativePlugin/PillNativePlugin.swift"), /ShareTargets\.Project\(id: id, name: name, glyph: o\["glyph"\] as\? String, picture: o\["picture"\] as\? String\)/);
+});
+
+test("a project's picture: its hash with the places, its bytes on disk alone, gone on sign-out, the same limits on every side", () => {
+  const store = read("ios/PillCore/Sources/PillCore/ShareIconStore.swift");
+  const targets = read("ios/PillCore/Sources/PillCore/ShareTargets.swift");
+  const plugin = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
+  const android = read(`${KOTLIN}/share/SharePayloadStore.kt`);
+  const androidPlugin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  match(store, /static let folderName = "pill-share-icons"/);
+  match(android, /const val ICONS = "pill-share-icons"/);
+  match(readApp("platform/shareTargetSync.ts"), /export const SHARE_PICTURE_MOST = 64 \* 1024;/);
+  match(store, /static let maxBytes = 64 \* 1024/);
+  match(android, /const val MAX_ICON_BYTES = 64 \* 1024/);
+  match(store, /static let maxPerCall = ShareTargets\.maxProjects/);
+  match(android, /const val MAX_ICONS = MAX_TARGETS/);
+  // iOS: whole or not at all, and readable once the phone has been unlocked since it started, as the staged files are.
+  match(store, /\.atomic, \.completeFileProtectionUntilFirstUserAuthentication/);
+  assert.equal((store.match(/ShareFileStore\.protect\(/g) ?? []).length, 2, "the folder and each picture");
+  // The Keychain and the vault are given the hash, never the bytes.
+  noMatch(targets, /base64|Data\(base64Encoded/i, "no bytes in share.targets");
+  match(plugin, /shareIcons\?\.sync\(pictures, for: targets\)\s*call\.resolve\(/, "answered once they are kept");
+  match(androidPlugin, /SharePayloadStore\.syncIcons\(shareIcons, pictures, targets\) \}\s*call\.resolve\(/, "Android too");
+  // Sign-out: iOS has one way there, Android two.
+  match(plugin, /private func forgetShareTargets\(\) \{[\s\S]*?shareIcons\?\.clear\(\)/);
+  assert.equal((androidPlugin.match(/(?<!fun )forgetShareIcons\(\)/g) ?? []).length, 2, "Android: both sign-out paths");
+  match(androidPlugin, /SharePayloadStore\.iconsRoot\(context\.noBackupFilesDir\)/);
+});
+
+test("a picture or a capsule is drawn in its own colours, chosen or not, 20 across, in the grid and the list", () => {
+  const sheet = swiftCode(read("ios/PillShareExtension/ShareSheetView.swift"));
+  const icon = sheet.slice(sheet.indexOf("private func placeIcon("), sheet.indexOf("private func lane("));
+  assert.equal((icon.match(/\.renderingMode\(\.original\)/g) ?? []).length, 2, "the picture and the capsule");
+  match(icon, /model\.picture\(of: place\)[\s\S]*?\.scaledToFill\(\)\s*\.frame\(width: 20, height: 20\)\s*\.clipShape\(RoundedRectangle\(cornerRadius: 4\.5, style: \.continuous\)\)/);
+  match(icon, /ShareArt\.capsule\(place\.capsule, dark: colorScheme == \.dark\)[\s\S]*?\.scaledToFit\(\)\s*\.frame\(width: 20, height: 20\)\s*\.accessibilityHidden/, "whole, never clipped");
+  assert.equal((sheet.match(/placeIcon\(place, chosen: chosen\)/g) ?? []).length, 2, "iOS: the grid and the list");
+  const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
+  const own = code.slice(code.indexOf("private fun ownIcon("), code.indexOf("private fun tileParams("));
+  noMatch(own, /tint/i, "Android: never tinted");
+  match(own, /ShareGlyphs\.capsule\(t\?\.glyph, dark = palette == Palette\.DARK\)/, "by the sheet's theme, not the phone's");
+  match(own, /setRoundRect\(0, 0, view\.width, view\.height, dpf\(4\.5f\)\)[\s\S]*?clipToOutline = true/);
+  match(code, /row\.addView\(own\)/, "Android: the list");
+  match(code, /lane\.addView\(own\)/, "Android: the grid");
 });
 
 test("round 2: no SF Symbols, Material icons, borders, mid-dots, capitals for kinds or orange in the sheet", () => {
@@ -408,7 +458,7 @@ test("round 2: Instrument Sans in the extension, read by the app's preview from 
   const app = project.slice(project.indexOf("\n  App:"), project.indexOf("\n  PillNotificationService:"));
   for (const f of ["ShareSheetView.swift", "ShareDesign.swift", "ShareGlyphs.swift"]) match(app, new RegExp(`- path: \\.\\./PillShareExtension/${f.replace(".", "\\.")}`), `the app's Debug preview compiles ${f}`);
   // A second InstrumentSans-Variable.ttf in the app would clash with Wave N7b's ("Multiple commands produce").
-  noMatch(app, /PillShareExtension\/(Fonts|Assets\.xcassets)/, "the app bundles none of the extension's resources");
+  noMatch(app, /PillShareExtension\/(Fonts|Assets\.xcassets|Capsules)/, "the app bundles none of the extension's resources");
   match(read("ios/PillShareExtension/ShareDesign.swift"), /builtInPlugInsURL\?\.appendingPathComponent\("PillShareExtension\.appex"\)/);
   for (const f of ["ShareSheetView.swift", "ShareDesign.swift", "ShareGlyphs.swift"]) {
     match(read(`ios/PillShareExtension/${f}`), /^((\/\/[^\n]*)?\n)*#if DEBUG \|\| PILL_SHARE_EXTENSION\n[\s\S]*\n#endif\n$/, `${f}: DEBUG or extension only`);
@@ -430,10 +480,17 @@ test("round 2: the preview states, Dark and Light, on both platforms (fifty proj
     }
   }
   // The fifty, in the app's order, on both: names and glyphs alike.
-  const iosFifty = [...ios.slice(ios.indexOf("fiftyNames"), ios.indexOf("]\n", ios.indexOf("fiftyNames"))).matchAll(/\("([^"]+)", (nil|"([a-z]+)")\)/g)].map((m) => `${m[1]}:${m[3] ?? ""}`);
-  const androidFifty = [...android.slice(android.indexOf("val FIFTY"), android.indexOf("\n        )", android.indexOf("val FIFTY"))).matchAll(/"([^"]+)" to (null|"([a-z]+)")/g)].map((m) => `${m[1]}:${m[3] ?? ""}`);
+  const iosFifty = [...ios.slice(ios.indexOf("fiftyNames"), ios.indexOf("]\n", ios.indexOf("fiftyNames"))).matchAll(/\("([^"]+)", (nil|"([a-z_]+)")\)/g)].map((m) => `${m[1]}:${m[3] ?? ""}`);
+  const androidFifty = [...android.slice(android.indexOf("val FIFTY"), android.indexOf("\n        )", android.indexOf("val FIFTY"))).matchAll(/"([^"]+)" to (null|"([a-z_]+)")/g)].map((m) => `${m[1]}:${m[3] ?? ""}`);
   assert.equal(iosFifty.length, 50, "iOS: fifty projects");
   assert.deepEqual(androidFifty, iosFifty, "the same fifty on both");
+  // Every kind of icon is there to be looked at: each capsule, each sample picture, glyphs and letters.
+  const shown = iosFifty.map((p) => p.slice(p.lastIndexOf(":") + 1));
+  for (const c of capsules()) assert.ok(shown.includes(`capsule_${c}`), `the ${c} capsule`);
+  const samples = /static let pictures = \[([^\]]*)\]/.exec(ios)?.[1];
+  assert.equal(/val SAMPLE_PICTURES = listOf\(([^)]*)\)/.exec(android)?.[1], samples, "the same sample pictures on both");
+  for (const [, p] of samples.matchAll(/"([a-z]+)"/g)) assert.ok(shown.includes(`picture_${p}`), `the ${p} picture`);
+  assert.ok(shown.includes("star") && shown.includes(""), "a glyph and a letter");
   match(read(`${KOTLIN}/MainActivity.kt`), /ShareTargetActivity\.DEBUG_PREVIEW_STATES/, "MainActivity takes only the known states");
 });
 

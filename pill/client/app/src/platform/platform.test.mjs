@@ -1841,10 +1841,44 @@ test("N6 round 2: a project's glyph goes to the native sheets only when they dra
   assert.deepEqual([...native.SHARE_GLYPHS].sort(), [...block.matchAll(/^\s*([a-z]+): \[/gm)].map((m) => m[1]).sort());
   // The runtime reads the glyph off a glyph icon (its name only: no hue), and nothing off a picture.
   const runtime = readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8");
-  assert.match(runtime, /projects: open\.map\(\(p\) => \(\{ id: p\.id, name: p\.name, \.\.\.glyphOf\(p\.icon\) \}\)\)/);
+  assert.match(runtime, /projects: open\.map\(\(p\) => \(\{ id: p\.id, name: p\.name, \.\.\.shareIconOf\(p\.icon\) \}\)\)/);
+  assert.match(runtime, /const i = shownIcon\(icon\) as/, "no capsule while capsules are off");
   assert.match(runtime, /i\.kind === "glyph" && typeof i\.glyph === "string" && i\.glyph \? \{ glyph: i\.glyph \} : \{\}/);
-  const glyphOf = runtime.slice(runtime.indexOf("function glyphOf"), runtime.indexOf("\n}\n", runtime.indexOf("function glyphOf")));
-  assert.doesNotMatch(glyphOf, /hue/);
+  const iconOf = runtime.slice(runtime.indexOf("function shareIconOf"), runtime.indexOf("\n}\n", runtime.indexOf("function shareIconOf")));
+  assert.doesNotMatch(iconOf, /hue/);
+});
+
+test("a project's picture and capsule go to the native sheets checked, and whether the app kept them is said", async () => {
+  const [a, b, c] = ["a", "b", "c"].map((x) => `sha256:${x.repeat(64)}`);
+  const png = Buffer.from("89504e470d0a1a0a00", "hex").toString("base64");
+  const args = native.shareTargetsArgs({
+    projects: [
+      { id: "prj_1", name: "One", picture: a },
+      { id: "prj_2", name: "Two", picture: b },
+      { id: "prj_3", name: "Three", picture: `sha256:${"A".repeat(64)}` },
+      { id: "prj_4", name: "Four", picture: `${a}/../x` },
+      { id: "prj_5", name: "Five", glyph: "capsule_moss" },
+      { id: "prj_6", name: "Six", glyph: "capsule_rust" },
+    ],
+    // One that no project names, and one that is not base64, stay here.
+    pictures: { [a]: png, [b]: "not base64!", [c]: png },
+  });
+  assert.deepEqual(args, {
+    projects: [{ id: "prj_1", name: "One", picture: a }, { id: "prj_2", name: "Two", picture: b }, { id: "prj_3", name: "Three" }, { id: "prj_4", name: "Four" }, { id: "prj_5", name: "Five", glyph: "capsule_moss" }, { id: "prj_6", name: "Six" }],
+    pictures: { [a]: png },
+  });
+  const of = (bytes) => native.shareTargetsArgs({ projects: [{ id: "prj_1", name: "One", picture: a }], pictures: { [a]: Buffer.alloc(bytes, 1).toString("base64") } }).pictures;
+  assert.ok(of(64 * 1024)?.[a], "64 KiB goes");
+  assert.equal(of(64 * 1024 + 3), undefined, "more does not");
+  // The capsules are the app's own, in its order.
+  const capsules = readFileSync(resolve(HERE, "../craft/capsules.ts"), "utf8");
+  const ids = [.../export const CAPSULES = \[(.*)\] as const;/.exec(capsules)[1].matchAll(/"([a-z]+)"/g)].map((m) => `capsule_${m[1]}`);
+  assert.deepEqual([...native.SHARE_CAPSULES], ids);
+  assert.equal(ids.length, 8);
+  const targets = { projects: [{ id: "prj_1", name: "One" }] };
+  assert.equal(await native.createNativeBridge("ios", mockPlugin({ syncShareTargets: {} }).plugin).share.syncTargets(targets), true);
+  const refuses = { ...mockPlugin({}).plugin, syncShareTargets: async () => { throw new Error("KEYCHAIN"); } };
+  assert.equal(await native.createNativeBridge("ios", refuses).share.syncTargets(targets), false, "refused: not kept, and never thrown");
 });
 
 test("N6: a Shortcut's request is checked: its action, its words (Ask only), its place", async () => {
