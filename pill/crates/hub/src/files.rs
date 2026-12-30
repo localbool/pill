@@ -1879,10 +1879,10 @@ impl Files {
     /// the link that runs it, where one does, never by a sandbox of its own
     /// that does not.
     pub(crate) fn runs_in_of(&self, row: &Thread) -> crate::sidebar_pages::RunsIn {
-        let running = self.running_link(&row.id);
+        let running = self.sandbox_links.here().and_then(|links| links.running_binding(&row.id));
         let over_link = running.is_some() || self.helps_in_sandbox(&row.id);
         let link = match running {
-            Some(link) => Some(link).filter(|link| self.sandbox_link_kept(link)),
+            Some(b) => b.kept().then_some(b.link),
             None => self.sandbox_of(&row.id).map(|sandbox| sandbox.link),
         };
         crate::sidebar_pages::RunsIn::of(row, over_link, self.has_sandbox_binding(&row.id), link)
@@ -1919,12 +1919,7 @@ impl Files {
     /// Taken to once the hub that ran the sandboxes is gone, as
     /// `helps_in_sandbox` is.
     pub(crate) fn runs_over_link(&self, thread: &ThreadId) -> bool {
-        self.running_link(thread).is_some() || self.helps_in_sandbox(thread)
-    }
-
-    /// The cloud sandbox's link that runs `thread` now, if one does.
-    fn running_link(&self, thread: &ThreadId) -> Option<NodeId> {
-        self.sandbox_links.here()?.running_link(thread)
+        self.sandbox_links.here().is_some_and(|links| links.running_link(thread).is_some()) || self.helps_in_sandbox(thread)
     }
 
     /// Whether `thread` is a helper run in another thread's cloud sandbox,
