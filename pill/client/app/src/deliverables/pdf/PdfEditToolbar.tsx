@@ -3,7 +3,7 @@
 // group, the chosen group's tools and ink in the row under it, Apply redactions in Redact's), and the editor's one line
 // (a conflict, held edits, a save that failed with its Retry, a refused form value with its Revert).
 
-import { For, Show, createEffect, flush, onSettled, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, flush, onSettled, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { ChromeTools, IconTool, StripHome, ToolGroup, watchScrollEnds } from "../ChromeTools";
 import { useDeliverableHost } from "../hostContext";
@@ -218,6 +218,8 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
   /** A phone's surface: its tools fill the bottom bar (`host.keptFirst`), and the editor's bars go there too. */
   const phone = () => !!host?.keptFirst?.();
   let toolsRow: HTMLDivElement | undefined;
+  /** Where the row stood (`scrollLeft`) as the chosen tool was last shown. */
+  let shownAt = 0;
   /**
    * In the surface's one bar (a phone on its side) the chosen tool's row opens beside the tools and takes up to half
    * their line: the tool just chosen is brought back into view, clear of the fades, never its settings beside a tool
@@ -231,33 +233,42 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
     const clear = Math.max(0, Math.min(40, (r.width - t.width) / 2));
     if (t.right + clear > r.right) row.scrollLeft += t.right + clear - r.right;
     else if (t.left - clear < r.left) row.scrollLeft -= r.left + clear - t.left;
+    shownAt = row.scrollLeft;
   };
+  // One word for the three, the same after an edit or a save as before it: neither is a tool chosen. A memo,
+  // as an effect alone runs again whenever what it reads does, its word the same or not.
   createEffect(
-    () => [c.active(), c.group(), showSub()] as const,
-    ([on]) => {
+    createMemo(() => (c.active() ? `${c.group()} ${showSub()}` : "")),
+    (on) => {
       if (!on) return;
       const frame = requestAnimationFrame(reveal);
       return () => cancelAnimationFrame(frame);
     },
   );
   /**
-   * And whenever the tools' line changes width under a tool already chosen: the bar first laid out, the phone turned
-   * on its side, the window resized, its settings growing. A person's own scroll changes no width, so it is left alone.
+   * And as the tools' line changes width under a tool already chosen. The surface itself another width (the phone turned
+   * on its side, the window resized) or the row drawn anew, always. The line alone (its settings growing, styles
+   * arriving, a save widening the revision beside it), only while the strip stands where the tool was last shown: pulled
+   * along since, it is a person's, and what is under their finger stays there.
    */
-  let lineWidth = -1;
+  let lineWidth = -1, surfaceWidth = -1;
+  /** Moved since the tool was last shown, by more than a wider line's shorter run takes back by itself. */
+  const pulled = (row: HTMLElement) => Math.abs(Math.abs(row.scrollLeft) - Math.min(Math.abs(shownAt), row.scrollWidth - row.clientWidth)) > 1;
   const line = typeof ResizeObserver === "function"
     ? new ResizeObserver(([e]) => {
-        const width = e!.contentRect.width;
-        if (width === lineWidth) return;
+        const width = e!.contentRect.width, row = toolsRow;
+        if (!row || width === lineWidth) return;
         lineWidth = width;
-        reveal();
+        const surface = row.closest(".dlv")?.clientWidth ?? 0, resized = surface !== surfaceWidth;
+        surfaceWidth = surface;
+        if (resized || !pulled(row)) reveal();
       })
     : null;
   onSettled(() => () => line?.disconnect());
   /** The row is drawn anew as the bar moves between the phone's foot and the surface's bar: the one there now is watched. */
   const watchLine = (el: HTMLDivElement) => {
     toolsRow = el;
-    lineWidth = -1;
+    lineWidth = surfaceWidth = -1;
     line?.disconnect();
     line?.observe(el);
   };

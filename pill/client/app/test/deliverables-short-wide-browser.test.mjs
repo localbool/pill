@@ -28,6 +28,8 @@
 //   - Slides' tool row fades at an end with more past it, either direction of writing, and its band is never masked. Its
 //     strip of slides runs nowhere sideways right to left, and the ring round the slide in view is clear of its scrollbar.
 //   - A phone turned with a text's, code's or PDF's Find open keeps the field, the keys in it and Escape.
+//   - A PDF's chosen tool stays in sight as it is chosen and as the surface changes size; a strip pulled along since is
+//     left where it is by an edit and its save, however wide the revision beside it grows.
 //   - 390×844 is as it was: the tools at the foot, Find over the Replace row. 1194×834 is no short surface.
 //   - 1280×380 with a mouse (Expanded): Find is the bar too, and Escape gives the keys back.
 //
@@ -40,7 +42,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HUB } from "./deliverables-seed.mjs";
+import { HUB, hubRead } from "./deliverables-seed.mjs";
 import { DEVICES, FAILED, FAILED_WORDS, FILM, MAIN, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
 
 const J = JSON.stringify;
@@ -241,8 +243,62 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
           await settled();
           const far = await read();
           assert.ok(far.run > 40 && Math.abs(far.at - far.run) <= 1, `${at}: left where it was pulled (${J(far)})`);
+          // The surface another width under it, the row the same one: the tool is shown again.
+          await s.turn(DEVICES.side);
+          await settled();
+          const back = await read();
+          assert.ok(back && back.on === name && back.l >= -0.6 && back.r >= -0.6, `${at}, then ${DEVICES.side.name}: in sight again (${J(back)})`);
         }
       }
+      await s.device(DEVICES.side);
+    });
+
+    await t.test("a PDF's page turned and saved leaves the strip under the finger", async () => {
+      const row = `document.querySelector(".dlv-bar .pdfe-groups")`;
+      const tool = (name) => `[...document.querySelectorAll(".dlv-bar .pdfe-groups .pdfe-tool")].find((b) => b.getAttribute("aria-label") === ${J(name)} && !b.disabled)`;
+      const TURN = "Turn page right";
+      const settled = async () => { await new Promise((r) => setTimeout(r, 900)); await s.drawn(); };
+      const read = () => s.app.run(`(() => { const row = ${row}, b = (${tool(TURN)}).getBoundingClientRect(); return { on: row.querySelector('[data-cluster="tools"] [aria-pressed="true"]')?.getAttribute("aria-label"), at: row.scrollLeft, w: row.clientWidth, x: b.left + b.width / 2, y: b.top + b.height / 2, rev: document.querySelector(${J(`${MAIN} .dlv-rev`)})?.innerText.trim() }; })()`);
+      const under = (p) => s.app.run(`document.elementFromPoint(${p.x}, ${p.y})?.closest("button")?.getAttribute("aria-label") ?? null`);
+      const stored = () => hubRead(s.app.hub, "deliverables.get", { deliverable: s.w.files.own.deliverable }).head.sha256;
+      const moved = [];
+      for (const d of [on844, DEVICES.side, DEVICES.low]) {
+        // The pointer, as the editor opens; and a tool whose settings take half the line.
+        for (const name of [null, "Draw"]) {
+          const at = `${d.name}, ${name ?? "the pointer"}`;
+          await s.device(d);
+          await s.fresh("pdf");
+          await s.open("pdf", "own");
+          await s.press(`document.querySelector(${J(`${MAIN} .pdfe-toggle`)})`);
+          await s.app.until(`!!(${tool(TURN)})`, 40_000);
+          if (name) await s.app.run(`(${tool(name)}.click(), true)`);
+          await settled();
+          await s.app.run(`(() => { const row = ${row}, r = row.getBoundingClientRect(), b = (${tool(TURN)}).getBoundingClientRect(); row.scrollLeft += b.left + b.width / 2 - r.left - r.width / 2; return true; })()`);
+          await settled();
+          const was = await read();
+          assert.equal(was.rev, "Rev 1", `${at}: its first revision (${J(was)})`);
+          assert.ok(was.at > 40, `${at}: pulled along (${J(was)})`);
+          assert.equal(await under(was), TURN, `${at}: in reach (${J(was)})`);
+          // The first save makes Rev 2; one soon after it is kept as Rev 2 too, so it is the file stored that says it landed.
+          for (const n of [1, 2]) {
+            const before = stored();
+            await s.press(tool(TURN));
+            for (const end = Date.now() + 30_000; stored() === before; ) {
+              assert.ok(Date.now() < end, `${at}, turn ${n}: saved in time`);
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            await s.app.until(`document.querySelector(${J(`${MAIN} .dlv-rev`)})?.innerText.trim() === "Rev 2"`, 30_000);
+            await settled();
+            const now = await read(), hit = await under(was);
+            console.log(`# turned ${at}, turn ${n}: ${J({ was: was.at, now: now.at, w: [was.w, now.w], on: now.on, hit })}`);
+            if (Math.abs(now.at - was.at) <= 1) continue;
+            // Slid away, the button is out of reach for another turn: said, and on to the next size.
+            moved.push(`${at}, turn ${n}: from ${was.at} to ${now.at}, ${hit} under the finger`);
+            break;
+          }
+        }
+      }
+      assert.deepEqual(moved, [], "held at every size");
       await s.device(DEVICES.side);
     });
 
