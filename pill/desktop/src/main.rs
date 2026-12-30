@@ -1263,6 +1263,10 @@ fn main() {
 #[cfg(test)]
 mod boot_tests {
     use super::{activation_target, begin_retry, probation, should_begin_shutdown_on_exit_requested, try_begin, ActivationTarget, BootState, Probation};
+    #[cfg(unix)]
+    use super::{stop_hub, Shell};
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::sync::oneshot::{self, error::TryRecvError};
 
@@ -1418,6 +1422,42 @@ mod boot_tests {
     fn only_an_exit_that_goes_ahead_begins_the_shutdown() {
         assert!(should_begin_shutdown_on_exit_requested(false));
         assert!(!should_begin_shutdown_on_exit_requested(true));
+    }
+
+    /// Pill quits while its hub is not up yet: `stop_hub` finds none in `hub`,
+    /// and stops the one still starting. Not told of the quit (`quitting`),
+    /// so nothing but `stop_hub` can be what ended it.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_hub_stops_one_still_starting() {
+        let (dir, programs) = crate::test_programs::slow_hub("stop-hub", "0");
+        let data = dir.join("data");
+        let shell = Shell {
+            resources: None,
+            hub: Mutex::new(None),
+            starts: Default::default(),
+            workspace: Default::default(),
+            boot: Arc::default(),
+            quitting: AtomicBool::new(false),
+            instance: Mutex::new(None),
+            updater: crate::update::UpdaterService::new(&data),
+            #[cfg(target_os = "linux")]
+            appimage: None,
+            data,
+        };
+        std::thread::scope(|scope| {
+            let booting = scope.spawn(|| crate::hub::boot(&shell.data, &programs, &shell.starts, &shell.quitting).err());
+            crate::test_programs::wait_for(&dir.join("run"));
+            assert!(shell.hub.lock().unwrap().is_none(), "not up yet");
+            stop_hub(&shell);
+            let drained = dir.join("drained").exists();
+            // Were it not stopped, the start would go on: this ends it.
+            shell.quitting.store(true, Ordering::SeqCst);
+            let gave_up = booting.join().unwrap();
+            assert!(drained, "asked, and waited for, by the time stop_hub answers");
+            assert!(gave_up.is_some_and(|why| why.contains("told to stop")));
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

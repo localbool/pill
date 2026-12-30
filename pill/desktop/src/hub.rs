@@ -1269,47 +1269,17 @@ mod tests {
         assert!(!alive(pid) && !start.alive());
     }
 
-    /// A hub that never comes up, and drains for a moment when it is told to
-    /// stop: `run` is written with its process id as it starts, `drained` as it
-    /// ends, `made` as its `init`, which takes `init_s`, does.
-    #[cfg(unix)]
-    fn slow_hub(name: &str, init_s: &str) -> (PathBuf, Programs) {
-        let dir = std::env::temp_dir().join(format!("pill-desktop-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let text = r#"#!/bin/sh
-cd '@DIR@' || exit 9
-if [ "$1" = init ]; then : >making; sleep @INIT@; : >made; exit 0; fi
-trap 'sleep 0.3; : >drained; exit 0' TERM
-echo $$ >run.tmp && mv run.tmp run
-while :; do sleep 0.05; done
-"#;
-        crate::test_programs::write_program(&dir.join("pill-hub"), &text.replace("@DIR@", &dir.display().to_string()).replace("@INIT@", init_s));
-        let programs = Programs::in_dir(&dir);
-        (dir, programs)
-    }
-
-    #[cfg(unix)]
-    fn wait_for(path: &Path) -> String {
-        let until = Instant::now() + Duration::from_secs(10);
-        while !path.exists() {
-            assert!(Instant::now() < until, "no {}", path.display());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::fs::read_to_string(path).unwrap()
-    }
-
     /// Pill quits, or puts the version before back, while the hub starts: the
     /// stop answers only once the hub has drained, and the start gives up.
     #[cfg(unix)]
     #[test]
     fn a_hub_still_starting_is_stopped_with_the_app() {
         for quits in [true, false] {
-            let (dir, programs) = slow_hub(&format!("stop-starting-{quits}"), "0");
+            let (dir, programs) = crate::test_programs::slow_hub(&format!("stop-starting-{quits}"), "0");
             let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
             std::thread::scope(|scope| {
                 let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
-                let pid = wait_for(&dir.join("run")).trim().parse().unwrap();
+                let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
                 assert!(alive(pid));
                 let began = Instant::now();
                 quitting.store(quits, Ordering::SeqCst);
@@ -1329,11 +1299,11 @@ while :; do sleep 0.05; done
     #[cfg(unix)]
     #[test]
     fn a_start_stops_its_hub_once_pill_quits() {
-        let (dir, programs) = slow_hub("quit-starting", "0");
+        let (dir, programs) = crate::test_programs::slow_hub("quit-starting", "0");
         let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
-            let pid = wait_for(&dir.join("run")).trim().parse().unwrap();
+            let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
             quitting.store(true, Ordering::SeqCst);
             assert_eq!(booting.join().unwrap().as_deref(), Some(TOLD_TO_STOP));
             assert!(!alive(pid) && dir.join("drained").exists());
@@ -1351,11 +1321,11 @@ while :; do sleep 0.05; done
     #[cfg(unix)]
     #[test]
     fn a_quit_while_the_hub_is_made_waits_for_that_and_starts_none() {
-        let (dir, programs) = slow_hub("quit-making", "0.5");
+        let (dir, programs) = crate::test_programs::slow_hub("quit-making", "0.5");
         let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
-            wait_for(&dir.join("making"));
+            crate::test_programs::wait_for(&dir.join("making"));
             quitting.store(true, Ordering::SeqCst);
             starts.stop();
             assert!(dir.join("made").exists(), "never cut half way");
