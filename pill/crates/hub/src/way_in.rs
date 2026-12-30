@@ -5686,7 +5686,8 @@ impl WayIn {
     /// ([`WayIn::read_sidebar_page_path`]), or from a file the hub keeps,
     /// and put in `data` as the JSON it holds. Either is at most a dataset's
     /// 1 MiB as it is read (more is refused before it is read whole), and
-    /// what it holds is held to that again as it is staged.
+    /// what it holds is held to that again as it is staged. One holding only
+    /// `null` is refused, as inline `null` is.
     ///
     /// Nothing is read for one who may not touch the page: the record is
     /// asked first, and refuses in its own words. A kept file is one its
@@ -5725,7 +5726,7 @@ impl WayIn {
             let Actor::Thread { thread } = actor else {
                 return Err(Rejected::invalid("a `path` is read from a thread's own folder: send the dataset's `data`, or an `attachment`"));
             };
-            let files = self.files.get().ok_or_else(|| Rejected::invalid("this hub reads no files on its machines yet: send the dataset's `data`"))?;
+            let files = self.files.get().ok_or_else(|| Rejected::invalid("this hub reads no files on its machines yet: send the dataset's `data`, or an `attachment`"))?;
             let own_only = matches!(self.sender_of(actor).await, crate::attachments::Sender::Contact(_));
             let path = path.trim().to_owned();
             // A contact's conversation is told no more of its machine than
@@ -5771,7 +5772,13 @@ impl WayIn {
         };
         // Parsed off the runtime: up to 1 MiB of it.
         let data = tokio::task::spawn_blocking(move || serde_json::from_slice::<Value>(&bytes)).await.map_err(failed)?;
-        put.data = Some(data.map_err(|why| Rejected::invalid(format!("{from} is not JSON: {why}")))?);
+        let data = data.map_err(|why| Rejected::invalid(format!("{from} is not JSON: {why}")))?;
+        // Inline, `null` is no `data` at all. A failed export may write one:
+        // never taken as a fresh dataset over the last good one.
+        if data.is_null() {
+            return Err(Rejected::invalid(format!("{from} holds only `null`, no dataset: send what it should hold, or say why the attempt failed in `error`")));
+        }
+        put.data = Some(data);
         Ok(())
     }
 

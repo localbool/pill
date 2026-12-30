@@ -2077,9 +2077,9 @@ async fn serve_file(node: &mut StandIn, bytes: &[u8]) -> (usize, pill_proto::wir
 /// A View's dataset filled from a file its thread made (`path`), never
 /// retyped into the call: read on the thread's own machine in the folder it
 /// works in, kept as inline `data` is. Named beside another source or an
-/// `error`, by the member, climbing out, over 1 MiB or not JSON: each
-/// refused, what was there before left as it was; and for a View the thread
-/// may not touch no machine is asked for a byte.
+/// `error`, by the member, climbing out, over 1 MiB, not JSON or only
+/// `null`: each refused, what was there before left as it was; and for a
+/// View the thread may not touch no machine is asked for a byte.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_fills_a_dataset_from_a_file_in_its_folder() {
     let t0 = 1_900_000_000_000;
@@ -2156,13 +2156,18 @@ async fn a_worker_fills_a_dataset_from_a_file_in_its_folder() {
 
     // Over it, and what is no JSON: refused, the last good content kept.
     let over = format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 1));
-    for (bytes, why) in [(over.as_bytes(), "over the"), (&b"rows: [1]"[..], "is not JSON"), (&b"[1] [2]"[..], "is not JSON"), (&[b'"', 0xff, b'"'][..], "is not JSON")] {
+    for (bytes, why) in [(over.as_bytes(), "over the"), (&b"rows: [1]"[..], "is not JSON"), (&b"[1] [2]"[..], "is not JSON"), (&[b'"', 0xff, b'"'][..], "is not JSON"), (&b" null\n"[..], "holds only `null`")] {
         let sent = put(&worker, json!({ "path": "out/bad.json" }));
         serve_file(&mut node, bytes).await;
         let refused = sent.await.unwrap().unwrap_err();
         assert!(refused.contains(why) && refused.contains("out/bad.json"), "{why}: {refused}");
     }
     assert_eq!(kept_now(&mut member).as_str().map(str::len), Some(SIDEBAR_PAGE_DATASET_MOST - 2), "nothing refused was kept");
+    // `null` inside a dataset is a value like any other.
+    let sent = put(&worker, json!({ "path": "out/scores.json" }));
+    serve_file(&mut node, b"[null]").await;
+    sent.await.unwrap().unwrap();
+    assert_eq!(kept_now(&mut member), json!([null]));
 }
 
 /// A View's dataset filled from a file the hub keeps (`attachment`), by the
@@ -2231,10 +2236,11 @@ async fn a_dataset_takes_a_kept_file_only_within_its_walls() {
     meta["runs_at"] = json!(format!("node:{}", IdGen::new().id::<NodeId>(1)));
     std::fs::write(&index, meta.to_string()).unwrap();
     assert_eq!(refused(&mut outsider, &board, away.as_str()), none);
-    // Over 1 MiB, and no JSON: said so, and kept to be tried again.
+    // Over 1 MiB, no JSON, or only `null`: said so, and kept to be tried
+    // again.
     let over = keep(format!("\"{}\"", "x".repeat(SIDEBAR_PAGE_DATASET_MOST - 1)).as_bytes(), &[&open]);
-    let words = keep(b"open: 101", &[&open]);
-    for (id, why) in [(&over, "over the 1 MiB"), (&words, "is not JSON")] {
+    let (words, null) = (keep(b"open: 101", &[&open]), keep(b"null", &[&open]));
+    for (id, why) in [(&over, "over the 1 MiB"), (&words, "is not JSON"), (&null, "holds only `null`")] {
         let said = refused(&mut outsider, &board, id.as_str());
         assert!(said.contains(why) && said.contains("prs.json"), "{said}");
         assert!(recall(&stores.uploads, id).is_some());
