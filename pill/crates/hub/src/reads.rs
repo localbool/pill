@@ -14959,7 +14959,7 @@ pub(crate) mod turn_reasons {
     fn a_threads_provider_and_a_contacts_pin_say_where_it_runs() {
         let mut two = Two::new();
         let office = two.office.clone();
-        two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/lab", "name": "SECRET Lab", "fields": {} }));
+        two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/lab", "name": "SECRET Lab", "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } }));
         let lab = two.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
         two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } }, "force": true }));
         two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
@@ -16424,8 +16424,10 @@ mod tp2_record_rows_walls {
     /// and listed, whole, brief and by fields; `items.closed` alike): never
     /// one across a sealed wall, one moved behind it since it had the item,
     /// one of the assistant's conversations held from the reader, or one
-    /// that is gone. What is said beside each stays, one it sees is named,
-    /// and the member is told every one.
+    /// that is gone. What is said beside each stays, but for why a claim was
+    /// taken back from it, which may say where it ran
+    /// ([`Seer::scrub_fenced`]); one it sees is named, and the member is told
+    /// every one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_item_names_only_the_threads_its_reader_sees() {
         let mut w = World::start("rows-item-threads");
@@ -16520,7 +16522,8 @@ mod tp2_record_rows_walls {
                         let by = json!({ "kind": "thread", "thread": thread });
                         assert_eq!(row.get("placing"), named.then(|| json!(thread)).as_ref(), "{case}");
                         assert_eq!(row["claim"], kept(json!({ "thread": thread, "lease_until": at, "epoch": 7 }), ""), "{case}");
-                        assert_eq!(row["fenced"], kept(json!({ "thread": thread, "epoch": 5, "why": "handed on" }), ""), "{case}");
+                        let why = if named { "handed on" } else { UNTOLD_FENCED };
+                        assert_eq!(row["fenced"], kept(json!({ "thread": thread, "epoch": 5, "why": why }), ""), "{case}");
                         assert_eq!(row["stuck"], kept(json!({ "reason": "no paper", "by": by, "at": at }), "/by"), "{case}");
                         assert_eq!(row["proof"]["by"], kept(by.clone(), ""), "{case}");
                         assert_eq!(row["past_claims"], json!([kept(past(thread, "timed_out", 0), ""), past(&peer, "handed_back", 1)]), "{case}");
