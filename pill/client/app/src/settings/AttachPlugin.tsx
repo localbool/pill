@@ -101,20 +101,21 @@ const validationOf = (a: Row): Validation => ({
 });
 
 /**
- * Whether what was checked can be attached: every check passed, or only a sandbox plugin's own name failed and another
- * is typed (the hub checks that one as it attaches).
+ * Whether what was checked can be attached: every check passed, or only the plugin's own name failed and another is
+ * typed (the hub checks that one as it attaches).
  */
-export function attachable(kind: "sandbox" | "channel", v: Pick<Validation, "ok" | "checks"> | null, name: string): boolean {
+export function attachable(v: Pick<Validation, "ok" | "checks"> | null, name: string): boolean {
   if (!v) return false;
   if (v.ok) return true;
   const failed = v.checks.filter((c) => !c.ok);
-  return kind === "sandbox" && !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
+  return !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
 }
 
 // What no provider's name may hold, and what shows on its own in one, as the hub's `check_sandbox_provider_name` has
 // them: a joiner or a variation selector (`\p{VS}`) shapes an emoji or a word, and is no name alone.
 const NAME_REFUSED = /[\p{Cc}\u2028\u2029\uFFF9-\uFFFB]|(?![\u200C\u200D\p{VS}])\p{Default_Ignorable_Code_Point}/u;
 const NAME_SHOWS = /[^\s\u2800\u200C\u200D\p{VS}]/u;
+const WHITE = /\p{White_Space}/u;
 
 /**
  * The checked plugin's own name, where it can stand as the Name field's placeholder: "" for one the hub's check failed,
@@ -132,15 +133,23 @@ export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
  * that shows nothing, everything but its spaces is. Any other name is as it was.
  */
 export function shownName(name: string): string {
-  // Not `trim`: it takes U+FEFF off too, which the hub writes out.
-  const all = Array.from(name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+  // Not `trim`: it takes U+FEFF off too, which the hub writes out. Nor `\p{White_Space}+$`: it reads each long run of
+  // spaces inside again from every one of them.
+  const every = Array.from(name);
+  let from = 0;
+  let to = every.length;
+  while (from < to && WHITE.test(every[from]!)) from++;
+  while (to > from && WHITE.test(every[to - 1]!)) to--;
+  const all = every.slice(from, to);
   const blank = !all.some((c) => NAME_SHOWS.test(c) && !NAME_REFUSED.test(c));
   return all.map((c) => (c !== " " && (blank || NAME_REFUSED.test(c)) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c)).join("");
 }
 
 /**
- * A plugin's own words on one line (its `setup_note`), as the hub's `escape_unseen_line` puts them: each run of white
- * space with a line break or a tab in it is one space, and the rest is said as `shownName` says a name.
+ * A plugin's own words on one line (its `setup_note`): each run of white space with a line break or a tab in it is one
+ * space, and the rest is said as `shownName` says a name. Any words that show something read as the hub's
+ * `escape_unseen_line` puts them; of ones that show nothing (a joiner alone), which the hub leaves, all but the spaces is
+ * written out too.
  */
 export function shownLine(text: string): string {
   return shownName(text.replace(/\p{White_Space}+/gu, (gap) => (/[\r\n\t]/.test(gap) ? " " : gap)));
@@ -200,7 +209,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
   const other = () => found() !== null && (!found()!.length || picked() === "");
   const at = () => path().trim();
   const current = () => (checked()?.path === at() ? checked()!.v : null);
-  const ready = () => attachable(props.kind, current(), name());
+  const ready = () => attachable(current(), name());
   let n = 0;
   const validate = async () => {
     if (!at() || checking()) return;

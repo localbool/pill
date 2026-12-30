@@ -2796,7 +2796,7 @@ async fn answer_plugin_validate(record: &Record, with: &ReadWith<'_>, sight: Box
     let way = with.way.ok_or("plugins are checked on the hub")?;
     let validation = match asked.kind {
         pill_proto::places::PluginAttachKind::Sandbox => way.places.sandboxes.validate(asked.path.trim(), None, asked.credential.as_deref()).await.0,
-        pill_proto::places::PluginAttachKind::Channel => crate::channels::validate_plugin(asked.path.trim()).await.0,
+        pill_proto::places::PluginAttachKind::Channel => crate::channels::validate_plugin(asked.path.trim(), None).await.0,
     };
     serde_json::to_value(validation).map_err(|err| err.to_string())
 }

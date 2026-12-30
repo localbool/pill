@@ -2262,11 +2262,17 @@ fn plain_key_ok(id: &str, name: &str, key: &str) -> Result<(), String> {
 /// ([`sandbox_provider_name_shows`]): joiners and variation selectors alone
 /// would read as no name.
 pub fn check_sandbox_provider_name(name: &str) -> Result<(), String> {
+    check_plain_name("the provider's name", name)
+}
+
+/// The rule of [`check_sandbox_provider_name`] for any name shown and said in
+/// the same places, a refusal calling it `what` (`the plugin's name`).
+pub fn check_plain_name(what: &str, name: &str) -> Result<(), String> {
     if !name.chars().all(sandbox_provider_name_takes) {
-        return Err("the provider's name holds a control or invisible character: name it in plain text on one line".into());
+        return Err(format!("{what} holds a control or invisible character: name it in plain text on one line"));
     }
     if !name.chars().any(sandbox_provider_name_shows) {
-        return Err("the provider's name shows nothing: give it at least one visible character".into());
+        return Err(format!("{what} shows nothing: give it at least one visible character"));
     }
     Ok(())
 }
@@ -2724,6 +2730,17 @@ mod tests {
         }
         // One that holds what no name may is told that, blank or not.
         assert!(check_sandbox_provider_name("\u{200B}").unwrap_err().contains("control or invisible character"));
+    }
+
+    /// One rule for a provider's name and a plugin's, each refused by what
+    /// it is.
+    #[test]
+    fn a_name_refused_is_called_what_it_is() {
+        for (bad, why) in [("Chat\u{202E}ti", " holds a control or invisible character: "), ("\u{200D}", " shows nothing: ")] {
+            assert!(check_sandbox_provider_name(bad).unwrap_err().starts_with(&format!("the provider's name{why}")), "{bad:?}");
+            assert!(check_plain_name("the plugin's name", bad).unwrap_err().starts_with(&format!("the plugin's name{why}")), "{bad:?}");
+        }
+        assert_eq!(check_plain_name("the plugin's name", "Chat \u{1F468}\u{200D}\u{1F4BB}"), Ok(()));
     }
 
     /// A plugin's text is written out where it would forge, turn round or

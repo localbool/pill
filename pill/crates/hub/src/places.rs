@@ -578,7 +578,7 @@ impl Places {
                     PluginAttachKind::Channel => {
                         // Boxed: `before` is on every command's path, and a
                         // plugin's conformance run holds a lot.
-                        let (validation, package) = Box::pin(crate::channels::validate_plugin(a.path.trim())).await;
+                        let (validation, package) = Box::pin(crate::channels::validate_plugin(a.path.trim(), a.name.as_deref())).await;
                         let Some(package) = package.filter(|_| validation.ok) else {
                             return Err(Rejected::invalid(validation.refusal()));
                         };

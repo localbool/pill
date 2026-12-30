@@ -1524,19 +1524,22 @@ pub const ATTACH_PROBE_WITHIN: Duration = Duration::from_secs(60);
 
 /// Checks a channel plugin a member built before it is attached: where it
 /// is, its manifest (its fields, its protocol, its secrets and settings,
-/// its icon), its name (one a provider may have), its program (inside its
+/// its icon), its name (plain text on one line, as a sandbox provider's:
+/// its own, or the one `given` to attach it under), its program (inside its
 /// folder and runnable, or a program on the hub's `PATH`), and the
 /// conformance probe run against a stand-in hub within
 /// [`ATTACH_PROBE_WITHIN`]. With every check passed, the package.
-pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidation, Option<Package>) {
+pub async fn validate_plugin(path: &str, given: Option<&str>) -> (pill_proto::places::PluginValidation, Option<Package>) {
     use pill_proto::places::{PluginAttachKind, PluginCheck, PluginValidation};
+    let given = given.map(str::trim).filter(|n| !n.is_empty());
     let mut v = PluginValidation { kind: Some(PluginAttachKind::Channel), path: path.to_owned(), ..PluginValidation::default() };
     let check = |v: &mut PluginValidation, name: &str, ok: bool, detail: String| v.checks.push(PluginCheck { name: name.into(), ok, detail });
     let finish = |mut v: PluginValidation, package: Option<Package>| {
         crate::sandboxes::plain_checks(&mut v.checks);
         v.ok = !v.checks.is_empty() && v.checks.iter().all(|c| c.ok) && package.is_some();
         v.summary = match v.failed().first() {
-            None if v.ok => format!("{} can be attached", v.name.as_deref().map(crate::sandboxes::shown_name).unwrap_or_else(|| "the plugin".into())),
+            // By the name it would be attached under.
+            None if v.ok => format!("{} can be attached", given.map(str::to_owned).or_else(|| v.name.as_deref().map(crate::sandboxes::shown_name)).unwrap_or_else(|| "the plugin".into())),
             None => "the plugin was not checked whole".into(),
             Some(c) => format!("{}: {}", c.name, c.detail),
         };
@@ -1554,6 +1557,10 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
             return finish(v, None);
         }
     };
+    if let Some(Err(why)) = given.map(|name| pill_proto::places::check_plain_name("the plugin's name", name)) {
+        check(&mut v, "name", false, why);
+        return finish(v, None);
+    }
     let package = match Package::open(&dir) {
         Ok(package) => package,
         Err(why) => {
@@ -1577,9 +1584,10 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
     }
     check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", crate::sandboxes::shown_name(&m.name), m.version, m.id) } else { wrong.join("; ") });
     // Held to a sandbox provider's rule, as it is shown and said in the same
-    // places. An empty one is the manifest's fault, said above.
+    // places, unless another is given. An empty one is the manifest's fault,
+    // said above.
     if !m.name.trim().is_empty() {
-        v.checks.extend(crate::sandboxes::own_name_check("its manifest", &m.name, None));
+        v.checks.extend(crate::sandboxes::own_name_check("its manifest", "plugin", &m.name, given));
     }
     let command = m.run.command.trim();
     let program = if command.contains('/') {
@@ -1602,7 +1610,9 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
             return finish(v, None);
         }
     }
-    if !v.checks.iter().all(|c| c.ok) {
+    // A bad name alone does not stop it, as with a sandbox plugin: the rest
+    // is checked too, as it can still be attached under another.
+    if !v.checks.iter().all(|c| c.ok || c.name == "name") {
         return finish(v, None);
     }
     let probed = tokio::time::timeout(ATTACH_PROBE_WITHIN, pill_plugin::conformance::run(&dir, pill_plugin::conformance::Options::default())).await;
@@ -2625,7 +2635,7 @@ mod tests {
             manifest["id"] = json!(id);
             manifest["run"]["command"] = json!("pill-no-such-program-27644");
             std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
-            let (v, package) = validate_plugin(&dir.display().to_string()).await;
+            let (v, package) = validate_plugin(&dir.display().to_string(), None).await;
             assert!(!v.ok && package.is_none(), "{id}: no program to run either way");
             let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
             assert_eq!(checked.detail.contains(&pill_proto::integrations_exec::reserved_id_refused()), reserved, "{id}: {}", checked.detail);
@@ -2637,7 +2647,8 @@ mod tests {
     }
 
     /// A channel plugin's own name is one a provider may have, else its
-    /// check fails; it is said in its checks written out where it would
+    /// check fails, unless a good one is given to attach it under; a bad one
+    /// given is refused before anything is read. Its own is said in its checks written out where it would
     /// forge, turn round or hide a line, and as it is otherwise. (The
     /// program is one no machine has, so no probe runs.)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2646,8 +2657,8 @@ mod tests {
         for (at, (name, said, refused)) in [
             ("Example channel", "Example channel", None),
             (" Lab \u{1F468}\u{200D}\u{1F4BB} ", "Lab \u{1F468}\u{200D}\u{1F4BB}", None),
-            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine", Some("control or invisible character")),
-            ("\u{200D}", "\\u{200d}", Some("shows nothing")),
+            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine", Some("the plugin's name holds a control or invisible character")),
+            ("\u{200D}", "\\u{200d}", Some("the plugin's name shows nothing")),
         ]
         .into_iter()
         .enumerate()
@@ -2662,7 +2673,8 @@ mod tests {
             manifest["name"] = json!(name);
             manifest["run"]["command"] = json!("pill-no-such-program\u{202E}");
             std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
-            let (v, _) = validate_plugin(&dir.display().to_string()).await;
+            let path = dir.display().to_string();
+            let (v, _) = validate_plugin(&path, None).await;
             let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
             assert_eq!((checked.ok, checked.detail.as_str()), (true, format!("{said} 0.1.0 (dev.example.channel)").as_str()), "{name:?}");
             let program = v.checks.iter().find(|c| c.name == "program").expect("its program is checked, whatever its name");
@@ -2674,6 +2686,20 @@ mod tests {
                     assert!(named.len() == 1 && !named[0].ok && named[0].detail.starts_with(&format!("its manifest gives {said}: ")) && named[0].detail.contains(why), "{name:?}: {v:?}");
                     assert!(v.summary.starts_with("name: "), "{name:?}: {}", v.summary);
                 }
+            }
+            // Another given: its own no longer matters, and which is used is
+            // said only where its own is put aside. A blank one is none.
+            let (v, _) = validate_plugin(&path, Some(" Mine ")).await;
+            let named: Vec<_> = v.checks.iter().filter(|c| c.name == "name").map(|c| (c.ok, c.detail.clone())).collect();
+            let used = refused.map(|_| (true, format!("its manifest gives {said}, which no plugin may be named: Mine is used")));
+            assert_eq!(named, Vec::from_iter(used), "{name:?}");
+            assert!(v.summary.starts_with("program: "), "{name:?}: {}", v.summary);
+            let (v, _) = validate_plugin(&path, Some("  ")).await;
+            assert_eq!(v.checks.iter().any(|c| c.name == "name" && !c.ok), refused.is_some(), "{name:?}: {v:?}");
+            for (given, why) in [("Mi\u{202E}ne\nx", "the plugin's name holds a control or invisible character"), ("\u{200D}", "the plugin's name shows nothing")] {
+                let (v, package) = validate_plugin(&path, Some(given)).await;
+                assert!(!v.ok && package.is_none() && v.checks.len() == 1, "{name:?} as {given:?}: {v:?}");
+                assert!(v.checks[0].name == "name" && v.checks[0].detail.starts_with(why), "{name:?} as {given:?}: {v:?}");
             }
             let _ = std::fs::remove_dir_all(&dir);
         }

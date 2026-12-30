@@ -4316,8 +4316,12 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // would show him an empty `Name:`. A thread that wants the plugin's
         // own name leaves `name` out.
         Command::SandboxProviderAdd(a) => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
-        // A channel plugin's name is no provider's.
-        Command::PluginAttach(a) if a.kind == PluginAttachKind::Sandbox => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
+        // A channel plugin's is held to the same, called a plugin's.
+        Command::PluginAttach(a) => a.name.as_deref().map_or(Ok(()), match a.kind {
+            PluginAttachKind::Sandbox => super::places::provider_named,
+            PluginAttachKind::Channel => super::channel::plugin_named,
+        }),
+        Command::PluginInstall(a) => super::channel::plugin_named(&a.name),
         // The name first: it is the thread's own words, and says nothing of
         // the provider. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
@@ -8717,9 +8721,44 @@ mod tests {
                 assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
             }
         }
-        // A channel plugin's name is not a provider's.
-        let channel = s.send(&inside, "plugin.attach", json!({ "kind": "channel", "path": "/opt/plugins/chat", "name": "" }));
-        assert!(matches!(channel, Ok(Output::Raised { .. })), "{channel:?}");
+    }
+
+    /// A channel plugin's name is held to the same as a thread proposes to
+    /// attach or install it, and refused as a plugin's: what turns round or
+    /// breaks text never reaches the ask the member reads.
+    #[test]
+    fn a_bad_channel_plugin_name_is_refused_to_a_thread_and_never_asked() {
+        let mut s = Sizing::new();
+        let inside = s.inside.clone();
+        let named = |name: Option<&str>| {
+            let mut attach = json!({ "kind": "channel", "path": "/opt/plugins/chat" });
+            if let Some(name) = name {
+                attach["name"] = json!(name);
+            }
+            let install = json!({ "id": "dev.example.chat", "name": name.unwrap_or("Chat"), "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:9f2a", "source": { "kind": "file", "path": "/opt/plugins/chat" }, "package": "/opt/plugins/chat" });
+            [("plugin.attach", attach), ("plugin.install", install)]
+        };
+        for (bad, why) in [
+            ("", "the plugin's name"),
+            ("  ", "the plugin's name"),
+            ("Chat\u{202E}ti\nforged", "the plugin's name holds a control or invisible character"),
+            ("Chat\u{3164}", "the plugin's name holds a control or invisible character"),
+            (" \u{200D} ", "the plugin's name shows nothing"),
+        ] {
+            for (command, args) in named(Some(bad)) {
+                match s.send(&inside, command, args) {
+                    Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{command} {bad:?}: {reason}"),
+                    other => panic!("{command} {bad:?}: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
+        for name in [Some("Chat \u{1F468}\u{200D}\u{1F4BB}"), None] {
+            for (command, args) in named(name) {
+                let sent = s.send(&inside, command, args);
+                assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
+            }
+        }
     }
 
     /// The member's yes to a sandbox provider's Linux ceilings is held to

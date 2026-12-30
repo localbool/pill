@@ -1409,8 +1409,27 @@ fn a_plugin_is_attached_only_once_the_hub_checked_it() {
         permissions: Default::default(),
         offers: Default::default(),
     };
-    let channel = Command::PluginAttach(PluginAttach { kind: PluginAttachKind::Channel, path: "/opt/plugins/chat".into(), name: Some("Chat".into()), credential: None, key: None, use_for_heavy_jobs: false, checked: Some(PluginChecked::Channel { install: Box::new(install) }) });
-    w.ok(w.member(), channel);
+    let channel = |own: &str, given: Option<&str>| {
+        let install = PluginInstall { name: own.into(), ..install.clone() };
+        Command::PluginAttach(PluginAttach { kind: PluginAttachKind::Channel, path: "/opt/plugins/chat".into(), name: given.map(str::to_owned), credential: None, key: None, use_for_heavy_jobs: false, checked: Some(PluginChecked::Channel { install: Box::new(install) }) })
+    };
+    // Kept under a name in plain text only, given or its own: a blank one
+    // given is none.
+    const BAD: &str = "Chat\u{202E}ti\nforged";
+    for (own, given, why) in [
+        ("Example Chat", Some(BAD), "the plugin's name holds a control or invisible character"),
+        ("Example Chat", Some("\u{200D}"), "the plugin's name shows nothing"),
+        (BAD, None, "the plugin's name holds a control or invisible character"),
+        (BAD, Some("  "), "the plugin's name holds a control or invisible character"),
+    ] {
+        let refused = w.refused(w.member(), channel(own, given));
+        assert!(refused.to_string().contains(why), "{own:?} as {given:?}: {refused}");
+    }
+    let refused = w.refused(w.member(), Command::PluginInstall(PluginInstall { name: BAD.into(), ..install.clone() }));
+    assert!(refused.to_string().contains("the plugin's name holds"), "{refused}");
+    assert!(w.store.find::<Plugin>("dev.example.chat").unwrap().is_none(), "nothing installed");
+    // A good one given is used, whatever its own.
+    w.ok(w.member(), channel(BAD, Some(" Chat ")));
     let plugin = w.store.find::<Plugin>("dev.example.chat").unwrap().unwrap();
     assert_eq!((plugin.name.as_str(), plugin.version.as_str()), ("Chat", "1.0.0"));
 }

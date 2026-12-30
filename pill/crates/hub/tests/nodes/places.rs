@@ -1125,9 +1125,25 @@ fn a_plugin_built_by_hand_is_checked_whole_then_attached() {
     named("Chat\u{202E}ti\nx");
     let turned = validate(&mut client, json!({ "kind": "channel", "path": chat }));
     assert!(failed(&turned).len() == 1 && failed(&turned)[0].0 == "name" && failed(&turned)[0].1.starts_with("its manifest gives Chat\\u{202e}ti\\u{a}x: "), "{turned}");
-    assert!(!turned["checks"].as_array().unwrap().iter().any(|c| c["name"].as_str().unwrap().starts_with("probe")), "never run: {turned}");
+    assert!(turned["checks"].as_array().unwrap().iter().any(|c| c["name"].as_str().unwrap().starts_with("probe: ")), "the rest is checked too, as another name may be given: {turned}");
     let refused = client.cmd("plugin.attach", json!({ "kind": "channel", "path": chat })).expect_err("its name is refused");
-    assert!(refusal(&refused).contains("invisible character"), "{refused}");
+    assert!(refusal(&refused).contains("the plugin's name holds a control or invisible character"), "{refused}");
+    let plugins = |client: &mut Client| client.get("rows", json!({ "kind": "plugin" }));
+    let attached = |plugins: &Value| plugins.as_array().unwrap().iter().find(|p| p["row"]["id"] == "dev.example.channel").map(|p| p["row"]["name"].clone());
+    // So is one given to attach it under, whatever its own.
+    for own in ["Chat\u{202E}ti\nx", "Chat"] {
+        named(own);
+        for (given, why) in [("Lab\u{202E}ved\nx", "the plugin's name holds a control or invisible character"), ("\u{200D}", "the plugin's name shows nothing")] {
+            let refused = client.cmd("plugin.attach", json!({ "kind": "channel", "path": chat, "name": given })).expect_err("the name given is refused");
+            assert!(refusal(&refused).contains(why), "{own:?} as {given:?}: {refused}");
+        }
+    }
+    assert_eq!(attached(&plugins(&mut client)), None, "nothing attached");
+    // A good one given is used in place of a bad one of its own.
+    named("Chat\u{202E}ti\nx");
+    client.done("plugin.attach", json!({ "kind": "channel", "path": chat, "name": " Bench " }));
+    assert_eq!(attached(&plugins(&mut client)), Some(json!("Bench")));
+    client.done("plugin.remove", json!({ "plugin": "dev.example.channel" }));
     named(" Chat \u{1F468}\u{200D}\u{1F4BB} ");
     let channel = validate(&mut client, json!({ "kind": "channel", "path": chat }));
     assert_eq!(channel["ok"], true, "{channel}");
@@ -1142,8 +1158,7 @@ fn a_plugin_built_by_hand_is_checked_whole_then_attached() {
     let file = validate(&mut client, json!({ "kind": "channel", "path": good.join("pill-plugin.json") }));
     assert!(failed(&file)[0].1.contains("is a file"), "{file}");
     client.done("plugin.attach", json!({ "kind": "channel", "path": chat }));
-    let plugins = client.get("rows", json!({ "kind": "plugin" }));
-    assert!(plugins.as_array().unwrap().iter().any(|p| p["row"]["id"] == "dev.example.channel"), "{plugins}");
+    assert_eq!(attached(&plugins(&mut client)), Some(json!("Chat \u{1F468}\u{200D}\u{1F4BB}")));
 }
 
 /// A provider's new key its plugin refuses is refused by the name the

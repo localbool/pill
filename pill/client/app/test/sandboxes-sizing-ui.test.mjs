@@ -431,21 +431,19 @@ test("Attach a plugin: GPU and macOS badges where a sandbox plugin's manifest sa
   }
 });
 
-test("Attach a plugin: off until every check passed, but for a sandbox plugin's own bad name with another typed", async () => {
+test("Attach a plugin: off until every check passed, but for its own bad name with another typed", async () => {
   const { attachable } = await loadTsx("settings/AttachPlugin");
   const v = (...failed) => ({ ok: failed.length === 0, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((name) => ({ name, ok: false, detail: "" }))] });
-  for (const kind of ["sandbox", "channel"]) {
-    assert.equal(attachable(kind, null, "Lab"), false, `${kind}: not checked, or its path changed since`);
-    assert.equal(attachable(kind, v(), ""), true, `${kind}: every check passed`);
-    for (const failed of ["path", "manifest", "program", "secret", "describe", "errors", "count", "probe"]) {
-      assert.equal(attachable(kind, v(failed), "Lab"), false, `${kind}: ${failed} failed`);
-    }
-    assert.equal(attachable(kind, v("name", "errors"), "Lab"), false, `${kind}: more than its name failed`);
-    assert.equal(attachable(kind, { ok: false, checks: [] }, "Lab"), false, `${kind}: not checked whole`);
-    for (const blank of ["", "  "]) assert.equal(attachable(kind, v("name"), blank), false, `${kind}: no other name`);
+  assert.equal(attachable(null, "Lab"), false, "not checked, or its path changed since");
+  assert.equal(attachable(v(), ""), true, "every check passed");
+  for (const failed of ["path", "manifest", "program", "secret", "describe", "errors", "count", "probe"]) {
+    assert.equal(attachable(v(failed), "Lab"), false, `${failed} failed`);
   }
-  assert.equal(attachable("sandbox", v("name"), "Lab"), true);
-  assert.equal(attachable("channel", v("name"), "Lab"), false, "a channel plugin's checks are all needed");
+  assert.equal(attachable(v("name", "errors"), "Lab"), false, "more than its name failed");
+  assert.equal(attachable({ ok: false, checks: [] }, "Lab"), false, "not checked whole");
+  for (const blank of ["", "  "]) assert.equal(attachable(v("name"), blank), false, "no other name");
+  // A sandbox plugin's or a channel's alike: the hub takes the one typed for either.
+  assert.equal(attachable(v("name"), "Lab"), true);
 });
 
 test("Attach a plugin: the Name field's placeholder is the plugin's own name, never one that turns or hides text", async () => {
@@ -501,6 +499,18 @@ test("Attach a plugin: a plugin's own name is written out where it would turn, h
   }
 });
 
+test("Attach a plugin: a long run of spaces in a plugin's words is read once, not once a space", async () => {
+  const { shownName, shownLine } = await loadTsx("settings/AttachPlugin");
+  const long = `a${" ".repeat(60_000)}b`;
+  const began = performance.now();
+  assert.equal(shownName(`\n ${long} \n`), long);
+  assert.equal(shownLine(` ${long}\n`), long);
+  assert.equal(shownName(" ".repeat(60_000)), "");
+  // Some 3 s when each space began the run again; a few ms now, with room for a busy machine.
+  const took = performance.now() - began;
+  assert.ok(took < 1_000, `${took} ms`);
+});
+
 test("Attach a plugin: a plugin's setup note reads on along one line, written out where it would turn or hide text", async () => {
   const { shownLine } = await loadTsx("settings/AttachPlugin");
   for (const same of ["", "Make a key on its developer page, then paste it.", "می\u200Cخواهم \u2601\uFE0F", "a  b", "a\u00A0b"]) {
@@ -534,10 +544,11 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
   const SAID = "Lab\\u{202e}ved\\u{a}x";
   const plugin = (path, name, more = {}) => ({ id: `dev.example.${path}`, name, version: "1.0.0", path, kind: "channel", ...more });
   const list = [plugin("good", "Lab \u{1F468}\u200D\u{1F4BB}"), plugin("bad", BAD, { version: "1.0.0-\u202Ex" }), plugin("setup", BAD, { setup_url: "https://example.com/keys", setup_note: "Make\u202E a\nkey" }), { ...plugin("unnamed", ""), id: "dev.example\u200B" }, plugin("spaces", " \n\u00A0")];
-  for (const [typed, own, heard] of [
+  for (const [typed, own, heard, failed] of [
+    // An older hub, which checks no channel plugin's name.
     ["", BAD, SAID],
     ["", " Lab \u{1F468}\u200D\u{1F4BB} ", "Lab \u{1F468}\u200D\u{1F4BB}"],
-    [" Mine ", BAD, "Mine"],
+    [" Mine ", BAD, "Mine", "name"],
     ["", "", ""],
   ]) {
     const held = [];
@@ -547,7 +558,7 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
       if (!(i in held)) held[i] = first;
       return [() => held[i], (n) => (held[i] = typeof n === "function" ? n(held[i]) : n)];
     };
-    const read = async (name) => (name === "plugins.available" ? { plugins: list } : { ok: true, summary: "", name: own, version: "1.0.0", checks: [{ name: "manifest", ok: true, detail: "" }] });
+    const read = async (name) => (name === "plugins.available" ? { plugins: list } : { ok: !failed, summary: "", name: own, version: "1.0.0", checks: [{ name: "manifest", ok: true, detail: "" }, ...(failed ? [{ name: failed, ok: false, detail: "" }] : [])] });
     const sent = [];
     const send = (name, args) => (sent.push([name, args]), { answer: Promise.resolve({ ok: true }) });
     const { AttachPlugin } = await loadTsx("settings/AttachPlugin", { "solid-js": { createSignal, For, Show }, "../sync": { read, send }, "../ui": { str }, "./DetailParts": { safeHref: str, siteName: str }, "./Form": { uid: () => "ap" } }, h);

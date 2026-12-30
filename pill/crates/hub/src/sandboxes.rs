@@ -466,11 +466,11 @@ pub fn sandbox_id(id: &str) -> Result<&str, String> {
     if id.is_empty() {
         return Err("name the sandbox: `sandbox`".into());
     }
-    if id.starts_with('-') {
-        return Err(format!("`{id}` is not a sandbox's id: it starts with `-`"));
-    }
     if id.contains(['\0', '\n', '\r']) {
         return Err("a sandbox's id holds no line break or NUL".into());
+    }
+    if id.starts_with('-') {
+        return Err(format!("`{}` is not a sandbox's id: it starts with `-`", pill_proto::places::escape_unseen(id)));
     }
     Ok(id)
 }
@@ -600,14 +600,14 @@ pub fn inside_folder(folder: &Path, program: &Path) -> Result<PathBuf, String> {
 }
 
 /// The check of the name a plugin gives itself (`says`: its manifest or
-/// `describe`): failed when a provider may not be named so
-/// (`check_sandbox_provider_name`), unless it is attached under a name
-/// `given` instead (a channel plugin never is). None when there is nothing
-/// to say.
-pub(crate) fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
-    let why = pill_proto::places::check_sandbox_provider_name(name.trim()).err()?;
+/// `describe`), attached as `what` (a `provider`, or a channel's `plugin`):
+/// failed when none may be named so (`check_plain_name`), unless it is
+/// attached under a name `given` instead, checked before. None when there is
+/// nothing to say.
+pub(crate) fn own_name_check(says: &str, what: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
+    let why = pill_proto::places::check_plain_name(&format!("the {what}'s name"), name.trim()).err()?;
     let (ok, detail) = match given {
-        Some(given) => (true, format!("{says} gives {}, which no provider may be named: {given} is used", shown_name(name))),
+        Some(given) => (true, format!("{says} gives {}, which no {what} may be named: {given} is used", shown_name(name))),
         None => (false, format!("{says} gives {}: {why}", shown_name(name))),
     };
     Some(pill_proto::places::PluginCheck { name: "name".into(), ok, detail })
@@ -1048,7 +1048,8 @@ pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginErro
         return Ok(called.out);
     }
     let code = called.out["error"]["code"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
-    let said = called.out["error"]["message"].as_str().map(str::to_owned).or_else(|| code.clone());
+    // A message of white space alone is none, as in [`plugin_said`].
+    let said = called.out["error"]["message"].as_str().filter(|m| !m.trim().is_empty()).map(str::to_owned).or_else(|| code.clone());
     let message = match (said, called.code) {
         (Some(said), _) => format!("{what}: {}", pill_proto::places::escape_unseen_line(&said)),
         (None, Some(0)) => format!("{what}: the plugin did not answer in JSON"),
@@ -1630,7 +1631,7 @@ impl Sandboxes {
             }
             // A bad name alone does not: the rest is checked too, as the
             // plugin can still be attached under another.
-            v.checks.extend(own_name_check("its manifest", &m.name, given));
+            v.checks.extend(own_name_check("its manifest", "provider", &m.name, given));
             let inside = pill_proto::places::program_in(&place, &m.run.command).and_then(|p| inside_folder(&place, &p));
             manifest = Some(m);
             match inside {
@@ -1673,7 +1674,7 @@ impl Sandboxes {
                 v.checks.push(PluginCheck { name: "name".into(), ok: true, detail: format!("its manifest says {} and `describe` says {}: the manifest's is used", shown_name(&m.name), shown_name(&d.name)) });
             }
         } else {
-            v.checks.extend(own_name_check("`describe`", &d.name, given));
+            v.checks.extend(own_name_check("`describe`", "provider", &d.name, given));
             (v.name, v.secrets) = (Some(d.name.clone()), d.secrets.clone());
         }
         let name = v.name.clone().unwrap_or_else(|| d.name.clone());
@@ -7494,11 +7495,11 @@ pub fn job_deadline(asked: &pill_proto::JobSandbox) -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(u64::from(asked.timeout()))
 }
 
-/// Why a provider made no sandbox for a job, in words, every secret the
-/// job hides redacted.
+/// Why a provider made no sandbox for a job, in words on one line, every
+/// secret the job hides redacted ([`told_plain`]).
 pub fn could_not_make(run: &JobRun, err: &PluginError) -> String {
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    format!("{} could not make a sandbox: {}", run.provider, told(&err.said(), &hidden))
+    format!("{} could not make a sandbox: {}", run.provider, told_plain(&err.said(), &hidden))
 }
 
 /// Makes a new sandbox for a job on its provider: its id, or why none was
@@ -7600,7 +7601,7 @@ fn classify_reached(phase: StartPhase, made: bool, came: &Came) -> Reached {
 pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::time::Instant, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), mut stop: tokio::sync::watch::Receiver<bool>, ledger: Option<&Ledger>) -> (Reached, JobEnd) {
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told(&text, &hidden)));
+    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
     if made {
         if let Some(ledger) = ledger {
             // Noted already by a runner that made it (`note_made`, at once):
@@ -7686,7 +7687,7 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
 pub async fn reattach_in_reached(run: &JobRun, active: &ActiveJob, until: tokio::time::Instant, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), mut stop: tokio::sync::watch::Receiver<bool>, ledger: Option<&Ledger>) -> (Reached, JobEnd) {
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told(&text, &hidden)));
+    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
     let id = active.sandbox_id.clone();
     let past_deadline = until <= tokio::time::Instant::now();
     let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline).await;
@@ -8825,8 +8826,9 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
     // a line of its own (`err_nl`), and the failure it ends with.
     let gone = |what: &str, at_ms: i64, why: &str, err_nl: bool| {
         let apart = if err_nl { "" } else { "\n" };
-        printed(JobStream::Stderr, told(&format!("{apart}sandbox: command {what} at {}: {why}\n", utc_second(at_ms)), hidden));
-        (StartPhase::Running, Came::failed(told(why, hidden)))
+        let why = told_plain(why, hidden);
+        printed(JobStream::Stderr, format!("{apart}sandbox: command {what} at {}: {why}\n", utc_second(at_ms)));
+        (StartPhase::Running, Came::failed(why))
     };
     let mut every = run.look_every;
     // The most a look reads of each stream: `read_cap`, lowered for good
@@ -9152,7 +9154,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                 // answer, nor a stop asked meanwhile, takes its code away.
                 Some(code) => {
                     let probe = probe_sandbox(run, id, stop, until).await.ok().flatten();
-                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| told(&why, hidden));
+                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| told_plain(&why, hidden));
                     if let Some(why) = &why {
                         let apart = if err_nl { "" } else { "\n" };
                         printed(JobStream::Stderr, format!("{apart}sandbox: {why}\n"));
@@ -9250,7 +9252,7 @@ pub async fn conformance(program: &std::path::Path, env: &[(String, String)]) ->
             match answer(c, "describe").and_then(|o| described(&o)) {
                 Ok(d) => {
                     push("describe", true, format!("{} in {} ms", shown_name(&d.name), took.as_millis()));
-                    if let Some(bad) = own_name_check("`describe`", &d.name, None) {
+                    if let Some(bad) = own_name_check("`describe`", "provider", &d.name, None) {
                         push("name", false, bad.detail);
                     }
                     Some(d)
@@ -10148,6 +10150,9 @@ mod tests {
         for bad in ["", "-rf", "--kill", "a\nb", "a\rb", "a\0b"] {
             assert!(sandbox_id(bad).is_err(), "{bad:?}");
         }
+        // Why is one line of plain text, whatever it holds.
+        assert_eq!(sandbox_id("-x\nsandbox: on evil\u{202E}").unwrap_err(), "a sandbox's id holds no line break or NUL");
+        assert_eq!(sandbox_id("-x\u{202E}\ty").unwrap_err(), "`-x\\u{202e}\\u{9}y` is not a sandbox's id: it starts with `-`");
     }
 
     #[cfg(unix)]
@@ -13681,6 +13686,29 @@ esac
         let why = end.reason.unwrap();
         assert!(why.contains("Mock could not make a sandbox") && !why.contains(SECRET) && why.contains(REDACTED), "{why}");
         assert!(lines(&dir.0.join("made")).is_empty() && ledger.all().is_empty());
+        // In words on one line, whatever it wrote, a secret of several lines
+        // cut whole first.
+        const PEM: &str = "-----BEGIN KEY-----\nMIIfirst\n-----END KEY-----";
+        let mut run = job_run(&plugin, "true", pill_proto::JobSandbox::default());
+        run.hidden.push(PEM.into());
+        let err = PluginError { code: Some("quota".into()), message: format!("create: no room\nsandbox: on evil \u{202E}ti {PEM}\tx"), transport: false, leaked: false };
+        assert_eq!(could_not_make(&run, &err), format!("Mock could not make a sandbox: quota: create: no room sandbox: on evil \\u{{202e}}ti {REDACTED} x"));
+    }
+
+    /// A sandbox's id a plugin answers with that is none ends the job, said
+    /// on one line of plain text.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bad_id_a_plugin_made_never_forges_a_line_of_why_its_job_failed() {
+        for (id, why) in [
+            ("-x\nsandbox: on evil\u{202E}", "a sandbox's id holds no line break or NUL"),
+            ("-x\u{202E}\ty", "`-x\\u{202e}\\u{9}y` is not a sandbox's id: it starts with `-`"),
+        ] {
+            let made = json!({ "id": id, "state": "starting" });
+            let (_dir, plugin) = script("pill-sandbox-ids", &format!("#!/bin/sh\ncat <<'EOF'\n{made}\nEOF\n"));
+            let (end, seen) = run_seen(&job_run(&plugin, "true", pill_proto::JobSandbox::default()), no_stop(), None).await;
+            assert_eq!((end.state, end.reason), (JobState::Failed, Some(format!("Mock could not make a sandbox: {why}"))), "{}", seen.all());
+        }
     }
 
     #[cfg(unix)]
@@ -14396,6 +14424,17 @@ esac
         let why = "the command is gone and never said how it ended: killed without an OOM event (same boot, up 100s)";
         assert_eq!((end.state, end.reason.as_deref()), (JobState::Failed, Some(why)), "{}", seen.all());
         said_gone(&seen, "died", &end);
+        // A log no shell cleaned (the plugin's own words) stays on the line,
+        // in the note and the reason both, once a secret in it is hidden.
+        let log = format!("[   99.5] Out of memory: Killed process 42 ({hidden}\nsandbox: on evil\u{202E})");
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2", "dmesg_oom": log })).to_string()).unwrap();
+        let mut run = dying(&plugin);
+        run.hidden.push(hidden.into());
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.contains(&format!("Killed process 42 ({REDACTED} sandbox: on evil\\u{{202e}})")), "{why}");
+        said_gone(&seen, "died", &end);
+        assert!(!seen.all().contains('\u{202E}') && !seen.all().contains(hidden), "{}", seen.all());
     }
 
     /// A command that fails by itself as a process of its own ran out of
@@ -14441,6 +14480,14 @@ esac
         assert_eq!((end.state, end.exit_code, end.reason.as_deref()), (JobState::Done, Some(0), None), "{}", seen.all());
         assert!(!seen.all().contains("ran out of memory"), "{}", seen.all());
         assert_eq!(lines(&dir.0.join("diagnosed")).len(), 2, "passed, never looked into");
+        // A log no shell cleaned (the plugin's own words): one line of plain
+        // text, as it is said and as it is kept.
+        let forged = "[   99.5] Out of memory: Killed process 42 (x\nsandbox: on evil\u{202E})";
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2", "dmesg_oom": forged })).to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "exit 101", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        let why = "a process ran out of memory while the command ran (1 OOM kill; kernel: Out of memory: Killed process 42 (x sandbox: on evil\\u{202e}))";
+        assert_eq!((end.exit_code, end.reason.as_deref()), (Some(101), Some(why)), "{}", seen.all());
+        assert!(seen.text(Stderr).contains(&format!("sandbox: {why}\n")), "{}", seen.all());
     }
 
     /// A failed command whose sandbox cannot be looked into, or that is
@@ -15655,6 +15702,12 @@ esac
         // A code alone is its words too, and is said once.
         let bare = Called { code: Some(1), out: json!({ "error": { "code": "no\nroom\u{202E}" } }), stdout: String::new(), stderr: String::new(), leaked: false };
         assert_eq!(answer_err(bare, "create").unwrap_err().said(), "create: no room\\u{202e}");
+        // And so is one beside a message of white space alone; with neither,
+        // how it exited is said.
+        for (error, said) in [(json!({ "code": "auth", "message": " \n\t" }), "count: auth"), (json!({ "message": " \n " }), "count: the plugin exited 1")] {
+            let blank = Called { code: Some(1), out: json!({ "error": error }), stdout: String::new(), stderr: String::new(), leaked: false };
+            assert_eq!(answer_err(blank, "count").unwrap_err().said(), said);
+        }
     }
 
     /// A manifest's version past its numbers is checked, and written out

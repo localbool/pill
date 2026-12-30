@@ -184,6 +184,11 @@ my-channel/
 }
 ```
 
+- **name**: plain text on one line: no control character, line or paragraph
+  separator, or invisible format character, and at least one character that
+  shows (joiners and variation selectors are fine inside a name, never the
+  whole of it). A plugin whose own name breaks this is refused when it is
+  attached, unless it is given another name there, held to the same rule.
 - **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`. **kind**: `channel`.
   Integrations, places and sandbox providers share the same file and its
   shared fields, with their own fields beside them (see the
