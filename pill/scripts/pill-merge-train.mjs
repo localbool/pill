@@ -2111,6 +2111,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
   ["selection-menu-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/types.ts"]],
   ["share-intents-contract", [
     "pill/client/app/src/chat/InAppChat.tsx",
+    "pill/client/app/src/craft/capsules.ts",
     "pill/client/app/src/design/pill-dev-mascot-small.svg",
     "pill/client/app/src/design/sprite.svg",
     "pill/client/app/src/dictation/VoiceButton.tsx",
@@ -2118,6 +2119,7 @@ export const MOBILE_OUTSIDE_READS = Object.freeze([
     "pill/client/app/src/platform/deepLink.ts",
     "pill/client/app/src/platform/native.ts",
     "pill/client/app/src/platform/shareHandoff.ts",
+    "pill/client/app/src/platform/shareTargetSync.ts",
     "pill/client/app/src/platform/types.ts",
     "pill/client/app/src/shell/BridgeRuntime.tsx",
     "pill/client/app/src/thread/Composer.tsx",
