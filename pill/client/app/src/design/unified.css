@@ -92,7 +92,7 @@
   --u-t-code: 400 13px/20px var(--u-mono); /* code, output, paths */
   --u-t-small: 500 12px/16px var(--u-sans); /* a time, a count */
   --u-t-page: 600 26px/32px var(--u-sans); /* a root screen's own name on the phone, before it folds into the bar */
-  --u-t-bar: 600 15px/20px var(--u-sans); /* a pushed screen's name in its bar, on a phone */
+  --u-t-bar: 600 15px/20px var(--u-sans); /* a pushed screen's name in its bar, on a phone; after a trail it is the trail's size (kit/crumbs.css) */
   --u-t-head: 600 13px/20px var(--u-sans); /* a section's head, in the second colour */
   --u-t-val: 500 13px/20px var(--u-sans); /* what a row ends with: a value, in the second colour */
   --u-t-dock: 500 11px/14px var(--u-sans); /* a label under a dock icon */
@@ -537,6 +537,10 @@ html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who {
   height: max(1lh, 24px);
   overflow: clip;
   font: var(--u-t-title);
+}
+/* (The name's own line is less than the chip's 24: centred in it, it stands on the trail's line with the chip or without.) */
+html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who > .u-bar-t {
+  margin-block: calc((max(1lh, 24px) - 1lh) / 2);
 }
 .u-body {
   min-width: 0;
