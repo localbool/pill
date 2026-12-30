@@ -28,14 +28,22 @@
 
 /* An Agent-Managed server (ExecBadge.tsx `AgentManagedPill`): the cloud mark, the integration's name in the second
    colour, the server's label, then the "Agent Managed" chip. Parts apart by the gap, never a character. Never a
-   control: no chevron, no press. Short of room the label gives way (never to nothing); the name and the chip stay
-   whole. */
+   control: no chevron, no press. */
 .exl-am{gap:6px}
-/* Never shrunk by the row: its own cap (wide enough for any built-in's name) is the only thing that cuts it. Short of
-   room the label gives way instead, never below 8ch; a phone's header leaves the name out (below). */
 .exl-am .exl-i{flex:none;min-width:0;max-width:24ch;overflow:hidden;text-overflow:ellipsis}
 .exl-am .exl-t{flex:0 1 auto;min-width:min(8ch,100%);color:var(--u-text)}
-.exl-b{flex:none;display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:500 11px/18px var(--u-sans)}
+/* The label and the chip, one part of the line (below); in a composer's pill, two parts of its own. */
+.exl-g{display:contents}
+/* Short of room (a header, a task's row, a task's panel) the integration's name steps out whole, then the label is cut
+   short, and the chip is never cut. By wrapping, so nothing measures: the line is one row tall and clipped, the label
+   and the chip come first on it (`row-reverse` puts them last to the eye), and the name stands beside them only where
+   all of it fits; else it wraps under, out of sight, and leaves no gap. The mark is out of the flow, so it never wraps. */
+.exl-am:not(.exl-chip){position:relative;box-sizing:border-box;flex-flow:row-reverse wrap;justify-content:flex-end;align-content:flex-start;gap:0 6px;height:18px;height:max(18px,1lh);padding-inline-start:20px;overflow:hidden;overflow:clip}
+.exl-am:not(.exl-chip)>.ic{position:absolute;inset-inline-start:0;top:calc(50% - 7px)}
+.exl-am:not(.exl-chip)>.exl-g{display:flex;flex:0 1 auto;align-items:center;gap:6px;min-width:0;max-width:100%}
+.exl-am:not(.exl-chip)>.exl-i{order:1}
+.exl-am:not(.exl-chip) .exl-t{min-width:0}
+.exl-b{flex:none;display:inline-flex;align-items:center;white-space:nowrap;height:18px;padding:0 6px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:500 11px/18px var(--u-sans)}
 
 /* Where a place picker would stand (a composer's bar): as tall as the model's chip beside it, outlined rather than
    filled, so it reads as a fact and not a button. */
@@ -43,9 +51,26 @@
 .exl-chip>.ic{width:16px;height:16px}
 /* The thread's header: the pill may use the whole line. */
 .thh .who .exw .exl-am{max-width:100%}
+/* On a phone under a trail the line's end is the head's, 6px from the screen: the chip ends on the page's 16px gutter. */
+.phn .th .thh[data-trail=stacked] .th-q:has(>.exw>.exl-am){max-width:min(100%,calc(100vw - 32px))}
 @media (max-width:600px){
-  .exl-am .exl-i{max-width:10ch}
+  .exl-chip .exl-i{max-width:10ch}
   /* A phone's header says the server and the chip only (its name and title still say the integration, as does the
      composer's pill): no empty part, no doubled gap. */
   .thh .who .exw .exl-am .exl-i{display:none}
+}
+/* A task's panel, who works on it: "On", the pill, then the time. The pill has what the words beside it leave, not the
+   whole line, or the line's own end would cut the chip. A phone's leaves the name out, as its header does. */
+.s10e .tks:has(>.tkcut>.exl-am){align-items:center}
+.s10e .tkcut:has(>.exl-am){display:flex;align-items:center}
+.s10e .tkcut>.exl-am{flex:0 1 auto;margin-inline-start:4px}
+@media (max-width:600px){
+  .s10e .tkcut>.exl-am>.exl-i{display:none}
+}
+/* In a narrow panel the time, never cut, had left the pill less than its chip: it takes a line of its own where both do
+   not fit on one. */
+@container mn (width < 800px){
+  .s10e .tks:has(>.tkcut>.exl-am){flex-wrap:wrap;gap:2px 4px}
+  .s10e .tks:has(>.tkcut>.exl-am)>.tkcut{max-width:100%}
+  .s10e .tkcut:has(>.exl-am)+.tkkeep::before{content:none}
 }

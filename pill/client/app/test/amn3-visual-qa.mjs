@@ -12,16 +12,13 @@
 // when any is wrong. Needs the release `pill-hub` and stand-in node (`npm -C ../sync run stand-in`) and the built app.
 //   CHROME=… node test/amn3-visual-qa.mjs <folder>     (SHOTS_VIEWS=desktop,phone to take fewer)
 
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { attach, cmd, idIn, rows } from "./agent-managed-seed.mjs";
 import { openApp } from "./browser.mjs";
 import { HUB } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const NODE = resolve(here, "../../../target/release/examples/stand_in_node");
 const out = resolve(process.argv[2] ?? "amn3-shots");
 mkdirSync(out, { recursive: true });
 const J = JSON.stringify;
@@ -46,57 +43,6 @@ const check = (what, ok, got) => {
   if (!ok) failed++;
 };
 const taken = [];
-
-/** A command as the member, or as a thread's seat. Its answer, or `{ ok: false, said }`. */
-function cmd(hub, name, args, thread) {
-  try {
-    const o = JSON.parse(execFileSync(HUB, ["cmd", name, J(args), ...(thread ? ["--as-thread-id", thread] : []), "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }).toString());
-    return o;
-  } catch (e) {
-    const said = `${e.stdout ?? ""}${e.stderr ?? ""}`;
-    try {
-      return { ok: false, said, ...JSON.parse(String(e.stdout || "{}")) };
-    } catch {
-      return { ok: false, said };
-    }
-  }
-}
-const outputOf = (o) => o?.result?.output ?? o?.output ?? null;
-const idIn = (v, prefix) => J(v).match(new RegExp(`"(${prefix}_[0-9A-HJKMNP-TV-Z]{26})"`))?.[1] ?? null;
-const rows = (hub, kind) => {
-  const o = JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind }), "--data", hub], { timeout: 20_000 }).toString());
-  return (Array.isArray(o) ? o : (o?.result ?? [])).map((r) => r?.row ?? r);
-};
-const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const newNodeId = () => `nod_01JD${Array.from({ length: 22 }, () => CROCKFORD[Math.floor(Math.random() * 32)]).join("")}`;
-
-/**
- * One server attached as an agent attaches it: asked by the thread, answered yes by the member, then joined by a
- * stand-in node with the token. Its node id, once its row says it is Agent-Managed.
- */
-async function attach(app, kids, thread, a) {
-  const asked = cmd(app.hub, "agent_node.attach", { integration_id: a.integration, profile: "work", label: a.label, purpose: a.purpose, transport: "outbound_join", host_display: a.host, external_id: a.external, persistent: a.persistent }, thread);
-  const ask = outputOf(asked)?.ask;
-  let token = outputOf(asked)?.token ?? null;
-  if (!token && ask?.id) {
-    const part = ask.parts?.[0]?.id;
-    const yes = cmd(app.hub, "ask.answer", { ask: ask.id, part, value: { kind: "yes" } });
-    token = outputOf(yes)?.token ?? null;
-    if (!token) throw new Error(`${a.label}: no token on yes: ${J(yes).slice(0, 600)}`);
-  }
-  if (!token) throw new Error(`${a.label}: not attached: ${J(asked).slice(0, 800)}`);
-  const id = newNodeId();
-  const key = `${"k".repeat(24)}${id.slice(-16)}`;
-  const nodesAt = readFileSync(join(app.hub, "nodes.addr"), "utf8").trim();
-  const kid = spawn(NODE, ["--hub", nodesAt, "--node", id, "--key", key, "--join", token, "--machine", a.machine, "--os", a.os], { stdio: ["pipe", "ignore", "ignore"] });
-  kids.push(kid);
-  for (let i = 0; i < 100; i++) {
-    const n = rows(app.hub, "node").find((x) => x.agent_managed?.label === a.label && !x.revoked);
-    if (n) return n.id;
-    await wait(200);
-  }
-  throw new Error(`${a.label}: never joined`);
-}
 
 const go = (app, screen, project = null) => app.run(`__pill.go({ project: ${J(project)}, screen: ${J(screen)} })`);
 const settings = (app, area, ...path) => go(app, { kind: "settings-page", area, ...(path.length ? { path } : {}) });
