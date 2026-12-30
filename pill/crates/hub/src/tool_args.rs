@@ -485,6 +485,19 @@ pub(crate) fn from_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T
     })
 }
 
+/// Where in `raw` reading it as `T` fails with `expected_error`, serde's own
+/// words: for a file's error already said without its field (a plugin's
+/// manifest, by its `from_json`). None where it reads, fails otherwise, or
+/// fails at its top. The path alone, never `T` nor serde's words, so nothing
+/// reads a caller's arguments by it past [`from_args`], and
+/// `serde_path_to_error` stays in this file.
+pub(crate) fn error_path_for<T: serde::de::DeserializeOwned>(raw: &Value, expected_error: &str) -> Option<String> {
+    match serde_path_to_error::deserialize::<_, T>(raw) {
+        Err(err) if err.inner().to_string() == expected_error => at(err.path()),
+        _ => None,
+    }
+}
+
 /// The most characters of one step of a path said: past any field of the
 /// protocol's (35 the longest), so only a map's key, the caller's own text,
 /// is ever cut.
@@ -3088,6 +3101,38 @@ mod tests {
     /// the one that was.
     fn not_met_once<'a>(kept: &'a [(&'a str, &'a str, &'a str)], met: &[usize]) -> Vec<(&'a str, &'a str, usize)> {
         kept.iter().zip(met).filter(|(_, met)| **met != 1).map(|((file, words, _), met)| (*file, *words, *met)).collect()
+    }
+
+    /// [`error_path_for`] says a field's path for the very error it is given,
+    /// and nothing for another, for one at the top, or for what reads.
+    #[test]
+    fn an_errors_path_is_said_for_that_error_alone() {
+        #[derive(Debug, serde::Deserialize)]
+        struct File {
+            #[serde(rename = "auth")]
+            _auth: Auth,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        struct Auth {
+            #[serde(rename = "secrets")]
+            _secrets: Vec<Secret>,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        struct Secret {
+            #[serde(rename = "label")]
+            _label: String,
+        }
+        let why = |raw: &Value| <File as serde::Deserialize>::deserialize(raw).unwrap_err().to_string();
+
+        let nested = json!({ "auth": { "secrets": [{ "label": "Key" }, { "label": 7 }] } });
+        assert_eq!(error_path_for::<File>(&nested, &why(&nested)).as_deref(), Some("auth.secrets[1].label"));
+        assert_eq!(error_path_for::<File>(&nested, "missing field `label`"), None, "another error's");
+
+        let top = json!({});
+        assert_eq!(error_path_for::<File>(&top, &why(&top)), None, "at the top");
+
+        let reads = json!({ "auth": { "secrets": [{ "label": "Key" }] } });
+        assert_eq!(error_path_for::<File>(&reads, &why(&nested)), None, "it reads");
     }
 
     /// Every read of a caller's arguments says what is wrong in them through

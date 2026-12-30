@@ -566,34 +566,10 @@ fn rid_of_format_marks(manifest: &mut IntegrationManifest) {
 fn with_field(raw: &Value, why: String) -> String {
     const WHAT: &str = "integration manifest: ";
     let Some(said) = why.strip_prefix(WHAT) else { return why };
-    match serde_path_to_error::deserialize::<_, IntegrationManifest>(raw) {
-        Err(err) if err.inner().to_string() == said => match field_at(err.path()) {
-            Some(at) => format!("{WHAT}{at}: {said}"),
-            None => why,
-        },
-        _ => why,
+    match crate::tool_args::error_path_for::<IntegrationManifest>(raw, said) {
+        Some(at) => format!("{WHAT}{at}: {said}"),
+        None => why,
     }
-}
-
-/// A field of the file by its path (`auth.providers[0].kind`), as far as it
-/// is known: past a value serde buffered it is not, and stops there. None at
-/// the file's top.
-fn field_at(path: &serde_path_to_error::Path) -> Option<String> {
-    use serde_path_to_error::Segment;
-    let mut at = String::new();
-    for segment in path {
-        match segment {
-            Segment::Seq { index } => at.push_str(&format!("[{index}]")),
-            Segment::Map { key: name } | Segment::Enum { variant: name } => {
-                if !at.is_empty() {
-                    at.push('.');
-                }
-                at.push_str(name);
-            }
-            Segment::Unknown => break,
-        }
-    }
-    (!at.is_empty()).then_some(at)
 }
 
 /// Every rule a manifest breaks. One being added says each on a line of its
