@@ -526,10 +526,14 @@ const put = <K, V>(m: Map<K, V>, k: K, make: () => V): V => {
 
 /**
  * Where paragraph `index` of a cell starts in the cell's text (its paragraphs joined by `\n`), and that paragraph's own
- * text and drawing; null where a `\n` may be a line break and the drawing does not say which.
+ * text and drawing; null where a `\n` may be a line break and the drawing does not say which. Of a row the engine counts
+ * other `cells` in, a cell that reads as the text says where its paragraphs start, and no more: what it draws may be another's.
  */
 export function cellParaAt(drawn: EngineDocBlock | null | undefined, row: number, col: number, text: string, index: number, cells?: number): { start: number; text: string; drawn?: EngineDocBlock } | null {
-  const paras = cellParas(drawn, row, col, text, cells) ?? (text.includes("\n") ? null : [{ index: 0, text }]);
+  const paras =
+    cellParas(drawn, row, col, text, cells) ??
+    cellParas(drawn, row, col, text)?.map((p) => ({ index: p.index, text: p.text })) ??
+    (text.includes("\n") ? null : [{ index: 0, text }]);
   if (!paras?.[index]) return null;
   let start = 0;
   for (let k = 0; k < index; k++) start += paras[k]!.text.length + 1;

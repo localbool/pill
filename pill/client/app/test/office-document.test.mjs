@@ -610,6 +610,8 @@ test("the real engines: every paragraph of a cell, and a cell beside a merge fro
     table(3, [tc(words("m"), FROM), tc(words("a")), tc(words("b"))], [tc("", ON), tc(ins(A, TICK)), tc(del(B, CROSS))]),
     // A cell in a content control, which `crates/office` does not count: which is which is not guessed.
     table(2, [tc(ins(A, TICK)), own(tc(words("z")))]),
+    // Beside one, words are marked in every paragraph all the same.
+    table(2, [tc([words("Scope"), words("Done ") + del(B, gone("old")) + ins(A, words("new")), words("Was ") + del(B, TICK + gone(" yes")), ins(A, CROSS)]), own(tc(words("z")))]),
   ];
   const bytes = docxOf(tables.join(p(words("-"))) + p("") + section(11906, 16838), Buffer.alloc(0));
   const drawn = [];
@@ -622,7 +624,8 @@ test("the real engines: every paragraph of a cell, and a cell beside a merge fro
   }
   const doc = glue.inspect_document(bytes).document;
   const aligned = M.alignBlocks(doc.blocks, drawn);
-  const marks = RL.redlineMarks(doc, RL.changeCards(doc.tracked_changes), [], new Map([[A, 1], [B, 2]]), (k) => aligned[k]);
+  const note = RL.commentThreads([{ id: "7", author: B, text: "Which?", anchor: { block_index: doc.tables[4].block_index, row: 0, col: 0, para_index: 1, start: 0, end: 4 } }]);
+  const marks = RL.redlineMarks(doc, RL.changeCards(doc.tracked_changes), note, new Map([[A, 1], [B, 2]]), (k) => aligned[k]);
   const char = (x) => x.sym?.char ?? x.text;
   const who = (m) => "?AB"[m.colour];
   /** What the page draws of a cell in All, and whether a change bar has to say it. */
@@ -639,6 +642,10 @@ test("the real engines: every paragraph of a cell, and a cell beside a merge fro
   assert.deepEqual([0, 1, 2].map((c) => cell(2, 1, c)), [["", null], ["A+[\u2713]", false], ["B-[\u{1F5F6}]", false]]);
   assert.deepEqual([doc.tables[3].cells[0].length, aligned[doc.tables[3].block_index].rows[0].cells.length], [1, 2]);
   assert.deepEqual(cell(3, 0, 0), ["", true], "a change the words cannot show has its change bar");
+  assert.deepEqual([doc.tables[4].cells[0].length, aligned[doc.tables[4].block_index].rows[0].cells.length], [1, 2]);
+  assert.deepEqual(cell(4, 0, 0), ["Scope\nDone B-[old]A+[new]\nWas B-[ yes]\n", true], "its words are marked, and no symbol is guessed at");
+  const [noted] = marks.tables.get(doc.tables[4].block_index).cells.get("0:0").marks.filter((m) => m.what === "comment");
+  assert.equal(doc.tables[4].cells[0][0].slice(noted?.from, noted?.to), "Done", "a comment's words are lit there too");
 });
 
 test("a struck symbol is drawn inside its strike, and holds no text of the page", () => {
