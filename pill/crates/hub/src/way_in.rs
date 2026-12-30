@@ -122,6 +122,8 @@ pub struct WayIn {
     /// its welcome says ([`crate::Config::resolve_advertised_features`],
     /// worked out once as the hub starts).
     pub(crate) advertised_features: Vec<String>,
+    /// How a browser is known without its device's token.
+    pub(crate) device_auth: Arc<crate::device_auth::DeviceAuth>,
     /// The hosted MCP servers' sign-ins the hub runs itself (Bridge 2),
     /// waiting for the browser's return: in memory alone, never the
     /// record's. The HTTP front stages a return here ([`crate::front`]).

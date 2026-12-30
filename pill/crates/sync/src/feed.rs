@@ -3011,6 +3011,25 @@ async fn secret_intake_line(inner: &Inner, mut say: impl Say, mut hear: impl Hea
     }
 }
 
+/// The most bytes a [`ClientFrame::DeviceProve`] takes: anything longer is
+/// read as what it is, once.
+const PROVE_MOST: usize = 64;
+
+/// The next whole message of a client not known yet. `Err`: none came by
+/// `until`.
+async fn first_frame(hear: &mut impl Hear, until: tokio::time::Instant) -> Result<Option<Vec<u8>>, tokio::time::error::Elapsed> {
+    tokio::time::timeout_at(until, async {
+        loop {
+            match hear.next().await {
+                Heard::Frame(message) => return Some(message),
+                Heard::Alive => continue,
+                Heard::Text | Heard::Closed => return None,
+            }
+        }
+    })
+    .await
+}
+
 /// Serves one client's line, over whatever carries it, until it ends.
 async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut held: Option<Box<dyn Held>>) {
     let config = inner.config.clone();
@@ -3021,17 +3040,26 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
     // inflates to eight times that at most, before anyone is known.
     let hello_inflate = config.hello_most.saturating_mul(8);
 
-    // The first frame says who the device is and what it has.
-    let first = tokio::time::timeout(config.hello_within, async {
-        loop {
-            match hear.next().await {
-                Heard::Frame(message) => return Some(message),
-                Heard::Alive => continue,
-                Heard::Text | Heard::Closed => return None,
+    // The first frame says who the device is and what it has. A device that
+    // proves its own key asks for a challenge before it, once, and both come
+    // within the time one hello has.
+    let until = tokio::time::Instant::now() + config.hello_within;
+    let mut first = first_frame(&mut hear, until).await;
+    let mut nonce: Option<String> = None;
+    if let Ok(Some(message)) = &first {
+        if message.len() <= PROVE_MOST && matches!(decode_wiped::<ClientFrame>(message, PROVE_MOST), Ok(ClientFrame::DeviceProve)) {
+            let Some(said) = inner.needs.devices.challenge() else {
+                return refuse(&inner, &mut say, ByeWhy::Protocol, "this hub takes no device proofs").await;
+            };
+            let frame = inner.frame(&FeedFrame::DeviceChallenge(pill_proto::client::DeviceChallenge { nonce: said.clone() }));
+            // One that reads nothing holds its place no longer than a hello may take.
+            if !matches!(tokio::time::timeout_at(until, say_now(&mut say, frame)).await, Ok(Ok(()))) {
+                return;
             }
+            nonce = Some(said);
+            first = first_frame(&mut hear, until).await;
         }
-    })
-    .await;
+    }
     let hello: Hello = match first {
         Ok(Some(message)) if message.len() > config.hello_most => {
             return refuse(&inner, &mut say, ByeWhy::Hello, "a hello is small").await;
@@ -3065,7 +3093,16 @@ async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut he
     // From before the device is looked up: revoked from here on, it is not
     // let in, whatever the look-up says.
     let handshake = Handshake::begin(&inner);
-    let who = match inner.needs.devices.who(hello.token.clone()).await {
+    let known = match (hello.proof.clone(), nonce) {
+        (None, _) => inner.needs.devices.who(hello.token.clone()).await,
+        // A challenge is this line's alone and for this hello alone.
+        (Some(proof), Some(nonce)) => inner.needs.devices.who_proved(proof, nonce).await,
+        (Some(_), None) => {
+            drop(handshake);
+            return refuse(&inner, &mut say, ByeWhy::Hello, "a proof answers a challenge").await;
+        }
+    };
+    let who = match known {
         Ok(Some(who)) => who,
         Ok(None) => {
             drop(handshake);
@@ -3426,7 +3463,12 @@ async fn handle(
         // A second hello changes nothing: the first said who this is.
         // A secret form's frame is never a device's: only a line of its own
         // takes one.
-        ClientFrame::Hello(_) | ClientFrame::Pair(_) | ClientFrame::SecretIntake(_) | ClientFrame::Unknown => {}
+        // Nor is a challenge asked for once the line is a device's.
+        ClientFrame::Hello(_) | ClientFrame::Pair(_) | ClientFrame::SecretIntake(_) | ClientFrame::DeviceProve | ClientFrame::Unknown => {}
+        ClientFrame::DeviceKeyAdd(key) => {
+            let kept = inner.needs.devices.keep_key(conn.device.clone(), key).await;
+            conn.push_kept(inner.frame(&FeedFrame::DeviceKeyKept(kept)));
+        }
         // What the device says of its notifications, to the hub: never
         // answered, never kept here, and only from a line that negotiated
         // them (its unfocus on close is said the same way).
@@ -5860,6 +5902,67 @@ mod direct_line_tests {
         soon(line.task).await.unwrap();
         assert_eq!(line.to.send(vec![1]).await, Err(LineEnded));
         assert_eq!(feed.stats().connected, 0);
+        feed.stop();
+    }
+
+    /// Takes a proof signed `good:<its challenge>`, each challenge its own.
+    struct Proves(AtomicU64);
+    impl crate::needs::Devices for Proves {
+        fn who(&self, _: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn challenge(&self) -> Option<String> {
+            Some(format!("n{}", self.0.fetch_add(1, Ordering::Relaxed)))
+        }
+        fn who_proved(&self, proof: pill_proto::client::DeviceProof, nonce: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+            Box::pin(async move { Ok((proof.sig == format!("good:{nonce}")).then(|| crate::needs::Who { member: MemberId::parse("mem_01JD0000000000000000000011").unwrap(), device: Some(proof.device) })) })
+        }
+    }
+
+    fn proof(sig: &str) -> Vec<u8> {
+        message(&ClientFrame::Hello(Hello { proof: Some(pill_proto::client::DeviceProof { device: "dev_one".into(), key: "k".into(), sig: sig.into() }), ..Hello::default() }))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_that_signs_its_own_lines_challenge_is_welcomed_and_no_other_proof_is() {
+        let nothing = Arc::new(Nothing);
+        let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+        let feed = Feed::start(Config::default(), Needs { rows, pieces: nothing.clone(), devices: Arc::new(Proves(AtomicU64::new(0))), commands: nothing }).await.unwrap();
+        let challenged = || async {
+            let mut line = dial(&feed);
+            line.to.send(message(&ClientFrame::DeviceProve)).await.unwrap();
+            let FeedFrame::DeviceChallenge(said) = read(soon(line.from.recv()).await.unwrap()) else { panic!("a challenge") };
+            (line, said.nonce)
+        };
+        let (mut line, nonce) = challenged().await;
+        assert!(!line.let_in.load(Ordering::Relaxed), "a challenge makes nobody known");
+        line.to.send(proof(&format!("good:{nonce}"))).await.unwrap();
+        assert!(matches!(read(soon(line.from.recv()).await.unwrap()), FeedFrame::Welcome(Welcome { device: Some(device), .. }) if device == "dev_one"));
+
+        // Another line's challenge, signed well, is no use on this one.
+        let (mut line, _) = challenged().await;
+        line.to.send(proof(&format!("good:{nonce}"))).await.unwrap();
+        assert!(matches!(rest(&mut line.from).await.1, Some((4001, _))));
+        // Nor is a proof with no challenge asked for, nor a second challenge.
+        let mut line = dial(&feed);
+        line.to.send(proof("good:n0")).await.unwrap();
+        let (frames, _) = rest(&mut line.from).await;
+        assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. }))), "{frames:?}");
+        let (mut line, _) = challenged().await;
+        line.to.send(message(&ClientFrame::DeviceProve)).await.unwrap();
+        let (frames, _) = rest(&mut line.from).await;
+        assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Hello, .. }))), "{frames:?}");
+        assert!(!line.let_in.load(Ordering::Relaxed));
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_that_takes_no_proofs_says_so_and_closes() {
+        let feed = feed(Config::default()).await;
+        let mut line = dial(&feed);
+        line.to.send(message(&ClientFrame::DeviceProve)).await.unwrap();
+        let (frames, _) = rest(&mut line.from).await;
+        assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Protocol, .. }))), "{frames:?}");
         feed.stop();
     }
 

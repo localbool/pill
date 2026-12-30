@@ -494,6 +494,16 @@ pub enum ClientFrame {
     /// Whether the line is on a slow link now, to a hub that said
     /// [`SLOW_LINK_TUNING_FEATURE`]. Never answered.
     Pace(Pace),
+    /// Before a hello, from a device that proves itself with a key it cannot
+    /// hand out rather than say its token: answered
+    /// [`FeedFrame::DeviceChallenge`], which the hello's [`Hello::proof`]
+    /// signs. It names no device, so it tells whoever asks nothing. Only to a
+    /// hub that offered [`crate::features::WEB_TOKEN_HARDENING_FEATURE`].
+    DeviceProve,
+    /// The public half of this device's own key, from a line already let in as
+    /// the device: kept beside it, in place of any before. Answered
+    /// [`FeedFrame::DeviceKeyKept`].
+    DeviceKeyAdd(DeviceKeyAdd),
     /// A frame from a newer client.
     #[serde(other)]
     Unknown,
@@ -624,6 +634,55 @@ impl From<&crate::cua::CuaPipFrameEvent> for LiveScreenHeld {
     }
 }
 
+/// What every device proof signs, before the hub it is for, the device and
+/// the challenge ([`device_proof_message`]).
+pub const DEVICE_PROOF_CONTEXT: &str = "pill-device-proof-v1";
+
+/// The words a device signs to prove its key on one line: the context, the
+/// hub's `hpk_` key as the device was told it when its key was kept, the
+/// device's id and the line's own challenge, a line each. A proof made for
+/// one hub, device or line is no other's.
+pub fn device_proof_message(hub_key: &str, device: &str, nonce: &str) -> Vec<u8> {
+    format!("{DEVICE_PROOF_CONTEXT}\n{hub_key}\n{device}\n{nonce}").into_bytes()
+}
+
+/// A device's proof that it holds the key kept for it, in its hello.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceProof {
+    pub device: String,
+    /// The key it signed with, as [`DeviceKeyKept::key`] named it.
+    pub key: String,
+    /// ECDSA P-256 with SHA-256 over [`device_proof_message`]: `r` and `s`,
+    /// 64 bytes, unpadded base64url.
+    pub sig: String,
+}
+
+/// What a line's proof must sign: 32 random bytes, unpadded base64url, good
+/// for that line's hello alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceChallenge {
+    pub nonce: String,
+}
+
+/// A device's public key: an uncompressed P-256 point (65 bytes), unpadded
+/// base64url.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceKeyAdd {
+    pub public_key: String,
+}
+
+/// Whether the hub kept a device's key: its name and the hub's key every
+/// proof is made for, or why not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceKeyKept {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// A screen pairs with a pairing link's token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pair {
@@ -659,6 +718,11 @@ pub struct Paired {
     pub member: MemberId,
     pub token: String,
     pub hub_key: String,
+    /// The hub offers [`crate::features::WEB_TOKEN_HARDENING_FEATURE`]: said
+    /// here so a browser never writes the token down plain, not even until
+    /// its first welcome.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hardens: bool,
 }
 
 /// The answer to one of the reads (`pill-hub get reads`), as its tool
@@ -741,6 +805,10 @@ pub struct Hello {
     /// to a hub whose welcome said [`SLOW_LINK_TUNING_FEATURE`] before.
     #[serde(default, skip_serializing_if = "is_false")]
     pub low_bandwidth: bool,
+    /// In place of `token` (left empty): the device's proof of its key, over
+    /// the challenge this line was just given ([`ClientFrame::DeviceProve`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<DeviceProof>,
 }
 
 /// A thread row cut to the fields a list draws ([`SLIM_THREAD`]), in JSON:
@@ -1536,6 +1604,10 @@ pub enum FeedFrame {
     Paired(Paired),
     /// Before the answer to [`Pair`]: it waits for a member's approval.
     PairWaiting(PairWaiting),
+    /// The answer to [`ClientFrame::DeviceProve`].
+    DeviceChallenge(DeviceChallenge),
+    /// The answer to [`ClientFrame::DeviceKeyAdd`].
+    DeviceKeyKept(DeviceKeyKept),
     /// The answer to a [`Wanted::Read`].
     ReadGot(ReadGot),
     /// The address a harness's own sign-in on a node asks to be opened:
@@ -3110,6 +3182,7 @@ mod tests {
                 max_version: Some(CLIENT_VERSION),
                 features: vec!["catch_up_parts".into()],
                 low_bandwidth: true,
+            proof: None,
             }),
             ClientFrame::Pace(Pace { low_bandwidth: true, ..Pace::default() }),
             ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![thread()], live_screens_received: Vec::new() }),
@@ -3248,6 +3321,8 @@ mod tests {
             ClientFrame::Cmd(_) => "cmd",
             ClientFrame::Ping(_) => "ping",
             ClientFrame::Pace(_) => "pace",
+            ClientFrame::DeviceProve => "device_prove",
+            ClientFrame::DeviceKeyAdd(_) => "device_key_add",
             ClientFrame::Board(_) => "board",
             ClientFrame::Deliverables(_) => "deliverables",
             ClientFrame::Pair(_) => "pair",
@@ -3259,7 +3334,7 @@ mod tests {
         }
     }
 
-    const CLIENT_TAGS: [&str; 17] = ["hello", "view", "open", "close", "page", "detail", "get", "cmd", "ping", "pace", "board", "deliverables", "pair", "focus", "register_push", "unregister_push", "secret_intake"];
+    const CLIENT_TAGS: [&str; 19] = ["hello", "view", "open", "close", "page", "detail", "get", "cmd", "ping", "pace", "board", "deliverables", "pair", "focus", "register_push", "unregister_push", "secret_intake", "device_prove", "device_key_add"];
 
     /// The `t` of a hub's frame.
     fn hub_tag(frame: &FeedFrame) -> &'static str {
@@ -3299,6 +3374,8 @@ mod tests {
             FeedFrame::Providers(_) => "providers",
             FeedFrame::Paired(_) => "paired",
             FeedFrame::PairWaiting(_) => "pair_waiting",
+            FeedFrame::DeviceChallenge(_) => "device_challenge",
+            FeedFrame::DeviceKeyKept(_) => "device_key_kept",
             FeedFrame::ReadGot(_) => "read_got",
             FeedFrame::UsageDashboard(_) => "usage_dashboard",
             FeedFrame::UsageTick(_) => "usage_tick",
@@ -3333,10 +3410,10 @@ mod tests {
         }
     }
 
-    const HUB_TAGS: [&str; 65] = [
+    const HUB_TAGS: [&str; 67] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
         "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "verification_required", "verification_cleared", "oauth_capture",
-        "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "deliverables", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
+        "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "deliverables", "providers", "paired", "pair_waiting", "device_challenge", "device_key_kept", "read_got", "usage_dashboard",
         "usage_tick", "usage_settings", "dictation_result", "dictation_status", "harness_sign_in", "harness_updates", "cua_pip", "live_screen_held",
         "notify", "notify_dismiss",
         "sidebar_page_store_changed", "view_contract_changed", "sidebar_page_auth", "sidebar_page_auth_changed", "threads_page", "notices_page", "items_page",
@@ -3572,6 +3649,10 @@ mod tests {
             ("client-register_push", json!({"t": "register_push", "provider": "apns", "environment": "production",
                 "device_token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "push_public_key": "JrNeZCB99ODs0DEw6jiIBM4iXNmPlVfEQkZEsvQvDTo", "topic": "dev.pill.app"})),
             ("client-unregister_push", json!({"t": "unregister_push"})),
+            ("client-device_prove", json!({"t": "device_prove"})),
+            ("client-device_key_add", json!({"t": "device_key_add", "public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"})),
+            ("client-hello-proof", json!({"t": "hello", "token": "", "have": {"core": 1, "open": 2, "threads": 3}, "project": null,
+                "proof": {"device": "dev_01JD0000000000000000000016", "key": "0123456789abcdef", "sig": "c2ln"}})),
             ("client-secret_intake-get_spec", json!({"t": "secret_intake", "op": "get_spec", "token": "sit_0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123"})),
             ("client-secret_intake-submit", json!({"t": "secret_intake", "op": "submit", "token": "sit_0123456789abcdef", "label": "Travel card",
                 "payload": {"cardholder": "A Member", "cvv": "123", "exp_month": 12, "exp_year": 2028, "kind": "card", "number": "4242424242424242", "v": 1}})),
@@ -3653,6 +3734,10 @@ mod tests {
                 "version": 1, "features": ["app_version", "catch_up_parts"], "app_version": "0.1.0+a1b2c3", "device": "dev_01JD0000000000000000000015", "hub_key": "hpk_0123456789abcdef0123",
                 "hub_e2e_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"})),
             ("hub-paired", json!({"t": "paired", "device": "dev_01JD0000000000000000000015", "member": MEM, "token": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123"})),
+            ("hub-paired-hardens", json!({"t": "paired", "device": "dev_01JD0000000000000000000015", "member": MEM, "token": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123", "hardens": true})),
+            ("hub-device_challenge", json!({"t": "device_challenge", "nonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"})),
+            ("hub-device_key_kept", json!({"t": "device_key_kept", "key": "0123456789abcdef", "hub_key": "hpk_0123456789abcdef0123"})),
+            ("hub-device_key_kept-refused", json!({"t": "device_key_kept", "error": "that is no device key"})),
             ("hub-secret_intake_reply-spec", json!({"t": "secret_intake_reply", "ok": true, "spec": {"title": "Add a card", "what": "The card for travel bookings",
                 "requester": "Assistant", "name": "TRAVEL_CARD", "secret_kind": "card", "label": "Travel card", "fields": [], "scope": "workspace", "expires_at": 1797712559459u64}})),
             ("hub-secret_intake_reply-kept", json!({"t": "secret_intake_reply", "ok": true, "kept": {"name": "TRAVEL_CARD", "kind": "card", "label": "Travel card",

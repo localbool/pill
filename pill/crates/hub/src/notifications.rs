@@ -1169,6 +1169,7 @@ impl Notifications {
                 if let Ok(device) = DeviceId::parse(&id) {
                     let _held = self.reg_lock.lock().await;
                     let _ = self.keys.remove_device_push(&device);
+                    let _ = self.keys.remove_device_auth(&device);
                     self.focus.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(d, _), _| *d != device);
                 }
             }

@@ -32,6 +32,13 @@ use crate::release_version::ReleaseVersion;
 /// ([`CLIENT_FEATURES`](crate::client::CLIENT_FEATURES)) begins with it.
 pub const FEATURE_PREFIX: &str = "feat:";
 
+/// A browser keeps no bearer token of its hub in `localStorage`: an `HttpOnly`
+/// session cookie on a page the hub serves, and a key that cannot be taken out
+/// of the browser everywhere else. The hub answers `/session/…` and the device
+/// proof frames only where it is offered. The device's token goes on being
+/// taken either way.
+pub const WEB_TOKEN_HARDENING_FEATURE: &str = "web_token_hardening";
+
 /// How far a feature is rolled out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -386,6 +393,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // drawn yet. It moves on once a sandbox's screen can be started, watched
     // and taken over from the app.
     hidden("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // Unsaid, a browser goes on keeping its token as it did, and a hub takes
+    // tokens from every device whatever is said here.
+    hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
 ];
 
 /// The features a hub says, and what it was told that names none.

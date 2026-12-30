@@ -64,6 +64,7 @@ mod collision;
 pub mod cloudcode;
 pub mod codex_security;
 pub mod debounce;
+pub mod device_auth;
 pub mod config;
 pub mod connections;
 pub mod consult;
@@ -862,6 +863,7 @@ impl Hub {
             media_renders: Arc::new(integrations::media_render::MediaRenderRegistry::open(&config.data, clock.now())),
             subscriptions: Arc::new(integrations::subscriptions::Subscriptions::open(&config.data)),
             advertised_features: offered.clone(),
+            device_auth: Arc::new(device_auth::DeviceAuth::new(keys.clone(), record.clone(), offered.iter().any(|said| said.strip_prefix(pill_proto::features::FEATURE_PREFIX) == Some(pill_proto::features::WEB_TOKEN_HARDENING_FEATURE)), places.hub_key())),
             remote_mcp_oauth: Arc::new(remote_mcp_oauth::RemoteMcpOauthRegistry::default()),
             oauth_capture: oauth_capture::Captures::default(),
             pages: pages::Pages::new(config.data.join("pages")),
@@ -1793,7 +1795,7 @@ impl Hub {
                 way.lines.say_again().await;
                 tasks.push(tokio::spawn(way.lines.clone().say_again_as_it_thaws()));
                 let needs = clients::needs(record.clone(), transcripts.clone(), keys.clone(), way.clone(), files.clone(), setup.clone(), usage_store.clone(), config.clients_room);
-                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), i18n_chinese: way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()) };
+                let ids = front::HubIds { hub_key: Some(places.hub_key()), relay_hub_key: places.relay_key(), relay_on: relaying.on_flag(), e2e_key: direct.as_ref().map(|d| d.key()), i18n_chinese: way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE), local_node: local_node_on.clone(), local_link: local_link.clone(), runner_health: Some(runner_health.clone()), device_auth: Some(way.device_auth.clone()) };
                 // An app of another release than this hub's (an update that
                 // put the new app where this hub does not read it) is said.
                 front::warn_app_mismatch(front::app_dir().as_deref(), &config.app_version);

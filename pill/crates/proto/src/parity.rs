@@ -246,6 +246,8 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::ClientFrame, "unregister_push", ClientTransport, "this device takes no more pushes", &[]),
     entry(Surface::ClientFrame, "secret_intake", RawSecret, "a one-use intake link's own form, the secret typed in: no device's line, no agent's", &["secret_intake_link"]),
     entry(Surface::ClientFrame, "pace", ClientTransport, "whether the screen's line is on a slow link now: how the feed gathers and packs what it sends that screen, and which live pictures it holds back at the screen's own word, never what it may send", &[]),
+    entry(Surface::ClientFrame, "device_prove", ClientTransport, "a screen asks for the challenge its own key signs, in place of saying its token: an agent holds no device's key", &[]),
+    entry(Surface::ClientFrame, "device_key_add", AntiSelfForgery, "the public half of a screen's own key, taken only from that screen's own line: nobody else gives a device a way in", &[]),
     entry(Surface::ClientFrame, "unknown", ClientTransport, "a frame from a newer client this hub does not know: ignored, no capability at all", &[]),
     // ------------------------------------------------------ kinds of row
     entry(Surface::RowKind, "integration_session", CoveredAlias, "a metered session as the member's chip and strip show it: a thread asks the integration itself how its own stands", &["integration_exec"]),
@@ -411,6 +413,8 @@ impl ClientFrame {
             ClientFrame::UnregisterPush => "unregister_push",
             ClientFrame::SecretIntake(_) => "secret_intake",
             ClientFrame::Pace(_) => "pace",
+            ClientFrame::DeviceProve => "device_prove",
+            ClientFrame::DeviceKeyAdd(_) => "device_key_add",
             ClientFrame::Unknown => "unknown",
         }
     }
@@ -436,6 +440,8 @@ pub const CLIENT_FRAME_REACH: &[(&str, Reach)] = &[
     ("unregister_push", Reach::Kernel),
     ("secret_intake", Reach::Kernel),
     ("pace", Reach::Kernel),
+    ("device_prove", Reach::Kernel),
+    ("device_key_add", Reach::Kernel),
     ("unknown", Reach::Kernel),
 ];
 
@@ -661,11 +667,12 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 126 exactly: 44 record commands (`HUMAN_ONLY_COMMANDS`), 16
-        // unrecorded commands, 33 app reads, 18 `Wanted` frames, 13 client
-        // frames that are a screen's own transport and 2 kinds of row. An
-        // entry added or dropped changes this, reviewed against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 126, "an entry added to the kernel is reviewed against §2");
+        // 128 exactly: 44 record commands (`HUMAN_ONLY_COMMANDS`), 16
+        // unrecorded commands, 33 app reads, 18 `Wanted` frames, 15 client
+        // frames that are a screen's own transport or its own sign-in and 2
+        // kinds of row. An entry added or dropped changes this, reviewed
+        // against §2.
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 128, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);

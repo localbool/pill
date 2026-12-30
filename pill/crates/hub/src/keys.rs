@@ -183,6 +183,14 @@ pub struct PairedDevice {
     pub paired_at: Millis,
 }
 
+/// A browser's session, as `keys.db` has it ([`crate::device_auth`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceSession {
+    pub device: DeviceId,
+    pub made_at: Millis,
+    pub ends_at: Millis,
+}
+
 pub struct Keys {
     conn: Mutex<Connection>,
     /// The record's nodes and devices, as the hub last read them: a hello
@@ -546,6 +554,11 @@ impl Keys {
                 device_id TEXT PRIMARY KEY, member_id TEXT NOT NULL, provider TEXT NOT NULL, environment TEXT NOT NULL,\
                 topic TEXT, push_key_id TEXT NOT NULL, sealed_token BLOB NOT NULL, sealed_pubkey BLOB NOT NULL,\
                 updated_at INTEGER NOT NULL);\
+             CREATE TABLE IF NOT EXISTS device_key (\
+                device_id TEXT PRIMARY KEY, public_key BLOB NOT NULL, added_at INTEGER NOT NULL);\
+             CREATE TABLE IF NOT EXISTS device_session (\
+                digest TEXT PRIMARY KEY, device_id TEXT NOT NULL, made_at INTEGER NOT NULL, ends_at INTEGER NOT NULL);\
+             CREATE INDEX IF NOT EXISTS device_session_of ON device_session (device_id, made_at);\
              CREATE TABLE IF NOT EXISTS page_auth (\
                 member TEXT NOT NULL, scope TEXT NOT NULL, provider TEXT NOT NULL, kind TEXT NOT NULL, account_label TEXT,\
                 sealed BLOB NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL, expires_at INTEGER,\
@@ -2030,6 +2043,72 @@ impl Keys {
         Ok(gone > 0)
     }
 
+    // ------------------------------------------- a browser's way in, SEC-5C
+
+    /// Keeps the public half of a device's own key
+    /// ([`crate::device_auth`]), in place of any before.
+    pub(crate) fn put_device_key(&self, device: &DeviceId, public_key: &[u8], now: Millis) -> Result<(), String> {
+        self.conn_to_write()?
+            .execute(
+                "INSERT INTO device_key (device_id, public_key, added_at) VALUES (?, ?, ?) \
+                 ON CONFLICT(device_id) DO UPDATE SET public_key = excluded.public_key, added_at = excluded.added_at",
+                params![device.as_str(), public_key, now],
+            )
+            .map(|_| ())
+            .map_err(|err| format!("keys.db: {err}"))
+    }
+
+    pub(crate) fn device_key(&self, device: &DeviceId) -> Result<Option<Vec<u8>>, String> {
+        self.conn().query_row("SELECT public_key FROM device_key WHERE device_id = ?", [device.as_str()], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Keeps a browser's session by its digest alone, never what it is; the
+    /// device's oldest past `most`, and every one that ended, go.
+    pub(crate) fn put_device_session(&self, device: &DeviceId, digest: &str, now: Millis, ends_at: Millis, most: usize) -> Result<(), String> {
+        let mut conn = self.conn_to_write()?;
+        (|| {
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM device_session WHERE ends_at <= ?", [now])?;
+            tx.execute("INSERT INTO device_session (digest, device_id, made_at, ends_at) VALUES (?, ?, ?, ?)", params![digest, device.as_str(), now, ends_at])?;
+            tx.execute(
+                "DELETE FROM device_session WHERE device_id = ?1 AND digest NOT IN \
+                 (SELECT digest FROM device_session WHERE device_id = ?1 ORDER BY made_at DESC, rowid DESC LIMIT ?2)",
+                params![device.as_str(), most as i64],
+            )?;
+            tx.commit()
+        })()
+        .map_err(|err: rusqlite::Error| format!("keys.db: {err}"))
+    }
+
+    /// The session of this digest, unless it ended.
+    pub(crate) fn device_session(&self, digest: &str, now: Millis) -> Result<Option<DeviceSession>, String> {
+        let kept: Option<(String, Millis, Millis)> = self
+            .conn()
+            .query_row("SELECT device_id, made_at, ends_at FROM device_session WHERE digest = ? AND ends_at > ?", params![digest, now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()
+            .map_err(|err| format!("keys.db: {err}"))?;
+        Ok(kept.and_then(|(device, made_at, ends_at)| DeviceId::parse(&device).ok().map(|device| DeviceSession { device, made_at, ends_at })))
+    }
+
+    /// Has a session end at `ends_at`, if it was to last longer.
+    pub(crate) fn end_device_session(&self, digest: &str, ends_at: Millis) -> Result<(), String> {
+        self.conn_to_write()?.execute("UPDATE device_session SET ends_at = min(ends_at, ?) WHERE digest = ?", params![ends_at, digest]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    pub(crate) fn remove_device_session(&self, digest: &str) -> Result<(), String> {
+        self.conn_to_write()?.execute("DELETE FROM device_session WHERE digest = ?", [digest]).map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Lets go of a device's key and sessions: it was revoked. Nothing rests
+    /// on it, as each is checked against the record's own device every time.
+    pub(crate) fn remove_device_auth(&self, device: &DeviceId) -> Result<(), String> {
+        let conn = self.conn_to_write()?;
+        for table in ["device_key", "device_session"] {
+            conn.execute(&format!("DELETE FROM {table} WHERE device_id = ?"), [device.as_str()]).map_err(|err| format!("keys.db: {err}"))?;
+        }
+        Ok(())
+    }
+
     // -------------------------------------------------------- device pushes
 
     /// Keeps a device's push registration: its provider's token and its
@@ -3427,12 +3506,12 @@ mod tests {
         assert_eq!(
             names(&conn, "table"),
             [
-                "appdrop_drop", "device", "device_push", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
+                "appdrop_drop", "device", "device_key", "device_push", "device_session", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
                 "reset_claim", "reset_spend", "secret", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "token",
                 "vault_approved_use", "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
         );
-        assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "reset_claim_of", "secret_history_name", "secret_meta_source"]);
+        assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "device_session_of", "reset_claim_of", "secret_history_name", "secret_meta_source"]);
         let has_expect = |conn: &Connection| -> bool {
             conn.query_row("SELECT count(*) FROM pragma_table_info('reset_claim') WHERE name = 'expect_left'", [], |row| row.get::<_, i64>(0)).unwrap() == 1
         };
@@ -3485,9 +3564,10 @@ mod tests {
         assert_eq!(kept, ("claimed".to_owned(), None));
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
         // `vault_sync_queue`, VP-1's `vault_lock`, `vault_notice_owed` and
-        // `vault_tries`, VA-4H's `vault_approved_use` and AVW-1's
-        // `secret_history` with them.
-        assert_eq!(names(&conn, "table").len(), 21);
+        // `vault_tries`, VA-4H's `vault_approved_use`, AVW-1's
+        // `secret_history` and SEC-5C's `device_key` and `device_session`
+        // with them.
+        assert_eq!(names(&conn, "table").len(), 23);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();

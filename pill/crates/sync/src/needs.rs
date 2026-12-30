@@ -333,6 +333,27 @@ pub trait Devices: Send + Sync + 'static {
     /// of the token: the device keeps it and dials again.
     fn who(&self, token: String) -> Fut<'_, Result<Option<Who>, String>>;
 
+    /// A challenge for one line's device proof
+    /// ([`pill_proto::client::ClientFrame::DeviceProve`]), new each time.
+    /// None: this hub takes none.
+    fn challenge(&self) -> Option<String> {
+        None
+    }
+
+    /// [`Devices::who`], of a device that signed `nonce`, the challenge its
+    /// line was given, rather than say its token.
+    fn who_proved(&self, proof: pill_proto::client::DeviceProof, nonce: String) -> Fut<'_, Result<Option<Who>, String>> {
+        let _ = (proof, nonce);
+        Box::pin(async { Ok(None) })
+    }
+
+    /// The public half of the key `device` proves itself with from now on,
+    /// from a line of its own. A hub that keeps none says so.
+    fn keep_key(&self, device: Option<String>, key: pill_proto::client::DeviceKeyAdd) -> Fut<'_, pill_proto::client::DeviceKeyKept> {
+        let _ = (device, key);
+        Box::pin(async { pill_proto::client::DeviceKeyKept { error: Some("this hub keeps no device keys".into()), ..Default::default() } })
+    }
+
     /// Pairs a device with a pairing link's token: the device, with its own
     /// token, or why not. A hub that pairs none by link says so. A hub that
     /// asks a member first says so through `waits` while the screen waits;

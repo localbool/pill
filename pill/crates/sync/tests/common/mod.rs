@@ -1427,6 +1427,8 @@ pub fn kind_of(frame: &FeedFrame) -> &'static str {
         FeedFrame::Providers(_) => "providers",
         FeedFrame::Paired(_) => "paired",
         FeedFrame::PairWaiting(_) => "pair_waiting",
+        FeedFrame::DeviceChallenge(_) => "device_challenge",
+        FeedFrame::DeviceKeyKept(_) => "device_key_kept",
         FeedFrame::ReadGot(_) => "read_got",
         FeedFrame::UsageDashboard(_) => "usage_dashboard",
         FeedFrame::UsageTick(_) => "usage_tick",
@@ -1788,7 +1790,7 @@ impl Client {
             }
             FeedFrame::Pong(pong) => self.pongs.push(pong.n),
             FeedFrame::Bye(bye) => self.bye = Some(bye.clone()),
-            FeedFrame::SignInLink(_) | FeedFrame::OauthCapture(_) | FeedFrame::Paired(_) | FeedFrame::PairWaiting(_) | FeedFrame::Notify(_) | FeedFrame::NotifyDismiss(_) | FeedFrame::SidebarPageStoreChanged(_) | FeedFrame::ViewContractChanged(_) | FeedFrame::SidebarPageAuthChanged(_) | FeedFrame::SecretIntakeReply(_) | FeedFrame::Unknown => {}
+            FeedFrame::SignInLink(_) | FeedFrame::OauthCapture(_) | FeedFrame::Paired(_) | FeedFrame::PairWaiting(_) | FeedFrame::DeviceChallenge(_) | FeedFrame::DeviceKeyKept(_) | FeedFrame::Notify(_) | FeedFrame::NotifyDismiss(_) | FeedFrame::SidebarPageStoreChanged(_) | FeedFrame::ViewContractChanged(_) | FeedFrame::SidebarPageAuthChanged(_) | FeedFrame::SecretIntakeReply(_) | FeedFrame::Unknown => {}
         }
     }
 

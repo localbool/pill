@@ -564,6 +564,8 @@ pub struct HubIds {
     /// `runner_lag_ms` and `runner_rev_lag`, and a stalled one fails it.
     /// None (a front with no runner beside it): `disabled`.
     pub runner_health: Option<Arc<crate::runner::health::RunnerHealth>>,
+    /// What answers `/session/…` ([`crate::device_auth`]), where there is one.
+    pub device_auth: Option<Arc<crate::device_auth::DeviceAuth>>,
 }
 
 impl HubIds {
@@ -1089,6 +1091,19 @@ impl Front {
             }
             return Ok(());
         }
+        // A browser's session: only this hub's own page is answered, and
+        // nothing here says another origin may read it.
+        if path.starts_with(crate::device_auth::PATH_PREFIX) {
+            if let Some(auth) = &self.ids.device_auth {
+                if let Some(answer) = auth.answer(head).await {
+                    let mut headers = vec![("cache-control", "no-store"), ("referrer-policy", "no-referrer")];
+                    if let Some(cookie) = &answer.cookie {
+                        headers.push(("set-cookie", cookie.as_str()));
+                    }
+                    return write_response(stream, answer.status, "application/json", &headers, answer.body.to_string().as_bytes(), head_only, keep_alive).await;
+                }
+            }
+        }
         let public = PUBLIC_JSON.contains(&path);
         // A browser's preflight before it reads `/pill.json` (or
         // `/healthz`, `/whats-new.json`) from another origin. A plain `fetch` sends
@@ -1587,7 +1602,7 @@ mod tests {
 
     #[tokio::test]
     async fn pill_json_says_which_hub_this_is_by_its_public_keys_alone() {
-        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None };
+        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None, device_auth: None };
         let relay_on = ids.relay_on.clone();
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let (head, body) = asked(&front, &get("GET", "/pill.json")).await;
