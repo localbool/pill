@@ -68,7 +68,7 @@ export function VaultUnlockForm(props: {
   const [busy, setBusy] = createSignal<"" | "unlock" | "deny">("");
   const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
-  /** The tries left as the hub's last answer told them: undefined before any, null where it told none. */
+  /** The tries left as the hub's last answer told them: undefined before any, null where it told none or was lost. */
   const [left, setLeft] = createSignal<number | null | undefined>(undefined);
   const tries = () => triesLeft(left(), props.spec.attempts_remaining);
   const save = () => isCardSaveUnlock(props.spec);
@@ -93,15 +93,16 @@ export function VaultUnlockForm(props: {
       if (gone) return;
       setBusy("");
       if (!(e instanceof SecretIntakeError) || !e.refused) {
-        // It may have gone, its answer alone lost: said as neither.
+        // It may have gone, its answer alone lost: said as neither. The hub may have counted it, so no number is right.
+        setLeft(null);
         return void setWhy(say("noAnswer"));
       }
       const no = vaultRefusal(e.message);
       const again = e.spec;
-      // Good no more, or never here: said in the form's place. Told to wait, the link is as good as it was.
-      if (no.why !== "wait" && (!again || no.why === "changed" || no.why === "app")) return props.onOver(no.words ? { word: no.words } : /expired/i.test(e.message) ? { over: "expired" } : { word: say("fault.refused") });
+      // Good no more, or never here: said in the form's place. Told to wait, or not read, the link is as good as it was.
+      if (no.why !== "wait" && no.why !== "unread" && (!again || no.why === "changed" || no.why === "app")) return props.onOver(no.words ? { word: no.words } : /expired/i.test(e.message) ? { over: "expired" } : { word: say("fault.refused") });
       if (again) setLeft(again.attempts_remaining ?? null);
-      setWhy(no.words || say("unlock.not"));
+      setWhy(no.words || say(no.why === "unread" ? "unlock.notRead" : "unlock.not"));
       proof?.focus();
     }
   };
