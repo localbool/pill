@@ -597,7 +597,7 @@ test("7. the vouch asked for after an excused leave: held while the app is put a
     a.say("beforeunload");
     out.once = [a.w.excuses(), a.w.excuses()];
     a.run(20000);
-    out.answering = { asks: a.asks, ends: a.ends };
+    out.answering = { asks: a.asks, ends: [...a.ends] };
     a.say("pagehide");
     out.away = a.pending();
     a.run(60000);
