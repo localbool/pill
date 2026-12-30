@@ -255,6 +255,119 @@ fn a_denied_payment_link_did_not_cancel_is_told_in_the_inbox_until_it_is_over() 
     assert!(not_cancelled_notices(&w)[0].past);
 }
 
+/// The step a denied ask is told while its cancel is not confirmed.
+fn unconfirmed(kind: &str) -> SpendNextAction {
+    SpendNextAction { kind: kind.into(), display_message: None, action_url: None, resolution: Some(SPEND_CANCEL_UNCONFIRMED.into()) }
+}
+
+/// The notices of payments not confirmed as cancelled, past ones too.
+fn unconfirmed_notices(w: &World) -> Vec<Notice> {
+    w.store.all::<Notice>().unwrap().into_iter().filter(|n| n.key.as_deref().is_some_and(|k| k.starts_with(SPEND_CANCEL_UNCONFIRMED_NOTICE))).collect()
+}
+
+/// A payment Link had let through before the member's no, with no word from
+/// Link that it is cancelled, is told in the Inbox once: the member's alone to
+/// put away, taken back once the request ends, and giving way to the notice
+/// that it was not cancelled, which it never follows. One that only waited
+/// when they said no is told of nowhere.
+#[test]
+fn a_denied_payment_link_had_approved_and_did_not_say_is_cancelled_is_told_in_the_inbox() {
+    let mut w = World::new();
+    let assistant = owners_assistant(&mut w);
+    let project = w.project("Launch");
+    let thread = w.thread(Some(&project), "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    let held = SpendNextAction { resolution: Some("create_new_spend_request".into()), ..unconfirmed("terms_changed") };
+    w.hub(status(&ask, "requires_action", Some(held.clone()))).unwrap();
+    // Not denied yet: the ask itself is in the Inbox.
+    w.hub(status(&ask, "requires_action", Some(unconfirmed("terms_changed")))).unwrap();
+    assert!(unconfirmed_notices(&w).is_empty());
+    w.hub(status(&ask, "requires_action", Some(held.clone()))).unwrap();
+    member_says(&mut w, &ask, AnswerValue::No);
+    // Held still, with no word of a cancel tried.
+    w.hub(status(&ask, "requires_action", Some(SpendNextAction { display_message: Some("Held.".into()), ..held }))).unwrap();
+    assert!(unconfirmed_notices(&w).is_empty());
+
+    w.hub(status(&ask, "requires_action", Some(unconfirmed("terms_changed")))).unwrap();
+    let [notice] = &unconfirmed_notices(&w)[..] else { panic!("one notice") };
+    assert!(notice.from.is_hub() && notice.for_member && !notice.past, "{notice:?}");
+    assert_eq!((notice.thread.as_ref(), notice.project.as_ref()), (Some(&thread), Some(&project)));
+    assert_eq!(
+        plain_markdown::plain_body(&notice.text),
+        "Cancellation not confirmed in Link\n25.00 USD requested for Example Shop. You denied it, but Link approved a payment. Check the payment in Link."
+    );
+    assert_eq!(notice.links.iter().map(|l| (l.url.as_str(), l.title.as_str())).collect::<Vec<_>>(), [("https://app.link.com/approve/lsrq_001", "Open in Link")]);
+    assert!(not_cancelled_notices(&w).is_empty());
+    let refused = w.refused(World::agent(&assistant), Command::NoticeDismiss(NoticeDismiss { notice: notice.id.clone() }));
+    assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("the member's alone to dismiss")), "{refused:?}");
+
+    // Known now not to be cancelled: that notice takes its place, and is not
+    // followed by another of this one.
+    w.hub(status(&ask, "requires_action", Some(SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() }))).unwrap();
+    assert_eq!((unconfirmed_notices(&w).iter().map(|n| n.past).collect::<Vec<_>>(), not_cancelled_notices(&w).iter().map(|n| n.past).collect::<Vec<_>>()), (vec![true], vec![false]));
+    w.hub(status(&ask, "requires_action", Some(unconfirmed("terms_changed")))).unwrap();
+    assert_eq!((unconfirmed_notices(&w).len(), not_cancelled_notices(&w).len()), (1, 1));
+    w.hub(status(&ask, "canceled", None)).unwrap();
+    assert!(unconfirmed_notices(&w).iter().chain(&not_cancelled_notices(&w)).all(|n| n.past));
+
+    // Dismissed: never posted again. Ended at Link: taken back.
+    for dismissed in [true, false] {
+        let mut w = World::new();
+        let thread = w.thread(None, "Buy");
+        let ask = spend_ask(&mut w, &thread);
+        member_says(&mut w, &ask, AnswerValue::No);
+        w.hub(status(&ask, "requires_action", Some(unconfirmed("amount_unreadable")))).unwrap();
+        let notice = unconfirmed_notices(&w).remove(0).id;
+        if dismissed {
+            w.ok(w.member(), Command::NoticeDismiss(NoticeDismiss { notice }));
+            w.hub(status(&ask, "requires_action", Some(unconfirmed("currency_unreadable")))).unwrap();
+        }
+        let over = w.hub(status(&ask, "canceled", None)).unwrap();
+        assert_eq!(over.events.iter().any(|e| e.kind == EventKind::NoticeWithdrawn), !dismissed);
+        assert_eq!(unconfirmed_notices(&w).iter().map(|n| n.past).collect::<Vec<_>>(), [true]);
+    }
+
+    // It only waited when they said no: kept on the ask, and told nowhere.
+    let mut w = World::new();
+    let thread = w.thread(None, "Buy");
+    let ask = spend_ask(&mut w, &thread);
+    member_says(&mut w, &ask, AnswerValue::No);
+    w.hub(status(&ask, "pending_approval", Some(unconfirmed(SPEND_CANCEL_UNCONFIRMED)))).unwrap();
+    assert!(unconfirmed_notices(&w).is_empty() && not_cancelled_notices(&w).is_empty());
+    let PartSpec::Spend { next_action, .. } = &w.ask(&ask).parts[0].spec else { panic!("a spend") };
+    assert_eq!(next_action.as_ref().map(|next| next.kind.as_str()), Some(SPEND_CANCEL_UNCONFIRMED));
+}
+
+/// A no in words is a no, as the hub takes it: the payment Link let through
+/// is told in the Inbox, not known to be cancelled or known not to be, and is
+/// still told once Link says it is approved. A yes in Inbox is told of nowhere.
+#[test]
+fn a_payment_denied_in_words_is_told_in_the_inbox_as_any_other_no() {
+    let not_cancelled = || SpendNextAction { kind: SPEND_NOT_CANCELLED.into(), ..Default::default() };
+    let answered = |value: AnswerValue| {
+        let mut w = World::new();
+        let thread = w.thread(None, "Buy");
+        let ask = spend_ask(&mut w, &thread);
+        member_says(&mut w, &ask, value);
+        (w, ask)
+    };
+    let (mut w, ask) = answered(AnswerValue::Text { text: "Use the other card".into() });
+    w.hub(status(&ask, "requires_action", Some(unconfirmed("terms_changed")))).unwrap();
+    assert_eq!(unconfirmed_notices(&w).iter().map(|n| n.past).collect::<Vec<_>>(), [false]);
+    w.hub(status(&ask, "requires_action", Some(not_cancelled()))).unwrap();
+    assert_eq!((unconfirmed_notices(&w)[0].past, not_cancelled_notices(&w).iter().map(|n| n.past).collect::<Vec<_>>()), (true, vec![false]));
+    w.hub(status(&ask, "approved", None)).unwrap();
+    assert!(!not_cancelled_notices(&w)[0].past, "it was not cancelled");
+    w.hub(status(&ask, "canceled", None)).unwrap();
+    assert!(not_cancelled_notices(&w)[0].past);
+
+    let (mut w, ask) = answered(AnswerValue::Yes);
+    for next in [unconfirmed("terms_changed"), not_cancelled()] {
+        w.hub(status(&ask, "requires_action", Some(next))).unwrap();
+    }
+    assert!(unconfirmed_notices(&w).is_empty() && not_cancelled_notices(&w).is_empty());
+}
+
 fn take_back(ask: &AskId) -> Command {
     Command::AskTakeBack(AskTakeBack { ask: ask.clone(), part: "p1".into() })
 }
@@ -362,7 +475,7 @@ fn a_notice_of_a_payment_not_cancelled_is_put_away_by_the_member_or_its_end_alon
         supersede,
     ] {
         let refused = w.refused(World::agent(&assistant), command);
-        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("a denied payment was not cancelled is the member's alone to dismiss")), "{refused:?}");
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("a denied payment was not cancelled, or not confirmed to be, is the member's alone to dismiss")), "{refused:?}");
     }
     assert!(!past(&w, &first) && !past(&w, &second));
 

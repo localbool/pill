@@ -28,7 +28,7 @@ import { expectRev } from "./expect";
 import { release } from "./held";
 import { ANSWER_EARLIER, isInactiveRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive } from "./AskCard";
-import { CANCEL_UNCONFIRMED, HELD_WORD, actionWord, amountWords, answeredStatus, checkedWord, countdown, heldYes, howOften, readLinkSpend, resumesChip, settled, spendHeading, statusWord } from "./spendApproval";
+import { HELD_WORD, actionWord, amountWords, answeredStatus, approvedInLink, checkedWord, countdown, heldWord, heldYes, howOften, readSpendPart, resumesChip, settled, spendHeading, statusWord, stillUnconfirmed, uncancelled } from "./spendApproval";
 import { useParked } from "../thread/parked";
 import "../design/stripe-link.css";
 import { t } from "../i18n/t";
@@ -63,7 +63,7 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   const id = `spa-${++drawn}`;
   const askId = () => str(props.ask.id);
   const pid = () => str(props.part.id);
-  const x = createMemo(() => readLinkSpend(props.part.spec));
+  const x = createMemo(() => readSpendPart(props.part));
   const answer = () => props.part.answer as Row | undefined;
   /** What a check said last, until the row itself moves on. */
   const [checked, setChecked] = createSignal("");
@@ -71,9 +71,9 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
   /** Approved in Link and held here: its page is only looked at, and no clock runs on it. */
   const held = () => !answer() && heldYes({ status: status(), next: x().next });
   const word = () => (held() ? { word: HELD_WORD(), fault: false } : statusWord(status()));
-  /** The step above the actions: one Link waits on, or why its yes is held. A held one's stays after a no, till the hub hears
-   *  that Link cancelled it: the payment may still go through. */
-  const step = () => ((answer() ? heldYes(x()) : !settled(status())) ? x().next : null);
+  /** The step above the actions: one Link waits on, or why its yes is held. After a no it says that Link did not cancel the
+   *  request, or has not said, till the hub hears that it did: the payment may still go through. */
+  const step = () => ((answer() ? uncancelled(x()) : !settled(status())) ? x().next : null);
 
   // The clock: once a second, only while it is open, unsettled and has an end.
   // Written in the effect below as it starts ticking (as `AskCard`'s clock is), so its first second is never stale.
@@ -110,9 +110,9 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     if (st) setChecked(st);
     // Answered, the ask is read from the hub's record, which an older hub never says has moved.
     if (answer()) askMoved(askId());
+    const done = a.output.settled !== false;
     // One still not known to be cancelled is said to be just that: Link may not have been reached at all.
-    if (!answer()) toast(checkedWord(st, a.output.settled !== false));
-    else toast(a.output.settled === false && unconfirmed() ? t("inbox.notConfirmedYet") : t("asks.link.checked"));
+    toast(!answer() ? checkedWord(st, done) : stillUnconfirmed(done, x().next) ? t("inbox.notConfirmedYet") : t("asks.link.checked"));
   };
 
   /** Deny: the one answer given here, in one `ask.answer` of its own. */
@@ -147,13 +147,10 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
 
   /** Answered no, and Link not known to have cancelled it: what is left is to look at it there, and to check again. Never
    *  another answer. */
-  const unsettled = () => !!answer() && !!props.checks && heldYes(x());
-  /** That one where Link did not say: a check takes the no there again, so it leads, and never the page the spend could still be
-   *  approved on. */
-  const unconfirmed = () => x().next?.kind === CANCEL_UNCONFIRMED;
+  const unsettled = () => !!answer() && !!props.checks && uncancelled(x());
   /** As wide while it checks, the spinner over its words' own place, so nothing beside it moves under a pointer. */
-  const CheckStatus = (p: { pri?: boolean }) => (
-    <Btn kind={p.pri ? "pri" : undefined} aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
+  const CheckStatus = () => (
+    <Btn aria-busy={busy() === "check" ? "true" : undefined} disabled={busy() !== ""} onClick={() => void check()}>
       <span class="spa-check">
         <span class={{ "spa-check-w": true, going: busy() === "check" }}>{t("asks.link.check")}</span>
         <Show when={busy() === "check"}>
@@ -215,11 +212,11 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
       </dl>
       <Show when={step()}>
         {(n) => (
-          <div class="spa-step" role="group" aria-label={heldYes(x()) ? HELD_WORD() : t("asks.link.verification")}>
+          <div class="spa-step" role="group" aria-label={uncancelled(x()) ? HELD_WORD() : t("asks.link.verification")}>
             <div class="spa-step-h">
-              <Ic i={heldYes(x()) ? "i-warn" : "i-shield"} class="ic s" />
+              <Ic i={uncancelled(x()) ? "i-warn" : "i-shield"} class="ic s" />
               <Show
-                when={heldYes(x())}
+                when={uncancelled(x())}
                 fallback={
                   <>
                     <Chip>{actionWord(n().kind)}</Chip>
@@ -227,14 +224,14 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
                   </>
                 }
               >
-                <Show when={n().kind !== CANCEL_UNCONFIRMED}>
+                <Show when={approvedInLink(x())}>
                   <Chip>{t("asks.link.approvedIn")}</Chip>
                 </Show>
-                <Chip class={n().kind === "not_cancelled" ? "slink-fault" : undefined}>{actionWord(n().kind)}</Chip>
+                <Chip class={n().unconfirmed || n().kind === "not_cancelled" ? "slink-fault" : undefined}>{heldWord(n())}</Chip>
               </Show>
             </div>
-            {/* Not cancelled, or not known to be: the heading, and Open in Link or Check status, say what to do already. */}
-            <Show when={n().message && n().kind !== "not_cancelled" && n().kind !== CANCEL_UNCONFIRMED}>
+            {/* Not cancelled: the heading and Open in Link say what to do already. */}
+            <Show when={n().message && n().kind !== "not_cancelled"}>
               <p class="spa-step-m">{n().message}</p>
             </Show>
             <Show when={props.live && n().url}>
@@ -252,18 +249,13 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
         fallback={
           <Show when={unsettled()}>
             <div class="spa-acts">
-              <Show when={x().approvalUrl && !unconfirmed()}>
+              <Show when={approvedInLink(x()) && x().approvalUrl}>
                 <Btn kind="pri" icon="i-open" onClick={() => open(x().approvalUrl)}>
                   {t("asks.link.open")}
                 </Btn>
               </Show>
-              {/* The one button in both, wherever it stands, so it keeps the focus when what Link did is heard. */}
-              <CheckStatus pri={unconfirmed()} />
-              <Show when={x().approvalUrl && unconfirmed()}>
-                <Btn icon="i-open" onClick={() => open(x().approvalUrl)}>
-                  {t("asks.link.open")}
-                </Btn>
-              </Show>
+              {/* The one button in both, so it keeps the focus when what Link did is heard. */}
+              <CheckStatus />
             </div>
           </Show>
         }

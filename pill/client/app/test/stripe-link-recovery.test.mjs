@@ -7,8 +7,8 @@
 //
 // No Link account is ever reached. In the first, the first check is the hub's own (no machine keeps the account, so it is
 // refused); what the later two say, and what the record then says of the ask, is stood in on the sync worker's line. In
-// the second nothing is stood in: the hub's demo seat says what became of the payment, and the record, the line and the
-// page do the rest.
+// the others nothing is stood in: the hub says by itself that it could not ask Link to cancel one, its demo seat says what
+// became of the payment after, and the record, the line and the page do the rest.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -70,7 +70,7 @@ function raised(hub, thread, title, request, kind) {
  *  comes after what the test does. */
 async function notHeard(hub, ask) {
   const until = Date.now() + 30_000;
-  while (rows(hub, "ask").find((a) => a.id === ask)?.parts[0].spec.next_action?.kind !== "cancel_unconfirmed") {
+  while (rows(hub, "ask").find((a) => a.id === ask)?.parts[0].spec.next_action?.resolution !== "cancel_unconfirmed") {
     assert.ok(Date.now() < until, "the hub said that Link did not confirm it");
     await new Promise((done) => setTimeout(done, 200));
   }
@@ -140,58 +140,67 @@ for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]
   });
 }
 
-// One whose cancel Link did not confirm: a check may finish the no, so that is the filled button, and Link's page, where it
-// could still be approved, the quiet one. In Dark on a desktop and in Light on a phone.
-for (const [view, width, height, mode] of [["desktop, Dark", 1440, 900, "ink"], ["phone, Light", 390, 844, "paper"]]) {
-  test(`a denied spend whose cancel is not confirmed is checked again first, and says so while it is not (${view})`, { timeout: 240_000 }, async (t) => {
+// One whose cancel Link did not confirm. Link had approved it, in Dark on a desktop: its page is the filled button, and a
+// check the quiet one. It only waited, in Light on a phone, as a hub kept it that did not tell the two apart: Link's page,
+// where it could still be approved, is not opened from here at all.
+for (const [view, width, height, mode, kind, shown] of [["desktop, Dark", 1440, 900, "ink", "terms_changed", ["Open in Link*", "Check status"]], ["phone, Light", 390, 844, "paper", "cancel_unconfirmed", ["Check status"]]]) {
+  test(`a denied spend whose cancel is not confirmed is checked again in place, and says so while it is not (${view})`, { timeout: 240_000 }, async (t) => {
     const app = await openApp({ width, height, plugins: true, signal: t.signal });
     try {
       const hub = app.hub;
       cmd(hub, "thread.create", { project: app.world.projects[0], title: "Book the lunch" });
       const thread = rows(hub, "thread").find((t) => t.title === "Book the lunch").id;
-      const ask = raised(hub, thread, "Pay 140.00 USD to Corner Catering", REQUEST, "cancel_unconfirmed");
+      const ask = raised(hub, thread, "Pay 140.00 USD to Corner Catering", REQUEST, kind);
       cmd(hub, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+      await notHeard(hub, ask);
       await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LINK_STUB });
       await app.send("Page.navigate", { url: "about:blank" });
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/inbox/${ask}` });
       const spa = `document.querySelector('.main.akv .spa[data-request-id="${REQUEST}"]')`;
       await app.until(`!!${spa}?.querySelector('.spa-acts .u-btn') && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
       const buttons = () => app.run(`[...${spa}.querySelectorAll('.spa-acts .u-btn')].map((b) => b.textContent.trim() + (b.classList.contains('pri') ? '*' : ''))`);
-      assert.deepEqual(await buttons(), ["Check status*", "Open in Link"]);
-      const press = () => app.run(`(() => { const b = ${spa}.querySelector('.spa-acts .u-btn.pri'); if (b.disabled) return false; b.click(); return true; })()`);
+      assert.deepEqual(await buttons(), shown);
+      // The check is the last of them.
+      const press = () => app.run(`(() => { const b = [...${spa}.querySelectorAll('.spa-acts .u-btn')].at(-1); if (b.disabled) return false; b.click(); return true; })()`);
       const toasts = () => app.run(`[...document.querySelectorAll('.u-toast-card')].map((t) => t.textContent)`);
       const says = (words) => `[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes(${J(words)}))`;
 
-      // While it checks: the spinner is seen on the filled button, and neither button moves or changes its width.
+      // While it checks: the spinner is seen on its button, and on a filled one too, and no button moves or changes its width.
       const places = () => app.run(`[...${spa}.querySelectorAll('.spa-acts .u-btn')].map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.width]; })`);
       const before = await places();
       await app.run(`(globalThis.__link = { waits: true }, true)`);
       assert.ok(await press());
-      await app.until(`!!${spa}.querySelector('.u-btn.pri[aria-busy="true"] .u-spin') && !!globalThis.__answer`, 15_000);
+      await app.until(`!!${spa}.querySelector('.u-btn[aria-busy="true"] .u-spin') && !!globalThis.__answer`, 15_000);
       assert.deepEqual(await places(), before, "nothing moves under the pointer");
-      const drawn = await app.run(`(() => {
-        const b = ${spa}.querySelector('.u-btn.pri'), s = b.querySelector('.u-spin'), i = s.querySelector('i');
+      const look = (filled) => app.run(`(() => {
+        const b = ${spa}.querySelector('.u-btn[aria-busy="true"]'), s = b.querySelector('.u-spin'), i = s.querySelector('i');
+        b.classList.toggle('pri', ${filled});
         const [at, over] = [b.getBoundingClientRect(), s.getBoundingClientRect()];
-        return {
+        const drawn = {
           ink: getComputedStyle(i).borderTopColor, words: getComputedStyle(b).color, fill: getComputedStyle(b).backgroundColor,
           said: getComputedStyle(b.querySelector('.spa-check-w')).visibility,
           off: Math.abs(at.left + at.width / 2 - over.left - over.width / 2),
         };
+        b.classList.remove('pri');
+        return drawn;
       })()`);
-      assert.notEqual(drawn.ink, drawn.fill, "the spinner is not the button's own fill");
-      assert.equal(drawn.ink, drawn.words, "it is in the button's ink");
-      assert.equal(drawn.said, "hidden", "in place of its words");
-      assert.ok(drawn.off < 1, `in the middle of the button: ${drawn.off}`);
+      for (const filled of [false, true]) {
+        const drawn = await look(filled);
+        assert.notEqual(drawn.ink, drawn.fill, `filled ${filled}: the spinner is not the button's own fill`);
+        assert.equal(drawn.ink, drawn.words, `filled ${filled}: it is in the button's ink`);
+        assert.equal(drawn.said, "hidden", "in place of its words");
+        assert.ok(drawn.off < 1, `in the middle of the button: ${drawn.off}`);
+      }
 
       // Link still did not say: never told that it was checked.
       await app.run(`(globalThis.__answer(), true)`);
       await app.until(says("Not confirmed yet"), 15_000);
       assert.equal((await toasts()).some((words) => words.includes("Checked")), false, "nobody could check it");
-      assert.deepEqual(await buttons(), ["Check status*", "Open in Link"]);
+      assert.deepEqual(await buttons(), shown);
 
       // Cancelled there now.
       await app.run(`(globalThis.__link = { over: true }, true)`);
-      await app.until(`!${spa}.querySelector('.u-btn.pri').disabled`, 15_000);
+      await app.until(`![...${spa}.querySelectorAll('.spa-acts .u-btn')].at(-1).disabled`, 15_000);
       assert.ok(await press());
       await app.until(says("Checked"), 15_000);
       await app.until(`!!${spa} && !${spa}.querySelector('button')`, 15_000);
@@ -226,23 +235,21 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     await app.until(`!!${spa}`, 30_000);
     assert.equal(await heading(), "Approve this spend in Link");
 
-    // Denied on another device. The hub takes it to Link and does not hear from it: the page says that alone, to look at there and
-    // to check again, and nothing is told in the Inbox.
+    // Denied on another device. No machine here keeps the account, so the hub cannot ask Link to cancel it, and says so by
+    // itself. It only waited there: there is nothing to look at in Link, and no notice.
     cmd(hub, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
     await notHeard(hub, ask);
     await app.until(`/Denied.*Cancellation not confirmed/s.test(${spa}?.textContent ?? '')`, 30_000);
-    assert.equal(await heading(), "Check this spend in Link");
+    assert.equal(await heading(), "Spend in Link", "never sent to Link, where it could still be approved");
     assert.deepEqual(await app.run(`[...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim())`), ["Denied", "Cancellation not confirmed"], "never that Link approved it");
     const buttons = () => app.run(`[...${spa}.querySelectorAll('button')].map((b) => b.textContent.trim() + (b.classList.contains('pri') ? '*' : ''))`);
-    assert.deepEqual(await buttons(), ["Check status*", "Open in Link"], "a check can finish the no; Link's page could still approve it");
-    await app.run(`(globalThis.__check = ${spa}.querySelector('.u-btn.pri'), globalThis.__check.focus(), true)`);
-    assert.deepEqual(notices(), []);
+    assert.deepEqual(await buttons(), ["Check status"]);
+    await app.run(`(globalThis.__check = ${spa}.querySelector('.spa-acts .u-btn'), globalThis.__check.focus(), true)`);
+    assert.deepEqual(rows(hub, "notice").filter((n) => n.key?.endsWith(`:${ask}`)), []);
     const color = (words) => app.run(`(() => { const chip = [...${spa}.querySelectorAll('.u-chip')].find((c) => c.textContent.trim() === ${J(words)}); const p = document.createElement('i'); p.style.color = 'var(--u-fault)'; chip.append(p); const said = [getComputedStyle(chip).color, getComputedStyle(p).color]; p.remove(); return said; })()`);
-    // Not known is no fault, and the member's no is none either: neither word is red.
-    for (const words of ["Denied", "Cancellation not confirmed"]) {
-      const [said, fault] = await color(words);
-      assert.notEqual(said, fault, `${words}: red is a fault's alone`);
-    }
+    const [unconfirmed, loud] = await color("Cancellation not confirmed");
+    assert.equal(unconfirmed, loud, "a fault's word is red");
+    assert.notEqual((await color("Denied"))[0], loud, "the member's no is quiet beside it");
 
     // Link let it through: the page says so, nothing pressed and nothing loaded again.
     assert.throws(() => became("approved"), "and never that it was paid for");
@@ -286,6 +293,67 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     assert.deepEqual(notices().map((n) => n.past), [true]);
     await app.run(`__pill.go({ project: null, screen: { kind: "needs" } })`);
     await app.until(`!!document.querySelector('.main.akn') && !${row}`, 15_000);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a denied spend whose cancel Link has not confirmed is checked again, and the Inbox says one it had approved", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ width: 390, height: 844, plugins: true, signal: t.signal });
+  try {
+    const hub = app.hub;
+    const project = app.world.projects[0];
+    const seat = (name, args) => execFileSync(HUB, ["cmd", name, J(args), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    cmd(hub, "thread.create", { project, title: "Rent the van" });
+    const thread = rows(hub, "thread").find((t) => t.title === "Rent the van").id;
+    // A check after a no is answered as the hub does where Link gave no word.
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LINK_STUB });
+    await app.send("Page.navigate", { url: "about:blank" });
+    await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/` });
+    await app.until(`typeof __pill !== 'undefined' && !!document.querySelector('.col')`, 30_000);
+    await app.run(`(globalThis.__link = {}, true)`);
+    const HOLD = { kind: "terms_changed", display_message: "Link approved 95.00 USD. Check the payment in Link before making a new request." };
+    // Over at Link, told as the hub does: of one that only waited, by their own no alone.
+    for (const [request, vendor, held, buttons, words, over, last] of [
+      ["lsrq_9WaitedExample", "Northwind Rentals", false, ["Check status"], ["Denied", "Cancellation not confirmed"], "denied", "Denied"],
+      ["lsrq_9ApprovedExample", "Lakeside Print", true, ["Open in Link", "Check status"], ["Denied", "Approved in Link", "Cancellation not confirmed"], "canceled", "Cancelled"],
+    ]) {
+      const title = `Pay 86.00 USD to ${vendor}`;
+      const url = `https://app.link.com/spend-requests/${request}`;
+      const spec = { id: "spend", kind: "spend", vendor, item: "For the booth", amount: 8600, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: url, spend_request_id: request, approval_status: held ? "requires_action" : "pending_approval", ...(held ? { next_action: HOLD } : {}) };
+      seat("ask.raise", { thread, title, context: "This thread asked to pay with Stripe Link.", parts: [spec], blocking: false });
+      const ask = rows(hub, "ask").find((a) => a.title === title).id;
+      const notices = () => rows(hub, "notice").filter((n) => n.key === `spend-cancel-unconfirmed:${ask}`);
+      await app.run(`(location.hash = ${J(`#/inbox/${ask}`)}, true)`);
+      const spa = `document.querySelector('.spa[data-request-id="${request}"]')`;
+      const drawn = () => app.run(`[[...${spa}.querySelectorAll('button')].map((b) => b.textContent.trim()), [...${spa}.querySelectorAll('.u-chip')].map((c) => c.textContent.trim()), [...${spa}.querySelectorAll('.slink-fault')].map((c) => c.textContent.trim())]`);
+      await app.until(`!!${spa}`, 30_000);
+      cmd(hub, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
+      // No machine here keeps the account: the hub cannot ask Link, and says so by itself.
+      await app.until(`/Denied.*Cancellation not confirmed/s.test(${spa}?.textContent ?? '')`, 30_000);
+      assert.deepEqual(await drawn(), [buttons, words, ["Cancellation not confirmed"]], vendor);
+      assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth + 1`), true, "nothing wider than the phone");
+      assert.deepEqual(notices().map((n) => [n.for_member, n.past ?? false, n.links[0].url]), held ? [[true, false, url]] : []);
+      if (held) assert.match(notices()[0].text, /^Cancellation not confirmed in Link\n\n86\.00 USD requested for Lakeside Print\. You denied it, but Link approved a payment\. Check the payment in Link\.$/);
+
+      assert.equal(await app.run(`${spa}.querySelector('.spa-step-m')?.textContent.trim() ?? ''`), held ? "Link approved 95.00 USD." : "", "what Link approved, and nothing of a new request");
+      if (!held) {
+        const toasts = () => app.run(`[...document.querySelectorAll('.u-toast-card')].map((t) => t.textContent)`);
+        assert.ok(await app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Check status'); b?.click(); return !!b; })()`));
+        await app.until(`[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes('Not confirmed'))`, 15_000);
+        assert.ok(!(await toasts()).some((words) => words.includes("Checked")), "never said to be checked where Link gave no word");
+        assert.deepEqual(await drawn(), [buttons, words, ["Cancellation not confirmed"]], "as it was");
+      }
+
+      seat("hub.ask_spend_status", { ask, spend_request_id: request, approval_status: over });
+      await app.until(`!!${spa} && !${spa}.querySelector('button') && !${spa}.querySelector('.spa-step')`, 15_000);
+      assert.deepEqual((await drawn())[1], [last]);
+      if (last === "Denied") {
+        const red = await app.run(`(() => { const chip = ${spa}.querySelector('.spa-amount .u-chip'); const p = document.createElement('i'); p.style.color = 'var(--u-fault)'; chip.append(p); const said = [getComputedStyle(chip).color, getComputedStyle(p).color]; p.remove(); return said; })()`);
+        assert.equal(red[0], red[1], "alone, their no is the fault's red");
+      }
+      assert.deepEqual(notices().map((n) => n.past), held ? [true] : []);
+    }
   } finally {
     await app.close();
   }

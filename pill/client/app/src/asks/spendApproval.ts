@@ -42,7 +42,12 @@ export interface NextAction {
   url: string | null;
   /** It goes on by itself once done (`Auto-resumes`), or the agent must ask again (`New request required`). */
   resumes: boolean;
+  /** The member said no, and Link has not said whether the request was cancelled. */
+  unconfirmed: boolean;
 }
+
+/** The hub's own word for that (`SPEND_CANCEL_UNCONFIRMED`): how the step ends, and its kind where it has no other. */
+const CANCEL_UNCONFIRMED = "cancel_unconfirmed";
 
 /** A Link spend part's facts, read defensively. */
 export interface LinkSpend {
@@ -76,6 +81,7 @@ export function readNext(raw: unknown): NextAction | null {
     message: clean(r.display_message, 300),
     url: httpsOnly(r.action_url),
     resumes: resumesAfter(s(r.resolution)),
+    unconfirmed: s(r.resolution) === CANCEL_UNCONFIRMED,
   };
 }
 
@@ -107,6 +113,26 @@ export function readLinkSpend(spec: unknown): LinkSpend {
     status: s(x.approval_status).trim().toLowerCase(),
     next: readNext(x.next_action),
   };
+}
+
+/** Whether the member denied a Link spend, as the hub takes it (`stripe_link.rs` `Standing::denied`): any answer of theirs but
+ *  a yes, so one in words too; never the provider's own. */
+const memberDenied = (part: unknown): boolean => {
+  const answer = o(part).answer;
+  return !!answer && s(o(o(answer).value).kind) !== "yes" && s(o(answer).through) !== "payment_provider";
+};
+
+/** A part's Link spend, as its card says it. That a cancel is not confirmed is said of one the member denied alone: on any
+ *  other the hub never says so, and it is not taken for that. */
+export function readSpendPart(part: unknown): LinkSpend {
+  const x = readLinkSpend(o(part).spec);
+  if (!x.next) return x;
+  if (memberDenied(part)) {
+    // Kept by a hub of before one Link let through was told apart: it said this same status and words of any, so of this
+    // one it is only known that it waited.
+    return x.next.kind === CANCEL_UNCONFIRMED && !x.next.unconfirmed ? { ...x, status: "pending_approval", next: { ...x.next, message: "", unconfirmed: true } } : x;
+  }
+  return { ...x, next: x.next.kind === CANCEL_UNCONFIRMED ? null : { ...x.next, unconfirmed: false } };
 }
 
 /** What a Link spend is for, in the words given with its request. None where none were: the hub then names the request by
@@ -155,17 +181,20 @@ export function statusWord(status: string): { word: string; fault: boolean } {
   return { word: w, fault: status === "denied" || status === "expired" || status === "failed" };
 }
 
-/** The step of one the member said no to that Link was not heard to cancel, its machine away say (`stripe_link.rs`): whether
- *  Link approved it is not known either. */
-export const CANCEL_UNCONFIRMED = "cancel_unconfirmed";
+/** Why a yes from Link is none here, in the hub's own words (`stripe_link.rs`): its currency or its amount could not be read,
+ *  the member had said no and Link let it through all the same, or it was for another amount or currency than was asked. */
+export const HELD_KINDS: readonly string[] = ["currency_unreadable", "amount_unreadable", "not_cancelled", "terms_changed"];
 
-/** Why what Link did is still to be looked at, in the hub's own words (`stripe_link.rs`). A yes that is none here: its currency
- *  or its amount could not be read, the member had said no and Link let it through all the same, or it was for another amount
- *  or currency than was asked. Or their no, not known to have reached Link. */
-export const HELD_KINDS: readonly string[] = ["currency_unreadable", "amount_unreadable", "not_cancelled", "terms_changed", CANCEL_UNCONFIRMED];
-
-/** One of those: nothing is left to approve or verify in Link, only to look at there. */
+/** A yes from Link that is none here: nothing is left to approve or verify in Link, only to look at there. */
 export const heldYes = (x: Pick<LinkSpend, "status" | "next">): boolean => x.status === "requires_action" && HELD_KINDS.includes(x.next?.kind ?? "");
+
+/** A spend the member denied that Link has not said it cancelled: known not to be, or not known. It is looked at and checked
+ *  again, until Link says it ended. */
+export const uncancelled = (x: Pick<LinkSpend, "status" | "next">): boolean => heldYes(x) || (!settled(x.status) && !!x.next?.unconfirmed);
+
+/** Link let it through: the hub says so of a held or a denied one by this status. One that only waited is never sent there
+ *  after a no, where it could still be approved. */
+export const approvedInLink = (x: Pick<LinkSpend, "status">): boolean => x.status === "requires_action";
 
 /** The chip of a held yes: as an outside result Pill could not confirm reads anywhere (`outwardDraft.ts`). */
 export const HELD_WORD = (): string => t("inbox.notConfirmed");
@@ -176,13 +205,20 @@ export const SPEND_PART_HEADING = (): string => t("inbox.spend.heading");
 export const HELD_PART_HEADING = (): string => t("inbox.spend.heldHeading");
 /** The same, answered or its ask dismissed: nothing is left to approve, whichever way it went. */
 export const DONE_PART_HEADING = (): string => t("inbox.spend.doneHeading");
-/** A Link spend's heading: approve it while it waits, check it while Link's yes is held (after a no too, till Link cancels
- *  it), and only what it is once answered, or once its ask was dismissed or withdrawn (`state`). */
-export const spendHeading = (part: unknown, state?: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING() : o(part).answer || state === "withdrawn" ? DONE_PART_HEADING() : SPEND_PART_HEADING());
+/** A Link spend's heading: approve it while it waits, check it in Link while its yes is held (after a no too, till Link
+ *  cancels it), and only what it is once answered, or once its ask was dismissed or withdrawn (`state`). */
+export const spendHeading = (part: unknown, state?: unknown): string => {
+  const x = readSpendPart(part);
+  return uncancelled(x) && approvedInLink(x) ? HELD_PART_HEADING() : o(part).answer || state === "withdrawn" ? DONE_PART_HEADING() : SPEND_PART_HEADING();
+};
 
 /** What a check says it found, in passing. A step-up or a held yes is only "Checked": the hub's answer says the same status
  *  for both, and the card says which. So is an ending the ask did not take (`settled` false): it still waits. */
 export const checkedWord = (status: string, done: boolean): string => (status && status !== "requires_action" && (done || !settled(status)) ? statusWord(status).word : t("inbox.spend.checked"));
+
+/** Whether a check after a no (`done`: it is over at Link) came back with no word still that the request is cancelled: it is
+ *  not said to be checked, then. */
+export const stillUnconfirmed = (done: boolean, next: Pick<NextAction, "unconfirmed"> | null): boolean => !done && !!next?.unconfirmed;
 
 /** The step-ups Link names, in words a person reads. */
 const ACTIONS: Record<string, string> = {
@@ -210,6 +246,9 @@ export function actionWord(kind: string): string {
   const said = words.join(" ");
   return said.charAt(0).toUpperCase() + said.slice(1);
 }
+
+/** Why a held yes is none here, or what is not known of a denied one: that says more than why its yes was held. */
+export const heldWord = (n: Pick<NextAction, "kind" | "unconfirmed">): string => actionWord(n.unconfirmed ? CANCEL_UNCONFIRMED : n.kind);
 
 /** The chip of a step-up. */
 export const resumesChip = (n: Pick<NextAction, "resumes">): string => (n.resumes ? t("inbox.spend.resumes") : t("inbox.spend.newRequest"));

@@ -4010,10 +4010,11 @@ pub struct Notice {
     /// could not finish (`setting-lost:`), a routine its machine kept from
     /// running for a day, still on (`routine-infra:`), the Vault password
     /// changed (`vault-password:`), a payment the member denied that its
-    /// provider did not cancel (`spend-not-cancelled:`). Set by the record alone, from
-    /// the hub's key. It stays the hub's, so no thread but the owner's
+    /// provider did not cancel (`spend-not-cancelled:`), or is not known to
+    /// have (`spend-cancel-unconfirmed:`). Set by the record alone, from the
+    /// hub's key. It stays the hub's, so no thread but the owner's
     /// assistant withdraws or supersedes it (not even that one, one of the
-    /// Vault password or of a payment not cancelled:
+    /// Vault password or of a payment not cancelled, or not known to be:
     /// [`notice_members_alone`]) and *Can notify you* off never
     /// skips it; but it is listed in the Inbox and never ages, as an
     /// agent's notice. False on every other notice, and on a row written
@@ -4056,9 +4057,10 @@ pub struct Notice {
 /// (`retention-revert:{page}:{version}:{integration}`), the Vault password
 /// turned on, changed or turned off (`vault-password:{how}:{lock}:{at}`), a
 /// payment the member denied that its provider let through and did not cancel
-/// (`spend-not-cancelled:{ask}`). Every other notice of the hub's is an
-/// operational alert.
-pub const MEMBER_NOTICE_KEYS: [&str; 7] = ["rule-use:", "routine-failing:", "setting-lost:", "routine-infra:", "retention-revert:", VAULT_PASSWORD_NOTICE, SPEND_NOT_CANCELLED_NOTICE];
+/// (`spend-not-cancelled:{ask}`), one it had let through and has not said was
+/// cancelled (`spend-cancel-unconfirmed:{ask}`). Every other notice of the
+/// hub's is an operational alert.
+pub const MEMBER_NOTICE_KEYS: [&str; 8] = ["rule-use:", "routine-failing:", "setting-lost:", "routine-infra:", "retention-revert:", VAULT_PASSWORD_NOTICE, SPEND_NOT_CANCELLED_NOTICE, SPEND_CANCEL_UNCONFIRMED_NOTICE];
 
 /// Whether a notice posted by `from` under `key` (as kept) is one of the
 /// hub's own for the member ([`MEMBER_NOTICE_KEYS`]). Never one anyone
@@ -4072,16 +4074,21 @@ pub fn notice_for_member(from: &Actor, key: Option<&str>) -> bool {
 /// starts (`spend-not-cancelled:{ask}`).
 pub const SPEND_NOT_CANCELLED_NOTICE: &str = "spend-not-cancelled:";
 
+/// The same, of one its provider had let through before the member's no, and
+/// has not said was cancelled (`spend-cancel-unconfirmed:{ask}`).
+pub const SPEND_CANCEL_UNCONFIRMED_NOTICE: &str = "spend-cancel-unconfirmed:";
+
 /// How the key of the hub's notice of a change to the Vault password starts.
 pub const VAULT_PASSWORD_NOTICE: &str = "vault-password:";
 
 /// Whether a notice is the member's alone to dismiss or withdraw, never the
 /// owner's assistant's: one of the hub's that says the Vault password was
 /// changed ([`VAULT_PASSWORD_NOTICE`]), or that a payment the member denied
-/// was not cancelled ([`SPEND_NOT_CANCELLED_NOTICE`], said once and never
-/// again), so no thread hides one from them.
+/// was not cancelled, or not confirmed to be ([`SPEND_NOT_CANCELLED_NOTICE`],
+/// [`SPEND_CANCEL_UNCONFIRMED_NOTICE`], each said once and never again), so no
+/// thread hides one from them.
 pub fn notice_members_alone(from: &Actor, key: Option<&str>) -> bool {
-    matches!(from, Actor::Hub) && key.is_some_and(|key| [VAULT_PASSWORD_NOTICE, SPEND_NOT_CANCELLED_NOTICE].iter().any(|start| key.starts_with(start)))
+    matches!(from, Actor::Hub) && key.is_some_and(|key| [VAULT_PASSWORD_NOTICE, SPEND_NOT_CANCELLED_NOTICE, SPEND_CANCEL_UNCONFIRMED_NOTICE].iter().any(|start| key.starts_with(start)))
 }
 
 /// How long one of the hub's operational alerts (`Actor::Hub`, not

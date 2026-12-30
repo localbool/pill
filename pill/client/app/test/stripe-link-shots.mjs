@@ -12,8 +12,10 @@
 //   5. Inbox and the thread: a spend waiting for approval in Link, one that needs a browser step-up and one an
 //      identity (SSN) step-up (`requires_action`), one Link approved in a currency that could not be read, held, and one
 //      denied here that Link let through all the same, one Link approved for another amount, and one of those Link is back at
-//      the asked terms of. The pending, held, changed and denied ones carry the hub's own title and Why. Then answered ones (denied, cancelled, expired), and the notice
-//      of the denied one Link did not cancel, in the Inbox and open. Last, one denied in its thread whose cancel Link did not confirm.
+//      the asked terms of. The pending, held, changed and denied ones carry the hub's own title and Why. Then answered ones
+//      (denied, cancelled, expired), two denied that Link has not said it cancelled (one that only waited, one it had
+//      approved), and the notices of the denied one Link did not cancel, in the Inbox and open, and of the one not
+//      confirmed. Last, those two in their thread, and an answered one there.
 //
 //   CHROME=… node test/stripe-link-shots.mjs <folder>      (SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper)
 //   SHOTS_ONLY=1-detail-wallet-desktop-dark,…  takes those alone; SHOTS_WEBP=85 writes WebP at that quality, small
@@ -22,7 +24,7 @@
 //
 // Needs what every real-hub picture needs (demo/run.mjs): `pill/target/release/pill-hub` and the stand-in node
 // (`npm -C ../sync run stand-in`), and the built app (`npm run build`). What the record holds is seeded through the
-// hub's own commands (the connection, two profiles, a project's access, and twelve spend asks raised as the
+// hub's own commands (the connection, two profiles, a project's access, and the spend asks raised as the
 // hub raises them from an agent's request, and what became of those denied here: its seat, `--as-hub`, under
 // PILL_HUB_DEMO_SEATS=1);
 // the wallet, which a real hub reads from `link-cli` on the account's machine, is given to the page in the hub's
@@ -144,17 +146,14 @@ const WALLET_STUB = (wallet) => `(() => {
   };
 })();`;
 
-/** The spends answered with a no: payee, what for, minor units, request, its picture's name, and how Link says it ended (none:
- *  nothing more than the no). */
+/** The spends answered with a no: payee, what for, minor units, request, its picture's name, and how Link says it ended. */
 const ENDED = [
   ["Meadow Florist", "Table flowers", 9500, "lsrq_7Ww9Example", "5-inbox-spend-answered-denied", "denied"],
   ["City Couriers", "Same-day delivery", 3200, "lsrq_8Xx1Example", "5-inbox-spend-answered-cancelled", "canceled"],
   ["Northside Audio", "Two microphones", 18000, "lsrq_9Yy2Example", "5-inbox-spend-answered-expired", "expired"],
-  // Not heard from Link: its cancel is not confirmed, as the hub itself says here.
-  ["Harbor Print", "Two banners", 7400, "lsrq_1Ab4Example", "5-inbox-spend-denied-unconfirmed", ""],
 ];
 
-/** Denied, in the thread it was asked in, its cancel not confirmed: its payee and its request. The hub raises a payment alone, and an ask with every
+/** Answered, in the thread it was asked in: its payee and its request. The hub raises a payment alone, and an ask with every
  *  part answered leaves its thread, so this one has a question beside the payment that is still open. */
 const IN_THREAD = ["Riverside Florist", "lsrq_0Zz3Example"];
 
@@ -166,19 +165,43 @@ const CHANGED_BACK_TITLE = "Pay 45.00 USD to Mill Road Bakery";
 
 /** What the hub says on a spend ask, in its own words (`stripe_link.rs`), so the pictures are of them: its Why, why a yes is
  *  held, and why one it denied is not over. */
-const [WHY, HELD, NOT_CANCELLED, CHANGED, CHANGED_BACK] = (() => {
+const [WHY, HELD, NOT_CANCELLED, CHANGED, CHANGED_BACK, UNCONFIRMED, WHAT_TO_DO] = (() => {
   const rs = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/hub/src/integrations/stripe_link.rs"), "utf8");
-  const said = (name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(rs)?.[1] ?? `no ${name}`;
+  const proto = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../crates/proto/src/ask.rs"), "utf8");
+  const said = (name) => new RegExp(`const ${name}: &str = "([^"]+)";`).exec(name.startsWith("SPEND_") ? proto : rs)?.[1] ?? `no ${name}`;
   return [
     /"context": "([^"]+)",/.exec(rs)?.[1] ?? "no context",
     { kind: said("CURRENCY_UNREADABLE"), display_message: said("UNREADABLE_SAID"), resolution: said("UNREADABLE_RESOLUTION") },
-    { kind: said("NOT_CANCELLED"), display_message: said("NOT_CANCELLED_SAID") },
+    { kind: said("SPEND_NOT_CANCELLED"), display_message: said("NOT_CANCELLED_SAID") },
     { kind: said("TERMS_CHANGED"), display_message: (/format!\("(Link approved [^"]+)"\)/.exec(rs)?.[1] ?? "no words").replace("{amount}", "270.00 USD").replace("{UNREADABLE_SAID}", said("UNREADABLE_SAID")), resolution: said("UNREADABLE_RESOLUTION") },
     { kind: said("TERMS_CHANGED"), display_message: said("UNREADABLE_SAID"), resolution: said("UNREADABLE_RESOLUTION") },
+    said("SPEND_CANCEL_UNCONFIRMED"),
+    said("UNREADABLE_SAID"),
   ];
 })();
 
-/** Seeds the record as a member makes it, and twelve spend asks as the hub raises them from an agent's call. */
+/** Denied, and Link has not said it cancelled them: payee, what for, minor units, request, its picture's name, and the step
+ *  its yes was held with before the no (none: it only waited). */
+const UNSURE = [
+  ["Fernhill Stationery", "Two hundred flyers", 6400, "lsrq_1Ab4Example", "5-inbox-spend-unconfirmed-waited", null],
+  ["Orchard Lighting", "Stage lights, two days", 21000, "lsrq_2Bc5Example", "5-inbox-spend-unconfirmed-approved", CHANGED],
+];
+
+/** The same two, in the thread they were asked in: each beside a question still open, as `IN_THREAD` is. */
+const UNSURE_IN_THREAD = [
+  ["Harbor Couriers", "Two crates, same day", 3800, "lsrq_3Cd6Example", "5-thread-spend-unconfirmed-waited", null],
+  ["Bayside Print", "Booth banner", 21000, "lsrq_4De7Example", "5-thread-spend-unconfirmed-approved", CHANGED],
+];
+
+/** What the hub says after the no of the step a yes was held with (`stripe_link.rs` `unconfirmed`): what Link approved, and
+ *  nothing of what to do of a payment they still wanted. */
+const unsureStep = (held) => {
+  const { display_message, ...step } = held ?? { kind: UNCONFIRMED };
+  const words = (display_message ?? "").replace(WHAT_TO_DO, "").trim();
+  return { ...step, ...(words ? { display_message: words } : {}), resolution: UNCONFIRMED };
+};
+
+/** Seeds the record as a member makes it, and its spend asks as the hub raises them from an agent's call. */
 function seed(app) {
   const hub = app.hub;
   const nodes = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
@@ -206,7 +229,7 @@ function seed(app) {
     const deny = (ask, request, approval_status, next_action) => {
       tryCmd(hub, `deny ${request}`, "ask.answer", { ask, part: "spend", value: { kind: "no" }, through: "the app" });
       const until = Date.now() + 30_000;
-      const heard = () => rows(hub, "ask").find((a) => a.id === ask)?.parts.some((p) => p.spec.next_action?.kind === "cancel_unconfirmed");
+      const heard = () => rows(hub, "ask").find((a) => a.id === ask)?.parts.some((p) => p.spec.next_action?.resolution === UNCONFIRMED);
       while (!heard()) {
         if (Date.now() > until) throw new Error(`${request}: the hub never said that Link did not confirm its cancel`);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
@@ -224,7 +247,18 @@ function seed(app) {
       ],
     }, thread, true);
     const inThread = rows(hub, "ask").find((a) => a.title.endsWith(` to ${IN_THREAD[0]}`))?.id;
-    if (inThread) deny(inThread, IN_THREAD[1]);
+    if (inThread) deny(inThread, IN_THREAD[1], "denied");
+    for (const [vendor, item, amount, request, , held] of UNSURE_IN_THREAD) {
+      tryCmd(hub, `ask ${vendor}`, "ask.raise", {
+        thread,
+        title: `Pay ${(amount / 100).toFixed(2)} USD to ${vendor}`,
+        context: WHY,
+        parts: [
+          { ...base, id: "spend", vendor, item, amount, approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: held ? "requires_action" : "pending_approval", ...(held ? { next_action: held } : {}) },
+          { id: "when", kind: "text", question: "Which morning should they arrive?" },
+        ],
+      }, thread, true);
+    }
     // Next to last there too, so the list's own picture stays as it was.
     tryCmd(hub, "ask changed back", "ask.raise", {
       thread,
@@ -287,12 +321,12 @@ function seed(app) {
       parts: [{ ...base, id: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, approval_url: "https://app.link.com/spend-requests/lsrq_5Uu7Example", spend_request_id: "lsrq_5Uu7Example", approval_status: "pending_approval" }],
     }, thread, true);
     // Answered, whichever way it went.
-    for (const [vendor, item, amount, request] of ENDED) {
+    for (const [vendor, item, amount, request, , held] of [...ENDED.map((e) => e.slice(0, 5)), ...UNSURE]) {
       tryCmd(hub, `ask ${vendor}`, "ask.raise", {
         thread,
         title: `Pay ${(amount / 100).toFixed(2)} USD to ${vendor}`,
         context: WHY,
-        parts: [{ ...base, id: "spend", vendor, item, amount, approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: "pending_approval" }],
+        parts: [{ ...base, id: "spend", vendor, item, amount, approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: held ? "requires_action" : "pending_approval", ...(held ? { next_action: held } : {}) }],
       }, thread, true);
     }
     tryCmd(hub, "ask changed", "ask.raise", {
@@ -316,6 +350,13 @@ function seed(app) {
       if (id) deny(id, request, status);
       return [name, id];
     });
+    for (const [vendor, , , request, name, held] of [...UNSURE_IN_THREAD, ...UNSURE]) {
+      const id = rows(hub, "ask").find((a) => a.title.endsWith(` to ${vendor}`))?.id;
+      if (id) deny(id, request, held ? "requires_action" : "pending_approval", unsureStep(held));
+      if (name.startsWith("5-thread")) continue;
+      asks.ended.push([name, id]);
+      if (held) asks.unsureNotice = rows(hub, "notice").find((n) => n.key === `spend-cancel-unconfirmed:${id}`)?.id;
+    }
     asks.notice = rows(hub, "notice").find((n) => n.key === `spend-not-cancelled:${asks.denied}`)?.id;
   }
   return { studio, project, personal, business, thread, threadProject: project ?? null, asks };
@@ -475,21 +516,39 @@ async function walk(app, tag, w) {
     }
     await closeSheets(app);
   } else missed.push(`6-inbox-notice-${tag}: no notice was posted`);
+  // The notice of the one Link had approved and has not said it cancelled, on its own page.
+  if (w.asks.unsureNotice) {
+    // Its row in the list first (a phone's Notices tab).
+    await go(app, { kind: "needs" });
+    const row = `document.querySelector('.main.akn [data-notice-id="${w.asks.unsureNotice}"]')`;
+    if (tag.startsWith("phone")) {
+      await app.until(`!!document.querySelector('.main.akn [role="tab"]')`, 15_000).catch(() => {});
+      await app.run(`(() => { const t = [...document.querySelectorAll('.main.akn [role="tab"]')].find((b) => b.textContent.includes('Notices')); t?.click(); return !!t; })()`);
+    }
+    await app.until(`!!${row}`, 15_000).catch(() => {});
+    await app.run(`(() => { const r = ${row}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
+    await shot(app, "6-inbox-notice-unconfirmed", `(() => { const r = ${row}?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, tag);
+    await app.run(`(location.hash = ${J(`#/inbox/notice/${w.asks.unsureNotice}`)}, true)`);
+    await shot(app, "6-notice-unconfirmed", `[...document.querySelectorAll('.akn-focus, .mbi-sheet')].some((e) => e.getClientRects().length && e.textContent.includes('Cancellation not confirmed in Link'))`, tag);
+    await closeSheets(app);
+  } else missed.push(`6-notice-unconfirmed-${tag}: no notice was posted`);
   if (w.thread) {
     await go(app, { kind: "thread", id: w.thread }, w.threadProject);
-    // Each picture waits for its card to be there and still, in the middle of the view. A wheel first: a thread lets go
-    // of its end for the reader's own input alone (follow.ts), and puts any other scroll back while it opens.
+    // Each picture waits for its card to be there and still: across the middle of the view, or whole in the thread's own
+    // where that shows so much of it that a card near an end cannot come to the middle (a tablet). A wheel first: a thread
+    // lets go of its end for the reader's own input alone (follow.ts), and puts any other scroll back while it opens.
     const card = async (name, selector) => {
       await app.until(`!!document.querySelector(${J(selector)})`, 15_000).catch(() => {});
       for (let i = 0; i < 3; i++) {
         await app.run(`(() => { const c = document.querySelector(${J(selector)}); c?.closest('.msgs')?.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true })); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
         await wait(300);
       }
-      await shot(app, name, `(() => { const r = document.querySelector(${J(selector)})?.getBoundingClientRect(); return !!r && r.height > 0 && r.top < innerHeight / 2 && r.bottom > innerHeight / 2; })()`, tag);
+      await shot(app, name, `(() => { const e = document.querySelector(${J(selector)}); const r = e?.getBoundingClientRect(); if (!r?.height) return false; if (r.top < innerHeight / 2 && r.bottom > innerHeight / 2) return true; const c = e.closest('.spa').getBoundingClientRect(), v = e.closest('.msgs')?.getBoundingClientRect(); return !!v && c.top >= v.top && c.bottom <= v.bottom; })()`, tag);
     };
     await card("5-thread-spend-pending", '.spa[data-request-id="lsrq_1NqP7Example"]');
     await card("5-thread-spend-held", '.spa[data-request-id="lsrq_4Tt6Example"]');
-    await card("5-thread-spend-unconfirmed", `.spa[data-request-id="${IN_THREAD[1]}"][data-status="denied"]`);
+    for (const [, , , request, name] of UNSURE_IN_THREAD) await card(name, `.spa[data-request-id="${request}"] .spa-step`);
+    await card("5-thread-spend-answered", `.spa[data-request-id="${IN_THREAD[1]}"][data-status="denied"]`);
   }
 }
 
