@@ -376,6 +376,17 @@ pub(crate) const JOB_ACTIVE: &str = "CASE WHEN json_extract(body, '$.state') IN 
 /// when the claim and the thread came after it.
 pub(crate) const ITEM_OPEN_LIVE: &str = "CASE WHEN state = 'open' AND gone = 0 THEN 1 END";
 
+/// When an item's newest ended claim ended: its last `past_claims` entry's
+/// `ended_at` (NULL with none). `Item::push_past_claim` appends each claim
+/// as it ends, so the last entry is the newest, and any item with a claim
+/// that ended at or after a time has its last entry at or after it too:
+/// the claims that ended since a time (`store::CLAIMS_ENDED_SINCE`, a
+/// pickup's fence on the hub's runner) are found among the items with one
+/// that recent, never by reading every item. A query writes
+/// `{ITEM_LAST_CLAIM_ENDED} >= ?` exactly so. Made on an existing record as
+/// it is opened, as every index is: no new version.
+pub(crate) const ITEM_LAST_CLAIM_ENDED: &str = "json_extract(body, '$.past_claims[#-1].ended_at')";
+
 /// The owner's contact (`You`, of the owner's tier) not gone, as one value
 /// (`1`, else NULL): found among the few rows it holds (one, as a rule),
 /// never by reading every contact, so a turn of the owner's own reads it
@@ -468,7 +479,7 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         // put before another would leave a record's own on the wrong
         // expression, refused by `verify` as it opens.
         RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV, THREAD_WAITS_ON_HELPERS],
-        RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV],
+        RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV, ITEM_LAST_CLAIM_ENDED],
         RowKind::BoardPost => &[BOARD_TASK_FOR_THREAD],
         RowKind::Run => &[RUN_ROUTINE_STARTED],
         RowKind::Job => &[JOB_THREAD_AT, JOB_SANDBOX_ID, JOB_ACTIVE],
@@ -3683,7 +3694,7 @@ mod tests {
 
     #[test]
     fn the_tick_reads_keep_to_their_indexes_before_and_after_analyze() {
-        assert_eq!(json_indexes(RowKind::Item), &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV]);
+        assert_eq!(json_indexes(RowKind::Item), &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV, ITEM_LAST_CLAIM_ENDED]);
         assert_eq!(json_indexes(RowKind::Notice), &[NOTICE_HUB_AGE]);
         assert_eq!(indexes(RowKind::Outcome), &["project", "parent", "state, project"]);
         let empty = Connection::open_in_memory().unwrap();
@@ -3694,6 +3705,63 @@ mod tests {
         conn.execute_batch("ANALYZE").unwrap();
         the_tick_reads(&conn, "analyzed", true);
         // The record, its new indexes and all, checks as this build writes it.
+        verify(&conn).unwrap();
+    }
+
+    /// #46938: the claim ends a pickup's fence reads (`store::CLAIMS_ENDED_SINCE`)
+    /// name the indexed expression exactly (`ITEM_LAST_CLAIM_ENDED`, on the
+    /// item's alias), and search it, never reading every item, on an empty
+    /// record, a seeded one without statistics and the same once analyzed;
+    /// and they find what a read of every item's past claims finds of the
+    /// ends at or after a time.
+    #[test]
+    fn claim_ends_since_a_time_search_the_newest_end_before_and_after_analyze() {
+        let sql = crate::store::CLAIMS_ENDED_SINCE;
+        let aliased = ITEM_LAST_CLAIM_ENDED.replace("body", "i.body");
+        assert!(sql.contains(&format!("{aliased} >= ?1")), "{sql}");
+        assert!(sql.contains(&format!("FROM {} i,", table(RowKind::Item))), "{sql}");
+        assert_eq!(json_indexes(RowKind::Item).iter().position(|e| *e == ITEM_LAST_CLAIM_ENDED), Some(5), "r_item_j5");
+        let item = table(RowKind::Item);
+        let want = format!("SEARCH i USING INDEX {item}_j5 (<expr>>?)");
+        let searched = |conn: &Connection, when: &str| {
+            let read = steps(conn, sql);
+            assert!(read.contains(&want), "{when}: want {want}, read {read:?}");
+            assert!(!read.iter().any(|step| step.starts_with("SCAN ") && !step.contains("VIRTUAL TABLE")), "{when}: {read:?}");
+        };
+        let empty = Connection::open_in_memory().unwrap();
+        create(&empty).unwrap();
+        searched(&empty, "empty");
+
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let mut ddl = String::from("BEGIN;\n");
+        for n in 0..3_000i64 {
+            let past: Vec<String> = (0..n % 4).map(|k| format!("{{\"thread\":\"thr_{:04}\",\"ended_at\":{}}}", (n + k) % 300, n * 10 + k)).collect();
+            let body = if past.is_empty() { "{}".to_owned() } else { format!("{{\"past_claims\":[{}]}}", past.join(",")) };
+            let state = if n % 4 == 0 { "open" } else { "closed" };
+            ddl.push_str(&format!("INSERT INTO {item} (id, rev, created_rev, gone, body, state) VALUES ('itm_{n:05}', {n}, {n}, {gone}, '{body}', '{state}');\n", gone = i64::from(n % 29 == 0)));
+        }
+        ddl.push_str("COMMIT;");
+        conn.execute_batch(&ddl).unwrap();
+        searched(&conn, "without statistics");
+        let ends = |since: i64| -> Vec<(String, i64)> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let mut out: Vec<(String, i64)> = stmt.query_map([since], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+            out.sort();
+            out
+        };
+        let whole = |since: i64| -> Vec<(String, i64)> {
+            let all = format!("SELECT json_extract(p.value, '$.thread'), MAX(json_extract(p.value, '$.ended_at')) FROM {item} i, json_each(i.body, '$.past_claims') p WHERE i.gone = 0 GROUP BY 1");
+            let mut stmt = conn.prepare(&all).unwrap();
+            let mut out: Vec<(String, i64)> = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<Vec<_>, _>>().unwrap().into_iter().filter(|(_, at)| *at >= since).collect();
+            out.sort();
+            out
+        };
+        for since in [0, 15_000, 29_000, 29_990, 40_000] {
+            assert_eq!(ends(since), whole(since), "since {since}");
+        }
+        conn.execute_batch("ANALYZE").unwrap();
+        searched(&conn, "analyzed");
         verify(&conn).unwrap();
     }
 

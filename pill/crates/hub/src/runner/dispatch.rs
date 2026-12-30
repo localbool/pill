@@ -6916,12 +6916,12 @@ impl Runner {
         self.record.read_fast(move |store| store.find::<SessionSource>(&key)).await.ok().flatten()
     }
 
+    /// The node's past-session folders, by their key's range
+    /// ([`pill_record::SqliteStore::session_sources_of`]): never every
+    /// node's, read on each `NodeUp` and `NodeDown`.
     pub(super) async fn sources_on(&self, node: &NodeId) -> Vec<SessionSource> {
         let node = node.clone();
-        self.record
-            .read(move |store| Ok(store.all::<SessionSource>()?.into_iter().filter(|row| row.node == node).collect::<Vec<_>>()))
-            .await
-            .unwrap_or_default()
+        self.record.read(move |store| store.session_sources_of(&node)).await.unwrap_or_default()
     }
 
     /// A node that is back is told every folder it is to read: one it reads

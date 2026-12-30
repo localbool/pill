@@ -108,6 +108,20 @@ pub(crate) const WAITING_ITEMS: &str = "json_array_length(body, '$.waits_on') > 
 /// not the record holds statistics (`ANALYZE`).
 pub(crate) const THREADS_WITH_QUEUED: &str = "json_array_length(body, '$.queued') > 0";
 
+/// Each claim that ended at or after a time (`?1`), with its thread and
+/// when it ended: only the items whose newest ended claim is that recent
+/// (`schema::ITEM_LAST_CLAIM_ENDED`, searched by its index) have their past
+/// claims walked, never every item, and no item's body is parsed into a row.
+/// The newest end of each thread among them, one row a thread.
+pub(crate) const CLAIMS_ENDED_SINCE: &str = "SELECT json_extract(p.value, '$.thread'), MAX(json_extract(p.value, '$.ended_at')) \
+     FROM r_item i, json_each(i.body, '$.past_claims') p \
+     WHERE i.gone = 0 AND json_extract(i.body, '$.past_claims[#-1].ended_at') >= ?1 \
+     AND json_extract(p.value, '$.ended_at') >= ?1 GROUP BY 1";
+
+/// One node's past-session folders, by their key's range (`<node>:<path>`,
+/// the table's primary key): no other node's folder is read.
+pub(crate) const SESSION_SOURCES_OF_NODE: &str = "id >= ?1 AND id < ?2";
+
 /// Each wait on a hold of an item not removed, with its item: only the items
 /// that say one (`schema::ITEM_HOLD_WAITS`) have their waits walked.
 pub(crate) const HOLD_WAITERS: &str = "SELECT json_extract(w.value, '$.on.hold'), i.id FROM r_item i, json_each(i.body, '$.waits_on') w \
@@ -185,6 +199,16 @@ pub struct QueuedHelper {
 /// the project its work is the work of, and the actions the page has now
 /// (none for a new page).
 pub type SidebarPagePublishTarget = (Option<ProjectId>, Vec<SidebarPageAction>);
+
+/// What [`SqliteStore::pickup_claims`] reads in one snapshot: the open
+/// items its threads claim, and, where asked, when each of them had its
+/// newest claim end since a time.
+pub type PickupClaims = (Vec<Item>, Option<std::collections::HashMap<ThreadId, Millis>>);
+
+/// Thread ids from their keys, one that does not parse passed over.
+fn thread_ids(keys: Vec<String>) -> Result<Vec<ThreadId>, StoreError> {
+    Ok(keys.into_iter().filter_map(|key| ThreadId::parse(&key).ok()).collect())
+}
 
 fn refusable<T>(done: R<T>) -> Result<T, StoreError> {
     done.map_err(|stop| match stop {
@@ -1988,6 +2012,67 @@ impl SqliteStore {
         Ok(gone.is_some())
     }
 
+    /// When each of `threads`' newest claim ended, of the claims that ended
+    /// at or after `since` ([`CLAIMS_ENDED_SINCE`]): a thread with none
+    /// that recent is left out. For any thread whose newest claim on any
+    /// item ended at or after `since`, the time is that newest end exactly,
+    /// as reading every item's `past_claims` would say: what a pickup's
+    /// fence on the hub's runner asks (whether a thread's last claim ended
+    /// at or after a time), read without every item.
+    ///
+    /// Each item's past claims are appended as they end, so its last is its
+    /// newest; a clock stepped back between two ends of one item's claims
+    /// could leave an earlier entry newer than the last, and that one
+    /// unseen here (a fence not drawn, as before fences were).
+    pub fn claims_ended_since(&self, threads: &[ThreadId], since: Millis) -> Result<std::collections::HashMap<ThreadId, Millis>, StoreError> {
+        let mut ended = std::collections::HashMap::new();
+        if threads.is_empty() {
+            return Ok(ended);
+        }
+        let asked: std::collections::HashSet<&ThreadId> = threads.iter().collect();
+        let mut stmt = self.conn.prepare_cached(CLAIMS_ENDED_SINCE)?;
+        let rows = stmt.query_map([since], |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<i64>>(1)?)))?;
+        for row in rows {
+            let (Some(thread), Some(at)) = row? else { continue };
+            let Ok(thread) = ThreadId::parse(&thread) else { continue };
+            if asked.contains(&thread) {
+                ended.insert(thread, at);
+            }
+        }
+        Ok(ended)
+    }
+
+    /// What a batch of pickups on the hub's runner is fenced by, read in
+    /// one snapshot of the record: the open items each of `threads` claims
+    /// ([`SqliteStore::open_items_claimed_by`], by their index), and, where
+    /// `ended` asks, when each of its threads' newest claim ended at or
+    /// after its time ([`SqliteStore::claims_ended_since`]). No other item
+    /// is read whole, and no item is read for a thread not named.
+    pub fn pickup_claims(&self, threads: &[ThreadId], ended: Option<(&[ThreadId], Millis)>) -> Result<PickupClaims, StoreError> {
+        // One snapshot for both reads, unless one is under way already.
+        let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
+        let mut items = Vec::new();
+        for thread in threads {
+            items.extend(self.open_items_claimed_by(thread)?);
+        }
+        let ended = match ended {
+            Some((of, since)) => Some(self.claims_ended_since(of, since)?),
+            None => None,
+        };
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok((items, ended))
+    }
+
+    /// One node's past-session folders ([`SESSION_SOURCES_OF_NODE`]), by
+    /// their key's range: no other node's is read.
+    pub fn session_sources_of(&self, node: &NodeId) -> Result<Vec<SessionSource>, StoreError> {
+        let range = [Sql::Text(format!("{node}:")), Sql::Text(format!("{node};"))];
+        let rows = ctx::list::<SessionSource>(&self.conn, SESSION_SOURCES_OF_NODE, &range)?;
+        Ok(rows.into_iter().filter(|row| &row.node == node).collect())
+    }
+
     /// The items `thread` claims that are still owed (open, or put off
     /// until later: `ItemState::owed`), read through the `claim_thread`
     /// index: no other thread's items, and no closed or dropped one, are
@@ -2030,6 +2115,32 @@ impl SqliteStore {
     /// say) is never read.
     pub fn idle_threads_that_ran(&self, since: Millis) -> Result<Vec<Thread>, StoreError> {
         Ok(ctx::list::<Thread>(&self.conn, "state IN ('warm', 'asleep') AND json_extract(body, '$.last_turn.at') >= ?1", &[Sql::Integer(since)])?)
+    }
+
+    /// The ids of the threads the record holds running, through the index
+    /// on `state` ([`SqliteStore::running_threads`]), no body parsed: what
+    /// a sweep that reads each row fresh as it reaches it starts from.
+    pub fn running_thread_ids(&self) -> Result<Vec<ThreadId>, StoreError> {
+        thread_ids(ctx::keys(&self.conn, RowKind::Thread, "state = 'running'", &[])?)
+    }
+
+    /// The ids of the threads with a message queued, in any state, through
+    /// the index on their queue ([`SqliteStore::threads_with_queued`]), no
+    /// body parsed.
+    pub fn queued_thread_ids(&self) -> Result<Vec<ThreadId>, StoreError> {
+        thread_ids(ctx::keys(&self.conn, RowKind::Thread, THREADS_WITH_QUEUED, &[])?)
+    }
+
+    /// Those of `ids` the record holds a thread for, not removed, each
+    /// looked up by its key, no body parsed; in the order given.
+    pub fn thread_ids_present(&self, ids: &[ThreadId]) -> Result<Vec<ThreadId>, StoreError> {
+        let mut present = Vec::with_capacity(ids.len());
+        for id in ids {
+            if ctx::exists(&self.conn, RowKind::Thread, id.as_str())? {
+                present.push(id.clone());
+            }
+        }
+        Ok(present)
     }
 
     /// The threads with a message queued, in any state, read through the
