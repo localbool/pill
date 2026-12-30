@@ -5730,6 +5730,9 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     let row = node.store().thread(&order.thread)?;
     if row.is_some() {
         end(node, ThreadOrder { id: order.id.clone(), thread: order.thread.clone() }, !order.remove).await?;
+    } else if order.remove && node.shared.vm.stop_for_good(order.thread.as_str()).await? {
+        // (Its row may have gone without it, where the node ended meanwhile.)
+        tracing::info!(thread = %order.thread, "the VM of a thread that is no more was stopped");
     }
     // Removed: its file checkpoints go first, while its folder (or the
     // repository its worktree is of) is there to name them.
@@ -5764,7 +5767,9 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     })
     .await??;
     if remove {
-        node.shared.vm.removed(order.thread.as_str());
+        // On a thread that may wait: what an earlier run left in a VM of its is ended first.
+        let (inner, thread) = (node.clone(), order.thread.clone());
+        tokio::task::spawn_blocking(move || inner.shared.vm.removed(thread.as_str())).await?;
     }
     if swept.is_some() {
         crate::retention::defer_owed_images(node, &order.thread);
@@ -10640,6 +10645,21 @@ mod tests {
             assert!(!folder.exists() && !meta.exists(), "remove: {remove}");
             node.engine.shutdown().await;
         }
+    }
+
+    /// A thread that is no more here, but whose VM is, is let out as it is removed: the VM is
+    /// stopped first, and goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_thread_with_no_row_leaves_no_vm() {
+        let place = crate::node::test_node::Place::new("removed-no-row");
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        place.vm_left_for(&thread, "vm-1");
+        let node = place.node().await;
+        assert!(node.store().thread(&thread).unwrap().is_none() && node.shared.vm.id_for(thread.as_str()).is_some(), "the premise");
+        archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: thread.clone(), remove: true }).await.unwrap();
+        assert!(node.shared.vm.id_for(thread.as_str()).is_none() && !crate::vm::image::instances_dir(&place.data()).join("vm-1").exists());
+        assert!(crate::vm::isolated_keys_at(&place.data()).unwrap().is_empty() && !place.data().join("vm-owed.json").exists());
+        node.engine.shutdown().await;
     }
 
     /// An isolated thread removed while its VM's disk is away leaves its worktree to the
