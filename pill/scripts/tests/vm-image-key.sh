@@ -98,10 +98,10 @@ if missing:
 print(" ".join(sorted(rel(c) for c in crates)), f"includes={seen}")
 PY
 exits "every crate and every file the guest agent is compiled from is in the key" 0 python3 -I "$tmp/closure.py" "$repo" "$tmp/paths"
-if [ "$(cat "$tmp/out")" = "pill/crates/node/vm/guest pill/crates/node/vm/wire pill/crates/proto includes=1" ]; then
-  ok "  ... its three crates, and the one file they include"
+if [ "$(cat "$tmp/out")" = "pill/crates/node/vm/guest pill/crates/node/vm/wire pill/crates/proto includes=2" ]; then
+  ok "  ... its three crates, and the two files they include"
 else
-  bad "  ... its three crates, and the one file they include: $(cat "$tmp/out")"
+  bad "  ... its three crates, and the two files they include: $(cat "$tmp/out")"
 fi
 # The check sees each of them gone.
 while IFS= read -r p; do
@@ -130,7 +130,7 @@ moves() { # <yes|no> <file>: whether a change to it changes the key
   [ "$now" = "$k0" ] || said=yes
   if [ "$said" = "$1" ]; then ok "  ... changed by $2: $1"; else bad "  ... changed by $2: $said, not $1"; fi
 }
-for f in pill/crates/proto/src/lib.rs pill/crates/proto/src/vm.rs pill/crates/proto/src/wire.rs pill/crates/proto/src/usage.rs \
+for f in pill/crates/proto/src/lib.rs pill/crates/proto/src/vm.rs pill/crates/proto/src/wire.rs pill/crates/proto/src/usage.rs pill/crates/proto/src/card_blocks_cases.json \
   pill/crates/proto/src/transcript/summary.rs pill/crates/proto/Cargo.toml pill/providers/prices.json pill/Cargo.toml \
   pill/crates/node/vm/guest/src/main.rs pill/crates/node/vm/wire/src/lib.rs pill/crates/node/Cargo.toml pill/crates/node/Cargo.lock rust-toolchain.toml; do
   moves yes "$f"
