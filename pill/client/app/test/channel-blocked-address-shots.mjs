@@ -210,7 +210,7 @@ try {
       const post = P.postMessage;
       P.postMessage = function (...a) {
         const m = a[0];
-        if (m?.op !== 'cmd' || m.name !== 'channel.check') return post.apply(this, a);
+        if (window.__free || m?.op !== 'cmd' || m.name !== 'channel.check') return post.apply(this, a);
         window.__held.push({ args: m.args, send: () => post.apply(this, a), say: (output) => this.dispatchEvent(new MessageEvent('message', { data: { op: 'answer', answer: { id: m.id, ok: true, rev: 0, output } } })) });
       };
     }
@@ -233,6 +233,27 @@ try {
       if (got !== want) notes.push(`${what}: reads ${J(got)}, not ${J(want)}`);
       console.log(`HELD ${what}: ${got}`);
     };
+    const save = async (address) => {
+      await app.run(`(document.querySelector(${J(`.asx button[aria-label="Change Sendblue's address"]`)}).click(), true)`);
+      await app.until(`!!document.querySelector('[role=dialog] input')`, 10_000);
+      await wait(400);
+      await app.run(`((el) => (el.focus(), el.select(), true))(document.querySelector('[role=dialog] input'))`);
+      await app.send("Input.insertText", { text: address });
+      await app.run(`(document.querySelector('[role=dialog] .u-btn.pri').click(), true)`);
+      await app.until(`!document.querySelector('[role=dialog] input')`, 15_000);
+    };
+    // Named, and still so three seconds on: the hub finds the new address wrong by itself too, a new fault the page asks about.
+    const names = async (what, address) => {
+      const want = `Needs attention|${SAVED.why.replace("127.0.0.1", address)}|${SAVED.button}`;
+      let got = "";
+      let since = 0;
+      for (const end = Date.now() + 45_000; Date.now() < end && !(since && Date.now() - since > 3000); await wait(100)) {
+        got = await app.run(HEAD);
+        since = got === want ? since || Date.now() : 0;
+      }
+      if (!since) notes.push(`${what}: reads ${J(got)}, not ${J(want)}`);
+      console.log(`HELD ${what}: ${got}`);
+    };
     add(OPEN, 4);
     await app.until(`window.__held.length === 1`, 40_000);
     await is("the page's own check out", `Checking|${SAVED.why}|Try again`);
@@ -242,13 +263,7 @@ try {
     // Try again, and the address changed while that check is out.
     await app.run(`(document.querySelector('.asx .lnfault button').click(), true)`);
     await app.until(`window.__held.length === 1`, 10_000);
-    await app.run(`(document.querySelector(${J(`.asx button[aria-label="Change Sendblue's address"]`)}).click(), true)`);
-    await app.until(`!!document.querySelector('[role=dialog] input')`, 10_000);
-    await wait(400);
-    await app.run(`((el) => (el.focus(), el.select(), true))(document.querySelector('[role=dialog] input'))`);
-    await app.send("Input.insertText", { text: OTHER });
-    await app.run(`(document.querySelector('[role=dialog] .u-btn.pri').click(), true)`);
-    await app.until(`!document.querySelector('[role=dialog] input')`, 15_000);
+    await save(OTHER);
     const first = await app.run(`window.__held[0].args.settings.base_url`);
     await app.run(`(window.__held.shift().say({ kind: 'channel_check', ok: false, state: 'invalid', error_kind: 'invalid_settings', reason: 'The old address.', invalid: ['base_url'] }), true)`);
     await app.until(`window.__held.length === 1`, 10_000);
@@ -258,10 +273,11 @@ try {
     // The hub's own words for the fault, old or new by now: never the dropped answer's.
     const waits = await app.run(HEAD);
     if (!/^Checking\|Pill blocks 127\.0\.0\.[12] for this plugin\.\|Try again$/.test(waits)) notes.push(`the save's check out: reads ${J(waits)}`);
-    await app.run(`(window.__held.shift().send(), true)`);
-    // The hub may find the new address wrong by itself too, a new fault the page then asks about.
-    for (let i = 0; i < 20 && (await app.run(HEAD)).startsWith("Checking"); i++) (await app.run(`(window.__held.shift()?.send(), true)`), await wait(500));
-    await is("the saved address checked", `Needs attention|${SAVED.why.replace("127.0.0.1", "127.0.0.2")}|${SAVED.button}`);
+    // Nothing is held from here on.
+    await app.run(`(window.__free = true, window.__held.splice(0).forEach((h) => h.send()), true)`);
+    await names("the saved address checked", "127.0.0.2");
+    await save("http://127.0.0.3:9");
+    await names("an address saved with no check out", "127.0.0.3");
   } catch (e) {
     notes.push(`the held check: ${String(e?.stack ?? e).slice(0, 1200)}`);
     await app.shot(join(out, "error-held.png")).catch(() => {});
