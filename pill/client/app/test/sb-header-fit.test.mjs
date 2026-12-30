@@ -403,7 +403,7 @@ test("the sheets: the board's bar draws its controls 36 in their 44 under a fing
   has(`${bar}.ab-ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}`, "an icon button");
   has(`${bar}:is(.ab-btn,.ab-seg){box-sizing:border-box;height:44px;border:0 solid transparent;border-block-width:4px;border-radius:18px/22px;background-clip:padding-box}`, "Channel, and the pill's track");
   has(`${bar}.ab-seg>[data-slot=segmented-control-item]{box-sizing:border-box;height:44px;margin-block:-4px;border:2px solid transparent;border-block-width:6px;border-radius:18px/22px;background-clip:padding-box}`, "a choice");
-  const forced = /@media \(pointer:coarse\) and \(forced-colors:active\)\{\s*(\.bd \.app\.r27:not\(\.phn\) \.s10m \.ab-bar [\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+  const forced = /@media \(forced-colors: active\) \{\s*@media \(pointer:coarse\)\{\s*(\.bd \.app\.r27:not\(\.phn\) \.s10m \.ab-bar [\s\S]*?)\n  \}\n\}/.exec(css)?.[1] ?? "";
   assert.match(forced, /forced-color-adjust:none/);
   assert.match(forced, /box-shadow:inset 0 0 0 1px ButtonBorder/);
   assert.match(forced, /background-color:Highlight;color:HighlightText/);
