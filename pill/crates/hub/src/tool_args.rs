@@ -874,14 +874,35 @@ const SYNONYMS: &[(&str, &str, &str)] = &[
     ("board_unwatch", "watch", "id"),
 ];
 
-/// The names serde itself reads a field by, beside the field: one of them
-/// sent is the field sent, so no other name is read for it.
-fn read_by_serde(tool: &str, field: &str) -> &'static [&'static str] {
-    match (tool, field) {
-        // `JobOutputArgs::job` is `#[serde(alias = "id")]` (B95).
-        ("job_output", "job") => &["id"],
-        _ => &[],
-    }
+/// `(tool, field, another name serde itself reads it by)`: a
+/// `#[serde(alias = …)]` no schema says. Only of a tool one of
+/// [`SYNONYMS`] is for, or one that can still lack another field once sent
+/// it, so be told of its keys (`tools::missing_hint`).
+const SERDE_NAMES: &[(&str, &str, &str)] = &[
+    // `JobOutputArgs::job` (B95).
+    ("job_output", "job", "id"),
+    // `BoardSearchArgs` (B125).
+    ("board_search", "query", "text"),
+    ("board_search", "in", "channel"),
+    ("project_set_places", "threads", "tasks"),
+    ("role_create", "text", "when_to_use"),
+    // `BoardFence::token`, sent as `claim`.
+    ("board_task_renew", "claim", "token"),
+    ("board_task_complete", "claim", "token"),
+    ("board_task_fail", "claim", "token"),
+    ("board_task_block", "claim", "token"),
+    ("board_task_release", "claim", "token"),
+];
+
+/// Whether `key`, one of `sent` to `tool`, is read as one of its fields
+/// though its schema names it by another: by [`crate::tool_aliases`], by
+/// serde ([`SERDE_NAMES`]), or as the one of [`SYNONYMS`] this call has read
+/// for a field ([`synonym_read`]). A synonym left as sent (two of them, one
+/// beside its field, or one its field does not take) is not.
+pub(crate) fn read_as_a_field(tool: &str, sent: &Map<String, Value>, key: &str) -> bool {
+    crate::tool_aliases::is_alias(tool, key)
+        || SERDE_NAMES.iter().any(|(t, _, name)| *t == tool && *name == key)
+        || SYNONYMS.iter().any(|(t, field, alias)| *t == tool && *alias == key && synonym_read(tool, field, sent).is_some_and(|at| SYNONYMS[at].2 == key))
 }
 
 /// How often each of [`SYNONYMS`] was read as its field, so the slips
@@ -894,27 +915,28 @@ pub(crate) fn synonym_hits() -> Vec<(&'static str, &'static str, u64)> {
     SYNONYMS.iter().zip(&SYNONYM_HITS).map(|((tool, _, alias), hits)| (*tool, *alias, hits.load(Ordering::Relaxed))).collect()
 }
 
+/// Which of [`SYNONYMS`] is read as `field` of `tool`: the one of its other
+/// names `fields` has, where the field itself is left out and takes what was
+/// sent ([`stands_for`]).
+fn synonym_read(tool: &str, field: &str, fields: &Map<String, Value>) -> Option<usize> {
+    let said = |key: &str| fields.get(key).is_some_and(|value| !value.is_null());
+    if said(field) || SERDE_NAMES.iter().any(|(t, f, name)| *t == tool && *f == field && said(name)) {
+        return None;
+    }
+    let sent: Vec<usize> = SYNONYMS.iter().enumerate().filter(|(_, (t, f, alias))| *t == tool && *f == field && said(alias)).map(|(at, _)| at).collect();
+    let &[at] = sent.as_slice() else { return None };
+    let alias = SYNONYMS[at].2;
+    stands_for(field, alias, &fields[alias]).then_some(at)
+}
+
 /// `fields` of `tool` with the one other name sent for a field left out
 /// read as that field.
 fn read_synonyms(tool: &str, fields: &mut Map<String, Value>) {
     let mut fields_of_tool: Vec<&str> = SYNONYMS.iter().filter(|(t, _, _)| *t == tool).map(|(_, field, _)| *field).collect();
     fields_of_tool.dedup();
     for field in fields_of_tool {
-        let said = |key: &str| fields.get(key).is_some_and(|value| !value.is_null());
-        if said(field) || read_by_serde(tool, field).iter().any(|key| said(key)) {
-            continue;
-        }
-        let sent: Vec<usize> = SYNONYMS
-            .iter()
-            .enumerate()
-            .filter(|(_, (t, f, alias))| *t == tool && *f == field && fields.get(*alias).is_some_and(|value| !value.is_null()))
-            .map(|(at, _)| at)
-            .collect();
-        let &[at] = sent.as_slice() else { continue };
+        let Some(at) = synonym_read(tool, field, fields) else { continue };
         let alias = SYNONYMS[at].2;
-        if !stands_for(field, alias, &fields[alias]) {
-            continue;
-        }
         let Some(value) = fields.remove(alias) else { continue };
         fields.insert(field.to_owned(), value);
         let hits = SYNONYM_HITS[at].fetch_add(1, Ordering::Relaxed) + 1;

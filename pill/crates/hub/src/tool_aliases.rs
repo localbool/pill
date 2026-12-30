@@ -30,6 +30,12 @@ fn aliases_of(tool: &str) -> &'static [(&'static str, &'static [&'static str])] 
     }
 }
 
+/// Whether [`read_aliases`] reads `key`, sent to `tool`, as one of its
+/// fields.
+pub(crate) fn is_alias(tool: &str, key: &str) -> bool {
+    aliases_of(tool).iter().any(|(_, others)| others.contains(&key))
+}
+
 /// `arguments` with each other name a tool's field has read as that field:
 /// an error (about the arguments) when two of them say different things.
 pub(crate) fn read_aliases(tool: &str, arguments: &mut Value) -> Result<(), String> {

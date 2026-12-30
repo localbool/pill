@@ -5565,7 +5565,9 @@ fn collection_of_a_tool(tool: &str, arguments: &Value, wrong: ArgsWrong, among: 
 
 /// What a call refused for a missing field is told of it, a line each: the
 /// keys it sent at its top that the tool's schema does not name (their names
-/// alone, never a value; what each may have meant is not guessed), and the
+/// alone, never a value; what each may have meant is not guessed), but for
+/// another name that was read as its field (`thread_send`'s `Recipient`,
+/// [`crate::tool_args::read_as_a_field`]), and the
 /// words the field takes where the schema holds it to some, as it does what
 /// tells a union's kinds apart ([`crate::tool_args::kinds_at`]: `parts[0]:
 /// missing field `kind``). Those words only where what was sent there lacks
@@ -5579,7 +5581,8 @@ fn missing_hint(why: &str, tool: &ToolSpec, sent: &Value) -> String {
     if let (Some(sent), Some(named)) = (sent.as_object(), named) {
         // A command's idempotency key is read off any call, and few
         // schemas say it.
-        let unknown: Vec<&str> = sent.keys().map(String::as_str).filter(|key| !named.contains_key(*key) && *key != IDEMPOTENCY_KEY).collect();
+        let read = |key: &str| named.contains_key(key) || key == IDEMPOTENCY_KEY || crate::tool_args::read_as_a_field(&tool.name, sent, key);
+        let unknown: Vec<&str> = sent.keys().map(String::as_str).filter(|key| !read(key)).collect();
         if !unknown.is_empty() {
             said.push_str(&format!("\nNot in its schema: {}", pill_proto::tool_run::keys_listed(unknown)));
         }
@@ -16587,6 +16590,78 @@ pub(crate) mod tests {
         assert_eq!(missing_field("missing field `kind`"), Some((String::new(), "kind")));
         assert_eq!(missing_field("the arguments of `x`: missing field `a`"), Some((String::new(), "a")));
         assert_eq!(missing_field("`a` is missing"), None);
+    }
+
+    /// Hill-Climb Wave 11B: another name read as a tool's field is never
+    /// said to be none of its schema's, whatever read it (the aliases, the
+    /// synonyms or serde), and a key nothing reads still is, beside it or
+    /// alone. Each call is read and refused as [`Tools::dispatch`] does it,
+    /// and hinted from what was sent.
+    #[test]
+    fn wave_11b_a_name_read_as_a_field_is_not_told_as_unknown() {
+        let all = all_registered();
+        let (thread, item, project) = ("thr_01M9MYSZ810B9B9QGWMNZF7PY7", "itm_01M9GPZBWX6NV6QXY0TV476KHK", "prj_01M9EP1RB5S2JDN5RBGCR35HKM");
+        let told = |name: &str, sent: Value| {
+            let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}`"));
+            let mut read = sent.clone();
+            crate::tool_aliases::read_aliases(name, &mut read).unwrap();
+            crate::tool_args::normalized(name, &mut read).unwrap();
+            let why = match name {
+                "board_search" => crate::tool_args::from_args::<pill_proto::board::BoardSearchArgs>(read).map(drop).map_err(|why| format!("the arguments of `{name}`: {why}")),
+                "record_rows" => crate::tool_args::from_args::<pill_proto::reads::RecordRowsArgs>(read).map(drop).map_err(|why| format!("the arguments of `{name}`: {why}")),
+                _ => {
+                    let command = pill_proto::registry().into_iter().map(|spec| spec.name).find(|command| command.replace('.', "_") == name).unwrap();
+                    crate::tool_args::command(command, read).map(drop).map_err(|why| format!("`{command}`: {why}"))
+                }
+            };
+            let why = why.expect_err(name);
+            assert!(why.contains("missing field `"), "{name} {sent}: {why}");
+            let said = argument_hint(&why, tool, ArgsWrong::Shape, false, &sent);
+            assert!(said.starts_with(&why) && said.ends_with(&expected_line(tool)), "{said}");
+            let unknown = said.lines().find_map(|line| line.strip_prefix("Not in its schema: ")).unwrap_or_default().to_owned();
+            (why, unknown)
+        };
+        // Each other name alone, then beside a key nothing reads.
+        for (name, sent, missing) in [
+            ("thread_send", json!({ "Recipient": thread }), "text"),
+            ("thread_send", json!({ "Recipient": null }), "thread"),
+            ("thread_send", json!({ "Message": "go" }), "thread"),
+            ("thread_send", json!({ "message": "go" }), "thread"),
+            ("thread_send", json!({ "body": "go" }), "thread"),
+            ("thread_send", json!({ "body": "go", "message": "go", "Message": "go" }), "thread"),
+            ("thread_steer", json!({ "Recipient": thread }), "text"),
+            ("thread_steer", json!({ "Message": "go" }), "thread"),
+            ("board_post", json!({ "text": null }), "body"),
+            ("board_reply", json!({ "post": 7 }), "body"),
+            ("board_reply", json!({ "seq": "7" }), "body"),
+            ("item_close", json!({ "id": item }), "proof"),
+            ("item_close", json!({ "item_id": item }), "proof"),
+            ("board_search", json!({ "channel": "dev/" }), "query"),
+            ("project_set_places", json!({ "tasks": [] }), "project"),
+            ("role_create", json!({ "scope": { "kind": "project", "project": project }, "when_to_use": "Always." }), "name"),
+            ("board_task_complete", json!({ "token": "t" }), "seq"),
+        ] {
+            let (why, unknown) = told(name, sent.clone());
+            assert!(why.ends_with(&format!("missing field `{missing}`")), "{name} {sent}: {why}");
+            assert_eq!(unknown, "", "{name} {sent}");
+            let mut beside = sent.clone();
+            beside["zzz"] = json!("a secret");
+            assert_eq!(told(name, beside).1, "`zzz`", "{name} {sent}");
+        }
+        // Another tool's name, another case of one, and a synonym this call
+        // did not have read are still said.
+        for (name, sent, unknown) in [
+            ("thread_ask_peer", json!({ "Recipient": thread, "Message": "go" }), "`Message`, `Recipient`"),
+            ("thread_send", json!({ "recipient": thread, "Message": "go" }), "`recipient`"),
+            ("thread_steer", json!({ "thread": thread, "body": "go" }), "`body`"),
+            ("item_close", json!({ "id": "7", "proof": { "kind": "manual", "note": "done" } }), "`id`"),
+            ("item_close", json!({ "id": item, "item_id": item }), "`id`, `item_id`"),
+            ("item_close", json!({ "item": item, "id": item }), "`id`"),
+            ("board_reply", json!({ "post": 7, "re": 7, "text": "Hi" }), "`post`, `re`"),
+            ("record_rows", json!({ "table": "nope" }), "`table`"),
+        ] {
+            assert_eq!(told(name, sent.clone()).1, unknown, "{name} {sent}");
+        }
     }
 
     /// PB-4B M5: what `tool_find` says of how many it answers is what it
