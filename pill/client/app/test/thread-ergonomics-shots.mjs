@@ -325,11 +325,12 @@ export async function paintedPanel(app, shot, type = "image/png") {
     // A row cut or fading at an end of the list is no word to read.
     const list = p.querySelector('.te-ol-list, .te-bd').getBoundingClientRect();
     const rows = [...p.querySelectorAll('.te-earlier > .te-rn, .te-row > .te-rn, .te-rb .te-rn')].filter((e) => { const { t, b } = box(e); return b > t && t >= list.top + 12 && b <= list.bottom - 12 && b <= innerHeight; });
-    // A kind past the end of the filter's strip, or in the 20px it fades over there (thread-ergonomics.css), is no word to
-    // read either.
+    // Of the drawer's filter, a kind past the end of its strip, or in the 20px it fades over there (thread-ergonomics.css),
+    // is no word to read either. The Outline's has no such fade, its kinds always in one row: one cut there is a miss (0).
     const fl = p.querySelector('.te-fl'), strip = fl?.getBoundingClientRect(), fade = fl && getComputedStyle(fl).maskImage !== 'none' ? 20 : 0, rtl = fl && getComputedStyle(fl).direction === 'rtl';
-    const kinds = [...p.querySelectorAll('.te-fl .te-pill > span')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.left >= strip.left + (rtl ? fade : 0) && b.right <= strip.right - (rtl ? 0 : fade); });
-    return { line: Object.fromEntries(sides.map((k) => [k.toLowerCase(), share(along[k](0.5), ink)])), ground: share(along.Left(4), ground), title: words(p.querySelector('.te-t')), kinds: kinds.map((e) => [e.textContent.trim(), words(e, true)]), rows: rows.map((e) => [e.textContent.trim().slice(0, 40), words(e)]) };
+    const whole = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.left >= strip.left + (rtl ? fade : 0) && b.right <= strip.right - (rtl ? 0 : fade); };
+    const every = p.matches('.te-ol'), kinds = [...p.querySelectorAll('.te-fl .te-pill > span')].filter((e) => every || whole(e));
+    return { line: Object.fromEntries(sides.map((k) => [k.toLowerCase(), share(along[k](0.5), ink)])), ground: share(along.Left(4), ground), title: words(p.querySelector('.te-t')), kinds: kinds.map((e) => [e.textContent.trim(), whole(e) ? words(e, true) : 0]), rows: rows.map((e) => [e.textContent.trim().slice(0, 40), words(e)]) };
   })()`);
 }
 
@@ -343,7 +344,7 @@ export function checkPanel(p) {
   if (p.ground < 0.95) out.push(`the panel's ground painted for ${Math.round(p.ground * 100)}% of its edge`);
   if (p.title < 7) out.push(`the panel's title painted at ${p.title}:1, under 7`);
   if (!p.kinds.length) out.push("no kind of the panel's filter to read");
-  for (const [name, v] of p.kinds) if (v < 4.5) out.push(`the filter's ${J(name)} painted at ${v}:1, under 4.5`);
+  for (const [name, v] of p.kinds) if (v < 4.5) out.push(v ? `the filter's ${J(name)} painted at ${v}:1, under 4.5` : `the filter's ${J(name)} not whole in its row`);
   if (!p.rows.length) out.push("no row of the panel to read");
   for (const [name, v] of p.rows) if (v < 4.5) out.push(`the row ${J(name)} painted at ${v}:1, under 4.5`);
   return out;
@@ -413,7 +414,7 @@ export const FACTS = `(() => {
         between: seg.slice(1).map((p, i) => Math.round((rtl ? seg[i].getBoundingClientRect().left - p.getBoundingClientRect().right : p.getBoundingClientRect().left - seg[i].getBoundingClientRect().right) * 10) / 10),
         base: [...ol.querySelectorAll('.te-row')].filter(visible).slice(0, 14).map((r) => { const y = (el) => { const m = document.createElement('span'); m.style.cssText = 'display:inline-block;width:0;height:0'; el.append(m); const v = m.getBoundingClientRect().bottom; m.remove(); return v; }; return Math.round((y(r.querySelector('.te-no')) - y(r.querySelector('.te-rn'))) * 10) / 10; }).filter((v) => Math.abs(v) > 0.2).length,
       };
-    })(), rows: [...ol.querySelectorAll('.te-row')].filter(visible).map((x) => Math.round(x.getBoundingClientRect().height)), here: (() => { const h = ol.querySelector('.te-here'), c = ol.querySelector(ol.dataset.scrub !== undefined ? '.te-row[data-lit]' : '.te-row[aria-current=location]'); return h && c ? Math.round(h.getBoundingClientRect().top + h.getBoundingClientRect().height / 2 - c.getBoundingClientRect().top - c.getBoundingClientRect().height / 2) : null; })(), lit: ol.querySelector('.te-row[data-lit] .te-no')?.textContent ?? null, current: !!ol.querySelector('.te-row[aria-current=location]'), pills: [...ol.querySelectorAll('.te-pill')].map((x) => Math.round(x.getBoundingClientRect().height)), stripX: (() => { const s = ol.querySelector('.te-fl'); return s ? s.scrollWidth - s.clientWidth : 0; })(), strip: (() => { const s = ol.querySelector('.te-fl'); return s ? { client: s.clientWidth, scroll: s.scrollWidth, mask: getComputedStyle(s).maskImage } : null; })(), labels: [...ol.querySelectorAll('.te-pill')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()), curGap: (() => { const l = ol.querySelector('.te-ol-list'); const c = ol.querySelector('.te-row[aria-current=location]'); return l && c ? Math.round(l.getBoundingClientRect().bottom - c.getBoundingClientRect().bottom) : null; })(), scrim: !!th.querySelector(':scope > .te-ol-scrim'), list: (() => { const l = ol.querySelector('.te-ol-list'); return l ? { top: Math.round(l.scrollTop), past: l.scrollHeight - l.clientHeight, above: l.hasAttribute('data-above'), below: l.hasAttribute('data-below'), sb: l.style.getPropertyValue('--_sb') } : null; })() } : null,
+    })(), rows: [...ol.querySelectorAll('.te-row')].filter(visible).map((x) => Math.round(x.getBoundingClientRect().height)), here: (() => { const h = ol.querySelector('.te-here'), c = ol.querySelector(ol.dataset.scrub !== undefined ? '.te-row[data-lit]' : '.te-row[aria-current=location]'); return h && c ? Math.round(h.getBoundingClientRect().top + h.getBoundingClientRect().height / 2 - c.getBoundingClientRect().top - c.getBoundingClientRect().height / 2) : null; })(), lit: ol.querySelector('.te-row[data-lit] .te-no')?.textContent ?? null, current: !!ol.querySelector('.te-row[aria-current=location]'), pills: [...ol.querySelectorAll('.te-pill')].map((x) => Math.round(x.getBoundingClientRect().height)), stripX: (() => { const s = ol.querySelector('.te-fl'); return s ? s.scrollWidth - s.clientWidth : 0; })(), strip: (() => { const s = ol.querySelector('.te-fl'); return s ? { client: s.clientWidth, scroll: s.scrollWidth, mask: getComputedStyle(s).maskImage } : null; })(), labels: [...ol.querySelectorAll('.te-pill')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()), curGap: (() => { const l = ol.querySelector('.te-ol-list'); const c = ol.querySelector(ol.dataset.scrub !== undefined ? '.te-row[data-lit]' : '.te-row[aria-current=location]'); return l && c ? Math.round(l.getBoundingClientRect().bottom - c.getBoundingClientRect().bottom) : null; })(), scrim: !!th.querySelector(':scope > .te-ol-scrim'), list: (() => { const l = ol.querySelector('.te-ol-list'); return l ? { top: Math.round(l.scrollTop), past: l.scrollHeight - l.clientHeight, above: l.hasAttribute('data-above'), below: l.hasAttribute('data-below'), sb: l.style.getPropertyValue('--_sb') } : null; })() } : null,
     assets: assets ? { ...r(assets), mode: assets.dataset.mode, rows: [...assets.querySelectorAll('.te-rb')].filter(visible).map((x) => Math.round(x.getBoundingClientRect().height)), jumps: [...assets.querySelectorAll('.te-rj')].filter(visible).map((x) => [Math.round(x.getBoundingClientRect().width), Math.round(x.getBoundingClientRect().height)]), pills: [...assets.querySelectorAll('.te-pill')].map((x) => Math.round(x.getBoundingClientRect().height)), stripY: (() => { const s = assets.querySelector('.te-fl'); return s ? s.scrollHeight - s.clientHeight : 0; })(), close: r(assets.querySelector('.te-x')), field: !!assets.querySelector('.te-q'), scrim: !!th.querySelector(':scope > .te-scrim') } : null,
     tile: (() => { const t = th?.querySelector('.cua-pv'); return t ? { ...r(t), form: t.dataset.form } : null; })(),
     button: r(th?.querySelector('.thh .te-ab')),
@@ -493,8 +494,9 @@ export function checkShot(f, device, scene) {
       // its full width (352px, 384px under a finger; itm_01MAE6DC).
       if ((f.outline.mode === "pop" || f.outline.w >= (coarse ? 384 : 352)) && f.outline.stripX > 0) out.push(`the Outline's filter cut by ${f.outline.stripX}px: every kind in one row`);
       if (f.outline.mode !== "pop") out.push(...checkSurface("the Outline", f.surfOutline, f.outline.mode, f));
-      // The reader's row kept off the list's foot, beside the rail and from the foot (#49627).
-      if ((f.outline.mode === "pop" || f.outline.mode === "sheet") && f.outline.curGap !== null && f.outline.curGap < 8) out.push(`the reader's row ${f.outline.curGap}px from the list's foot, under 8`);
+      // The reader's row kept off the list's foot, beside the rail and from the foot (#49627). In a drag it is the row under
+      // the finger, as for the mark: the list follows that one, and the reader's own stands wherever that leaves it.
+      if ((f.outline.mode === "pop" || f.outline.mode === "sheet") && f.outline.curGap !== null && f.outline.curGap < 8) out.push(`the marked row ${f.outline.curGap}px from the list's foot, under 8`);
     }
   }
   if (scene === "assets") {

@@ -215,6 +215,12 @@ export function filterLandmarks(list: readonly Landmark[], filter: OutlineFilter
   return filter === "all" ? [...list] : list.filter((l) => l.kind === filter);
 }
 
+/** The kind listed: the one chosen while the thread has any of it. Once its last is gone, All: with one other kind left no
+ * filter is drawn, so a list of none would have no way out. */
+export function listedFilter(list: readonly Landmark[], chosen: OutlineFilter): OutlineFilter {
+  return chosen === "all" || list.some((l) => l.kind === chosen) ? chosen : "all";
+}
+
 /** How many landmarks of each kind: what the Outline's filter pills count. */
 export function landmarkCounts(list: readonly Landmark[]): Record<OutlineFilter, number> {
   const n: Record<OutlineFilter, number> = { all: list.length, prompt: 0, ask: 0, deliverable: 0 };

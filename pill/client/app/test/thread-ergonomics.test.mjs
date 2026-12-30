@@ -386,6 +386,20 @@ describe("the Turn Scrubber", () => {
     assert.equal(S.nearestRow([], [], null), -1);
   });
 
+  // itm_01MAWYMK: a kind whose last landmark went listed nothing, and with one other kind left no filter was drawn to leave it by.
+  test("the kind chosen is listed while the thread has any of it, then every kind", () => {
+    const turns = [me("m1", "a"), ag("a1", [], [del(ID("del", 1), "N.md")]), me("m2", "b")];
+    const had = S.buildLandmarks({ turns, ask: askOf });
+    const gone = S.buildLandmarks({ turns: turns.map((t) => (t.kind === "ag" ? { ...t, deliverables: [] } : t)), ask: askOf });
+    assert.equal(S.listedFilter(had, "deliverable"), "deliverable");
+    assert.equal(S.outlineFilters(gone).length, 2, "no filter drawn: All and one kind");
+    assert.equal(S.listedFilter(gone, "deliverable"), "all");
+    assert.equal(S.filterLandmarks(gone, S.listedFilter(gone, "deliverable")).length, 2);
+    assert.equal(S.hopTarget(gone, S.listedFilter(gone, "deliverable"), "p:m2", -1)?.id, "p:m1", "the keys go on");
+    for (const f of ["all", "prompt"]) assert.equal(S.listedFilter(gone, f), f);
+    assert.equal(S.listedFilter([], "ask"), "all");
+  });
+
   test("by the pane's end edge: 16px in, the gutter's middle where it is narrow, 8px clear of the column at least", () => {
     const [mouse, finger] = [S.RAIL_SIZE.fine.w, S.RAIL_SIZE.coarse.w];
     assert.equal(S.railEnd(1440, mouse), 16);
@@ -988,8 +1002,8 @@ describe("the wiring, read from its source", () => {
       assert.ok(ratio(over(ink, 0.78, track), track) >= 4.5, `${mode}: a kind not chosen`);
       assert.ok(ratio(quiet, track) >= 4.5, `${mode}: its count ${ratio(quiet, track).toFixed(2)}:1`);
       // What is said of the reader's row, of the row a step goes to (12%) and of the chosen kind: 72% of the first ink.
-      // And of a row the keys are on (7%, over the reader's 9% too), and of a kind not chosen hovered or focused (5% on the track).
-      const filled = [["the reader's row", row], ["the row lit", over(ink, 0.12, card)], ["the chosen kind", over(ink, 0.09, track)], ["the reader's row hovered", over(ink, 0.05, row)], ["a focused row", over(ink, 0.07, card)], ["the reader's row focused", over(ink, 0.07, row)], ["a kind hovered or focused", over(ink, 0.05, track)]];
+      // And of a row the keys are on (12%; the reader's own, 7% over its 9%), of the chosen kind focused (15% on the track), and of a kind not chosen hovered or focused (5% on the track).
+      const filled = [["the reader's row", row], ["the row lit", over(ink, 0.12, card)], ["the chosen kind", over(ink, 0.09, track)], ["the chosen kind focused", over(ink, 0.15, track)], ["the reader's row hovered", over(ink, 0.05, row)], ["a focused row", over(ink, 0.12, card)], ["the reader's row focused", over(ink, 0.07, row)], ["a kind hovered or focused", over(ink, 0.05, track)]];
       for (const [what, under] of filled) assert.ok(ratio(over(ink, 0.72, under), under) >= 4.5, `${mode}: a mark or a count on ${what} ${ratio(over(ink, 0.72, under), under).toFixed(2)}:1`);
       assert.ok(ratio(quiet, over(ink, 0.05, card)) >= 4.5, `${mode}: a number or a mark on a hovered row`);
     }
@@ -1164,7 +1178,7 @@ describe("the wiring, read from its source", () => {
         reveal: (row, middle) => void moved.push([row.id, middle]),
         edges: () => {},
       };
-      const keepFirst = new Function(...Object.keys(env), `let first = null, lastFilter = null, earlierFocus = false, earlierBtn; ${js}; return keepFirst;`)(...Object.values(env));
+      const keepFirst = new Function(...Object.keys(env), `let first = null, lastFilter = null, placeless = false, earlierFocus = false, earlierBtn; ${js}; return keepFirst;`)(...Object.values(env));
       /** What the list is brought to as the Outline comes to stand so, and how often its mark was held. */
       return (to) => {
         Object.assign(at, to);
@@ -1208,6 +1222,37 @@ describe("the wiring, read from its source", () => {
     // Covered, or its pane kept out of sight (shell/keptPanes.ts).
     assert.match(src, /const hidden = \(\) => covered\(\) \|\| parked\(\);/);
     assert.match(src, /\(\) => hidden\(\),\s*\(on\) => \{\s*if \(!on\) return;\s*setAssetsOpen\(false\);\s*setOutlineOpen\(false\);\s*\},/);
+  });
+
+  test("the Outline and the keys go by one filter, the kind chosen while there is any of it; one emptied is chosen no more", () => {
+    const src = code(thread);
+    assert.match(src, /const outlineFilter = createMemo\(\(\) => listedFilter\(landmarks\(\), outlineChosen\(\)\)\);/);
+    assert.match(src, /createEffect\(\s*\(\) => outlineFilter\(\) !== outlineChosen\(\),\s*\(gone\) => void \(gone && setOutlineFilter\("all"\)\),\s*\);/);
+    assert.equal(src.split("outlineChosen").length, 4, "read by those two alone");
+    assert.match(src, /filter=\{outlineFilter\}/);
+    assert.match(src, /hopTarget\(untrack\(landmarks\), untrack\(outlineFilter\)/);
+  });
+
+  // itm_01MAWYMK: every row was a stop for Tab, so the first one after the filter took the list back to its top.
+  test("the list is one stop for Tab: where the focus is in it, else the reader's row or the nearest", () => {
+    const src = code(scrub);
+    const body = src.slice(src.indexOf("const stop = createMemo("), src.indexOf("const leftList = "));
+    const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const all = S.buildLandmarks({ turns: [me("m1", "a"), me("m2", "b"), ag("a1", [ID("ask", 1)]), me("m3", "c")], ask: askOf });
+    const ask = `a:${ID("ask", 1)}`;
+    const stopOf = ({ filter = "all", active = ask, focused = null, more = false, list = all }) => {
+      const env = { createMemo: (f) => f, EARLIER: "earlier", shown: () => S.filterLandmarks(list, filter), focused: () => focused, nearestRow: S.nearestRow, props: { landmarks: () => list, active: () => active, more: () => more } };
+      return new Function(...Object.keys(env), `${js}; return stop;`)(...Object.values(env))();
+    };
+    assert.equal(stopOf({}), ask, "the reader's own");
+    assert.equal(stopOf({ filter: "prompt" }), "p:m2", "the nearest to it");
+    assert.equal(stopOf({ more: true }), ask, "never Show earlier, first though it is");
+    assert.equal(stopOf({ active: null }), "p:m1");
+    assert.equal(stopOf({ focused: "p:m1" }), "p:m1", "where the focus is, so Tab goes on out of the list");
+    assert.equal(stopOf({ focused: "earlier", more: true }), "earlier");
+    assert.equal(stopOf({ focused: "earlier" }), ask, "gone, with the last of the earlier turns");
+    assert.equal(stopOf({ focused: ask, filter: "prompt" }), "p:m2", "not listed any more");
+    assert.equal(stopOf({ list: [] }), null);
   });
 
   // itm_01MATJXN: two calls within two frames each had a pair of their own, and the first's took the second's hold away.
@@ -1341,7 +1386,7 @@ describe("the wiring, read from its source", () => {
       assert.equal(of(`${sel}::before`), "background-color:Highlight", sel);
     }
     assert.match(of(".th>.te-ol .te-seg::before"), /background:Canvas;box-shadow:inset 0 0 0 1px ButtonBorder$/);
-    assert.equal(of(".th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here"), "background:transparent", "still laid out");
+    assert.equal(of('.th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here,.te-ol:not([data-scrub]) .te-list:has(:is(.te-row:not([aria-current="location"]),.te-earlier):focus-visible) .te-here'), "background:transparent", "still laid out");
     // The ring round the mark: 20px wide and a finger's 24, 1px past the capsule as drawn on each side, and said before the
     // filled states, whose colours win.
     const INSET = { fine: 4, coarse: 10 };

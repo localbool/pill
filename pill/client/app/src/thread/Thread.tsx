@@ -103,7 +103,7 @@ import { AssetsFrame, FileFrame, LineageFrame, SearchFrame, assetsMode, fileMode
 import { sideCovers } from "./sidePanel";
 import { TurnScrubber } from "./TurnScrubber";
 import { ThreadAssetsButton, ThreadAssetsDrawer } from "./ThreadAssetsDrawer";
-import { KIND_WORD, RAIL_SIZE, buildLandmarks, hopBlockedAt, hopTarget, outlineMode, pickActive, railEnd, railShown, sameLandmarks, scrubberHopDirection, steadyHeight } from "./turnScrubberModel";
+import { KIND_WORD, RAIL_SIZE, buildLandmarks, hopBlockedAt, hopTarget, listedFilter, outlineMode, pickActive, railEnd, railShown, sameLandmarks, scrubberHopDirection, steadyHeight } from "./turnScrubberModel";
 import type { Landmark, OutlineFilter, ScrubTurn } from "./turnScrubberModel";
 import { buildAssets, sameAssets } from "./threadAssetsModel";
 import type { Asset, AssetCache, AssetDeliverable, AssetTurn } from "./threadAssetsModel";
@@ -5476,7 +5476,14 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   );
   const [outlineOpen, setOutlineShown] = createSignal(false, { ownedWrite: true });
   const [outlinePinned, setOutlinePinned] = createSignal(false, { ownedWrite: true });
-  const [outlineFilter, setOutlineFilter] = createSignal<OutlineFilter>("all", { ownedWrite: true });
+  const [outlineChosen, setOutlineFilter] = createSignal<OutlineFilter>("all", { ownedWrite: true });
+  // What the Outline lists and the keys hop by. Worked out with the landmarks, so neither ever sees a kind with none left;
+  // and that choice is over then: the kind come again never takes the list from under the reader.
+  const outlineFilter = createMemo(() => listedFilter(landmarks(), outlineChosen()));
+  createEffect(
+    () => outlineFilter() !== outlineChosen(),
+    (gone) => void (gone && setOutlineFilter("all")),
+  );
   const olMode = () => outlineMode({ phone: phone(), rail: railOn() });
   const [activeMark, setActiveMark] = createSignal<string | null>(null, { ownedWrite: true });
   /** The reader is at that landmark's own top (⌘↑ goes to the one before), not further into it (⌘↑ goes to its top). */
@@ -5512,7 +5519,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     };
     // On its way to one: said at once and held to, never each landmark the walk passes.
     if (pendingMark !== null) return at(pendingMark, true);
-    if (markHold && Math.abs(scroller.scrollTop - markHold.top) < 8) return at(markHold.id, true);
+    // Never one that has gone since (a file archived): the keys would take it for no place yet, and go to an end.
+    const held = markHold;
+    if (held && Math.abs(scroller.scrollTop - held.top) < 8 && untrack(landmarks).some((l) => l.id === held.id)) return at(held.id, true);
     markHold = null;
     // At the thread's own end the reader is at its last landmark, though a short last reply or an ask at the foot leaves
     // it under the band: the scrubber never says there is more below. Away from the live tail (Find) the end is not it.

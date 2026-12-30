@@ -37,6 +37,9 @@ const KIND_ICON: Readonly<Record<Exclude<LandmarkKind, "prompt">, string>> = { a
 const PEEK_MS = 140;
 const LEAVE_MS = 240;
 
+/** Show earlier among the list's stops for Tab: no landmark's id. */
+const EARLIER = "earlier";
+
 export interface TurnScrubberProps {
   /** Its own id: the Outline's, which the mark and More control. */
   id: string;
@@ -223,6 +226,20 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
       });
     },
   );
+  // The list is one stop for Tab: the reader's row, or in a kind without it the nearest, so coming to it from the filter
+  // never takes it back to its top. While the focus is in it the stop is where the focus is, and Tab goes on out of it; Up,
+  // Down, Home and End go to the rest, Show earlier too.
+  /** What of the list has the focus: a landmark's id, `EARLIER`, or null. */
+  const [focused, setFocused] = createSignal<string | null>(null, { ownedWrite: true });
+  const stop = createMemo(() => {
+    const rows = shown();
+    const at = focused();
+    if (at !== null && (at === EARLIER ? props.more() : rows.some((l) => l.id === at))) return at;
+    return rows[nearestRow(props.landmarks(), rows, props.active())]?.id ?? null;
+  });
+  const leftList = (e: FocusEvent) => {
+    if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) setFocused(null);
+  };
   /** Which ends of the list have more past them: those fade deeper, so a row cut there never reads as a sliced line. And
    * the room its scroll bar takes, given back from the list's own inset: the rows end on one line, scrolling or not. */
   const edges = () => {
@@ -243,6 +260,9 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   /** The kind listed when the rows were last looked at, kept while the Outline is open: one whose last row went is still
    * the kind another is chosen after. */
   let lastFilter: OutlineFilter | null = null;
+  /** The rows turned to another kind while the landmark the reader was at had gone (the last of its kind archived): their
+   * new place is read a moment after, and its row goes to the middle then. */
+  let placeless = false;
   let earlierBtn: HTMLButtonElement | undefined;
   let earlierFocus = false;
   const leftEarlier = (e: FocusEvent) => {
@@ -271,6 +291,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
     const filter = box && props.open() ? props.filter() : null;
     const turned = lastFilter !== null && lastFilter !== filter;
     lastFilter = filter;
+    if (turned || !drawn?.[0]) placeless = !!drawn?.[0] && !props.landmarks().some((l) => l.id === props.active());
     if (!box || !filter || !drawn?.[0]) {
       // Closed, or nothing listed.
       endStill(box);
@@ -311,12 +332,17 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
   createEffect(
     () => ({ open: props.open(), lit: lit(), active: props.active() }),
     (v, was) => {
-      if (!v.open) return;
+      // Closed with the focus in it, its rows may go with no word of the focus leaving them.
+      if (!v.open) return void setFocused(null);
       const fresh = !was?.open;
       queueMicrotask(() => {
         if (fresh) reveal(hereRow(), true);
         if (v.lit) reveal(litRow(), false);
-        else if (!fresh) reveal(hereRow(), false);
+        else if (!fresh) {
+          const row = hereRow();
+          reveal(row, placeless);
+          if (row) placeless = false;
+        }
       });
     },
   );
@@ -331,7 +357,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
     (m) => {
       if (!m) return;
       queueMicrotask(() => {
-        const to = hereRow() ?? outline?.querySelector<HTMLElement>(".te-row") ?? outline?.querySelector<HTMLElement>(".te-t");
+        const to = hereRow() ?? outline?.querySelector<HTMLElement>('.te-row[tabindex="0"]') ?? outline?.querySelector<HTMLElement>(".te-t");
         to?.focus({ preventScroll: true });
       });
     },
@@ -538,15 +564,19 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
               further down than a filtered list goes never gives it something to scroll to. No stop for Tab: Firefox makes
               one of any box that scrolls, here a nameless one between the filter and the rows, which the keys go to. */}
           <div class="te-ol-list" tabindex="-1" ref={(el: HTMLDivElement) => (listEl = el)} onScroll={edges}>
-            <ol class="te-list" aria-label={t("thread.scrub.landmarks")} style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}>
+            <ol class="te-list" aria-label={t("thread.scrub.landmarks")} onFocusOut={leftList} style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}>
               <Show when={props.more()}>
                 <li class="te-li">
                   <button
                     type="button"
                     class="te-earlier"
+                    tabindex={stop() === EARLIER ? "0" : "-1"}
                     ref={(el: HTMLButtonElement) => (earlierBtn = el)}
                     aria-disabled={props.busy() ? "true" : undefined}
-                    onFocusIn={() => (earlierFocus = true)}
+                    onFocusIn={() => {
+                      earlierFocus = true;
+                      setFocused(EARLIER);
+                    }}
                     onFocusOut={leftEarlier}
                     onClick={props.onEarlier}
                   >
@@ -562,11 +592,13 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
                     <button
                       type="button"
                       class="te-row"
+                      tabindex={stop() === l().id ? "0" : "-1"}
                       data-kind={l().kind}
                       data-lit={lit() === l().id ? "" : undefined}
                       aria-current={props.active() === l().id ? "location" : undefined}
                       aria-label={l().meta ? t("thread.scrub.rowMeta", { kind: KIND_WORD[l().kind], label: l().label, meta: l().meta }) : t("thread.scrub.row", { kind: KIND_WORD[l().kind], label: l().label })}
                       title={l().label}
+                      onFocusIn={() => setFocused(l().id)}
                       onClick={() => jump(l())}
                     >
                       <span class="te-no num">{numbers().get(l().id)}</span>

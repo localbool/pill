@@ -126,6 +126,7 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
   .te-ol .te-seg>.te-pill:hover>.te-pill-n{color:color-mix(in srgb,var(--u-text,var(--text)) 72%,transparent)}
 }
 .te-seg>.te-pill[aria-pressed="true"]::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent)}
+.te-seg>.te-pill[aria-pressed="true"]:focus-visible::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 15%,transparent)}
 .te-ol .te-seg>.te-pill:is(:focus-visible,[aria-pressed="true"]){color:var(--u-text,var(--text))}
 .te-ol .te-pill-n{font-size:11px;color:var(--u-text-2,var(--text-2));opacity:1}
 
@@ -173,6 +174,9 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
 /* Where a hovered step goes: the one row lit, the reader's own stepping back while it is, never two that look chosen. */
 .te-ol:not([data-scrub]) .te-row[data-lit]::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 12%,transparent)}
 .te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here{background:color-mix(in srgb,var(--u-text,var(--text)) 4%,transparent)}
+/* The keys on another row: the same, so the row they are on is the one that stands out. (`:where`: High Contrast's ring wins.) */
+.te-ol:not([data-scrub]) :is(.te-row,.te-earlier):where(:not([aria-current="location"])):focus-visible::before{background-color:color-mix(in srgb,var(--u-text,var(--text)) 12%,transparent)}
+.te-ol:not([data-scrub]) .te-list:has(:is(.te-row:not([aria-current="location"]),.te-earlier):focus-visible) .te-here{background:color-mix(in srgb,var(--u-text,var(--text)) 4%,transparent)}
 /* The reader's place: one fill under the rows that glides to the next as they read, never one that blinks off and on;
    while a hand drags it is the hand's, and quicker. */
 .te-here{position:absolute;inset-block-start:var(--_ri);inset-inline:8px var(--_end);height:calc(var(--_h) - 2*var(--_ri));border-radius:var(--u-r-pill,999px);background:color-mix(in srgb,var(--u-text,var(--text)) 9%,transparent);pointer-events:none;transition:transform 260ms var(--u-ease,ease),height 260ms var(--u-ease,ease),background-color 120ms var(--u-ease,ease)}
@@ -357,7 +361,7 @@ html[data-mode="paper"] .th>.te-ol:is([data-mode="over"],[data-mode="sheet"]),ht
   .th>.te-assets .te-rb>.te-ri{color:inherit;opacity:1}
 
   /* The rows: the reader's place filled by its own row, the mark that glides under it clear (still laid out). */
-  .th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here{background:transparent}
+  .th>.te-ol .te-here,.te-ol:not([data-scrub]) .te-list:has(.te-row[data-lit]) .te-here,.te-ol:not([data-scrub]) .te-list:has(:is(.te-row:not([aria-current="location"]),.te-earlier):focus-visible) .te-here{background:transparent}
   .th>.te-ol :is(.te-row,.te-earlier):focus-visible::before{forced-color-adjust:none;background-color:transparent;box-shadow:inset 0 0 0 2px CanvasText}
   .th>.te-ol .te-row:is([data-lit],[aria-current="location"]){forced-color-adjust:none;color:HighlightText}
   .th>.te-ol .te-row:is([data-lit],[aria-current="location"])>:is(.te-no,.te-mk){color:HighlightText}
