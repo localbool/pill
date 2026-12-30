@@ -1118,6 +1118,15 @@ fn or_said<T>(done: Result<T, String>) -> Option<T> {
     done.map_err(|err| eprintln!("pill-hub: routines: {err}")).ok()
 }
 
+/// Says `line` of `of` in the hub's log, unless it is what was last said of
+/// it there (`said`).
+fn log_once<K: Clone + Eq + std::hash::Hash>(said: &mut HashMap<K, String>, of: &K, line: String) {
+    if said.get(of) != Some(&line) {
+        eprintln!("{line}");
+        said.insert(of.clone(), line);
+    }
+}
+
 /// How a watcher stands as its node said it, by that node, whatever node the
 /// report names.
 fn reported(node: &NodeId, frame: RoutineWatchStateFrame) -> RoutineWatchReport {
@@ -1533,8 +1542,13 @@ struct Worker {
     /// A watcher said waiting for a node, by why.
     said_waiting: HashMap<RoutineId, String>,
     /// Why what an integration trigger's place may use could not be read, as
-    /// the hub's log last said it: said there once, while it stands.
+    /// the hub's log last said it ([`log_once`]): said there once, while it
+    /// stands. The whole line, so a routine moved to another integration that
+    /// does not read for the same reason is said again.
     said_unreadable: HashMap<RoutineId, String>,
+    /// The same of what a thread may use of a subscription's integration, by
+    /// the subscription.
+    said_unreadable_subs: HashMap<String, String>,
     /// The newest line taken of each watcher on each node: its instance and
     /// its seq.
     lines: HashMap<(RoutineId, NodeId), (u64, u64)>,
@@ -1678,6 +1692,7 @@ impl Worker {
             said_broken: HashMap::new(),
             said_waiting: HashMap::new(),
             said_unreadable: HashMap::new(),
+            said_unreadable_subs: HashMap::new(),
             lines: HashMap::new(),
             states: HashMap::new(),
             in_flight: HashMap::new(),
@@ -2358,6 +2373,7 @@ impl Worker {
                 for one in &unreadable {
                     or_said(subscriptions::end_unreadable(&self.record, &subs, one, now).await);
                 }
+                self.said_unreadable_subs.retain(|id, _| listening.iter().any(|sub| sub.id == *id));
                 self.listening = listening;
             }
             None => {
@@ -2403,11 +2419,20 @@ impl Worker {
             })
             .await;
         for (sub, entry, stands) in or_said(read.map_err(|err| err.to_string()))? {
-            // One whose own rows cannot be read waits; the rest go on.
-            let stands = stands.unwrap_or_else(|err| {
-                self.look_by(now + TELL_AGAIN_MS);
-                Standing::Waits(format!("whether it may go on could not be read: {err}"))
-            });
+            // One whose own rows cannot be read waits; the rest go on. Its
+            // thread is told which integration, the hub's log why.
+            let stands = match stands {
+                Ok(stands) => {
+                    self.said_unreadable_subs.remove(&sub.id);
+                    stands
+                }
+                Err(err) => {
+                    self.look_by(now + TELL_AGAIN_MS);
+                    log_once(&mut self.said_unreadable_subs, &sub.id, format!("pill-hub: routines: the subscription {} waits: what its thread may use of {} could not be read: {err}", sub.id, sub.integration));
+                    let name = entry.as_ref().map_or(sub.integration.as_str(), |entry| entry.name());
+                    Standing::Waits(format!("what this thread may use of {name} could not be read from the record: the hub's log says why"))
+                }
+            };
             let ended = match (stands, entry) {
                 (Standing::Given(used), Some(entry)) => {
                     let watch = subscriptions::watch_of(&sub);
@@ -3273,10 +3298,7 @@ impl Worker {
             TriggerUse::NotGiven => return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()),
             TriggerUse::Unreadable(err) => {
                 self.look_by(self.clock.now() + TELL_AGAIN_MS);
-                if self.said_unreadable.get(&routine.id) != Some(err) {
-                    eprintln!("pill-hub: routines: {}'s integration trigger waits: what its place may use of {} could not be read: {err}", routine.id, trigger.integration_id);
-                    self.said_unreadable.insert(routine.id.clone(), err.clone());
-                }
+                log_once(&mut self.said_unreadable, &routine.id, format!("pill-hub: routines: {}'s integration trigger waits: what its place may use of {} could not be read: {err}", routine.id, trigger.integration_id));
                 let known = self.plugins.for_agents();
                 let name = known.get(&trigger.integration_id).map_or(trigger.integration_id.as_str(), |entry| entry.name());
                 let why = format!("what its place may use of {name} could not be read from the record: the hub's log says why");
@@ -5303,8 +5325,8 @@ mod tests {
             // Its owner is told of it by its name, and the hub's log why.
             assert_eq!(why, "what its place may use of GitHub could not be read from the record: the hub's log says why", "{table}");
             assert!(!why.contains(ROUTINE_NOT_GIVEN) && worker.said_unreadable.keys().eq([&made[0]]), "{table}");
-            let err = worker.said_unreadable[&made[0]].clone();
-            assert!(!err.is_empty() && !why.contains(&err), "{table}: {err}");
+            let (_, err) = worker.said_unreadable[&made[0]].split_once("of github could not be read: ").expect("the log's line");
+            assert!(!err.is_empty() && !why.contains(err), "{table}: {err}");
             assert_eq!((other, looked), (others.clone(), Some(now + TELL_AGAIN_MS)), "{table}: the other's as it was, and looked at again");
             assert_eq!(row().await, (RoutineState::On, why), "{table}");
             assert_eq!(looks(&mut worker).await, ([away.clone(), others.clone()], None), "{table}: read again");
@@ -5323,6 +5345,93 @@ mod tests {
             assert!(why.contains("could not be read"), "{turn}: {why}");
             assert_eq!(row().await, (RoutineState::On, why), "{turn}");
         }
+        w.end().await;
+    }
+
+    /// A routine moved from one integration that does not read to another that
+    /// does not for the very same reason: the hub's log says so of the other
+    /// too, and once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routine_moved_to_another_integration_that_does_not_read_is_said_of_that_one_too() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("trigger-moved-unread", &["github", "wacli"]).await;
+        let when = |integration: &str, trigger: &str| serde_json::json!({ "kind": "integration_trigger", "integration_id": integration, "profile_id": "work", "trigger_id": trigger });
+        let routine = serde_json::json!({
+            "scope": { "kind": "project", "project": w.project },
+            "name": "Moved",
+            "when": when("github", "prs.opened"),
+            "does": { "kind": "turn", "text": "Look." },
+        });
+        let id: RoutineId = w.owner("routine", "routine.create", routine).await.parse().unwrap();
+        let hub = &w.hub;
+        let mut worker = Worker::new(hub.record.clone(), hub.nodes.clone(), hub.keys.clone(), hub.way.clock.clone(), hub.record.revision());
+        let line = async |worker: &mut Worker| {
+            assert!(worker.work_out().await, "the record is read");
+            worker.said_unreadable.get(&id).cloned().expect("said")
+        };
+        let github = w.spoiled(Unread::CONNECTIONS, "github", line(&mut worker)).await;
+        // Never read in between by this worker: what it said of GitHub stands.
+        w.owner("moved", "routine.update", serde_json::json!({ "routine": id, "when": when("wacli", "messages.new") })).await;
+        let (wacli, again) = w.spoiled(Unread::CONNECTIONS, "wacli", async { (line(&mut worker).await, line(&mut worker).await) }).await;
+        let why = |line: &str, of: &str| line.split_once(&format!("of {of} could not be read: ")).unwrap_or_else(|| panic!("{of}: {line}")).1.to_owned();
+        assert_eq!(why(&github, "github"), why(&wacli, "wacli"), "the premise: the same reason");
+        assert_eq!(wacli, again, "said once while it stands");
+        assert!(worker.work_out().await && worker.said_unreadable.is_empty(), "read again");
+        w.end().await;
+    }
+
+    /// A thread's subscription whose integration does not read waits, says so
+    /// by the integration's name and never in the store's own words, which go
+    /// to the hub's log once while it stands; another's goes on as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscription_whose_integration_does_not_read_waits_by_its_name_and_the_log_says_why() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("subscription-unread", &["github", "wacli"]).await;
+        let hub = &w.hub;
+        // This worker's own, so the hub's changes none of them meanwhile.
+        let subs = Arc::new(Subscriptions::in_memory());
+        let now = hub.way.clock.now();
+        let mut ids = Vec::new();
+        for (integration, trigger) in [("github", "prs.opened"), ("wacli", "messages.new")] {
+            let said = subscriptions::call(&hub.way, &w.thread, "integration_subscribe", &serde_json::json!({ "integration": integration, "trigger": trigger })).await.unwrap();
+            let id = said["subscription_id"].as_str().unwrap().to_owned();
+            subs.insert(&hub.way.subscriptions.get(&id).unwrap().unwrap(), now).unwrap();
+            ids.push(id);
+        }
+        let mut worker = Worker::new(hub.record.clone(), hub.nodes.clone(), hub.keys.clone(), hub.way.clock.clone(), hub.record.revision());
+        worker.subscriptions = Some(subs.clone());
+        let looks = async |worker: &mut Worker| {
+            assert!(worker.work_out().await, "the record is read");
+            [0, 1].map(|n| subs.get(&ids[n]).unwrap().unwrap().waiting.unwrap_or_default())
+        };
+        let before = looks(&mut worker).await;
+        assert!(before.iter().all(|why| !why.is_empty() && !why.contains("could not be read")), "the premise, its machine is away: {before:?}");
+        assert!(worker.said_unreadable_subs.is_empty(), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
+            let (first, line, second, still) = w
+                .spoiled(table, "github", async {
+                    let first = looks(&mut worker).await;
+                    let line = worker.said_unreadable_subs.clone();
+                    let second = looks(&mut worker).await;
+                    (first, line, second, worker.said_unreadable_subs.clone())
+                })
+                .await;
+            assert_eq!(first[0], "what this thread may use of GitHub could not be read from the record: the hub's log says why", "{table}");
+            assert_eq!((&first[1], &second), (&before[1], &first), "{table}: the other's as it was, and both still");
+            assert!(line.keys().eq([&ids[0]]) && still == line, "{table}: {line:?} {still:?}");
+            let (_, err) = line[&ids[0]].split_once("of github could not be read: ").expect("the log's line");
+            assert!(!err.is_empty() && !first[0].contains(err), "{table}: {err}");
+            assert_eq!(looks(&mut worker).await, before, "{table}: read again");
+            assert!(worker.said_unreadable_subs.is_empty(), "{table}: said again, should it come back");
+        }
+        // One that ends while it does not read leaves nothing behind.
+        w.spoiled(Unread::PROFILES, "github", async {
+            looks(&mut worker).await;
+            assert_eq!(worker.said_unreadable_subs.len(), 1, "the premise");
+            subs.end(&ids[0], SubscriptionStatus::Cancelled, now).unwrap();
+            assert!(worker.work_out().await && worker.said_unreadable_subs.is_empty(), "ended");
+        })
+        .await;
         w.end().await;
     }
 

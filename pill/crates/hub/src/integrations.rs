@@ -2854,9 +2854,22 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
         other => Err(format!("`{other}` is not an integration tool")),
     };
     match done {
+        Ok(value) if tool == SUGGEST_TOOL => (unreadable_first(value), None),
         Ok(value) => (value.to_string(), None),
         Err(why) => (String::new(), Some(why)),
     }
+}
+
+/// What [`suggest`] answers, as text: those it could not read said before
+/// everything else. A harness that keeps only the start of a long answer
+/// (OpenCode, 4 KB) then keeps them whole, and the card reads them there
+/// (`answerOf` in the client's `ThreadSuggestCard.tsx`): an answer cut short
+/// that does not begin with them had none.
+fn unreadable_first(mut said: Value) -> String {
+    let Some(unread) = said.as_object_mut().and_then(|fields| fields.remove("unreadable")) else { return said.to_string() };
+    let rest = said.to_string();
+    let rest = rest.strip_prefix('{').filter(|rest| *rest != "}").map_or_else(|| "}".to_owned(), |rest| format!(",{rest}"));
+    format!("{{\"unreadable\":{unread}{rest}")
 }
 
 fn text_arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
@@ -6058,7 +6071,8 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     say_suggestion(way, thread, args, &suggested, &unread);
     let mut said = json!({ "suggestions": suggested });
     // The card of a direct call reads this answer alone (`readSuggestion`):
-    // it is told which not to offer, as [`suggestion_entry`] is.
+    // it is told which not to offer, as [`suggestion_entry`] is, before
+    // anything a harness may cut ([`unreadable_first`]).
     if !unread.is_empty() {
         said["unreadable"] = json!(unread);
     }
@@ -20383,6 +20397,36 @@ pub(crate) mod tests {
             let said = w.spoiled(Unread::POLICIES, "github", suggested(&args)).await;
             assert!(said.get("unreadable").is_none(), "{said}");
         }
+        w.end().await;
+    }
+
+    /// What could not be read is said first in the answer's own text, so one
+    /// its harness cuts at 4 KB names it still; the answer is the same JSON.
+    /// With none, the text is as it was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_suggestions_text_names_those_that_could_not_be_read_before_what_a_harness_cuts() {
+        const KEPT: usize = 4096;
+        let w = UnreadHub::new("suggest-unreadable-first", &["docker", "github"]).await;
+        // Named, and not of its task: the others it suggests are said in full.
+        let args = json!({ "task": "read the errors and incidents of a deploy", "integrations": ["dev.pill.GitHub"] });
+        let suggested = async || {
+            let (text, why) = super::call(&w.hub.way, &w.thread, SUGGEST_TOOL, &args).await;
+            assert_eq!(why, None);
+            (text, super::suggest(&w.hub.way, &w.thread, &args).await.unwrap())
+        };
+        let (text, whole) = suggested().await;
+        assert_eq!(text, whole.to_string(), "none: as it was");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            let (text, said) = w.spoiled(table, "github", suggested()).await;
+            assert!(text.len() > KEPT, "{table}: the premise, {} B: {text}", text.len());
+            assert!(text.starts_with(r#"{"unreadable":["github"],"suggestions":["#), "{table}: {text}");
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), said, "{table}: the same answer");
+        }
+        // Were every built-in named and none read, the list is kept whole.
+        let every: BTreeSet<&str> = catalog().iter().map(|entry| entry.id.as_str()).collect();
+        let text = super::unreadable_first(json!({ "suggestions": [{ "id": "x" }], "unreadable": every }));
+        assert!(text.find(']').unwrap() < KEPT, "{} B", text.find(']').unwrap());
+        assert_eq!(super::unreadable_first(json!({ "unreadable": ["x"] })), r#"{"unreadable":["x"]}"#);
         w.end().await;
     }
 

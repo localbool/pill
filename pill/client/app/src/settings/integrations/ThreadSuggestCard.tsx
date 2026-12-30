@@ -68,7 +68,11 @@ const ids = (v: unknown): string[] => [...new Set(arr(v).map(idOf).filter(Boolea
 /** An id as the catalog has it: a built-in named by either of its ids, in any case (the hub's `id_as_kept`). */
 const asKept = (id: string): string => id.trim().toLowerCase().replace(/^dev\.pill\./, "");
 
-/** A tool's answer as the node kept it: JSON, or words with JSON inside. */
+/**
+ * A tool's answer as the node kept it: JSON, or words with JSON inside. One its harness cut short (its start alone is
+ * kept: OpenCode, 4 KB) is no JSON: of it, only the integrations the hub could not read are told, which the hub says
+ * before all else (`unreadable_first`). A cut answer that does not begin with them had none.
+ */
 export function answerOf(output: unknown): Record<string, unknown> {
   if (output && typeof output === "object") return obj(output);
   const text = str(output).trim();
@@ -81,7 +85,12 @@ export function answerOf(output: unknown): Record<string, unknown> {
       // Not this one.
     }
   }
-  return {};
+  const unreadable = /^\{\s*"unreadable"\s*:\s*(\[[^\]]*\])/.exec(text.slice(text.indexOf("{")))?.[1];
+  try {
+    return unreadable ? { unreadable: JSON.parse(unreadable) as unknown } : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
