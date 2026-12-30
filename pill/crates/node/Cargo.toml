@@ -81,6 +81,7 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4", "v7"] }                                   # the engine's own ids, and new ids for copied sessions
 shell-words = "1"                                                                   # an MCP server's command line, split as a shell would
 toml_edit = "0.22"                                                                  # MCP servers merged into a harness's TOML settings
+deser-hjson = "2.2"                                                                 # an `opencode.jsonc`, comments and all, as the harness crate reads one; already in this lockfile
 memchr = "2"                                                                        # the usage importer's line and marker search
 xxhash-rust = { version = "0.8", features = ["xxh3"] }                              # the usage importer's check of a file's bytes before its cursor
 subtle = "2"                                                                        # a sign-in's `state` compared in constant time (`oauth_capture`); already in this lockfile
