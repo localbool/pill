@@ -122,7 +122,8 @@ html[data-u-at="phone"] .bd .app.r27 .thh[data-trail="stacked"] #th-run-title {
 }
 html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh.u-trail-h[data-trail="stacked"] {
   padding-block-start: 0;
-  padding-inline-start: var(--pgx, 16px);
+  /* Both sides: the row's own 6px after its last control is a right padding, which right to left is its start. */
+  padding-inline: var(--pgx, 16px) 6px;
 }
 html[data-u-at="phone"] .bd .main > .pgh.u-trail-h[data-trail="stacked"] > .u-cr {
   margin-inline: 0;

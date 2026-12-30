@@ -109,8 +109,11 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 /* The name gives way first: the revision's pill never shrinks for it, so a short "Rev 2" is never cut to "Re…" in a
    Side Panel (#20466 m2). A long one ("Viewing rev 1, latest is 2", "Proposed rev 3") may take all of the slot but 8em
    (a few letters of the name), and never less than half of it; past that it ellipsizes (it says
-   itself whole in its title), so it never runs under the bar's right-hand controls on a phone. */
-.dlv-rev{flex:none;min-width:0;display:inline-block;box-sizing:border-box;max-width:max(50%,100% - 8em);height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+   itself whole in its title), so it never runs under the bar's right-hand controls on a phone. Its height is a least, as
+   it cuts what stands past it: at a larger text size the pill grows with its line. Cut, it is cut at its own end: right
+   to left, a long one kept its last words and lost its first. */
+:is(.dlv-rev,.dlv-rev-word){unicode-bidi:plaintext}
+.dlv-rev{flex:none;min-width:0;display:inline-block;box-sizing:border-box;max-width:max(50%,100% - 8em);min-height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The state word is never cut: the name gives way (it ellipsizes, and says itself whole in its title). */
 .dlv-save{flex:none;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .dlv-save:is(.is-conflict,.is-error){color:var(--u-text);font-weight:500}
@@ -1344,7 +1347,7 @@ html[data-mode="paper"] .dlv-bar :is(.dlv-head-btn,.dlv-step-pill){--dlv-over:co
 .dlv:is([data-placement=fullpage],[data-placement=compare]) .dlv-title,.dlv-state-shell:is([data-placement=fullpage],[data-placement=compare]) .dlv-title{font:500 15px/20px var(--u-sans);letter-spacing:-.01em}
 .dlv[data-placement=mobile] .dlv-title,.dlv-state-shell[data-placement=mobile] .dlv-title{font:500 14px/20px var(--u-sans);letter-spacing:-.01em}
 .dlv-bar .dlv-title+:is(.dlv-rev,.dlv-proposal-pill,.dlv-save){margin-inline-start:4px}
-.dlv-bar .dlv-rev:not(.dlv-rev-btn){height:20px;padding:0 10px;border-radius:var(--u-r-pill);background-color:color-mix(in srgb,var(--u-text) 6%,transparent);font:500 11.5px/20px var(--u-sans);letter-spacing:.01em;font-variant-numeric:tabular-nums}
+.dlv-bar .dlv-rev:not(.dlv-rev-btn){min-height:20px;padding:0 10px;border-radius:var(--u-r-pill);background-color:color-mix(in srgb,var(--u-text) 6%,transparent);font:500 11.5px/20px var(--u-sans);letter-spacing:.01em;font-variant-numeric:tabular-nums}
 .dlv-bar .dlv-save{font:400 12px/16px var(--u-sans);font-variant-numeric:tabular-nums;color:var(--u-text-2)}
 .dlv-bar .dlv-save:is(.is-conflict,.is-error){font-weight:500;color:var(--u-text)}
 .dlv-bar .dlv-save.is-error{color:var(--u-fault)}
