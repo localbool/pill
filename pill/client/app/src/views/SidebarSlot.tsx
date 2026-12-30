@@ -13,11 +13,12 @@
 // The same drag off the rows is a reference, as a thread's or an outcome's is (`viewDrag.ts`): dropped on a composer, a
 // comment, a project or Home it is attached there, never moved.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { phone, place } from "../route";
 import { announce } from "../shell/Announcer";
+import { ensureFieldVisible, scrollPane } from "../shell/scrollWithin";
 import { toast } from "../kit/Toast";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { Ic } from "../ui";
@@ -46,17 +47,46 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
   // and nothing at all when it holds none. Search (⌘K) opens Views anytime.
   const slot = createMemo(() => slotOf(props.views(), props.project, !phone() && props.project === null, props.project !== null));
   // The sidebar's whole order, as drawn: what a move is worked out against.
-  const order = () => pinnedIn(props.views(), props.project).map((v) => v.id);
+  const order = createMemo(() => pinnedIn(props.views(), props.project).map((v) => v.id));
   // A drag under way: the row lifted, and where it would land.
   const [lifted, setLifted] = createSignal<string | null>(null);
   const [landing, setLanding] = createSignal<{ id: string; side: "before" | "after" } | null>(null);
+  const rowOf = (id: string) => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(id)}"]`);
+  // The row a key is moving. Its element is moved with its focus (`moveBefore`), and Chrome then centres one that lands
+  // out of sight by itself: the column is put back where it stood just before, in the same turn, and `moved` scrolls it
+  // only as far as the row needs.
+  let going: { id: string } | null = null;
+  createEffect(
+    () => {
+      order();
+      const row = going && rowOf(going.id);
+      const pane = row ? scrollPane(row) : null;
+      return pane && { pane, top: pane.scrollTop };
+    },
+    (was) => {
+      if (was && was.pane.scrollTop !== was.top) was.pane.scrollTop = was.top;
+    },
+  );
   const moved = async (step: { page: string; before?: string; after?: string } | null, v: ViewRow, focusBack: boolean) => {
     if (!step) return;
+    const mine = focusBack ? (going = { id: v.id }) : null;
+    // A later key's move has its own.
+    const arrived = () => {
+      if (mine && going === mine) going = null;
+    };
     const done = await reorderView(step);
-    if (!done.ok) return void toast(done.why);
+    if (!done.ok) return arrived(), void toast(done.why);
     const at = order().indexOf(v.id);
     announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
-    if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(v.id)}"]`)?.focus({ preventScroll: true }));
+    if (!focusBack) return;
+    requestAnimationFrame(() => {
+      arrived();
+      const row = rowOf(v.id);
+      if (!row) return;
+      row.focus({ preventScroll: true });
+      // Moved past the column's edge, it is brought just inside it (the column alone scrolls); in sight, nothing moves.
+      ensureFieldVisible(row, { margin: 0 });
+    });
   };
 
   const onKey = (e: KeyboardEvent, v: ViewRow) => {

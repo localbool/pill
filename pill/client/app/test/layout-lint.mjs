@@ -4235,7 +4235,7 @@ async function viewsPages(app, project, vp, findings, shot) {
       const roles = lis.findIndex((li) => li.querySelector('.row .one')?.textContent.trim() === 'Roles');
       const heads = [...document.querySelectorAll('.col h2, .col h3')].map((h) => h.textContent.trim()).filter((w) => /^Views$/i.test(w));
       const rows = [...ul.querySelectorAll('li.vw-li:not(.vw-all) > .vw-row')];
-      return { rows: rows.length, all: !!ul.querySelector('li.vw-all'), afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.mk, .dft, :is(.rc, .np):not(.vw-badge)')).length, summed: !!ul.querySelector('li.vw-all :is(.rc, .np)') };
+      return { afterRoles: roles < 0 || firstView > roles, heads: heads.length, badges: rows.filter((r) => r.querySelector('.mk, .dft, :is(.rc, .np):not(.vw-badge)')).length, summed: !!ul.querySelector('li.vw-all :is(.rc, .np)') };
     })()`))
     .catch(() => null);
   if (!slot) findings.push({ view, rule: "missing-view", detail: "no pinned View in the project's sidebar" });

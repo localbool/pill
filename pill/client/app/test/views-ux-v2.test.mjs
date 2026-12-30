@@ -20,7 +20,7 @@ test("All views' groups are what the sidebar draws (every pinned row), then sugg
   assert.deepEqual(M.groupsOf([], "prj_1"), []);
   // A pinned row moves a step at a time, and straight to the top from the third place on (from the second, that is a step up).
   const index = read("views/ViewsIndex.tsx");
-  assert.match(index, /at > 1 \? \[\{ value: "top", label: t\("views\.list\.moveToTop"\)/);
+  assert.match(index, /at > 1 \? \[\{ value: "top", label: t\("views\.list\.moveToTop"\), icon: "i-v-top" \}/, "its own icon, not a step up's");
   assert.match(index, /at > 0 \? \[\{ value: "up", label: t\("views\.list\.moveUp"\)/);
   assert.match(index, /at < order\(\)\.length - 1 \? \[\{ value: "down", label: t\("views\.list\.moveDown"\)/);
   for (const lang of ["en", "zh-CN", "zh-TW"]) assert.doesNotMatch(read(`i18n/catalogs/${lang}/views.ts`), /morePinned/, `${lang}: no words for a group that is gone`);

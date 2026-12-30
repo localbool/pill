@@ -803,6 +803,66 @@ for (const [name, width, height, finger] of [
   });
 }
 
+// More pinned Views than a short window's column shows: one put in order by Alt+Arrow keeps the focus and stays in sight,
+// past the column's foot and back past its top. The column alone scrolls, by no more than it takes to show the row, and
+// not at all for a step that stays in sight (#23868).
+test("desktop (1280x480): a View moved by Alt+Arrow past the column's foot, then past its top, stays in the column with the focus", { timeout: 240_000 }, async (t) => {
+  const app = await openApp({ quiet: true, width: 1280, height: 480, signal: t.signal });
+  try {
+    await app.run(HELPERS);
+    await demoAtRest(app);
+    const project = app.world.projects[0];
+    pinViews(app, project, 18, "Keyboard view");
+    const pinned = pinnedOn(app, project);
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+    await app.until(`${VIEW_IDS}.join() === ${J(pinned.join())} && __s.col().clientHeight > 0`, 30_000);
+    const id = pinned[0];
+    const ROW = `document.querySelector(${J(`${VIEW_ROWS}[data-view="${id}"]`)})`;
+    const over = await app.run(`(() => { const all = [...document.querySelectorAll(${J(VIEW_ROWS)})]; return all.at(-1).getBoundingClientRect().bottom - all[0].getBoundingClientRect().top - __s.col().clientHeight; })()`);
+    assert.ok(over > 0, `the pinned rows are taller than the column: ${over}`);
+    await app.run(`(__s.scroll(0), ${ROW}.focus({ preventScroll: true }), true)`);
+    // Where the row is against the column's own edges, how far the column is scrolled, and whatever else moved.
+    const look = () => app.run(`(() => {
+      const c = __s.col(), b = c.getBoundingClientRect(), r = ${ROW}.getBoundingClientRect(), top = b.top + c.clientTop;
+      const outer = [document.scrollingElement.scrollTop];
+      for (let p = c.parentElement; p; p = p.parentElement) outer.push(p.scrollTop);
+      return { focused: document.activeElement === ${ROW}, above: top - r.top, below: r.bottom - (top + c.clientHeight), height: r.height, scroll: c.scrollTop, outer: Math.max(...outer) };
+    })()`);
+    const step = async (key, code, at) => {
+      for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, modifiers: 1 });
+      await app.until(`${VIEW_IDS}[${at}] === ${J(id)} && document.activeElement === ${ROW}`, 15_000);
+      await app.run("__s.frame()");
+    };
+    for (const [key, code, places] of [
+      ["ArrowDown", 40, pinned.map((_, i) => i).slice(1)],
+      ["ArrowUp", 38, pinned.map((_, i) => i).slice(0, -1).reverse()],
+    ]) {
+      let was = await look();
+      let [scrolled, still] = [0, 0];
+      for (const at of places) {
+        await step(key, code, at);
+        const now = await look();
+        const what = `${key} to ${at + 1}: ${J({ was, now })}`;
+        assert.ok(now.focused, `the focus kept, ${what}`);
+        assert.ok(now.above <= 1 && now.below <= 1, `the row inside the column, ${what}`);
+        assert.equal(now.outer, 0, `nothing round the column scrolled, ${what}`);
+        const moved = now.scroll - was.scroll;
+        if (Math.abs(moved) <= 1) still++;
+        else {
+          scrolled++;
+          assert.equal(moved > 0, key === "ArrowDown", `scrolled the way it went, ${what}`);
+          assert.ok(Math.abs(key === "ArrowDown" ? now.below : now.above) <= 1, `just far enough, at the nearest edge, ${what}`);
+        }
+        was = now;
+      }
+      assert.ok(scrolled > 0 && still > 0, `${key}: some steps went past the edge and some did not: ${J({ scrolled, still })}`);
+    }
+    assert.deepEqual(pinnedOn(app, project), pinned, "down to the last place and back to the first");
+  } finally {
+    await app.close();
+  }
+});
+
 // "Show N more", "Load more" and "Show N more" pressed with the column scrolled (itm_01MA9NXXH02TTXHA9HBCRK5KKN): the rows
 // they bring in come in below the button, and the column stays exactly where it was. The rows read at the top of the
 // column hold still in every frame, the scroll never moves by a pixel; the browser's scroll anchoring never takes the

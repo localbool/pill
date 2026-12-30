@@ -132,7 +132,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
     const at = order().indexOf(v.id);
     if (v.status !== "pinned" || at < 0) return [];
     return [
-      ...(at > 1 ? [{ value: "top", label: t("views.list.moveToTop"), icon: "i-up" }] : []),
+      ...(at > 1 ? [{ value: "top", label: t("views.list.moveToTop"), icon: "i-v-top" }] : []),
       ...(at > 0 ? [{ value: "up", label: t("views.list.moveUp"), icon: "i-up" }] : []),
       ...(at < order().length - 1 ? [{ value: "down", label: t("views.list.moveDown"), icon: "i-arrow-d" }] : []),
     ];
