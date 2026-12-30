@@ -411,7 +411,9 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
 /// - an update: the one swapping says `swapping` again; any other fails as
 ///   `busy`, to be asked again once the node is back;
 /// - a routine's run: cancelled, as a run the stop cut short says it was;
-/// - a card's fill: refused, `node_stopping`.
+/// - a card's fill: refused, `node_stopping`;
+/// - an integration's order: refused, as it never ran
+///   ([`crate::integrations::stopping_refusal`]).
 pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Option<&str>) -> Option<NodeFrame> {
     use pill_proto::fleet::{FailureCode, NodeUpdateState, UpdateReport};
     match frame {
@@ -450,6 +452,12 @@ pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Optio
             stderr: String::new(),
             gate: None,
             error: Some(format!("not run: the node is stopping ({why})")),
+        })),
+        // The hub never sends it again: unanswered, its caller would wait
+        // out its whole time.
+        HubFrame::Integration(order) => Some(NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer {
+            id: order.id.clone(),
+            result: pill_proto::integrations_exec::IntegrationResult::Refused { reason: crate::integrations::stopping_refusal(why) },
         })),
         _ => None,
     }
@@ -13671,6 +13679,20 @@ mod tests {
         assert_eq!(result.stage, order.stage);
         assert!(result.cancelled);
         assert!(result.error.as_deref().is_some_and(|e| e.contains("stopping")));
+    }
+
+    /// An integration's order sent to a stopping node is answered at once,
+    /// as one that never ran, whatever the node stops for.
+    #[test]
+    fn an_integration_order_while_stopping_is_refused_as_never_run() {
+        use pill_proto::integrations_exec::{refused_after_start, refused_for_restart, IntegrationOp, IntegrationOrder, IntegrationResult};
+        for why in ["the node is restarting on version 0.1.1-redpill.28", "version 0.2.0 did not reach the hub: back to 0.1.0", "told by a signal", "the node was stopped", ""] {
+            let order = IntegrationOrder { id: "integration-1".into(), op: IntegrationOp::HostCheck { host_proof: None } };
+            let Some(NodeFrame::IntegrationAnswer(answer)) = refusal_while_closing(&HubFrame::Integration(order), why, None) else { panic!("answered: {why}") };
+            assert_eq!(answer.id, "integration-1");
+            let IntegrationResult::Refused { reason } = answer.result else { panic!("refused: {why}") };
+            assert!(!refused_after_start(&reason) && refused_for_restart(&reason) && reason.contains(why), "{reason}");
+        }
     }
 
     /// Any other frame is left for the hub to send again once the node is back.

@@ -222,6 +222,7 @@ fn hello(kind: Kind, id: &str, key: &str) -> Value {
         arch: binary.map(|_| "x86_64".into()),
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
         jobs: Vec::new(),

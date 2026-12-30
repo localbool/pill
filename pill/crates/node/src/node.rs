@@ -16,6 +16,21 @@ use crate::threads::Threads;
 use crate::tools::Tools;
 use crate::{process, settings};
 
+/// This process's own id, made once: said in every hello
+/// ([`pill_proto::wire::Hello::boot_id`]), so the hub tells a node that dialled
+/// again from one that started again. Never its process id, which a container
+/// repeats and an `exec` onto an update keeps.
+pub fn boot_id() -> &'static str {
+    static BOOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| {
+        let mut random = [0u8; 16];
+        // Without randomness, the time still parts one start from the next.
+        let _ = getrandom::fill(&mut random);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        format!("{nanos:x}.{:032x}", u128::from_le_bytes(random))
+    })
+}
+
 /// How the node was started. Everything comes from its environment, so the
 /// same binary serves a computer, a virtual machine or a box.
 #[derive(Clone, Debug)]
@@ -2181,6 +2196,17 @@ pub fn desktop_refusal_of(in_vm: bool, reads_only: Option<bool>) -> Option<&'sta
 /// in an Isolated VM.
 pub fn host_access_allowed(harness: &str, granted: bool, reads_only: Option<bool>, in_vm: bool) -> bool {
     pill_proto::api::harness_id(harness) == "antigravity" && granted && reads_only == Some(false) && !in_vm
+}
+
+#[cfg(test)]
+mod boot_id_tests {
+    #[test]
+    fn a_process_says_one_boot_id_however_often_it_is_asked() {
+        let first = super::boot_id();
+        assert!(!first.is_empty());
+        assert_eq!(first, super::boot_id());
+        assert_eq!(std::thread::spawn(super::boot_id).join().unwrap(), first);
+    }
 }
 
 /// A node of its own for a test, its threads and its Isolated VMs' marks,

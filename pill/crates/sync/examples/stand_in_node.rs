@@ -1302,6 +1302,7 @@ async fn main() {
         arch: if legacy { None } else { Some(std::env::consts::ARCH.into()) },
         update: None,
         tool_catalogs: Vec::new(),
+        boot_id: None,
         threads_dir: None,
         home: None,
     });

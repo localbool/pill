@@ -1595,6 +1595,12 @@ pub struct Hello {
     /// before, or one with no such folder to say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// A random id made once as this node's process started: the same on
+    /// every connection it makes, another after a restart (an update, a
+    /// crash, its supervisor's). The hub then knows that no order sent to
+    /// the process before will be answered. None from a node from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
     /// The person's home folder on its machine, which `~/` is in every path
     /// it reads or says. The hub takes it only as
     /// [`crate::home_folder::home_ok`] does. None from a node from before.
@@ -10394,6 +10400,7 @@ mod tests {
                 arch: None,
                 update: None,
                 tool_catalogs: Vec::new(),
+                boot_id: None,
                 threads_dir: None,
                 home: None,
             }),
@@ -12605,6 +12612,7 @@ mod tests {
             arch: None,
             update: None,
             tool_catalogs: Vec::new(),
+            boot_id: None,
             threads_dir: None,
             home: None,
         };
@@ -12627,6 +12635,21 @@ mod tests {
         let said = Hello { threads_dir: Some("/srv/pill/threads".into()), ..hello };
         let json = serde_json::to_value(&said).unwrap();
         assert_eq!(json["threads_dir"], "/srv/pill/threads");
+        assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
+    }
+
+    /// Which process of the node speaks is said beside the rest: a hello
+    /// without it reads as before, and one that says none writes none.
+    #[test]
+    fn a_node_says_its_boot_id_and_an_older_one_does_not() {
+        let (_, _, node) = routine_ids();
+        let older = serde_json::json!({ "wire": WIRE_VERSION, "node": node, "key": "k", "engine": "e" });
+        let hello: Hello = serde_json::from_value(older).unwrap();
+        assert_eq!(hello.boot_id, None);
+        assert!(serde_json::to_value(&hello).unwrap().get("boot_id").is_none());
+        let said = Hello { boot_id: Some("19b6f.00ff".into()), ..hello };
+        let json = serde_json::to_value(&said).unwrap();
+        assert_eq!(json["boot_id"], "19b6f.00ff");
         assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
     }
 

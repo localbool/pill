@@ -1326,7 +1326,7 @@ impl Link {
     /// and whether any is left waiting. The writer takes them as text, held
     /// to a turn's bytes too ([`Self::take_loose_text`]).
     #[cfg(test)]
-    fn take_loose(&self, max: usize, tools: &crate::tools::Tools) -> (Vec<NodeFrame>, bool) {
+    pub(crate) fn take_loose(&self, max: usize, tools: &crate::tools::Tools) -> (Vec<NodeFrame>, bool) {
         let mut frames = Vec::with_capacity(max);
         while frames.len() < max {
             let Some(frame) = self.next_loose(tools) else { break };
@@ -2545,6 +2545,7 @@ where
         arch: Some(std::env::consts::ARCH.into()),
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
+        boot_id: Some(crate::node::boot_id().to_owned()),
         threads_dir: threads_dir(&config.data),
         home: home(),
     });
@@ -2852,7 +2853,7 @@ where
                     Ok(HubFrame::RunJob(order)) => {
                         // How the drain stands is told from memory alone:
                         // the threads' states as last said, never the store.
-                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count()).unwrap_or_default();
+                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count(), crate::integrations::running_count()).unwrap_or_default();
                         let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why(), drain);
                         take_run_job(&node.link, order, refused, |order| crate::jobs::run(&node, order));
                     }

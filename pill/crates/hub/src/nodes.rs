@@ -147,6 +147,22 @@ pub struct NodeNow {
     pub update_outcome: Option<pill_proto::fleet::UpdateOutcome>,
     /// The last word on an update under way (`UpdateState`).
     pub update_report: Option<pill_proto::fleet::UpdateReport>,
+    /// Which process of it was last welcomed ([`Hello::boot_id`]): None from
+    /// a node from before. The hub's own, never shown.
+    #[serde(skip)]
+    pub boot_id: Option<String>,
+}
+
+/// Whether `hello` is of another process of its node than the one welcomed
+/// before it, which said `before` ([`Hello::boot_id`]). The same id is the
+/// same process, whatever else the hello says: an update's outcome is said
+/// again until a welcome reaches the node. A node from before says no id:
+/// there the outcome of an update alone tells.
+fn is_another_process(before: Option<&str>, hello: &Hello) -> bool {
+    match (before, hello.boot_id.as_deref()) {
+        (None, None) => hello.update.is_some(),
+        (before, now) => before != now,
+    }
 }
 
 /// Whether the record has a thread living anywhere but on the machine `node`:
@@ -3826,7 +3842,10 @@ impl Inner {
                 // (their viewers' lines are pushed to). None for a sandbox's
                 // link, whose own welcome tells them.
                 let mut terminal_features: Option<Vec<String>> = None;
+                let mut restarted = false;
                 self.with_now(&node, |now| {
+                    restarted = is_another_process(now.boot_id.as_deref(), &hello);
+                    now.boot_id = hello.boot_id.clone();
                     now.connected = true;
                     now.since = Some(at);
                     now.away_since = None;
@@ -3869,6 +3888,11 @@ impl Inner {
                         Some(false) => self.seen.forget(&node),
                         None => came = self.seen.saw(&node, at, true),
                     }
+                }
+                // What was asked of its process before is never answered now:
+                // whoever waits hears so at once.
+                if restarted {
+                    self.files.node_restarted(&node, conn);
                 }
                 // Its terminals' viewers hear it is back, outside the nodes'
                 // lock.
@@ -8427,6 +8451,95 @@ mod silent_cut_tests {
             "version": crate::config::VERSION,
         })
         .to_string()
+    }
+
+    /// `node` dials in saying `boot_id`, and how its last update ended where
+    /// `updated`; shown connected, as its `welcomes`th time, once this returns.
+    async fn dial_booted(world: &World, address: SocketAddr, node: &NodeId, boot_id: Option<&str>, updated: bool, welcomes: u64) -> NodeSocket {
+        let mut said: serde_json::Value = serde_json::from_str(&hello(node)).unwrap();
+        if let Some(boot_id) = boot_id {
+            said["boot_id"] = boot_id.into();
+        }
+        if updated {
+            said["update"] = serde_json::json!({ "id": "upd-1", "to": crate::config::VERSION, "state": "done" });
+        }
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+        socket.send(Message::Text(said.to_string())).await.unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while world.nodes.inner.now.lock().unwrap().get(node).map_or(0, |now| now.welcomes) < welcomes {
+            assert!(Instant::now() < until, "never shown connected");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        socket
+    }
+
+    /// An ask of `node` that waits on through a reconnect, once it went out
+    /// on `socket`.
+    async fn asks_on(world: &World, node: &NodeId, id: &'static str, socket: &mut NodeSocket) -> tokio::task::JoinHandle<Result<NodeFrame, String>> {
+        let (files, to) = (world.nodes.inner.files.clone(), node.clone());
+        let asked = tokio::spawn(async move {
+            let order = HubFrame::ReadFile(pill_proto::wire::ReadFile { id: id.into(), path: "/a".into(), ..Default::default() });
+            files.ask_within(&to, id.into(), order, Duration::from_secs(60)).await
+        });
+        let went_out = async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Text(text))) if text.contains(id) => return,
+                    Some(Ok(_)) => {}
+                    other => panic!("its line ended: {other:?}"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), went_out).await.expect("the order went out");
+        asked
+    }
+
+    /// A node that dials again as the same process keeps what was asked of it
+    /// waiting, whatever its hello says of an update; one that is another
+    /// process by now has it let go at once, as its machine went away. A node
+    /// from before says no boot id: how its update ended tells instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_was_asked_of_a_node_is_let_go_only_once_it_is_another_process() {
+        let world = World::start("boot-id").await;
+        let (address, listening) = world.nodes.listen("127.0.0.1:0").await.unwrap();
+        let node = world.node.clone();
+        let mut welcomes = 0;
+        // Each: what the node says as it is asked, what as it dials again,
+        // and whether that is another process.
+        let cases = [
+            (Some("a"), (Some("a"), false), false),
+            (Some("a"), (Some("a"), true), false),
+            (Some("a"), (Some("b"), false), true),
+            (Some("b"), (Some("c"), true), true),
+            (None, (None, false), false),
+            (None, (None, true), true),
+            (None, (Some("d"), false), true),
+        ];
+        for (n, (before, (after, updated), restarted)) in cases.into_iter().enumerate() {
+            welcomes += 1;
+            let mut first = dial_booted(&world, address, &node, before, false, welcomes).await;
+            let asked = asks_on(&world, &node, "files-before", &mut first).await;
+            welcomes += 1;
+            let mut second = dial_booted(&world, address, &node, after, updated, welcomes).await;
+            let newer = asks_on(&world, &node, "files-after", &mut second).await;
+            let answer = |id: &str| world.nodes.inner.files.answered(&node, NodeFrame::FilePiece(pill_proto::wire::FilePiece { id: id.into(), path: "/a".into(), ..Default::default() }));
+            if !restarted {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(!asked.is_finished(), "case {n}: it waits on through the reconnect");
+                answer("files-before");
+            }
+            let got = tokio::time::timeout(Duration::from_secs(5), asked).await.expect("heard at once").unwrap();
+            if restarted {
+                assert_eq!(got.err().as_deref(), Some(crate::files::MACHINE_WENT_AWAY), "case {n}");
+            } else {
+                assert!(matches!(got, Ok(NodeFrame::FilePiece(_))), "case {n}: {got:?}");
+            }
+            assert!(!newer.is_finished(), "case {n}: what went on the newer connection waits on");
+            answer("files-after");
+            assert!(newer.await.unwrap().is_ok(), "case {n}");
+        }
+        listening.abort();
+        world.end().await;
     }
 
     /// SEC-3A H-3: a connection closed to make room for another never takes a
