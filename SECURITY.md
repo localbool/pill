@@ -199,8 +199,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   threads on screen) along with the encrypted greeting itself. That one message is sealed to a key the
   hub gave the screen for it, so the relay cannot read it, and the hub reads each only once. The hub keeps
   that key in memory alone, hands it out for 12 hours and wipes it 12 hours later. For that long, someone
-  who can read the memory of the running hub and recorded the message could open it; after that nobody
-  can, whoever holds the hub's other keys too. A browser that signs in by a session or a key of its own
+  who can read the memory of the running hub and recorded the message could open it. After that the hub's
+  other keys do not open it either; only a copy of that memory made in time could, such as a virtual
+  machine snapshot, swap or a hibernation file. A browser that signs in by a session or a key of its own
   ("A browser's sign-in", below) sends nothing that way. When enabled,
   `pill.link` records connection events (a hub or
   screen connecting or leaving, a pairing link opened, and a periodic heartbeat while connected) with

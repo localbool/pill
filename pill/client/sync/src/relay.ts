@@ -162,6 +162,11 @@ export interface RelayHint {
    * what the relay says it takes, as the browser, or a proxy on the way, may not.
    */
   noCarry?: number;
+  /**
+   * While it was left out, a dial without it opened, and none with it has since: the way works and the hello in the
+   * upgrade does not, so the next dials that fail with it leave it out for `NO_CARRY_FOR`.
+   */
+  opensWithout?: true;
   /** The key the hub gave to say the line's hello to, inside the end-to-end one. */
   early?: EarlyHint;
   /** When the relay last said its part of this (milliseconds since 1970). */
@@ -183,7 +188,9 @@ export interface EarlyHint {
 const RELAY_HINT_FOR = 60 * 60_000;
 /** How many dials in a row with the hello in their upgrade may fail to open before it is left out: one may be the network (a phone waking up). */
 const CARRY_MISSES = 2;
-/** How long it is left out then. */
+/** How long it is left out then, at first: a browser is not told a refused upgrade from a network that is down. */
+const NO_CARRY_FIRST = 10 * 60_000;
+/** How long once that is told (`RelayHint.opensWithout`), or the relay took the upgrade and not the hello. */
 const NO_CARRY_FOR = 24 * 60 * 60_000;
 /**
  * How many times running a hub may leave unread what is said to one key before no more is said to it. One may be a hub
@@ -202,7 +209,7 @@ const hintKey = (t: RelayTarget): string => `${t.relayUrl.replace(/\/+$/, "")} $
 /** Reads a hint kept on the device; null for anything else. */
 export function readRelayHint(v: unknown): RelayHint | null {
   if (!v || typeof v !== "object") return null;
-  const { region, hello, noCarry, early, at } = v as Record<string, unknown>;
+  const { region, hello, noCarry, opensWithout, early, at } = v as Record<string, unknown>;
   if (typeof at !== "number" || !Number.isFinite(at)) return null;
   const key = readEarly(early);
   const now = Date.now();
@@ -212,6 +219,7 @@ export function readRelayHint(v: unknown): RelayHint | null {
     ...(hello === true ? { hello } : {}),
     // Further off than it is ever put: a clock that has changed since.
     ...(typeof noCarry === "number" && noCarry > now && noCarry <= now + NO_CARRY_FOR ? { noCarry } : {}),
+    ...(opensWithout === true ? { opensWithout } : {}),
     ...(key ? { early: key } : {}),
   };
 }
@@ -253,7 +261,7 @@ export function watchRelayHints(fn: (target: RelayTarget) => void): () => void {
 
 /** Whether two hints say the same, but for when the relay said it. */
 export function sameRelayHint(a: RelayHint | null | undefined, b: RelayHint | null | undefined): boolean {
-  const said = (h: RelayHint | null | undefined) => JSON.stringify([h?.region, h?.hello, h?.noCarry, h?.early?.id, h?.early?.key, h?.early?.until, h?.early?.refused]);
+  const said = (h: RelayHint | null | undefined) => JSON.stringify([h?.region, h?.hello, h?.noCarry, h?.opensWithout, h?.early?.id, h?.early?.key, h?.early?.until, h?.early?.refused]);
   return said(a) === said(b);
 }
 
@@ -290,13 +298,16 @@ function dialNews(target: RelayTarget, what: DialNews, to: string | undefined): 
   switch (what) {
     case "carried":
       misses.delete(key);
+      hinted(target, { noCarry: undefined, opensWithout: undefined });
       return;
     case "unopened": {
       const n = (misses.get(key) ?? 0) + 1;
       misses.set(key, n);
       if (n < CARRY_MISSES) return;
+      misses.delete(key);
+      hinted(target, { noCarry: Date.now() + (relayHint(target)?.opensWithout ? NO_CARRY_FOR : NO_CARRY_FIRST) });
+      return;
     }
-    // falls through
     case "uncarried":
       misses.delete(key);
       hinted(target, { noCarry: Date.now() + NO_CARRY_FOR });
@@ -647,11 +658,12 @@ export function relaySocket(target: RelayTarget, options: TunnelOptions = {}, li
   const dial = async (options: TunnelOptions, wanted: () => boolean): Promise<PillLinkTunnel> => {
     const now = Date.now();
     const hint = relayHint(fixed);
+    const held = !!hint?.noCarry && hint.noCarry > now;
     const early = hint?.early && hint.early.until > now && (hint.early.refused ?? 0) < EARLY_REFUSALS ? hint.early : undefined;
     const to: EarlyKey | undefined = early && { id: base64urlDecode(early.id), key: base64urlDecode(early.key) };
     const tunnel = await PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, {
       ...(hint?.region ? { region: hint.region } : {}),
-      ...(hint?.hello && !(hint.noCarry && hint.noCarry > now) ? { carry: true } : {}),
+      ...(hint?.hello && !held ? { carry: true } : {}),
       ...(to && line?.early ? { early: { to, messages: line.early } } : {}),
       // A dial its owner closed (a race lost, a wake that dials anew) did not fail to open.
       told: (what) => {
@@ -659,6 +671,7 @@ export function relaySocket(target: RelayTarget, options: TunnelOptions = {}, li
       },
       ...options,
     });
+    if (held) hinted(fixed, { opensWithout: true });
     if (line) void learnRelay(fixed, line.fetch ?? globalThis.fetch.bind(globalThis));
     return tunnel;
   };

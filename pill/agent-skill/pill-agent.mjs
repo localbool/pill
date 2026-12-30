@@ -2353,6 +2353,7 @@ function relayLineUrl(target) {
 }
 var RELAY_HINT_FOR = 60 * 6e4;
 var CARRY_MISSES = 2;
+var NO_CARRY_FIRST = 10 * 6e4;
 var NO_CARRY_FOR = 24 * 60 * 6e4;
 var EARLY_REFUSALS = 2;
 var EARLY_KEY_MOST = 48 * 60 * 6e4;
@@ -2362,7 +2363,7 @@ var hintWatchers = /* @__PURE__ */ new Set();
 var hintKey = (t) => `${t.relayUrl.replace(/\/+$/, "")} ${t.hubKey}`;
 function readRelayHint(v) {
   if (!v || typeof v !== "object") return null;
-  const { region, hello, noCarry, early, at } = v;
+  const { region, hello, noCarry, opensWithout, early, at } = v;
   if (typeof at !== "number" || !Number.isFinite(at)) return null;
   const key = readEarly(early);
   const now = Date.now();
@@ -2372,6 +2373,7 @@ function readRelayHint(v) {
     ...hello === true ? { hello } : {},
     // Further off than it is ever put: a clock that has changed since.
     ...typeof noCarry === "number" && noCarry > now && noCarry <= now + NO_CARRY_FOR ? { noCarry } : {},
+    ...opensWithout === true ? { opensWithout } : {},
     ...key ? { early: key } : {}
   };
 }
@@ -2390,7 +2392,7 @@ function relayHint(target) {
   return hints.get(hintKey(target)) ?? null;
 }
 function sameRelayHint(a, b) {
-  const said = (h) => JSON.stringify([h?.region, h?.hello, h?.noCarry, h?.early?.id, h?.early?.key, h?.early?.until, h?.early?.refused]);
+  const said = (h) => JSON.stringify([h?.region, h?.hello, h?.noCarry, h?.opensWithout, h?.early?.id, h?.early?.key, h?.early?.until, h?.early?.refused]);
   return said(a) === said(b);
 }
 function hinted(target, change) {
@@ -2406,13 +2408,16 @@ function dialNews(target, what, to) {
   switch (what) {
     case "carried":
       misses.delete(key);
+      hinted(target, { noCarry: void 0, opensWithout: void 0 });
       return;
     case "unopened": {
       const n = (misses.get(key) ?? 0) + 1;
       misses.set(key, n);
       if (n < CARRY_MISSES) return;
+      misses.delete(key);
+      hinted(target, { noCarry: Date.now() + (relayHint(target)?.opensWithout ? NO_CARRY_FOR : NO_CARRY_FIRST) });
+      return;
     }
-    // falls through
     case "uncarried":
       misses.delete(key);
       hinted(target, { noCarry: Date.now() + NO_CARRY_FOR });
@@ -2648,11 +2653,12 @@ function relaySocket(target, options = {}, line) {
   const dial2 = async (options2, wanted) => {
     const now = Date.now();
     const hint = relayHint(fixed);
+    const held = !!hint?.noCarry && hint.noCarry > now;
     const early = hint?.early && hint.early.until > now && (hint.early.refused ?? 0) < EARLY_REFUSALS ? hint.early : void 0;
     const to = early && { id: base64urlDecode(early.id), key: base64urlDecode(early.key) };
     const tunnel = await PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, {
       ...hint?.region ? { region: hint.region } : {},
-      ...hint?.hello && !(hint.noCarry && hint.noCarry > now) ? { carry: true } : {},
+      ...hint?.hello && !held ? { carry: true } : {},
       ...to && line?.early ? { early: { to, messages: line.early } } : {},
       // A dial its owner closed (a race lost, a wake that dials anew) did not fail to open.
       told: (what) => {
@@ -2660,6 +2666,7 @@ function relaySocket(target, options = {}, line) {
       },
       ...options2
     });
+    if (held) hinted(fixed, { opensWithout: true });
     if (line) void learnRelay(fixed, line.fetch ?? globalThis.fetch.bind(globalThis));
     return tunnel;
   };

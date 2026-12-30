@@ -34,6 +34,8 @@ import { PILL, until } from "./hub.js";
 
 const text = new TextEncoder();
 const RELAY = "https://relay.test";
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 type Bytes = Uint8Array<ArrayBuffer>;
 
 // ------------------------------------------------------------------ the vectors
@@ -112,8 +114,8 @@ const aesKey = (raw: Uint8Array) => crypto.subtle.importKey("raw", raw as Buffer
 const starts = (bytes: Uint8Array, magic: Uint8Array) => magic.every((c, i) => bytes[i] === c);
 
 interface Behaviour {
-  /** The relay: passes on a carried hello; ignores it, naming no subprotocol; or fails the upgrade, as Chromium does over that; or has no such hub. */
-  relay: "carries" | "ignores" | "fails" | "offline";
+  /** The relay: passes on a carried hello; ignores it, naming no subprotocol; or fails the upgrade, as Chromium does over that; or has no such hub; or is not reached at all. */
+  relay: "carries" | "ignores" | "fails" | "offline" | "down";
   /** The hub: reads version 3's early data; has the key and does not (a clock that is off); or knows no version 3. */
   hub: "reads" | "declines" | "older";
 }
@@ -234,7 +236,7 @@ async function world(t: TestContext, behaviour: Behaviour, onHello?: (dial: Dial
       this.hello = hello;
       setTimeout(() => {
         if (this.readyState !== 0) return;
-        if (protocols.length && behaviour.relay === "fails") return this.end(1006, "");
+        if (behaviour.relay === "down" || (protocols.length && behaviour.relay === "fails")) return this.end(1006, "");
         this.readyState = 1;
         const carried = protocols.length > 0 && behaviour.relay === "carries";
         if (carried) {
@@ -410,7 +412,7 @@ test("a relay's answer that is no help changes nothing it should not", async (t)
   assert.deepEqual([after.region, after.hello, after.early], [undefined, undefined, kept.early]);
 });
 
-test("dials that fail with the hello in them are given up on after two, for a day, whatever the relay says it takes", async (t) => {
+test("dials that fail with the hello in them are given up on after two, for ten minutes and then for a day, whatever the relay says it takes", async (t) => {
   // The relay takes it and says so throughout; this browser, or a proxy on the way, does not.
   const w = await world(t, { relay: "fails", hub: "reads" });
   const start = Date.now();
@@ -427,16 +429,76 @@ test("dials that fail with the hello in them are given up on after two, for a da
   assert.partialDeepStrictEqual(relayHint(w.target), { region: "weur", hello: true });
 
   // Kept with the way, so the next start does not find out again.
-  const kept = JSON.parse(JSON.stringify(relayHint(w.target))) as RelayHint;
-  forgetRelayHints();
-  rememberRelayHint(w.target, kept);
-  assert.equal((await line(w.target)).opened, true);
-  // A day later it is tried once more, and two dials are all it costs.
-  t.mock.timers.setTime(start + 24 * 60 * 60_000);
-  const again = [];
-  for (let n = 0; n < 4; n++) again.push((await line(w.target)).opened);
-  assert.deepEqual(again, [false, false, true, true]);
+  const restart = () => {
+    const kept = JSON.parse(JSON.stringify(relayHint(w.target))) as RelayHint;
+    forgetRelayHints();
+    rememberRelayHint(w.target, kept);
+    assert.deepEqual(relayHint(w.target), kept);
+  };
+  const four = async () => {
+    const opened = [];
+    for (let n = 0; n < 4; n++) {
+      const got = await line(w.target);
+      opened.push(got.opened);
+      got.ws.close();
+    }
+    return opened;
+  };
+  restart();
+  t.mock.timers.setTime(start + 10 * MINUTE - 1);
+  assert.deepEqual(await four(), [true, true, true, true]);
+  // Ten minutes later it is tried once more, and two dials are all that costs: the way opens without it, so a day now.
+  restart();
+  t.mock.timers.setTime(start + 10 * MINUTE);
+  assert.deepEqual(await four(), [false, false, true, true]);
+  assert.equal(relayHint(w.target)!.noCarry, start + 10 * MINUTE + DAY);
+  t.mock.timers.setTime(start + 10 * MINUTE + DAY - 1);
+  assert.deepEqual(await four(), [true, true, true, true]);
+  // A day at a time from then on.
+  t.mock.timers.setTime(start + 10 * MINUTE + DAY);
+  assert.deepEqual(await four(), [false, false, true, true]);
+  assert.equal(relayHint(w.target)!.noCarry, start + 10 * MINUTE + 2 * DAY);
+  // One that is carried after all, and what went before counts for nothing.
+  w.behaviour.relay = "carries";
+  t.mock.timers.setTime(start + 10 * MINUTE + 2 * DAY);
+  assert.deepEqual(await four(), [true, true, true, true]);
+  assert.deepEqual([relayHint(w.target)!.noCarry, relayHint(w.target)!.opensWithout], [undefined, undefined]);
+  w.behaviour.relay = "fails";
+  assert.deepEqual(await four(), [false, false, true, true]);
+  assert.equal(relayHint(w.target)!.noCarry, start + 20 * MINUTE + 2 * DAY);
   t.mock.timers.reset();
+});
+
+test("a network that is down for a while, short or long, does not end carried hellos for a day", async (t) => {
+  // The relay and the browser carry hellos throughout; for `down` nothing opens, dialled every half minute.
+  for (const down of [1, 45]) {
+    const w = await world(t, { relay: "down", hub: "reads" });
+    const start = Date.now();
+    t.mock.timers.enable({ apis: ["Date"], now: start });
+    rememberRelayHint(w.target, { ...w.hint(), region: "weur" });
+    let now = start;
+    for (; now < start + down * MINUTE; now += MINUTE / 2) {
+      t.mock.timers.setTime(now);
+      assert.equal((await line(w.target)).opened, false);
+      const { noCarry, opensWithout } = relayHint(w.target)!;
+      assert.ok((noCarry ?? 0) <= now + 10 * MINUTE && !opensWithout, `down for ${down} minutes`);
+    }
+    assert.ok(relayHint(w.target)!.noCarry! > now, "left out for now");
+    w.behaviour.relay = "carries";
+    t.mock.timers.setTime(now);
+    const plain = await line(w.target);
+    assert.deepEqual([plain.opened, w.dials.at(-1)!.offered.length], [true, 0]);
+    plain.ws.close();
+    // Ten minutes on at most, and for good.
+    for (const later of [10, 11, 12]) {
+      t.mock.timers.setTime(now + later * MINUTE);
+      const { ws, opened } = await line(w.target);
+      assert.deepEqual([opened, w.dials.at(-1)!.offered.length, w.dials.at(-1)!.sentHello], [true, 2, false]);
+      ws.close();
+    }
+    assert.deepEqual([relayHint(w.target)!.noCarry, relayHint(w.target)!.opensWithout], [undefined, undefined]);
+    t.mock.timers.reset();
+  }
 });
 
 test("a relay that passes no hello on is sent none for a day", async (t) => {
@@ -523,9 +585,9 @@ test("a hint read from the device is taken only when it is one", () => {
   const early = { id: "A".repeat(11), key: "B".repeat(43), until: Date.now() + 60_000 };
   // `early: true` is what a build from before the key kept.
   for (const bad of [true, 1, {}, { ...early, id: "A" }, { ...early, key: `${"B".repeat(42)}=` }, { ...early, until: "x" }, { ...early, until: Date.now() - 1 }, { ...early, until: Date.now() + 1e12 }]) {
-    assert.deepEqual(readRelayHint({ at: 1, region: "a&b=c", hello: "yes", noCarry: Date.now() + 1e12, early: bad, more: 2 }), { at: 1 });
+    assert.deepEqual(readRelayHint({ at: 1, region: "a&b=c", hello: "yes", noCarry: Date.now() + 1e12, opensWithout: 1, early: bad, more: 2 }), { at: 1 });
   }
-  const good = { at: 1, region: "weur", hello: true, noCarry: Date.now() + 60_000, early: { ...early, refused: 1 } };
+  const good = { at: 1, region: "weur", hello: true, noCarry: Date.now() + 60_000, opensWithout: true, early: { ...early, refused: 1 } };
   assert.deepEqual(readRelayHint(good), good);
 });
 
