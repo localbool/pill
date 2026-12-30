@@ -165,8 +165,11 @@ pub const INLINE_IMAGE_BYTES_MOST: usize = (crate::tools::MAX_TOOL_RESULT_FRAME_
 const PICTURE_FIELD: &str = "bytes_b64";
 /// The most bytes one `deliverable_commit` reads from its `file_path`,
 /// read in pieces where the thread runs (its machine, or its cloud
-/// sandbox over its link).
-pub const COMMIT_BYTES_MOST: usize = 16 << 20;
+/// sandbox over its link): as much as any deliverable's bytes read or
+/// written here ([`BYTES_MOST`]). Its bytes never cross a link in one
+/// frame, so no frame's size bounds it, as one does [`COMMIT_SENT_MOST`].
+pub const COMMIT_BYTES_MOST: usize = 64 << 20;
+const _: () = assert!(COMMIT_BYTES_MOST as u64 <= BYTES_MOST, "a file committed must be one a deliverable's bytes may be read back from");
 /// The most bytes of a commit's inline `text` or `bytes_base64` as sent
 /// (as JSON writes the string, [`sent_len`]), checked before anything is
 /// decoded: a call reaches the hub as one frame over its node's link, which
@@ -747,7 +750,7 @@ const PIECE_TRIM_MOST: u64 = 3;
 /// asked for at a time ([`pill_proto::wire::ATTACHMENT_PIECE_MOST`], 1
 /// MiB, each at most [`PIECE_TRIM_MOST`] bytes short) is never stopped,
 /// while a node that sends less (a byte a piece) is stopped long before
-/// a 16 MiB file's millions of round trips.
+/// a 64 MiB file's millions of round trips.
 fn pieces_most(size: u64) -> u64 {
     (size / (64 << 10)).saturating_add(2)
 }
@@ -1259,14 +1262,20 @@ fn card_place_taken(args: &Value) -> Option<ToolError> {
     })
 }
 
-/// New bytes kept by their content, in pieces (never one command's worth
-/// of memory twice): the new attachment's id, its own even when the same
+/// [`keep_new_owned`] of a copy of `bytes`, for a caller that still needs
+/// its own.
+pub(crate) async fn keep_new(way: &WayIn, bytes: &[u8], name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
+    keep_new_owned(way, bytes.to_vec(), name, media_type, project).await
+}
+
+/// New bytes kept by their content, in pieces, and let go of once kept
+/// (a commit's may be [`COMMIT_BYTES_MOST`], never held twice): the new attachment's id, its own even when the same
 /// bytes are kept under another (so letting it go lets go of it alone).
 /// Kept as the owner's, carried into the deliverable's `project`, so the
 /// project's threads read it again ([`thread_may_read_kept`]).
-pub(crate) async fn keep_new(way: &WayIn, bytes: &[u8], name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
+async fn keep_new_owned(way: &WayIn, bytes: Vec<u8>, name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
     let stores = stores_of(way);
-    let (bytes, name, media_type, project) = (bytes.to_vec(), name.to_owned(), media_type.to_owned(), project.cloned());
+    let (name, media_type, project) = (name.to_owned(), media_type.to_owned(), project.cloned());
     let upload = format!("deliverable-{}", crate::keys::random_hex(8).map_err(ByteSourceError::Unavailable)?);
     let now = crate::now_ms();
     tokio::task::spawn_blocking(move || -> Result<pill_proto::AttachmentId, String> {
@@ -2098,7 +2107,11 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: COMMIT.to_owned(),
-            description: "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<=6 MiB) or a `file_path` where you run (<=16 MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.".to_owned(),
+            description: format!(
+                "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<={} MiB) or a `file_path` where you run (<={} MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.",
+                COMMIT_BASE64_BYTES_MOST >> 20,
+                COMMIT_BYTES_MOST >> 20
+            ),
             input: compact(json!({
                 "type": "object",
                 "properties": {
@@ -4044,7 +4057,8 @@ impl Deliverables {
         let actor = Actor::Thread { thread: thread.clone() };
         // Kept in no project yet: carried into the one the record places
         // it in, never one the thread only named.
-        let kept = keep_new(way, &bytes, &name, &media_type, None).await.map_err(bytes_error)?;
+        let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let kept = keep_new_owned(way, bytes, &name, &media_type, None).await.map_err(bytes_error)?;
         let mut args = json!({ "name": name, "media_type": media_type, "source": { "kind": "artifact", "attachment": kept } });
         if let Some(project) = &project {
             args["project"] = json!(project);
@@ -4101,10 +4115,10 @@ impl Deliverables {
             "deliverable": deliverable.id,
             "state": state,
             "content_ref": { "kind": "attachment", "attachment": own },
-            "sha256": pill_proto::sha256_hex(&bytes),
-            "byte_size": bytes.len(),
+            "sha256": sha256,
+            "byte_size": byte_size,
             "summary": summary,
-            "external_version": pill_proto::sha256_hex(&bytes),
+            "external_version": sha256,
         });
         let commit_id = command_id(thread, call, "commit");
         let output = match Box::pin(way.send(actor, Some(commit_id.clone()), "deliverable.commit_revision", args, Vec::new())).await {
@@ -4308,14 +4322,15 @@ impl Deliverables {
     /// bytes are let go of. `reason` says why it was proposed.
     #[allow(clippy::too_many_arguments)]
     async fn propose_kept(&self, way: &WayIn, thread: &ThreadId, call: &str, deliverable: &Deliverable, parents: Vec<DeliverableRevisionId>, summary: String, bytes: Vec<u8>, reason: &'static str, lease: Option<ActiveHumanLease>) -> Result<Value, ToolError> {
-        let kept = keep_new(way, &bytes, &deliverable.name, &deliverable.media_type, deliverable.project.as_ref()).await.map_err(bytes_error)?;
+        let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let kept = keep_new_owned(way, bytes, &deliverable.name, &deliverable.media_type, deliverable.project.as_ref()).await.map_err(bytes_error)?;
         let args = json!({
             "deliverable": deliverable.id,
             "state": RevisionState::Proposed,
             "parents": parents,
             "content_ref": { "kind": "attachment", "attachment": kept },
-            "sha256": pill_proto::sha256_hex(&bytes),
-            "byte_size": bytes.len(),
+            "sha256": sha256,
+            "byte_size": byte_size,
             "summary": summary,
         });
         let propose_id = command_id(thread, call, "propose");
@@ -6145,6 +6160,8 @@ mod tests {
         for field in ["deliverable", "name", "media_type", "project", "text", "bytes_base64", "file_path", "state", "parents", "summary"] {
             assert!(commit.input["properties"].get(field).is_some(), "{field}");
         }
+        // Its caps are the ones it is held to.
+        assert!(commit.description.contains("`bytes_base64` (<=6 MiB)") && commit.description.contains("`file_path` where you run (<=64 MiB)"), "{}", commit.description);
     }
 
     #[test]
@@ -6879,16 +6896,16 @@ mod tests {
     }
 
     /// A read takes no more pieces than its size needs: every whole piece
-    /// (1 MiB, each at most 3 bytes short) of a file up to 16 MiB, never a
+    /// (1 MiB, each at most 3 bytes short) of a file up to 64 MiB, never a
     /// byte a piece.
     #[test]
     fn a_read_takes_no_more_pieces_than_its_size_needs() {
         let asked = pill_proto::wire::ATTACHMENT_PIECE_MOST;
-        for size in [0, 1, 3, 64 << 10, (64 << 10) + 1, asked - 1, asked, asked + 1, 7 * asked + 123, 16 * asked] {
+        for size in [0, 1, 3, 64 << 10, (64 << 10) + 1, asked - 1, asked, asked + 1, 7 * asked + 123, 16 * asked, COMMIT_BYTES_MOST as u64] {
             let honest = size.div_ceil(asked - PIECE_TRIM_MOST).max(1);
             assert!(honest <= pieces_most(size), "{size}: {honest} > {}", pieces_most(size));
         }
-        assert_eq!(pieces_most(16 << 20), 258, "a 16 MiB file: at most 258 pieces, never millions");
+        assert_eq!(pieces_most(COMMIT_BYTES_MOST as u64), 1_026, "a 64 MiB file: at most 1,026 pieces, never millions");
         assert_eq!(pieces_most(u64::MAX), u64::MAX / (64 << 10) + 2);
     }
 

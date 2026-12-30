@@ -172,17 +172,19 @@ const SAVE_TO_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// long as a save the other way.
 const SEND_TO_NODE: &str = "files_send_to_node";
 /// How long the hub may take over a call whose file it reads where the
-/// thread runs ([`reads_from_folder`]), a piece of up to 1 MiB at a time: it
-/// gives each piece 20 s (its `files::ANSWER`), so 320 s for the 16 MiB a
-/// `deliverable_commit` may hold (its `deliverables::COMMIT_BYTES_MOST`; a
-/// wiki picture holds 8 MiB, a View 2 MiB), and 40 s to keep and record it.
+/// thread runs ([`reads_from_folder`]), a piece of up to 1 MiB at a time: as
+/// long as a save of as much the other way ([`SAVE_TO_FOLDER_WAIT`]). A
+/// `deliverable_commit` or a render's output may hold 64 MiB (the hub's
+/// `deliverables::COMMIT_BYTES_MOST`; a wiki picture holds 8 MiB, a View 2
+/// MiB): 64 pieces at some 9 s each, not every one at the 20 s the hub
+/// allows it (its `files::ANSWER`).
 /// The hub sets no deadline on the whole call: a commit onto a machine's own
 /// file may also read the file as it is now, stage the new one back a chunk
 /// at a time (up to 60 s each) and commit it there (up to 300 s; the hub's
 /// `deliverables` and `file_write`). Waiting this plus [`LONG_POLL_GRACE`]
 /// is a practical bound, not a guarantee the hub answers first: a call that
 /// takes longer is told where to look for what it made ([`late`]).
-const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(360);
+const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// As [`UPLOAD_FROM_FOLDER_WAIT`], for a call that may name many files
 /// ([`UPLOADS_MANY`]): up to 25 MiB each and 128 MiB together (the hub's
 /// `attachments::UPLOAD_MOST`, `way_in::PROMOTED_BYTES_MOST` and
@@ -3204,8 +3206,8 @@ mod tests {
     }
 
     /// A call whose file the hub reads where the thread runs is waited for
-    /// past all the hub may spend reading the largest one, called by its own
-    /// name or through `tool_run` in any shape, a longer setting still
+    /// as long as a save of the largest one (one that may name many, past all
+    /// the hub may spend reading its largest), called by its own name or through `tool_run` in any shape, a longer setting still
     /// winning; the same tool given its content inline, or a field that is
     /// blank, `null` or empty, keeps the settings' time.
     #[test]
@@ -3213,12 +3215,14 @@ mod tests {
         let settings = Duration::from_millis(DEFAULT_WAIT_MS);
         let secs = Duration::from_secs;
         let (one, many) = (UPLOAD_FROM_FOLDER_WAIT + LONG_POLL_GRACE, UPLOAD_MANY_FROM_FOLDER_WAIT + LONG_POLL_GRACE);
-        assert_eq!((one, many), (secs(390), secs(630)));
-        // The largest file in pieces, 20 s for each: 16 MiB (the hub's
-        // `COMMIT_BYTES_MOST`), and 25 MiB of a message's or an ask's, whose
-        // first piece is a small one.
+        assert_eq!((one, many), (secs(630), secs(630)));
+        // The largest file in pieces: 64 MiB (the hub's `COMMIT_BYTES_MOST`)
+        // at 9 s for each, waited for as a save of it is; and 25 MiB of a
+        // message's or an ask's, whose first piece is a small one, at the
+        // whole 20 s for each.
         let pieces = |bytes: u64| bytes.div_ceil(pill_proto::wire::ATTACHMENT_PIECE_MOST);
-        assert!(UPLOAD_FROM_FOLDER_WAIT > secs(20 * pieces(16 << 20)), "past the hub's reads of the largest file");
+        assert_eq!(UPLOAD_FROM_FOLDER_WAIT, SAVE_TO_FOLDER_WAIT, "as long as a save of as much");
+        assert!(UPLOAD_FROM_FOLDER_WAIT > secs(9 * pieces(64 << 20)), "past the hub's reads of the largest file at 9 s a piece");
         assert!(UPLOAD_MANY_FROM_FOLDER_WAIT > secs(20 * (pieces(pill_proto::attach::UPLOAD_MOST) + 1)), "past the hub's reads of the largest file");
         for (tool, args, reads) in folder_reads() {
             let floor = if ["thread_send_attached", "ask_raise", "ask_update"].contains(&tool) { many } else { one };
@@ -3248,7 +3252,7 @@ mod tests {
         let spec = |name: &str| ToolSpec { name: name.into(), ..ToolSpec::default() };
         let full = ["wiki_asset_upload", "deliverable_register", "deliverable_commit", "deliverable_commit_revision", TOOL_RUN].map(spec);
         let tiered = [spec(TOOL_RUN)];
-        let head = "the hub did not answer within 390 seconds (phase=hub_unresponsive, node_waiting=1): ";
+        let head = "the hub did not answer within 630 seconds (phase=hub_unresponsive, node_waiting=1): ";
         for (tool, kind, hint) in [
             ("wiki_asset_upload", CallKind::Command, "the upload may still have succeeded. Check with `wiki_asset_list` (retrying the same bytes deduplicates to the same asset)"),
             ("deliverable_register", CallKind::Command, "the registration may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) before retrying"),
