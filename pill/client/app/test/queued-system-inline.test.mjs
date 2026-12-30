@@ -894,7 +894,7 @@ test("Thread.tsx: rows for the next turn sit in the foot above the background gr
   assert.match(src, /import \{ QueuedNext \} from "\.\/QueuedNext";/);
   // In the foot, directly before the background group: one mount, the rows drawn as the flow draws a queued one.
   const foot = src.slice(src.indexOf('<div class="th-foot">'), src.indexOf("</div>", src.indexOf('<div class="th-foot">')));
-  assert.match(foot, /^<div class="th-foot">\s*<QueuedNext thread=\{props\.id\} items=\{inlineNext\(\)\} row=\{inlineRow\} onGone=\{focusComposer\} \/>\s*<Tray /);
+  assert.match(foot, /^<div class="th-foot">\s*<QueuedNext thread=\{props\.id\} items=\{inlineNext\(\)\} row=\{inlineRow\} onGone=\{focusComposer\} room=\{footRoom\} field=\{composerField\} \/>\s*<Tray /);
   assert.equal(src.split("<QueuedNext ").length, 2, "QueuedNext drawn once");
   assert.equal(src.split('<div class="th-foot">').length, 2, "one foot");
   // The rows say whether they still wait: by their queue id, so a row a turn took is never marked.
@@ -909,9 +909,11 @@ test("QueuedNext.tsx: folded by default to one disclosure line with its count, r
   const here = dirname(fileURLToPath(import.meta.url));
   const src = readFileSync(resolve(here, "../src/thread/QueuedNext.tsx"), "utf8");
   const code = src.replace(/^\s*\/\/[^\n]*$/gm, "");
-  assert.match(code, /const \[open, setOpen\] = createSignal\(false, \{ ownedWrite: true \}\);/, "starts folded");
+  const room = readFileSync(resolve(here, "../src/thread/footRoom.ts"), "utf8");
+  assert.match(room, /const \[left, setLeft\] = createSignal<readonly FootLine\[\]>\(\[\], \{ ownedWrite: true \}\);/, "starts folded");
+  assert.match(code, /const open = \(\) => !sheet\(\) && props\.room\.drawn\("queued"\);/);
   // Folded again on another thread, and once the queue for the next turn empties.
-  assert.match(code, /createEffect\(\s*\(\) => props\.thread,\s*\(_, was\) => void \(was !== undefined && setOpen\(false\)\),\s*\);/);
+  assert.match(code, /createEffect\(\s*\(\) => props\.thread,\s*\(_, was\) => \{\s*if \(was === undefined\) return;\s*setOpen\(false\);\s*setSheet\(false\);\s*\},\s*\);/);
   assert.match(code, /createEffect\(\s*\(\) => props\.items\.length === 0,\s*\(empty\) => void \(empty && setOpen\(false\)\),\s*\);/);
   // Shown only with rows; the section and its one button, as the background group's line.
   assert.match(code, /<Show when=\{props\.items\.length > 0\}>\s*<section class="th-qnext" aria-label=\{t\("composer\.box\.queued"\)\} onFocusIn=\{onFocusIn\} onFocusOut=\{onFocusOut\} data-open=\{open\(\) \? "" : undefined\}>/);
@@ -920,14 +922,17 @@ test("QueuedNext.tsx: folded by default to one disclosure line with its count, r
   assert.match(btn, /class="th-qnext-h"/);
   assert.match(btn, /aria-expanded=\{open\(\) \? "true" : "false"\}/);
   assert.match(btn, /aria-controls=\{open\(\) \? id : undefined\}/);
-  assert.match(btn, /onClick=\{\(\) => setOpen\(!open\(\)\)\}/);
+  // Pressed: folded, open where one whole row has room, else its sheet; and it says so before (R3, #91990).
+  assert.match(code, /const press = \(\) => \{\s*if \(open\(\)\) setOpen\(false\);\s*else if \(props\.room\.fits\(\)\) setOpen\(true\);\s*else setSheet\(true\);\s*\};/);
+  assert.match(btn, /onClick=\{press\}/);
+  assert.match(btn, /aria-haspopup=\{!open\(\) && !props\.room\.fits\(\) \? "dialog" : undefined\}/);
   // One icon, the chevron (no clock), then the word and the count, always (its rows are hidden while folded), in one
   // run of text with a space between, so the line and its accessible name say "Queued 2", never "Queued2".
   assert.match(btn, /<Ic i="i-chev" class="ic s chv" \/>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<span class="th-qnext-t">\s*\{t\("composer\.box\.queued"\)\} <span class="th-qnext-n num">\{props\.items\.length\}<\/span>\s*<\/span>/);
   assert.doesNotMatch(code, /i-clock/);
   assert.equal(code.split("<Ic ").length, 2, "one icon in the section");
   // Open: the rows, keyed, in the list the button controls.
-  assert.match(code, /<Show when=\{open\(\)\}>\s*<div class="th-qnext-l" id=\{id\}>\s*<For each=\{props\.items\} keyed=\{\(t\) => t\.key\}>\s*\{\(t\) => props\.row\(t\)\}\s*<\/For>\s*<\/div>\s*<\/Show>/);
+  assert.match(code, /<Show when=\{open\(\)\}>\s*<div class="th-qnext-l" id=\{id\} ref=\{\(el\) => \(list = el\)\}>\s*<For each=\{props\.items\} keyed=\{\(t\) => t\.key\}>\s*\{\(t\) => props\.row\(t\)\}\s*<\/For>\s*<\/div>\s*<\/Show>/);
   // The foot holds no live region and no role (ui-sdk keeps those live behind a modal): background-tray-live.test.mjs.
   assert.doesNotMatch(code, /\brole=|aria-live/);
   assert.doesNotMatch(code, /data-k/);
@@ -1069,14 +1074,23 @@ test("thread-unified.css: the Queued section is a flat hairline, its rows never 
   // Open, the list scrolls inside itself as the group's does.
   const list = rule(".th .th-qnext-l");
   // Sized by the shell's height (--app-h, the keyboard taken out), never vh (review P2-2).
-  for (const d of ["max-height:min(264px,calc(var(--app-h,100dvh) * 0.34),var(--_foot-l,100dvh))", "overflow-y:auto", "overscroll-behavior:contain", "padding:0 0 4px"]) assert.ok(decls(list).includes(d), d);
+  for (const d of ["--_l:min(264px,calc(var(--app-h,100dvh) * 0.34),var(--foot-one,100dvh))", "max-height:var(--_l)", "overflow-y:auto", "overscroll-behavior:contain", "padding:0 0 4px"]) assert.ok(decls(list).includes(d), d);
   assert.doesNotMatch(list, /\d+vh\b/, "no vh: it ignores the keyboard");
-  assert.match(css, /:is\(\.phn,\.phw\) \.th \.th-qnext-l\{max-height:min\(308px,calc\(var\(--app-h,100dvh\) \* 0\.34\),var\(--_foot-l,100dvh\)\)\}/);
+  assert.match(css, /:is\(\.phn,\.phw\) \.th \.th-qnext-l\{--_l:min\(308px,calc\(var\(--app-h,100dvh\) \* 0\.34\),var\(--foot-one,100dvh\)\)\}/);
   // Queued and the group both open share the foot's room: each list half as tall (review P2-2).
-  assert.equal(rule(".th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "max-height:min(132px,calc(var(--app-h,100dvh) * 0.18),var(--_foot-l,100dvh))");
-  assert.equal(rule(":is(.phn,.phw) .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "max-height:min(154px,calc(var(--app-h,100dvh) * 0.18),var(--_foot-l,100dvh))");
+  assert.equal(rule(".th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "--_l:min(132px,var(--foot-two,100dvh))");
+  assert.equal(rule(":is(.phn,.phw) .th>.th-foot:has(>.th-qnext[data-open]):has(>.tray[data-open]) :is(.th-qnext-l,.tray-l)"), "--_l:min(154px,var(--foot-two,100dvh))");
   // The group's own, the same way: its share of the shell's height, never the window's (the keys leave `vh` as it was).
-  for (const [sel, px] of [[".tray-l", 264], [":is(.phn,.phw) .tray-l", 308]]) assert.ok(rule(sel).includes(`max-height:min(${px}px,calc(var(--app-h,100dvh) * 0.4),var(--_foot-l,100dvh))`), sel);
+  for (const [sel, px] of [[".tray-l", 264], [":is(.phn,.phw) .tray-l", 308]]) assert.ok(rule(sel).includes(`--_l:min(${px}px,calc(var(--app-h,100dvh) * 0.4),var(--foot-one,100dvh))`), sel);
+  assert.ok(decls(rule(".tray-l")).includes("max-height:var(--_l)"));
+  // What it has room for: the thread under its header as measured, one list open or each of two (R2, #91987).
+  assert.match(rule(".th>.th-foot"), /--_foot-r:calc\(var\(--th-h,100cqh\) - var\(--th-top,105px\) - 205px - /);
+  for (const p of ["one", "two"]) assert.ok(css.includes(`@property --foot-${p}{syntax:"<length>";inherits:true;initial-value:0px}`), `--foot-${p} reads as a length`);
+  // A phone's list is whole 56px rows, then 32px of the next where there is room, going out while there is more (D2).
+  const phoneList = ":is(.phn,.phw) .th>.th-foot :is(.th-qnext-l,.tray-l)";
+  assert.ok(css.includes(`@supports (max-height:round(down,1px,1px)){\n  ${phoneList}{max-height:calc(round(down,var(--_l),56px) + min(round(down,mod(var(--_l),56px),32px),round(down,var(--_l),56px)))}`));
+  assert.match(rule(`${phoneList}[data-fade]`), /mask-image:linear-gradient\(to bottom,var\(--text\) calc\(100% - 24px\),transparent\)/);
+  assert.equal(rule(phoneList), "padding-bottom:0;scrollbar-width:none");
   // The list clips at its edge: a row's own ring is drawn inside it, as .tray-r's (review P2-1).
   assert.equal(rule(".th .th-qnext-l :is(.sys-btn,.sys-go):focus-visible"), "outline-offset:-2px");
   assert.match(rule(".tray-r:focus-visible"), /outline-offset:-2px/);

@@ -7,10 +7,9 @@
 // so a swipe is the messages' own, and the tap that lands on them where it stands is taken here. A mouse's wheel over it
 // is handed on.
 
-import { Show, createEffect, createSignal, onSettled } from "solid-js";
+import { Show, createEffect } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { t } from "../i18n/t";
-import { SLIDE_MS } from "../shell/viewport";
 import "../i18n/catalogs/en/thread";
 
 /** How far past the line a finger's tap still counts (px): 44 tall in all, as its `::after` reaches. */
@@ -19,35 +18,11 @@ const REACH = 4;
 const SLOP = 10;
 /** What a wheel's step is worth where it counts lines, not pixels. */
 const LINE = 16;
-/** How tall its fade is (px, discussions.css): over fewer messages than that it would lie on what stands under them. */
-const FADE = 72;
 
 export function ReadingDock(props: { question: string | null; gutter: number; scroller: () => HTMLElement | undefined; onQuestion: () => void }): JSX.Element {
   let pill: HTMLButtonElement | undefined;
-  // Whether the messages have the height it covers. A phone's keys with a queued message or a note over the box leave them
-  // 24px, and the question and its fade then washed out the composer's top. Told before the frame is drawn; with the room
-  // back it waits out the keys' slide, the composer still on its way down over where it will stand.
-  const [roomy, setRoomy] = createSignal(true, { ownedWrite: true });
-  onSettled(() => {
-    const el = props.scroller();
-    if (!el || typeof ResizeObserver !== "function") return;
-    let back: ReturnType<typeof setTimeout> | undefined;
-    const ro = new ResizeObserver(() => {
-      clearTimeout(back);
-      // Out of the page (a thread kept out of sight), it has no height to tell.
-      if (!el.offsetHeight) return;
-      if (el.offsetHeight < FADE) setRoomy(false);
-      else back = setTimeout(() => setRoomy(true), SLIDE_MS);
-    });
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      clearTimeout(back);
-    };
-  });
-  const question = () => (roomy() ? props.question : null);
   createEffect(
-    () => !!question(),
+    () => !!props.question,
     (docked) => {
       const el = docked ? props.scroller() : undefined;
       if (!el) return;
@@ -82,9 +57,9 @@ export function ReadingDock(props: { question: string | null; gutter: number; sc
     el.scrollTop += e.deltaMode === 1 ? e.deltaY * LINE : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
   };
   return (
-    <div class="rdk" data-on={question() ? "" : undefined} style={{ "--rdk-e": `${props.gutter}px` }}>
+    <div class="rdk" data-on={props.question ? "" : undefined} style={{ "--rdk-e": `${props.gutter}px` }}>
       <div class="rdk-in">
-        <Show when={question()}>
+        <Show when={props.question}>
           {(q) => (
             <button type="button" ref={(el) => (pill = el)} class="rdk-q" aria-label={t("thread.scrub.answering", { question: q().replace(/[.?!…]+$/, "") })} title={q()} onWheel={wheel} onClick={() => props.onQuestion()}>
               <span class="rdk-t">{q()}</span>

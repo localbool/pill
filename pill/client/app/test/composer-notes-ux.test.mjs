@@ -778,6 +778,9 @@ for (const device of CITE_DEVICES)
         // One begun with the box open already lifts it as well, and lets it down.
         await stage(app, `document.querySelector('.th>.cmp')`, "recording");
         await app.until(`!!document.querySelector('.th>.cmp .comp-rec') && document.querySelector('.slm.cit').style.getPropertyValue('--slm-lift') !== '0px'`, 5_000);
+        // Its bar takes the focus, and the keys are taken for gone a moment later: back in the comment, they are up.
+        await app.run(`(document.querySelector('.slm.cit textarea').focus(), true)`);
+        await app.until(`document.documentElement.hasAttribute('data-u-kb') && ${KEYS_AT_REST}`, 5_000);
         await sleep(300);
         await over("over a composer that begins to record under it");
         await stepsAside(".th>.cmp .comp-rec", "and steps aside again");

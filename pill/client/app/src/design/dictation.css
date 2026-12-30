@@ -244,7 +244,7 @@ html[data-u-kb] .th[data-citing]>.desk::before{visibility:visible}
    comment, which nobody writes in then, gives up its room (SelectionMenu.tsx `folds`), and the comment's strip is the
    composer's whole shape. So does the background group's line over it, unseen already: one that comes as it records would
    leave the bar no room. */
-html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp,html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.th-foot{display:none}
+html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp>form.comp,html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.th-foot:not([data-read]){display:none}
 html[data-u-kb] .bd .app.r27>.th[data-cite-fold]>.cmp.cmp-one.cmp-one>.acs{padding-bottom:8px;border-radius:var(--u-r-window,16px)}
 /* Under the box a file's comment that records is the composer's own row, not a card in it: where its strip scrolls to the
    bar, the card would be cut to a square-cornered slab at the composer's edge. Its Done is drawn 36 in its 44, as the

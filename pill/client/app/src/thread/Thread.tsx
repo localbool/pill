@@ -22,7 +22,7 @@ import { stripAskContext } from "../asks/context";
 import { useModel } from "../model";
 import { entityOf, openEntity, titleNow } from "../attach/entities";
 import { go, go as goPlace, goBack, marks, onLeave, phone, place, replacePlace, settingsAt } from "../route";
-import { seedPane } from "../shell/viewport";
+import { afterSlide, seedPane } from "../shell/viewport";
 import { nameCrumb, sayAbove } from "../shell/breadcrumbs";
 import { ScreenTrail, SecondPaneTrail } from "../shell/ScreenTrail";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
@@ -220,6 +220,7 @@ export { listedModel, modelWords };
 import type { DeliverableRecord } from "../deliverables/types";
 import { Tray } from "./Tray";
 import { QueuedNext } from "./QueuedNext";
+import { createFootRoom } from "./footRoom";
 import { JobSheet } from "./JobSheet";
 import { MoveTo } from "./MoveTo";
 import { toast } from "../kit";
@@ -300,6 +301,10 @@ function VerifyHere(props: { thread: string }): JSX.Element {
     </Show>
   );
 }
+
+/** The heights of the messages (px) from which more may lie over them (`msgsRoom`): Jump to latest, the Desk's band and its
+ *  fade, the docked question. */
+const MSGS_ROOM = [44, 72, 120];
 
 /** A thread opened from a link in this one (the sender, linked find): a jump across the app. */
 const openJump = (id: string, project: string | null): void => go({ project, screen: { kind: "thread", id } }, { via: "jump" });
@@ -3336,12 +3341,39 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // The thread's end already says what stopped: the live end's Stuck line, or the last turn's failure notice (unless a
   // newer refusal with other words came after it, which only the Desk says). The rule is deskState.ts's.
   const errorAtEnd = () => threadErrorAtEnd({ stuck: ownLine()?.kind === "stuck", ahead: sentAhead().length, last: turns()[turns().length - 1], row: row() });
+  // What the messages have room for over them: nothing under 44px of them; Jump to latest alone from 44; all of the Desk's
+  // band and its fade from 72; the question docked at their top from 120 (the 72px it covers and two lines to read). A
+  // phone's keys, or a phone on its side, leave them less, and what lay on them then washed out the header over them and
+  // the composer under them. Told before the frame is drawn; with the room back it waits out the keys' slide, the composer
+  // still on its way down over where it will stand.
+  const [msgsRoom, setMsgsRoom] = createSignal(MSGS_ROOM.length, { ownedWrite: true });
+  onSettled(() => {
+    const el = scroller;
+    if (!el || typeof ResizeObserver !== "function") return;
+    let wait: (() => void) | undefined;
+    const ro = new ResizeObserver(() => {
+      wait?.();
+      wait = undefined;
+      // Out of the page (a thread kept out of sight), they have no height to tell.
+      const h = el.offsetHeight;
+      if (!h) return;
+      const room = MSGS_ROOM.filter((px) => h >= px).length;
+      if (room > msgsRoom()) wait = afterSlide(() => setMsgsRoom(room));
+      else setMsgsRoom(room);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      wait?.();
+    };
+  });
   // The Desk's band covering the thread's foot (`deskCovers`): the thread's own scroll keeps clear of it (`msgs-over`,
   // a scroll padding as tall as the band), so what the keyboard's focus brings into view is never left under it. Jump to
   // latest alone in a wide pane's gutter covers nothing: no padding then.
   // Held as a memo (`deskOverFoot`, made once all it reads is: below).
   const deskOverAt = () =>
     !!row() &&
+    msgsRoom() >= 2 &&
     deskCovers({ state: desk(), status: deskLine(), wide: wide(), mobile: mobile(), perched: !!perchOn(), composer: messageable(), away: away() && !detached(), errorAtEnd: errorAtEnd(), pals: !crafted() });
   // At rest in a narrow tablet or desktop pane, it steps into the composer; never on a phone.
   const restIn = () => restsIn({ state: desk(), wide: wide(), mobile: mobile(), composer: messageable() });
@@ -3831,10 +3863,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     };
     step();
   };
-  const focusComposer = () => {
-    const el = scroller?.closest(".th")?.querySelector<HTMLElement>(".cmp [contenteditable='true'], .cmp textarea");
-    el?.focus({ preventScroll: true });
-  };
+  const composerField = () => scroller?.closest(".th")?.querySelector<HTMLElement>(".cmp [contenteditable='true'], .cmp textarea") ?? null;
+  const focusComposer = () => composerField()?.focus({ preventScroll: true });
+  // Where the foot's two lists open: in it, or in a sheet where one whole row has no room there.
+  const footRoom = createFootRoom({ pane: () => sectionEl, has: (line) => (line === "queued" ? inlineNext().length : trayItems().length) > 0 });
   // S6: a thread an agent or Pill opened, that no person has kept yet, says how to keep it above its messages.
   const opener = useRow("thread", () => str((row()?.origin as Row | null | undefined)?.thread) || null);
   const openerRole = useRow("role", () => str(opener()?.role) || null);
@@ -6276,7 +6308,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         </Show>
       </div>
       <Show when={!covered()}>
-        <ReadingDock question={find.open() ? null : (dockedQuestion()?.label ?? null)} gutter={docked().gutter} scroller={() => scroller} onQuestion={() => dockedQuestion() && jumpToLandmark(dockedQuestion()!)} />
+        <ReadingDock question={find.open() || msgsRoom() < MSGS_ROOM.length ? null : (dockedQuestion()?.label ?? null)} gutter={docked().gutter} scroller={() => scroller} onQuestion={() => dockedQuestion() && jumpToLandmark(dockedQuestion()!)} />
       </Show>
       <div
         class={{ msgs: true, "msgs-over": deskOverFoot(), "msgs-over-up": deskOverFoot() && desk() === "needs" && !mobile() && !crafted() }}
@@ -6732,6 +6764,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           mobile={mobile()}
           errorAtEnd={errorAtEnd()}
           pals={!crafted()}
+          room={msgsRoom()}
           onWide={(w) => {
             if (w === wide()) return;
             setWide(w);
@@ -6751,8 +6784,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           Above it, under the same one hairline, what waits for the next turn while one streams (`inlineNext`): folded
           to "Queued N" until opened, its rows still `data-q` (never `data-k`: the list measures only the turns). */}
       <div class="th-foot">
-        <QueuedNext thread={props.id} items={inlineNext()} row={inlineRow} onGone={focusComposer} />
-        <Tray thread={props.id} items={trayItems()} waiting={trayWaits()} stop={!messageable() && live() && trayWaits()} onStop={stop} onJob={openJob} onShow={(b) => (b.startsWith(RENDER_BLOCK_PREFIX) ? showRender(b.slice(RENDER_BLOCK_PREFIX.length)) : showCard(b))} onGone={focusComposer} ready={trayReady()} />
+        <QueuedNext thread={props.id} items={inlineNext()} row={inlineRow} onGone={focusComposer} room={footRoom} field={composerField} />
+        <Tray thread={props.id} items={trayItems()} waiting={trayWaits()} stop={!messageable() && live() && trayWaits()} onStop={stop} onJob={openJob} onShow={(b) => (b.startsWith(RENDER_BLOCK_PREFIX) ? showRender(b.slice(RENDER_BLOCK_PREFIX.length)) : showCard(b))} onGone={focusComposer} ready={trayReady()} room={footRoom} field={composerField} />
         <Show when={toVerify()}>
           {(turn) => (
             <Loading>

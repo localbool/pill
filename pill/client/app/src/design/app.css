@@ -153,18 +153,19 @@ html .bd .app.r27:not(.phn)>.th>.msgs>.ag>:is(p,.tnote),html .bd .app.r27:not(.p
    window) or one the keyboard shortens, never under 64px (the box's whole height: about two and a half lines of words,
    two on a phone). Measured against the thread's own height (`100cqh`: the frame's notch, status bar and dock already
    outside it, where `--app-h` counted them), less what stands over and around the words: the header, the Desk's band,
-   the composer's frame and its model row and a strip of the turns (`--_cmp-x`, the 300px it always kept), a new
+   the composer's frame and its model row and a strip of the turns (`--_cmp-x`, the 300px it always kept, more under a title of two lines), a new
    discussion's intro over the band (compacted with the keys up), a queued strip or the chips over the words, an open
-   list in the thread's foot, and the safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
+   list in the thread's foot as tall as it is drawn (`--th-lists`, shell/viewport.ts: none where it is not), and the safe area under the composer. On an iPhone 16 Pro Max with the keys up on a new
    discussion, `--app-h - 300px` kept 240px where 190px was left, and the composer's model row and corners went under
    the thread's edge (waves/active #26622). */
-.bd .app.r27>.th{--_cmp-x:300px}
+@property --_cmp-x{syntax:"<length>";inherits:true;initial-value:300px}
+.bd .app.r27>.th{--_cmp-x:max(300px,calc(var(--th-top,0px) + 195px))}
 .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:72px}
 html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp[data-more]{--_cmp-more:48px}
-/* An open Queued or background list over the composer, at most as tall as it can be (thread-unified.css). */
-.bd .app.r27>.th>.th-foot:has(>[data-open])~.cmp{--_cmp-foot:min(308px,calc(var(--app-h,100dvh) * 0.4),max(0px,calc(var(--th-h,100cqh) - 310px)))}
-.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--_cmp-foot,0px) - var(--u-safe-b,0px))))}
+/* Under both of the foot's lines nothing of the 300px is left for them: their text whole, as the lists keep it (thread-unified.css `--_foot-more`). */
+.bd .app.r27>.th>.th-foot:has(>.th-qnext):has(>.tray)~.cmp[data-more]{--_cmp-more:92px}
+.bd .app.r27>.th .comp .rte{max-height:min(240px,max(64px,calc(var(--th-h,100cqh) - var(--_cmp-x) - var(--_cmp-desk,0px) - var(--_cmp-more,0px) - var(--th-lists,0px) - var(--u-safe-b,0px))))}
 /* And structurally bounded where those fall short (a short window with the keys up, two queued messages and a wrapped
    row of chips, waves/active #26622 P2-4): the turns give up their room first (their flex basis is 0, so they never
    share a shrink with the composer), then the composer itself, inside which only the strips over the box (the queued
@@ -174,6 +175,8 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 .bd .app.r27>.th>.cmp[data-more]{flex:0 1 auto;min-height:0}
 .bd .app.r27>.th>.cmp>*{flex:none}
 .bd .app.r27>.th>.cmp>:is(.qs,.acs){flex:0 1 auto;min-height:32px;overflow-y:auto;overscroll-behavior:contain}
+/* (Its bar would stand past the composer's round corner.) */
+.bd .app.r27>.th>.cmp>.qs{scrollbar-width:none}
 /* A brief over the box gives up height the same way, down to its own folded line (a 36px row in 4px either side, 44px
    on a phone): unfolded, that line stays and what is under it scrolls (r5a-core.css), so the message and Start are
    never pushed out of the thread. It is clipped only while unfolded: as it folds, its line glides down from above the
