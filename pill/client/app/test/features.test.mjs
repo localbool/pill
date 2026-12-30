@@ -121,6 +121,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "vault_card_save", stage: "Stable" },
     { id: "sandbox_screens", stage: "Redpill" },
     { id: "sandbox_provider_pinned_only", stage: "Redpill" },
+    { id: "project_overview_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -409,7 +410,7 @@ test("Inbox History: its link, its page and search's entry each wait for the hub
     assert.doesNotMatch(code.replace(/^const drawnAs = .*$/m, ""), /\b(?:s|screen)\.history\b|\)\.history\b/, `${file} reads the address alone`);
   }
   const search = source("search/Search.tsx");
-  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
+  assert.match(search, /const screenOffered = \(screen: Screen\): boolean => !terminalAway\(screen\) && \(screen\.kind !== "overview" \|\| overviewOffered\(\)\) && \(!\(screen\.kind === "needs" && screen\.history\) \|\| hasFeature\("inbox_history"\)\);/);
   assert.match(search, /screens: SCREENS\.filter\(\(\[, screen\]\) => screenOffered\(screen\)\)\.map\(/, "Go to");
   assert.match(search, /if \(!baseName \|\| !screen \|\| !screenOffered\(screen\)\) return null;/, "Recent");
 });

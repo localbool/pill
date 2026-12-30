@@ -16,7 +16,7 @@ import { ScreenTrail } from "./shell/ScreenTrail";
 // Loaded with the app: it tells the router what stands above each screen (`registerStructure`).
 import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
-import type { Screen } from "./route";
+import type { Place, Screen } from "./route";
 import { Column, Foot, Header, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
 import { Dock, MoreSheet, dockOn } from "./shell/Dock";
@@ -44,6 +44,7 @@ import { status, the, useList, useListLoaded, useRow, warm } from "./sync";
 import "./features";
 import { inboxHistoryActive } from "./asks/historyOffered";
 import { inboxScopeOf } from "./asks/inboxScope";
+import { keepOverview, overviewOffered, overviewSaid } from "./project/overviewOffered";
 import { terminalAway, terminalOffered } from "./terminal/offered";
 import { t } from "./i18n/t";
 import { reuseLeft } from "./terminal/projectTarget";
@@ -102,6 +103,8 @@ const DeliverablePage = later(() => import("./deliverables/DeliverablePage"), "D
 const Wiki = later(() => import("./wiki/Wiki"), "Wiki");
 const Runs = later(() => import("./runs/Runs"), "Runs");
 const RolesScreen = later(() => import("./roles/RolesScreen"), "RolesScreen");
+// A project's own page, where the hub offers it: small, and alone, as it is the first screen of a page opened at a project.
+const ProjectOverview = later(() => import("./project/ProjectOverview"), "ProjectOverview", undefined, true, true);
 const SettingsPlace = later(() => import("./settings/Settings"), "SettingsPlace");
 const ViewRoute = later(() => import("./views/ViewRoute"), "ViewRoute");
 // What the frame mounts once and draws only when something opens it (`host`).
@@ -127,7 +130,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ProjectOverview, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, NoteRefPicker, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -150,10 +153,12 @@ const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
  * its pane, never an empty one first. At once for a screen that came with the app, or one that draws its own wait; one
  * that fails to come is drawn as any other late screen is, so the start never waits on it for good.
  */
-export function firstScreen(screen: Screen): Promise<unknown> {
+export function firstScreen({ project, screen }: Place): Promise<unknown> {
   const parts: Part[] = [...(screen.kind === "needs" && screen.notice ? [NoticeView] : (FIRST[screen.kind] ?? []))];
   // The thread left floating over every screen floats there again.
   if (untrack(mini)) parts.push(MiniActivityPill);
+  // A project's own page: beside its list, or on a phone at its Overview, whose bare address is the list.
+  if (project && (screen.kind === "overview" || (screen.kind === "none" && (!untrack(phone) || isPopoutWindow()))) && untrack(overviewOffered)) parts.push(ProjectOverview);
   return Promise.all(parts.map((p) => p.preload().catch(() => undefined)));
 }
 
@@ -541,6 +546,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
   // A project's Terminal left before it was there: the next move that names its folder opens a new one, as it says.
   createEffect(place, reuseLeft);
+  // Which Overview a project has, kept for the next start.
+  createEffect(overviewSaid, keepOverview);
   // An ask is expanded only while it is the one shown: another ask, any other screen, or a Quick review taking it ends
   // that. Read as the screen moves, never as an ask is expanded: that is said a moment before its screen is put up.
   createEffect(
@@ -791,7 +798,11 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
                 their overview, as a wide one shows their page. */}
             <Match when={(shown().kind === "overview" || ((shown().kind === "none" || shown().kind === "onboarding") && (!phone() || pop))) && shownProject()}>
               <Show when={shownProject()} keyed>
-                {(id) => <Project id={id} />}
+                {(id) => (
+                  <Show when={overviewOffered()} fallback={<Project id={id} />}>
+                    <ProjectOverview project={id} />
+                  </Show>
+                )}
               </Show>
             </Match>
             <Match when={(shown().kind === "none" || shown().kind === "onboarding" || shown().kind === "overview") && !shownProject() && !phone()}>

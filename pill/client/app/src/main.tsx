@@ -527,7 +527,7 @@ function upgraded(c: Config): HubConfig {
 
 async function begin(c: Config, mode: "ink" | "paper") {
   // The screen this page was opened at, where it is a chunk of its own: asked for beside the line, and waited for with it.
-  const first = firstScreen(place().screen);
+  const first = firstScreen(place());
   await start(upgraded(c), place().project);
   // The member's Appearance choices, followed and sent on this line from here on.
   joinAppearance();

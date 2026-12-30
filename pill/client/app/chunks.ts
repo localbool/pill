@@ -33,6 +33,8 @@ const GROUPS = [
   { name: "boot", tags: ["$initial" as const], test: (id: string) => id !== resolve(SRC, "main.tsx") && !/\.(?:css|html)(?:$|\?)/.test(id) },
   // The bundled integrations, as data: a third of the thread's pane, and the same until one is added.
   { name: "integrations", test: oneOf("settings/integrations/roster.gen.ts", "settings/integrations/icons.gen.ts") },
+  // A project's own page: the first screen of a page opened at a project, so never in a file with screens it does not need.
+  { name: "overview", test: oneOf("project/ProjectOverview.tsx") },
   // The thread pane, and what draws a file in it.
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
   // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
@@ -273,6 +275,9 @@ export const AFTER: readonly string[] = [
   "design/terminal.css",
   "design/usage2.css",
   "kit/crumbs.css",
+  // A project's Overview, and the outcomes in it.
+  "outcome/ledger.css",
+  "project/overview.css",
   // The `pill.link/secret` form's own page.
   "secret-form/standalone.css",
   "shell/MobileOtaModal.css",

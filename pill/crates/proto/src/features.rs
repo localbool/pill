@@ -423,6 +423,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Unsaid, an action's line and what it opens to read as they did; its
     // entry's `row_hint` is sent and kept either way.
     hidden("native_action_ui", "An action's line with what it was about and how much came back, opened to a view in the shape of its answer"),
+    // The app's alone: the page reads what the sidebar's list did, and puts
+    // it in order with the same `outcome.reorder`. Unsaid, the sidebar lists
+    // the outcomes and a project's Overview is as it was.
+    redpill("project_overview_v2", "A project's Overview redesigned: what waits and works now in one band, and every outcome in priority order, put in order there"),
 ];
 
 /// The features a hub says, and what it was told that names none.
