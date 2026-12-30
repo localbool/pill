@@ -1,0 +1,99 @@
+name: library-updates
+on:
+  push:
+    branches: [ci-library-updates]
+permissions:
+  contents: read
+concurrency: { group: ci-library-updates, cancel-in-progress: true }
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.101.0"
+  NODE_VERSION: "24.22.3"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  PILL_HUB_RELEASE_CHECK_MS: "0"
+  BEFORE: 422078ab
+jobs:
+  locks:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 10 }
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - name: Cargo makes the same lock files
+        run: |
+          for d in . pill pill/crates/node pill/desktop; do cp $d/Cargo.lock $RUNNER_TEMP/kept; git show $BEFORE:$(echo $d/ | sed 's|^\./||')Cargo.lock > $d/Cargo.lock
+            (cd $d && cargo update -p serde_json --precise 1.0.157
+             if grep -A1 'name = "webpki-roots"' Cargo.lock | grep -q '1.0.9"'; then cargo update -p webpki-roots@1.0.9 --precise 1.0.12; cargo update -p rustls-webpki --precise 0.103.17; fi)
+            cmp $d/Cargo.lock $RUNNER_TEMP/kept && echo "same: $d"; done
+          git diff --exit-code
+      - run: |
+          for d in . pill pill/crates/node pill/desktop; do (cd $d && cargo fetch --locked && echo "locked: $d"); done
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: { at: [before, after], what: [hub, node] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 10 }
+      - if: matrix.at == 'before'
+        run: for f in Cargo.lock pill/Cargo.lock pill/crates/node/Cargo.lock pill/desktop/Cargo.lock; do git show $BEFORE:$f > $f; done; git diff --stat
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - if: matrix.what == 'hub'
+        run: cd pill && cargo build --release --locked -p pill-hub -p pill-gateway -p pill-watchdog --bins
+      - if: matrix.what == 'node'
+        run: cd pill/crates/node && cargo build --release --locked --bin pill-node
+      - run: |
+          mkdir out; for b in pill-hub pill-gateway pill-watchdog; do cp pill/target/release/$b out/ 2>/dev/null || true; done
+          cp pill/crates/node/target/release/pill-node out/ 2>/dev/null || true; strip out/*; ls -la out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: "${{ matrix.what }}-${{ matrix.at }}", path: out, retention-days: 1 }
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix: { what: [hub-lib, hub-tests, others, node] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - run: sudo fallocate -l 16G /mnt/more && sudo chmod 600 /mnt/more && sudo mkswap /mnt/more && sudo swapon /mnt/more
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - run: bash pill/scripts/ci/apt-install.sh mold
+      - run: cd pill && bash scripts/boat-rust-tools.sh && echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - run: sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - if: matrix.what == 'hub-lib'
+        run: cd pill && cargo nextest run --locked --profile boat -p pill-hub --lib --no-fail-fast
+      - if: matrix.what == 'hub-tests'
+        run: cd pill && cargo nextest run --locked --profile boat -p pill-hub --test link --test nodes --test channels --test vault --test integrations --no-fail-fast
+      - if: matrix.what == 'others'
+        run: cd pill && cargo nextest run --locked --profile boat --workspace --exclude pill-hub --lib --no-fail-fast
+      - if: matrix.what == 'node'
+        run: cd pill/crates/node && cargo test --locked --lib --no-fail-fast
+  web-module:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 10 }
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - name: Built from the old lock file, then from the new one, on this machine
+        working-directory: pill
+        run: |
+          python3 -m venv $RUNNER_TEMP/v && . $RUNNER_TEMP/v/bin/activate
+          keep() { mkdir -p $RUNNER_TEMP/out/$1; cp -r client/app/src/deliverables/office/wasm crates/office-wasm/symbols $RUNNER_TEMP/out/$1/; }
+          keep committed
+          cp Cargo.lock $RUNNER_TEMP/new.lock; git show $BEFORE:pill/Cargo.lock > Cargo.lock
+          bash crates/office-wasm/scripts/sync-client-wasm.sh; keep before
+          cp $RUNNER_TEMP/new.lock Cargo.lock
+          bash crates/office-wasm/scripts/sync-client-wasm.sh; keep after
+          cd $RUNNER_TEMP/out; for d in committed before after; do echo "== $d"; (cd $d && sha256sum wasm/* symbols/*; wc -c wasm/*.wasm); done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: web-module, path: "${{ runner.temp }}/out", retention-days: 1 }
