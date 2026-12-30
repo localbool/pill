@@ -83,7 +83,7 @@ impl Runner {
     /// go ahead. The record decides; the node is told, with the thread's
     /// own token when it may.
     pub(super) async fn on_helper(&mut self, node: NodeId, frame: HelperFrame) {
-        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame);
+        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
         let ask = HelperAsk { caller_node, caller_in_vm, ..HelperAsk::from_frame(&node, &frame) };
         let refused = if self.held_elsewhere(&node, &frame.thread) {
             Some(LIVES_ELSEWHERE.to_owned())
@@ -135,6 +135,33 @@ impl Runner {
         }
     }
 
+    /// A node that holds the token of the thread a run is asked for in asks
+    /// whether the one that asks still runs there. Weighed as leave is
+    /// ([`Self::may_leave`]), and no more than that: the run goes on in the turn
+    /// the thread has, or in one its node begins by itself, so no room is taken
+    /// for it, nothing is queued, and the record is told nothing.
+    pub(super) async fn on_asker_check(&mut self, node: NodeId, frame: wire::AskerCheck) {
+        let (caller_node, caller_in_vm) = self.caller_of(&node, &frame.parent, frame.in_vm);
+        let ask = HelperAsk {
+            node: node.clone(),
+            thread: frame.thread.clone(),
+            parent: frame.parent.clone(),
+            title: String::new(),
+            harness: String::new(),
+            model: None,
+            role: None,
+            at: frame.at,
+            caller_in_vm,
+            caller_node,
+        };
+        let refused = self.may_leave(&frame.thread, &ask).await.err();
+        if let Some(reason) = &refused {
+            eprintln!("pill-hub: {} asked for a run in {}, whose token its machine holds, and may not: {reason}", frame.parent, frame.thread);
+        }
+        let answer = wire::AskerChecked { id: frame.id, ok: refused.is_none(), reason: refused.unwrap_or_default() };
+        self.transcripts.send_after(&node, &HubFrame::AskerChecked(answer));
+    }
+
     /// Which paired machine asks, and whether the thread it asks for is in an
     /// Isolated VM there. The hub's own word first, of where it last sent that
     /// thread: a machine that says otherwise, or nothing, takes it out of no VM.
@@ -143,15 +170,11 @@ impl Runner {
     /// ([`wire::HELPER_IN_VM_FEATURE`]): taken off as it is read on any other's
     /// line (`nodes::Lanes::helper_in_vm`), which may be gone by now. Neither of a
     /// cloud sandbox's link, whose id is no machine's.
-    fn caller_of(&self, node: &NodeId, frame: &HelperFrame) -> (Option<NodeId>, Option<bool>) {
+    fn caller_of(&self, node: &NodeId, parent: &ThreadId, said: Option<bool>) -> (Option<NodeId>, Option<bool>) {
         if self.outbox.is_sandbox_link(node) {
             return (None, None);
         }
-        let in_vm = if frame.in_vm == Some(true) || self.sent_to_vm_of(&frame.parent, node) {
-            Some(true)
-        } else {
-            frame.in_vm
-        };
+        let in_vm = if said == Some(true) || self.sent_to_vm_of(parent, node) { Some(true) } else { said };
         (Some(node.clone()), in_vm)
     }
 
