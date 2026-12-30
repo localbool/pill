@@ -13,6 +13,8 @@
 //!   are capped; made-up pairing tries lock no real screen out;
 //! - a new relay address is a new connection; a move takes the key with the
 //!   snapshot and the machine left behind lets go of it, and of the relay;
+//! - a hello said inside the end-to-end one is welcomed a round trip sooner,
+//!   once; a command there is never taken;
 //! - a relay that goes away, and each try to reach it after, is on the hub's
 //!   log, with no key, token or address.
 //!
@@ -23,7 +25,7 @@ use crate::common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use pill_link_client::{connect_device, HubKey, PairingLink, SecureStream};
+use pill_link_client::{connect_device, connect_device_with, DeviceOptions, HubKey, PairingLink, SecureStream};
 use pill_link_server::{Config, Rate, RunningRelay};
 use pill_proto::client::{ClientFrame, FeedFrame};
 use pill_proto::WORKSPACE_KEY;
@@ -585,4 +587,53 @@ async fn a_relay_that_goes_away_is_said_on_the_hubs_log_with_no_secret() {
     for line in &unreached {
         assert!(line.contains("error=\"") && line.contains(" backoff_ms="), "{line}");
     }
+}
+
+/// A stream whose end-to-end hello says `frames`. A hub started moments ago reads nothing said early for its first
+/// minute, by the device's clock (one before it may have read it), so this device's is as far ahead as a hub takes.
+async fn said_early(relay: &RunningRelay, key: &HubKey, frames: &[Value]) -> SecureStream {
+    let early = frames.iter().map(|frame| encode(&serde_json::from_value::<ClientFrame>(frame.clone()).unwrap(), Packing::default()).to_vec()).collect();
+    let options = DeviceOptions { early, now_ms: Some(now_ms() as u64 + 58_000), carry_hello: true, ..DeviceOptions::default() };
+    connect_device_with(&relay.url(), key, options).await.expect("a stream to the hub")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hello_said_early_is_welcomed_and_nothing_that_acts_is_taken_there() {
+    let relay = relay().await;
+    let scratch = Scratch::new("relay-early");
+    let (_hub, mut client, key) = hub_on(&scratch, &relay, &[]).await;
+    let (_device, token) = a_device(&mut client, "Pixel");
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let hello = json!({ "t": "hello", "token": token, "features": ["relay_early_hello"] });
+
+    let mut line = said_early(&relay, &key, &[hello.clone(), json!({ "t": "pace", "low_bandwidth": false })]).await;
+    assert!(line.early_taken());
+    let features = next_of(&mut line, "a welcome", |f| match f {
+        FeedFrame::Welcome(welcome) => Some(welcome.features.clone()),
+        FeedFrame::Bye(bye) => panic!("refused: {}", bye.reason),
+        _ => None,
+    })
+    .await;
+    assert!(features.iter().any(|f| f == "relay_early_hello"), "{features:?}");
+    // The stream goes on as any other.
+    say(&mut line, json!({ "t": "ping", "n": 5 })).await;
+    next_of(&mut line, "the pong", |f| matches!(f, FeedFrame::Pong(p) if p.n == 5).then_some(())).await;
+
+    // A command, a pairing or anything but a hello first: the stream ends, and the feed never heard of it.
+    let ping = json!({ "t": "ping", "n": 1 });
+    let pair = json!({ "t": "pair", "token": "pd_x", "name": "Mallory" });
+    let cmd = json!({ "t": "cmd", "id": "c1", "name": "workspace.set_connection", "args": { "relay": false } });
+    for frames in [vec![hello.clone(), cmd.clone()], vec![hello.clone(), ping], vec![hello.clone(), hello.clone()], vec![pair], vec![cmd]] {
+        let mut line = said_early(&relay, &key, &frames).await;
+        assert!(line.early_taken(), "{frames:?}");
+        assert!(next(&mut line).await.is_none(), "{frames:?}");
+    }
+    assert_eq!(relay_status(&mut client)["state"], "connected");
+
+    // A device whose clock is far off is not read early, and is welcomed all the same.
+    let early = vec![encode(&serde_json::from_value::<ClientFrame>(hello).unwrap(), Packing::default()).to_vec()];
+    let options = DeviceOptions { early, now_ms: Some(1), ..DeviceOptions::default() };
+    let mut line = connect_device_with(&relay.url(), &key, options).await.unwrap();
+    assert!(!line.early_taken());
+    next_of(&mut line, "a welcome", |f| matches!(f, FeedFrame::Welcome(_)).then_some(())).await;
 }

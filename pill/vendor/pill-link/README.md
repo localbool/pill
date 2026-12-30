@@ -17,7 +17,8 @@ and the Rust relay also accepts. The Rust relay still takes the legacy
 | `crates/client` | the hub's connection to the relay (`HubConnection`), its card and download requests (`next_any`, `CardRequest`), and its end of a device's stream straight to it on `/e2e` (`accept_direct`) |
 | `crates/server` | the relay itself, run in-process by the hub's end-to-end tests only |
 
-`web/test/vectors.json` (version 1) and `web/test/vectors-v2.json` (version 2)
+`web/test/vectors.json` (version 1), `web/test/vectors-v2.json` (version 2) and
+`web/test/vectors-v3.json` (version 3)
 are the byte-for-byte test vector files the crypto crate and the TypeScript
 client (`pill/client/sync/src/pill_link/`) both check against.
 `docs/protocol.md` is the wire protocol, which the crates' own comments point
@@ -268,6 +269,36 @@ and what followed its review, up to
 - `crates/crypto`: a `MORE` fragment with no data fails the stream
   (`docs/protocol.md`, "End-to-end encryption"): it never counted towards
   the largest message. A message refused part way through is let go of.
+
+## Since then: regions, priority lanes, early hellos (pill-link `c39266f`)
+
+All four crates, `docs/protocol.md` and `web/test/vectors-v3.json` are
+pill-link's at
+[`c39266f`](https://github.com/pill-tech/pill-link/commit/c39266f11cf8eb9d0e5684599643869602c8899f), but for MCP
+(left out as before), `crates/client`'s own changes (below) and each
+`Cargo.toml` (adapted as before). Upstream's changes since the earlier copy:
+
+- `553db53`, `8017304`, `50b9656`, `5e02765`: what a hub sends its relay leaves
+  by priority (`crates/client/src/outbound.rs`). Credit and other control
+  frames, then small frames (handshakes among them) and card heads, go ahead
+  of bulk data, each stream still in order. Small frames have 64 queue slots
+  bulk data never takes. A batch is flushed as one write, and on Linux and
+  Android the system holds at most 128 KiB not yet sent, so an urgent frame
+  waits behind no more than that. `Welcome::region` says where the relay keeps
+  the hub (`docs/protocol.md`, "Regions").
+- `c39266f`: a device's hello may come with its WebSocket upgrade
+  (`crates/protocol/src/upgrade.rs`, "The hello in the upgrade"), and version 3
+  of the handshake (`PLK3`, "Early data") carries the device's first messages
+  in the hello. `HubOptions::early` (an `EarlyGuard`) has a hub read them, each
+  hello once, and `SecureStream::take_early` gives them apart from the rest,
+  since a relay can play them again. The hub takes only a `hello`, `pace` and
+  `open` there (`crates/hub/src/relay.rs`, `may_come_early`).
+  `accept_direct` answers a version 3 hello and reads nothing said early, so a
+  hello recorded at the relay is of no use on `/e2e`.
+- `35b447b` to `3899a15` were copied before, on their own (above).
+
+With MCP left out, `HubConnection`'s card queue holds plain `CardRequest`s, as
+it did (upstream's `Queued` counts MCP uploads).
 
 ## What changed in the copy
 

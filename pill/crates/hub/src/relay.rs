@@ -28,6 +28,11 @@
 //!   id can open streams; none of them holds one of the hub's slots for
 //!   longer than that, save one whose `pair` names a pairing link that is
 //!   good, which keeps its slot while the owner is asked to approve it.
+//! - A screen may say its first frames inside the end-to-end hello itself
+//!   (`vendor/pill-link/docs/protocol.md`, "Early data"), a round trip
+//!   sooner. Whoever carries that hello can play it again, so each is read
+//!   once ([`EarlyGuard`]), and only a `hello` with `pace` and `open` after it
+//!   is taken there ([`may_come_early`]): nothing that acts.
 //! - How the connection is right now (connecting, connected, …) is kept in
 //!   memory ([`Relay::status`]) and read live, never written to the
 //!   record: a flaky network does not fill the event log.
@@ -46,7 +51,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use pill_link_client::{Accepted, CardResponseHead, ClientError, HubConnection, HubIdentity, HubOptions, PendingStream, SecureReceiver, SecureStream};
+use pill_link_client::{Accepted, CardResponseHead, ClientError, EarlyGuard, HubConnection, HubIdentity, HubOptions, PendingStream, SecureReceiver, SecureStream};
+use pill_proto::client::ClientFrame;
 use pill_proto::{Millis, Workspace, WORKSPACE_KEY};
 use pill_sync::{DirectLine, DirectMessage};
 use serde::Serialize;
@@ -339,6 +345,9 @@ impl Relay {
             user_agent: Some(crate::release::outbound_user_agent()),
             cards: true,
             downloads: true,
+            // One for the process, kept over every reconnection: a new one
+            // would not know what was read before it.
+            early: Some(Arc::new(EarlyGuard::new(crate::now_ms().max(0) as u64))),
             ..HubOptions::default()
         };
         let hub_id = identity.as_ref().map(|i| i.hub_id().to_string());
@@ -774,6 +783,20 @@ fn is_welcome(message: &[u8], most: usize) -> bool {
     pill_sync::codec::unpack(message, most).ok().and_then(|json| serde_json::from_slice::<Tag>(&json).ok().map(|tag| tag.t == "welcome")).unwrap_or(false)
 }
 
+/// Whether what a screen said in its end-to-end hello is only what may be
+/// played again: a `hello`, then `pace` and `open` alone. Read as the feed
+/// reads frames, so the two never take one message for different things.
+fn may_come_early(messages: &[Vec<u8>], most: usize) -> bool {
+    messages.iter().enumerate().all(|(at, message)| {
+        let frame = pill_sync::codec::decode::<ClientFrame>(message, most);
+        if at == 0 {
+            matches!(frame, Ok(ClientFrame::Hello(_)))
+        } else {
+            matches!(frame, Ok(ClientFrame::Pace(_) | ClientFrame::Open(_)))
+        }
+    })
+}
+
 /// The reason the screen is given in the stream's own close: the feed's
 /// close code first when it is not a plain close (`4001 …` for a device
 /// whose token no longer opens the hub), so the screen acts on it as it
@@ -830,12 +853,29 @@ where
 /// A screen never welcomed has no socket left once this ends, however it
 /// ends: its slot, or its place as it leaves, counts the socket until then,
 /// and with neither it is dropped at once.
-pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
+///
+/// What the screen said in its end-to-end hello comes first, when it is what
+/// may come there ([`may_come_early`]); anything else ends the stream with
+/// nothing told to the feed.
+pub(crate) async fn bridge(mut stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
     let Bridging { deadline, limits, mut slot, counts, leaving } = bridging;
+    let early = stream.take_early();
     let (mut to_screen, mut from_screen) = stream.split();
     from_screen.set_max_message(limits.before);
+    if !may_come_early(&early, limits.before) {
+        slot.take();
+        let _ = to_screen.close_at_once("1002 only a hello and reads may come early").await;
+        return from_screen.let_go().await;
+    }
+    let mut early = early.into_iter();
     // A frame already waiting is not taken past the deadline either.
-    let first = if tokio::time::Instant::now() >= deadline { None } else { tokio::time::timeout_at(deadline, from_screen.recv()).await.ok() };
+    let first = if tokio::time::Instant::now() >= deadline {
+        None
+    } else if let Some(first) = early.next() {
+        Some(Ok(Some(first)))
+    } else {
+        tokio::time::timeout_at(deadline, from_screen.recv()).await.ok()
+    };
     let first = match first {
         Some(Ok(Some(first))) => first,
         Some(_) => return from_screen.let_go().await,
@@ -848,7 +888,14 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
     let (line, to_feed, mut from_feed) = DirectLine::new(LINE_BYTES);
     serve(line);
     let line_open = Held::new(&counts, |c| &c.lines);
-    if to_feed.send(first).await.is_err() {
+    // A few KiB in all, so they always fit what the line holds.
+    let mut told = to_feed.send(first).await;
+    for message in early {
+        if told.is_ok() {
+            told = to_feed.send(message).await;
+        }
+    }
+    if told.is_err() {
         slot.take();
         let _ = to_screen.close_at_once("the hub is not taking screens now").await;
         return from_screen.let_go().await;
@@ -1323,6 +1370,22 @@ mod tests {
     /// The feed's welcome, as it packs one.
     fn welcome() -> Vec<u8> {
         pill_sync::codec::pack(br#"{"t":"welcome","rev":1}"#, pill_sync::codec::Packing::default()).to_vec()
+    }
+
+    #[test]
+    fn only_a_hello_and_reads_may_come_early() {
+        let said = |frames: &[&str]| -> Vec<Vec<u8>> { frames.iter().map(|f| pill_sync::codec::pack(f.as_bytes(), pill_sync::codec::Packing::default()).to_vec()).collect() };
+        let hello = r#"{"t":"hello","token":"x"}"#;
+        let open = r#"{"t":"open","thread":"thr_01JD0000000000000000000001","have":4}"#;
+        for good in [&[][..], &[hello], &[hello, r#"{"t":"pace","low_bandwidth":true}"#, open, open]] {
+            assert!(may_come_early(&said(good), 1 << 10), "{good:?}");
+        }
+        for bad in [&[open][..], &[open, hello], &[hello, hello], &[hello, r#"{"t":"ping","n":1}"#], &[hello, r#"{"t":"from_a_later_app"}"#], &[hello, "{"], &[""]] {
+            assert!(!may_come_early(&said(bad), 1 << 10), "{bad:?}");
+        }
+        // Raw bytes, no frame at all; and one past the bound.
+        assert!(!may_come_early(&[b"nonsense".to_vec()], 1 << 10));
+        assert!(!may_come_early(&said(&[hello]), 8));
     }
 
     async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {

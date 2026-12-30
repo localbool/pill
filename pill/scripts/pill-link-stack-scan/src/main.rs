@@ -15,7 +15,7 @@ pub use pill_link_crypto::{CryptoError, KIND_CLOSE, KIND_FINAL, KIND_MORE, MAGIC
 use std::hint::black_box;
 
 use needles::{Handshake, Needles, secret_for};
-use pill_link_crypto::{HubIdentity, Initiator, MAX_FRAGMENT_V2};
+use pill_link_crypto::{EARLY_WINDOW_MS, EarlyGuard, HubIdentity, Initiator, MAX_FRAGMENT_V2};
 use stack::{Shot, scan};
 
 /// The zeros in a row that show a wipe ran. It writes 16 KiB of them
@@ -198,17 +198,37 @@ fn sessions(report: &mut Report, name: &str, suite: channel::Suite) {
     }
 }
 
-fn handshakes(report: &mut Report, name: &str, v2: Option<usize>) {
+/// The hub's and the device's clock in version 3's handshakes.
+const NOW: u64 = 1_800_000_000_000;
+const EARLY: &[&[u8]] = &[b"hello", b"open"];
+
+/// `fragment`: from version 2 on. `early`: version 3, which says something in
+/// its hello.
+fn handshakes(report: &mut Report, name: &str, v2: Option<usize>, early: bool) {
     println!("{name}: handshakes");
     let seed = needles::bytes("identity");
     let hub = HubIdentity::from_secret_bytes(&seed);
     let (device_secret, hub_secret) = (needles::bytes("device"), needles::bytes("hub"));
     let device = || match v2 {
+        Some(fragment) if early => {
+            Initiator::from_secret_v3(hub.hub_key(), device_secret, fragment, NOW, EARLY).unwrap()
+        }
         Some(fragment) => Initiator::from_secret_v2(hub.hub_key(), device_secret, fragment),
         None => Initiator::from_secret(hub.hub_key(), device_secret),
     };
     let fragment = v2.unwrap_or(MAX_FRAGMENT);
-    let respond = |hello: &[u8]| pill_link_crypto::respond_limited_with_secret(&hub, hello, hub_secret, fragment);
+    let respond = |hello: &[u8]| {
+        if !early {
+            return pill_link_crypto::respond_limited_with_secret(&hub, hello, hub_secret, fragment);
+        }
+        // A guard of its own each time: one that knows the hello would not
+        // have it read, and the keys would not be those looked for.
+        let guard = EarlyGuard::new(NOW - 2 * EARLY_WINDOW_MS);
+        pill_link_crypto::respond_early_with_secret(&hub, hello, hub_secret, fragment, &guard, NOW).map(|done| {
+            assert_eq!(done.early, EARLY);
+            (done.session, done.reply)
+        })
+    };
 
     let hello = device().hello();
     let (session, reply) = respond(&hello).unwrap();
@@ -224,7 +244,11 @@ fn handshakes(report: &mut Report, name: &str, v2: Option<usize>) {
     // always holds a copy: the secrets themselves are looked for below, where
     // the crate makes them.
     let of_device = shared.clone().scalar("device secret's scalar", &device_secret);
-    let of_hub = shared.scalar("hub secret's scalar", &hub_secret).identity(&seed);
+    let mut of_hub = shared.scalar("hub secret's scalar", &hub_secret).identity(&seed);
+    if early {
+        // The identity as the X25519 key early data is sealed to.
+        of_hub = of_hub.scalar("identity as X25519", &hub.signing_key().to_scalar_bytes());
+    }
 
     let mut made = Some(device());
     let of_finish = of_device.clone().secret("device secret", &device_secret);
@@ -270,6 +294,7 @@ fn handshakes(report: &mut Report, name: &str, v2: Option<usize>) {
     let mut made = None;
     let shot = scan(|| {
         made = Some(match v2 {
+            Some(fragment) if early => Initiator::new_v3(hub.hub_key(), fragment, NOW, EARLY).unwrap(),
             Some(fragment) => Initiator::new_v2(hub.hub_key(), fragment),
             None => Initiator::new(hub.hub_key()),
         });
@@ -339,8 +364,9 @@ fn main() {
                     fragment: MAX_FRAGMENT_V2,
                 },
             );
-            handshakes(&mut report, "version 1", None);
-            handshakes(&mut report, "version 2", Some(MAX_FRAGMENT_V2));
+            handshakes(&mut report, "version 1", None, false);
+            handshakes(&mut report, "version 2", Some(MAX_FRAGMENT_V2), false);
+            handshakes(&mut report, "version 3", Some(MAX_FRAGMENT_V2), true);
             report
         })
         .unwrap()

@@ -192,7 +192,14 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   each push notification below, sends the same release-only `User-Agent` as update checks
   (`pill-hub/<version>`: no commit hash or hub ID). Everything between your screens and your hub is
   encrypted end to end with keys the relay never sees, so the relay cannot read your workspaces,
-  messages, keys or pairing secrets. When enabled, `pill.link` records connection events (a hub or
+  messages, keys or pairing secrets. Once connected, and at most about once an hour, a screen also asks
+  that same relay for its hub's status (`/v1/hub/<hub>/status`), which says the region the hub is in and
+  what the relay can do, so the next connection takes fewer round trips. To the same end, a screen that
+  has connected before sends the first thing it says (its device token, what it already holds and the
+  threads on screen) along with the encrypted greeting itself. That one message is sealed to the hub's
+  long-term key, so the relay cannot read it, and the hub acts on each only once; but unlike everything
+  after it, someone who recorded it and later stole that key from the hub could read it. When enabled,
+  `pill.link` records connection events (a hub or
   screen connecting or leaving, a pairing link opened, and a periodic heartbeat while connected) with
   their duration, client count, coarse traffic size, country and the hub's release channel (`stable` or
   `redpill`, read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same

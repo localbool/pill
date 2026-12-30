@@ -11,8 +11,8 @@
 // The fragment never leaves the screen: browsers do not send it.
 
 import { isTailscaleIp } from "./tailnet.js";
-import { HubKeyMismatchError, PillLinkTunnel, TunnelError, parsePairingLink } from "./pill_link/tunnel.js";
-import type { TunnelOptions } from "./pill_link/tunnel.js";
+import { HubKeyMismatchError, PillLinkTunnel, TunnelError, hubIdFromKey, parsePairingLink } from "./pill_link/tunnel.js";
+import type { DialNews, TunnelOptions } from "./pill_link/tunnel.js";
 
 export { HubKeyMismatchError, TunnelError } from "./pill_link/tunnel.js";
 export type { TunnelOptions } from "./pill_link/tunnel.js";
@@ -147,6 +147,121 @@ export function relayLineUrl(target: RelayTarget & { hubId?: string }): string {
   return `${target.relayUrl.replace(/\/+$/, "")}/pair/${target.hubId ?? "hub"}`;
 }
 
+/**
+ * What is known of the way through a relay to a hub, so the next dial takes fewer round trips. Only ever a shortcut: a
+ * wrong one costs a round trip or a dial, never the hub. Kept in memory, and on the device with the way that answered
+ * last (`LastRoute.relay`).
+ */
+export interface RelayHint {
+  /** The region the relay said the hub is in: named as it is dialled, so the relay looks nowhere else first. */
+  region?: string;
+  /** The relay takes the end-to-end hello in the WebSocket upgrade. */
+  hello?: boolean;
+  /** The hub reads the line's hello inside the end-to-end one (`relay_early_hello` in its welcome). */
+  early?: boolean;
+  /** When the relay last said its part of this (milliseconds since 1970); 0: it is to be asked again. */
+  at: number;
+}
+
+/** How long what a relay said is gone by before it is asked again, once a line is open. */
+const RELAY_HINT_FOR = 60 * 60_000;
+/**
+ * How many dials in a row with the hello in their upgrade may fail to open before it is left out. One may be the network
+ * (a phone waking up); a relay rolled back to one that does not take it fails them all in Chromium.
+ */
+const CARRY_MISSES = 2;
+
+const hints = new Map<string, RelayHint>();
+const misses = new Map<string, number>();
+const hintWatchers = new Set<(target: RelayTarget) => void>();
+const hintKey = (t: RelayTarget): string => `${t.relayUrl.replace(/\/+$/, "")} ${t.hubKey}`;
+
+/** Reads a hint kept on the device; null for anything else. */
+export function readRelayHint(v: unknown): RelayHint | null {
+  if (!v || typeof v !== "object") return null;
+  const { region, hello, early, at } = v as Record<string, unknown>;
+  if (typeof at !== "number" || !Number.isFinite(at)) return null;
+  return { at, ...(isRegion(region) ? { region } : {}), ...(hello === true ? { hello } : {}), ...(early === true ? { early } : {}) };
+}
+
+function isRegion(v: unknown): v is string {
+  return typeof v === "string" && /^[a-z0-9_-]{1,32}$/.test(v);
+}
+
+export function relayHint(target: RelayTarget): RelayHint | null {
+  return hints.get(hintKey(target)) ?? null;
+}
+
+/** What the device kept from before, unless this session knows better already. */
+export function rememberRelayHint(target: RelayTarget, kept: unknown): void {
+  const hint = readRelayHint(kept);
+  if (hint && !hints.has(hintKey(target))) hints.set(hintKey(target), hint);
+}
+
+/** Forgets every hint (tests). */
+export function forgetRelayHints(): void {
+  hints.clear();
+  misses.clear();
+}
+
+/** Calls `fn` whenever what is known of a relay's way changes, until the function returned is called. */
+export function watchRelayHints(fn: (target: RelayTarget) => void): () => void {
+  hintWatchers.add(fn);
+  return () => void hintWatchers.delete(fn);
+}
+
+function hinted(target: RelayTarget, change: Partial<RelayHint>): void {
+  const was = relayHint(target);
+  const next = readRelayHint({ at: 0, ...was, ...change })!;
+  if (was && was.region === next.region && was.hello === next.hello && was.early === next.early && was.at === next.at) return;
+  hints.set(hintKey(target), next);
+  for (const fn of [...hintWatchers]) fn(target);
+}
+
+/** The hub's welcome, over any way, said whether it reads a hello said early. */
+export function hubTakesEarly(target: RelayTarget, takes: boolean): void {
+  if (takes || relayHint(target)?.early) hinted(target, { early: takes });
+}
+
+function dialNews(target: RelayTarget, what: DialNews): void {
+  const key = hintKey(target);
+  if (what === "early_refused") return hinted(target, { early: false });
+  if (what === "carried") return void misses.delete(key);
+  if (what === "unopened") {
+    const n = (misses.get(key) ?? 0) + 1;
+    misses.set(key, n);
+    if (n < CARRY_MISSES) return;
+  }
+  misses.delete(key);
+  hinted(target, { hello: false, at: 0 });
+}
+
+/**
+ * Asks the relay what it can do and where the hub is, as a browser reads neither off a WebSocket. Of the relay the line
+ * is already open through, with nothing it does not know; at most once in `RELAY_HINT_FOR`. A failure changes nothing.
+ */
+async function learnRelay(target: RelayTarget, get: typeof fetch): Promise<void> {
+  const known = relayHint(target);
+  if (known && Math.abs(Date.now() - known.at) < RELAY_HINT_FOR) return;
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(), 5_000);
+  try {
+    const at = known?.region ? `?r=${known.region}` : "";
+    const url = `${target.relayUrl.trim().replace(/\/+$/, "").replace(/^ws/i, "http")}/v1/hub/${await hubIdFromKey(target.hubKey)}/status${at}`;
+    const answer = await get(url, { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", signal: giveUp.signal });
+    if (!answer.ok) return;
+    const said = (await answer.json()) as { online?: unknown } | null;
+    // No region from a relay that finds the hub offline: the line's own, a moment ago, still stands.
+    const region = answer.headers.get("x-pill-relay-region");
+    const gone = said?.online === true && !isRegion(region);
+    hinted(target, { ...(isRegion(region) ? { region } : gone ? { region: undefined } : {}), hello: answer.headers.get("x-pill-relay-hello") === "1", at: Date.now() });
+  } catch {
+    // Asked again when the next line opens.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type Listener = (event: never) => void;
 
 /**
@@ -212,9 +327,11 @@ class RelaySocket {
   readonly extensions = "";
   bufferedAmount = 0;
   onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
+  private onMessage: ((event: MessageEvent) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
+  /** Someone listens for messages now: what waited for that goes on (`heard`). */
+  private listening: (() => void) | null = null;
   /**
    * Not a WebSocket's: called for each frame from the hub that opened, a piece of a long message as much as a whole
    * one, so whoever holds the line (`Line`) knows the hub is there while a large answer is still coming in, with no
@@ -232,6 +349,22 @@ class RelaySocket {
    */
   get fragment(): number {
     return this.tunnel?.fragment ?? 0;
+  }
+
+  /**
+   * What `RelayLine.early` gave, when it went in the end-to-end hello: the first the hub hears on this socket, not to be
+   * sent again.
+   */
+  get saidEarly(): readonly Uint8Array[] | null {
+    return this.tunnel?.saidEarly ?? null;
+  }
+
+  get onmessage(): ((event: MessageEvent) => void) | null {
+    return this.onMessage;
+  }
+  set onmessage(handler: ((event: MessageEvent) => void) | null) {
+    this.onMessage = handler;
+    if (handler) this.listening?.();
   }
   private readonly listeners = new Map<string, Set<Listener>>();
 
@@ -251,13 +384,14 @@ class RelaySocket {
    * version 2 hello is not dialled again with version 1 for nobody.
    */
   private outerClass(given: typeof WebSocket | undefined): typeof WebSocket {
-    const dial = (url: string | URL): WebSocket => {
+    const dial = (url: string | URL, protocols?: string | string[]): WebSocket => {
       if (this.closedOnce || this.readyState >= 2) throw new TunnelError("the line was closed");
-      return (this.outer = new (given ?? globalThis.WebSocket)(url));
+      const Outer = given ?? globalThis.WebSocket;
+      return (this.outer = protocols === undefined ? new Outer(url) : new Outer(url, protocols));
     };
     // A constructor that returns an object gives that object: the real socket, not a wrapper.
-    return function (url: string | URL) {
-      return dial(url);
+    return function (url: string | URL, protocols?: string | string[]) {
+      return dial(url, protocols);
     } as unknown as typeof WebSocket;
   }
 
@@ -271,10 +405,21 @@ class RelaySocket {
     let set = this.listeners.get(type);
     if (!set) this.listeners.set(type, (set = new Set()));
     set.add(listener);
+    if (type === "message") this.listening?.();
   }
 
   removeEventListener(type: string, listener: Listener) {
     this.listeners.get(type)?.delete(listener);
+  }
+
+  /**
+   * Resolves once someone listens for messages. A hub that was told the hello early answers before whoever dialled has
+   * taken the socket on (`MultiLine` races it first), and a welcome told to nobody would be lost.
+   */
+  private async heard(): Promise<void> {
+    if (this.onMessage || this.listeners.get("message")?.size) return;
+    await new Promise<void>((resolve) => (this.listening = resolve));
+    this.listening = null;
   }
 
   private async run(connect: () => Promise<PillLinkTunnel>) {
@@ -311,6 +456,7 @@ class RelaySocket {
         this.ended(unsealedCode(error.code), error.message, true);
         return;
       }
+      if (tunnel.saidEarly) await this.heard();
       if (this.readyState !== 1) return;
       if (message === null) {
         // The hub ended the stream on purpose. What it said before that
@@ -390,19 +536,45 @@ function unsealedCode(code: number): number {
   return !code || code === 4001 ? 1006 : code;
 }
 
+/** What a line that is dialled again and again asks of `relaySocket`, beside a stream. */
+export interface RelayLine {
+  /**
+   * The line's first frames, encoded, to say in the end-to-end hello of a hub that reads them there, asked for as each
+   * dial is made; null for none. Only a hello and reads: the relay can play them to the hub again
+   * (`pill_link/tunnel.ts`, `TunnelOptions.early`). A socket they went on says so (`saidEarly`).
+   */
+  early?: () => readonly Uint8Array[] | null;
+  /** Reads the relay's answer about itself (`learnRelay`): `fetch` by default. */
+  fetch?: typeof fetch;
+}
+
 /**
  * A WebSocket class whose lines go through the relay to the hub with
  * `target.hubKey`, end to end: what `EngineOptions.socket`, `LineOptions.socket`
  * and `pair`'s `socket` take. The address each is made with is not dialled.
+ * What is known of the way (`RelayHint`) shortens each dial; with `line`, the
+ * relay is asked for it once one is open.
  */
-export function relaySocket(target: RelayTarget, options: TunnelOptions = {}): typeof WebSocket {
+export function relaySocket(target: RelayTarget, options: TunnelOptions = {}, line?: RelayLine): typeof WebSocket {
   const fixed = { relayUrl: target.relayUrl, hubKey: target.hubKey };
   // As large as the feed takes over a socket, unless told otherwise.
   const bounded: TunnelOptions = { maxMessage: RELAY_MAX_MESSAGE, maxQueued: RELAY_MAX_QUEUED, ...options };
   if ((bounded.maxQueued ?? 0) < (bounded.maxMessage ?? 0)) bounded.maxQueued = bounded.maxMessage;
+  const dial = async (options: TunnelOptions): Promise<PillLinkTunnel> => {
+    const hint = relayHint(fixed);
+    const tunnel = await PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, {
+      ...(hint?.region ? { region: hint.region } : {}),
+      ...(hint?.hello ? { carry: true } : {}),
+      ...(hint?.early && line?.early ? { early: line.early } : {}),
+      told: (what) => dialNews(fixed, what),
+      ...options,
+    });
+    if (line) void learnRelay(fixed, line.fetch ?? globalThis.fetch.bind(globalThis));
+    return tunnel;
+  };
   class Through extends RelaySocket {
     constructor(url: string | URL) {
-      super(String(url), (options) => PillLinkTunnel.connect(fixed.relayUrl, fixed.hubKey, options), bounded, "relay");
+      super(String(url), (options) => dial(options), bounded, "relay");
     }
   }
   return Through as unknown as typeof WebSocket;

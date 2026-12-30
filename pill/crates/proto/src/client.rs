@@ -146,7 +146,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `device_node_link`: see [`DEVICE_NODE_LINK_FEATURE`].
 ///
 /// `sidebar_page_approval_policy`: see [`PAGE_APPROVAL_POLICY_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE];
+///
+/// `relay_early_hello`: see [`RELAY_EARLY_HELLO_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE, RELAY_EARLY_HELLO_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -240,6 +242,14 @@ pub const DELIVERABLES_WATCH_FEATURE: &str = "deliverables_watch";
 /// catch-up, and what is sent deflated harder. A client says either only to
 /// a hub whose welcome said this.
 pub const SLOW_LINK_TUNING_FEATURE: &str = "slow_link_tuning";
+
+/// The feature that says a hub takes a line's first frames inside the
+/// end-to-end hello of a stream through a relay (pill.link's version 3,
+/// `vendor/pill-link/docs/protocol.md`, "Early data"): its [`Hello`], and
+/// after it only [`Pace`] and [`ClientFrame::Open`]. They can be played again
+/// by whoever carries them, so nothing that acts is ever taken there. A client
+/// sends them so only to a hub whose welcome said this before.
+pub const RELAY_EARLY_HELLO_FEATURE: &str = "relay_early_hello";
 
 /// The feature that says a hub holds back the live pictures of a screen
 /// ([`FeedFrame::CuaPip`], [`FeedFrame::IntegrationPip`]) from a line on a
@@ -4024,6 +4034,8 @@ mod tests {
     #[test]
     fn live_screens_are_held_back_only_when_asked() {
         assert_eq!(CUA_FRAME_DEFERRAL_FEATURE, "cua_frame_deferral", "as the app's `frames.ts` says it");
+        assert_eq!(RELAY_EARLY_HELLO_FEATURE, "relay_early_hello", "as the app's `frames.ts` says it");
+        assert!(CLIENT_FEATURES.contains(&RELAY_EARLY_HELLO_FEATURE));
         for feature in [CUA_FRAME_DEFERRAL_FEATURE, SLOW_LINK_TUNING_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE] {
             assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == feature).count(), 1, "{feature}");
         }
