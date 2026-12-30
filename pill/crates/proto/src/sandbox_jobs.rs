@@ -185,7 +185,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// `{}`: new heavy-job sandbox, sent the folder (in Git, what Git keeps; no
-/// `.git` or secret files like `.npmrc`; `PILL_JOB_GIT_*` set), destroyed after.
+/// `.git` or secrets like `.npmrc`; `PILL_JOB_GIT_HEAD/TREE/DIRTY` set), destroyed after.
 ///
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -195,13 +195,13 @@ pub struct JobSandbox {
     /// The workspace's own, in its order of preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SandboxProviderId>,
-    /// A running sandbox's id; left out: a new one.
+    /// A running sandbox's id; else a new one.
     ///
     /// A sandbox named here is never destroyed by the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
     /// A folder on the thread's machine to upload, not a path in the
-    /// sandbox. Omits `.git` (`PILL_JOB_GIT_*` set). Never with `upload: false`.
+    /// sandbox. Omits `.git` (`PILL_JOB_GIT_HEAD` set). Never with `upload: false`.
     ///
     /// Absolute or under `~`. Left out: the thread's own.
     ///
@@ -250,13 +250,13 @@ pub struct JobSandbox {
     /// so a job still moves on to any other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<bool>,
-    /// Seconds it may run (default 3600, most 21600).
+    /// Seconds it may run (default 3600, max 21600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u32>,
     /// False: never move providers when full.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub overflow: bool,
-    /// A warm base to boot from.
+    /// Warm base to boot from.
     ///
     /// By name or id. Passed as `create --from`; refused where the provider keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2770,7 +2770,7 @@ mod tests {
         }
         // It is where a caller names a repository, so it says itself that no
         // `.git` goes with it, and what says where the files came from.
-        assert!(folder.contains("Omits `.git`") && folder.contains("`PILL_JOB_GIT_*`"), "{folder}");
+        assert!(folder.contains("Omits `.git`") && folder.contains(&format!("`{JOB_GIT_HEAD_VAR}`")), "{folder}");
         let upload = first("upload");
         assert!(upload.chars().count() <= 160, "{} chars: {upload}", upload.chars().count());
         assert!(upload.contains("leave out `folder`"), "{upload}");
@@ -2785,8 +2785,12 @@ mod tests {
         assert!(sandbox.chars().count() <= 160, "{} chars: {sandbox}", sandbox.chars().count());
         assert!(sandbox.contains("in Git, what Git keeps"), "{sandbox}");
         // ... and that no `.git` goes with it (a script's `git` finds no
-        // repository there), only `PILL_JOB_GIT_*` saying where it came from.
-        assert!(sandbox.contains("no `.git`") && sandbox.contains("PILL_JOB_GIT_*"), "{sandbox}");
+        // repository there), only three variables saying where it came from,
+        // each by its name (`HEAD/TREE/DIRTY` after what they share).
+        assert!(sandbox.contains("no `.git`"), "{sandbox}");
+        let shared = "PILL_JOB_GIT_";
+        let [head, tree, dirty] = [JOB_GIT_HEAD_VAR, JOB_GIT_TREE_VAR, JOB_GIT_DIRTY_VAR].map(|name| name.strip_prefix(shared).unwrap());
+        assert!(sandbox.contains(&format!("`{shared}{head}/{tree}/{dirty}` set")), "{sandbox}");
         // ... nor a file named as a secret is, tracked by Git or not.
         assert!(sandbox.contains(".npmrc"), "{sandbox}");
 

@@ -994,8 +994,8 @@ fn for_read_threads(read: &str, args: &Value) -> Value {
 /// A field that takes one of some words, as a string `enum` of every word
 /// it takes (each `const` or `enum` word anywhere in it, through `$ref`s to
 /// `defs`), with the field's own description (`own`, as written: a compacted
-/// field may say its type's too, [`said_by_its_place`]) and nothing each word
-/// or their type says.
+/// field may say its type's too, [`said_by_its_place`]; its first paragraph
+/// alone, as every field's) and nothing each word or their type says.
 fn words_alone(field: &Value, defs: &Value, own: Option<&Value>) -> Value {
     fn gather(schema: &Value, defs: &Value, words: &mut Vec<Value>, seen: &mut HashSet<String>) {
         match schema {
@@ -1038,7 +1038,7 @@ fn words_alone(field: &Value, defs: &Value, own: Option<&Value>) -> Value {
     out.insert("type".into(), json!("string"));
     out.insert("enum".into(), Value::Array(words));
     if let Some(said) = own.and_then(Value::as_str).filter(|said| !said.trim().is_empty()) {
-        out.insert("description".into(), Value::String(one_line(said)));
+        out.insert("description".into(), Value::String(first_paragraph(said)));
     }
     Value::Object(out)
 }
@@ -1968,7 +1968,7 @@ pub fn with_job_wait(input: &mut Value, tool: &str) {
         return;
     }
     let Some(properties) = input.as_object_mut().and_then(|schema| schema.get_mut("properties")).and_then(Value::as_object_mut) else { return };
-    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000 to 600000 ms (0, default: answer at once). Never stops it." }));
+    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000-600000 ms (0, default: answer at once). Never stops it." }));
 }
 
 /// Why a `job_start` that asked to wait was not waited on: the job is
@@ -13813,8 +13813,25 @@ pub(crate) mod tests {
             assert!(said.contains(wants), "{at}: {said}");
             assert!(said.chars().count() <= most && !said.contains(['…', '\n']), "{at}: {} chars: {said}", said.chars().count());
         }
-        for said in [&sandbox["description"], &shape["properties"]["folder"]["description"]] {
-            assert!(said.as_str().unwrap().contains("PILL_JOB_GIT_*"), "{said}");
+        // The variables that say the commit, by name: `PILL_JOB_GIT_*` alone
+        // had a caller guess one that is never set.
+        for (said, names) in [(&sandbox["description"], "`PILL_JOB_GIT_HEAD/TREE/DIRTY` set"), (&shape["properties"]["folder"]["description"], "`PILL_JOB_GIT_HEAD` set")] {
+            assert!(said.as_str().unwrap().contains(names), "{said}");
+        }
+    }
+
+    /// A field shown as its words alone says its own first paragraph, on one
+    /// line: what follows is for maintainers, never a model.
+    #[test]
+    fn words_alone_says_a_fields_first_paragraph_only() {
+        let defs = json!({ "Kind": { "oneOf": [{ "const": "a", "description": "The first." }, { "const": "b" }] } });
+        let field = json!({ "anyOf": [{ "$ref": "#/$defs/Kind" }, { "type": "null" }] });
+        let words = json!(["a", "b"]);
+        let own = json!("What it is,\non two lines.\n\nFor maintainers: how it works.\n\nAnd more.");
+        assert_eq!(words_alone(&field, &defs, Some(&own)), json!({ "type": "string", "enum": words, "description": "What it is, on two lines." }));
+        assert_eq!(words_alone(&field, &defs, Some(&json!("One line."))), json!({ "type": "string", "enum": words, "description": "One line." }));
+        for none in [None, Some(&json!(" \n\n "))] {
+            assert_eq!(words_alone(&field, &defs, none), json!({ "type": "string", "enum": words }));
         }
     }
 
