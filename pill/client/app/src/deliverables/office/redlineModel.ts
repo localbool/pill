@@ -528,8 +528,8 @@ const put = <K, V>(m: Map<K, V>, k: K, make: () => V): V => {
  * Where paragraph `index` of a cell starts in the cell's text (its paragraphs joined by `\n`), and that paragraph's own
  * text and drawing; null where a `\n` may be a line break and the drawing does not say which.
  */
-export function cellParaAt(drawn: EngineDocBlock | null | undefined, row: number, col: number, text: string, index: number): { start: number; text: string; drawn?: EngineDocBlock } | null {
-  const paras = cellParas(drawn, row, col, text) ?? (text.includes("\n") ? null : [{ index: 0, text }]);
+export function cellParaAt(drawn: EngineDocBlock | null | undefined, row: number, col: number, text: string, index: number, cells?: number): { start: number; text: string; drawn?: EngineDocBlock } | null {
+  const paras = cellParas(drawn, row, col, text, cells) ?? (text.includes("\n") ? null : [{ index: 0, text }]);
   if (!paras?.[index]) return null;
   let start = 0;
   for (let k = 0; k < index; k++) start += paras[k]!.text.length + 1;
@@ -560,6 +560,15 @@ function takeStruck(struck: StruckRuns[], c: ChangeCard, from: number): StruckRu
   return out;
 }
 
+/** Struck by one card with no symbol kept between: one strike, however many revisions it came as. */
+const joined = (own: readonly StruckRuns[]): StruckRuns[] =>
+  own.reduce<StruckRuns[]>((out, s) => {
+    const last = out.at(-1);
+    if (last?.after === s.after) out[out.length - 1] = { ...last, runs: [...last.runs, ...s.runs] };
+    else out.push(s);
+    return out;
+  }, []);
+
 /**
  * Every change and open comment where it stands in the document drawn. `shown` is a resolved comment looked at now,
  * marked as an open one is. A place that no longer reads as the engine's offsets say is left unmarked, never guessed.
@@ -576,8 +585,8 @@ export function redlineMarks(
   const blocks = new Map((doc?.blocks ?? []).map((b) => [b.block_index, b]));
   const tables = new Map((doc?.tables ?? []).map((t) => [t.block_index, t]));
   const colourOf = (name: string) => colours.get(name) ?? 0;
-  /** What the runs of a place say of its changes, less what a card has already taken. */
-  const runsOf = new Map<PlaceMarks, ReturnType<typeof trackedRuns>>();
+  /** What a paragraph's runs say of its changes, less what a card has already taken: a cell's marks are all its paragraphs'. */
+  const runsOf = new Map<EngineDocBlock | PlaceMarks, ReturnType<typeof trackedRuns>>();
   const tableOf = (block: number) => put(out.tables, block, () => ({ cells: new Map(), rows: new Map(), cards: [] }) as TableMarks);
 
   /** The marks of a place, the text its offsets are in, and what to add to them to reach the text drawn. */
@@ -586,9 +595,10 @@ export function redlineMarks(
     if (at.row !== undefined && at.col !== undefined) {
       const t = tables.get(at.block_index);
       if (!t) return null;
-      const text = (t.cells ?? t.preview)[at.row]?.[at.col];
+      const row = (t.cells ?? t.preview)[at.row];
+      const text = row?.[at.col];
       const marks = put(tableOf(at.block_index).cells, `${at.row}:${at.col}`, nothing);
-      const para = text === undefined ? null : cellParaAt(drawn(at.block_index), at.row, at.col, text, at.para_index ?? 0);
+      const para = text === undefined ? null : cellParaAt(drawn(at.block_index), at.row, at.col, text, at.para_index ?? 0, row!.length);
       return { marks, text: para?.text ?? null, base: para?.start ?? 0, drawn: para?.drawn };
     }
     const b = blocks.get(at.block_index);
@@ -612,13 +622,13 @@ export function redlineMarks(
     }
     const from = utf16Offset(p.text, c.at.char_offset);
     const mark = { from: p.base + from, to: p.base + from, key: c.key, colour: colourOf(c.author) };
-    const runs = put(runsOf, p.marks, () => trackedRuns(p.drawn, p.text!));
+    const runs = put(runsOf, p.drawn ?? p.marks, () => trackedRuns(p.drawn, p.text!));
     if (takesText(c.kind)) {
       const what = c.kind === "deletion" ? "del" : "move-from";
       const kept = runs.symbols.some((s) => s.at === from);
       const own = takeStruck(runs.struck, c, from);
       if (own.some((s) => kept || s.runs.some((r) => r.sym))) {
-        for (const s of own) p.marks.marks.push({ what, ...mark, text: saidBy(s), ...(s.runs.some((r) => r.sym) ? { parts: s.runs.map((r) => (r.sym ? { ...r, css: faceOf(r.css) } : { ...r, css: "" })) } : {}), ...(kept ? { after: s.after } : {}) });
+        for (const s of joined(own)) p.marks.marks.push({ what, ...mark, text: saidBy(s), ...(s.runs.some((r) => r.sym) ? { parts: s.runs.map((r) => (r.sym ? { ...r, css: faceOf(r.css) } : { ...r, css: "" })) } : {}), ...(kept ? { after: s.after } : {}) });
       } else if (c.text) p.marks.marks.push({ what, ...mark, text: c.text });
       else p.marks.wordless = true;
     } else if (c.text ? p.text.startsWith(c.text, from) : runs.symbols.some((s) => s.at === from && s.tc?.k === "ins" && madeBy(c, s.tc)))

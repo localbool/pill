@@ -522,6 +522,9 @@ test("the real engines: a symbol is its own author's change beside anyone's word
     // An id the file gives twice, and a change that names nobody.
     [del(A, gone("a") + TICK, 900) + words("m") + del(A, CROSS + gone("b"), 900), "A-[a\u2713]mA-[\u{1F5F6}b]"],
     [words("q") + del("", TICK + gone("z")), "q?-[\u2713z]"],
+    // One deletion that came as two is one strike, with no gap in a word; a symbol kept between parts it.
+    [words("q") + del(A, gone("wo") + TICK + gone("n")) + del(A, gone("rd")), "qA-[wo\u2713nrd]"],
+    [words("q") + del(A, gone("a") + CROSS) + TICK + del(A, gone("b")), "qA-[a\u{1F5F6}]\u2713A-[b]"],
     // No symbol in it: drawn as it always was.
     [words("q") + del(A, gone("old")) + ins(B, words("new")), "qA-[old]B+[new]"],
   ];
@@ -555,7 +558,7 @@ test("the real engines: a symbol is its own author's change beside anyone's word
   assert.deepEqual(cases.map((_, k) => pieces(k).map((x) => x.text).join("")), cases.map((_, k) => doc.blocks[k].text));
   assert.deepEqual(M.shownRuns(aligned[2]).filter((r) => r.sym), []);
   assert.deepEqual(marks.paragraphs.get(2).marks[0].parts.map((x) => x.css), ["font-size:18pt", ""]);
-  assert.deepEqual(marks.paragraphs.get(14).marks.map((m) => [m.parts, m.after]), [[undefined, undefined], [undefined, undefined]]);
+  assert.deepEqual(marks.paragraphs.get(16).marks.map((m) => [m.parts, m.after]), [[undefined, undefined], [undefined, undefined]]);
   // Marked in the words, a change of symbols alone needs no bar beside it.
   assert.deepEqual([1, 4, 5].map((k) => marks.paragraphs.get(k).wordless), [false, false, false]);
   // A cell's second paragraph: its own runs, at its own place in the cell's words.
@@ -565,6 +568,63 @@ test("the real engines: a symbol is its own author's change beside anyone's word
   // An edit ahead of the engine: the words struck alone, as the file's list has them, and no symbol guessed at.
   const ahead = marksOf({ ...doc, blocks: doc.blocks.map((b, k) => (k === 2 ? { ...b, text: "Done  end." } : b)) }).paragraphs.get(2);
   assert.deepEqual(ahead.marks.map((m) => [m.what, m.text, m.parts]), [["del", " yes", undefined]]);
+});
+
+test("the real engines: every paragraph of a cell, and a cell beside a merge from above, has its own symbols marked", async () => {
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { docxOf, para: p, section, symbol, words } = await import("./docx-fixture.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const TICK = symbol("Wingdings", "F0FC");
+  const CROSS = symbol("Wingdings", "F0FB");
+  let id = 0;
+  const change = (tag) => (who, inner) => `<w:${tag} w:id="${++id}" w:author="${who}" w:date="2026-12-14T10:00:00Z">${inner}</w:${tag}>`;
+  const [ins, del] = ["ins", "del"].map(change);
+  const gone = (t) => `<w:r><w:delText xml:space="preserve">${t}</w:delText></w:r>`;
+  const A = "Ann Lee";
+  const B = "Bob Roy";
+  const FROM = '<w:vMerge w:val="restart"/>';
+  const ON = "<w:vMerge/>";
+  const tc = (inner, merge = "") => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${merge}</w:tcPr>${[inner].flat().map((x) => p(x)).join("")}</w:tc>`;
+  const table = (cols, ...rows) => `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(cols)}</w:tblGrid>${rows.map((r) => `<w:tr>${r.join("")}</w:tr>`).join("")}</w:tbl>`;
+  const own = (cell) => `<w:sdt><w:sdtContent>${cell}</w:sdtContent></w:sdt>`;
+  const tables = [
+    // Each paragraph of the cell reads by its own runs, not the first one's.
+    table(1, [tc([ins(A, words("x")), words("Done ") + del(B, TICK + gone(" yes")), words("Also ") + ins(A, CROSS), words("Was ") + del(A, TICK)])]),
+    // A merge that goes on at its right, then at its left: the engine leaves that cell out, `crates/office` counts it.
+    table(3, [tc(words("a")), tc(words("b")), tc(words("m"), FROM)], [tc(words("c")), tc(ins(A, TICK)), tc("", ON)]),
+    table(3, [tc(words("m"), FROM), tc(words("a")), tc(words("b"))], [tc("", ON), tc(ins(A, TICK)), tc(del(B, CROSS))]),
+    // A cell in a content control, which `crates/office` does not count: which is which is not guessed.
+    table(2, [tc(ins(A, TICK)), own(tc(words("z")))]),
+  ];
+  const bytes = docxOf(tables.join(p(words("-"))) + p("") + section(11906, 16838), Buffer.alloc(0));
+  const drawn = [];
+  const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+  try {
+    await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+    await engine.call("docx.start");
+  } finally {
+    engine.dispose();
+  }
+  const doc = glue.inspect_document(bytes).document;
+  const aligned = M.alignBlocks(doc.blocks, drawn);
+  const marks = RL.redlineMarks(doc, RL.changeCards(doc.tracked_changes), [], new Map([[A, 1], [B, 2]]), (k) => aligned[k]);
+  const char = (x) => x.sym?.char ?? x.text;
+  const who = (m) => "?AB"[m.colour];
+  /** What the page draws of a cell in All, and whether a change bar has to say it. */
+  const cell = (k, row, col) => {
+    const { cells } = doc.tables[k];
+    const at = marks.tables.get(doc.tables[k].block_index)?.cells.get(`${row}:${col}`);
+    const symbols = M.cellSymbols(aligned[doc.tables[k].block_index], row, col, cells[row].length, cells[row][col]);
+    const said = RL.redlinePieces(symbols, cells[row][col], at?.marks ?? []).map((x) => (x.struck ? `${who(x.struck)}-[${x.struck.parts?.map(char).join("") ?? x.struck.text}]` : x.added ? `${who(x.added)}+[${char(x)}]` : char(x)));
+    return [said.join(""), at?.wordless ?? null];
+  };
+  assert.deepEqual(cell(0, 0, 0), ["A+[x]\nDone B-[\u2713 yes]\nAlso A+[\u{1F5F6}]\nWas A-[\u2713]", false]);
+  assert.deepEqual([doc.tables[1].cells[1].length, aligned[doc.tables[1].block_index].rows[1].cells.length], [3, 2], "the two count the merged row's cells otherwise");
+  assert.deepEqual([0, 1, 2].map((c) => cell(1, 1, c)), [["c", null], ["A+[\u2713]", false], ["", null]]);
+  assert.deepEqual([0, 1, 2].map((c) => cell(2, 1, c)), [["", null], ["A+[\u2713]", false], ["B-[\u{1F5F6}]", false]]);
+  assert.deepEqual([doc.tables[3].cells[0].length, aligned[doc.tables[3].block_index].rows[0].cells.length], [1, 2]);
+  assert.deepEqual(cell(3, 0, 0), ["", true], "a change the words cannot show has its change bar");
 });
 
 test("a struck symbol is drawn inside its strike, and holds no text of the page", () => {

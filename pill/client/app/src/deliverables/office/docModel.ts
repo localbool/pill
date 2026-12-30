@@ -77,7 +77,18 @@ export interface EngineDocBlock {
   ilvl?: number;
   /** A list item's marker as the file numbers it (its start, restarts, format, a style's list): what Pages prints too. */
   marker?: { text?: string; s?: EngineRunStyle; tab?: boolean };
-  rows?: { cells: { blocks: EngineDocBlock[] }[] }[];
+  /** `src`: the row and the cell (`w:tc`) of it in the file, which one that goes on a merge from above, left out here, still counts in. */
+  rows?: { cells: { blocks: EngineDocBlock[]; src?: number[] }[] }[];
+}
+
+/**
+ * The engine's cell for the file's `col` of a row that `crates/office` reads `cells` cells in (unsaid: not looked at);
+ * none for one that goes on a merge from above, which the engine leaves out, nor for any where it reads more cells.
+ */
+function engineCell(table: EngineDocBlock | null | undefined, row: number, col: number, cells?: number) {
+  const all = table?.rows?.[row]?.cells ?? [];
+  if (!all.some((c) => c.src)) return cells === undefined || all.length === cells ? all[col] : undefined;
+  return cells === undefined || all.every((c) => (c.src?.[1] ?? cells) < cells) ? all.find((c) => c.src?.[1] === col) : undefined;
 }
 
 /** Paragraphs looked ahead at when the engine's next one does not read as the block expected (a split, an extra). */
@@ -265,12 +276,11 @@ export const keptSymbols = (runs: readonly DrawnRun[]): string | undefined => ru
 
 /**
  * A table cell's words with the symbols among them, by the cell's place; none where it holds no symbol, or where the
- * engine's cell does not read as `text` (a merged row's cells stand at other places, an open box is ahead of it). Its
- * words take no look of their own, as every cell's.
+ * engine's cell does not read as `text` (an open box is ahead of it). Its words take no look of their own, as every
+ * cell's.
  */
 export function cellSymbols(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string): DrawnRun[] {
-  const r = table?.rows?.[row];
-  const paras = r?.cells.length === cells ? (r.cells[col]?.blocks ?? []) : [];
+  const paras = engineCell(table, row, col, cells)?.blocks ?? [];
   if (!paras.some((p) => p.runs?.some((x) => x.sym))) return [];
   const out = paras.flatMap((p, i) => [...(i ? [{ text: "\n", css: "" }] : []), ...shownRuns(p).map((x) => (x.sym ? x : { text: x.text, css: "" }))]);
   return out.map((x) => x.text).join("") === text ? out : [];
@@ -1645,9 +1655,9 @@ export interface CellPara {
  * `\n` is its one paragraph. Null where that cannot be told (a `\n` that may be a line break, a nested table, a cell
  * drawn otherwise): its matches are kept.
  */
-export function cellParas(table: EngineDocBlock | null | undefined, row: number, col: number, text: string): CellPara[] | null {
+export function cellParas(table: EngineDocBlock | null | undefined, row: number, col: number, text: string, cells?: number): CellPara[] | null {
   if (table === undefined) return text.includes("\n") ? null : [{ index: 0, text }];
-  const cell = table?.rows?.[row]?.cells?.[col];
+  const cell = engineCell(table, row, col, cells);
   const blocks = cell?.blocks ?? [];
   if (!cell || !blocks.length || blocks.some((p) => p.t !== "p")) return null;
   const paras = blocks.map((p, index) => ({ index, text: textOf(p), drawn: p }));
