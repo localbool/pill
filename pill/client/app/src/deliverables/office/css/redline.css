@@ -27,20 +27,21 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 .dlv-rl-del>[data-words]::before,.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
 /* The browser sets a line by the font of what it runs through, and the symbol font's stands taller: over a tick it would
    step up from the words', and over a large symbol miss it. So a symbol struck, a box of its own that no line of theirs
-   runs into, has its own at their height. A solid symbol is as dark as the line, which would be lost on it: struck, a
-   symbol is drawn lighter, and nothing is cut from it or laid on the ground behind it, whatever that is. What is drawn
-   lighter stands over what is only in the flow, so the line is placed, to come after it. It is a border: a high-contrast
-   theme takes a gradient away, and gives a border its own ink. A capsule put in, which is no text, has the words'
-   underline so too. */
+   runs into, has its own: the browser's line again, through spaces in the words' font laid over it, so of their line's
+   height and weight in any font, on any screen. Sixteen of them, for the widest symbol: tracking them out would not do,
+   which is none in Chinese; and they take no width (`inline-size:0`), or they would widen the symbol. A solid symbol is
+   as dark as the line, which would be lost on it: struck, a symbol is drawn lighter, and nothing is cut from it or laid
+   on the ground behind it, whatever that is. What is drawn lighter stands over what is only in the flow, so the line is
+   placed, to come after it. A capsule put in, which is no text, has the words' underline so too. */
 .dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){display:inline-block;white-space:nowrap}
 .dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.65}
-/* What both share says nothing of height or place: `:is()` ranks as its longer selector and would win over each one's own. */
-.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"";display:inline-block;inline-size:100%;margin-inline-start:-100%;border-block-start:1.5px solid var(--rl-ink)}
-.dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{vertical-align:-3.5px}
-.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{position:relative;vertical-align:calc(.3em - .75px)}
-.dlv-office-doc .dlv-rl-del.is-move .dlv-doc-sym.dlv-doc-sym::after{vertical-align:calc(.3em - 1.5px);border-block-start:3px double var(--rl-ink)}
-/* There symbol and line are one ink: half of it is as far from the line as from the page. */
-@media (forced-colors:active){.dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.5}}
+.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0\a0";position:relative;display:inline-block;inline-size:0;min-inline-size:100%;margin-inline-start:-100%;overflow-x:clip}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{text-decoration:line-through solid var(--rl-ink) 1.5px}
+.dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{text-decoration:underline solid var(--rl-ink) 1.5px;text-underline-offset:2px}
+.dlv-office-doc :is(.dlv-rl-del,.dlv-rl-ins).is-move .dlv-doc-sym.dlv-doc-sym::after{text-decoration-style:double;text-decoration-thickness:1px}
+/* There symbol and line are one ink: half of it is as far from the line as from the page. The line keeps clear of the
+   ground a high-contrast theme lays behind text, which would hide the symbol under it. */
+@media (forced-colors:active){.dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.5}.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{forced-color-adjust:none;text-decoration-color:CanvasText}}
 .dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del).is-move{text-decoration-style:double;text-decoration-thickness:1px}
 .dlv-office-doc .dlv-rl-del.is-move{color:var(--rl-ink)}
 /* Words struck and the words put in for them never touch: a hair of paper between the two, no character of the page. It is

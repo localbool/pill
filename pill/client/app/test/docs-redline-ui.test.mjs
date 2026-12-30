@@ -750,10 +750,7 @@ describe("only where the hub offers it", () => {
 
   test("flat and round: no line, no ring, no small corner on a control, and no shadow: a drawer and a sheet are a tone's step from the paper", () => {
     const css = read("deliverables/office/css/redline.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    // A tracked symbol's own line, single and (moved) double, is the one border: it stands for a word's text-decoration.
-    const MARK = /(?<=\.dlv-doc-sym[^{},]*::after\{[^}]*|\.is-unknown\)::after\{[^}]*)border-block-start:(?:1\.5px solid|3px double) var\(--rl-ink\)/g;
-    assert.equal(css.match(MARK)?.length, 2);
-    assert.doesNotMatch(css.replace(MARK, ""), /inset 0 0 0|\bborder(?:-(?!radius)[\w-]+)?:(?!0)\d/);
+    assert.doesNotMatch(css, /inset 0 0 0|\bborder(?:-(?!radius)[\w-]+)?:(?!0)\d/);
     for (const [, r] of css.matchAll(/border-radius:([^;}]+)/g)) assert.match(r, /--u-r-pill|--u-r-panel|--u-r-window|--u-r-hover|--_sheet-r/, r);
     for (const [, s] of css.matchAll(/box-shadow:([^;}]+)/g)) assert.equal(s, "none");
     for (const [, words] of Object.entries(R.REDLINE_WORDS)) assert.doesNotMatch(words, /w:|block|para_id|\bid\b/i);

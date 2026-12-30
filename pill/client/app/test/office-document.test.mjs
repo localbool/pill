@@ -635,22 +635,23 @@ test("a struck symbol is drawn inside its strike, and holds no text of the page"
   assert.match(css, /\.dlv-rl-del>\[data-words\]::before,\.dlv-rl-del::before\{content:attr\(data-words\)/);
   // The browser would set a line through a symbol by the symbol font, off the words' own: it has one of its own at theirs.
   assert.match(css, /:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)\{[^}]*display:inline-block;white-space:nowrap\}/);
-  // The rule both kinds share outranks the struck symbol's own, so it may not say where the line stands: it would go under.
+  // The browser's own, as the words' is, on spaces of their font: a line drawn otherwise stands off theirs by the font and the screen.
   const shared = css.match(/:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)::after\{([^}]*)\}/);
   assert.ok(shared);
-  assert.doesNotMatch(shared[1], /vertical-align/);
-  // A border, which a high-contrast theme keeps: a line drawn as a gradient is gone there.
-  assert.match(shared[1], /border-block-start:1\.5px solid var\(--rl-ink\)/);
-  assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*::after\{[^}]*background/);
-  // It outranks the shared rule, or a move's double line would be a single one.
-  assert.match(css, /\.dlv-rl-del\.is-move \.dlv-doc-sym\.dlv-doc-sym::after\{[^}]*border-block-start:3px double/);
-  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{[^}]*vertical-align:calc\(\.3em - \.75px\)/);
+  assert.match(shared[1], /^content:"(?:\\a0){16}";/, "spaces, not tracking, which is none in Chinese");
+  assert.match(shared[1], /inline-size:0;min-inline-size:100%;margin-inline-start:-100%;overflow-x:clip/, "laid over the symbol, and never wider");
+  assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*::after\{[^}]*(?:background|border|font|letter-spacing|vertical-align)/);
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{text-decoration:line-through solid var\(--rl-ink\) 1\.5px\}/);
+  assert.match(css, /\.dlv-rl-ins \.dlv-doc-sym\.is-unknown::after\{text-decoration:underline solid var\(--rl-ink\) 1\.5px;text-underline-offset:2px\}/);
+  // It outranks both, or a move's double line would be a single one, struck or put in.
+  assert.match(css, /:is\(\.dlv-rl-del,\.dlv-rl-ins\)\.is-move \.dlv-doc-sym\.dlv-doc-sym::after\{text-decoration-style:double;text-decoration-thickness:1px\}/);
   // Lighter than its line, which a solid symbol would hide; never cut by paper, which shows on a chosen change's tint.
   assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.65\}/);
   // `opacity` lifts the symbol over all that is not placed: the line is, or it would run under the symbol.
-  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{position:relative;/);
+  assert.match(shared[1], /position:relative/);
   assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*\{[^}]*--dlv-paper/);
-  assert.match(css, /@media \(forced-colors:active\)\{\.dlv-office-doc \.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.5\}\}/);
+  const forced = css.match(/@media \(forced-colors:active\)\{(\.dlv-office-doc \.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.5\}.*)\}\n/);
+  assert.match(forced?.[1] ?? "", /::after\{forced-color-adjust:none;text-decoration-color:CanvasText\}/, "no ground is laid over the symbol there");
 });
 
 test("an edit draws again only what it changed: every block that reads as it did is the same object, in both engines' answers", async () => {
