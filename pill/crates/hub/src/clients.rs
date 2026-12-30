@@ -1827,7 +1827,7 @@ impl PairedDevices {
         // that its token is nobody's.
         let _ = crate::mirror(&self.record, &self.keys).await;
         let member = paired.member.ok_or("the device has no member")?;
-        Ok(pill_proto::client::Paired { device, member, token: own.to_owned(), hub_key: key.to_owned() })
+        Ok(pill_proto::client::Paired { device, member, token: own.to_owned(), hub_key: key.to_owned(), hardens: self.way.device_auth.offered() })
     }
 }
 
@@ -1992,8 +1992,29 @@ impl Devices for PairedDevices {
         })
     }
 
+    fn challenge(&self) -> Option<String> {
+        self.way.device_auth.challenge()
+    }
+
+    fn who_proved(&self, proof: pill_proto::client::DeviceProof, nonce: String) -> Fut<'_, Result<Option<Who>, String>> {
+        Box::pin(async move {
+            match self.way.device_auth.proved(&proof, &nonce)? {
+                Some(device) => self.who_is(device).await,
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn keep_key(&self, device: Option<String>, key: pill_proto::client::DeviceKeyAdd) -> Fut<'_, pill_proto::client::DeviceKeyKept> {
+        Box::pin(async move { self.way.device_auth.keep_key(device.as_deref(), &key).await })
+    }
+
     fn who(&self, token: String) -> Fut<'_, Result<Option<Who>, String>> {
         Box::pin(async move {
+            // A page's access token, traded for its session: good once.
+            if let Some(device) = self.way.device_auth.take_access(&token) {
+                return self.who_is(device).await;
+            }
             let Some(device) = paired_device(&self.keys, &self.record, &token).await? else { return Ok(None) };
             self.admit(&token, device).await
         })
@@ -2016,9 +2037,21 @@ impl PairedDevices {
     /// `Err`: the record could not be read just now. That says nothing of
     /// the device, so this line alone is let go of.
     async fn admit(&self, token: &str, device: crate::keys::PairedDevice) -> Result<Option<Who>, String> {
+        self.admit_once(device, paired_device(&self.keys, &self.record, token)).await
+    }
+
+    /// Lets in a device known by something else than its token.
+    async fn who_is(&self, device: DeviceId) -> Result<Option<Who>, String> {
+        let look = || paired_device_by_id(&self.keys, &self.record, &device);
+        let Some(found) = look().await? else { return Ok(None) };
+        self.admit_once(found, look()).await
+    }
+
+    /// [`PairedDevices::admit`], `again` the second look at its access.
+    async fn admit_once(&self, device: crate::keys::PairedDevice, again: impl std::future::Future<Output = Result<Option<crate::keys::PairedDevice>, String>>) -> Result<Option<Who>, String> {
         let lines = &self.way.lines;
         lines.of(&device.id);
-        match paired_device(&self.keys, &self.record, token).await {
+        match again.await {
             Ok(Some(device)) if !lines.still_of(&device.id) => Ok(None),
             Ok(Some(device)) => Ok(Some(Who { member: device.member, device: Some(device.id.to_string()) })),
             Ok(None) => {
@@ -2044,13 +2077,23 @@ impl PairedDevices {
 /// an `Err`, not nobody's. One found is checked against the record itself,
 /// its device's row and its member's in one read, so a device revoked is
 /// let in by nobody even while what is held in memory says otherwise.
-async fn paired_device(keys: &Keys, record: &Record, token: &str) -> Result<Option<crate::keys::PairedDevice>, String> {
+pub(crate) async fn paired_device(keys: &Keys, record: &Record, token: &str) -> Result<Option<crate::keys::PairedDevice>, String> {
+    paired_device_as(keys, record, |keys| keys.device_of(token)).await
+}
+
+/// [`paired_device`], of a device named by its id: one that showed it is that
+/// device in some other way ([`crate::device_auth`]).
+pub(crate) async fn paired_device_by_id(keys: &Keys, record: &Record, device: &DeviceId) -> Result<Option<crate::keys::PairedDevice>, String> {
+    paired_device_as(keys, record, |keys| keys.device(device).filter(|device| !device.revoked)).await
+}
+
+async fn paired_device_as(keys: &Keys, record: &Record, find: impl Fn(&Keys) -> Option<crate::keys::PairedDevice>) -> Result<Option<crate::keys::PairedDevice>, String> {
     crate::mirror_if_stale(record, keys).await;
     // Whether what is held is current, taken before the token is looked up
     // in it: a fresh read landing between the two would otherwise make a
     // miss in the stale map read as a miss in the current one.
     let current = keys.current();
-    let Some(device) = keys.device_of(token) else {
+    let Some(device) = find(keys) else {
         return if current { Ok(None) } else { Err("the paired devices could not be read just now".into()) };
     };
     let (id, member) = (device.id.clone(), device.member.clone());
@@ -2713,6 +2756,9 @@ mod tries_tests {
 }
 
 #[cfg(test)]
+pub(crate) use who_tests::workspace_at as workspace_for_tests;
+
+#[cfg(test)]
 mod who_tests {
     use super::paired_device;
     use crate::keys::Keys;
@@ -2813,9 +2859,11 @@ mod who_tests {
     /// A record of one workspace, open, its owner, and the transcripts it
     /// reads (kept for as long as the record is).
     pub(super) fn workspace(dir: &std::path::Path) -> (Record, MemberId, crate::transcripts::Transcripts) {
-        use crate::clock::ManualClock;
-        use std::sync::Arc;
-        let clock = Arc::new(ManualClock::at(1_800_000_000_000));
+        workspace_at(dir, std::sync::Arc::new(crate::clock::ManualClock::at(1_800_000_000_000)))
+    }
+
+    /// [`workspace`], by a clock its caller moves.
+    pub(crate) fn workspace_at(dir: &std::path::Path, clock: std::sync::Arc<crate::clock::ManualClock>) -> (Record, MemberId, crate::transcripts::Transcripts) {
         let path = dir.join("record.db");
         let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2877,6 +2925,7 @@ mod hello_and_revoke_tests {
         let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let mut config = crate::Config::at(&dir);
         config.clients = feed.then(|| "127.0.0.1:0".into());
+        config.features_override = Some(pill_proto::features::WEB_TOKEN_HARDENING_FEATURE.into());
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let mut paired = Vec::new();
@@ -2951,6 +3000,32 @@ mod hello_and_revoke_tests {
             hub.stop().await;
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// An access token a page was given for its session, its device revoked
+    /// before the hello that says it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_device_revoked_between_its_access_token_and_its_hello_is_not_let_in() {
+        use pill_sync::needs::Devices as _;
+        let (dir, hub, owner, phone) = hub("race-access", false).await;
+        let devices = devices(&hub, hub.record.clone());
+        let bind = "ab".repeat(32);
+        let given = || async {
+            let lines = [("Host", "localhost:7420"), ("Origin", "http://localhost:7420"), (crate::device_auth::BIND_HEADER, &bind), (crate::device_auth::TOKEN_HEADER, PHONE)];
+            let headers = lines.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+            let head = crate::front::Head { method: "POST".into(), path: "/session/start".into(), version: "HTTP/1.1".into(), headers };
+            hub.way.device_auth.answer(&head).await.unwrap().body["token"].as_str().expect("an access token").to_owned()
+        };
+        let (good, late) = (given().await, given().await);
+        let says = |token: String| {
+            let devices = devices.clone();
+            LINE.scope(hub.way.lines.open(), async move { devices.who(token).await })
+        };
+        assert_eq!(says(good).await.unwrap().expect("let in while it is live").device, Some(phone.to_string()));
+        hub.way.send_now(Actor::Member { member: owner }, None, "device.revoke", serde_json::json!({ "device": phone }), Vec::new()).await.unwrap();
+        assert!(matches!(says(late).await, Ok(None)));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The same where the record alone knows of the revoke (the read after

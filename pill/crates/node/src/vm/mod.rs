@@ -394,8 +394,8 @@ pub struct VmManager {
     /// The VMs that are no more whose sockets' folders would not go as the node started:
     /// those alone go later, never what is kept of a VM ([`sockets::Sockets::sweep`]).
     unswept: Mutex<Vec<String>>,
-    /// The threads let out since it was lost who is kept in ([`KEPT_IN_LOST`]): out,
-    /// whatever else is left of them ([`VmManager::is_kept_in`]).
+    /// The threads let out since it was lost who is kept in ([`KEPT_IN_LOST`], or before
+    /// that was noticed): out, whatever else is left of them ([`VmManager::is_kept_in`]).
     known_out: Mutex<HashSet<String>>,
     /// The VMs whose record could not be read as the node started: none of `vms`, and
     /// their folders are there still ([`VmManager::load_instances`]).
@@ -1082,11 +1082,15 @@ const LET_OUT: &str = "let-out";
 /// The threads kept in an Isolated VM on the node whose folder is `data`, read
 /// at once and with no node running: as [`VmManager::is_kept_in`] says of each.
 /// None where none ever was. An error where that cannot be told, of any of
-/// them ([`KEPT_IN_LOST`] too): whoever asks takes every thread to be.
+/// them ([`KEPT_IN_LOST`] too, and [`KEPT_IN`] gone with nothing to say so yet): whoever
+/// asks takes every thread to be.
 pub(crate) fn isolated_keys_at(data: &Path) -> std::io::Result<HashSet<String>> {
     let vm = data.join("vm");
     while_none_is_lost(&vm, || match std::fs::read_dir(vm.join(KEPT_IN)) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => match any_vm_or_shell(data) {
+            true => Err(std::io::Error::other("which threads are isolated was lost, and there are VMs or shells of some")),
+            false => Ok(HashSet::new()),
+        },
         // (A name that is no text is no thread's id.)
         entries => entries?.filter_map(|entry| entry.map(|entry| entry.file_name().to_str().map(str::to_owned)).transpose()).collect(),
     })
@@ -1107,6 +1111,18 @@ fn while_none_is_lost<T>(vm: &Path, read: impl FnOnce() -> std::io::Result<T>) -
     Ok(found)
 }
 
+/// Whether [`KEPT_IN`] is gone from `<data>/vm` (`vm`), or a link there leads nowhere. No
+/// loss by itself: it is not there before the first thread is kept in either.
+fn kept_in_is_gone(vm: &Path) -> bool {
+    std::fs::metadata(vm.join(KEPT_IN)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether some thread has a VM or a shell on the node whose folder is `data`, or may: with
+/// [`KEPT_IN`] gone, that was lost, for a thread is kept in before it has either.
+fn any_vm_or_shell(data: &Path) -> bool {
+    image::kept_ids(data).map_or(true, |ids| !ids.is_empty()) || shells_at(data).map_or(true, |shells| shells.is_some_and(|(keys, _)| !keys.is_empty()))
+}
+
 /// Whether anything is at `path`, a link itself too. What cannot be looked at may well be.
 fn may_be_there(path: &Path) -> bool {
     !std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
@@ -1116,6 +1132,28 @@ fn may_be_there(path: &Path) -> bool {
 /// thread's id, and what each is called ([`VmManager::shim_at`]).
 const SHIMS: &str = "shims";
 const SHIM: &str = "bash";
+
+/// Whether `key` is made as a thread's id is: nothing is kept, or found, under another.
+fn is_a_threads(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The folder the shells are in on the node whose folder is `data`, held open: through no
+/// link, which is none of the node's making.
+fn shims_at(data: &Path) -> std::io::Result<at::Dir> {
+    at::open_dir(&at::open_path(&data.join("vm"))?, SHIMS.as_ref())
+}
+
+/// The threads that have a shell there ([`VmManager::write_shim`]), and the folder those
+/// are in ([`shims_at`]). `None` where there never was one.
+fn shells_at(data: &Path) -> std::io::Result<Option<(Vec<String>, at::Dir)>> {
+    let shims = match shims_at(data) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        shims => shims?,
+    };
+    let keys = at::names(&shims)?.iter().filter_map(|name| name.to_str()).filter(|key| is_a_threads(key)).map(str::to_owned).collect();
+    Ok(Some((keys, shims)))
+}
 
 /// The VM a shell [`VmManager::write_shim`] made runs its commands in, by how it
 /// ends: the program and the socket before that may be an earlier release's.
@@ -2276,7 +2314,7 @@ impl VmManager {
     /// `kind` is what. Not of what a thread's id is made of: nowhere, so
     /// nothing is ever kept or found under another name.
     fn of_thread(&self, kind: &str, key: &str) -> std::io::Result<PathBuf> {
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        if !is_a_threads(key) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a thread's id"));
         }
         Ok(self.data.join("vm").join(kind).join(key))
@@ -2344,21 +2382,14 @@ impl VmManager {
         Ok(runs && meta.len() == says.len() as u64 && std::io::read_to_string(file)? == says)
     }
 
-    /// The folder the shells are in, held open: through no link, which is none of this
-    /// node's making.
+    /// [`shims_at`], of this node.
     fn shims(&self) -> std::io::Result<at::Dir> {
-        at::open_dir(&at::open_path(&self.data.join("vm"))?, SHIMS.as_ref())
+        shims_at(&self.data)
     }
 
-    /// The threads that have a shell here ([`VmManager::write_shim`]), and the folder those
-    /// are in ([`VmManager::shims`]). `None` where there never was one.
+    /// [`shells_at`], of this node.
     fn shells(&self) -> std::io::Result<Option<(Vec<String>, at::Dir)>> {
-        let shims = match self.shims() {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            shims => shims?,
-        };
-        let keys = at::names(&shims)?.iter().filter_map(|name| name.to_str()).filter(|key| self.of_thread(SHIMS, key).is_ok()).map(str::to_owned).collect();
-        Ok(Some((keys, shims)))
+        shells_at(&self.data)
     }
 
     /// The last VM each thread here was given, there still or not: the one its shell
@@ -2418,9 +2449,7 @@ impl VmManager {
         // Gone while there are VMs, or shells of threads whose VMs were stopped, though none
         // of this node's making takes it away: made anew it names this thread alone, and
         // the others were not let out. (Not asked of `vms`: who loads them holds that.)
-        if std::fs::symlink_metadata(dir).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
-            && (image::kept_ids(&self.data).map_or(true, |ids| !ids.is_empty()) || self.shells().map_or(true, |shells| shells.is_some_and(|(keys, _)| !keys.is_empty())))
-        {
+        if kept_in_is_gone(&self.data.join("vm")) && any_vm_or_shell(&self.data) {
             tracing::warn!("which threads are isolated was lost: each with a VM or a shell is kept in again as the node next starts");
             self.kept_in_is_lost()?;
         }
@@ -2555,7 +2584,10 @@ impl VmManager {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
             _ => {}
         }
-        if may_be_there(&self.data.join("vm").join(KEPT_IN_LOST)) {
+        // Before its shell goes, which may be all there is to say that it was lost. (Asked
+        // in this order: [`VmManager::may_be_kept_in`].)
+        let vm = self.data.join("vm");
+        if (kept_in_is_gone(&vm) && any_vm_or_shell(&self.data)) || may_be_there(&vm.join(KEPT_IN_LOST)) {
             self.known_out.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.to_owned());
         }
         // Nor a VM of its that could not be read as the node started, where it can be
@@ -2596,7 +2628,7 @@ impl VmManager {
             && let Err(err) = at::remove_tree(dir)
         {
             tracing::warn!(thread = key, error = %err, "the shell of a thread let out could not be removed: should which threads are isolated be lost, it is taken for one until its next turn");
-            self.keep_let_out_of_any(key);
+            self.keep_let_out_of_any(key, &unread);
         }
         if let Err(err) = sessions::remove(&self.sessions_at(key)?) {
             tracing::warn!(thread = key, error = %err, "the harness sessions kept of a thread's VM could not be removed: the sweep takes them");
@@ -2657,9 +2689,10 @@ impl VmManager {
     /// Keeps that thread `key` was let out, of each VM the shell left of it may name: one that
     /// nothing else says was the thread's, and whose folder is there still, whose sessions are
     /// not the thread's again for it. The one it does name, where it reads, though this node
-    /// never saw that one's folder; and else any it may.
-    fn keep_let_out_of_any(&self, key: &str) {
-        let unread = self.unread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    /// never saw that one's folder; and else any it may. `unread`: the VMs not read as the
+    /// thread began to be let out, those that went with it since too. One whose folder is
+    /// away is forgotten by then, and its folder is back with the disk it is on.
+    fn keep_let_out_of_any(&self, key: &str, unread: &[String]) {
         let undecided = self.undecided.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let named = self.vm_of_shell(key).filter(|id| self.by_id(id).is_none());
         for id in unread.iter().chain(&undecided).chain(&self.unremoved.ids()).chain(&named) {
@@ -2706,12 +2739,17 @@ impl VmManager {
     }
 
     /// Whether thread `key`, which [`KEPT_IN`] does not name, may be kept in all the same:
-    /// that was lost, and the thread's shell is there still, or the shells cannot be looked
-    /// at. (By that, as [`VmManager::keep_in_by_shells`], and not every thread there is: one
-    /// that never was isolated has none.) Never one let out since: its turn on the machine
-    /// runs, whatever would not go.
+    /// that was lost, noticed yet ([`KEPT_IN_LOST`]) or not, and the thread's shell is there
+    /// still, or the shells cannot be looked at. (By that, as
+    /// [`VmManager::keep_in_by_shells`], and not every thread there is: one that never was
+    /// isolated has none.) Never one let out since: its turn on the machine runs, whatever
+    /// would not go.
     fn may_be_kept_in(&self, key: &str) -> bool {
-        if !may_be_there(&self.data.join("vm").join(KEPT_IN_LOST)) || self.known_out.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(key) {
+        let vm = self.data.join("vm");
+        // (In this order: that it was lost is on disk before it is made anew. Gone with no
+        // shell there it may never have been, which is no matter: the thread has none.)
+        let lost = kept_in_is_gone(&vm) || may_be_there(&vm.join(KEPT_IN_LOST));
+        if !lost || self.known_out.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(key) {
             return false;
         }
         let shell = self.shims().and_then(|shims| at::stat(&shims, key.as_ref()));
@@ -5354,6 +5392,65 @@ mod share_tests {
         assert!(!manager(&w).is_kept_in("thr_a"));
     }
 
+    /// So it is from the moment it is lost, before anything has noticed: a VM's record or a
+    /// shell says that some thread was kept in, and one alone is enough. A thread let out
+    /// then runs on its machine all the same, though its shell would not go, and once the
+    /// loss is noticed too.
+    #[test]
+    fn who_is_kept_in_is_not_taken_for_nobody_before_the_loss_is_noticed() {
+        for (shell, record) in [(false, false), (true, false), (false, true), (true, true)] {
+            let w = World::new();
+            let (kept, lost) = (w.data.join("vm").join(KEPT_IN), w.data.join("vm").join(KEPT_IN_LOST));
+            let node = manager(&w);
+            node.keep_in("thr_a").unwrap();
+            if shell {
+                node.write_shim("thr_a", "vm-a").unwrap();
+            }
+            if record {
+                left(&w, "vm-b", "thr_b", 1);
+            }
+            std::fs::remove_dir_all(&kept).unwrap();
+            assert_eq!(isolated_keys_at(&w.data).ok(), (!shell && !record).then(HashSet::new), "{shell} {record}");
+            assert_eq!(["thr_a", "thr_never"].map(|key| node.is_kept_in(key)), [shell, false], "{shell} {record}");
+            assert_eq!(node.run_env("thr_a", "codex").is_err(), shell);
+            assert!(!kept.exists() && !lost.exists(), "asking changes nothing");
+            node.let_out("thr_a").unwrap();
+            assert_eq!(node.known_out.lock().unwrap().contains("thr_a"), shell || record, "kept in mind only where it was lost");
+            // As one that would not go.
+            node.write_shim("thr_a", "vm-a").unwrap();
+            if shell || record {
+                assert_eq!((node.is_kept_in("thr_a"), node.run_env("thr_a", "codex")), (false, Ok(None)));
+                node.keep_in("thr_c").unwrap();
+                assert!(lost.exists() && !node.is_kept_in("thr_a") && isolated_keys_at(&w.data).is_err());
+            }
+        }
+    }
+
+    /// Nor is it taken for nobody where the shells, or what the VMs are, cannot be looked
+    /// through, or where a link that leads nowhere is in its place.
+    #[cfg(unix)]
+    #[test]
+    fn who_is_kept_in_is_not_taken_for_nobody_where_what_is_left_is_not_read() {
+        for unread in [SHIMS, "meta"] {
+            let w = World::new();
+            let (node, vm) = (manager(&w), w.data.join("vm"));
+            std::fs::create_dir_all(&vm).unwrap();
+            assert!(isolated_keys_at(&w.data).unwrap().is_empty() && !node.is_kept_in("thr_a"));
+            link(&vm.join(unread), &vm.join(unread));
+            assert!(!vm.join(KEPT_IN_LOST).exists() && isolated_keys_at(&w.data).is_err(), "{unread}");
+            // Which thread's a VM is says its shell alone.
+            assert_eq!(node.is_kept_in("thr_a"), unread == SHIMS, "{unread}");
+        }
+        let w = World::new();
+        let node = manager(&w);
+        node.keep_in("thr_a").unwrap();
+        node.write_shim("thr_a", "vm-a").unwrap();
+        let kept = w.data.join("vm").join(KEPT_IN);
+        std::fs::remove_dir_all(&kept).unwrap();
+        link(&w.at.join("nowhere"), &kept);
+        assert!(node.is_kept_in("thr_a") && isolated_keys_at(&w.data).is_err());
+    }
+
     /// Nor is it known who is while the shells, or the VMs, cannot be looked through: the
     /// start that can keeps the rest in again.
     #[cfg(unix)]
@@ -5628,6 +5725,37 @@ mod share_tests {
         }
     }
 
+    /// Nor does one whose folder was away with the others' as its thread was let out, and that
+    /// was forgotten there and then: its shell, left behind and not read, may name it still
+    /// once the folder is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_forgotten_while_its_folder_was_away_is_not_its_threads_again() {
+        let w = World::new();
+        left(&w, "vm-a", "thr_a", 1);
+        shell_of(&w, "thr_a", "vm-a");
+        left_by_an_older_node(&w, "vm-a", "thr_a");
+        let (at, disk) = (image::instances_dir(&w.data), w.at.join("disk"));
+        std::fs::rename(&at, &disk).unwrap();
+        let node = manager(&w);
+        assert_eq!(*node.unread.lock().unwrap(), ["vm-a"], "the premise");
+        // No shell goes, for root either, and none reads.
+        let (shims, away) = (w.data.join("vm").join(SHIMS), w.at.join("away"));
+        std::fs::rename(&shims, &away).unwrap();
+        link(&shims, &shims);
+        node.let_out("thr_a").unwrap();
+        assert!(node.unread.lock().unwrap().is_empty() && !image::meta_path(&w.data, "vm-a").exists(), "the premise");
+        assert!(node.let_out_at("vm-a", "thr_a").exists());
+        std::fs::remove_file(&shims).unwrap();
+        std::fs::rename(&away, &shims).unwrap();
+        node.keep_in("thr_a").unwrap();
+        std::fs::rename(&disk, &at).unwrap();
+        let again = manager(&w);
+        assert!(again.is_kept_in("thr_a") && again.last_vms().contains_key("thr_a"), "the premise");
+        assert_eq!((session_of(&again, "thr_a"), again.id_for("thr_a")), (None, None));
+        assert!(!at.join("vm-a").exists() && !w.data.join("vm").join(LET_OUT).exists());
+    }
+
     /// What waits so is no VM: an earlier one of the thread's is not its again meanwhile, and
     /// its shell names the last one still, whose sessions it has once that can be told.
     #[cfg(unix)]
@@ -5674,7 +5802,7 @@ mod share_tests {
         assert_eq!(*node.unread.lock().unwrap(), ["vm-b"]);
         // (What [`VmManager::let_out`] does where the shell stays, as one in use may on
         // Windows. No permission keeps one there: its folder is opened up first.)
-        node.keep_let_out_of_any("thr_a");
+        node.keep_let_out_of_any("thr_a", &[]);
         assert!(node.let_out_at("vm-a", "thr_a").exists());
         node.keep_in("thr_a").unwrap();
         std::fs::rename(&away, &at).unwrap();

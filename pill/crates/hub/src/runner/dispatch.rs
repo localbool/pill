@@ -2710,6 +2710,15 @@ impl Runner {
             self.close_left_turn(thread);
             view = self.transcripts.view(thread).unwrap_or_default();
         }
+        // A turn its node began by itself before this one was handed is over
+        // there, its mark still to be taken: accounted for now, or that end
+        // would be this turn's once handed. This one is looked at as just
+        // started, whatever it was held back by.
+        let ahead = self.let_go_untold_ahead(&row, &view);
+        if ahead {
+            view.told_seq = view.ended_seq;
+        }
+        let fresh = fresh || ahead;
         // A turn that was cut runs again first.
         let Some(message) = self.again.get(thread).cloned().or_else(|| row.queued.first().cloned()) else {
             // Started with nothing to say to it. When the hub is looking
@@ -3981,7 +3990,11 @@ impl Runner {
             // of the hub's other writes, as its message did, since nothing
             // is sent to the node before it is applied.
             let member_priority = matches!(row.turn_by, Some(Actor::Member { .. })) || person_waits_on(&message, &row.queued);
-            let id = format!("turn-started:{thread}:{turn}:{at}");
+            // Told already of a turn its node began by itself there, ahead of
+            // this one ([`Self::note_begun_on_link`]): what this one takes is
+            // said beside it, never answered as that was.
+            let behind = if !row.turn_unsaid && row.turn_message.is_none() && never_handed(&row, &view) { ":behind" } else { "" };
+            let id = format!("turn-started:{thread}:{turn}:{at}{behind}");
             let started = if member_priority { self.record.hub_priority(id, start).await } else { self.record.hub(id, start).await };
             // Its turn is over (taken out of the queue as it was placed,
             // say): nothing of it is sent. Its end is on its way here.
@@ -4047,18 +4060,27 @@ impl Runner {
         if in_sandbox && view.node.is_some() {
             self.transcripts.set(thread, Meta::NoNode);
         }
-        // On a machine: a cloud sandbox's link no longer runs it (it moved
-        // out, or a move into one never happened). The sandbox is kept (it
-        // may come back to it), but nothing from it is the thread's now.
-        if !in_sandbox && view.link.is_some() {
-            self.transcripts.set(thread, Meta::Link(None));
-        }
         // Placed somewhere new: what its questions kept while it had no
         // node is said there once it is made (below), or let go on a
         // sandbox's link, which takes no entries.
         let placed = if in_sandbox { view.link.as_ref() != Some(&node) } else { view.node.as_ref() != Some(&node) };
         if placed && !in_sandbox {
             self.transcripts.set(thread, Meta::Node(node.clone()));
+        }
+        // On a machine: a cloud sandbox's link no longer runs it (it moved
+        // out, or a move into one never happened). The sandbox is kept (it
+        // may come back to it), but nothing from it is the thread's now.
+        // Looked at once the machine is noted, never as `view` was read: its
+        // sandbox reached meanwhile may have noted its link since.
+        if !in_sandbox && self.transcripts.view(thread).is_some_and(|view| view.link.is_some()) {
+            self.transcripts.set(thread, Meta::Link(None));
+        }
+        // Nor, on a machine or in a sandbox of its own, does the link of the
+        // thread it helped, placed here by this turn or by one before links
+        // let go of theirs: that link is not gone back to once this machine
+        // or this sandbox is left.
+        if let Some(links) = &self.sandbox_links {
+            links.unbind_helper(thread);
         }
         // What the node that held it before said it holds, kept while that
         // node might be back in a moment, counts no longer: only the node
@@ -4820,7 +4842,7 @@ impl Runner {
         // The running turn, where its row says it waits for a lease: told
         // it is over once its sign-in is had.
         let lease_shown = row.turn.clone().filter(|_| lease_row_shown);
-        let (auth, turn_model, api_models) = {
+        let (auth, turn_model, api_models, sign_in) = {
             // Read above, before the thread was held busy.
             let row = model_row;
             let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
@@ -4830,9 +4852,8 @@ impl Runner {
             // its model. Everything below reads that one.
             let routing = pill_proto::api::routing_for_turn(&auth_harness, runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
             let keeps_grant = pill_proto::api::keeps_account_grant(&auth_harness, &full, &routing, &accounts);
-            let on_account = pill_proto::api::harness_auth(&auth_harness, &routing, &accounts)
-                .account()
-                .and_then(|name| accounts.iter().find(|a| a.name == name));
+            let sign_in = pill_proto::api::harness_auth(&auth_harness, &routing, &accounts);
+            let on_account = sign_in.account().and_then(|name| accounts.iter().find(|a| a.name == name));
             let feed = self.gateway.as_ref().map(|g| g.feed().clone());
             // The harness's own name for the model, as its account runs it:
             // what a lease is asked for.
@@ -4850,7 +4871,7 @@ impl Runner {
                 Ok(auth) => {
                     let model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &auth_harness, &auth, row.as_ref(), on_account);
                     let api_models = api_models_for(&auth_harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref());
-                    (auth, model, api_models)
+                    (auth, model, api_models, sign_in)
                 }
                 Err(why) => {
                     self.openings.remove(&message.id);
@@ -5157,6 +5178,9 @@ impl Runner {
         if let Some(sent) = &fresh_sent {
             self.transcripts.set(thread, Meta::RotationSent(Some(sent.clone())));
         }
+        // The prompt cache it leaves is of what it runs with, whatever is set
+        // once it is over ([`idle_compaction`]).
+        self.note_cache_run(thread, idle_compaction::CacheRun { since: self.clock.now(), harness: auth_harness.clone(), model: runs.model.clone(), set: policy.cache_ttl_for(&row), sign_in });
         self.transcripts.send_start_on(&node, connection, &HubFrame::StartTurn(start), thread, &frame, first_sent);
         self.chunked.preps.hop(thread, Hop::Sent);
         // Sent in a fresh session: the context the old one had in use is
@@ -5541,6 +5565,12 @@ impl Runner {
     /// not placed itself yet that began in that machine's Isolated VM, where
     /// the hub last sent it a turn ([`Runner::sent_to_vm_of`]): told so, or a thread set
     /// to run on the machine meanwhile would be taken to run outside the VM.
+    ///
+    /// Let run over the link of the thread it helps, that link is where it last
+    /// ran ([`crate::transcripts::ThreadView::last_host`]): no turn the hub
+    /// sends would say so, and a hub started again tells by it a helper run
+    /// there last from one noted there once
+    /// ([`crate::sandbox_links::SandboxLinks::start`]).
     pub(super) async fn note_begun_on_link(&self, thread: &ThreadId) -> Result<(), String> {
         let Some(link) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return Ok(()) };
         let on_sandbox = self.outbox.is_sandbox_link(&link);
@@ -5575,7 +5605,7 @@ impl Runner {
         });
         // Keyed as the dispatch's own for the same turn and place: told
         // there already, it is answered as it was.
-        match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
+        let let_run = match self.record.hub(format!("turn-started:{thread}:{turn}:{at}"), start).await {
             Ok(_) | Err(Rejected::IdReused { .. }) => Ok(()),
             Err(Rejected::Invalid { reason }) if placement_refusal(&reason).is_some() => {
                 let on = if on_sandbox { "a sandbox link" } else { "a machine" };
@@ -5586,7 +5616,12 @@ impl Runner {
                 eprintln!("pill-hub: where thread {thread}'s turn its node began runs was not told: {err}");
                 Ok(())
             }
+        };
+        let helps_there = self.sandbox_links.as_ref().is_some_and(|links| links.helper_link(thread).as_ref() == Some(&link));
+        if let_run.is_ok() && helps_there {
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Sandbox(link)));
         }
+        let_run
     }
 
     /// Where what runs over the sandbox `link` for `row`'s thread runs: that
@@ -6715,6 +6750,7 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
+        self.cache_ran.remove(thread);
         // An Agent-Managed server that does not take its work (it left that
         // project) is told nothing, and is let go of.
         let withheld = self.leave_refusing_server(thread).await;
@@ -6847,6 +6883,7 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
+        self.cache_ran.remove(thread);
         let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return };
         if self.server_refused_removed(thread, &node).await {
             return;

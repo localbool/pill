@@ -337,8 +337,9 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
         Err(why) => return Tested::Unreachable(why),
     };
     // The check tool is one a Read-only grant may call: proving the key
-    // never changes anything.
-    let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, target.key.read_only_tools.as_deref());
+    // never changes anything. Held to the manifest's Read-only ceiling too
+    // (`runtime.tier_tools`).
+    let policy = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, target.key.read_only_tools.as_deref()).with_tier_tools(None, target.entry.mcp_tier_tools(CapabilityTier::ReadOnly).1);
     let auth = McpAuth::api_key(target.key.header, &kept.access_token);
     let probe = crate::remote_mcp_oauth::probe_session(&transport, &url, Some(auth), &headers, target.key.test_tool.as_ref().map(|tool| (tool, &policy)));
     let hidden = [kept.access_token.clone()];

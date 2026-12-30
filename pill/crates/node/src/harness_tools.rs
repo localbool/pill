@@ -988,7 +988,7 @@ pub fn apply(settings: &Settings, harness: &HarnessSettings, in_files: &[String]
         {
             record.written.remove(&format!("mcp:{}", path.display()));
         }
-    } else if let Some(file) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|file| !in_files.contains(&file.path))
+    } else if let Some(file) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|file| !in_files.iter().any(|at| at.trim() == file.path.trim()))
         && let Err(why) = put_servers(settings, &harness.harness, file, paths, &mut record, creating)
     {
         tracing::warn!(harness = %harness.harness, file = %file.path, "MCP servers not written: {why}");

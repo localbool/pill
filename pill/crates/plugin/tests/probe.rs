@@ -423,6 +423,9 @@ async fn an_approved_address_found_private_once_is_not_blamed_until_a_restart() 
     tokio::time::sleep(WATCHED).await;
     let health = host.last_health("line").expect("asked");
     assert_eq!((health.state, health.error_kind.as_deref(), health.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]), "{health:?}");
+    // It is approved: its permissions are not what is said to block it.
+    assert_eq!(health.reason.as_deref(), Some("Pill blocks 10.0.0.7 for this plugin while it resolves to a private address."));
+    assert_eq!(health.detail.as_deref(), Some("Private network address blocked: 10.0.0.7"));
     // It works at the next ask: that is over, with nothing started again.
     put(&data.join("told/says.json"), &json!({ "state": "ok" }));
     let health = host.health("line").await.expect("asked");

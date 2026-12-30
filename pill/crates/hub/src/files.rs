@@ -6432,7 +6432,7 @@ fn threads_named(found: &pill_proto::wire::FilesFound) -> Vec<String> {
     let mut named: Vec<String> = found.hits.iter().filter_map(|hit| hit.thread_id.clone()).chain(found.thread_matches.keys().cloned()).collect();
     if let Some(jump) = &found.path_jump {
         named.extend(jump.thread_id.clone());
-        named.extend(pill_proto::thread_workspace_of(&jump.path));
+        named.extend(pill_proto::thread_workspace_named(&jump.path));
     }
     named.sort();
     named.dedup();
@@ -6718,7 +6718,7 @@ fn scope_from(store: &SqliteStore, sight: Option<&crate::reads::Sight>) -> Resul
         .take(FIND_THREAD_FOLDERS_MOST)
         // Never a thread's own folder in Pill's state: those are the node's
         // to index, by thread.
-        .filter_map(|t| t.folder.as_deref().filter(|f| pill_proto::thread_workspace_of(f).is_none()).and_then(|f| pill_proto::task_paths_ok(&[f.to_owned()]).ok()).and_then(|mut ok| ok.pop()))
+        .filter_map(|t| t.folder.as_deref().filter(|f| pill_proto::thread_workspace_named(f).is_none()).and_then(|f| pill_proto::task_paths_ok(&[f.to_owned()]).ok()).and_then(|mut ok| ok.pop()))
         .collect();
     add(working);
     let active: Vec<String> = seen_threads.iter().take(RECENT_LOOKED_MOST).map(|t| t.id.to_string()).collect();
@@ -6738,7 +6738,7 @@ fn held_hits(seen: Option<&HashSet<String>>, found: &mut pill_proto::wire::Files
     if let Some(jump) = &mut found.path_jump {
         let by_node = jump.thread_id.as_ref().is_some_and(|thread| !seen.contains(thread));
         // A path shaped as a thread's own folder: held the same, whichever node said it.
-        let by_shape = pill_proto::thread_workspace_of(&jump.path).is_some_and(|thread| !seen.contains(&thread));
+        let by_shape = pill_proto::thread_workspace_named(&jump.path).is_some_and(|thread| !seen.contains(&thread));
         if by_node || by_shape {
             // Said as if it were not there: a sealed thread's folder tells nothing.
             *jump = pill_proto::PathJump { path: jump.path.clone(), status: pill_proto::JumpStatus::NotFound, ..pill_proto::PathJump::default() };
@@ -7591,6 +7591,26 @@ mod host_ask_tests {
         assert!(title.contains(".env on Studio"), "{title}");
         let grep = HostOp::Grep.words(&["/repo", "tok\u{202E}en"], "Studio");
         assert!(!grep.contains('\u{202E}'), "{grep}");
+    }
+
+    /// A path a query named in the folder of a thread the caller does not
+    /// see reads as not there, by its shape alone: whatever it reaches in
+    /// that folder, and however the thread's id is written.
+    #[test]
+    fn a_path_in_an_unseen_threads_folder_is_not_there_however_it_is_named() {
+        let (seen, unseen) = ("thr_01JD0000000000000000000001", "thr_01JD0000000000000000000002");
+        let sees = HashSet::from([seen.to_owned()]);
+        for inside in ["", "/out", "/.git/hooks", "/.pill-overlays/x", "/.g\u{200B}it/hooks"] {
+            for state in ["~/.pill/node/threads", "~/.p\u{200B}ill/node/threads", "~/.p\u{200E}ill/node/threads"] {
+                for (thread, there) in [(seen.to_owned(), true), (seen.to_uppercase(), true), (unseen.to_owned(), false), (unseen.to_uppercase(), false), (unseen.to_lowercase(), false)] {
+                    let path = format!("{state}/{thread}{inside}");
+                    let mut found = pill_proto::wire::FilesFound { path_jump: Some(pill_proto::PathJump { path: path.clone(), status: pill_proto::JumpStatus::Found, ..Default::default() }), ..Default::default() };
+                    assert_eq!(threads_named(&found), [if there { seen } else { unseen }], "{path:?}");
+                    held_hits(Some(&sees), &mut found);
+                    assert_eq!(found.path_jump.unwrap().status == pill_proto::JumpStatus::Found, there, "{path:?}");
+                }
+            }
+        }
     }
 
     /// A project's `.env` a query named, as a key, reads as not there.

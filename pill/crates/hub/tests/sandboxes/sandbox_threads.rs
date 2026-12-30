@@ -1930,6 +1930,110 @@ async fn a_sandbox_link_starts_a_fresh_helper_and_keeps_it_across_a_restart() {
     assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link), "its parent is the link's still");
 }
 
+/// What `conn` is told of a run it asks for in `helper`, in `parent`'s name.
+async fn helps_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Result<(), String> {
+    let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: parent.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
+    conn.send(&NodeFrame::Helper(asked)).await;
+    conn.until("word on the helper", |f| match f {
+        HubFrame::HelperGranted(g) if &g.helper == helper || &g.thread == helper => Some(Ok(())),
+        HubFrame::HelperRefused(r) if &r.helper == helper => Some(Err(r.reason.clone())),
+        _ => None,
+    })
+    .await
+}
+
+/// A helper a sandbox's link ran, run on a machine since and then let go of
+/// by it, is nobody's after a restart, never the link's again. Given leave
+/// over the link once more, it is noted as last run there, and is the link's
+/// after a restart. And a thread of the sandbox's own,
+/// noted on a machine whose turn there was not taken yet, is the machine's
+/// alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_binds_only_what_a_sandboxes_link_still_runs() {
+    use pill_hub::transcripts::{Host, Meta};
+    let mut m = setup_many("sandbox-helper-left", &[("Mock Cloud", CLOUD)]).await;
+    // Each link of a hub since stopped, kept up to the end: that hub is in
+    // this process still, and would dial a dropped one again itself.
+    let mut before = Vec::new();
+    let mac: NodeId = IdGen::new().id(1);
+    let key = "the-key-the-mac-was-given";
+    m.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(key) }));
+    let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", m.hub.node_address()), mac.as_str(), key).await;
+    let at = format!("sandbox:{}", m.provs[0].provider.id);
+    let thread = thread_at(&mut m, "With a helper", &at);
+    m.member.done("thread.send", json!({ "thread": thread, "text": "Start" }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    let seq = start_turn(&mut conn, &thread).await;
+    wait_for("the turn to be open", || m.hub.transcripts.view(&thread).is_some_and(|v| v.turn_open && v.last_seq >= seq)).await;
+    let link = m.hub.sandbox_links.binding(&thread).unwrap().link;
+
+    let helper: ThreadId = IdGen::new().id(now_ms());
+    assert_eq!(helps_over(&mut conn, &thread, &helper).await, Ok(()));
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 1, started()))).await;
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 2, ended(TurnOutcome::Completed)))).await;
+    m.member.at_rest(helper.as_str(), 1, WITHIN);
+    assert_eq!(m.hub.sandbox_links.helper_link(&helper), Some(link.clone()));
+
+    // Its next turn runs on the Mac, which then lets it go, as a server its
+    // project left does.
+    m.member.done("thread.set_target", json!({ "thread": helper, "target": format!("node:{mac}") }));
+    m.member.done("thread.send", json!({ "thread": helper, "text": "Go on" }));
+    turn_on_node(&mut node, &mut m.member, &helper, 3).await;
+    let view = m.hub.transcripts.view(&helper).unwrap();
+    assert_eq!((view.node, view.link, view.last_host), (Some(mac.clone()), None, Some(Host::Node(mac.clone()))), "the premise: it ran on the Mac");
+    assert_eq!(m.hub.sandbox_links.helper_link(&helper), None, "no link's any more");
+    m.hub.transcripts.set(&helper, Meta::NoNode);
+    m.hub.transcripts.flush().await;
+    drop(node);
+    let mut m = m.restart().await;
+    before.push(conn);
+    assert_eq!(m.hub.transcripts.view(&helper).unwrap().runner(), None, "nobody's");
+    assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link.clone()), "its parent is the link's still");
+
+    // The sandbox's agent gives it another task, and the hub restarts.
+    m.member.done("thread.set_target", json!({ "thread": helper, "target": null }));
+    let mut conn = m.provs[0].sandboxd.next().await;
+    assert_eq!(helps_over(&mut conn, &thread, &helper).await, Ok(()));
+    assert_eq!(m.hub.transcripts.view(&helper).unwrap().last_host, Some(Host::Sandbox(link.clone())), "the leave says where it ran last");
+    m.hub.transcripts.flush().await;
+    let mut m = m.restart().await;
+    before.push(conn);
+    assert_eq!(m.hub.transcripts.view(&helper).unwrap().runner(), Some(link.clone()), "the link's again");
+
+    // Both at rest, the parent's next turn is sent to the Mac. Before the
+    // Mac takes it, the sandbox's link drops, then the hub restarts: its
+    // sandbox is not even reached, either time.
+    let mut conn = m.provs[0].sandboxd.next().await;
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 6, started()))).await;
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 7, ended(TurnOutcome::Completed)))).await;
+    m.member.at_rest(helper.as_str(), 6, WITHIN);
+    let last = end_turn(&mut conn, &thread, seq).await;
+    m.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    let (mut node, _) = common::StandIn::welcomed(&format!("ws://{}", m.hub.node_address()), mac.as_str(), key).await;
+    m.member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") }));
+    m.member.done("thread.send", json!({ "thread": thread, "text": "On the Mac" }));
+    node.until("its turn", |f| matches!(f, HubFrame::StartTurn(t) if t.thread == thread).then_some(())).await;
+    m.hub.transcripts.flush().await;
+    let on_mac = |m: &Many| {
+        let view = m.hub.transcripts.view(&thread).unwrap();
+        assert_eq!((view.node, view.link), (Some(mac.clone()), None), "the machine's alone");
+        assert_eq!(view.last_host, Some(Host::Sandbox(link.clone())), "the premise: its turn there is not taken");
+    };
+    on_mac(&m);
+    drop(conn);
+    wait_for("the dropped link to be seen", || m.hub.sandbox_links.live(&thread).is_none()).await;
+    assert_eq!(state_of(&mut m.member, &thread), "running", "the premise: its turn waits for the Mac");
+    assert!(tokio::time::timeout(Duration::from_secs(3), m.provs[0].sandboxd.next()).await.is_err(), "its dropped link is not dialled again for it");
+    on_mac(&m);
+    drop(node);
+    let mut m = m.restart().await;
+    on_mac(&m);
+    assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Running, "the premise: its sandbox is up");
+    assert_eq!(state_of(&mut m.member, &thread), "running", "the premise: its turn waits for the Mac");
+    assert!(tokio::time::timeout(Duration::from_secs(3), m.provs[0].sandboxd.next()).await.is_err(), "its sandbox is not reached for it");
+    on_mac(&m);
+}
+
 /// A job a sandbox thread runs on its own machine is the sandbox's link's
 /// to speak for: what that link says of it is heard; what another link
 /// says of it is not.

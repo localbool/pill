@@ -6,9 +6,9 @@
 // are held here, on this device. So a screen reads and writes the same functions either way.
 //
 // `prefs` says two things apart. The member's record not here yet, or here only as this device kept it, before the first
-// catch-up has brought the hub's own (`status().first`), is `undefined`: what this device last knew stays. From then on
-// it is whatever the record holds, and one with no choices in it (null, or {}) is every choice at its default: that is
-// how a hub says a reset made on another device, as it keeps no field for it.
+// catch-up has brought the hub's own (`status().first`), is `undefined`: what this device last knew stays. While it is
+// in, it is whatever the record holds, and one with no choices in it (null, or {}) is every choice at its default: that
+// is how a hub says a reset made on another device, as it keeps no field for it.
 //
 // A hub that does not offer it (older than this app) is sent nothing, and the page is at its defaults: with no screen
 // to change a choice, none may stay in force. It is remembered (`OFF_KEY`), so the next start on it is at its defaults

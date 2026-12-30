@@ -530,6 +530,36 @@ async fn pooled_with(scratch: &Scratch, env: &[(&str, &str)]) -> Pooled {
     Pooled { hub, client, laptop, at_laptop, pool, sandbox, sandbox_key, on_pool }
 }
 
+/// A routine's turn the hub refuses to place where it inherits its target
+/// from (where new runs start), the sandbox provider narrowed since to work
+/// the routine's is not, fails its run, for good and at once; its run says so
+/// by no name, to the member as to any thread, while the turn's own thread is
+/// told which it is. (A machine narrowed so takes no turn at all: it waits.)
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_turn_refused_where_it_inherits_is_named_nowhere_on_its_run() {
+    let scratch = Scratch::new("machine-reach-routine");
+    let Pooled { hub: _hub, mut client, pool, on_pool: _on_pool, .. } = pooled(&scratch).await;
+    let theirs = client.created("project.create", json!({ "name": "Theirs" }));
+    let only = json!({ "projects": { "kind": "only", "projects": [theirs] }, "threads": { "kind": "none" } });
+    client.done("workspace.set_target", json!({ "target": format!("sandbox:{pool}") }));
+    let thread = client.created("thread.create", json!({ "title": "Nightly", "harness": "a-harness" }));
+    let does = json!({ "kind": "turn", "text": "Look over the night.", "to": { "kind": "thread", "thread": thread } });
+    let routine = client.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Night sweep", "when": { "kind": "manual" }, "does": does }));
+    client.done("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": pool }, "reach": only, "force": true }));
+    client.done("routine.run_now", json!({ "routine": routine }));
+    let (_, error) = failed_turn(&mut client, &thread);
+    assert!(error.contains("Pool does not reach this work"), "the premise: refused at placement, by name: {error:?}");
+    let run = wait("the run to fail", QUICK, || {
+        let rows = client.get("rows", json!({ "kind": "run" }));
+        let run = rows.as_array()?.iter().map(|row| row["row"].clone()).find(|row| row["routine"] == json!(routine))?;
+        (run["result"] == "failed").then_some(run)
+    });
+    assert_eq!(run["outcome"]["stage"], "turn", "{run}");
+    assert!(run["error"].as_str().is_some_and(|why| why.starts_with("its turn failed: ")) && run["error"] == run["outcome"]["message"], "{run}");
+    assert!(!run.to_string().contains("Pool") && !run.to_string().contains(&pool), "{run}");
+}
+
 /// `project` moves into a sealed compartment the laptop's place reaches:
 /// that compartment.
 #[cfg(unix)]
@@ -632,6 +662,69 @@ async fn a_message_refused_with_no_pool_sandbox_connected_runs_as_one_comes_up()
     let mut on_pool = StandIn::welcomed_in_sandbox(&hub.address(), &sandbox, &sandbox_key, &["durable_steer"], &pool).await;
     let turn = a_turn(&mut on_pool).await;
     assert_eq!((turn.thread.as_str(), turn.message.text.as_str()), (thread.as_str(), "First"), "the queued message runs there");
+    drop(client);
+    drop(hub);
+}
+
+/// A thread a pool sandbox runs asks for a run in one whose sealed work may
+/// not run there, noted on no machine: refused before the record is asked, so
+/// one at rest is queued no turn, and one whose turn waits for its own machine
+/// keeps it. A helper not made yet is made and runs there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pool_sandbox_asks_for_no_run_in_a_thread_of_sealed_work() {
+    let scratch = Scratch::new("machine-reach-pool-asks");
+    let Pooled { hub, mut client, laptop, at_laptop, pool, mut on_pool, .. } = pooled(&scratch).await;
+    let parent = client.created("thread.create", json!({ "title": "Parent", "harness": "a-harness" }));
+    client.done("thread.set_target", json!({ "thread": parent, "target": format!("sandbox:{pool}") }));
+    client.done("thread.send", json!({ "thread": parent, "text": "First" }));
+    let turn = a_turn(&mut on_pool).await;
+    let pid = turn.thread.clone();
+    on_pool.applied(&turn.id).await;
+    on_pool.send(&NodeFrame::Entry(mark_piece(&pid, 1, started()))).await;
+    on_pool.until("the start, acknowledged", |frame| acked(frame, &pid, 1)).await;
+
+    // The laptop its project runs on is away.
+    let project = client.created("project.create", json!({ "name": "Ours" }));
+    client.done("project.set_places", json!({ "project": project, "tasks": [{ "place": at_laptop, "on": true }] }));
+    seal(&mut client, &project, &at_laptop);
+    let idle = client.created("thread.create", json!({ "title": "At rest", "project": project, "harness": "a-harness" }));
+    let waiting = client.created("thread.create", json!({ "title": "Waits for the laptop", "project": project, "harness": "a-harness", "target": format!("node:{laptop}") }));
+    client.done("thread.send", json!({ "thread": waiting, "text": "Go on" }));
+    wait("its turn, waiting for the laptop", QUICK, || (client.thread(&waiting).0["state"] == "running").then_some(()));
+
+    let ask = |thread: &pill_proto::ThreadId, at: i64| {
+        NodeFrame::Helper(HelperFrame { thread: thread.clone(), parent: pid.clone(), title: "Looks it up".into(), harness: "a-harness".into(), model: None, at, role: None, in_vm: None })
+    };
+    for (at, thread) in [(1, &idle), (2, &waiting)] {
+        let before = client.thread(thread).0;
+        let id = pill_proto::ThreadId::parse(thread).unwrap();
+        on_pool.send(&ask(&id, at)).await;
+        let why = tokio::time::timeout(QUICK, on_pool.until("its refusal", |frame| match frame {
+            HubFrame::HelperRefused(refusal) if refusal.helper == id => Some(refusal.reason.clone()),
+            HubFrame::HelperGranted(grant) if grant.thread == id => panic!("sealed work let go on the pool sandbox"),
+            _ => None,
+        }))
+        .await
+        .expect("its refusal in time");
+        assert!(why.contains(pill_record::POOL_SEALED), "{why}");
+        // Whatever the asking would have written is written by now.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = client.thread(thread).0;
+        for field in ["rev", "state", "turn", "last_turn", "node"] {
+            assert_eq!(after[field], before[field], "{field} of {after}");
+        }
+    }
+
+    let new: pill_proto::ThreadId = pill_proto::IdGen::new().id(now_ms());
+    on_pool.send(&ask(&new, 3)).await;
+    tokio::time::timeout(QUICK, on_pool.until("the hub's leave", |frame| match frame {
+        HubFrame::HelperGranted(grant) if grant.helper == new || grant.thread == new => Some(()),
+        HubFrame::HelperRefused(no) if no.helper == new => panic!("refused: {}", no.reason),
+        _ => None,
+    }))
+    .await
+    .expect("its leave in time");
     drop(client);
     drop(hub);
 }

@@ -563,6 +563,38 @@ async fn a_refused_yes_to_a_removal_is_spent_and_never_removes_one_added_again()
     h.hub.stop().await;
 }
 
+/// An account, or an API provider, work in a sealed project still needs is
+/// not removed on the member's yes to a thread outside it: he is told what
+/// needs it, and the thread only that it was refused. So is every thread that
+/// lists the Inbox's notices.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_to_a_removal_refused_names_what_needs_it_to_the_member_alone() {
+    let mut h = started("approved-needed-remove").await;
+    let up = upstream(&["m-1"]).await;
+    h.provider("k", &up.url).await;
+    let vault = h.member.created("project.create", json!({ "name": "Vault" }));
+    let sealed = h.member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    h.member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    let reach = json!({ "projects": { "kind": "compartments", "compartments": [sealed] } });
+    h.member.done("reach.set", json!({ "target": { "kind": "account", "account": "k" }, "reach": reach, "force": true }));
+    let on = json!({ "kind": "needs", "of": { "kind": "account", "account": "k" } });
+    h.member.done("item.file", json!({ "project": vault, "title": "SECRET acquisition", "waits_on": [{ "on": on }] }));
+    let (thread, mut worker) = h.worker();
+    for (send, args) in [("account.remove", json!({ "account": "k" })), ("api_provider.remove", json!({ "name": "k" }))] {
+        let (ask, part) = asked(&mut worker, send, args);
+        let said = h.member.ask(json!({ "do": "command", "name": "ask.answer", "args": { "ask": ask, "part": part, "value": { "kind": "yes" } } })).to_string();
+        assert!(said.contains("SECRET acquisition"), "{send}: the member is told what needs it: {said}");
+        assert!(!h.answer(&ask)["used"].is_null(), "{send}: the yes is spent");
+    }
+    let told = h.told_not_made(&thread).await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told.iter().all(|text| text.contains("it was refused") && !text.contains("SECRET")), "{told:?}");
+    let notices = h.member.get("rows", json!({ "kind": "notice" })).to_string();
+    assert!(!notices.contains("SECRET"), "{notices}");
+    assert!(h.account("k").await.is_some() && h.has("api:k"), "kept");
+    h.hub.stop().await;
+}
+
 /// A sign-in told again under the id the record took it by (its answer
 /// lost as the hub stopped) is answered by the record's first result, even
 /// when the hub would refuse it if it were new: its account now points at

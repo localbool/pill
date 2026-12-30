@@ -176,8 +176,9 @@ const LATER = [NeedsYou, InboxHistory, AskView, Outcome, Board, Files, TerminalS
 
 /**
  * The rest of the app, fetched by itself after its launch (`SOON`, then `LATER`), so opening any of it later draws at
- * once. A chunk that fails to come is met as any other (main.tsx's `vite:preloadError`: the page is stale, so it
- * reloads, or offers to where words would be lost), and its screen asks for it again when opened. Under the tests
+ * once. A chunk that fails to come is met as any other (main.tsx's `vite:preloadError`: the page reloads if its own
+ * `/healthz` answers, and stays, offering to, where nothing does or words would be lost), and its screen asks for it
+ * again when opened. Under the tests
  * nothing waits for idle: what a screen's module gives them (`__pillAskView`…) follows the first screen in a moment.
  */
 const rest = ahead({

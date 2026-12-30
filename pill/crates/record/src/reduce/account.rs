@@ -3382,7 +3382,17 @@ fn harness_models_plain(models: &[pill_proto::wire::DiscoveredHarnessModel]) -> 
 /// longer lists, that no account serves, goes, unless the hub asks to keep
 /// them (`keep_unlisted`: not every node is back since it started). An
 /// output ceiling left above a smaller window goes. An empty list changes
-/// nothing: the harness may only have failed to answer.
+/// nothing: the harness may only have failed to answer. Unless the hub says
+/// that no node lists any now (`none_listed`): then its own go as any it no
+/// longer lists does, and its list bounds nothing
+/// ([`pill_proto::api::harness_native_models`]). One pill-router still
+/// supplies ([`pill_router_supports_model`]) stays then, pill-router's own
+/// from here (`from_pill_router`): it follows pill-router, and goes once
+/// that does not route it ([`pill_router_model_rows`]). Its `names` are kept
+/// on purpose, where a row pill-router makes starts with none: a turn still
+/// running in the harness may go by them. Up or off as it was, never put
+/// off: the harness is still added and may run it yet, and a turn waits on
+/// a row that is off.
 pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDiscovered) -> R<Output> {
     let harness = pill_proto::api::harness_id(&a.harness);
     if !pill_proto::api::discovers_models_on_nodes(&harness) {
@@ -3392,8 +3402,8 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
         Some(row) if row.state != HarnessStatus::Available => {}
         _ => return skipped("the workspace has not added that harness"),
     }
-    let models = harness_models_plain(&a.models);
-    if models.is_empty() {
+    let models = if a.none_listed { Vec::new() } else { harness_models_plain(&a.models) };
+    if models.is_empty() && !a.none_listed {
         return skipped("it listed no models");
     }
     let own_family = pill_proto::catalog::vendor_of_harness(&harness);
@@ -3501,6 +3511,7 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
         }
         changed = true;
     }
+    let support = if a.none_listed { Some(pill_router_support(ctx)?) } else { None };
     for mut row in ctx.list::<Model>("1", &[])? {
         if a.keep_unlisted {
             break;
@@ -3509,12 +3520,26 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
         let gone = row.from_harness.as_deref() == Some(harness.as_str()) && row.accounts.is_empty() && !row.from_pill_router && unlisted;
         if !gone {
             // One it no longer lists that stays (another's row) is no
-            // longer one of its own.
-            if unlisted && row.listed_by.iter().any(|h| pill_proto::api::harness_id(h) == harness) {
+            // longer one of its own. Nor is one it brought, that an account
+            // keeps, once no node lists the harness at all.
+            let brought = a.none_listed && row.from_harness.as_deref() == Some(harness.as_str());
+            if brought || unlisted && row.listed_by.iter().any(|h| pill_proto::api::harness_id(h) == harness) {
                 row.listed_by.retain(|h| pill_proto::api::harness_id(h) != harness);
+                if brought {
+                    row.from_harness = None;
+                }
                 ctx.put(&mut row)?;
                 changed = true;
             }
+            continue;
+        }
+        if support.as_ref().is_some_and(|(pr, on_pr, routing)| pill_router_supports_model(&row, pr.as_ref(), on_pr, routing)) {
+            row.listed_by.retain(|h| pill_proto::api::harness_id(h) != harness);
+            row.from_harness = None;
+            row.from_pill_router = true;
+            ctx.put(&mut row)?;
+            ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&row), json!({ "from_harness": null, "from_pill_router": true, "state": row.state, "why": "pill-router supplies it" }));
+            changed = true;
             continue;
         }
         ctx.remove(RowKind::Model, &row.name)?;
@@ -4393,7 +4418,8 @@ fn auth_accounts_of(ctx: &Ctx, harness: &str) -> R<Vec<String>> {
 
 /// What a `workspace.routing_set` event says: the routing; `models_only`
 /// where only a harness's choices of models changed (`harness.set_model(s)`,
-/// a provider's model removed), which moves no thread's seat.
+/// a provider's model removed, pill-router moved to another address), which
+/// moves no thread's seat.
 pub(crate) fn routing_said(routing: &Routing, models_only: bool) -> serde_json::Value {
     let mut said = json!(routing);
     if models_only {
@@ -4968,7 +4994,8 @@ pub(crate) fn pill_router_update(ctx: &mut Ctx, a: &PillRouterUpdate) -> R<Outpu
         ctx.put(&mut ws)?;
         ctx.emit(EventKind::PillRouterSet, ctx::row_ref(&ws), pill_router_said(ws.pill_router.as_ref()));
         if pruned {
-            ctx.emit(EventKind::WorkspaceRoutingSet, ctx::row_ref(&ws), json!(ws.routing));
+            // The harnesses' choices of the old router's models alone.
+            ctx.emit(EventKind::WorkspaceRoutingSet, ctx::row_ref(&ws), routing_said(&ws.routing, true));
         }
         pill_router_words_moved(ctx, words)?;
         pill_router_model_rows(ctx)?;
@@ -5016,7 +5043,9 @@ pub(crate) fn pill_router_set_model(ctx: &mut Ctx, a: &PillRouterSetModel) -> R<
 /// pill-router's (`from_pill_router`). Of the rows it added, one no account
 /// serves is removed once it stops routing it (a later look drops it, the
 /// member turns it or pill-router off, a new address, a disconnect), so the
-/// id is unknown to the record again, as it was before. A row it did not
+/// id is unknown to the record again, as it was before. One handed to it
+/// ([`retire_superseded_leased`], [`hub_harness_models_discovered`]) counts
+/// as added. A row it did not
 /// add (a member's, a catalog's, an account's), one a member has since
 /// changed (`model.update` clears the mark), or one an account serves now,
 /// is never removed. The efforts of one it did add follow it
@@ -5111,13 +5140,22 @@ fn pill_router_model_rows(ctx: &mut Ctx) -> R<()> {
 /// (incident `bugs/triage #36185`). That errs on the side of keeping: with
 /// a harness of any family on pill-router (OpenCode, Pi), no removal
 /// prunes until pill-router has listed something, and an id it then never
-/// lists stays, off, until the member removes it.
+/// lists stays, off, until the member removes it (but for a row handed to
+/// pill-router, below).
 ///
-/// A row kept so is the row it was: never made pill-router's own
+/// A row kept as its account, its API provider or its harness is removed
+/// (`harness.remove`) is the row it was: never made pill-router's own
 /// (`from_pill_router` stays false), so it keeps the efforts it had
 /// ([`pill_router_efforts`] leaves it) and is never removed by a look that
 /// no longer routes it, as with a row whose last account stopped serving
-/// it ([`serves_no_longer`]).
+/// it ([`serves_no_longer`]). One kept as no node lists its harness's
+/// models any more (`none_listed`, [`hub_harness_models_discovered`]), the
+/// harness still added, is handed to pill-router instead
+/// (`from_pill_router`), its state as it was: it takes pill-router's
+/// efforts from then on, and goes the next time pill-router's rows are
+/// looked at ([`pill_router_model_rows`]) with pill-router not routing it.
+/// Before pill-router has listed any model that is after a failed look or a
+/// change of routing too.
 pub(crate) fn pill_router_supports_model(model: &Model, pr: Option<&PillRouter>, on_pr: &[String], routing: &Routing) -> bool {
     if model.member_off {
         return false;

@@ -178,3 +178,258 @@ async fn a_machines_home_is_the_members_to_read_and_no_threads() {
     assert_eq!(machine["node"], json!(node), "{machine}");
     assert!(machine.get("home").is_none() && !machine.to_string().contains("ana-the-owner"), "{machine}");
 }
+
+/// A machine taken away from the work it served (renamed, then kept for a
+/// sealed project) is named to no thread by the routines still pinned to it:
+/// a run refused there says so in its log by no name, and so does a watcher
+/// the hub can no longer place, in the routine's row and the ask that it
+/// stopped. The member is told which it is on turning one on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_log_names_no_machine_its_readers_are_not_told_of() {
+    const TAKEN: &str = "SECRET vault";
+    let scratch = Scratch::new("thread-run-log-machine");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": "the studio", "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let vault = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Errands" })).unwrap();
+    create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a Home thread's errands".into(), hidden: false, scope: None });
+    let home = match hub.record.apply(pill_proto::Envelope::new("run-log-home", pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap().output {
+        pill_proto::Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let mut thread = connect_thread(&hub, &ThreadId::parse(&home).unwrap(), t0);
+    let place = tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).map(|place| place["row"]["id"].clone())
+        })
+    });
+
+    let on = json!({ "kind": "node", "node": node });
+    let script = json!({ "kind": "argv", "program": "sweep" });
+    let sweeps = json!({ "kind": "script", "script": script, "runs_on": on });
+    let turns = json!({ "kind": "turn", "text": "Look." });
+    let pinned = member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Sweep", "when": { "kind": "manual" }, "does": sweeps }));
+    let set = json!({ "ends": { "kind": "never" }, "target": format!("node:{node}") });
+    let turning = member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Digest", "when": { "kind": "manual" }, "does": turns, "settings": set }));
+    let watching = member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Watch", "when": { "kind": "watch", "script": script, "runs_on": on }, "does": turns }));
+
+    member.done("node.rename", json!({ "node": node, "name": TAKEN }));
+    member.done("place.update", json!({ "place": place, "name": TAKEN }));
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [vault] }, "threads": { "kind": "none" } }, "force": true }));
+    for routine in [&pinned, &turning] {
+        member.created("routine.run_now", json!({ "routine": routine }));
+    }
+
+    let rows = |client: &mut Client, collection: &str| read_off(client, "record.rows", json!({ "collection": collection, "view": "full" })).expect("record.rows");
+    // The hub finds the watcher can run there no more, and it is turned off.
+    tokio::task::block_in_place(|| {
+        wait("the watcher to stop", SOON, || {
+            let routines = rows(&mut member, "routines");
+            let row = routines["rows"].as_array()?.iter().find(|row| row["id"] == json!(watching))?.clone();
+            (row["state"] == "off").then_some(())
+        })
+    });
+    let runs = rows(&mut thread, "runs");
+    let failed: Vec<&Value> = runs["rows"].as_array().unwrap().iter().filter(|run| run["result"] == "failed").collect();
+    assert_eq!(failed.len(), 2, "the thread reads both runs: {runs}");
+    assert!(failed.iter().all(|run| run["error"].as_str().is_some_and(|why| !why.is_empty()) && run["error"] == run["outcome"]["message"]), "{runs}");
+    let routines = rows(&mut thread, "routines");
+    let watcher = routines["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(watching)).expect("the thread sees the watcher").clone();
+    assert!(watcher["watch"].to_string().contains("it cannot run where it is to run, which this thread is not told of"), "{watcher}");
+    for (what, told) in [("runs", runs.clone()), ("routines", routines.clone()), ("asks", rows(&mut thread, "asks")), ("notices", rows(&mut thread, "notices"))] {
+        assert!(!told.to_string().contains(TAKEN), "{what}: {told}");
+    }
+    // The run log is kept so, whoever reads it; the member is told as he acts.
+    assert!(!rows(&mut member, "runs").to_string().contains(TAKEN));
+    let why = member.cmd("routine.turn_on", json!({ "routine": watching })).expect_err("it may not run there");
+    assert!(why.to_string().contains(TAKEN), "{why}");
+}
+
+/// A machine and its place kept for one open project, and serving it still,
+/// are named by that project's routines to whoever is told of them: what the
+/// hub says of a run that waited there, and of a watcher it cannot start
+/// there, is read by the member and the project's own thread as it was said,
+/// and by another open project's thread, which reads both rows, by no name.
+/// So of a program pinned nowhere, whose words name the machine; of the
+/// ask and notices such a failure leaves, one wording for every reader; of
+/// why a thread's last turn failed; and of what the project's check-in state
+/// repeats of each, in its digest and its Markdown. What a run that went well
+/// says of itself is no failure's words, and is told as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
+    use pill_proto::command::{RoutineScriptFinished, RoutineWatchStateChanged};
+    use pill_proto::{Actor, Command, Envelope, HowEnded, Thread, TurnOver};
+
+    const KEPT: &str = "SECRET Office Mac";
+    let scratch = Scratch::new("thread-run-log-readers");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": KEPT, "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let place = tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).map(|place| place["row"]["id"].clone())
+        })
+    });
+    member.done("place.update", json!({ "place": place, "name": "SECRET Office Place" }));
+    let [launch, office] = ["Launch", "Office"].map(|name| member.created("project.create", json!({ "name": name })));
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } } }));
+    let [mut outside, mut inside] = [&launch, &office].map(|project| {
+        let thread = member.created("thread.create", json!({ "project": project, "title": "Work" }));
+        connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0)
+    });
+
+    // Two of the project's threads at work on tasks, whose turns failed: one
+    // for what names the machine, one for what names nothing. Only then is
+    // the machine where the project's threads run.
+    const FULL: &str = "its disk is full";
+    let named = format!("{KEPT} went away");
+    let mut workers = Vec::new();
+    for (title, why) in [("Figures", named.as_str()), ("Letters", FULL)] {
+        let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": office, "title": title }))).unwrap();
+        let item = member.done("item.file", json!({ "project": office, "title": title, "thread": worker }))["output"]["item"].as_str().unwrap().to_owned();
+        connect_thread(&hub, &worker, t0).done("item.claim", json!({ "item": item, "lease": 3_600_000 }));
+        let key = worker.to_string();
+        let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
+        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(why.to_owned()), at: t0 });
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![worker.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+        workers.push(worker);
+    }
+    member.done("project.set_target", json!({ "project": office, "target": format!("node:{node}") }));
+
+    let script = json!({ "kind": "argv", "program": "sweep" });
+    let mut made = Vec::new();
+    for (name, on) in [("On the machine", json!({ "kind": "node", "node": node })), ("At the place", json!({ "kind": "place", "place": place })), ("Anywhere", json!({ "kind": "project_default" }))] {
+        let does = json!({ "kind": "script", "script": script, "runs_on": on });
+        let routine = member.created("routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": name, "when": { "kind": "manual" }, "does": does }));
+        let run = member.created("routine.run_now", json!({ "routine": routine }));
+        let said = if name == "At the place" { "its script had nowhere to run: SECRET Office Place is off".to_owned() } else { format!("its script had nowhere to run: {KEPT} is updating") };
+        let end = RoutineScriptFinished { run: run.parse().unwrap(), exit_code: None, timed_out: false, duration_ms: 0, summary: None, error: Some(said), node: None, infra: false };
+        hub.record.apply(pill_proto::Envelope::new(format!("ended-{run}"), pill_proto::Actor::Hub, pill_proto::Command::HubRoutineScriptFinished(end))).await.unwrap();
+        made.push(run);
+    }
+    // A watcher there, its machine not connected: waiting, then given up on.
+    let when = json!({ "kind": "watch", "script": script, "runs_on": { "kind": "node", "node": node } });
+    let watching = member.created("routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": "Watch", "when": when, "does": { "kind": "turn", "text": "Look." } }));
+
+    let rows = |client: &mut Client, collection: &str, view: &str| read_off(client, "record.rows", json!({ "collection": collection, "view": view, "state": "all" })).expect("record.rows");
+    let all = |client: &mut Client, collection: &str| rows(client, collection, "full")["rows"].as_array().unwrap().clone();
+    let watch_of = |client: &mut Client| all(client, "routines").into_iter().find(|row| row["id"] == json!(watching)).expect("the routine is seen")["watch"]["status"].clone();
+    tokio::task::block_in_place(|| wait("the watcher to wait", SOON, || (watch_of(&mut member)["state"] == "waiting").then_some(())));
+    let told = |client: &mut Client| -> Vec<Value> {
+        let runs = all(client, "runs");
+        made.iter().map(|id| runs.iter().find(|run| run["id"] == json!(id)).unwrap_or_else(|| panic!("the run is not seen: {runs:?}")).clone()).collect()
+    };
+    let whole = told(&mut member);
+    assert!(whole.iter().all(|run| run["error"].as_str().is_some_and(|why| why.contains("SECRET Office")) && run["error"] == run["outcome"]["message"]), "{whole:?}");
+    assert!(watch_of(&mut member)["reason"].as_str().is_some_and(|why| why.contains(KEPT)), "{}", watch_of(&mut member));
+    // The project's own thread is told of both.
+    for (run, whole) in told(&mut inside).iter().zip(&whole) {
+        assert_eq!((&run["error"], &run["outcome"]), (&whole["error"], &whole["outcome"]));
+    }
+    assert_eq!(watch_of(&mut inside)["reason"], watch_of(&mut member)["reason"]);
+    // The other's reads that each failed, and that the watcher waits.
+    for run in told(&mut outside) {
+        assert_eq!((run["result"].as_str(), run["outcome"]["stage"].as_str()), (Some("failed"), Some("script")), "{run}");
+        assert!(run["error"].as_str().is_some_and(|why| why.contains("which this thread is not told of")) && run["error"] == run["outcome"]["message"], "{run}");
+    }
+    assert_eq!(watch_of(&mut outside)["state"], "waiting");
+    // Why each worker's last turn failed: as it was said to the member, the
+    // project's own thread and the worker itself; to the other's, that it did.
+    let reasons = |client: &mut Client| -> Vec<String> {
+        let threads = all(client, "threads");
+        let last = |worker: &ThreadId| threads.iter().find(|row| row["id"] == json!(worker)).unwrap_or_else(|| panic!("the worker is not seen: {threads:?}"))["last_turn"].clone();
+        workers.iter().map(last).inspect(|last| assert_eq!(last["how"], "failed", "{last}")).map(|last| last["reason"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let said = [named.as_str(), FULL];
+    assert_eq!(reasons(&mut member), said);
+    assert_eq!(reasons(&mut inside), said);
+    assert_eq!(reasons(&mut connect_thread(&hub, &workers[0], t0)), said);
+    let withheld = "it ran, or was to run, where this thread is not told of";
+    assert_eq!(reasons(&mut outside), [withheld, withheld]);
+    for worker in &workers {
+        let one = read_off(&mut outside, "record.rows", json!({ "collection": "threads", "id": worker })).expect("the worker's row");
+        assert_eq!(one["rows"][0]["last_turn"]["reason"], withheld, "{one}");
+    }
+    let check_in = |client: &mut Client| read_off(client, "project.check_in_state", json!({ "project": office })).expect("project.check_in_state");
+    let unnamed = |client: &mut Client, at: &str| {
+        for collection in ["runs", "routines", "asks", "notices", "threads"] {
+            for view in ["brief", "full"] {
+                let told = rows(client, collection, view);
+                assert!(!told.to_string().contains("SECRET Office"), "{at}, {collection} {view}: {told}");
+            }
+        }
+        // Its digest and its Markdown: that each failed, and where by no name.
+        let state = check_in(client);
+        assert!(!state.to_string().contains("SECRET Office") && !state.to_string().contains(FULL), "{at}: {state}");
+        // A thread's answer is held to a page, so a list may be left out of
+        // the digest: its Markdown, drawn from the same rows, says them.
+        assert!(state["digest"]["failed_routines_count"].as_u64().is_some_and(|failed| failed >= 3) && state["digest"]["stalled_count"] == 2, "{at}: {state}");
+        for row in state["digest"]["failed_routines"].as_array().into_iter().flatten() {
+            assert!(row["last_error"].as_str().is_some_and(|why| why.contains("which this thread is not told of")), "{at}: {row}");
+        }
+        for claim in state["digest"]["stalled"].as_array().into_iter().flatten() {
+            assert_eq!(claim["failure_reason"], withheld, "{at}: {claim}");
+        }
+        let text = state["digest_markdown"].as_str().unwrap();
+        assert!(text.contains("which this thread is not told of") && text.contains(withheld), "{at}: {text}");
+    };
+    // The project's own thread, and the member, read each as it was said.
+    for (client, whole) in [(&mut inside, false), (&mut member, true)] {
+        let state = check_in(client);
+        for why in [named.as_str(), FULL, "SECRET Office Mac is updating", "SECRET Office Place is off"] {
+            assert!(!whole || state["digest"].to_string().contains(why), "{why}: {state}");
+            assert!(state["digest_markdown"].as_str().unwrap().contains(why), "{why}: {state}");
+        }
+    }
+    unnamed(&mut outside, "waiting");
+
+    // Backing off, then crashed: the ask that it stopped too.
+    for (parked, state) in [(false, "backoff"), (true, "crashed")] {
+        let report = json!({ "routine": watching, "report": { "state": "failed", "node": node, "error": format!("{KEPT} could not start it"), "parked": parked } });
+        let report: RoutineWatchStateChanged = serde_json::from_value(report).unwrap();
+        hub.record.apply(pill_proto::Envelope::new(format!("watch-{state}"), pill_proto::Actor::Hub, pill_proto::Command::HubRoutineWatchStateChanged(report))).await.unwrap();
+        assert!(watch_of(&mut member)["last_error"].as_str().is_some_and(|why| why.contains(KEPT)), "{state}: {}", watch_of(&mut member));
+        assert_eq!(watch_of(&mut inside)["last_error"], watch_of(&mut member)["last_error"], "{state}");
+        assert_eq!(watch_of(&mut outside)["state"], state);
+        assert!(check_in(&mut inside)["digest_markdown"].as_str().unwrap().contains(&format!("{KEPT} could not start it")), "{state}");
+        unnamed(&mut outside, state);
+    }
+    let asks = rows(&mut member, "asks", "full").to_string();
+    assert!(asks.contains("its machine could not start it"), "the member's ask says why: {asks}");
+
+    // A run that went well, whose program names the place it ran at.
+    const DONE: &str = "Synced the SECRET Office Place calendar";
+    let does = json!({ "kind": "script", "script": script, "runs_on": { "kind": "place", "place": place } });
+    let routine = member.created("routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": "Calendar", "when": { "kind": "manual" }, "does": does }));
+    let run = member.created("routine.run_now", json!({ "routine": routine }));
+    let end = RoutineScriptFinished { run: run.parse().unwrap(), exit_code: Some(0), timed_out: false, duration_ms: 1, summary: Some(DONE.into()), error: None, node: None, infra: false };
+    hub.record.apply(Envelope::new("ended-well", Actor::Hub, Command::HubRoutineScriptFinished(end))).await.unwrap();
+    for client in [&mut member, &mut inside, &mut outside] {
+        let row = all(client, "runs").into_iter().find(|row| row["id"] == json!(run)).expect("the run is seen");
+        assert_eq!((row["result"].as_str(), row["summary"].as_str(), row["outcome"]["summary"].as_str()), (Some("ok"), Some(DONE), Some(DONE)), "{row}");
+        assert!(row["error"].is_null(), "{row}");
+    }
+}

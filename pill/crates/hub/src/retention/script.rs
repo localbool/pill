@@ -14,7 +14,7 @@ use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use pill_proto::tool_run::{normalized_name, served, RUN_ARGS_KEYS};
+use pill_proto::tool_run::{normalized_name, served, RUN_ARGS_KEYS, RUN_NAME_KEYS};
 
 const EXEC: &str = "integration_exec";
 
@@ -286,7 +286,7 @@ impl<'a> Words<'a> {
     /// `integration_exec({…})`, `tools['integration_exec']({…})`,
     /// `call('integration_exec', {…})` or
     /// `tool_run({ name: 'integration_exec', args: {…} })` (or another of
-    /// [`RUN_ARGS_KEYS`]).
+    /// [`RUN_NAME_KEYS`] and [`RUN_ARGS_KEYS`]).
     fn given(&self, at: usize) -> Option<(usize, By)> {
         if normalized_name(self.text(at), &served) != EXEC {
             return None;
@@ -307,7 +307,7 @@ impl<'a> Words<'a> {
                     let by = if before(1, b'(') { at.checked_sub(2) } else { None };
                     return ends(at + 2, b"),").map(|_| (at + 2, By::Name(by)));
                 }
-                let named = before(1, b':') && at.checked_sub(2).and_then(|at| self.key(at)) == Some("name") && before(3, b'{') && before(4, b'(');
+                let named = before(1, b':') && at.checked_sub(2).and_then(|at| self.key(at)).is_some_and(|key| RUN_NAME_KEYS.contains(&key)) && before(3, b'{') && before(4, b'(');
                 if !named || !RUN_ARGS_KEYS.contains(&self.key(at + 2)?) || !self.mark(at + 3, b':') {
                     return None;
                 }

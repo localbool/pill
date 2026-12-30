@@ -268,6 +268,9 @@ export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
   "pill/scripts/windows-files-list.py",
   "pill/scripts/tests/fake-pe.py",
 ]);
+/** The test of CI's sharded offline tests, and what it reads that is no script of its own name: the splitter and ci.yml's jobs around it. */
+export const OFFLINE_SHARDS_TEST = "pill/scripts/tests/offline-tests.sh";
+export const OFFLINE_SHARDS_SURFACE = Object.freeze(["pill/scripts/ci/offline-tests.sh", ".github/workflows/ci.yml"]);
 const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2 }; // unlabelled ranks 3, p3 and lower after it
 /** Labels a coordinator puts on a root to keep it out of a batch for now. */
 export const HOLD_LABELS = Object.freeze(["hold", "release_hold", "release_gate", "merge_after"]);
@@ -1555,6 +1558,10 @@ export function planVerification(files, fs, plan = {}) {
   // Beside a change to the build script or the test itself, planned above by its name.
   if (files.some((f) => WINDOWS_DESKTOP_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(WINDOWS_DESKTOP_TEST)) {
     add({ name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${sh(WINDOWS_DESKTOP_TEST)}`, keys: ["scripts:build-windows-desktop"] });
+  }
+  // Likewise: a change that breaks the split, or the gate a ruleset requires, is stopped before main has it.
+  if (files.some((f) => OFFLINE_SHARDS_SURFACE.includes(f)) && fs.exists(OFFLINE_SHARDS_TEST)) {
+    add({ name: "pill/scripts: offline-tests.sh", cwd: ".", cmd: `bash ${sh(OFFLINE_SHARDS_TEST)}`, keys: ["scripts:offline-tests"] });
   }
 
   // COMPILED_IN_ELSEWHERE's drift guard, on its own: a Rust change can add an include (or #[path]) from

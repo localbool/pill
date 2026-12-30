@@ -126,6 +126,9 @@
 /* ---------- drawers ---------- */
 .pdk{position:fixed;inset:0;width:auto;height:auto;max-width:none;max-height:none;margin:0;padding:0;border:0;background:color-mix(in srgb,var(--scrim) 58%,transparent);transition:opacity .2s ease-out}
 .scr[data-mode=paper] .pdk{background:color-mix(in srgb,var(--text) 28%,transparent)}
+/* On a theme whose ground is of the other tone than its mode's name, that wash lightens a dark page: the page's own scrim (unified.css). */
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] .pdk,
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] .pdk{background:var(--u-scrim);backdrop-filter:none}
 .pdk:is([data-starting-style],[data-ending-style]){opacity:0}
 .pdr{--ctl:var(--control);--sub:var(--panel);--step:var(--control);--surf:var(--panel);position:fixed;inset:calc(max(8px,var(--u-safe-t,0px)) + var(--vv-top,0px)) max(8px,var(--u-safe-r,0px)) calc(max(8px,var(--u-safe-b,0px)) + var(--kb,0px)) auto;display:flex;flex-direction:column;width:min(560px,calc(100vw - max(8px,var(--u-safe-l,0px)) - max(8px,var(--u-safe-r,0px))));height:auto;max-width:none;max-height:none;margin:0;padding:0;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:16px;background:var(--panel);color:var(--text);font:var(--t-ui);box-shadow:0 2px 4px var(--shade,var(--shade)),0 24px 48px -16px var(--shade,var(--shade));overflow:hidden;transition:translate .32s cubic-bezier(.16,1,.3,1),opacity .2s ease-out} /* taste-skill-ignore: a real overlay (drawer, dialog), drawn as the app's own system window */
 .pdr:is([data-starting-style],[data-ending-style]){translate:24px 0;opacity:0}
@@ -358,6 +361,9 @@
 /* ---------- confirmations ---------- */
 .pcf{--pcf-p:20px;--ctl:var(--control);--step:var(--control);--surf:var(--panel);position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;display:grid;gap:12px;width:min(440px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);margin:auto;padding:var(--pcf-p);border:0;border-radius:var(--u-r-window);background:var(--panel);color:var(--text);font:var(--t-ui);box-shadow:var(--u-shadow-window);overflow-y:auto;transition:scale .2s cubic-bezier(.16,1,.3,1),opacity .16s ease-out} /* taste-skill-ignore: a real overlay (drawer, dialog), drawn as the app's own system window */
 html:not([data-mode="paper"]) .pcf{box-shadow:inset 0 0 0 1px var(--u-rule),var(--u-shadow-window)}
+/* The edge is a dark page's, whatever its mode is called, as a sheet's is (unified.css). */
+html[data-ground="ink"][data-mode="paper"] .pcf{box-shadow:inset 0 0 0 1px var(--u-rule),var(--u-shadow-window)}
+html[data-ground="paper"][data-mode="ink"] .pcf{box-shadow:var(--u-shadow-window)}
 /* High Contrast draws no shadow: a frame, its 1px out of the padding so nothing moves. */
 @media (forced-colors:active){.pcf{padding:calc(var(--pcf-p) - 1px);border:1px solid CanvasText}}
 .pcf:is([data-starting-style],[data-ending-style]){scale:.97;opacity:0}

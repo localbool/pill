@@ -19,8 +19,9 @@ export const nothing = (): JSX.Element => null;
  * were in the boot chunk: no boundary, nothing async in between, so the screen reads its rows exactly as before. Opened
  * before its chunk has come, the empty pane stands in for the moment it takes (never a spinner), or what `wait` draws. A
  * chunk that fails leaves that: nothing is wedged (the next open asks for it again), but a browser may answer the same
- * failed fetch again, so the real recovery is main.tsx's `vite:preloadError`, which reloads a page with nothing to lose or
- * offers "Update ready" where words would be lost (a failed idle preload can so offer it with no new release behind it).
+ * failed fetch again, so the real recovery is main.tsx's `vite:preloadError`: it asks the page's own `/healthz`, reloads a
+ * page with nothing to lose if that answers, and offers "Update ready" where words would be lost or nothing answers (a
+ * failed idle preload can so offer it with no new release behind it; with the hub down, until the line is open again).
  *
  * `asks`: drawing it asks for its chunk; `host`'s wait to be asked for.
  *

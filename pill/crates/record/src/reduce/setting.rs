@@ -1494,7 +1494,20 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
 /// or removed row is there. A thread or a routine whose own row is gone is
 /// refused as that first; then any id it chose, before any other row is
 /// read; an outside caller's, before anything.
+///
+/// Last, a removal a thread makes itself is refused where what still uses
+/// the row is not all the thread's to be told ([`removal_told`]).
 pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
+    rows_guarded(ctx, command)?;
+    if let Actor::Thread { thread } = &ctx.actor {
+        removal_told(ctx, &ctx.need(thread.as_str())?, command)?;
+    }
+    Ok(())
+}
+
+/// [`guard`], but for what holds up a removal: every row the command names is
+/// one the caller sees.
+fn rows_guarded(ctx: &Ctx, command: &Command) -> R<()> {
     let thread = match &ctx.actor {
         Actor::Member { .. } | Actor::Hub => return Ok(()),
         Actor::Outside { .. } | Actor::Page { .. } => return chosen_id_refused(command),
@@ -1636,6 +1649,9 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
     // does not see read alike, as that row not being there, before the
     // command's own checks (its name, its room, its stock, who holds it).
     resource_rows_seen(ctx, &row, command)?;
+    // A place a thread removes itself: one it is not told of reads as one
+    // that is not there.
+    removal_seen(ctx, &row, command)?;
     // Every outcome, parent, thread handed to, playbook and step role an
     // `outcome.*` command, `playbook.file`, `playbook.create` or
     // `playbook.update` names must be one the thread may see: one across a
@@ -2175,6 +2191,21 @@ impl Viewer {
             Scope::Project { project } => self.sees_project(ctx, project),
             Scope::Workspace => self.sees_unowned(ctx),
         }
+    }
+
+    /// Whether the viewer sees a contact: one kept for projects where it sees
+    /// every one of them, any other (a personal one) from open work only, as
+    /// the hub tells a contact's row (`reads.rs`, `C::Contacts`).
+    pub(crate) fn sees_contact(&self, ctx: &Ctx, contact: &Contact) -> R<bool> {
+        if contact.projects.is_empty() {
+            return self.sees_unowned(ctx);
+        }
+        for project in &contact.projects {
+            if !self.sees_project(ctx, project)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// A place named by its id (where a routine's threads or programs run,
@@ -4127,11 +4158,27 @@ pub(crate) fn always_asked(command: &Command) -> bool {
 /// (`sees_thread`, both ways: no sealed compartment it is outside, and no
 /// open project from inside one). A straddler ([`straddles`]) reads none,
 /// its own project's included; a thread whose own row is gone, none.
+///
+/// The caller is whoever the command is answered to
+/// (`routine::answered_thread`): a thread too where its command is applied
+/// as the member. It decides what a command may do ([`sealed_from_caller`]),
+/// so the owner's assistant thread answering an ask for the member is not
+/// one: what that thread is told is [`reader_sees_project`]'s.
 pub(crate) fn caller_sees_project(ctx: &Ctx, project: &ProjectId) -> R<bool> {
-    let Actor::Thread { thread } = &ctx.actor else {
-        return Ok(true);
-    };
-    thread_sees_project(ctx, thread, project)
+    match super::routine::answered_thread(ctx) {
+        Some(thread) => thread_sees_project(ctx, thread, project),
+        None => Ok(true),
+    }
+}
+
+/// Whether whoever reads a refusal (`routine::reading_thread`) may read a
+/// project's name, as [`caller_sees_project`] says it of the caller. For
+/// words alone, never for what is refused.
+pub(crate) fn reader_sees_project(ctx: &Ctx, project: &ProjectId) -> R<bool> {
+    match super::routine::reading_thread(ctx) {
+        Some(thread) => thread_sees_project(ctx, thread, project),
+        None => Ok(true),
+    }
 }
 
 /// [`caller_sees_project`], of a thread that is not the caller: the one that
@@ -4262,9 +4309,23 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // (no project, an integration not connected or off, a profile not
         // there, a host or host key not one) is refused now, never asked.
         Command::AgentNodeAttach(a) => super::places::agent_node_checked(ctx, a, &row.id).map(|_| ()),
-        // A size its provider does not have, or a number past its own: only
-        // of a provider the thread reaches, never told of another.
-        Command::SandboxProviderUpdate(a) => super::places::linux_sizing_checked(ctx, mine, a),
+        // A provider's name his yes would refuse, wherever one is given.
+        // Left out, it is the provider's or the plugin's own. A blank one is
+        // refused here though a custom plugin added (`SandboxKind::Custom`)
+        // or attached directly with one takes the plugin's own name: the ask
+        // would show him an empty `Name:`. A thread that wants the plugin's
+        // own name leaves `name` out.
+        Command::SandboxProviderAdd(a) => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
+        // A channel plugin's name is no provider's.
+        Command::PluginAttach(a) if a.kind == PluginAttachKind::Sandbox => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
+        // The name first: it is the thread's own words, and says nothing of
+        // the provider. Then a size its provider does not have, or a number
+        // past its own: only of a provider the thread reaches, never told of
+        // another.
+        Command::SandboxProviderUpdate(a) => {
+            a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::linux_sizing_checked(ctx, mine, a)
+        }
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
         Command::MemberSetUiPrefs(a) => ui_prefs_checked(ctx, row, a),
         Command::NodeSetMcpServers(a) => super::upkeep::node_set_mcp_servers_checked(a),
@@ -4984,6 +5045,124 @@ fn asks_less(ctx: &Ctx, command: &Command) -> R<bool> {
     })
 }
 
+/// Whether a setting's refusal lists what still uses the row it is to
+/// remove (or a place it is to make the hub's), read across every wall as
+/// the member is told it: the items and routines that need it
+/// (`wait::not_needed`), and the projects, roles, channels, contacts and
+/// routines that name it. Not a role's removal, weighed as the thread first
+/// ([`proposal_checked`]), nor `reach.set`, which names each use by the
+/// thread's sight itself (`reach::InTheWay`).
+fn lists_its_uses(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::AccountRemove(_)
+            | Command::ApiProviderRemove(_)
+            | Command::ProviderRemove(_)
+            | Command::GitAccountRemove(_)
+            | Command::ConnectionRemove(_)
+            | Command::ChannelRemove(_)
+            | Command::PluginRemove(_)
+            | Command::HarnessRemove(_)
+            | Command::PlaceRemove(_)
+            | Command::PlaceUpdate(_)
+            | Command::ResourceRemove(_)
+    )
+}
+
+/// A place a thread removes itself, on nobody's word: one it is not told of
+/// is refused as one that is not there. (Whether it sees a resource is
+/// [`resource_rows_seen`]'s to say.)
+fn removal_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
+    match command {
+        Command::PlaceRemove(a) => Viewer::thread(ctx, row)?.place_seen(ctx, &a.place),
+        _ => Ok(()),
+    }
+}
+
+/// A thread's own `place.remove` or `resource.remove`, which anyone may send,
+/// so it reaches its reducer as the thread and not through [`by_thread`]: a
+/// row still in use, which the reducer would refuse listing or counting its
+/// uses, is refused as [`told_to_thread`] says such a refusal. Not weighed as
+/// the member says yes to one asked of him ([`asked_again`]): the removal is
+/// then his, and he is told what holds it up, the ask left open.
+fn removal_told(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
+    let used = match command {
+        Command::PlaceRemove(a) => {
+            let running = ctx.count(RowKind::Thread, "place = ? AND state = 'running'", &[rusqlite::types::Value::Text(a.place.to_string())])?;
+            running > 0 || !super::wait::waiting_on(ctx, &Needs::Place { place: a.place.clone() })?.is_empty() || !super::place_refs::blocked(ctx, &a.place)?.is_empty()
+        }
+        Command::ResourceRemove(a) => ctx.get::<Resource>(a.resource.as_str())?.is_some_and(|resource| !resource.holders.is_empty()),
+        _ => false,
+    };
+    if used && !sees_every_use(ctx, row)? {
+        return conflict(USES_UNTOLD);
+    }
+    Ok(())
+}
+
+/// What a thread is told where [`lists_its_uses`] would list what it does
+/// not see: the same whatever that is, and whether or not any of it is.
+pub(crate) const USES_UNTOLD: &str = "it was not done: something may still use it, or it is one that stays, and this thread is not told which. The member is told why in Settings";
+
+/// Whether `row`'s thread sees all that a refusal of [`lists_its_uses`]
+/// could name or count: every project (so every wall), every thread not
+/// archived (one of the assistant's conversations is held from work), every
+/// contact, and every item and routine that waits on something or, of
+/// routines, reads through a connection or runs a program. Never a contact's
+/// conversation.
+fn sees_every_use(ctx: &Ctx, row: &Thread) -> R<bool> {
+    if row.contact_conversation() {
+        return Ok(false);
+    }
+    let viewer = Viewer::thread(ctx, row)?;
+    for project in ctx.list::<Project>("1", &[])? {
+        if !viewer.sees_project(ctx, &project.id)? {
+            return Ok(false);
+        }
+    }
+    for contact in ctx.list::<Contact>("1", &[])? {
+        if !viewer.sees_contact(ctx, &contact)? {
+            return Ok(false);
+        }
+    }
+    for item in ctx.list::<Item>("1", &[])?.iter().filter(|item| item.state.owed() && !item.waits_on.is_empty()) {
+        if !viewer.sees_item(ctx, item)? {
+            return Ok(false);
+        }
+    }
+    for routine in ctx.list::<Routine>("1", &[])?.iter().filter(|r| !r.waits_on.is_empty() || r.reads.is_some() || r.runs_scripts()) {
+        if !viewer.sees_routine(ctx, routine)? {
+            return Ok(false);
+        }
+    }
+    for thread in ctx.list::<Thread>("state != 'archived'", &[])? {
+        if !viewer.sees_other(ctx, &thread)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// How a thread's setting applied as the member (on their direct word, on a
+/// turn they started, or on the owner's assistant thread's answer) came out,
+/// as the thread is told it: a refusal that lists what uses a row
+/// ([`lists_its_uses`]) in its own words only to a thread that sees all of
+/// it, else as [`USES_UNTOLD`].
+fn told_to_thread(ctx: &Ctx, row: &Thread, command: &Command, out: R<Output>) -> R<Output> {
+    match out {
+        Err(Stop::No(Rejected::Conflict { .. })) if lists_its_uses(command) && !sees_every_use(ctx, row)? => conflict(USES_UNTOLD),
+        out => out,
+    }
+}
+
+/// How a setting made on a yes came out, as whoever said it is told: the
+/// member as it is, the owner's assistant thread answering for the member
+/// ([`Ctx::read_by`]) as [`told_to_thread`] has it.
+fn told_to_answerer(ctx: &Ctx, command: &Command, out: R<Output>) -> R<Output> {
+    let Some(thread) = &ctx.read_by else { return out };
+    told_to_thread(ctx, &ctx.need(thread.as_str())?, command, out)
+}
+
 /// A thread's setting applied at once as the member whose direct word its
 /// turn acts on (`auth`): his authority, never a routine's, with a
 /// `setting.changed` line saying which thread, who asked, the thread he
@@ -4994,6 +5173,7 @@ fn apply_directed(ctx: &mut Ctx, row: &Thread, thread: &ThreadId, command: &Comm
     let out = super::run(ctx, command);
     ctx.actor = by;
     ctx.directed = directed;
+    let out = told_to_thread(ctx, row, command, out);
     if out.is_ok() {
         ctx.emit(
             EventKind::SettingChanged,
@@ -5697,6 +5877,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         let out = super::run(ctx, command);
         ctx.in_turn = in_turn;
         ctx.actor = by;
+        let out = told_to_thread(ctx, &row, command, out);
         // Its line too, still on the run's behalf: `acting_for` is put back
         // only after it, and before any refusal is passed on.
         if out.is_ok() {
@@ -7267,7 +7448,8 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
             **command = Command::ProjectCreate(made);
         }
     } else {
-        super::run(ctx, &command)?;
+        let out = super::run(ctx, &command);
+        told_to_answerer(ctx, &command, out)?;
     }
     if let Some(given) = &mut ask.parts[at].answer {
         given.used = Some(ctx.now);
@@ -7419,14 +7601,16 @@ fn weighed_as(ask: &Ask, command: &Command) -> Option<Option<ThreadId>> {
 /// `by_thread` made before it asked (`asked_rows_seen`). The id the record
 /// minted for a job and kept in the ask is no id the thread chose
 /// (`CHOSEN_ID_REFUSED`): it is left out of the weighing. A thread no
-/// longer there is refused as itself not being there (`guard`).
+/// longer there is refused as itself not being there (`guard`). What still
+/// uses a row to be removed is left to the removal itself ([`removal_told`]):
+/// made as the member, who is told of each.
 fn asked_again(ctx: &mut Ctx, thread: ThreadId, command: &Command) -> R<()> {
     let mut command = command.clone();
     if let Command::JobStart(job) = &mut command {
         job.id = None;
     }
     let by = std::mem::replace(&mut ctx.actor, Actor::Thread { thread: thread.clone() });
-    let checked = guard(ctx, &command).and_then(|()| {
+    let checked = rows_guarded(ctx, &command).and_then(|()| {
         let row: Thread = ctx.need(thread.as_str())?;
         asked_rows_seen(ctx, &row, &command)
     });
@@ -8484,6 +8668,60 @@ mod tests {
         }
     }
 
+    /// A provider's name the member's yes would refuse is refused as a
+    /// thread proposes it, added, renamed or attached: no ask is raised.
+    #[test]
+    fn a_bad_provider_name_is_refused_to_a_thread_and_never_asked() {
+        let mut s = Sizing::new();
+        let (inside, outside, provider) = (s.inside.clone(), s.outside.clone(), s.provider.clone());
+        let named = |name: Option<&str>, provider: &str| {
+            let mut each = [
+                ("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "boat.dev" })),
+                ("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/pill-sandbox-lab" })),
+                ("sandbox_provider.update", json!({ "provider": provider, "max_jobs": 4 })),
+                ("plugin.attach", json!({ "kind": "sandbox", "path": "/opt/plugins/lab" })),
+            ];
+            if let Some(name) = name {
+                each.iter_mut().for_each(|(_, args)| args["name"] = json!(name));
+            }
+            each
+        };
+        let asks = |s: &Sizing| s.store.all::<Ask>().unwrap().len();
+        for (bad, why) in [
+            ("", "the provider's name"),
+            ("  ", "the provider's name"),
+            ("Boat\nsandbox: on evil", "control or invisible character"),
+            ("Boat\u{202E}ved", "control or invisible character"),
+            ("Boat\u{3164}", "control or invisible character"),
+            ("\u{200D}", "shows nothing"),
+            (" \u{200C}\u{FE0F} ", "shows nothing"),
+        ] {
+            for (command, args) in named(Some(bad), &provider) {
+                match s.send(&inside, command, args) {
+                    Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{command} {bad:?}: {reason}"),
+                    other => panic!("{command} {bad:?}: {other:?}"),
+                }
+            }
+            // The same words of a provider it does not reach as of none.
+            let mut refused = |provider: &str| s.update(&outside, provider, &json!({ "name": bad })).unwrap_err();
+            assert_eq!(format!("{:?}", refused(&provider)), format!("{:?}", refused(NO_PROVIDER)), "{bad:?}: told apart");
+        }
+        assert_eq!(asks(&s), 0, "none raised");
+        // The sizes are checked all the same beside a good name.
+        assert!(matches!(s.update(&inside, &provider, &json!({ "name": "Bench", "max_size": "huge" })), Err(Rejected::Invalid { .. })));
+        assert_eq!(asks(&s), 0, "none raised");
+        // A good name, or none given, is asked about as before.
+        for name in [Some("Lab \u{1F468}\u{200D}\u{1F4BB}"), None] {
+            for (command, args) in named(name, &provider) {
+                let sent = s.send(&inside, command, args);
+                assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
+            }
+        }
+        // A channel plugin's name is not a provider's.
+        let channel = s.send(&inside, "plugin.attach", json!({ "kind": "channel", "path": "/opt/plugins/chat", "name": "" }));
+        assert!(matches!(channel, Ok(Output::Raised { .. })), "{channel:?}");
+    }
+
     /// The member's yes to a sandbox provider's Linux ceilings is held to
     /// what the ask showed him: moved since, in Settings or by another ask's
     /// yes, the change is not made and both sides are told why. That reads
@@ -8811,6 +9049,19 @@ mod tests {
         // member never is.
         assert_eq!(answers(&mut store, thread(&outside)), (true, false, false, true), "a live thread outside");
         assert_eq!(answers(&mut store, thread(&inside)), (false, true, true, false), "a live thread inside");
+        // The member's command keeps nothing from him, though a thread reads
+        // what it is refused with (`Ctx::read_by`): that says only by whose
+        // sight a project is named, never what may be done.
+        let read_by = |store: &mut crate::SqliteStore, reader: &ThreadId| {
+            store
+                .in_test_ctx(Actor::Member { member: owner.clone() }, |ctx| {
+                    ctx.read_by = Some(reader.clone());
+                    Ok((sealed_from_caller(ctx, &sealed)?, sealed_from_caller(ctx, &open)?, reader_sees_project(ctx, &sealed)?, reader_sees_project(ctx, &open)?))
+                })
+                .unwrap()
+        };
+        assert_eq!(read_by(&mut store, &outside), (false, false, false, true), "the member's, read by a thread outside");
+        assert_eq!(read_by(&mut store, &never), (false, false, false, false), "the member's, read by a thread that is gone");
         assert_eq!(answers(&mut store, thread(&straddler)), (true, true, false, false), "a straddler, its own open project included");
         assert_eq!(answers(&mut store, Actor::Member { member: owner.clone() }), (false, false, true, true), "the member");
     }
@@ -10437,6 +10688,616 @@ mod tests {
                 assert!(matches!(&now.does, RoutineDoes::Script { runs_on: RoutineRunsOn::Node { node }, .. } if *node == office), "{at}");
             }
         }
+    }
+
+    /// The same of a routine only its watcher, or only its gate, has there:
+    /// each of its programs may stay on that machine, or go to it, the change
+    /// naming the machine again to no one the thread is not. One on no such
+    /// machine takes none there.
+    #[test]
+    fn a_change_keeps_a_machine_whichever_program_of_the_routine_is_on_it() {
+        use super::super::plain::fleet::Fleet;
+
+        for held in ["watcher", "gate", "script", "none"] {
+            for on_his_word in [false, true] {
+                for slot in ["watcher", "gate", "script"] {
+                    let at = format!("its {held} there, on his word {on_his_word}: its {slot}");
+                    let mut fleet = Fleet::new();
+                    let (launch, project, office) = (fleet.asker("Launch"), fleet.project("Office"), fleet.machine("Office mac"));
+                    let fields = if held == "none" { json!({}) } else { putting(held, office.as_str()) };
+                    let id = fleet.made("routine.create", sweeping(&project, "Sweep", &fields));
+                    if on_his_word {
+                        fleet.his_turn(&launch, "Mend the routine");
+                    }
+                    let was = routines_kept(&fleet);
+                    let mut change = putting(slot, office.as_str());
+                    change["routine"] = json!(id);
+                    // A change of the program itself, so there is one to make.
+                    let script = match slot {
+                        "watcher" => &mut change["when"]["script"],
+                        "gate" => &mut change["gate"]["script"],
+                        _ => &mut change["does"]["script"],
+                    };
+                    script["program"] = json!("sweep-twice");
+                    let sent = fleet.send(&launch, "routine.update", change);
+                    if held == "none" {
+                        assert_eq!(sent.expect_err(&at), Rejected::NotFound { row: RowRef::new(RowKind::Node, office.as_str()) }, "{at}");
+                        assert_eq!(routines_kept(&fleet), was, "{at}: changed");
+                        continue;
+                    }
+                    match sent.unwrap_or_else(|why| panic!("{at}: {why:?}")) {
+                        Output::Raised { ask } => {
+                            assert!(!on_his_word, "{at}: asked");
+                            assert!(!serde_json::to_string(&ask).unwrap().contains("Office mac"), "{at}: named: {ask:?}");
+                            assert_eq!(said_yes_to(&mut fleet, &ask).state, AskState::Answered, "{at}");
+                        }
+                        other => assert!(on_his_word, "{at}: not asked: {other:?}"),
+                    }
+                    assert_ne!(routines_kept(&fleet), was, "{at}: not changed");
+                    let now = fleet.store.find::<Routine>(&id).unwrap().unwrap();
+                    assert!(runs_a_program_on(&now, &office), "{at}: {now:?}");
+                }
+            }
+        }
+    }
+
+    /// What still uses a row a thread is to remove (or a place it is to make
+    /// the hub's) on the member's direct word is listed to it only when it
+    /// sees all there may be: else it is refused in the same words whoever's
+    /// work that is. The member is told of each, and so is the thread once
+    /// nothing is sealed from it.
+    #[test]
+    fn what_uses_a_row_is_listed_to_a_thread_only_when_it_sees_all_of_it() {
+        use super::super::plain::fleet::Fleet;
+
+        for sent in ["place.remove", "resource.remove", "place.update", "harness.remove", "connection.remove"] {
+            // Refused, to the thread and to the member, with `who`'s work
+            // using the row; opened first where `open`.
+            let refusals = |who: &str, open: bool| -> (Rejected, Rejected) {
+                let at = format!("{sent}, used by {who}, open {open}");
+                let mut fleet = Fleet::new();
+                let everyone = ["Launch", "Office", "Client A"].map(|name| fleet.project(name)).to_vec();
+                let everyone = Reach { projects: ProjectReach::Only { projects: everyone }, ..Reach::nowhere() };
+                let (project, scope) = (fleet.project(who), json!({ "kind": "project", "project": fleet.project(who) }));
+                let args = match sent {
+                    "place.remove" | "place.update" => {
+                        // Not Studio: the thread's own turn runs there, which
+                        // is refused by a count before any project is listed.
+                        let machine = fleet.machine("Narrow");
+                        fleet.keep(&machine, &everyone);
+                        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&machine)).unwrap().id;
+                        if sent == "place.remove" {
+                            let on = json!({ "kind": "needs", "of": { "kind": "place", "place": place } });
+                            fleet.member_sends("item.file", json!({ "project": project, "title": format!("{who} figures"), "waits_on": [{ "on": on }] }));
+                            json!({ "place": place })
+                        } else {
+                            fleet.member_sends("project.set_places", json!({ "project": project, "threads": [{ "place": place, "on": true }] }));
+                            json!({ "place": place, "kind": "hub" })
+                        }
+                    }
+                    "resource.remove" => {
+                        let id = fleet.made("resource.add", json!({ "name": "Label printer", "at_once": 1, "reach": Reach::everywhere() }));
+                        let holder = fleet.asker("Office");
+                        fleet.member_sends("resource.take", json!({ "resource": id, "by": { "kind": "thread", "thread": holder.thread().unwrap() } }));
+                        json!({ "resource": id })
+                    }
+                    "harness.remove" => {
+                        fleet.member_sends("harness.add", json!({ "name": "acp.example", "version": "1" }));
+                        fleet.made("role.create", json!({ "scope": scope, "name": format!("{who} builder"), "harness": "acp.example" }));
+                        json!({ "harness": "acp.example" })
+                    }
+                    _ => {
+                        let made = json!({ "name": "Ledger", "runs_on": { "on": "kind", "kind": "any" }, "reader": "print(1)", "reach": everyone });
+                        let id = fleet.made("connection.make", made);
+                        let does = json!({ "kind": "check", "name": "Ledger check" });
+                        fleet.made("routine.create", json!({ "scope": scope, "name": format!("{who} sweep"), "reads": { "connection": id, "what": "rows" }, "when": { "kind": "manual" }, "does": does }));
+                        json!({ "connection": id })
+                    }
+                };
+                if open {
+                    for compartment in fleet.store.all::<Compartment>().unwrap() {
+                        fleet.member_sends("compartment.update", json!({ "compartment": compartment.id, "sealed": false }));
+                    }
+                }
+                // A project's thread removes no resource others may hold.
+                let launch = match sent {
+                    "resource.remove" => Actor::Thread { thread: fleet.made("thread.create", json!({ "title": "Errands" })).parse().unwrap() },
+                    _ => fleet.asker("Launch"),
+                };
+                let member = fleet.member.clone();
+                fleet.his_turn(&launch, "Take it out");
+                let to_thread = fleet.send(&launch, sent, args.clone()).expect_err(&at);
+                (to_thread, fleet.send(&member, sent, args).expect_err(&at))
+            };
+            let untold = Rejected::Conflict { reason: USES_UNTOLD.into() };
+            for who in ["Client A", "Office"] {
+                let (to_thread, to_member) = refusals(who, false);
+                assert_eq!(to_thread, untold, "{sent}, used by {who}");
+                assert!(sent == "resource.remove" || to_member.to_string().contains(who), "{sent}, to the member: {to_member}");
+                assert_ne!(to_member, untold, "{sent}, to the member");
+            }
+            let (to_thread, to_member) = refusals("Client A", true);
+            assert!(to_thread == to_member && to_thread != untold, "{sent}, all open: {to_thread:?}, {to_member:?}");
+        }
+    }
+
+    /// A place kept for sealed work is removed by no thread outside it, in use
+    /// or not: refused as one that is not there.
+    #[test]
+    fn a_place_a_thread_is_not_told_of_is_refused_its_removal_as_one_not_there() {
+        use super::super::plain::fleet::Fleet;
+
+        let mut fleet = Fleet::new();
+        let (launch, tower) = (fleet.asker("Launch"), fleet.machine("Tower A"));
+        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&tower)).unwrap().id;
+        let gone: PlaceId = "plc_01JD0000000000000000000099".parse().unwrap();
+        for used in [false, true] {
+            if used {
+                let on = json!({ "kind": "needs", "of": { "kind": "place", "place": place } });
+                fleet.member_sends("item.file", json!({ "project": fleet.project("Client A"), "title": "Figures", "waits_on": [{ "on": on }] }));
+            }
+            for id in [&place, &gone] {
+                let why = fleet.send(&launch, "place.remove", json!({ "place": id })).unwrap_err();
+                assert_eq!(why, Rejected::NotFound { row: RowRef::new(RowKind::Place, id.as_str()) }, "in use {used}");
+            }
+        }
+        assert!(fleet.store.find::<Place>(place.as_str()).unwrap().is_some());
+    }
+
+    /// A sandbox provider past the thread's reach is refused, as where runs
+    /// start, as one that is not there: on the member's direct word, by the
+    /// thread for itself, alone or in a list. One it is told of is named, as
+    /// each is to the member.
+    #[test]
+    fn a_target_at_a_provider_past_the_threads_reach_is_refused_as_one_not_there() {
+        use super::super::plain::fleet::Fleet;
+
+        const GONE: &str = "sbx_01JD0000000000000000000099";
+        let mut fleet = Fleet::new();
+        for (plugin, name, project) in [("/opt/theirs", "Client A lab", "Client A"), ("/opt/office", "Office lab", "Office"), ("/opt/ours", "Launch lab", "Launch")] {
+            fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {} }));
+            let id = provider_named(&fleet, name);
+            let reach = Reach { projects: ProjectReach::Only { projects: vec![fleet.project(project)] }, ..Reach::nowhere() };
+            fleet.member_sends("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": reach, "force": true }));
+        }
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        let thread = launch.thread().unwrap().clone();
+        let (own, office) = (fleet.project("Launch"), fleet.project("Office"));
+        let [client_a, theirs, ours] = ["Client A lab", "Office lab", "Launch lab"].map(|name| provider_named(&fleet, name));
+        fleet.his_turn(&launch, "Run it there");
+        let settings = |target: &str| {
+            [
+                ("project.set_target", json!({ "project": own, "target": target })),
+                ("project.set_discussion_target", json!({ "project": own, "target": target })),
+                ("thread.set_target", json!({ "thread": thread, "target": target })),
+            ]
+        };
+        for walled in [&client_a, &theirs] {
+            let [one, listed] = [walled.as_str(), GONE].map(|id| settings(&format!("sandbox:{id}")).into_iter().chain(settings(&format!("sandbox:{id},{ours}"))).collect::<Vec<_>>());
+            for ((send, args), (_, none)) in one.into_iter().zip(listed) {
+                let why = fleet.send(&launch, send, args.clone()).expect_err(send).to_string();
+                let gone = fleet.send(&launch, send, none).expect_err(send).to_string();
+                assert_eq!(why.replace(walled.as_str(), GONE), gone, "{send} {args}");
+                let whole = fleet.send(&member, send, args.clone()).expect_err(send).to_string();
+                assert!(whole.contains(" lab "), "{send} {args}, to the member: {whole}");
+            }
+        }
+        // One the thread is told of, that does not reach the project it is set for.
+        let why = fleet.send(&launch, "project.set_target", json!({ "project": office, "target": format!("sandbox:{ours}") })).unwrap_err().to_string();
+        assert!(why.contains("Launch lab does not reach this work"), "{why}");
+        // Set for another project, by the one that covers that project though
+        // not the thread's own work: as one that is not there, and nothing is
+        // set. In a list after one that would be refused by itself, whether
+        // the other is there is not told either.
+        for send in ["project.set_target", "project.set_discussion_target"] {
+            for walled in [&theirs, &client_a] {
+                for list in [String::new(), format!("{ours},")] {
+                    let [why, gone] = [walled.as_str(), GONE].map(|id| fleet.send(&launch, send, json!({ "project": office, "target": format!("sandbox:{list}{id}") })).expect_err(send).to_string());
+                    assert_eq!(why.replace(walled.as_str(), GONE), gone, "{send} {list}{walled}");
+                    assert!(!why.contains(" lab "), "{send} {list}{walled}: {why}");
+                }
+            }
+        }
+        let row = fleet.store.find::<Project>(office.as_str()).unwrap().unwrap();
+        assert_eq!((row.target, row.discussion_target), (None, None));
+        fleet.member_sends("project.set_target", json!({ "project": office, "target": format!("sandbox:{theirs}") }));
+    }
+
+    /// A contact's conversation is told of no sandbox provider, one that
+    /// serves its work too: named for a thread, each reads as one not there.
+    #[test]
+    fn a_contacts_conversation_names_no_provider_though_it_serves_its_work() {
+        use super::super::plain::fleet::{dress, Fleet};
+
+        let mut fleet = Fleet::new();
+        fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/shared", "name": "SECRET lab", "fields": {} }));
+        let shared = provider_named(&fleet, "SECRET lab");
+        let guest = fleet.asker("a contact");
+        let Fleet { store, askers, machines, blank, .. } = &mut fleet;
+        store
+            .in_test_ctx(guest.clone(), |ctx| {
+                dress(ctx, askers, machines, blank)?;
+                let row: Thread = ctx.need(guest.thread().unwrap().as_str())?;
+                let said = |id: &str| match super::super::targets::check_for_thread(ctx, &format!("sandbox:{id}").parse().unwrap(), &row) {
+                    Err(Stop::No(why)) => why.to_string(),
+                    _ => panic!("{id}: not refused"),
+                };
+                assert_eq!(said(shared.as_str()), said("sbx_01JD0000000000000000000099"));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Why a start is refused at a sandbox provider its work is not told of
+    /// (kept for a sealed project since, or gone) is said by neither its name
+    /// nor its id, the same of both: to the hub, whose words are kept on the
+    /// task, to a thread, and to whoever else asks, where the target is set
+    /// for the task itself and where it is inherited.
+    #[test]
+    fn a_start_refused_at_a_provider_names_it_only_to_work_told_of_it() {
+        use super::super::plain::fleet::Fleet;
+        use super::super::targets::{inherited_refusal, refusal_for_thread};
+
+        const GONE: &str = "sbx_01JD0000000000000000000099";
+        let mut fleet = Fleet::new();
+        fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/theirs", "name": "SECRET lab", "fields": {} }));
+        let sealed = provider_named(&fleet, "SECRET lab");
+        let (launch, office, member) = (fleet.asker("Launch"), fleet.asker("Office"), fleet.member.clone());
+        let project = fleet.project("Office");
+        let only = |project: ProjectId| Reach { projects: ProjectReach::Only { projects: vec![project] }, ..Reach::nowhere() };
+        // Kept for a sealed project, and for one the asking thread is not in.
+        for (kept_for, readers) in [("Client A", vec![Actor::Hub, launch.clone(), office.clone(), member.clone()]), ("Office", vec![launch.clone()])] {
+            let reach = only(fleet.project(kept_for));
+            fleet
+                .store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    let role = ctx.list::<Role>("1", &[])?.into_iter().find(|role| matches!(&role.scope, Scope::Project { project: of } if *of == project)).expect("a role of its own");
+                    let thread: Thread = ctx.need(office.thread().unwrap().as_str())?;
+                    let mut said = Vec::new();
+                    for id in [sealed.as_str(), GONE] {
+                        for list in [false, true] {
+                            let target: pill_proto::targets::ExecTarget = if list { format!("sandbox:{id},sbx_01JD0000000000000000000098") } else { format!("sandbox:{id}") }.parse().unwrap();
+                            let mut ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+                            ws.sandbox_providers.iter_mut().for_each(|provider| provider.reach = Some(reach.clone()));
+                            ws.default_target = Some(target.clone());
+                            ctx.put(&mut ws)?;
+                            for by in &readers {
+                                ctx.actor = by.clone();
+                                let at = format!("kept for {kept_for}, {target}, to {by:?}");
+                                // Refused where it is weighed for the work at all.
+                                if let Some(why) = inherited_refusal(ctx, &project, &role)? {
+                                    assert!(!why.contains("SECRET") && !why.contains("sbx_"), "{at}: {why}");
+                                    said.push((list, format!("{by:?}"), "inherited", id == GONE, why));
+                                }
+                                if *by != member {
+                                    let why = refusal_for_thread(ctx, &target, &thread)?.unwrap_or_else(|| panic!("{at}: not refused"));
+                                    assert!(!why.contains("SECRET"), "{at}: {why}");
+                                    said.push((list, format!("{by:?}"), "its own", id == GONE, why.replace(sealed.as_str(), GONE)));
+                                }
+                            }
+                            ctx.actor = Actor::Hub;
+                        }
+                    }
+                    // Sealed and gone read alike.
+                    for (list, by, how, gone, why) in &said {
+                        if let Some(other) = said.iter().find(|(l, b, h, g, _)| (l, b, h) == (list, by, how) && g != gone) {
+                            assert_eq!(why, &other.4, "kept for {kept_for}, {how}, to {by}");
+                        }
+                    }
+                    assert!(said.iter().any(|(_, _, how, gone, _)| *how == "inherited" && *gone), "the premise");
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// `ask`'s one part said yes to by `who`: the member, or the owner's
+    /// assistant thread (`None`) for the member; `now` in place of what it
+    /// asked for where given. What it is refused with, if it is, and the ask
+    /// as it is left. Nothing of it is kept.
+    fn yes_by(fleet: &mut super::super::plain::fleet::Fleet, ask: &Ask, who: Option<&Actor>, now: Option<Command>) -> (Option<Rejected>, Ask) {
+        fleet
+            .store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let assistant = super::super::assistant::ensure_assistant_thread(ctx, None)?.expect("the owner's assistant");
+                let mut row: Ask = ctx.need(ask.id.as_str())?;
+                if let (Some(now), PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. }) = (now, &mut row.parts[0].spec) {
+                    **command = now;
+                    ctx.put(&mut row)?;
+                }
+                ctx.actor = who.cloned().unwrap_or(Actor::Thread { thread: assistant });
+                let yes = serde_json::from_value(json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "web" })).unwrap();
+                let why = match super::super::ask::answer(ctx, &yes) {
+                    Ok(_) => None,
+                    Err(Stop::No(why)) => Some(why),
+                    Err(other) => return Err(other),
+                };
+                assert!(ctx.read_by.is_none(), "put back");
+                Ok((why, ctx.need(ask.id.as_str())?))
+            })
+            .unwrap()
+    }
+
+    /// What stands in the way of a setting the owner's assistant thread says
+    /// yes to for the member is named to it as to any thread, by what it
+    /// sees; the member's own yes is told each. What it may approve is the
+    /// member's to approve all the same.
+    #[test]
+    fn a_yes_the_assistant_gives_is_refused_by_no_name_it_does_not_see() {
+        use super::super::plain::fleet::Fleet;
+
+        const UNSEEN: &str = "work this thread is not told of";
+        for user in ["Client A", "Office"] {
+            let mut fleet = Fleet::new();
+            let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+            fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/shared", "name": "Shared lab", "fields": {} }));
+            let lab = provider_named(&fleet, "Shared lab");
+            fleet.member_sends("project.set_target", json!({ "project": fleet.project(user), "target": format!("sandbox:{lab}") }));
+            fleet.member_sends("harness.add", json!({ "name": "acp.example", "version": "1" }));
+            fleet.made("role.create", json!({ "scope": { "kind": "project", "project": fleet.project(user) }, "name": format!("{user} builder"), "harness": "acp.example" }));
+            let kept = Reach { projects: ProjectReach::Only { projects: vec![fleet.project("Launch")] }, ..Reach::nowhere() };
+            for (send, args) in [
+                ("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": kept, "force": true })),
+                ("harness.remove", json!({ "harness": "acp.example" })),
+            ] {
+                let ask = raised(&mut fleet, &launch, send, args);
+                let told = yes_by(&mut fleet, &ask, Some(&member), None).0.expect(send).to_string();
+                assert!(told.contains(user) && !told.contains(UNSEEN) && !told.contains(USES_UNTOLD), "{send}, to the member: {told}");
+                let (why, left) = yes_by(&mut fleet, &ask, None, None);
+                let why = why.expect(send).to_string();
+                assert!(!why.contains("Client A"), "{send}, used by {user}: {why}");
+                // The member's sealed work apart, a reach names what it sees.
+                if send == "reach.set" {
+                    assert_eq!((why.contains("Office"), why.contains(UNSEEN)), (user == "Office", user != "Office"), "{send}, used by {user}: {why}");
+                } else {
+                    assert!(why.contains(USES_UNTOLD), "{send}, used by {user}: {why}");
+                }
+                assert_eq!(left.state, AskState::Open, "{send}: left to be answered");
+                fleet.send(&launch, "ask.withdraw", json!({ "ask": ask.id, "note": "Later" })).unwrap();
+            }
+        }
+
+        // A provider kept for Office alone, which the assistant is not told
+        // of: its yes sets it for Office, as the member's would.
+        let mut fleet = Fleet::new();
+        let office = fleet.asker("Office");
+        fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/office", "name": "Office lab", "fields": {} }));
+        let lab = provider_named(&fleet, "Office lab");
+        let kept = Reach { projects: ProjectReach::Only { projects: vec![fleet.project("Office")] }, ..Reach::nowhere() };
+        fleet.member_sends("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": kept, "force": true }));
+        let work = fleet.project("Office");
+        let ask = raised(&mut fleet, &office, "project.set_target", json!({ "project": work, "target": format!("sandbox:{lab}") }));
+        let (why, left) = yes_by(&mut fleet, &ask, None, None);
+        assert_eq!((why, left.state), (None, AskState::Answered));
+    }
+
+    /// A removal asked of the member, of a place or a resource work he sees
+    /// and the asking thread does not still uses: his yes is refused telling
+    /// him what that is, the ask left open and nothing said to the thread. The
+    /// assistant's yes is told no more than the thread.
+    #[test]
+    fn a_yes_to_a_removal_tells_the_member_what_holds_it_up() {
+        use super::super::plain::fleet::Fleet;
+
+        let mut fleet = Fleet::new();
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        let narrow = fleet.machine("Narrow");
+        let everyone = ["Launch", "Client A"].map(|name| fleet.project(name)).to_vec();
+        let everyone = Reach { projects: ProjectReach::Only { projects: everyone }, ..Reach::nowhere() };
+        fleet.keep(&narrow, &everyone);
+        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&narrow)).unwrap().id;
+        let on = json!({ "kind": "needs", "of": { "kind": "place", "place": place } });
+        fleet.member_sends("item.file", json!({ "project": fleet.project("Client A"), "title": "SECRET figures", "waits_on": [{ "on": on }] }));
+        let resource = fleet.made("resource.add", json!({ "name": "Label printer", "at_once": 1, "reach": everyone }));
+        let holder = fleet.asker("Client A");
+        fleet.member_sends("resource.take", json!({ "resource": resource, "by": { "kind": "thread", "thread": holder.thread().unwrap() } }));
+
+        let ask = raised(&mut fleet, &launch, "workspace.set_timezone", json!({ "timezone": "Europe/Tallinn" }));
+        for (removal, held_up) in [(json!({ "name": "place.remove", "args": { "place": place } }), "SECRET figures"), (json!({ "name": "resource.remove", "args": { "resource": resource } }), "1 still hold it")] {
+            let removal: Command = serde_json::from_value(removal).unwrap();
+            let (why, left) = yes_by(&mut fleet, &ask, Some(&member), Some(removal.clone()));
+            let why = why.unwrap_or_else(|| panic!("{}: made", removal.name())).to_string();
+            assert!(why.contains(held_up), "{}, to the member: {why}", removal.name());
+            assert_eq!(left.state, AskState::Open, "{}", removal.name());
+            let why = yes_by(&mut fleet, &ask, None, Some(removal.clone())).0.unwrap().to_string();
+            assert!(why.contains(USES_UNTOLD) && !why.contains(held_up), "{}, to the assistant: {why}", removal.name());
+            // Sent by the thread itself, and asked again as it: by no name.
+            let own = fleet.store.in_test_ctx(launch.clone(), |ctx| Ok(guard(ctx, &removal).err())).unwrap();
+            assert!(matches!(&own, Some(Stop::No(Rejected::Conflict { reason })) if reason == USES_UNTOLD), "{}", removal.name());
+        }
+    }
+
+    /// A compartment the assistant says yes to removing or sealing for the
+    /// member, still in use: its yes is refused by the name of nothing it is
+    /// not told of, neither a project, its work nor a resource. The member's
+    /// own yes is told each.
+    #[test]
+    fn a_yes_on_a_compartment_names_to_the_assistant_only_what_it_is_told_of() {
+        use super::super::plain::fleet::Fleet;
+
+        let mut fleet = Fleet::new();
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        let clients = fleet.store.find::<Project>(fleet.project("Client A").as_str()).unwrap().unwrap().compartment.expect("its compartment");
+        fleet.member_sends("project.rename", json!({ "project": fleet.project("Client A"), "name": "SECRET merger" }));
+        // Named by a provider the assistant is not told of, a machine's VM
+        // likewise, and a connection it is.
+        let team = fleet.made("compartment.create", json!({ "name": "Team", "sealed": false }));
+        let named = json!({ "projects": { "kind": "compartments", "compartments": [team] }, "threads": { "kind": "none" } });
+        fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/kept", "name": "SECRET lab", "fields": {} }));
+        let lab = provider_named(&fleet, "SECRET lab");
+        fleet.member_sends("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": named, "force": true }));
+        let attic = fleet.machine("Attic");
+        fleet.member_sends("node.rename", json!({ "node": attic, "name": "SECRET attic" }));
+        fleet.member_sends("reach.set", json!({ "target": { "kind": "node_vm", "node": attic }, "reach": named, "force": true }));
+        fleet.made("connection.make", json!({ "name": "Ledger", "runs_on": { "on": "kind", "kind": "any" }, "reader": "print(1)", "reach": named }));
+        // Sealed with work in it that waits on a place kept for open work.
+        let studio = fleet.machine("Studio");
+        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).unwrap().id;
+        let wing = fleet.made("compartment.create", json!({ "name": "Wing", "sealed": false }));
+        fleet.member_sends("project.set_compartment", json!({ "project": fleet.project("Office"), "compartment": wing }));
+        let on = json!({ "kind": "needs", "of": { "kind": "place", "place": place } });
+        fleet.member_sends("item.file", json!({ "project": fleet.project("Office"), "title": "SECRET figures", "waits_on": [{ "on": on }] }));
+
+        let ask = raised(&mut fleet, &launch, "workspace.set_timezone", json!({ "timezone": "Europe/Tallinn" }));
+        for (name, args, secrets, told) in [
+            ("compartment.remove", json!({ "compartment": clients }), &["SECRET merger"][..], "Client A holds projects this thread is not told of: move them out first"),
+            ("compartment.remove", json!({ "compartment": team }), &["SECRET lab", "SECRET attic's Isolated VM", "Ledger"][..], "the reach of Ledger, other resources this thread is not told of names Team: change it first"),
+            ("compartment.update", json!({ "compartment": wing, "sealed": true }), &["the project Office's", "SECRET figures", "Studio"][..], "Sealing Wing would leave out work this thread is not told of: move or clear them first"),
+        ] {
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let (why, left) = yes_by(&mut fleet, &ask, Some(&member), Some(command.clone()));
+            let why = why.unwrap_or_else(|| panic!("{name}: made")).to_string();
+            assert!(secrets.iter().all(|secret| why.contains(secret)), "{name}, to the member: {why}");
+            assert_eq!(left.state, AskState::Open, "{name}");
+            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command));
+            assert_eq!(why, Some(Rejected::Conflict { reason: told.into() }), "{name}, to the assistant");
+            assert_eq!(left.state, AskState::Open, "{name}");
+        }
+    }
+
+    /// A connection read through by a sealed project's routine and an open
+    /// one's, which the assistant says yes to making no reader any more: it
+    /// is told of the open one by name and of the other as one more. The
+    /// member's own yes is told both.
+    #[test]
+    fn a_yes_on_a_connection_counts_to_the_assistant_the_routines_it_does_not_see() {
+        use super::super::plain::fleet::Fleet;
+
+        let mut fleet = Fleet::new();
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        let reach = Reach { projects: ProjectReach::Only { projects: ["Launch", "Client A"].map(|name| fleet.project(name)).to_vec() }, ..Reach::nowhere() };
+        let ledger = fleet.made("connection.make", json!({ "name": "Ledger", "runs_on": { "on": "kind", "kind": "any" }, "reader": "print(1)", "reach": reach }));
+        let ask = raised(&mut fleet, &launch, "workspace.set_timezone", json!({ "timezone": "Europe/Tallinn" }));
+        let update: Command = serde_json::from_value(json!({ "name": "connection.update", "args": { "connection": ledger, "backend": { "type": "cli", "program": "ledger" } } })).unwrap();
+        for (project, routine, told) in [("Client A", "SECRET merger sweep", "1 routine"), ("Launch", "Daily figures", "routine Daily figures, 1 other routine")] {
+            fleet.made(
+                "routine.create",
+                json!({
+                    "scope": { "kind": "project", "project": fleet.project(project) }, "name": routine, "reads": { "connection": ledger, "what": "rows" },
+                    "when": { "kind": "manual" }, "does": { "kind": "check", "name": "Ledger check" },
+                }),
+            );
+            let why = yes_by(&mut fleet, &ask, Some(&member), Some(update.clone())).0.expect("read through").to_string();
+            assert!(why.contains("routine SECRET merger sweep") && why.contains(routine), "to the member: {why}");
+            let (why, left) = yes_by(&mut fleet, &ask, None, Some(update.clone()));
+            let reason = format!("Ledger is read through by {told}: move or remove them before it stops being a reader");
+            assert_eq!(why, Some(Rejected::Conflict { reason }), "to the assistant");
+            assert_eq!(left.state, AskState::Open);
+        }
+    }
+
+    /// With no sealed compartment at all, what a removal would count or name
+    /// is still kept from a thread that does not see all of it: a
+    /// conversation of the owner's assistant's is held from work, and a
+    /// contact's conversation is told of nothing.
+    #[test]
+    fn a_thread_held_a_conversation_is_not_told_what_uses_a_row() {
+        use super::super::plain::fleet::{dress, Fleet};
+
+        let mut fleet = Fleet::new();
+        for compartment in fleet.store.all::<Compartment>().unwrap() {
+            fleet.member_sends("compartment.update", json!({ "compartment": compartment.id, "sealed": false }));
+        }
+        let (launch, guest, studio) = (fleet.asker("Launch"), fleet.asker("a contact"), fleet.machine("Studio"));
+        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).unwrap().id;
+        let Fleet { store, askers, machines, blank, .. } = &mut fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let sees = |ctx: &Ctx, by: &Actor| -> R<bool> { sees_every_use(ctx, &ctx.need(by.thread().unwrap().as_str())?) };
+                assert!(sees(ctx, &launch)? && sees(ctx, &guest)?, "the premise: nothing is kept from either");
+                let assistant = super::super::assistant::ensure_assistant_thread(ctx, None)?.expect("the owner's assistant");
+                assert!(!sees(ctx, &launch)?, "the owner's conversation is held from work");
+                // Its turn at Studio is not even counted to a thread of work.
+                let mut row: Thread = ctx.need(assistant.as_str())?;
+                (row.place, row.state) = (Some(place.clone()), ThreadState::Running);
+                ctx.put(&mut row)?;
+                ctx.actor = launch.clone();
+                let removal: Command = serde_json::from_value(json!({ "name": "place.remove", "args": { "place": place } })).unwrap();
+                assert!(matches!(guard(ctx, &removal), Err(Stop::No(Rejected::Conflict { reason })) if reason == USES_UNTOLD));
+                // Put away, it is counted by nothing.
+                row.state = ThreadState::Archived;
+                ctx.put(&mut row)?;
+                assert!(sees(ctx, &launch)?);
+                dress(ctx, askers, machines, blank)?;
+                assert!(!sees(ctx, &guest)?, "a contact's conversation");
+                assert!(!sees(ctx, &launch)?, "which is held from work too");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A role a sealed project hands a gate, or whose threads or held tasks
+    /// are a sealed project's, is refused its removal, or a change that drops
+    /// the gate, to a thread outside by none of that: not the gate's name,
+    /// nor how many. The same whichever way the thread's command comes, and
+    /// for the assistant's yes. The member is told each.
+    #[test]
+    fn a_role_in_use_behind_a_wall_is_refused_a_thread_without_saying_how() {
+        use super::super::plain::fleet::Fleet;
+        use super::super::setup::{role_remove_checked, role_update_checked};
+
+        let mut fleet = Fleet::new();
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        let asker = launch.thread().unwrap().clone();
+        for (used, by_office) in [("a gate", false), ("its threads", false), ("its tasks", false), ("a gate", true), ("its threads", true), ("its tasks", true)] {
+            let who = if by_office { "Office" } else { "Client A" };
+            let filed = fleet.member_sends("item.file", json!({ "project": fleet.project(who), "title": "Figures" }));
+            let Output::Filed { item, .. } = filed else { panic!("{filed:?}") };
+            let (project, thread) = (fleet.project(who), fleet.asker(who).thread().unwrap().clone());
+            fleet
+                .store
+                .in_test_ctx(Actor::Hub, |ctx| {
+                    // One of the workspace's, as older records have.
+                    let mut role = ctx.list::<Role>("1", &[])?.into_iter().find(|role| role.project_role == Some(ProjectRole::Workhorse)).expect("a role");
+                    role.id = ctx.id();
+                    (role.scope, role.project_role, role.name, role.may_decide) = (Scope::Workspace, None, "Builder".into(), vec!["SECRET spending".into()]);
+                    ctx.put(&mut role)?;
+                    match used {
+                        "a gate" => {
+                            let mut row: Project = ctx.need(project.as_str())?;
+                            row.settings.gates.push(Gate { name: "SECRET spending".into(), decides: Decides::Role { role: role.id.clone() } });
+                            ctx.put(&mut row)?;
+                        }
+                        "its threads" => {
+                            let mut row: Thread = ctx.need(thread.as_str())?;
+                            row.role = Some(role.id.clone());
+                            ctx.put(&mut row)?;
+                        }
+                        _ => {
+                            let mut row: Item = ctx.need(item.as_str())?;
+                            row.holder = Holder::Agent { role: Some(role.id.clone()) };
+                            ctx.put_item(&mut row)?;
+                        }
+                    }
+                    let change: RoleUpdate = serde_json::from_value(json!({ "role": role.id, "may_decide": [] })).unwrap();
+                    let whole = match used {
+                        "a gate" => format!("{who} hands `SECRET spending` to this role"),
+                        "its threads" => "1 threads are in this role".to_owned(),
+                        _ => "1 items are held for this role".to_owned(),
+                    };
+                    for reads in ["the thread", "on a turn he started", "the assistant's yes", "the member"] {
+                        ctx.actor = if reads == "the thread" { launch.clone() } else { member.clone() };
+                        ctx.in_turn = (reads == "on a turn he started").then(|| asker.clone());
+                        ctx.read_by = (reads == "the assistant's yes").then(|| asker.clone());
+                        let at = format!("{used} of {who}'s, to {reads}");
+                        let told = by_office || reads == "the member";
+                        let Err(Stop::No(Rejected::Conflict { reason })) = role_remove_checked(ctx, &OnRole { role: role.id.clone() }) else { panic!("{at}: may go") };
+                        assert_eq!(reason.contains(&whole), told, "{at}: {reason}");
+                        assert_eq!(reason == USES_UNTOLD, !told, "{at}: {reason}");
+                        if used == "a gate" {
+                            let Err(Stop::No(Rejected::Conflict { reason })) = role_update_checked(ctx, &change) else { panic!("{at}: changed") };
+                            assert_eq!(reason.contains(&whole), told, "{at}: {reason}");
+                            assert_eq!(reason.contains("SECRET"), told, "{at}: {reason}");
+                        }
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    fn provider_named(fleet: &super::super::plain::fleet::Fleet, name: &str) -> SandboxProviderId {
+        fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("a provider").id
     }
 
     /// The member's yes puts a routine on a machine only while the thread

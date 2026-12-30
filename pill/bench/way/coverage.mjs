@@ -43,6 +43,7 @@
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ranName } from "../kit/tool-run.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The Rust crates the catalog is read from. */
@@ -772,7 +773,7 @@ export function invokedCheck({ coverage, calls, harness = null, surface = null }
   for (const c of calls ?? []) {
     if (!c || c.ok !== true) continue;
     ok.add(c.tool);
-    if (c.tool === "tool_run") ok.add(String(c.args?.name ?? c.args?.tool ?? "tool_run"));
+    if (c.tool === "tool_run") ok.add(ranName(c.args) ?? "tool_run");
   }
   const mapped = Object.entries(coverage?.tools ?? {}).filter(([n, e]) => e?.exempt == null && inPlay(n, harness, surface)).map(([n]) => n);
   const never = mapped.filter((n) => !ok.has(n)).sort();

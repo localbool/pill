@@ -1532,9 +1532,10 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
     let mut v = PluginValidation { kind: Some(PluginAttachKind::Channel), path: path.to_owned(), ..PluginValidation::default() };
     let check = |v: &mut PluginValidation, name: &str, ok: bool, detail: String| v.checks.push(PluginCheck { name: name.into(), ok, detail });
     let finish = |mut v: PluginValidation, package: Option<Package>| {
+        crate::sandboxes::plain_checks(&mut v.checks);
         v.ok = !v.checks.is_empty() && v.checks.iter().all(|c| c.ok) && package.is_some();
         v.summary = match v.failed().first() {
-            None if v.ok => format!("{} can be attached", v.name.clone().unwrap_or_else(|| "the plugin".into())),
+            None if v.ok => format!("{} can be attached", v.name.as_deref().map(crate::sandboxes::shown_name).unwrap_or_else(|| "the plugin".into())),
             None => "the plugin was not checked whole".into(),
             Some(c) => format!("{}: {}", c.name, c.detail),
         };
@@ -1573,7 +1574,7 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
     if pill_proto::integrations_exec::is_reserved_built_in_id(&m.id) {
         wrong.push(pill_proto::integrations_exec::reserved_id_refused());
     }
-    check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", m.name, m.version, m.id) } else { wrong.join("; ") });
+    check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", crate::sandboxes::shown_name(&m.name), m.version, m.id) } else { wrong.join("; ") });
     let command = m.run.command.trim();
     let program = if command.contains('/') {
         pill_proto::places::program_in(&dir, command).and_then(|p| crate::sandboxes::inside_folder(&dir, &p)).and_then(|p| {
@@ -2621,6 +2622,40 @@ mod tests {
             if reserved {
                 assert!(!checked.ok, "{id}");
             }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A channel plugin's own name, which nothing refuses, is said in its
+    /// checks written out where it would forge, turn round or hide a line,
+    /// and as it is otherwise. (The program is one no machine has, so no
+    /// probe runs.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_channel_plugins_own_name_is_said_in_plain_text() {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel");
+        for (at, (name, said)) in [
+            ("Example channel", "Example channel"),
+            (" Lab \u{1F468}\u{200D}\u{1F4BB} ", "Lab \u{1F468}\u{200D}\u{1F4BB}"),
+            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine"),
+            ("\u{200D}", "\\u{200d}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = std::env::temp_dir().join(format!("pill-hub-channels-named-{}-{at}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in ["icon.svg", "main.mjs"] {
+                std::fs::copy(template.join(file), dir.join(file)).unwrap();
+            }
+            let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(template.join("pill-plugin.json")).unwrap()).unwrap();
+            manifest["name"] = json!(name);
+            manifest["run"]["command"] = json!("pill-no-such-program\u{202E}");
+            std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
+            let (v, _) = validate_plugin(&dir.display().to_string()).await;
+            let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
+            assert_eq!((checked.ok, checked.detail.as_str()), (true, format!("{said} 0.1.0 (dev.example.channel)").as_str()), "{name:?}");
+            assert!(v.summary.starts_with("program: `pill-no-such-program\\u{202e}` is not on the hub's PATH"), "{name:?}: {}", v.summary);
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

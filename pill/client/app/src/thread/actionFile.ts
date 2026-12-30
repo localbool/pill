@@ -160,6 +160,9 @@ export function fileKindIcon(file: string, kind: "read" | "edit"): string {
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const word = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
+/** The tool a `tool_run` names: its `name`, or its `tool` where that is left out, null or blank (the hub's `name_key_in`). */
+const ranName = (run: Record<string, unknown>): string => word(run.name) || (run.name == null || typeof run.name === "string" ? word(run.tool) : "");
+
 /** Keys a call names its one file by, in the order they are trusted. */
 const PATH_KEYS = ["AbsolutePath", "TargetFile", "file_path", "filePath", "notebook_path", "path"];
 
@@ -799,7 +802,7 @@ export function fileTargetOfInput(input: unknown, parts?: Pick<FileActionParts, 
   if (kind === "mcp") {
     const tool = toolName(word(call.tool));
     if (tool === "files_read_from_node" && inner) return fromFields(inner);
-    if (tool === "tool_run" && inner && toolName(word(inner.name)) === "files_read_from_node") {
+    if (tool === "tool_run" && inner && toolName(ranName(inner)) === "files_read_from_node") {
       const args = obj(inner.args) ?? obj(inner.arguments) ?? obj(inner.input);
       return args ? fromFields(args) : null;
     }

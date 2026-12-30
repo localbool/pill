@@ -167,10 +167,10 @@ test("a new routine's form is made in the project its Routines are shown in, nev
 // ------------------------------------------------------------------------------------------------- in a browser
 
 /**
- * Watches the page on every frame and every change of it for `ms`, then hands back each distinct observation, in
- * order: whether the address names `thread` yet ("at" or "before") and what `read` says, as `at|value`.
+ * Watches the page on every frame and every change of it until `seenBy` stops it: each distinct observation, in order,
+ * is whether the address names `thread` yet ("at" or "before") and what `read` says, as `at|value`.
  */
-const watch = (read, thread, ms) => `(() => {
+const watch = (read, thread) => `(() => {
   const seen = [];
   const note = () => { let r; try { r = ${read}; } catch (e) { r = "error:" + e.message; } const v = (location.hash.includes(${J(thread)}) ? "at" : "before") + "|" + r; if (seen[seen.length - 1] !== v) seen.push(v); };
   note();
@@ -179,7 +179,50 @@ const watch = (read, thread, ms) => `(() => {
   let on = true;
   const tick = () => { if (!on) return; note(); requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
-  window.__seen = new Promise((r) => setTimeout(() => { on = false; mo.disconnect(); note(); r(seen); }, ${ms}));
+  window.__watch = { seen, stop: () => { on = false; mo.disconnect(); note(); return seen; } };
+  return true;
+})()`;
+/** All `watch` saw: until the page came to `last` (else what it had come to by then, for the test to say), and a moment more. */
+async function seenBy(app, last) {
+  await app.until(`__watch.seen.at(-1) === ${J(last)}`, 10_000).catch(() => {});
+  await new Promise((r) => setTimeout(r, 300));
+  return app.run(`__watch.stop()`);
+}
+
+/**
+ * The two ends of a held move's wait (`useShown`), kept back until the test lets them through: the hub's answer
+ * (`answer`) and the app's own 150ms (`timer`). Left to the machine, a fast one had the answer in before a frame was
+ * drawn, and a slow one drew no frame in the 150ms, so the old screen stood and nothing saw it. Each end still has to
+ * come by itself, and is only ever late, as either may be on a real machine: never early, never made up.
+ * `__wait.on(id, ends)` keeps back `ends` for a move to `id`; `__wait.through(end)` lets one through. `ms`: every timer
+ * the app set as it asked for the thread, the wait's own among them.
+ */
+const WAIT = `(() => {
+  if (window.__wait) return true;
+  const p = __pill.the();
+  const watch = p.watchThread.bind(p);
+  const timeout = window.setTimeout.bind(window);
+  let move = null;
+  let asking = null;
+  const kept = (m, end, run) => (m.back[end] ? m.back[end].push(run) : run());
+  p.watchThread = (id, fn, limit) => {
+    if (id !== move?.id) return watch(id, fn, limit);
+    const m = move;
+    asking = m;
+    queueMicrotask(() => (asking = null));
+    return watch(id, (...said) => void kept(m, "answer", () => fn(...said)), limit);
+  };
+  window.setTimeout = (fn, ms, ...rest) => {
+    const m = asking;
+    if (!m || typeof fn !== "function") return timeout(fn, ms, ...rest);
+    m.ms.push(ms);
+    return timeout(() => void kept(m, "timer", () => fn(...rest)), ms);
+  };
+  window.__wait = {
+    on: (id, ends) => void (move = { id, ms: [], back: Object.fromEntries(ends.map((e) => [e, []])) }),
+    through: (end) => { const runs = move.back[end] ?? []; delete move.back[end]; for (const run of runs) run(); return true; },
+    get ms() { return move.ms; },
+  };
   return true;
 })()`;
 
@@ -203,21 +246,47 @@ async function withApp(t, run, opts = {}) {
 }
 
 /**
+ * Moves to a thread of `project` no device holds and hands back all `read` said meanwhile. The wait is kept from ending
+ * until the old screen was seen under the thread's address (`held`, what `read` says then), has stood as long as it ever
+ * may, and `during` is done; then `by` ends it, the hub's `answer` or the app's own `timer`. `last`: what `read` says once
+ * the thread is up.
+ */
+async function moveHeld(app, { read, project, held, last, by = "answer", during, opts }) {
+  const thread = unheld();
+  await app.run(WAIT);
+  await app.run(`(__wait.on(${J(thread)}, ["answer", "timer"]), true)`);
+  await app.run(watch(read, thread));
+  await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}${opts ? `, ${J(opts)}` : ""})`);
+  await app.until(`__watch.seen.includes(${J(`at|${held}`)})`, 10_000).catch(() => {});
+  await new Promise((r) => setTimeout(r, 150));
+  await during?.();
+  assert.ok((await app.run(`__wait.ms`)).includes(150), "the app waits 150ms at most");
+  await app.run(`__wait.through(${J(by)})`);
+  const seen = await seenBy(app, `at|${last}`);
+  // The other end, late: it has nothing left to do.
+  await app.run(`__wait.through(${J(by === "answer" ? "timer" : "answer")})`);
+  return seen;
+}
+
+/**
  * Opens `to`, waits for `read` to say what it should (`ok`), then moves to a thread of `project` no device holds and
  * watches. The move was held back (a sample with the thread's address and the old screen still as it was), and until
- * the old screen went (`none`) it never said anything else. `gone`: a phone's move, never held back (RC2): the old
- * screen goes in the move's own turn, and says nothing else on its way either.
+ * the old screen went (`none`) it never said anything else. `by`, `during`: `moveHeld`'s. `gone`: a phone's move, never
+ * held back (RC2): the old screen goes in the move's own turn, and says nothing else on its way either.
  */
-async function heldAsItWas(app, { to, read, ok, project, prepare, gone = false }) {
+async function heldAsItWas(app, { to, read, ok, project, prepare, by, during, gone = false }) {
   await app.run(`__pill.go(${J(to)})`);
   if (prepare) await prepare();
   const was = await app.until(`(() => { const v = ${read}; return ${ok}(v) ? v : null; })()`, 20_000);
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(await app.run(read), was, "settled before the move");
-  const thread = unheld();
-  await app.run(watch(read, thread, 700));
-  await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: thread } })})`);
-  const seen = await app.run(`window.__seen`);
+  let seen;
+  if (gone) {
+    const thread = unheld();
+    await app.run(watch(read, thread));
+    await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: thread } })})`);
+    seen = await seenBy(app, "at|none");
+  } else seen = await moveHeld(app, { read, project, held: was, last: "none", by, during });
   assert.equal(seen[0], `before|${was}`, J(seen));
   if (gone) assert.ok(!seen.includes(`at|${was}`), `a phone never holds the screen left: ${J(seen)}`);
   else assert.ok(seen.includes(`at|${was}`), `the move was held back (the thread's address, the old screen still drawn): ${J(seen)}`);
@@ -236,10 +305,7 @@ test("the shown frame (place, the entry behind, the jump) holds while a thread n
     const read = `(() => { const s = __pillShown; const p = s.shownPlace(); const b = s.shownPreviousPlace(); return p.screen.kind + "/" + (b ? b.screen.kind : "-") + "/" + s.shownEntryIsJump(); })()`;
     await app.until(`${read} === "queue/none/false"`, 15_000);
     await new Promise((r) => setTimeout(r, 300));
-    const thread = unheld();
-    await app.run(watch(read, thread, 600));
-    await app.run(`__pill.go({ project: ${J(pid)}, screen: { kind: "thread", id: ${J(thread)} } }, { via: "jump" })`);
-    const seen = await app.run(`window.__seen`);
+    const seen = await moveHeld(app, { read, project: pid, held: "queue/none/false", last: "thread/queue/true", opts: { via: "jump" } });
     assert.equal(seen[0], "before|queue/none/false", J(seen));
     assert.ok(seen.includes("at|queue/none/false"), `held back whole: ${J(seen)}`);
     assert.deepEqual(seen.slice(seen.indexOf("at|queue/none/false") + 1), ["at|thread/queue/true"], `then swapped whole, never in part: ${J(seen)}`);
@@ -337,34 +403,31 @@ function publishView(app, project, slug, title, script) {
   assert.ok(rows(app.hub, "sidebar_page").some((r) => r.slug === slug && r.project === project), `${slug} published`);
   return slug;
 }
-/**
- * A hub slow to answer: a thread no device holds says nothing for `ms`, so a move to one waits its whole 150ms. The demo's
- * hub answers in a few, before a word from a View's frame (another process) could land inside the wait. Also keeps every
- * toast said from here on (`__toasts`), and how long the old screen stood under the thread's address (`__held`).
- */
+/** A hub slow to answer: a thread no device holds says nothing for `ms`. */
 const slowHub = (ms) => `(() => {
   const p = __pill.the();
   const watch = p.watchThread.bind(p);
   p.watchThread = (id, fn, limit) => watch(id, id.startsWith("thr_01MZZZ") ? (w) => void setTimeout(() => fn(w), ${ms}) : fn, limit);
-  window.__toasts = [];
-  window.__held = 0;
-  let from = 0;
-  const note = () => {
-    for (const t of document.querySelectorAll('.u-toast-t')) if (!__toasts.includes(t.textContent.trim())) __toasts.push(t.textContent.trim());
-    if (!location.hash.includes("/t/thr_01MZZZ") || !document.querySelector('.vw-stage')) return;
-    from ||= performance.now();
-    __held = performance.now() - from;
-  };
-  new MutationObserver(note).observe(document.body, { subtree: true, childList: true, characterData: true });
-  const tick = () => { note(); requestAnimationFrame(tick); };
-  tick();
   return true;
 })()`;
-/** The move waited long enough for the View's own words to cross into the app: else a pass would prove nothing. */
-const waitedLong = async (app) => {
-  const held = await app.run(`Math.round(__held)`);
-  assert.ok(held >= 90, `the View stood under the thread's address for ${held}ms of the 150`);
-};
+/** Keeps every toast said from here on (`__toasts`). */
+const TOASTS = `(() => {
+  window.__toasts = [];
+  const note = () => { for (const t of document.querySelectorAll('.u-toast-t')) if (!__toasts.includes(t.textContent.trim())) __toasts.push(t.textContent.trim()); };
+  new MutationObserver(note).observe(document.body, { subtree: true, childList: true, characterData: true });
+  note();
+  return true;
+})()`;
+/** `expression`'s value in the View on screen: its own document, another process than the app's. */
+async function inView(app, expression) {
+  const { targetInfos } = await app.cdp("Target.getTargets", {});
+  const view = targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame")).at(-1);
+  assert.ok(view, `the View's frame: ${J(targetInfos.map((x) => `${x.type} ${x.url}`))}`);
+  const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: view.targetId, flatten: true });
+  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  assert.ok(!r.exceptionDetails, J(r.exceptionDetails)?.slice(0, 600));
+  return r.result.value;
+}
 const VIEW_SHOWN = `(document.querySelector('.vw-stage[data-state=ready] .vw-canvas > iframe') ? "view" : document.querySelector('.vw-stage') ? "loading" : "none")`;
 
 test("a View keeps its route while a thread not held yet loads: it never hears its params emptied", skip, async (t) => {
@@ -381,28 +444,36 @@ test("a View keeps its route while a thread not held yet loads: it never hears i
       prepare: async () => {
         await app.until(`${VIEW_SHOWN} === "view"`, 30_000);
         await new Promise((r) => setTimeout(r, 500));
-        await app.run(slowHub(1500));
+        await app.run(TOASTS);
         await app.run(`__pill.go(${J(view("2"))}, { replace: true })`);
         await app.until(`__toasts.includes("Route heard")`, 10_000);
       },
+      by: "timer",
+      // Asked by the View while it stands under the thread's address: its route is still its own. The first answer comes
+      // after all the app told it before, the second after all it said to that, the bridge keeping both ways in order.
+      during: async () => {
+        for (let i = 0; i < 2; i++) assert.deepEqual(await inView(app, `pill.route.get()`), { tab: "open", n: "2" }, "the View's own route, while held");
+      },
     });
-    await waitedLong(app);
     assert.deepEqual(await app.run(`__toasts`), ["Route heard"], "the View never heard the thread's address as its own route");
   });
 });
 
 test("a View writing its route while a thread not held yet loads never takes the move back", skip, async (t) => {
   await withApp(t, async (app, pid) => {
-    // Written on a clock, so some writes land inside the wait; slow enough to stay under Chrome's limit on replaceState.
+    // Written on a clock, slow enough to stay under Chrome's limit on replaceState; two more are written inside the wait.
     const slug = publishView(app, pid, "freeze-writes", "Freeze writes", `let n = 0; setInterval(() => pill.route.set({ n: String(++n) }), 40); pill.ready();`);
     const seen = await heldAsItWas(app, {
       to: { project: pid, screen: { kind: "view", slug } },
       read: VIEW_SHOWN,
       ok: `((v) => v === "view" && /[?&]n=/.test(location.hash))`,
       project: pid,
-      prepare: () => app.run(slowHub(1500)),
+      by: "timer",
+      // Each answered by the app, the View still drawn: written inside the wait for certain.
+      during: async () => {
+        for (const n of ["held-1", "held-2"]) await inView(app, `pill.route.set({ n: ${J(n)} }).then(() => true)`);
+      },
     });
-    await waitedLong(app);
     const at = seen.findIndex((v) => v.startsWith("at|"));
     assert.ok(!seen.slice(at).some((v) => v.startsWith("before|")), `the address never went back to the View: ${J(seen)}`);
     assert.ok(await app.run(`location.hash.includes("/t/thr_01MZ")`), "and stays the thread's");
@@ -427,26 +498,31 @@ test("the phone's Lineage gives way at once to another thread not held yet, neve
       await app.until(`${read} === "lineage"`, 20_000);
       await new Promise((r) => setTimeout(r, 400));
       const thread = unheld();
-      await app.run(watch(read, thread, 700));
+      await app.run(watch(read, thread));
       await app.run(`__pill.go(${J({ project: pid, screen: { kind: "thread", id: thread } })})`);
       // A phone holds no screen back (RC2): the next one is up in the move's own turn.
-      assert.deepEqual(await app.run(`window.__seen`), ["before|lineage", "at|none"]);
+      assert.deepEqual(await seenBy(app, "at|none"), ["before|lineage", "at|none"]);
     },
     { width: 390, height: 844 },
   );
 });
 
 /**
- * The page's asks for one thread, each held back `ms` on its way to the worker, and what it painted meanwhile. `opens`
- * and `closes`: how often the thread was subscribed to and let go. `seen`: each distinct state, in order: "held" (its
- * address, the screen before it still drawn), then its pane "with" its window or "without", "said" or "blank" as painted.
+ * The page's asks for one thread, each kept back on its way to the worker, and what it painted meanwhile. `inside`: the
+ * ask goes once the screen before was painted under the thread's address, and the wait's 150ms (`WAIT`) is late, so its
+ * window comes inside the wait. Not `inside`: the 150ms ends the wait once that was painted, and the ask goes only once
+ * the thread's pane has taken that screen's place. `opens` and `closes`: how often the thread was subscribed to and let
+ * go. `seen`: each distinct state, in order: "held" (its address, the screen before it still drawn), then its pane "with"
+ * its window or "without", "said" or "blank" as painted. `done`: a second after it was drawn with what is said in it.
  */
-const watchBack = (id, ms) => `(() => {
+const watchBack = (id, inside) => `(() => {
+  __wait.on(${J(id)}, ["timer"]);
   const p = __pill.the();
   const port = p.port;
   const real = (window.__post ??= port.postMessage.bind(port));
-  const log = (window.__back = { opens: 0, closes: 0, seen: [] });
+  const log = (window.__back = { opens: 0, closes: 0, seen: [], done: false });
   const subs = new Set();
+  let kept = [];
   port.postMessage = (m, ...rest) => {
     const made = m.op === "sub" ? [m] : m.op === "subs" ? m.subs : [];
     const gone = m.op === "unsub" ? [m.sub] : m.op === "subs" ? m.unsubs : [];
@@ -454,18 +530,22 @@ const watchBack = (id, ms) => `(() => {
     const mine = made.filter((s) => s.what?.thread === ${J(id)});
     for (const s of mine) subs.add(s.sub);
     log.opens += mine.length;
-    if (mine.length) setTimeout(() => real(m, ...rest), ${ms});
+    if (mine.length && kept) kept.push(() => real(m, ...rest));
     else real(m, ...rest);
   };
-  const until = performance.now() + 1500;
+  const ask = () => { const asks = kept ?? []; kept = null; for (const go of asks) go(); };
+  let drawn = 0;
   const painted = () => {
     if (location.hash.includes(${J(id)})) {
       const said = document.querySelectorAll('.th .msgs > article').length > 0;
       const v = document.querySelector('.main.s10m') ? "held" : !document.querySelector('.th .msgs') ? "none" : (p.thread(${J(id)}) ? "with" : "without") + "/" + (said ? "said" : "blank");
       if (log.seen[log.seen.length - 1] !== v) log.seen.push(v);
+      if (v === "held" && !${inside}) __wait.through("timer");
+      if (v === "held" ? ${inside} : true) ask();
+      if (v === "with/said") drawn ||= performance.now();
     }
-    if (performance.now() < until) requestAnimationFrame(() => setTimeout(painted, 0));
-    else log.done = true;
+    if (!drawn || performance.now() < drawn + 1000) requestAnimationFrame(() => setTimeout(painted, 0));
+    else log.done = __wait.through("timer");
   };
   painted();
   return true;
@@ -474,7 +554,8 @@ const watchBack = (id, ms) => `(() => {
 test("Back to a thread no longer held asks for it once, and never draws it without its window", skip, async (t) => {
   await withApp(t, async (app, pid) => {
     const id = await openSpoken(app, pid);
-    const back = async (ms) => {
+    await app.run(WAIT);
+    const back = async (inside) => {
       await app.run(`__pill.go(${J({ project: pid, screen: { kind: "board" } })})`);
       await app.until(`!!document.querySelector('.main.s10m')`, 15_000);
       // Its pane, kept out of sight for coming back to (shell/keptPanes.ts), let go of, as once six others were opened since.
@@ -485,16 +566,17 @@ test("Back to a thread no longer held asks for it once, and never draws it witho
       for (const other of Array.from({ length: 16 }, unheld)) await app.run(`(__pill.warm(${J(other)}), true)`);
       await app.run(`(__pill.the().kept.threads.flush(), true)`);
       await app.until(`__pill.the().thread(${J(id)}) === undefined`, 10_000);
-      await app.run(watchBack(id, ms));
+      await app.run(watchBack(id, inside));
       await app.run(`(history.back(), true)`);
-      await app.until(`__back.done === true`, 10_000);
-      return app.run(`({ opens: __back.opens, closes: __back.closes, seen: __back.seen })`);
+      const at = `({ opens: __back.opens, closes: __back.closes, seen: __back.seen })`;
+      await app.until(`__back.done === true`, 15_000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(at))}`));
+      return app.run(at);
     };
     // Its window comes inside the wait: the Board stands until it does, then the thread is drawn with it at once.
-    const soon = await back(60);
+    const soon = await back(true);
     assert.deepEqual(soon, { opens: 1, closes: 0, seen: ["held", "with/said"] }, J(soon));
     // Its window comes after the wait: the pane takes over the same ask, never starting it again.
-    const late = await back(400);
+    const late = await back(false);
     assert.deepEqual([late.opens, late.closes, late.seen[0], late.seen.at(-1)], [1, 0, "held", "with/said"], J(late));
   });
 });

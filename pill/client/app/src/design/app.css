@@ -622,6 +622,14 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .pf .clr:hover{background:var(--control-g);color:var(--text)}
 .scr[data-mode=ink] .srw .veil{background:rgba(0,0,0,.58);opacity:1}
 .scr[data-mode=paper] .srw .veil{background:rgba(20,21,18,.28);opacity:1;backdrop-filter:blur(2px)}
+/* A theme whose ground is of the other tone than its mode's name: the page's own scrim, and the boards' shadows
+   (board9c.css, screens.css) by its own shade, never by the mode's (unified.css). */
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] .srw .veil,
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] .srw .veil{background:var(--u-scrim);backdrop-filter:none}
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"],
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.s10h,.s10e),
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"],
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] :is(.s10h,.s10e){--shade:var(--u-shade)}
 .scr .pal:focus-within,.scr .pgh>.pf:focus-within{outline:0}
 :root[data-kbd] .scr .pal:focus-within{outline:2px solid var(--text);outline-offset:2px}
 :root[data-kbd] .scr .pgh>.pf:focus-within{outline:2px solid var(--text);outline-offset:-2px}

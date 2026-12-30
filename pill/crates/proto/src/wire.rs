@@ -358,6 +358,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     TOOL_RUN_SHAPES_FEATURE,
     TOOL_RUN_TEXT_ARGS_FEATURE,
     TOOL_RUN_INPUT_ARGS_FEATURE,
+    TOOL_RUN_TOOL_KEY_FEATURE,
     SESSION_ROTATION_FEATURE,
     FILES_AGENT_READS_FEATURE,
     FILES_AGENT_WRITES_FEATURE,
@@ -447,8 +448,9 @@ pub const JOB_ENV_FEATURE: &str = "job_env";
 /// `tool_run_shapes`: the node reads a `tool_run` call in every shape the
 /// hub runs it in ([`crate::tool_run::unwrap`]: `arguments` for `args`,
 /// prefixed or dotted names, `tool_run` of `tool_run`, a call written into
-/// `name`) but `args` sent as JSON text or under `input`, which
-/// [`TOOL_RUN_TEXT_ARGS_FEATURE`] and [`TOOL_RUN_INPUT_ARGS_FEATURE`] say it
+/// `name`) but `args` sent as JSON text or under `input`, and a tool named
+/// by `tool`, which [`TOOL_RUN_TEXT_ARGS_FEATURE`],
+/// [`TOOL_RUN_INPUT_ARGS_FEATURE`] and [`TOOL_RUN_TOOL_KEY_FEATURE`] say it
 /// reads, so it waits for, sends
 /// again and tells a late answer of the tool the hub runs. A hub holds back,
 /// for a node without it, the shapes that node reads as another call (the
@@ -470,6 +472,12 @@ pub const TOOL_RUN_TEXT_ARGS_FEATURE: &str = "tool_run_text_args";
 /// `input`, and, nested in another `tool_run`, only for a read (that node
 /// could not say a late command may still be done).
 pub const TOOL_RUN_INPUT_ARGS_FEATURE: &str = "tool_run_input_args";
+
+/// `tool_run_tool_key`: the node reads a `tool_run`'s `tool` as its `name`
+/// where it has none ([`crate::tool_run::name_key_in`]), as the hub does. A
+/// node without it takes such a call for a refused one, so the hub runs one
+/// for it only where that does no harm: a read that does not wait long.
+pub const TOOL_RUN_TOOL_KEY_FEATURE: &str = "tool_run_tool_key";
 
 /// The feature that says a node reads [`Steer::only_running`]: see
 /// [`WIRE_FEATURES`].
@@ -3725,6 +3733,12 @@ pub struct VaultSyncPush {
     /// not: custom fields, passkeys, attachments, tags) left as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<crate::vault::ItemField>,
+    /// The urls the hub had of the item at its last sync, by their keyed
+    /// fingerprints: of upstream's, a write-back takes out none but these.
+    /// Absent where none were noted, where the push does not change the item's
+    /// urls (or makes a new one), and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urls_given: Option<std::collections::BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub salt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6592,12 +6606,16 @@ fn harness_settings(parts: &[&str]) -> bool {
 
 /// `path` with the letters a drive takes for others folded in, its case
 /// kept: APFS opens `.baſhrc` (long s) as `.bashrc`, so a name is matched
-/// as the drive reads it. Invisible format characters are dropped.
+/// as the drive reads it. Invisible format characters are dropped, those
+/// HFS+ passes over in a name too (Apple TN1150; what Git's `next_hfs_char`
+/// leaves out): the zero-width ones, the marks and overrides of a text's
+/// direction, and the deprecated ones after them. What it leaves may hold an
+/// empty part or a `.`: [`crate::node_files::normal_path`] takes them out.
 pub fn folded(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
         match c {
-            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}' => {}
+            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{00AD}' => {}
             '\u{017F}' => out.push('s'),
             '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
             '\u{212A}' => out.push('K'),
@@ -6653,16 +6671,15 @@ fn write_path_refused_as(path: &str, thread_root: bool) -> Option<&'static str> 
     // secrets) is that thread's deliverable, not Pill's state: never the
     // folder itself (but as the folder files land in), nor `threads`, nor
     // anything else of `~/.pill`.
-    // The folder itself only where the path as named is a thread's: one
-    // only a folded lookalike makes one (`~/.p\u{200B}ill/...`) is never
-    // let through as the thread's folder.
-    let root_ok = thread_root && crate::node_files::thread_workspace_root(&normal).is_some();
-    let in_thread = |p: &str| crate::node_files::thread_workspace_root(p).is_some_and(|root| root_ok || p.trim_end_matches('/').len() > root.len());
+    // Only where the path as named is a thread's: one only a folded
+    // lookalike makes one (`~/.p\u{200B}ill/...`) is never let through as
+    // the thread's folder, nor is anything inside it.
+    let named_one = crate::node_files::thread_workspace_root(&normal).is_some();
+    let in_thread = |p: &str| named_one && crate::node_files::thread_workspace_root(p).is_some_and(|root| thread_root || p.trim_end_matches('/').len() > root.len());
     // As named, and as a drive that folds letters reads it: a thread's
     // folder is looked for in the folded path too (`<thread>/.ſsh/x` is
     // its `.ssh`, never a deliverable of its).
-    let fold = folded(&normal);
-    if fold != normal {
+    if let Some(fold) = crate::node_files::as_read(&normal).filter(|fold| *fold != normal) {
         if let Some(why) = refused_lower(&fold.to_lowercase(), in_thread(&fold)) {
             return Some(why);
         }
@@ -11630,6 +11647,17 @@ mod tests {
             "/Users/ana/.pill/node/threads/thr_01JD0000000000000000000001/.\u{17F}sh/id_ed25519",
             "/Users/ana/.pill/node/threads/thr_01JD0000000000000000000001/.z\u{17F}hrc",
             "/Users/ana/.pill/node/threads/thr_01JD0000000000000000000001/.a\u{200B}ws/credentials",
+            // Inside a lookalike of a thread's folder: never a thread's file.
+            "~/.p\u{200B}ill/node/threads/thr_01JD0000000000000000000001/out",
+            "/U\u{17F}ers/ana/.pill/node/threads/thr_01JD0000000000000000000001/f.md",
+            "~/.\u{200B}/.pill/node/threads/thr_01JD0000000000000000000001/f.md",
+            "~/.p\u{200E}ill/node/threads/thr_01JD0000000000000000000001/f.md",
+            // A part that is `.`, or nothing, once folded.
+            "/etc/\u{200B}/shadow",
+            "~/.\u{200B}/.pill/hub/record.db",
+            "/w/repo/.git/.\u{200B}/hooks/pre-commit",
+            "/Users/ana/.pill/node/threads/thr_01JD0000000000000000000001/.config/.\u{200B}/gh/hosts.yml",
+            "/Users/ana/.pill/node/threads/thr_01JD0000000000000000000001/\u{200B}",
             // M-c: root's own `bin`.
             "/root/bin/tool",
         ] {
@@ -11658,6 +11686,24 @@ mod tests {
             "/root/project/bin/run.sh",
         ] {
             assert_eq!(write_path_refused(fine), None, "{fine}");
+        }
+    }
+
+    /// What HFS+ passes over in a name is dropped, as `integrations_exec`
+    /// drops it from a run's files; letters a drive takes for others are
+    /// folded; every other is kept.
+    #[test]
+    fn a_name_is_folded_as_a_drive_reads_it() {
+        let ignored = ('\u{200B}'..='\u{200F}').chain('\u{202A}'..='\u{202E}').chain('\u{2060}'..='\u{206F}').chain(['\u{FEFF}', '\u{AD}']);
+        for c in ignored {
+            assert_eq!(folded(&format!("~/.p{c}ill/{c}x{c}")), "~/.pill/x", "U+{:04X}", c as u32);
+        }
+        for (as_named, read) in [("ba\u{17F}hrc", "bashrc"), ("\u{212A}ey", "Key"), ("con\u{FB01}g", "config"), ("stra\u{DF}e", "strasse")] {
+            assert_eq!(folded(as_named), read);
+        }
+        // Beside those ranges, and what no drive passes over: kept.
+        for kept in ["a\u{200A}b", "a\u{2010}b", "a\u{2029}b", "a\u{202F}b", "a\u{2070}b", "caf\u{E9}", "\u{1F600}"] {
+            assert_eq!(folded(kept), kept);
         }
     }
 
@@ -11707,6 +11753,11 @@ mod tests {
             format!("~/.p\u{200B}ill/node/threads/{t}"),
             format!("/Users/ana/.p\u{200B}ill/node/threads/{t}"),
             format!("~/.pill/node/thr\u{200B}eads/{t}"),
+            // Nor what lies inside one.
+            format!("~/.p\u{200B}ill/node/threads/{t}/out"),
+            format!("/U\u{17F}ers/ana/.pill/node/threads/{t}/out"),
+            format!("~/.\u{200B}/.pill/node/threads/{t}/out"),
+            format!("~/.pill/node/threads/{t}/.git/.\u{200B}/hooks"),
             "/srv/work/.bashrc".into(),
             "/srv/repo/.git/hooks".into(),
             "~/.ssh".into(),
@@ -12145,8 +12196,17 @@ mod tests {
         assert!(text.starts_with(r#"{"frame":"vault_sync_batch","#), "{text}");
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), batch);
         assert!(!format!("{batch:?}").contains("upstream-secret"));
-        let push = HubFrame::VaultSyncPush(VaultSyncPush { id: "vq".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::Bitwarden, op: WritebackOp::Upsert, item, base_revision: Some("r1".into()), changed: vec![crate::vault::ItemField::Password], salt: String::new(), credential: None, settings: Default::default() });
+        let push = HubFrame::VaultSyncPush(VaultSyncPush { id: "vq".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::Bitwarden, op: WritebackOp::Upsert, item, base_revision: Some("r1".into()), changed: vec![crate::vault::ItemField::Password], urls_given: None, salt: String::new(), credential: None, settings: Default::default() });
         assert!(!format!("{push:?}").contains("upstream-secret"));
+        // What it had of the item's urls rides along where it was noted; an
+        // older hub's order, with none, still reads.
+        let text = serde_json::to_string(&push).unwrap();
+        assert!(!text.contains("urls_given"), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), push);
+        let HubFrame::VaultSyncPush(mut order) = push else { panic!() };
+        order.urls_given = Some(["0123456789abcdef".to_owned()].into());
+        let given = HubFrame::VaultSyncPush(order);
+        assert_eq!(serde_json::from_str::<HubFrame>(&serde_json::to_string(&given).unwrap()).unwrap(), given);
         let pushed = NodeFrame::VaultSyncPushed(VaultSyncPushed { id: "vq".into(), ok: true, result: Some(PushResult::Applied { external_id: "e1".into(), new_hash: "r2".into(), updated_at: None }), error: None, detail: None });
         let text = serde_json::to_string(&pushed).unwrap();
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), pushed);
@@ -12733,7 +12793,7 @@ mod tests {
     fn a_tools_poll_is_said_only_to_a_node_that_runs_one() {
         use crate::integrations_exec::McpPollRun;
         assert!(WIRE_FEATURES.contains(&INTEGRATION_MCP_TRIGGERS_FEATURE));
-        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Redpill));
+        assert_eq!(crate::features::PRODUCT_FEATURES.iter().find(|f| f.id == INTEGRATION_MCP_TRIGGERS_FEATURE).map(|f| f.stage), Some(crate::features::FeatureStage::Stable));
         let plain: IntegrationTriggerRun = serde_json::from_value(serde_json::json!({
             "run": { "integration_id": "telegram", "profile": "me", "program": "telegram-mcp" },
             "integration_id": "telegram", "profile_id": "me", "trigger_id": "messages.new", "kind": "poll"

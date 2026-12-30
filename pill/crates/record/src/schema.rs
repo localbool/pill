@@ -246,6 +246,16 @@ const THREAD_STARTER_STATE: &str =
 /// with none) is a different expression and keeps its own plan.
 pub(crate) const THREAD_PEER_QUESTIONS: &str = "json_array_length(body, '$.peer_questions')";
 
+/// How many helpers a thread waits on (NULL with none: the list is not
+/// written when empty), indexed: the threads that wait on one are found
+/// without reading every thread, on every tick
+/// (`run::sweep_settled_helpers`). A query writes it exactly so, with `> 0`
+/// after it; a `COALESCE` or an `IFNULL` around it (auto-settle's
+/// candidates and the like, which want the threads with none) is a different
+/// expression and keeps its own plan. Made on an existing record as it is
+/// opened: no new version.
+pub(crate) const THREAD_WAITS_ON_HELPERS: &str = "json_array_length(body, '$.waits_on_helpers')";
+
 /// The thread a thread was started under, then how (`helper` or
 /// `handoff`), indexed together: a thread's children (`run::children_of`,
 /// on every `thread.remove`), its live helpers (`check_ins::HELPER_LIVE`,
@@ -457,7 +467,7 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         // Appended only: an index is known by its place (`_j{n}`), so one
         // put before another would leave a record's own on the wrong
         // expression, refused by `verify` as it opens.
-        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV],
+        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV, THREAD_WAITS_ON_HELPERS],
         RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV],
         RowKind::BoardPost => &[BOARD_TASK_FOR_THREAD],
         RowKind::Run => &[RUN_ROUTINE_STARTED],
@@ -806,19 +816,20 @@ impl Laps {
 
 /// The whole record as this build writes it, on an empty file.
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
-    create_timed(conn, &mut Laps::start())
+    create_timed(conn, &mut Laps::start(), true)
 }
 
 /// [`create`], as every open runs it, its time told apart: the tables and
 /// indexes (`tables`), and Memory's curated tier made or brought in step
-/// (`curated`), which reads every curated row there is.
-pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Result<()> {
+/// (`curated`), which reads every curated row there is unless the record
+/// says it is in step already and `check` does not ask for it anyway.
+pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps, check: bool) -> rusqlite::Result<()> {
     create_first(conn)?;
     create_wiki(conn)?;
     create_assistant(conn)?;
     create_wiki_assets(conn)?;
     laps.lap("tables");
-    ensure_curated(conn)?;
+    ensure_curated(conn, check)?;
     laps.lap("curated");
     create_outward_actions(conn)?;
     create_skills_mcp(conn)?;
@@ -1004,24 +1015,73 @@ pub(crate) fn create_curated(conn: &Connection) -> rusqlite::Result<()> {
 /// the index's alone, with no row to make them again from, so opening a
 /// record never drops them.
 ///
-/// The tier is a derived index, so it never keeps a record from opening:
-/// where its tables are not the shape this build makes
-/// ([`crate::curated::shaped_as_built`]), or bringing them in step fails
-/// in SQL (a damaged FTS table, a trigger an older build left), what that
-/// did is rolled back and the tier is made again from the live rows.
-pub(crate) fn ensure_curated(conn: &Connection) -> rusqlite::Result<()> {
+/// Bringing it in step reads every curated row, so it is left out where the
+/// record says nothing has changed since it was last done
+/// ([`crate::curated::in_step`]), unless `check` asks for it: a schema step
+/// ran on this open, or whoever runs the hub wants it. Whatever is done
+/// here, `curated_state` says so in the same transaction.
+///
+/// The tier is a derived index, so what is wrong with it is put right here,
+/// and as little as can be keeps a record from opening:
+///
+/// - Where looking at it fails in SQL, or a search or a change failed on it
+///   since ([`crate::curated::doubted`]), what a search finds documents by
+///   is made again first ([`crate::curated::mend`]), in a transaction of its
+///   own. Where that fails (a page of the file is damaged, which can be
+///   neither cleared nor dropped), all of it is rolled back and the tier is
+///   brought in step as it is: searches go on failing, the record opens, and
+///   `curated_state` stays `dirty`, so the next open tries again.
+/// - Where its tables are not the shape this build makes
+///   ([`crate::curated::shaped_as_built`]), or bringing them in step fails
+///   (a table of its own gone, a trigger an older build left), what that did
+///   is rolled back and the tier is made again from the live rows. Only
+///   where that fails too is the record not opened: who may be given each
+///   document could not be checked.
+pub(crate) fn ensure_curated(conn: &Connection, check: bool) -> rusqlite::Result<()> {
     let there: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('curated_doc', 'curated_fts')", [], |row| row.get(0))?;
     if there != 2 {
-        return create_curated(conn);
+        return in_savepoint(conn, "curated_create", make_curated);
     }
     if !crate::curated::shaped_as_built(conn)? {
         eprintln!("pill-record: the curated tier's tables are not the shape this build makes: made again from the live rows (what enrichments wrote is let go)");
-        return in_savepoint(conn, "curated_rebuild", create_curated);
+        return in_savepoint(conn, "curated_rebuild", make_curated);
     }
+    if !check {
+        match crate::curated::in_step(conn) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(err) if transient(&err) => return Err(err),
+            Err(err) => eprintln!("pill-record: warning: the curated tier does not read ({err}): checked whole"),
+        }
+    }
+    let doubted = match crate::curated::doubted(conn) {
+        Ok(doubted) => doubted,
+        Err(err) if transient(&err) => return Err(err),
+        Err(_) => true,
+    };
+    // Never inside another transaction, the check's below or a caller's:
+    // where it fails on a damaged page, SQLite takes no write after it, not
+    // even past a rollback to a savepoint, until the whole transaction is
+    // rolled back. An open has none here; a caller's leaves it to the next.
+    let mended = !doubted
+        || conn.is_autocommit()
+            && match in_savepoint(conn, "curated_mend", crate::curated::mend) {
+                Ok(()) => true,
+                Err(err) if transient(&err) => return Err(err),
+                Err(err) => {
+                    eprintln!("pill-record: warning: what Memory's curated index is searched by could not be made again ({err}): left as it is, to be tried again at the next open");
+                    false
+                }
+            };
     // In one transaction where none is open (one commit, not one a
     // write); inside the caller's where one is. A failure is rolled back
     // to here, never half applied.
-    match in_savepoint(conn, "curated_reconcile", crate::curated::reconcile) {
+    let bring_in_step = |conn: &Connection| {
+        crate::curated::make_state(conn)?;
+        crate::curated::reconcile(conn)?;
+        crate::curated::mark_in_step(conn, mended)
+    };
+    match in_savepoint(conn, "curated_reconcile", bring_in_step) {
         Ok(()) => Ok(()),
         // Busy, locked, a full disk, an I/O error: nothing is wrong with
         // the tier, so what enrichments wrote is never let go for it. The
@@ -1032,9 +1092,17 @@ pub(crate) fn ensure_curated(conn: &Connection) -> rusqlite::Result<()> {
         }
         Err(err) => {
             eprintln!("pill-record: warning: the curated tier could not be brought in step ({err}): rolled back, and made again from the live rows (what enrichments wrote is let go)");
-            in_savepoint(conn, "curated_rebuild", create_curated)
+            in_savepoint(conn, "curated_rebuild", make_curated)
         }
     }
+}
+
+/// The curated tier made from the live rows ([`create_curated`]), and said
+/// to be in step with them.
+fn make_curated(conn: &Connection) -> rusqlite::Result<()> {
+    crate::curated::make_state(conn)?;
+    create_curated(conn)?;
+    crate::curated::mark_in_step(conn, true)
 }
 
 /// Whether an error says nothing of the tier itself, only of this moment:
@@ -1046,19 +1114,21 @@ fn transient(err: &rusqlite::Error) -> bool {
 }
 
 /// `step` in a savepoint of its own: released where it succeeds, rolled
-/// back to where it began where it fails. A transaction of its own where
-/// none is open; nested in the caller's where one is.
+/// back to where it began where it, or its release, fails. A transaction of
+/// its own where none is open, rolled back whole and never left open; nested
+/// in the caller's where one is.
 fn in_savepoint(conn: &Connection, name: &str, step: impl FnOnce(&Connection) -> rusqlite::Result<()>) -> rusqlite::Result<()> {
+    let own = conn.is_autocommit();
     conn.execute_batch(&format!("SAVEPOINT {name}"))?;
-    match step(conn) {
-        Ok(()) => conn.execute_batch(&format!("RELEASE {name}")),
-        Err(err) => {
-            if let Err(undo) = conn.execute_batch(&format!("ROLLBACK TO {name}; RELEASE {name}")) {
-                eprintln!("pill-record: the curated tier's step was not rolled back: {undo}");
-            }
-            Err(err)
+    let done = step(conn).and_then(|()| conn.execute_batch(&format!("RELEASE {name}")));
+    // SQLite rolls some failures back whole by itself (a full disk).
+    if done.is_err() && !conn.is_autocommit() {
+        let undo = if own { "ROLLBACK".to_owned() } else { format!("ROLLBACK TO {name}; RELEASE {name}") };
+        if let Err(undo) = conn.execute_batch(&undo) {
+            eprintln!("pill-record: the curated tier's step was not rolled back: {undo}");
         }
     }
+    done
 }
 
 /// The sixth step (schema version 6): the outward actions threads record
@@ -1988,6 +2058,63 @@ mod tests {
         }
     }
 
+    /// The threads that wait on a helper (`run::sweep_settled_helpers`, on
+    /// every tick) are found through the index on how many each waits on,
+    /// never by reading every thread, on a fresh record and on one from
+    /// before the index, opened; with SQLite's statistics too. The reads
+    /// that want the threads with none (auto-settle's candidates) keep the
+    /// plan they had without it.
+    #[test]
+    fn threads_waiting_on_helpers_are_found_through_their_index() {
+        let name = table(RowKind::Thread);
+        let n = json_indexes(RowKind::Thread).iter().position(|e| *e == THREAD_WAITS_ON_HELPERS).expect("an index on the helpers waited on");
+        assert_eq!(n, json_indexes(RowKind::Thread).iter().position(|e| *e == THREAD_PROJECT_REV).unwrap() + 1, "appended after what records have already");
+        let step = format!("SEARCH {name} USING INDEX {name}_j{n} (<expr>>?)");
+        // The same text `ctx::keys` makes.
+        let waiting = format!("SELECT id FROM {name} WHERE gone = 0 AND ({})", crate::reduce::run::THREADS_WAITING_ON_HELPERS);
+        let candidates = format!("SELECT id FROM {name} WHERE gone = 0 AND ({})", crate::reduce::auto_settle::CANDIDATES);
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let mut ddl = String::from("BEGIN;\n");
+        for n in 0..300 {
+            ddl.push_str(&format!("INSERT INTO {name} (id, rev, created_rev, body, state) VALUES ('thr_quiet_{n:03}', {n}, {n}, json_object('title', 'waits_on_helpers'), 'warm');\n"));
+        }
+        for (id, waits, gone) in [("thr_a", "json_array('thr_x')", 0), ("thr_b", "json_array('thr_x', 'thr_y')", 0), ("thr_none", "json_array()", 0), ("thr_removed", "json_array('thr_x')", 1)] {
+            ddl.push_str(&format!("INSERT INTO {name} (id, rev, created_rev, gone, body, state) VALUES ('{id}', 1, 1, {gone}, json_object('waits_on_helpers', {waits}), 'warm');\n"));
+        }
+        ddl.push_str("COMMIT;");
+        conn.execute_batch(&ddl).unwrap();
+        let found = || {
+            let mut ids: Vec<String> = conn.prepare(&waiting).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            ids.sort();
+            ids
+        };
+        let check = |when: &str| {
+            assert_eq!(steps(&conn, &waiting), std::slice::from_ref(&step), "{when}");
+            assert!(full_scans(&conn, &waiting).is_empty(), "{when}");
+            assert_eq!(found(), ["thr_a", "thr_b"], "{when}");
+        };
+        check("a fresh record");
+        let settles = plan(&conn, &candidates);
+
+        // A record from before the index: found by reading every thread until
+        // it is opened, which makes it, at the version it had.
+        let version = |conn: &Connection| conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap();
+        let before = version(&conn);
+        conn.execute_batch(&format!("DROP INDEX {name}_j{n};")).unwrap();
+        assert!(!full_scans(&conn, &waiting).is_empty(), "the premise: a scan without it");
+        assert_eq!(plan(&conn, &candidates), settles, "auto-settle's candidates never read it");
+        verify(&conn).expect_err("the index is missing");
+        create(&conn).unwrap();
+        verify(&conn).unwrap();
+        assert_eq!(version(&conn), before, "no new version");
+        check("a record from before, opened");
+
+        conn.execute_batch("ANALYZE;").unwrap();
+        check("analyzed");
+        assert!(!plan(&conn, &candidates).contains(&format!("{name}_j{n}")), "{candidates}");
+    }
+
     /// Whether a thread put a question to a peer not answered yet
     /// (`run::asks_a_peer`, read every time a hidden check-in ends, ~49 ms a
     /// scan on a live record) and every thread that did (`run::peer_askers`,
@@ -2413,9 +2540,9 @@ mod tests {
         assert!(read.contains(&format!("SEARCH {name}")), "a search, not a scan: {sql}: {read}");
     }
 
-    /// A thread's own Allow once grants (`SqliteStore::integration_grants_of`,
-    /// read as every turn starts for the integrations it may run) are read
-    /// through the index on the thread, never a scan of every thread's.
+    /// A thread's own Allow once grants (`SqliteStore::integration_grants_of`)
+    /// are read through the index on the thread, never a scan of every
+    /// thread's.
     #[test]
     fn a_threads_integration_grants_are_read_through_the_index() {
         let conn = Connection::open_in_memory().unwrap();
@@ -2425,6 +2552,21 @@ mod tests {
         let sql = format!("SELECT body FROM {name} WHERE gone = 0 AND ({})", crate::store::INTEGRATION_GRANTS_OF);
         let read = plan(&conn, &sql);
         assert!(read.contains(&format!("SEARCH {name} USING INDEX {name}_i{n} (thread=?)")), "a search, not a scan: {sql}: {read}");
+    }
+
+    /// A thread's Allow once grants of one integration
+    /// (`SqliteStore::integration_grants_of_in`, read as every turn starts for
+    /// each integration it may run) are read through both columns of that
+    /// index: none of another integration's is.
+    #[test]
+    fn a_threads_grants_of_one_integration_are_read_through_the_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let name = table(RowKind::IntegrationThreadGrant);
+        let n = indexes(RowKind::IntegrationThreadGrant).iter().position(|i| *i == "thread, integration_id").expect("an index on the thread and the integration");
+        let sql = format!("SELECT body FROM {name} WHERE gone = 0 AND ({})", crate::store::INTEGRATION_GRANTS_OF_IN);
+        let read = plan(&conn, &sql);
+        assert!(read.contains(&format!("SEARCH {name} USING INDEX {name}_i{n} (thread=? AND integration_id=?)")), "a search by both: {sql}: {read}");
     }
 
     /// The owed items one thread claims (`SqliteStore::owed_items_claimed_by`,

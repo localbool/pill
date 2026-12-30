@@ -1744,8 +1744,10 @@ html[data-u-at="phone"] .u-sheet.u-sheet-in.ntp-sheet > .u-sheet-b {
     padding: 0;
   }
   .iac-field.vcb-rec > .vcb > .ib.tn.vcb-done.vcb-done {
-    padding: 5px;
-    background-clip: content-box;
+    --u-clear: 5px;
+    box-sizing: border-box;
+    border: 5px solid transparent;
+    background-clip: padding-box;
   }
 }
 /* A message sent while its spoken words are written down: the spoken mark and the word, in the bubble's own ink. All

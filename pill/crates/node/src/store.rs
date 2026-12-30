@@ -4614,6 +4614,16 @@ impl Store {
             .is_some_and(|answered| answered != 0))
     }
 
+    /// Whether a turn this message was to start is still to end, as its row
+    /// says: `false` of a steer, which starts none, and of one never noted.
+    pub fn turn_to_end(&self, thread: &ThreadId, id: &str) -> anyhow::Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE thread = ?1 AND id = ?2 AND steer = 0 AND answered = 0)",
+            params![thread.as_str(), id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether a message whose turn ended may be run again when the hub
     /// asks for it again: only one whose run was refused, or whose turn was
     /// cut or never began. One a turn ran to its end, or that was stopped,
@@ -6208,12 +6218,15 @@ mod tests {
             for id in [&waits, &asked, &ended] {
                 add(id, false, own);
             }
+            assert!(store.turn_to_end(&a.thread, &waits).unwrap());
             assert!(store.cut_unbegun(&a.thread, &waits, own).unwrap());
+            assert!(!store.turn_to_end(&a.thread, &waits).unwrap());
             assert_eq!(says(&waits), (true, true, own.cloned(), String::new()));
             assert!(!store.cut_unbegun(&a.thread, &waits, own).unwrap(), "once");
 
             store.turn_asked_again(&a.thread, &asked, Some(&second)).unwrap();
             assert!(!store.cut_unbegun(&a.thread, &asked, own).unwrap(), "{own:?}: asked for since in another turn");
+            assert!(store.turn_to_end(&a.thread, &asked).unwrap());
             assert_eq!(says(&asked), (false, false, Some(second.clone()), "hi".into()));
 
             store.append(&a.thread, &[], &[], &[], std::slice::from_ref(&ended), "{}").unwrap();
@@ -6222,6 +6235,7 @@ mod tests {
         }
         add("steer", true, None);
         assert!(!store.cut_unbegun(&a.thread, "steer", None).unwrap(), "a steer starts none");
+        assert!(!store.turn_to_end(&a.thread, "steer").unwrap() && !store.turn_to_end(&a.thread, "never noted").unwrap());
         let left: Vec<String> = store.turns_not_ended(&a.thread).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(left, ["asked-0", "asked-1"]);
     }

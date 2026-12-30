@@ -99,6 +99,9 @@ const CHIP_BASELINES = (root) => `(() => {
       // A project named alone (its Hive asked): the words it stands beside are its row's time, on the same line.
       sib ??= line.closest('li')?.querySelector(':scope > .ar > .akr-at');
       if (!sib) { out.push({ skipped: d, text: line.textContent.trim().slice(0, 60) }); continue; }
+      // Words in a row of their own (who asked, in which thread: .ask-from-t): the first of them, as a probe dropped in
+      // that row would be an item on its middle and not a word on its line.
+      while (/flex|grid/.test(getComputedStyle(sib).display) && sib.firstElementChild) sib = sib.firstElementChild;
       host = sib; before = sib.firstChild;
     }
     const a = probe(), b = probe();

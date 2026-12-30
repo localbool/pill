@@ -818,6 +818,7 @@
     "exec_helpers": [
       "trivy"
     ],
+    "argparse_clusters": true,
     "os_support": [
       "macos",
       "linux"

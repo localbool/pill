@@ -556,7 +556,7 @@ test("M3: Back and Cancel from the form return the focus to the Attach a plugin 
 test("P2-1: the shipped form's Attach says Attaching while the hub probes the plugin", () => {
   const attach = source("settings/AttachPlugin.tsx");
   assert.match(attach, /data-busy=\{attaching\(\) \? "" : undefined\}>\s*\{attaching\(\) \? "Attaching" : "Attach"\}/);
-  assert.match(attach, /disabled=\{!current\(\)\?\.ok \|\| attaching\(\)\}/);
+  assert.match(attach, /disabled=\{!ready\(\) \|\| attaching\(\)\}/);
 });
 
 test("P1-1: the catalog's built_in and channels reach each entry; only an unused plugin attached by hand can be removed", () => {

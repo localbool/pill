@@ -65,6 +65,7 @@ fn push(id: &str) -> HubFrame {
         },
         base_revision: None,
         changed: Vec::new(),
+        urls_given: None,
         salt: "abcd".into(),
         credential: Some(CREDENTIAL.into()),
         settings: Default::default(),

@@ -118,9 +118,10 @@ pub(crate) fn check(
     settings: &RoutineSettings,
     gate: &Option<RoutineGate>,
 ) -> R<()> {
-    // Held for a thread, and for one applied as the member on his direct
-    // word (`setting::by_thread`): the thread's walls still hold.
-    let enforce_scope_wall = matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some();
+    // Held for a thread, and for one applied as the member, on their direct
+    // word or on a turn they started (`setting::by_thread`): the thread's
+    // walls still hold.
+    let enforce_scope_wall = answers_a_thread(ctx);
     check_in(ctx, scope, name, reads, when, does, settings, gate, enforce_scope_wall)
 }
 
@@ -506,10 +507,12 @@ fn check_role(ctx: &Ctx, project: Option<&Project>, role: &RoleId, wall: Option<
 ///
 /// A thread's command applied as the member (on his direct word, or on the
 /// turn he started) is answered as the thread is: its refusal goes back to
-/// the thread ([`answers_a_thread`]).
+/// the thread ([`answers_a_thread`]). So is one the owner's assistant thread
+/// said yes to as the member ([`reading_thread`]).
 fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn) -> R<()> {
     let work = super::reach::of_work(ctx, project.map(|p| &p.id))?;
-    let for_thread = answers_a_thread(ctx);
+    // Only what is said, never whether it is refused.
+    let for_thread = reading_thread(ctx).is_some();
     let refuse = |row: RowRef, name: &str| -> R<()> {
         if for_thread {
             return no(Rejected::NotFound { row });
@@ -560,7 +563,31 @@ fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn)
 /// sent it, or one whose command is applied as the member, on his direct
 /// word (`Ctx::directed`) or on the turn he started (`Ctx::in_turn`).
 fn answers_a_thread(ctx: &Ctx) -> bool {
-    matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some() || ctx.in_turn.is_some()
+    answered_thread(ctx).is_some()
+}
+
+/// The thread that reads what this command is refused with, if one does
+/// ([`answers_a_thread`]).
+pub(crate) fn answered_thread<'c>(ctx: &'c Ctx) -> Option<&'c ThreadId> {
+    match (&ctx.actor, &ctx.directed, &ctx.in_turn) {
+        (Actor::Thread { thread }, ..) | (_, Some((thread, _)), _) | (_, _, Some(thread)) => Some(thread),
+        _ => None,
+    }
+}
+
+/// The thread by whose sight a refusal is worded: the one it answers
+/// ([`answered_thread`]), or the owner's assistant thread whose answer to an
+/// ask is taken as the member's ([`Ctx::read_by`]). For words alone: what
+/// the assistant may approve is what the member may, so nothing is refused
+/// for its walls.
+pub(crate) fn reading_thread<'c>(ctx: &'c Ctx) -> Option<&'c ThreadId> {
+    answered_thread(ctx).or(ctx.read_by.as_ref())
+}
+
+/// The sight a refusal is worded by: that of [`reading_thread`] (one that is
+/// gone sees nothing), else every wall, for the member answered directly.
+pub(crate) fn reading_sight(ctx: &Ctx) -> R<super::sight::Sight> {
+    super::sight::Sight::asker(ctx, reading_thread(ctx))
 }
 
 /// Where a program runs, in words.
@@ -1711,9 +1738,10 @@ fn placements_serve(ctx: &Ctx, row: &Routine) -> R<Result<(), String>> {
     integrations_given_now(ctx, row)
 }
 
-/// Why a program may not run where it is pinned, as a thread is told it: the
-/// same for a machine or a place gone, revoked, a provider's sandbox or kept
-/// for other work, naming none and saying no id.
+/// Why a program may not run where it is pinned, as a thread is told it, and
+/// as it is kept where threads read it ([`serves_run`]): the same for a
+/// machine or a place gone, revoked, a provider's sandbox or kept for other
+/// work, naming none and saying no id.
 const PINNED_NOWHERE: &str = "what it is pinned to is not there, or does not serve this routine's work";
 
 /// Whether one program's place serves the routine's work now; the words
@@ -1726,10 +1754,46 @@ fn serves_now(ctx: &Ctx, row: &Routine, runs_on: &RoutineRunsOn) -> R<Result<(),
     };
     match runs_on_serves(ctx, project.as_ref(), runs_on) {
         Ok(()) => Ok(Ok(())),
-        Err(Stop::No(Rejected::NotFound { .. })) if answers_a_thread(ctx) => Ok(Err(PINNED_NOWHERE.to_owned())),
+        Err(Stop::No(Rejected::NotFound { .. })) if reading_thread(ctx).is_some() => Ok(Err(PINNED_NOWHERE.to_owned())),
         Err(Stop::No(refused)) => Ok(Err(refused.to_string())),
         Err(other) => Err(other),
     }
+}
+
+/// [`serves_now`], for what is kept of a run or a watcher: by no name,
+/// whoever set it off ([`PINNED_NOWHERE`]). Every thread that sees the
+/// routine reads its runs, its watcher's state and the ask that it stopped,
+/// and none is told of a machine that no longer serves its work. The member
+/// is told which it is on turning the routine on, and by its settings.
+///
+/// Nor does a place serve it once the machine there is revoked or no machine
+/// of the workspace's (`Node::is_machine`), though its reach still does: the
+/// hub runs nothing there (`pill_hub::routines::place`), and would name the
+/// machine as it said so.
+fn serves_run(ctx: &Ctx, row: &Routine, runs_on: &RoutineRunsOn) -> R<Result<(), &'static str>> {
+    if serves_now(ctx, row, runs_on)?.is_err() {
+        return Ok(Err(PINNED_NOWHERE));
+    }
+    if let RoutineRunsOn::Place { place } = runs_on {
+        if let Some(node) = ctx.get::<Place>(place.as_str())?.and_then(|place| place.node) {
+            if !ctx.get::<Node>(node.as_str())?.is_some_and(|node| node.is_machine()) {
+                return Ok(Err(PINNED_NOWHERE));
+            }
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// What the hub or a node says went wrong with a program, as it is kept
+/// ([`serves_run`]): as said, while where it is pinned serves the routine's
+/// work. Once it does not, `else_said` and [`PINNED_NOWHERE`] alone: the
+/// hub's own words then name the machine or the place.
+fn said_of_program(ctx: &Ctx, row: &Routine, runs_on: Option<&RoutineRunsOn>, said: String, else_said: &str) -> R<String> {
+    let Some(runs_on) = runs_on else { return Ok(said) };
+    Ok(match serves_run(ctx, row, runs_on)? {
+        Ok(()) => said,
+        Err(why) => format!("{else_said}: {why}"),
+    })
 }
 
 /// Whether a change to a routine touches a program it runs: its watcher,
@@ -1760,9 +1824,10 @@ pub(crate) fn create_runs_scripts(a: &RoutineCreate) -> bool {
 }
 
 pub(crate) fn make(ctx: &mut Ctx, a: &RoutineCreate, state: RoutineState) -> R<Routine> {
-    // Held for a thread, and for one applied as the member on his direct
-    // word (`setting::by_thread`): the thread's walls still hold.
-    let enforce_scope_wall = matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some();
+    // Held for a thread, and for one applied as the member, on their direct
+    // word or on a turn they started (`setting::by_thread`): the thread's
+    // walls still hold.
+    let enforce_scope_wall = answers_a_thread(ctx);
     make_in(ctx, a, state, enforce_scope_wall)
 }
 
@@ -4183,7 +4248,12 @@ fn sends_turns(row: &Routine) -> bool {
 /// asks, as a failed run does ([`end_run`]). A turn whose run is not known
 /// (taken before runs were kept with their messages) counts as a run of
 /// its own. A test run's turn counts for nothing.
-pub(crate) fn on_turn_ended(ctx: &mut Ctx, routine: &RoutineId, run: Option<&RunId>, how: HowEnded, reason: Option<&str>) -> R<()> {
+///
+/// Why it failed (`reason`) is kept on the run for every thread that sees the
+/// routine: where the hub could not place `thread`, on a machine or a sandbox
+/// provider the routine's work is no longer told of, by no name
+/// (`targets::turn_untold`).
+pub(crate) fn on_turn_ended(ctx: &mut Ctx, thread: &ThreadId, routine: &RoutineId, run: Option<&RunId>, how: HowEnded, reason: Option<&str>) -> R<()> {
     if how == HowEnded::Interrupted {
         return Ok(());
     }
@@ -4224,8 +4294,12 @@ pub(crate) fn on_turn_ended(ctx: &mut Ctx, routine: &RoutineId, run: Option<&Run
         wake_folded(ctx, &mut row)?;
         return Ok(());
     }
+    let untold = match (reason, ctx.get::<Thread>(thread.as_str())?) {
+        (Some(_), Some(thread)) => super::targets::turn_untold(ctx, &thread)?,
+        _ => None,
+    };
     // Cut as every run's error is: a provider's error may run to pages.
-    let error = match reason.map(str::trim).filter(|r| !r.is_empty()) {
+    let error = match untold.or(reason).map(str::trim).filter(|r| !r.is_empty()) {
         Some(reason) => error_words(&format!("its turn failed: {reason}")),
         None => "its turn failed".to_owned(),
     };
@@ -4387,7 +4461,8 @@ fn failing_ask(ctx: &mut Ctx, row: &Routine, error: Option<&str>) -> R<()> {
 /// A routine turned off for `what` went wrong (`failed 3 runs in a row`,
 /// `its watcher crashed ...`): asked as [`failing_ask`] says.
 fn stopped_ask(ctx: &mut Ctx, row: &Routine, what: &str, error: Option<&str>) -> R<()> {
-    match raise_failing(ctx, row, what, error) {
+    let error = error.map(|error| said_to_readers(ctx, row, error)).transpose()?;
+    match raise_failing(ctx, row, what, error.as_deref()) {
         Ok(()) => Ok(()),
         Err(Stop::No(_)) => {
             let text = format!("{} {what} and was turned off; it could not be asked about where it runs, so turn it on again from Routines when it is fixed.", row.name);
@@ -4399,6 +4474,70 @@ fn stopped_ask(ctx: &mut Ctx, row: &Routine, what: &str, error: Option<&str>) ->
         }
         Err(other) => Err(other),
     }
+}
+
+/// A run's error as an ask or a notice about its routine carries it. Either
+/// is read by every thread that sees the routine's project, another open
+/// project's too, and is kept in one wording for all: a machine, a place or a
+/// sandbox provider not every one of them is told of is said as what it is,
+/// not by its name. The run itself keeps the name, and a read of it tells
+/// each thread what that one may be told (`reads.rs`, `Seer::scrub_run`).
+fn said_to_readers(ctx: &Ctx, row: &Routine, error: &str) -> R<String> {
+    let project = match &row.scope {
+        Scope::Project { project } => Some(project),
+        Scope::Workspace => None,
+    };
+    let viewer = Viewer::work(ctx, project)?;
+    let mut readers = Vec::new();
+    if viewer.sees_unowned(ctx)? {
+        readers.push(super::reach::of_work(ctx, None)?);
+    }
+    for project in ctx.list::<Project>("1", &[])? {
+        if viewer.sees_project(ctx, &project.id)? {
+            readers.push(super::reach::of_work(ctx, Some(&project.id))?);
+        }
+    }
+    let places = ctx.list::<Place>("1", &[])?;
+    let mut hidden: Vec<(String, &str)> = Vec::new();
+    for node in ctx.list::<Node>("1", &[])? {
+        let told = !node.revoked && readers.iter().all(|work| pill_proto::targets::machine_reaches(&[], &places, &node.id, Some(&node), false, work));
+        if !told {
+            hidden.push((node.name, "its machine"));
+        }
+    }
+    for place in places {
+        if !readers.iter().all(|work| work.covers(&place.reach)) {
+            hidden.push((place.name, "its place"));
+        }
+    }
+    for provider in ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|ws| ws.sandbox_providers).unwrap_or_default() {
+        if !readers.iter().all(|work| pill_proto::targets::provider_covers(Some(work), &provider)) {
+            hidden.push((provider.name, "its sandbox provider"));
+        }
+    }
+    // The longest first: one name may be the start of another.
+    hidden.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    Ok(hidden.iter().fold(error.to_owned(), |said, (name, what)| unnamed(&said, name.trim(), what)))
+}
+
+/// `text` with `what` in place of each `name` that stands as words of its
+/// own, not within another.
+fn unnamed(text: &str, name: &str, what: &str) -> String {
+    if name.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let within = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let begun = before.chars().next_back().or_else(|| out.chars().next_back());
+        out.push_str(before);
+        out.push_str(if within(begun) || within(after.chars().next()) { name } else { what });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Where the member's notice about a routine is kept: its project's, or
@@ -4426,7 +4565,9 @@ fn infra_notice_post(ctx: &mut Ctx, row: &Routine, error: Option<&str>) -> R<()>
     let Some(stretch) = &row.infra_failing else {
         return Ok(());
     };
+    let error = error.map(|error| said_to_readers(ctx, row, error)).transpose()?;
     let last = error
+        .as_deref()
         .map(plain_infra_error)
         .filter(|e| !e.is_empty())
         .map(|e| if e.ends_with('.') { format!(" Last error: {e}") } else { format!(" Last error: {e}.") })
@@ -5063,7 +5204,7 @@ fn begin(ctx: &mut Ctx, routine: &RoutineId, asked: bool, trigger: Option<RunTri
             end_run(ctx, &ended(&run, RunResult::Ok, summary, None), None, true)?;
             return Ok(Some(run));
         }
-        if let Err(why) = serves_now(ctx, &row, &gate.runs_on)? {
+        if let Err(why) = serves_run(ctx, &row, &gate.runs_on)? {
             fail_dispatch(ctx, &run, format!("its gate may no longer run there: {why}"))?;
             return Ok(Some(run));
         }
@@ -5087,7 +5228,9 @@ fn ended(run: &RunId, result: RunResult, summary: String, error: Option<String>)
 
 /// A run whose program may not run where it is pinned (a node revoked, a
 /// place or a compartment's reach changed) fails at once, at dispatch:
-/// nothing is asked of the hub.
+/// nothing is asked of the hub. `why` is kept on the run, for every thread
+/// that sees the routine to read: it names no machine and no place
+/// ([`serves_run`]).
 fn fail_dispatch(ctx: &mut Ctx, run: &RunId, why: String) -> R<()> {
     let end = ended(run, RunResult::Failed, String::new(), Some(why.clone()));
     end_run(ctx, &end, Some(RoutineRunOutcome::Error { stage: RoutineErrorStage::Dispatch, message: why }), true)?;
@@ -5120,7 +5263,7 @@ fn proceed(ctx: &mut Ctx, row: &Routine, run: &RunId, test: bool, given: Option<
             end_run(ctx, &ended(run, RunResult::Ok, summary, None), None, true)?;
             return Ok(());
         }
-        if let Err(why) = serves_now(ctx, row, runs_on)? {
+        if let Err(why) = serves_run(ctx, row, runs_on)? {
             return fail_dispatch(ctx, run, format!("its script may no longer run there: {why}"));
         }
         waits_on_hub(ctx, &row.id, RunStage::Script)?;
@@ -5303,7 +5446,8 @@ pub(crate) fn gate_finished(ctx: &mut Ctx, a: &RoutineGateFinished) -> R<Output>
                 abandon(ctx, run, row, &why, RunStage::Gate)?;
                 return Ok(Output::Done);
             }
-            let message = error_words(message);
+            let on = row.gate.as_ref().map(|gate| &gate.runs_on);
+            let message = said_of_program(ctx, &row, on, error_words(message), "its gate may no longer run there")?;
             // Failed for its node's or the hub's sake: nobody is woken for it.
             let woke = if a.infra { None } else { wake_on_error(ctx, &row, &message)? };
             // The hub's own words say "its gate ..." already.
@@ -5425,6 +5569,11 @@ pub(crate) fn script_finished(ctx: &mut Ctx, a: &RoutineScriptFinished) -> R<Out
         None if no_exit && a.infra => "its script failed".to_owned(),
         Some(said) => format!("its script {how}: {said}"),
         None => format!("its script {how}"),
+    };
+    // One that never ran is the hub's to say, not the script's own words.
+    let message = match &row.does {
+        RoutineDoes::Script { runs_on, .. } if no_exit => said_of_program(ctx, &row, Some(runs_on), message, "its script may no longer run there")?,
+        _ => message,
     };
     // Failed for its node's or the hub's sake: nobody is woken for it.
     let woke = if a.infra { None } else { wake_on_error(ctx, &row, &message)? };
@@ -5622,7 +5771,7 @@ pub(crate) fn trigger_event(ctx: &mut Ctx, a: &RoutineTriggerEvent) -> R<Output>
         }
         RoutineWhen::Watch(watch) => {
             not_from_a_routine(ctx, a.cause)?;
-            if let Err(why) = serves_now(ctx, &row, &watch.runs_on)? {
+            if let Err(why) = serves_run(ctx, &row, &watch.runs_on)? {
                 return conflict(format!("its watcher no longer runs where it may: {why}"));
             }
         }
@@ -5828,6 +5977,10 @@ fn cut_stalled_runs(ctx: &mut Ctx) -> R<()> {
     Ok(())
 }
 
+/// What is kept of a watcher whose machine or place no longer serves its
+/// work, before why ([`said_of_program`]).
+const WATCHER_PINNED: &str = "its watcher can never run where it is pinned";
+
 /// The node supervising a routine's watcher says how it stands. A
 /// failure backs off, longer each time; [`WATCH_CRASH_FAILURES`] within
 /// [`WATCH_CRASH_WINDOW_MS`] of the first and it has crashed: the routine
@@ -5843,6 +5996,10 @@ pub(crate) fn watch_state_changed(ctx: &mut Ctx, a: &RoutineWatchStateChanged) -
     if !live && !matches!(a.report, RoutineWatchReport::Stopped { .. }) {
         return conflict(format!("{} is {}: its watcher is not to run", row.name, if row.state == RoutineState::Off { "off" } else { "only proposed" }));
     }
+    let on = match &row.when {
+        RoutineWhen::Watch(watch) => Some(&watch.runs_on),
+        _ => None,
+    };
     let mut health = row.watch.clone().unwrap_or_default();
     let mut crashed: Option<String> = None;
     match &a.report {
@@ -5854,7 +6011,8 @@ pub(crate) fn watch_state_changed(ctx: &mut Ctx, a: &RoutineWatchStateChanged) -
         // stand as they were. A crash stays said until it is turned on.
         RoutineWatchReport::Waiting { node, reason } => {
             if !matches!(health.status, RoutineWatchStatus::Crashed { .. }) {
-                health.status = RoutineWatchStatus::Waiting { node: node.clone(), reason: truncate_utf8(reason.trim(), ROUTINE_ERROR_MAX).0.to_owned() };
+                let reason = said_of_program(ctx, &row, on, truncate_utf8(reason.trim(), ROUTINE_ERROR_MAX).0.to_owned(), WATCHER_PINNED)?;
+                health.status = RoutineWatchStatus::Waiting { node: node.clone(), reason };
             }
         }
         RoutineWatchReport::Stopped { .. } => {
@@ -5866,7 +6024,7 @@ pub(crate) fn watch_state_changed(ctx: &mut Ctx, a: &RoutineWatchStateChanged) -
             }
         }
         RoutineWatchReport::Failed { node, error, parked } => {
-            let error = error_words(error);
+            let error = said_of_program(ctx, &row, on, error_words(error), WATCHER_PINNED)?;
             let fresh = health.first_failure_at.is_none_or(|first| ctx.now - first > WATCH_CRASH_WINDOW_MS);
             if fresh {
                 health.consecutive_failures = 1;
@@ -7036,17 +7194,18 @@ fn read_through(ctx: &Ctx, connection: &ConnectionId) -> R<Vec<Routine>> {
         .collect())
 }
 
-/// The routines that read through a connection, as the actor may be told
-/// them: the member is told each by name; a thread only those whose work it
+/// The routines that read through a connection, as whoever reads the refusal
+/// ([`reading_thread`]) may be told them: the member is told each by name; a
+/// thread, the assistant's answering for him too, only those whose work it
 /// sees, and the rest as a count, so a connection shared with a sealed
 /// compartment never names its routines to a thread outside it.
 fn readers_named(ctx: &Ctx, readers: &[Routine]) -> R<Vec<String>> {
-    let mine = match &ctx.actor {
-        Actor::Thread { thread } => {
+    let mine = match reading_thread(ctx) {
+        Some(thread) => {
             let row: Thread = ctx.need(thread.as_str())?;
             Some(super::reach::reaching(ctx, &row)?)
         }
-        _ => None,
+        None => None,
     };
     let mut names = Vec::new();
     let mut unseen = 0usize;
@@ -8200,6 +8359,48 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// A routine a thread makes as the member, on his direct word or on a
+    /// turn he started, is held to its scope's walls as one it makes itself
+    /// is: it reads through no connection kept for a sealed compartment that
+    /// scope is outside of. The member's own is not, nor one the assistant thread says yes to for him.
+    #[test]
+    fn a_scopes_walls_hold_a_thread_on_a_turn_the_member_started() {
+        use super::super::plain::fleet::{command, Fleet};
+
+        let mut fleet = Fleet::new();
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        let thread = launch.thread().unwrap().clone();
+        let kept = Reach { projects: ProjectReach::Only { projects: vec![fleet.project("Client A")] }, ..Reach::nowhere() };
+        let ledger = fleet.made("connection.make", json!({ "name": "Ledger", "runs_on": { "on": "kind", "kind": "any" }, "reader": "print(1)", "reach": kept }));
+        let args = json!({
+            "scope": { "kind": "project", "project": fleet.project("Launch") }, "name": "Sweep", "reads": { "connection": ledger, "what": "rows" },
+            "when": { "kind": "manual" }, "does": { "kind": "check", "name": "Ledger check" },
+        });
+        let Command::RoutineCreate(a) = command("routine.create", args) else { unreachable!() };
+        let auth = DirectAuth::of(member.member().unwrap().clone(), &thread);
+        for (how, walled) in [("as itself", true), ("on his direct word", true), ("on a turn he started", true), ("the assistant's yes", false), ("the member", false)] {
+            let actor = if how == "as itself" { launch.clone() } else { member.clone() };
+            let out = fleet
+                .store
+                .in_test_ctx(actor, |ctx| {
+                    ctx.directed = (how == "on his direct word").then(|| (thread.clone(), auth.clone()));
+                    ctx.in_turn = (how == "on a turn he started").then(|| thread.clone());
+                    ctx.read_by = (how == "the assistant's yes").then(|| thread.clone());
+                    let refused = |out: R<()>| match out {
+                        Ok(()) => Ok(None),
+                        Err(Stop::No(why)) => Ok(Some(why)),
+                        Err(other) => Err(other),
+                    };
+                    let checked = refused(check(ctx, &a.scope, &a.name, &a.reads, &a.when, &a.does, &a.settings, &a.gate))?;
+                    let made = refused(make(ctx, &a, RoutineState::On).map(drop))?;
+                    Ok((checked, made))
+                })
+                .unwrap();
+            let expected = walled.then(|| Rejected::Invalid { reason: "the connection does not reach this routine's scope".into() });
+            assert_eq!(out, (expected.clone(), expected), "{how}");
+        }
     }
 
     /// Review 1 M1: the reducer holds a sealed connection to `NotFound`

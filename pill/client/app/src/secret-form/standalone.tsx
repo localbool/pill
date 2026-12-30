@@ -56,6 +56,8 @@ const asked = new URLSearchParams(location.search).get("mode");
 const mode: "ink" | "paper" = asked === "paper" || asked === "ink" ? asked : matchMedia("(prefers-color-scheme: light)").matches ? "paper" : "ink";
 const phone = matchMedia("(max-width: 600px)").matches;
 document.documentElement.dataset.mode = mode;
+// Pill Default's grounds alone here: each mode's is its own tone (design/vault.css draws the wordmark by it).
+document.documentElement.dataset.ground = mode;
 document.documentElement.dataset.uAt = phone ? "phone" : "desk";
 document.body.insertAdjacentHTML("afterbegin", sprite);
 installTips();

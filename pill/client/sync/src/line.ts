@@ -25,6 +25,14 @@ export interface LineOptions {
    * the line moved onto it while open (`swap`), rather than dialled it after a drop.
    */
   greet(moved: boolean): Array<ClientFrame | Uint8Array<ArrayBuffer>>;
+  /**
+   * Settles which device the hello on a socket just opened says it is, before the line is open: a promise where that
+   * takes a word with the hub or the browser (`Credentials.authorise`), and null where there is nothing to settle. One
+   * that fails has the line dialled again.
+   */
+  authorise?(ws: WebSocket): Promise<void> | null;
+  /** The hub refused this socket's hello before it was welcomed: whether the device has another way to say who it is. */
+  refused?(ws: WebSocket): boolean;
   /** A frame from the hub, in the order they came. */
   frame(frame: HubFrame, size: { wire: number; json: number; heard: number; readMs: number }): void;
   /** The state of the line changed. `why` says why it closed, if it did. */
@@ -149,8 +157,8 @@ export class Line {
   private saidProtocol = false;
   /** This side is closing the line on purpose (`restart`, `stop`), while it says so. */
   private purposeful = false;
-  readonly opts: Required<Omit<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine" | "rtt">> &
-    Pick<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine" | "rtt">;
+  readonly opts: Required<Omit<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine" | "rtt" | "authorise" | "refused">> &
+    Pick<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine" | "rtt" | "authorise" | "refused">;
 
   constructor(opts: LineOptions) {
     const set = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)) as LineOptions;
@@ -274,8 +282,15 @@ export class Line {
     }, this.opts.dialMost);
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.stopDialTimer();
-      this.opened(ws);
+      const settled = () => {
+        if (this.ws !== ws) return;
+        this.stopDialTimer();
+        this.opened(ws);
+      };
+      // Still a dial until then, and given no longer than one.
+      const settling = this.opts.authorise?.(ws);
+      if (settling) settling.then(settled, (e: unknown) => this.close(ws, e instanceof Error ? e.message : "the device could not be told"));
+      else settled();
     };
     this.wire(ws);
   }
@@ -574,6 +589,12 @@ export class Line {
   /** The hub said goodbye. */
   bye(why: string, reason: string): void {
     if (why === "token") {
+      // Never once welcomed: then the device itself was signed out, however it said who it is.
+      const ws = this.ws;
+      if (ws && this.welcomedAt === 0 && this.opts.refused?.(ws)) {
+        this.redialNow(ws, "the hub did not take this device's proof");
+        return;
+      }
       this.stop(`the device is not paired: ${reason}`);
       this.opts.signedOut?.(reason);
       return;

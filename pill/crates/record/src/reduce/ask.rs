@@ -4210,13 +4210,17 @@ pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (a
 /// `f` run as `member` (the owner's assistant thread answering for him),
 /// so what his answer does (a setting changed, a standing approval, a
 /// proposal made) is his to do; the actor is put back after, whatever `f`
-/// gives. With no member, `f` as the caller.
+/// gives. What it is refused with goes back to that thread, so it is said by
+/// the thread's sight meanwhile ([`Ctx::read_by`]), never by the member's.
+/// With no member, `f` as the caller.
 fn acting_as<T>(ctx: &mut Ctx, member: Option<&MemberId>, f: impl FnOnce(&mut Ctx) -> R<T>) -> R<T> {
     let Some(member) = member else {
         return f(ctx);
     };
     let caller = std::mem::replace(&mut ctx.actor, Actor::Member { member: member.clone() });
+    let reader = std::mem::replace(&mut ctx.read_by, caller.thread().cloned());
     let out = f(ctx);
+    ctx.read_by = reader;
     ctx.actor = caller;
     out
 }

@@ -260,7 +260,7 @@ impl Places {
     }
 
     /// As once the hub that ran the sandboxes is gone.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn lose_sandbox_links_for_tests(&self) {
         self.sandbox_links.lost_for_tests();
     }
@@ -551,7 +551,7 @@ impl Places {
                     SandboxKind::Integrated => {
                         self.sandboxes.integrated_ready(provider.plugin.trim(), credential).await.map_err(Rejected::invalid)?;
                     }
-                    SandboxKind::Custom => self.sandboxes.custom_ready(provider.plugin.trim(), credential).await.map_err(Rejected::invalid)?,
+                    SandboxKind::Custom => self.sandboxes.custom_ready(provider.plugin.trim(), &provider.name, credential).await.map_err(Rejected::invalid)?,
                 }
                 Ok(None)
             }
@@ -562,7 +562,7 @@ impl Places {
                 a.checked = None;
                 let checked = match a.kind {
                     PluginAttachKind::Sandbox => {
-                        let (validation, found) = self.sandboxes.validate(a.path.trim(), a.credential.as_deref()).await;
+                        let (validation, found) = self.sandboxes.validate(a.path.trim(), a.name.as_deref(), a.credential.as_deref()).await;
                         let Some((program, described)) = found.filter(|_| validation.ok) else {
                             return Err(Rejected::invalid(validation.refusal()));
                         };

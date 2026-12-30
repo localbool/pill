@@ -21,7 +21,7 @@ const reset = async (app) => {
 /**
  * Keeps the device's rows from being written until this page goes, as a slow disk would: a transaction on them is held
  * open here, and the worker's saves wait behind it. It only reads: one that writes would hold back the outbox's own
- * writes too, where an engine lets one writer into a database at a time (WebKit). True once it holds.
+ * writes too, where an engine lets one writer into a database at a time. True once it holds.
  */
 const HOLD_ROWS = `(async () => {
   const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith('pill-sync:'));
@@ -30,10 +30,14 @@ const HOLD_ROWS = `(async () => {
   await new Promise((r) => { const again = () => { rows.count('-').onsuccess = again; r(); }; rows.count('-').onsuccess = again; });
   return true;
 })()`;
-/** True once no command waits on the device to be sent again: one left would be drawn over the older row. */
+/**
+ * True once no command waits on the device to be sent again: one left would be drawn over the older row. False after 10 s,
+ * a count still waiting then included: a save of the whole copy, queued behind the held rows, keeps the outbox too.
+ */
 const SENT = `(async () => {
-  const left = () => new Promise((r, no) => { const q = window.__db.transaction('outbox').objectStore('outbox').count(); q.onsuccess = () => r(q.result); q.onerror = () => no(q.error); });
-  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if ((await left()) === 0) return true;
+  const end = Date.now() + 10_000;
+  const left = () => new Promise((r, no) => { const q = window.__db.transaction('outbox').objectStore('outbox').count(); const late = setTimeout(r, end - Date.now(), null); q.onsuccess = () => (clearTimeout(late), r(q.result)); q.onerror = () => (clearTimeout(late), no(q.error)); });
+  for (; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if ((await left()) === 0) return true;
   return false;
 })()`;
 /** A length or a color as the page computes it, on an element made for it inside the app's frame. */

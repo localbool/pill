@@ -1,6 +1,6 @@
 // Where an ask comes from, as a way back to it: its project (`tag`, by its icon), who asked, in which thread (its name
 // opens it), about which task (its title opens it on its outcome). And Open thread, the same way back as a button.
-// Shared by the card, the ask's own screen and the quick view, so every ask opens where it was raised.
+// Shared by the card, the ask's own screen, the quick view and an access request's page, so each opens where it was raised.
 
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -34,13 +34,21 @@ export function To(props: { to: Place; onNear?: () => void; children: JSX.Elemen
         go(props.to);
       }}
     >
-      {props.children}
+      {/* A title of its own language, isolated: it reads its own way and never turns the words around it. */}
+      <bdi>{props.children}</bdi>
     </a>
   );
 }
 
-/** The line under an ask's title: `<who> in <thread>, about <task>`, the thread and the task each opening. */
-export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | null; item?: Row | null; inThread?: boolean; class?: string; tag?: JSX.Element }): JSX.Element {
+/** What the line reads of what was asked: an ask's row as it is, or the few of these an access request has. */
+export type AskedFields = { thread?: unknown; project?: unknown; item?: unknown; title?: unknown; raised?: unknown };
+
+/**
+ * The line under an ask's title: `<who> in <thread>, about <task>`, the thread and the task each opening. The words are
+ * one phrase in their own direction (`.ask-from-t`), so on a right-to-left page they still read in order, after the
+ * project on the page's own start edge.
+ */
+export function AskOrigin(props: { ask: AskedFields; thread?: Row | null; role?: Row | null; item?: Row | null; inThread?: boolean; class?: string; tag?: JSX.Element }): JSX.Element {
   const src = () => sourceThread(props.ask, props.thread);
   const task = () => linkedTask(props.ask, props.item);
   // Who asked: the role of the thread that raised it, or Hive in a project.
@@ -62,38 +70,41 @@ export function AskOrigin(props: { ask: Row; thread?: Row | null; role?: Row | n
       <p class={`${props.class ?? "q"} ask-from${viaPage() ? " ask-from-view" : ""}`}>
         {/* Its project, by its icon and name (Asks v2, slice 4), before who asked. */}
         {props.tag}
-        <Show when={viaPage()}>
-          {(a) => (
-            <Show when={a().view} fallback={<span class="ask-from-v">{viaWords("")}</span>}>
-              {(v) => (
-                <span class="ask-from-v">
-                  {t("inbox.from.viaOpen")}
-                  <To to={viewPlace(v())}>{a().title}</To>
-                  {t("inbox.from.viaShut")}
-                </span>
-              )}
-            </Show>
-          )}
-        </Show>
-        <Show when={!viaPage() && who()}>
-          <span class="ask-from-w">{who()}</span>
-        </Show>
-        <Show when={!viaPage() && o().thread && src()}>
-          {(s) => (
-            <>
-              <span>{who() ? `${nameGap(who(), t("inbox.from.in"))}${t("inbox.from.in")}${nameGap(t("inbox.from.in"), threadName())}` : ""}</span>
-              <To to={{ project: s().project, screen: { kind: "thread", id: s().id } }} onNear={near}>
-                {threadName()}
-              </To>
-            </>
-          )}
-        </Show>
-        <Show when={o().item && o().item!.trim() !== str(props.ask.title).trim()}>
-          <span>{o().who || o().thread || viaPage() ? `${t("inbox.from.about")}${nameGap(t("inbox.from.about"), o().item!)}` : ""}</span>
-          <Show when={task()} fallback={<span class="ask-from-i">{o().item}</span>}>
-            {(t) => <To to={t()}>{o().item}</To>}
+        <span class="ask-from-t" dir="auto">
+          <Show when={viaPage()}>
+            {(a) => (
+              <Show when={a().view} fallback={<span class="ask-from-v">{viaWords("")}</span>}>
+                {(v) => (
+                  <span class="ask-from-v">
+                    {t("inbox.from.viaOpen")}
+                    <To to={viewPlace(v())}>{a().title}</To>
+                    {t("inbox.from.viaShut")}
+                  </span>
+                )}
+              </Show>
+            )}
           </Show>
-        </Show>
+          {/* A role's name is a member's own words too, isolated as a title is, so the app's words alone set the way. */}
+          <Show when={!viaPage() && who()}>
+            <span class="ask-from-w"><bdi>{who()}</bdi></span>
+          </Show>
+          <Show when={!viaPage() && o().thread && src()}>
+            {(s) => (
+              <>
+                <span>{who() ? `${nameGap(who(), t("inbox.from.in"))}${t("inbox.from.in")}${nameGap(t("inbox.from.in"), threadName())}` : ""}</span>
+                <To to={{ project: s().project, screen: { kind: "thread", id: s().id } }} onNear={near}>
+                  {threadName()}
+                </To>
+              </>
+            )}
+          </Show>
+          <Show when={o().item && o().item!.trim() !== str(props.ask.title).trim()}>
+            <span>{o().who || o().thread || viaPage() ? `${t("inbox.from.about")}${nameGap(t("inbox.from.about"), o().item!)}` : ""}</span>
+            <Show when={task()} fallback={<span class="ask-from-i"><bdi>{o().item}</bdi></span>}>
+              {(place) => <To to={place()}>{o().item}</To>}
+            </Show>
+          </Show>
+        </span>
         {/* A Home View's ask is the member's own: no project, no one else sees it. Its own line, in the same element. */}
         <Show when={viaPage() && !str(props.ask.project)}>
           <span class="ask-from-note">{t("inbox.from.homeView")}</span>

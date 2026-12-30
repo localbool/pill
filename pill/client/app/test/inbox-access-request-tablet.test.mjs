@@ -35,7 +35,7 @@ const cmd = (hub, name, args, thread) => {
 };
 const madeId = (out) => out?.result?.output?.row?.id ?? out?.output?.row?.id ?? out?.result?.row?.id ?? out?.row?.id ?? out?.result?.output?.ask?.id ?? out?.output?.ask?.id ?? null;
 
-const WHO = "Hive, in QA 8 · Integration suggest and request cards for the unified Inbox on every tablet";
+const WHO = "Hive in QA 8 · Integration suggest and request cards for the unified Inbox on every tablet";
 const TITLE = "QA 8 asks for GitHub CLI";
 const ANSWER = "Grant to Pill";
 const AGO = "2 h ago";

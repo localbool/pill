@@ -2,7 +2,8 @@
 // frame: it asks for what it draws, and the worker sends it, and sends it
 // again whenever it changes.
 
-import type { OauthCaptureSaid, TerminalEventFrame, TerminalGet, VerificationRequiredFrame } from "./frames.js";
+import type { AuthWay, DeviceAuth } from "./browserKeys.js";
+import type { DeviceKeyKept, OauthCaptureSaid, TerminalEventFrame, TerminalGet, VerificationRequiredFrame } from "./frames.js";
 import type { AnyRow, Expect, ThreadPageBucket, HarnessSignInAction, HarnessUpdatesAction, PageAuthClientAction, PageAuthScope, PageAuthStatus, Json, Piece, Rejected, Row, UsageChange, UsageFilter, UsageGroup, UsageRange, UsageTickFrame, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { LineState } from "./line.js";
 import type { ListSpec } from "./lists.js";
@@ -282,6 +283,10 @@ export type ToWorker =
   | { op: "register_push"; reg: Omit<RegisterPushFrame, "t"> }
   /** This device takes no more pushes: the kept registration is forgotten. */
   | { op: "unregister_push" }
+  /** The public half of this browser's own key, for the hub to keep, with the device's token: answered `device_key_kept`. */
+  | { op: "device_key_add"; public_key: string; token: string }
+  /** How this browser says which device it is from the next line on (`deviceAuth.ts`). */
+  | { op: "auth"; auth: DeviceAuth }
   | { op: "stats"; req: number }
   | { op: "digest"; req: number }
   /**
@@ -474,6 +479,8 @@ export interface Status {
    * said it updates to (empty when it named none). Null otherwise. The line dials back quickly meanwhile.
    */
   updating: { to: string } | null;
+  /** Of the ways this browser says which device it is (`deviceAuth.ts`), those that no longer work; left out where it says its token. */
+  authLost?: AuthWay[];
   /** Which hub this is (`hpk_…`): kept by the page beside the token, and given back to the worker (`hubKey`) so it is pinned from the start. Learned from the first welcome. */
   hubKey?: string | null;
   /** The hub's Ed25519 key, kept and given back the same way (`e2eKey`): what a way to the local network is checked against. */
@@ -562,5 +569,7 @@ export type ToPage =
   | { op: "sidebar_page_auth_changed"; change: PageAuthChange }
   /** A View's Data Contract slot changed (`view_contract_changed`): passed on as it came, kept nowhere. */
   | { op: "view_contract_changed"; change: ViewContractChange }
+  /** The hub kept this browser's key, or why not. */
+  | { op: "device_key_kept"; kept: Omit<DeviceKeyKept, "t"> }
   /** The worker could not start its engine (`worker.ts`): `Pill.start` fails with these words rather than wait. */
   | { op: "boot_error"; message: string };

@@ -93,13 +93,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
-    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
+    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
-    render_secret_config, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigValue,
+    render_secret_config, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_flag_override_argparse, secret_config_spec_check, SecretConfigValue,
     SecretString, GIT_TOKEN_SECRETS, owner_step_code_check, owner_step_code_slot,
 };
 use pill_proto::wire::NodeFrame;
@@ -3216,6 +3216,12 @@ impl Runner {
             if run.normalize_blocked_flags && let Some(rule) = normalized_blocked_flag(&run.blocked_flags, &prefix, manifest_args, argv) {
                 return Err(blocked_flag_reason(rule, "this integration"));
             }
+            // A one-letter blocked flag in a single-dash word's tail after
+            // `=` (`-m=b`, which older `argparse` reads as `-m -b`), where
+            // the run says so: the plugin runner's and the hub's one rule.
+            if run.argparse_clusters && let Some(rule) = argparse_blocked_flag(&run.blocked_flags, &prefix, manifest_args, argv) {
+                return Err(argparse_blocked_flag_reason(rule, "this integration"));
+            }
             if let Some((prefix, _)) = blocked_arg_prefix(&run.blocked_arg_prefixes, argv) {
                 return Err(blocked_arg_prefix_reason(prefix, "This integration"));
             }
@@ -3224,6 +3230,12 @@ impl Runner {
             }
             if let Some(hit) = blocked_flag_value_suffix(&run.blocked_flag_value_suffixes, argv) {
                 return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, "This integration"));
+            }
+            if let Some((rule, substring)) = blocked_flag_value_substring(&run.blocked_flag_value_substrings, &prefix, manifest_args, argv) {
+                return Err(blocked_flag_value_substring_reason(rule, substring, "This integration"));
+            }
+            if let Some(rule) = flag_value_off_hosts(&run.flag_value_hosts, &prefix, manifest_args, argv) {
+                return Err(flag_value_off_hosts_reason(rule, "This integration"));
             }
             if run.block_dotted_flags && dotted_flag(argv).is_some() {
                 return Err(dotted_flag_reason("This integration"));
@@ -3241,6 +3253,9 @@ impl Runner {
             if !owner_step && run.normalize_blocked_flags && let Some(rule) = secret_config_flag_override_normalized(config, &prefix, &run.fixed_args, argv) {
                 return Err(blocked_flag_reason(&rule, "this integration"));
             }
+            if !owner_step && run.argparse_clusters && let Some(rule) = secret_config_flag_override_argparse(config, &prefix, &run.fixed_args, argv) {
+                return Err(argparse_blocked_flag_reason(&rule, "this integration"));
+            }
             // Nor the words the hub sent with it, whoever sent them: the
             // profile's flags, the manifest's own arguments and a bound
             // argument never name the file's flag (the tool would keep the
@@ -3248,9 +3263,12 @@ impl Runner {
             // owner's step's words are the manifest's too (`test_args`,
             // `login_args`), read apart from the others: after a bound flag
             // with no value beside it, the first would read as its value.
-            // Each by another spelling too, where the run folds its flags.
+            // Each by another spelling too, where the run folds its flags,
+            // and after `=` where it reads older `argparse` clusters.
             let passes = |fixed: &[String], manifest: &[String], words: &[String]| {
-                secret_config_flag_override(config, fixed, manifest, words).is_some() || (run.normalize_blocked_flags && secret_config_flag_override_normalized(config, fixed, manifest, words).is_some())
+                secret_config_flag_override(config, fixed, manifest, words).is_some()
+                    || (run.normalize_blocked_flags && secret_config_flag_override_normalized(config, fixed, manifest, words).is_some())
+                    || (run.argparse_clusters && secret_config_flag_override_argparse(config, fixed, manifest, words).is_some())
             };
             let sent: Vec<String> = prefix.iter().chain(&run.fixed_args).chain(run.arg_bindings.iter().map(|binding| &binding.flag)).cloned().collect();
             if passes(&[], &[], &sent) || (owner_step && passes(&prefix, &run.fixed_args, argv)) {
@@ -12102,6 +12120,42 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The node holds a flag's value to the run's own rules whoever sent it,
+    /// on this machine's own calls and proxied ones.
+    #[tokio::test]
+    async fn a_callers_flag_value_is_refused_on_the_node() {
+        use pill_proto::integrations_exec::{BlockedFlagValueSubstringRule, FlagValueHostRule};
+        let words = |argv: &[&str]| argv.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let dir = scratch("flagvaluesubstring");
+        let runner = runner(&dir, "az", "#!/bin/sh\ntouch \"$TMPDIR/ran\"\necho \"ran $*\"\n");
+        let mut run = spec("az", &["user", "show"]);
+        run.blocked_flag_value_substrings = vec![
+            BlockedFlagValueSubstringRule { subcommand: Some(words(&["user", "show"])), flag: Some("--id".into()), abbrev_from: Some("--i".into()), substrings: words(&["/", "%"]) },
+            BlockedFlagValueSubstringRule { subcommand: Some(words(&["image"])), flag: None, abbrev_from: None, substrings: words(&[".example.io"]) },
+        ];
+        run.flag_value_hosts = vec![FlagValueHostRule { subcommand: Some(words(&["secret"])), flag: "--id".into(), abbrev_from: None, hosts: words(&["*.vault.example.net"]) }];
+        for (argv, says) in [
+            (&["user", "show", "--id", "../secret"][..], "value holding `/`"),
+            (&["user", "show", "--i=..%2fsecret"], "value holding `%`"),
+            (&["--", "user", "show", "--id", "ok", "x/secret"], "value holding `/`"),
+            (&["image", "show", "secret.example.io/r"], "argument holding `.example.io`"),
+            (&["secret", "show", "--id", "https://evil.example/secret"], "only when it is an https:// address at `*.vault.example.net`"),
+        ] {
+            let mut call = run.clone();
+            call.argv = words(argv);
+            let reason = refusal(&runner, call.clone()).await;
+            assert!(reason.contains(says), "{argv:?}: {reason}");
+            assert!(!reason.contains("evil") && !reason.contains("../"), "the value itself is never said: {reason}");
+            call.proxied = true;
+            assert!(refusal(&runner, call).await.contains(says), "{argv:?}, proxied");
+        }
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
+        let mut fine = run.clone();
+        fine.argv = words(&["secret", "show", "--id", "https://a.vault.example.net/secrets/s"]);
+        assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran secret show --id https://a.vault.example.net/secrets/s");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn a_callers_value_prefix_is_refused_on_the_node_and_the_hosts_own_step_runs() {
         let dir = scratch("argprefix");
@@ -12253,6 +12307,61 @@ esac
         // The host's own step is held to no blocked list.
         match runner.answer(IntegrationOp::OwnerStep { run: run.clone(), step: pill_proto::integrations_exec::OwnerStep::Probe, timeout_ms: 5_000, code: None }).await {
             IntegrationResult::Ran(out) => assert_eq!(out.stdout.trim(), "ran run req.bru --allowNet"),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`: a run that reads older `argparse`
+    /// clusters (`argparse_clusters`) refuses a one-letter blocked flag in
+    /// a caller's single-dash word after `=` on the node too (`-m=b` is
+    /// `-m -b` on CPython before 3.11.9 and 3.12.0-3.12.2), on this
+    /// machine's own calls and proxied ones, before anything starts; a run
+    /// that does not say so, a double-dash value and the host's own step run.
+    #[tokio::test]
+    async fn a_callers_blocked_short_flag_after_an_equals_sign_is_refused_on_the_node_where_the_run_reads_argparse_clusters() {
+        use pill_proto::integrations_exec::BlockedFlagRule;
+        let dir = scratch("argparse");
+        let runner = runner(&dir, "citeurl", "#!/bin/sh\ntouch \"$TMPDIR/ran\"\necho \"ran $*\"\n");
+        let mut run = spec("citeurl", &["process", "-m=b"]);
+        run.blocked_flags = vec![BlockedFlagRule { subcommand: None, flag: "-b".into() }, BlockedFlagRule { subcommand: Some(vec!["process".into()]), flag: "-o".into() }];
+        run.argparse_clusters = true;
+        let refused: &[(&[&str], &str)] = &[
+            (&["process", "-m=b"], "-b"),
+            (&["lookup", "-s=b", "347 U.S. 483"], "-b"),
+            (&["process", "-m=ox"], "-o"),
+            (&["process", "-rm=nb"], "-b"),
+            (&["process", "--", "-m=b"], "-b"),
+            (&["process", "-mb"], "-b"),
+        ];
+        for (argv, flag) in refused {
+            let mut call = run.clone();
+            call.argv = argv.iter().map(|w| (*w).to_owned()).collect();
+            // A refusal after `=` says how to pass a value instead (Step 3
+            // P2-2); the cluster rule's (`-mb`) is as it was.
+            let after_equals = argv.iter().any(|w| w.contains('='));
+            let why = refusal(&runner, call.clone()).await;
+            assert!(why.contains(&format!("the flag `{flag}` is blocked")), "{argv:?}: {why}");
+            assert_eq!(why.contains("as its own word (`-c value`)"), after_equals, "{argv:?}: {why}");
+            call.proxied = true;
+            let why = refusal(&runner, call).await;
+            assert!(why.contains(&format!("the flag `{flag}` is blocked")), "{argv:?}, proxied: {why}");
+            assert_eq!(why.contains("as its own word (`-c value`)"), after_equals, "{argv:?}, proxied: {why}");
+        }
+        assert!(!runner.profile_dir("example", "work").unwrap().join("tmp/ran").exists(), "nothing ran");
+        // Scoped as the exact rule is; a double-dash value and other letters run.
+        for argv in [&["lookup", "-m=ox"][..], &["process", "--mode=b"], &["process", "-m=x"], &["process", "-m", "b"], &["process", "-m=B"]] {
+            let mut call = run.clone();
+            call.argv = argv.iter().map(|w| (*w).to_owned()).collect();
+            assert_eq!(ran(&runner, call).await.stdout.trim(), format!("ran {}", argv.join(" ")), "{argv:?}");
+        }
+        let mut off = run.clone();
+        off.argparse_clusters = false;
+        off.argv = vec!["process".into(), "-m=b".into()];
+        assert_eq!(ran(&runner, off).await.stdout.trim(), "ran process -m=b", "only where the run says");
+        // The host's own step is held to no blocked list.
+        match runner.answer(IntegrationOp::OwnerStep { run: run.clone(), step: pill_proto::integrations_exec::OwnerStep::Probe, timeout_ms: 5_000, code: None }).await {
+            IntegrationResult::Ran(out) => assert_eq!(out.stdout.trim(), "ran process -m=b"),
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -12995,6 +13104,17 @@ esac
         run.secret_config_file.as_mut().unwrap().flag = "-c".into();
         run.normalize_blocked_flags = true;
         assert!(refusal(&runner, run).await.contains("the flag `-c` is blocked"));
+        // A one-letter flag in a single-dash word's tail after `=`
+        // (`-v=c x` is `-v -c x` to older `argparse`), where the run reads
+        // such clusters (`itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`).
+        let mut run = contabo_run("cntb", &["get", "-v=c", "x"], SecretConfigFormat::Yaml);
+        run.secret_config_file.as_mut().unwrap().flag = "-c".into();
+        run.argparse_clusters = true;
+        let why = refusal(&runner, run.clone()).await;
+        assert!(why.contains("the flag `-c` is blocked") && why.contains("as its own word"), "{why}");
+        run.proxied = true;
+        let why = refusal(&runner, run).await;
+        assert!(why.contains("the flag `-c` is blocked") && why.contains("as its own word"), "proxied: {why}");
         // Left off, the exact name alone.
         let out = ran(&runner, contabo_run("cntb", &["get", "instances", "--con_fig", "x"], SecretConfigFormat::Yaml)).await;
         assert!(out.stdout.contains("get instances --con_fig x"), "{}", out.stdout);
@@ -13069,6 +13189,20 @@ esac
                 other => panic!("an owner's step is refused too: {other:?}"),
             }
             assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).map(|dir| dir.count()).unwrap_or(0), 0, "no file made");
+        }
+        // A one-letter one after `=` too (`-v=c`), where the run reads older
+        // `argparse` clusters; left off, it is a value.
+        let mut tail = base.clone();
+        tail.secret_config_file.as_mut().unwrap().flag = "-c".into();
+        tail.fixed_args = vec!["-v=c".into()];
+        let out = ran(&runner, tail.clone()).await;
+        assert!(out.stdout.contains("-v=c get instances"), "{}", out.stdout);
+        tail.argparse_clusters = true;
+        let said = refusal(&runner, tail.clone()).await;
+        assert!(said.contains("pass `-c`, the flag its config file is given with"), "{said}");
+        match runner.answer(IntegrationOp::OwnerStep { run: tail, step: OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains("the flag its config file is given with"), "{reason}"),
+            other => panic!("an owner's step is refused too: {other:?}"),
         }
         // A longer flag of its own is not the file's.
         let mut other = base.clone();

@@ -74,6 +74,10 @@ const TECH: &[&str] = &[
 /// What stands before `:x@host` that is no user name.
 const NO_USER: &[&str] = &["mailto", "cc", "bcc", "to", "from", "email", "mail", "by", "http", "https"];
 
+/// Every table of words a login is told by, for [`super::fingerprint`]: a
+/// table added above goes here too.
+pub(super) const WORDS: &[&[&str]] = &[ACCOUNTS, USERS, NO_VALUE, PASSES, TURNS, WHOSE, HOST_ENDS, TECH, NO_USER];
+
 /// Whether `lower` (a text in lower case) may hold a login.
 pub(super) fn could_hold(lower: &str) -> bool {
     // An account of two letters only as a word of its own (`pi`, in `api`).

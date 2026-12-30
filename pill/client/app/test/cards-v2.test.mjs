@@ -99,7 +99,12 @@ test("a unit the words end with is said once, after a scale or a leading sign to
     ["42kg", "kg", "42kg"],
     ["98.6 °F", "°F", "98.6 °F"],
     ["about 12%", "%", "about 12%"],
+    // No spaces in Chinese or Japanese, nor before a Korean counter.
     ["120\u4e07\u4eba", "\u4eba", "120\u4e07\u4eba"],
+    ["120\u4e07\u30c9\u30eb", "\u30c9\u30eb", "120\u4e07\u30c9\u30eb"],
+    ["120\u4e07\u3064", "\u3064", "120\u4e07\u3064"],
+    ["120\ub9cc\uba85", "\uba85", "120\ub9cc\uba85"],
+    ["120\u4e07", "\u30c9\u30eb", "120\u4e07 \u30c9\u30eb"],
     // Not that unit, or only the end of another word or number.
     ["1.2M", "people", "1.2M people"],
     ["5 km", "m", "5 km m"],
@@ -136,6 +141,20 @@ test("a scale in a figure's words is each of its points' too, where they are wri
   assert.deepEqual(under("-$4.2M", [-3.1, -4.2], { currency: "USD" }), ["\u2212$3.1M", "\u2212$4.2M"]);
   assert.deepEqual(under("AED 1.2M", [0.8, 1.2], { currency: "AED" }), ["AED 0.8M", "AED 1.2M"]);
   assert.deepEqual(under("1.2M", [0.8, 1.2], { unit: "people" }), ["0.8M people", "1.2M people"]);
+  // Its unit may end the words: the scale is what is before it, and the unit is said once.
+  for (const [words, unit, is, currency] of [
+    ["1.2M people", "people", ["0.8M people", "1.2M people"]],
+    ["1.2M+ people", "people", ["0.8M people", "1.2M people"]],
+    ["1.2k/s", "/s", ["0.8k /s", "1.2k /s"]],
+    ["$1.2M/h", "/h", ["$0.8M /h", "$1.2M /h"]],
+    ["$1.2M/h", "/h", ["$0.8M /h", "$1.2M /h"], "USD"],
+    ["1.2\u4e07\u4eba", "\u4eba", ["0.8\u4e07 \u4eba", "1.2\u4e07 \u4eba"]],
+    ["1.2\u4e07\u30c9\u30eb", "\u30c9\u30eb", ["0.8\u4e07 \u30c9\u30eb", "1.2\u4e07 \u30c9\u30eb"]],
+    ["1.2\ub9cc\uba85", "\uba85", ["0.8\ub9cc \uba85", "1.2\ub9cc \uba85"]],
+    ["$1.2/h", "/h", ["$0.80 /h", "$1.20 /h"], "USD"],
+  ]) assert.deepEqual(under(words, [0.8, 1.2], { unit, currency }), is, `${words} in ${unit}`);
+  assert.deepEqual(under("1.2M people", [800_000, 1_200_000], { unit: "people" }), ["800,000 people", "1,200,000 people"], "points in full");
+  assert.deepEqual(under("3rd place", [5, 3], { unit: "place" }), ["5 place", "3 place"], "a place is no scale");
   // Else as sent.
   assert.deepEqual(under("1.2M", [800_000, 1_200_000], { currency: "AED" }), ["AED 800,000", "AED 1,200,000"], "points in full");
   assert.deepEqual(under("1.2M", [0.8, 0.9], { currency: "AED" }), ["AED 0.80", "AED 0.90"], "not its last point");
@@ -361,6 +380,56 @@ test("plain dates that end on a live point are those dates still; the live one a
     process.env.TZ = "Europe/London";
     const march = [27, 28, 29].map((d) => new Date(2027, 2, d).getTime());
     assert.deepEqual(say(march), ["27 Mar", "28 Mar", "29 Mar"]);
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+});
+
+test("a live last point never reads a day before the one ahead of it: then it has that one's date, and no hour", () => {
+  const was = process.env.TZ;
+  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)));
+  const dec = (d, h = 0) => Date.UTC(2026, 11, d, h);
+  const days = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => dec(from + i));
+  try {
+    // 21:00 on 23 Dec in New York, where today's point in UTC is there already.
+    process.env.TZ = "America/New_York";
+    const short = [...days(22, 24), dec(24, 2)];
+    for (const end of [false, true]) assert.deepEqual(say(short, end), ["22 Dec", "23 Dec", "24 Dec", "24 Dec"]);
+    assert.deepEqual(say(short.map((x) => x / 1000)), ["22 Dec", "23 Dec", "24 Dec", "24 Dec"], "in seconds");
+    const long = [...days(11, 24), dec(24, 2)];
+    assert.deepEqual(say(long).slice(-3), ["23 Dec", "24 Dec", "24 Dec"]);
+    assert.deepEqual([say(long, true)[0], say(long, true).at(-1)], ["11 Dec", "24 Dec"], "and under the plot");
+    // 21:00 on 31 Dec, on a line of months.
+    const months = [...Array.from({ length: 25 }, (_, i) => Date.UTC(2025, i, 1)), Date.UTC(2027, 0, 1, 2)];
+    assert.deepEqual(say(months).slice(-3), ["Dec 2026", "Jan 2027", "Jan 2027"]);
+    // No point for today yet: the live one is on the day ahead of it, and says its hour.
+    assert.deepEqual(say([...days(21, 23), dec(24, 2)]), ["21 Dec", "22 Dec", "23 Dec", "23 Dec, 21:00"]);
+    // East of UTC its day here is never the earlier.
+    process.env.TZ = "Asia/Dubai";
+    assert.deepEqual(say(short), ["22 Dec", "23 Dec", "24 Dec", "24 Dec, 06:00"]);
+    assert.deepEqual(say(long).slice(-2), ["24 Dec", "24 Dec"]);
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
+});
+
+test("points at one time of day here are its own dates over a change of the clocks, though all but the last are midnight UTC", () => {
+  const was = process.env.TZ;
+  const say = (ats, end = false) => ats.map((at) => W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)));
+  const both = (ats) => [say(ats), say(ats, true)];
+  try {
+    process.env.TZ = "America/New_York";
+    // 20:00 in summer time is midnight UTC, and 19:00 in winter time.
+    const autumn = [29, 30, 31, 32].map((d) => new Date(2026, 9, d, 20).getTime());
+    assert.deepEqual(autumn.map((x) => new Date(x).getUTCHours()), [0, 0, 0, 1], "the clocks change before the last");
+    const spring = [11, 12, 13, 14].map((d) => new Date(2027, 2, d, 19).getTime());
+    assert.deepEqual(spring.map((x) => new Date(x).getUTCHours()), [0, 0, 0, 23], "and in spring");
+    for (const [ats, is] of [[autumn, ["29 Oct", "30 Oct", "31 Oct", "1 Nov"]], [spring, ["11 Mar", "12 Mar", "13 Mar", "14 Mar"]]]) assert.deepEqual(both(ats), [is, is]);
+    // At any other minute the last is live, and the rest are plain dates.
+    const live = [...autumn.slice(0, -1), autumn.at(-1) + 20 * 60_000];
+    assert.deepEqual(say(live), ["30 Oct", "31 Oct", "1 Nov", "1 Nov, 20:20"]);
   } finally {
     if (was === undefined) delete process.env.TZ;
     else process.env.TZ = was;

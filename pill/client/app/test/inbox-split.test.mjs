@@ -131,8 +131,8 @@ test("what is opened from the Inbox stands beside its list, from 1240; from a th
     assert.equal(alone.way, "Plan the move");
 
     // A narrower window: the open one takes the list's place, as before.
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 900, deviceScaleFactor: 0, mobile: false });
-    await app.until(`innerWidth === 1200 && !matchMedia('(min-width: 1240px)').matches`, 5_000);
+    // Past the frames the app hears of its new width in: a row pressed before then opens beside the list.
+    await size(app, 1200, 900);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
     await app.until(`!!${ROW(boxes)}`, 10_000);
     await app.run(`${FACE(boxes)}.click()`);
@@ -150,6 +150,8 @@ const size = async (app, width, height) => {
   await app.until(`innerWidth === ${width} && innerHeight === ${height}`, 5_000);
   await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
 };
+/** Past `n` frames, however long the machine takes to draw them. */
+const drawn = (app, n) => app.run(`new Promise((r) => { let n = ${n}; const f = () => (n-- ? requestAnimationFrame(f) : r(true)); f(); })`);
 const LIST = `document.querySelector('.main.akn')`;
 /** Made narrower: what was open beside the list has the page, no Close, its trail's Inbox the way up. */
 const ALONE = (id) => `(!!${VIEW(id)} && !${VIEW(id)}.querySelector('.akv-x') && !!${LIST}?.hidden && ${WAY(id)}?.textContent.trim() === 'Inbox')`;
@@ -266,7 +268,7 @@ test("the last ask answered while the list is kept out of sight: the list comes 
     await app.until(`document.querySelectorAll('.main.akn li.akno').length === 14`, 10_000);
     await app.run(`${FACE(ask)}.click()`);
     await app.until(`!!${VIEW(ask)}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);
-    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    await drawn(app, 6);
     const middle = `(() => { const s = ${SCROLLER}; s.scrollTop = Math.round((s.scrollHeight - s.clientHeight) / 2); return s.scrollTop; })()`;
     const before = await app.run(middle);
     assert.ok(before > 100, `the list beside the ask scrolls: ${before}`);
@@ -275,28 +277,44 @@ test("the last ask answered while the list is kept out of sight: the list comes 
 
     const send = `[...${VIEW(ask)}.querySelectorAll('button.pri')].find((b) => b.textContent.trim() === 'Send')`;
     await app.until(`!!${send} && !${send}.disabled`, 10_000);
-    await app.run(`${send}.click()`);
     const CLEAR = `document.querySelector('.main.akn .aclr')`;
+    // Where All clear stood in each frame drawn with it, as the browser measured it after that frame's last layout: read by a
+    // script it may stand elsewhere until the first, as the list finds its width only then. Watched anew in each frame: one
+    // watch says nothing of what comes on out of view and stays there.
+    await app.run(`(() => {
+      const seen = window.__clear = [];
+      const each = () => {
+        const c = ${CLEAR};
+        if (c) new IntersectionObserver((es, io) => { io.disconnect(); for (const { boundingClientRect: r } of es) if (r.height > 0) seen.push([Math.round(r.top), Math.round(r.bottom)]); }).observe(c);
+        requestAnimationFrame(each);
+      };
+      each();
+      return true;
+    })()`);
+    await app.run(`${send}.click()`);
     await app.until(`!document.querySelector('.main.akv') && ${LIST}?.getClientRects().length > 0 && !!${CLEAR} && !${ROW(ask)}`, 15_000);
-    // Past the frames a list is still put back in.
-    await app.run(`new Promise((r) => setTimeout(r, 400))`);
+    // Past the frames a list is still put back in, counted as they are drawn: on a busy machine none may be for a while.
+    await drawn(app, 10);
     const at = await app.run(`(() => { const s = ${SCROLLER}, c = ${CLEAR}.getBoundingClientRect(); return { top: s?.scrollTop ?? null, more: s ? s.scrollHeight - s.clientHeight : 0, clear: [Math.round(c.top), Math.round(c.bottom)], high: innerHeight }; })()`);
     assert.ok(at.more > 100, `still long enough to be scrolled past it: ${J(at)}`);
     assert.ok(at.top > 0 && at.clear[0] >= 0 && Math.abs(at.clear[1] - at.high) <= 2, `under its notices, All clear in view and no further: ${J(at)}`);
+    const seen = await app.run(`window.__clear`);
+    assert.ok(seen.length >= 6, `seen in the frames drawn: ${J(seen)}`);
+    assert.ok(seen.every(([top, bottom]) => top >= 0 && bottom <= at.high + 2), `never drawn out of view first: ${J(seen)}`);
     await shot(app, "split-cleared-narrow");
 
     // Seen once, it moves the list no more: hidden and back, the list is where it was scrolled since.
     await size(app, 1440, 520);
     await app.run(`${FACE(notes[7])}.click()`);
     await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x') && !!${SCROLLER}`, 15_000);
-    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    await drawn(app, 6);
     const since = await app.run(middle);
     assert.ok(since > 100 && (await app.run(`!!${CLEAR}`)), `scrolled, All clear still said: ${since}`);
     await size(app, 1200, 520);
     await app.until(ALONE(notes[7]), 5_000);
     await size(app, 1440, 520);
     await app.until(`!!${VIEW(notes[7])}?.querySelector('.akv-x')`, 5_000);
-    await app.run(`new Promise((r) => setTimeout(r, 300))`);
+    await drawn(app, 6);
     const back = await app.run(`${SCROLLER}?.scrollTop ?? 0`);
     assert.ok(Math.abs(back - since) <= 2, `as it was left (${since}): ${back}`);
   } finally {
@@ -364,8 +382,8 @@ test("a notice beside the list: J and K step to the next and the one before, one
     await app.run(`new Promise((r) => setTimeout(r, 300))`);
     assert.equal(await app.run(drawn(seen[6])), true, "J on the last stays on it");
     assert.equal(await stepTo("k", seen[6]), seen[5]);
-    // Typed in the comment: a letter, never a step.
-    await app.run(`[...${VIEW(seen[5])}.querySelectorAll('.akn-actions button')].find((b) => /Comment/.test(b.textContent + (b.getAttribute('aria-label') ?? ''))).click()`);
+    // Typed in the reply: a letter, never a step.
+    await app.run(`${VIEW(seen[5])}.querySelector('.akn-foot .nc-line textarea').focus()`);
     await app.until(`document.activeElement?.matches?.('textarea, [contenteditable="true"]')`, 5_000);
     await press(app, "j");
     await press(app, "k");
@@ -405,7 +423,7 @@ test("a notice stepped to on a slow line has the keyboard at once, and its files
     await app.until(`!${VIEW(first)} && !!${VIEW(second)}?.querySelector('.akn-actions') && window.__files.begun > 0`, 10_000);
     await app.run(`new Promise((r) => setTimeout(r, 200))`);
     assert.deepEqual(await app.run(`[window.__files.answered, document.activeElement === ${VIEW(second)}.querySelector('h1'), document.activeElement.tagName]`), [0, true, "H1"], "its files not read yet, its title has the keyboard");
-    await app.run(`[...${VIEW(second)}.querySelectorAll('.akn-actions button')].find((b) => b.textContent.trim() === 'Comment').click()`);
+    await app.run(`${VIEW(second)}.querySelector('.akn-foot .nc-line textarea').focus()`);
     await app.until(`document.activeElement?.matches?.('textarea, [contenteditable="true"]')`, 5_000);
     for (const key of ["a", "b"]) await press(app, key);
     assert.equal(await app.run(`window.__files.answered`), 0, "written while its files are still read");
@@ -421,6 +439,62 @@ test("a notice stepped to on a slow line has the keyboard at once, and its files
     );
   } finally {
     letGo();
+    await app.close();
+  }
+});
+
+for (const kind of ["ask", "notice"]) test(`${kind === "ask" ? "an ask" : "a notice"} opened again before the list has drawn its next frame keeps the keyboard: the list never takes it back`, { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const project = madeId(cmd(app.hub, "project.create", { name: "Quick hands" }), "prj");
+    const thread = madeId(cmd(app.hub, "thread.create", { project, title: "Tell the news" }), "thr");
+    const notice = madeId(cmd(app.hub, "notice.post", { project, thread, text: "The news\n\nMore of the news.", key: "late-frame" }, thread), "ntc");
+    const ask = madeId(cmd(app.hub, "ask.raise", { title: "Run the errand", context: "It has to be settled before the van is booked.", parts: [{ kind: "approve", action: "Run the errand", does: "Runs it.", where: "Town", undo: "Turn back." }] }, thread), "ask");
+    await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
+    await app.until(`[${[ask, notice].map(ROW).join(", ")}].every(Boolean)`, 20_000);
+    // A busy machine's late frame, made here: what asks for one while `__late.on` waits for `__late.run()`.
+    await app.run(`(() => {
+      const raf = window.requestAnimationFrame.bind(window), cancel = window.cancelAnimationFrame.bind(window);
+      const late = (window.__late = { on: false, held: new Map(), run() { const all = [...late.held.values()]; late.held.clear(); for (const f of all) f(performance.now()); return all.length; } });
+      let n = -1;
+      window.requestAnimationFrame = (f) => (late.on ? (late.held.set(n, f), n--) : raf(f));
+      window.cancelAnimationFrame = (id) => (late.held.delete(id) ? undefined : cancel(id));
+      return true;
+    })()`);
+    const frames = () => app.run(`new Promise((r) => { let n = 4; const f = () => (n-- ? requestAnimationFrame(f) : r(true)); f(); })`);
+    const id = kind === "ask" ? ask : notice;
+    const open = async () => {
+      await app.run(`${FACE(id)}.click()`);
+      await app.until(`!!${VIEW(id)}?.querySelector('.akv-x')`, 15_000);
+    };
+    // An ask opened has the keyboard on its title. A notice clicked takes it nowhere, so the member's own press does: its
+    // comment's field.
+    const has = kind === "ask" ? `document.activeElement === ${VIEW(id)}?.querySelector('h1')` : `!!${VIEW(id)}?.contains(document.activeElement) && document.activeElement.matches('textarea, [contenteditable="true"]')`;
+    const take = async () => {
+      if (kind === "notice") {
+        const comment = `[...(${VIEW(id)}?.querySelectorAll('.akn-actions button') ?? [])].find((b) => b.textContent.trim() === 'Comment')`;
+        await app.until(`!!${comment}`, 10_000);
+        await app.run(`${comment}.click()`);
+      }
+      await app.until(has, 15_000);
+    };
+    await open();
+    await take();
+    await frames();
+    // Closed, its frame late, and opened again before it comes.
+    await app.run(`(__late.on = true)`);
+    await app.run(`${VIEW(id)}.querySelector('.akv-x').click()`);
+    await app.until(`!document.querySelector('.main.akv')`, 5_000);
+    await app.run(`!(__late.on = false)`);
+    await open();
+    await take();
+    assert.ok((await app.run(`__late.run()`)) > 0, "the list had asked for its frame");
+    await frames();
+    assert.equal(await app.run(has), true, `what was opened again keeps the keyboard: ${await app.run(`document.activeElement?.outerHTML.slice(0, 120)`)}`);
+    // Closed and left so, the keyboard goes back to its row, as ever.
+    await app.run(`${VIEW(id)}.querySelector('.akv-x').click()`);
+    await app.until(`!document.querySelector('.main.akv') && document.activeElement === ${FACE(id)}`, 5_000);
+  } finally {
     await app.close();
   }
 });
@@ -507,7 +581,9 @@ test("Snooze beside the list opens the next ask of another thread, the list afte
       await app.until(`!!${VIEW(id)}?.querySelector('.akv-sz')`, 15_000);
       // The ask has taken the focus it takes as it opens, and a toast that stepped aside for the last menu is back: what
       // stands over Snooze now is what the press meets.
-      await app.until(`!!document.activeElement?.closest?.('.main.akv') && !document.querySelector('.u-toast-stack:is([data-back], [data-yield])')`, 10_000);
+      // It is back once drawn so: its fade runs on frames and `data-back` on a timer, so on a busy machine the mark can
+      // go while the deck is still unseen, and the press then meets a toast that was not there when looked for.
+      await app.until(`!!document.activeElement?.closest?.('.main.akv') && !document.querySelector('.u-toast-stack:is([data-back], [data-yield])') && !document.querySelector('.u-toast-stack')?.getAnimations().length`, 10_000);
       const at = await app.run(`(() => { const b = ${VIEW(id)}.querySelector('.akv-sz'), r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, e = document.elementFromPoint(x, y); return { x, y, clear: b.contains(e), toast: !!e?.closest('.u-toast-item') }; })()`);
       if (at.clear) {
         for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });

@@ -51,7 +51,8 @@ pub const MAX_GRANTS: usize = 256;
 pub const KEPT_CHUNK: usize = 64 << 10;
 /// What a file on a machine is read in: a node's largest piece.
 pub const NODE_PIECE: u64 = 1 << 20;
-/// How long after a piece failed mid-download it is asked for once more.
+/// How long after a piece got no answer mid-download it is asked for once
+/// more.
 const PIECE_RETRY_WAIT: Duration = Duration::from_millis(250);
 /// The longest URL segment naming the file (pill-link's asset segment).
 const SEGMENT_MOST: usize = 128;
@@ -586,6 +587,12 @@ fn unread(why: &str) -> &'static str {
     [FILE_CHANGED, MACHINE_DID_NOT_ANSWER, MACHINE_WENT_AWAY].into_iter().find(|said| *said == why).unwrap_or("read failed")
 }
 
+/// Whether a piece failed for want of an answer ([`stream_pieces`] asks for it
+/// once more), not for something its machine or the hub said of the file.
+fn unanswered(why: &str) -> bool {
+    [crate::files::MACHINE_DID_NOT_ANSWER, crate::files::MACHINE_WENT_AWAY].contains(&why)
+}
+
 /// Why a download whose stream takes no more is cut off: the relay ended it
 /// (its caller went, a limit), or gave no room for the next frame in time.
 fn unsent(err: &pill_link_client::ClientError) -> &'static str {
@@ -637,10 +644,11 @@ async fn stream_kept(served: Arc<Served>, mut claim: Claim, mut cleared: watch::
 
 /// A file on a machine: its first piece read before anything is said (a
 /// machine away is a 502, never a cut-off 200), then each piece sent while
-/// the next is read, at most two in memory. One that fails mid-download is
-/// asked for once more ([`PIECE_RETRY_WAIT`]), while its caller is there and
-/// the links stand; never once the file was seen to change (a piece that
-/// comes empty, or [`crate::files::FILE_CHANGED`]).
+/// the next is read, at most two in memory. One its machine gave no answer to
+/// mid-download ([`unanswered`]) is asked for once more
+/// ([`PIECE_RETRY_WAIT`]), while its caller is there and the links stand;
+/// never one that failed any other way, nor one that came empty: the file is
+/// gone, changed or not to be read.
 async fn stream_pieces(served: Arc<Served>, mut claim: Claim, mut cleared: watch::Receiver<u64>, mut reply: CardReply, reader: Arc<dyn PieceReader>, (status, start, len): (u16, u64, u64), deadline: tokio::time::Instant) {
     let mut piece = if len == 0 {
         Vec::new()
@@ -683,9 +691,10 @@ async fn stream_pieces(served: Arc<Served>, mut claim: Claim, mut cleared: watch
             Some(Ok(((), None))) => break,
             Some(Ok(((), Some(next)))) => next,
         };
-        // A file seen to change is not read again: it may be back at its
-        // size by then, its new bytes after its old ones.
-        if next.as_ref().is_err_and(|why| why != crate::files::FILE_CHANGED) {
+        // A file that could not be read, or was seen to change, is not read
+        // again: another may be in its place by then, at its size, the new
+        // bytes after the old ones.
+        if next.as_ref().is_err_and(|why| unanswered(why)) {
             let again = async {
                 if !reply.is_closed() {
                     tokio::time::sleep(PIECE_RETRY_WAIT).await;

@@ -775,8 +775,8 @@ for (const height of [0, 44])
       const [lineBox, deskBox] = [line.box, desk.box];
       line.box = () => (gone() ? { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } : lineBox());
       desk.box = () => { const b = deskBox(), dy = gone() ? 45 : 0; return { ...b, top: b.top + dy, bottom: b.bottom + dy }; };
-      line.matches = (sel) => sel === ".app.r27 > .th > .th-foot";
-      desk.matches = (sel) => sel === ".app.r27 > .th > .desk";
+      line.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .th-foot";
+      desk.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .desk";
       let composer = cmp;
       line.parentElement = desk.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? composer : null) };
       const stack = [cmp, line, desk];
@@ -812,7 +812,7 @@ test("a background line that had no room over the keys comes back on the compose
   let there = true;
   const box = line.box;
   line.box = () => (there && !p.root.hasAttribute("data-u-kb") ? box() : { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 });
-  line.matches = (sel) => sel === ".app.r27 > .th > .th-foot";
+  line.matches = (sel) => sel === ".app.r27 > .th:not([data-parked]) > .th-foot";
   line.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? cmp : null) };
   const keys = async (up) => {
     if (up) p.focus(p.field());

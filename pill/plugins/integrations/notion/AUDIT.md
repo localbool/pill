@@ -24,7 +24,7 @@ Notion is on the hosted tier because there is no maintained open-source Notion C
   - Workspace guests cannot connect.
 - **Data.** Whatever an agent reads or writes goes through Notion's servers, as it would from Notion's own apps. That is said in a `tips` entry and in `agent_hints.safety_notes`.
 - **Network.** `mcp.notion.com` only.
-- **Access levels.** `read_only` (search and fetch) and `standard` (create, update and move pages and comments, confirmed before bulk edits or deletions). The hosted server offers every tool its OAuth grant allows, so today the read-only line is what agents are told, not something the hub filters. Per-level tool filtering is planned.
+- **Access levels.** `read_only` (search and fetch) and `standard` (create, update and move pages and comments, confirmed before bulk edits or deletions). The hosted server offers every tool its OAuth grant allows, so the hub holds a Read-only grant itself (`ToolPolicy`): with no `auth.remote_mcp_oauth`, `read_only_enforcement` is the default `tool_annotations`, so a Read-only grant lists and calls only tools the server annotates `readOnlyHint: true` and never `destructiveHint: true`; every other tool is hidden and refused. No tool list is pinned in the manifest: if a live `tools/list` check shows reads Notion leaves unannotated, `runtime.tier_tools` can name them per level.
 
 ## Triggers
 

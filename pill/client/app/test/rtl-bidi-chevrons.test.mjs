@@ -80,8 +80,12 @@ test("B: a pair that points apart left to right does right to left, on a page an
   assert.match(deck, /aria-label="Previous slide"[^\n]*>\n\s*<Ic i="i-arrow-l" \/>[\s\S]{0,500}?aria-label="Next slide"[^\n]*>\n\s*<Ic i="i-go" \/>/);
   assert.match(deck, /icon: "i-arrow-l", label: "Move slide left" \} : \{ icon: "i-go", label: "Move slide right"/);
   assert.match(deck, /<div class="dlv-od-seg" dir="ltr" role="group" aria-label="Position">\s*<IconTool icon="i-arrow-l" label="Move shape left"[^\n]*\n\s*<IconTool icon="i-go" label="Move shape right"/);
-  // A file's foot, over an ask: Previous and Next among its files.
-  assert.match(asEnglish(raw("deliverables/DeliverableOverlay.tsx"), { tr: "" }), /<IconBtn icon="i-arrow-l" label="Previous"[^\n]*\n[^\n]*\n\s*<IconBtn icon="i-go" label="Next"/);
+  // A file's bar, over an ask: Previous and Next among its files, which the Overlay hands to the bar's own steps. Those
+  // two are held still in a deliverable, and its sheet turns the pair together, once.
+  assert.match(raw("deliverables/DeliverableOverlay.tsx"), /<DeliverableView\b[^<]*?\n\s*siblings=\{siblings\(\)\}/);
+  assert.match(raw("deliverables/FileSteps.tsx"), /<span class="dlv-sibs"[^\n]*>\n\s*<button [^\n]*data-step="-1" aria-label="Previous file"[^\n]*>\n\s*<Ic i="i-back" \/>\n\s*<\/button>\n\s*<button [^\n]*data-step="1" aria-label="Next file"[^\n]*>\n\s*<Ic i="i-forward" \/>/);
+  assert.deepEqual([turns("i-back"), turns("i-forward")], ["", ""]);
+  assert.deepEqual(rules(css("deliverables/deliverables.css"), /^\.dlv-sibs \.ic/), [[`.dlv-sibs .ic${RTL}`, "transform:scaleX(-1)"]]);
   assert.deepEqual(rules(css("design/rtl-chevrons.css"), /^\.dlv-od-seg/), [[".dlv-od-seg[dir=ltr] svg[data-turns]", "scale: none;"]]);
 });
 
@@ -341,7 +345,7 @@ test("A: words that may be cut are written their own way on the page's edge: Hom
   assert.ok(glance.includes("<bdi>{`${props.n} behind`}</bdi>"), "3 behind");
   assert.ok(css("glance/glance.css").includes(":is(.gl-t,.gl-s,.gl-e)[dir]{text-align:-webkit-match-parent;text-align:match-parent}"));
   const history = raw("asks/InboxHistory.tsx");
-  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS() : w()}</bdi>"])
+  for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), whoWord(e.who, e.project, e.who_own))}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS() : w()}</bdi>"])
     assert.ok(history.includes(s), `InboxHistory: ${s}`);
   assert.ok(css("asks/inbox-history.css").includes(":is(.ih .ih-title, .ih .ih-prw, .ih .ih-who, .ih .ih-nl) { text-align: -webkit-match-parent; text-align: match-parent; }"));
   // The box that draws a hairline before the words is the row's, never the words': turned with them it would jump to

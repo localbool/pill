@@ -96,6 +96,14 @@ test("every error_kind of 8.2 has its sentence and its focus target", () => {
     assert.deepEqual(t.fields, { base_url: `Pill blocks this address for ${W.who(e)}. Check it, or leave it empty to use the default.` });
     assert.deepEqual([t.under, t.focus], ["", { to: "field", name: "base_url", more: true }]);
     clean(t.fields.base_url);
+    // An approved one it blocks for where it led, or for the connection it went over (`blocked_setting` in the plugin
+    // host, whose test `a_blocked_settings_reason_starts_as_the_setup_wizard_reads_it` pins these sentences).
+    for (const reason of [
+      "Pill blocks api.example.com for this plugin while it resolves to a private address.",
+      "Pill blocks api.example.com for this plugin over a connection to another host.",
+      "Pill blocks cdn.example.net for this plugin. Pill blocks api.example.com for this plugin while it resolves to a private address.",
+    ])
+      assert.deepEqual(T(e, { state: "needs_setup", error_kind: "invalid_settings", invalid: ["base_url"], reason }).fields, t.fields, reason);
   }
   // A required address is never let go empty: no way back by emptying it.
   const must = { ...E.sendblue, settings: E.sendblue.settings.map((s) => (s.name === "base_url" ? { ...s, required: true } : s)) };

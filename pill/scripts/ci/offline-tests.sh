@@ -14,19 +14,22 @@
 set -euo pipefail
 die() { echo "offline-tests.sh: $1" >&2; exit 2; }
 
-# What the slow ones take on a hosted runner (4 vCPU), in seconds: it only
-# evens the shards out. One not named here counts as DEFAULT; one that has
-# become slow is worth a line.
-DEFAULT=6
+# What the slow ones take on a hosted runner (ubuntu-24.04), in seconds, as
+# ci.yml's run 52664182108 printed them: it only evens the shards out. One not
+# named here counts as DEFAULT, about what the rest take; one that has become
+# slow is worth a line.
+DEFAULT=2
 SECONDS_OF="
-pill-redpill-release.sh 200
-installers.sh 138
-sign-macos-tarballs.sh 130
-sign-windows-release.sh 80
-build-release-macos-parts.sh 76
-deploy-app-pages.sh 23
-sync-cua-driver.sh 20
-build-windows-desktop.sh 12
+pill-redpill-release.sh 141
+installers.sh 115
+sign-macos-tarballs.sh 70
+sign-windows-release.sh 62
+build-release-macos-parts.sh 56
+deploy-app-pages.sh 19
+sync-cua-driver.sh 14
+tear-browser.sh 12
+build-windows-desktop.sh 8
+client-wasm-sources.sh 6
 "
 
 list=0

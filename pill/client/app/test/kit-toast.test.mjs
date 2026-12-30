@@ -616,14 +616,14 @@ test("P2-4b/c, M1, M4: holds follow the drag and the focus; the morph pulse neve
   assert.match(src, /const behind = \(!fan && i > 0\) \|\| !shown;\s*el\.toggleAttribute\("inert", behind\);/);
 });
 
-test("P1-2: the toasts keep to Base 1: no colour of their own, no window width query", () => {
+test("P1-2: the toasts keep to the palette's roles: no colour of their own, no window width query", () => {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
   for (const [, sel, body] of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (!/u-toast/.test(sel)) continue;
     assert.doesNotMatch(body, /#[0-9a-f]{3,8}\b|rgba?\(/i, sel.trim());
   }
-  assert.match(rules(".u-toasts"), /--u-toast-bg: color-mix\(in srgb, var\(--u-ink-2\) 60%, var\(--u-ink-3\) 40%\);/);
-  assert.match(rules('html[data-mode="paper"] .u-toasts'), /--u-toast-bg: var\(--u-ground\);/);
+  assert.match(rules(".u-toasts"), /--u-toast-bg: color-mix\(in srgb, var\(--u-panel\) 60%, var\(--u-float\) 40%\);/);
+  assert.match(rules('html[data-ground="paper"] .u-toasts'), /--u-toast-bg: var\(--u-ground\);/);
   assert.match(rules(".u-toasts"), /--u-toast-ok: var\(--u-text\);/);
   assert.doesNotMatch(css, /@media[^{]*\b(max|min)-width/);
 });
@@ -634,14 +634,14 @@ test("the sprite's icons are drawn in lines on a toast, as `.u-ic` draws them", 
   assert.match(ic, /stroke: currentColor;/);
 });
 
-test("the deck at rest: the cards behind are opaque and step in tone, in Dark and Light, from Base 1 alone", () => {
+test("the deck at rest: the cards behind are opaque and step in tone, on a dark ground and a light one, from the palette's roles alone", () => {
   const src = read("kit/Toast.tsx");
   assert.match(src, /shown = i < DECK;\s*\/\/[^\n]*\n\s*opacity = shown \? 1 : 0;/);
-  assert.match(rules(".u-toasts"), /--u-toast-bg-1: var\(--u-ink-2\);/);
-  assert.match(rules(".u-toasts"), /--u-toast-bg-2: color-mix\(in srgb, var\(--u-ink\) 45%, var\(--u-ink-2\) 55%\);/);
-  const paper = rules('html[data-mode="paper"] .u-toasts');
-  assert.match(paper, /--u-toast-bg-1: color-mix\(in srgb, var\(--u-paper\) 50%, var\(--u-paper-2\) 50%\);/);
-  assert.match(paper, /--u-toast-bg-2: var\(--u-paper-2\);/);
+  assert.match(rules(".u-toasts"), /--u-toast-bg-1: var\(--u-panel\);/);
+  assert.match(rules(".u-toasts"), /--u-toast-bg-2: color-mix\(in srgb, var\(--u-ground\) 45%, var\(--u-panel\) 55%\);/);
+  const paper = rules('html[data-ground="paper"] .u-toasts');
+  assert.match(paper, /--u-toast-bg-1: color-mix\(in srgb, var\(--u-ground\) 50%, var\(--u-panel\) 50%\);/);
+  assert.match(paper, /--u-toast-bg-2: var\(--u-panel\);/);
   assert.match(paper, /--u-toast-edge: color-mix\(in srgb, var\(--u-text\) 16%, transparent\);/);
   assert.match(rules('.u-toast-stack[data-expanded="0"] .u-toast-item[data-index="1"] .u-toast-card'), /background: var\(--u-toast-bg-1\);/);
   assert.match(rules('.u-toast-stack[data-expanded="0"] .u-toast-item[data-index="2"] .u-toast-card'), /background: var\(--u-toast-bg-2\);/);

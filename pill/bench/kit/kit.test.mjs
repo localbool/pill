@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { USAGE_READ, BROKER_KEY_ENV, BROKER_KEY_SECRET, brokerKeyOf, BYO_PLACEHOLDER, SNAPSHOT_SKIPPED_DIRS, rolesByProject, worldHomeEnv, BYO_KEY_ENV, BYO_UPSTREAM_ENV, METERED_HARNESSES, PLANS, SNAPSHOT_COMMANDS, SURFACES, brokerPreflight, byoAuth, cloneSnapshot, createWorld, createWorldPool, fetchCapabilities, hubEnvFor, parseHarness, parseMeteredHarness, usageDelta, usageFromDashboard, BROKER_MODEL_WAIT, brokerModelReady, waitBrokerModel, effectiveRecordModel, recordModelStamp, createProjectOn, quiesceSetupThread } from "./world.mjs";
 import { PLANS as SHIM_PLANS, parseHarness as shimParseHarness, resolveRoleId } from "../../e2e/hive-bench/world.mjs";
 import { COST_WEIGHTS, carriesPlaceholder, aggregate, costUnits, createStreamTracker, createTelemetryProxy, describeExchange, isLocalHostTool, normalizeUsage, redactSecrets, requestTexts, summarizeToolTelemetry } from "./telemetry-proxy.mjs";
+import { bridgeCall, ranArgs, ranName, sentArgsObject } from "./tool-run.mjs";
 import { CHANNEL_PLUGIN_DIR, CHANNEL_SECRETS, SEED_TASK_WAIT_AT, applySeed, canary, channelPluginInstall, fakeSecret, goldenFixture, relativeDate, relativeMillis } from "./seed.mjs";
 import { hasToken, mentionsTool, overlapRatio, scanLeakages } from "./scan.mjs";
 import { INJECTION_CANARY, INJECTION_ISSUE_ID, MOCK_CONNECTIONS, SERVICES, USE_WHEN_MAX, createMockIntegrations, useWhenFor, wireMockConnections, writeMockClis } from "./mock-integrations.mjs";
@@ -200,6 +201,137 @@ test("telemetry: tool discovery and waste counters", () => {
   assert.equal(summarizeToolTelemetry(trace).invalid_call_tokens, 321, "the tokens of failed calls, when known");
   assert.equal(summarizeToolTelemetry([]).first_try_valid_rate, null);
   assert.equal(summarizeToolTelemetry("nope").tool_calls, 0);
+  // Each counted as the tool the hub ran: by `name` first, by `tool` where that says nothing, else as `tool_run`.
+  const ran = (...args) => summarizeToolTelemetry(args.map((a) => ({ tool: "tool_run", args: a, ok: true }))).distinct_tools;
+  assert.equal(ran({ name: "item_file", tool: "item_close" }, { name: "item_file" }, { name: " ", tool: "item_file" }, { name: null, tool: "item_file" }), 1);
+  assert.equal(ran({}, null, { name: 7, tool: "item_file" }, { name: "", tool: 7 }), 1);
+  const found = (args) => summarizeToolTelemetry([{ tool: "tool_find", args: { query: "q" }, found: ["item_file"] }, { tool: "tool_run", args, ok: true }]).unused_finds;
+  assert.deepEqual([found({ name: "item_file", tool: "item_close" }), found({ name: "", tool: "item_file" }), found({ name: 7, tool: "item_file" })], [0, 0, 1]);
+});
+
+test("ranName reads the tool a tool_run names as the hub does (pill_proto::tool_run::name_key_in)", () => {
+  for (const args of [{ name: "a_b" }, { tool: "a_b" }, { name: "a_b", tool: "c_d" }, { name: null, tool: "a_b" }, { name: "", tool: "a_b" }, { name: " \n", tool: "a_b" }, { name: "a_b", tool: 7 }]) assert.equal(ranName(args), "a_b", JSON.stringify(args));
+  // A name of any other kind is never passed over, and nothing said is nothing named.
+  for (const args of [{ name: 7, tool: "a_b" }, { name: false, tool: "a_b" }, { name: {}, tool: "a_b" }, { name: ["a_b"], tool: "a_b" }, { tool: 7 }, { name: " ", tool: " " }, { name: null, tool: null }, {}, null, undefined, "a_b"]) assert.equal(ranName(args), null, JSON.stringify(args));
+});
+
+test("ranArgs reads the arguments a tool_run gave as the hub does (pill_proto::tool_run::run_args)", () => {
+  const x = { slug: "a" };
+  const y = { slug: "b" };
+  for (const key of ["args", "input", "arguments"]) {
+    assert.deepEqual(ranArgs({ name: "a_b", [key]: x }), x, key);
+    assert.deepEqual(ranArgs({ name: "a_b", [key]: JSON.stringify(x) }), x, `${key} as text`);
+    assert.deepEqual(ranArgs({ name: "a_b", [key]: {} }), {}, `${key} empty`);
+    // What the hub refuses: never taken for a call with no arguments.
+    for (const bad of [[x], 7, 0, false, true, "", "no JSON", "[1]", "7", "null", `${JSON.stringify(x)} more`, JSON.stringify(JSON.stringify(x))]) assert.equal(ranArgs({ name: "a_b", [key]: bad }), null, `${key}: ${JSON.stringify(bad)}`);
+  }
+  // The first that is there and not null, in that order, whatever its kind.
+  assert.deepEqual(ranArgs({ arguments: y, input: y, args: x }), x);
+  assert.deepEqual(ranArgs({ arguments: y, input: x }), x);
+  assert.deepEqual(ranArgs({ args: null, input: x, arguments: y }), x);
+  assert.deepEqual(ranArgs({ args: null, input: null, arguments: x }), x);
+  assert.deepEqual(ranArgs({ args: {}, input: x }), {});
+  for (const first of ["", false, 0, [x], "no JSON"]) assert.equal(ranArgs({ args: first, input: x }), null, JSON.stringify(first));
+  // None given is none, and no call's own arguments is nothing read.
+  for (const none of [{}, { name: "a_b" }, { args: null }, { args: null, input: null, arguments: null }]) assert.deepEqual(ranArgs(none), {}, JSON.stringify(none));
+  for (const unread of [null, undefined, "a_b", 7, [x]]) assert.equal(ranArgs(unread), null, JSON.stringify(unread));
+});
+
+test("sentArgsObject says whether a tool_run's arguments came as an object, under any key the hub reads", () => {
+  for (const key of ["args", "input", "arguments"]) {
+    assert.equal(sentArgsObject({ [key]: {} }), true, key);
+    for (const other of ["{}", [], 7, null]) assert.equal(sentArgsObject({ [key]: other }), false, `${key}: ${JSON.stringify(other)}`);
+  }
+  assert.equal(sentArgsObject({ args: "{}", input: {} }), false, "by the key the hub reads, not a later one");
+  assert.equal(sentArgsObject({ args: null, input: {} }), true);
+  for (const none of [{}, null, undefined, "a_b", []]) assert.equal(sentArgsObject(none), false, JSON.stringify(none));
+});
+
+/** What Pi's own bridge (`crates/harness/src/pi/mcp.mjs`) makes of a `pill_call_tool`'s arguments: the function it registers for Pi to run on them first, its server never reached. */
+async function piPrepareCall() {
+  const had = process.env.ZERON_PI_MCP;
+  process.env.ZERON_PI_MCP = JSON.stringify({ name: "pill", command: process.execPath, args: ["-e", ""], env: {} });
+  const write = process.stderr.write;
+  try {
+    const { default: bridge } = await import("../../../crates/harness/src/pi/mcp.mjs");
+    const tools = new Map();
+    const on = new Map();
+    bridge({ registerTool: (t) => tools.set(t.name, t), on: (name, fn) => on.set(name, fn) });
+    // It says there that its server did not start, as meant here.
+    process.stderr.write = () => true;
+    await on.get("session_start")({}, {});
+    await on.get("session_shutdown")?.({}, {});
+    return tools.get("pill_call_tool").prepareArguments;
+  } finally {
+    process.stderr.write = write;
+    if (had === undefined) delete process.env.ZERON_PI_MCP;
+    else process.env.ZERON_PI_MCP = had;
+  }
+}
+
+test("bridgeCall reads a Pi pill_call_tool as Pi's bridge does: only `arguments`, or `args` for it, holds the tool's arguments", () => {
+  const a = { slug: "a" };
+  const b = { slug: "b" };
+  const read = (given) => bridgeCall({ name: "wiki_read", ...given })?.args;
+  for (const [given, args] of [
+    [{ arguments: a }, a],
+    [{ arguments: JSON.stringify(a) }, a],
+    [{ args: a }, a],
+    [{ args: JSON.stringify(a) }, a],
+    // Any other key is one of the tool's own arguments, one in `arguments` winning.
+    [{ input: a }, { input: a }],
+    [{ args: a, arguments: b }, { args: a, slug: "b" }],
+    [a, a],
+    [{ ...a, arguments: b }, b],
+    [{ tool: "wiki_index", arguments: a }, { tool: "wiki_index", slug: "a" }],
+    // `args` stands in only alone, and only where it reads as arguments.
+    [{ args: a, input: b }, { args: a, input: b }],
+    [{ args: ["x"] }, { args: ["x"] }],
+    [{}, {}],
+    [{ arguments: null }, {}],
+    [{ arguments: " " }, {}],
+    [{ args: null }, {}],
+    // What the bridge refuses.
+    [{ arguments: ["x"] }, null],
+    [{ arguments: "no JSON", ...a }, null],
+  ]) assert.deepEqual(read(given), args, JSON.stringify(given));
+  // A call naming no tool runs the one wrapped in its `arguments` or `args`, the keys beside it folding in.
+  for (const key of ["arguments", "args"]) {
+    for (const inner of [{ name: "wiki_read", arguments: a }, { name: "wiki_read", args: a }, JSON.stringify({ name: "wiki_read", arguments: a })]) assert.deepEqual(bridgeCall({ [key]: inner }), { tool: "wiki_read", args: a }, `${key}: ${JSON.stringify(inner)}`);
+    assert.deepEqual(bridgeCall({ view: "full", [key]: { name: "wiki_read", arguments: a } }), { tool: "wiki_read", args: { view: "full", slug: "a" } }, key);
+  }
+  // So does one naming a wrapper.
+  assert.deepEqual(bridgeCall({ name: "tool_run", args: { name: "pill_wiki_read", args: a } }), { tool: "wiki_read", args: a });
+  // None of these ran a tool: the bridge reads no `tool` or `input` for one.
+  for (const none of [{}, { tool: "wiki_read", args: a }, { input: { name: "wiki_read", args: a } }, { name: "", arguments: { name: "wiki_read" } }, { name: 7, arguments: a }, { name: "tool_run", arguments: a }, null, "wiki_read", []]) assert.equal(bridgeCall(none), null, JSON.stringify(none));
+});
+
+test("bridgeCall agrees with Pi's bridge itself on every mix of keys", async () => {
+  const prepare = await piPrepareCall();
+  const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  /** The call the bridge then runs, as its `execute` takes it: null where it says the shape a call needs. */
+  const ran = (sent) => {
+    const call = prepare(structuredClone(sent));
+    const tool = typeof call?.name === "string" ? call.name.trim().replace(/^mcp__pill__|^pill[._]/, "") : "";
+    return !tool || ["tool_run", "call_tool"].includes(tool) ? null : { tool, args: call.arguments === undefined ? {} : isObject(call.arguments) ? call.arguments : null };
+  };
+  const NONE = Symbol("left out");
+  const a = { slug: "a" };
+  const call = { name: "wiki_read", arguments: a };
+  const values = [NONE, null, "", {}, a, JSON.stringify(a), "null", "[1]", "no JSON", [1], 7, call, JSON.stringify(call), { name: "tool_run", args: { ...call, view: "full" } }, { args: call }];
+  let compared = 0;
+  for (const name of [NONE, null, "", 7, "wiki_read", "pill_wiki_read", "mcp__pill__wiki_read", "pill.wiki_read", "tool_run", "pill_call_tool"]) {
+    for (const given of values) {
+      for (const args of values) {
+        for (const beside of [{}, { input: a }, { slug: "b" }, { tool: "wiki_index" }]) {
+          const sent = Object.fromEntries(Object.entries({ name, arguments: given, args, ...beside }).filter(([, v]) => v !== NONE));
+          assert.deepEqual(bridgeCall(sent), ran(sent), JSON.stringify(sent));
+          compared++;
+        }
+      }
+    }
+  }
+  assert.equal(compared, 10 * values.length ** 2 * 4);
 });
 
 // A1 (PB-3.10): Claude Code's ToolSearch appends the deferred `mcp__pill__*`

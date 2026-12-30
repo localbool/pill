@@ -429,7 +429,15 @@ export interface Hello {
   features?: string[];
   /** The line is on a slow link (`Pace`): said here too, so the catch-up after the hello is paced for it. Only to a hub that said `slow_link_tuning` before. */
   low_bandwidth?: boolean;
+  /** In place of `token` (left empty): the device's key, over the challenge this line was given (`device_prove`). */
+  proof?: DeviceProof;
 }
+/** A device's proof that it holds the key the hub kept for it: ECDSA P-256 over the line's challenge (`deviceAuth.ts`). */
+export interface DeviceProof { device: string; key: string; sig: string }
+/** Before a hello, from a device that proves its key: answered `device_challenge`. Only to a hub that offers `web_token_hardening`. */
+export interface DeviceProve { t: "device_prove" }
+/** The public half of this device's key (an uncompressed P-256 point, unpadded base64url), taken with the device's own token alone: answered `device_key_kept`. */
+export interface DeviceKeyAdd { t: "device_key_add"; public_key: string; token: string }
 export interface View { t: "view"; project?: string | null }
 export interface Open { t: "open"; thread: string; have: number }
 export interface Close { t: "close"; thread: string }
@@ -671,7 +679,7 @@ export interface RegisterPushFrame {
 }
 /** This device takes no more pushes. */
 export interface UnregisterPushFrame { t: "unregister_push" }
-export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | Pace | BoardWatch | DeliverablesWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
+export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | Pace | BoardWatch | DeliverablesWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame | DeviceProve | DeviceKeyAdd;
 
 // ------------------------------------------------------------------ the hub's
 
@@ -938,7 +946,11 @@ export interface Provider {
 }
 export interface ProvidersGot { t: "providers"; req: number; providers: Provider[] }
 /** The device a pairing link made, with its own token (shown this once) and the hub's key. */
-export interface Paired { t: "paired"; device: string; member: string; token: string; hub_key: string }
+export interface Paired { t: "paired"; device: string; member: string; token: string; hub_key: string; /** The hub offers `web_token_hardening`. */ hardens?: boolean }
+/** What a line's proof signs: good for its hello alone. */
+export interface DeviceChallenge { t: "device_challenge"; nonce: string }
+/** The hub kept this device's key (what it calls it, and the hub's key proofs are made for), or why not. */
+export interface DeviceKeyKept { t: "device_key_kept"; key?: string; hub_key?: string; error?: string }
 /** Before `paired`: the link was good and a signed-in member is asked to approve this screen, until `expires_at`. */
 export interface PairWaiting { t: "pair_waiting"; request: string; expires_at: number }
 /** What a secret intake token asks for: never a value, only what the form draws. */
@@ -1179,7 +1191,7 @@ export interface Unknown { t: "unknown" }
 export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
-  | Pong | Bye | HealthFrame | SignInLink | VerificationRequiredFrame | VerificationClearedFrame | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
+  | Pong | Bye | HealthFrame | SignInLink | VerificationRequiredFrame | VerificationClearedFrame | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | DeviceChallenge | DeviceKeyKept | SecretIntakeReply | ReadGot
   | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | LiveScreenHeldFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
   | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
@@ -1187,7 +1199,7 @@ export type HubFrame =
 
 /** The fields of each frame, in the order the hub writes them. */
 export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>> = {
-  hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features", "low_bandwidth"],
+  hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features", "low_bandwidth", "proof"],
   pair: ["token", "name", "hub_key", "os", "client"],
   secret_intake: ["op", "token", "hub_key", "label", "payload", "deny", "use_recovery_key"],
   view: ["project"],
@@ -1204,11 +1216,15 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   focus: ["focused", "surface"],
   register_push: ["provider", "environment", "device_token", "push_public_key", "topic"],
   unregister_push: [],
+  device_prove: [],
+  device_key_add: ["public_key", "token"],
 };
 
 export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, readonly string[]>> = {
   welcome: ["member", "rev", "batch_ms", "screenful", "warm_most", "version", "features", "app_version", "device", "hub_key", "hub_e2e_key"],
-  paired: ["device", "member", "token", "hub_key"],
+  paired: ["device", "member", "token", "hub_key", "hardens"],
+  device_challenge: ["nonce"],
+  device_key_kept: ["key", "hub_key", "error"],
   pair_waiting: ["request", "expires_at"],
   secret_intake_reply: ["ok", "spec", "kept", "error"],
   read_got: ["req", "answer"],

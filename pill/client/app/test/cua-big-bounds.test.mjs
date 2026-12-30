@@ -494,7 +494,8 @@ for (const view of VIEWS) {
         await app.until(`!!document.querySelector('.th.pane .msgs') && location.hash.includes(${J(thread)})`, 30_000);
         if (!view.name.startsWith("phone")) assert.equal(await setSidebar(app, !!view.sidebarOff), true, `${mode}: the sidebar ${view.sidebarOff ? "put away" : "out"}`);
         // Measured while nothing is in the slot row.
-        assert.equal(await app.run(`!!document.querySelector('.th.pane .th-slot:empty')`), true, "the slot row starts empty");
+        // (The page just loaded may still draw a session of the round before for a moment.)
+        await app.until(`!!document.querySelector('.th.pane .th-slot:empty')`, 15_000);
         await new Promise((r) => setTimeout(r, 400));
         await hold(app, thread);
         if (view.name.startsWith("phone")) {

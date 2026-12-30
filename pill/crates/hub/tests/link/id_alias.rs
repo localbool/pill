@@ -2,7 +2,8 @@
 //! answer with where they name a job or a page (`job_output`, `job_stop`,
 //! `page_read`, `page_add_version`), through the hub's own tool calls:
 //! `Tools::run`, its reads and its commands. Naming it twice (`job` and
-//! `id` both) is refused.
+//! `id` both) is refused, and so is a key `job_output` does not take
+//! (`offset`, `tail_bytes`).
 //!
 //! Run with `cargo test -p pill-hub --test link id_alias::`.
 
@@ -95,6 +96,14 @@ async fn a_threads_tools_take_the_id_job_start_and_page_create_answer_with() {
     assert_eq!(out["thread"], me.as_str(), "{out}");
     let twice = call(&mut node, "j2", &me, "job_output", json!({ "job": job, "id": job })).await;
     assert!(twice.as_ref().is_err_and(|why| why.contains("duplicate field")), "both keys: {twice:?}");
+    // A guessed key is refused by name, not dropped to answer from byte 0.
+    for (id, key, at) in [("j2a", "offset", 5000), ("j2b", "tail_bytes", 9000)] {
+        let guessed = call(&mut node, id, &me, "job_output", json!({ "job": job, key: at })).await;
+        assert!(
+            guessed.as_ref().is_err_and(|why| why.contains(&format!("unknown field `{key}`")) && why.contains("`job`") && why.contains("`after`")),
+            "{key}: {guessed:?}"
+        );
+    }
     let stopped = tool(&mut node, "j3", &me, "job_stop", json!({ "id": job })).await;
     assert!(stopped.get("output").is_some(), "{stopped}");
     let again = tool(&mut node, "j4", &me, "job_output", json!({ "job": job })).await;

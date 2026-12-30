@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { nodeSqlite } from "../../check-in/timewarp.mjs";
 import { scanLeakages } from "../../kit/scan.mjs";
 import { CONTACT_SEED_WAIT, fakeSecret, postHookUntilTaken, readHooksAddr } from "../../kit/seed.mjs";
+import { ranArgs, ranName, sentArgsObject } from "../../kit/tool-run.mjs";
 import { CRATES_DIR, SOURCES, inPlay, parseSettingCommands, readSource, stripComments } from "../coverage.mjs";
 import { InfraError, upstreamFailure } from "./observe.mjs";
 
@@ -186,7 +187,7 @@ export function callsFromSessionLines(values = []) {
   const items = new Map();
   const take = (id, tool, input) => {
     const args = parsed(input);
-    const c = { id: id ?? null, tool, runs: tool === "tool_run" ? (typeof args?.name === "string" ? args.name : null) : tool, args: args ?? null, args_object: tool === "tool_run" ? !!args?.args && typeof args.args === "object" && !Array.isArray(args.args) : null, result: null, error: null, at: null };
+    const c = { id: id ?? null, tool, runs: tool === "tool_run" ? ranName(args) : tool, args: args ?? null, args_object: tool === "tool_run" ? sentArgsObject(args) : null, result: null, error: null, at: null };
     calls.push(c);
     if (id) byId.set(id, c);
     return c;
@@ -473,7 +474,7 @@ export function mergeTrace(transcript = [], session = [], names = catalogMeta().
       return { tool: "tool_find", ok: c.ok, via: "direct", args: f?.args ?? null, found: f?.result != null ? foundIn(f.result, all).filter((n) => n !== "tool_find" && n !== "tool_run") : null };
     }
     const s = next(c);
-    return { tool: c.tool, ok: c.ok, via: s ? (s.tool === "tool_run" ? "tool_run" : "direct") : null, args: s ? (s.tool === "tool_run" ? s.args?.args ?? null : s.args) : null };
+    return { tool: c.tool, ok: c.ok, via: s ? (s.tool === "tool_run" ? "tool_run" : "direct") : null, args: s ? (s.tool === "tool_run" ? ranArgs(s.args) : s.args) : null };
   });
   // Calls the session made that the transcript never showed (refused before they ran: an unknown tool).
   const unknown = runs.filter((r) => r.runs && !all.includes(r.runs)).map((r) => r.runs);

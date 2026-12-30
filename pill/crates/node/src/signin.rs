@@ -108,7 +108,7 @@ pub fn sign_in_env(settings: &Settings, harness: &str, paths: &Paths) -> anyhow:
     // (Antigravity signs in with the method its `settings.json` names), not
     // those of its runs through the gateway.
     crate::settings::write_account_files(settings, &table.harness, paths).map_err(|why| anyhow::anyhow!("{harness}'s settings could not be written: {why}"))?;
-    let env = crate::settings::home_env(&table.harness, table.home.as_ref(), paths).map_err(|why| anyhow::anyhow!(why))?;
+    let env = crate::settings::home_env(table, paths).map_err(|why| anyhow::anyhow!(why))?;
     anyhow::ensure!(
         !env.is_empty() || !KEEPS_ITS_SIGN_IN.contains(&harness),
         "{harness} would keep its sign-in in your own home folder: its home names no variables"
@@ -791,7 +791,7 @@ pub fn cli_env(settings: &Settings, harness: &str, paths: &Paths, make: bool) ->
     if make {
         crate::settings::prepare_home(table, paths).map_err(|why| anyhow::anyhow!("{harness}'s home could not be made: {why}"))?;
     }
-    let env = crate::settings::home_env(&table.harness, table.home.as_ref(), paths).map_err(|why| anyhow::anyhow!(why))?;
+    let env = crate::settings::home_env(table, paths).map_err(|why| anyhow::anyhow!(why))?;
     anyhow::ensure!(!env.is_empty(), "{harness} would keep its sign-in in your own home folder: its home names no variables");
     Ok(env)
 }

@@ -330,7 +330,7 @@ fn a_search_never_reads_a_hard_link_to_the_record() {
     junction(&root.join("j"), &data);
     let parents = std::sync::Mutex::new(Vec::new());
     let passed = |_: &Path, _: &std::fs::Metadata| false;
-    let look = Look { walls: Some(&walls), passed: &passed, glob: None, context: 0, parents: &parents };
+    let look = Look { walls: Some(&walls), walk: &Walk::new("").unwrap(), passed: &passed, glob: None, context: 0, parents: &parents };
     let alias = std::fs::File::open(root.join("alias.db")).unwrap();
     assert!(!look.readable_file(&root.join("alias.db"), &alias));
     let mine = std::fs::File::open(root.join("mine.txt")).unwrap();

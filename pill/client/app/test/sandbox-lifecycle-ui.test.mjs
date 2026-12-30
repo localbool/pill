@@ -111,6 +111,16 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
     const cloud = all.find((p) => p.name === "Mock Cloud");
     assert.ok(cloud, `the provider: ${J(all)}`);
 
+    // The machines Places lists: paired nodes, machines added by address, VMs; never a cloud provider or its sandboxes.
+    // Here as the hub keeps them (Places.tsx's `nodes` and `others`), before any thread has a sandbox.
+    const machinesKept = () => {
+      const nodes = rowsOf(app.hub, "node").filter((n) => n.revoked !== true && !n.sandbox && !n.agent_managed).map((n) => n.id);
+      const places = rowsOf(app.hub, "place").filter((p) => p.kind !== "hub" && (p.kind || p.where !== "here") && !nodes.includes(p.node)).map((p) => p.id);
+      return [...nodes, ...places].sort();
+    };
+    const machinesBefore = machinesKept();
+    assert.ok(machinesBefore.length > 0, "the demo has machines");
+
     // Two threads with sandboxes there: one running, one asleep; and a job's sandbox the provider runs alone.
     const project = madeId(cmd(app.hub, "project.create", { name: "Launch site" }));
     const runT = madeId(cmd(app.hub, "thread.create", { title: "Build the landing page", harness: "claude-code", project }));
@@ -156,9 +166,14 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
 
     await openSettings(app, "places");
     await app.until(`[...document.querySelectorAll('.us-page .sbxs .us-row-n')].map((n) => n.textContent.trim()).filter((n) => n === 'Mock Cloud' || n === 'Job Pool').length === 2`, 20_000);
-    // The machines Places lists: paired nodes, machines added by address, VMs; never a cloud provider or its sandboxes.
-    const machines = `document.querySelectorAll('#pl-nodes tbody tr, section[aria-labelledby=pl-away] .us-rows > li, section[aria-labelledby=pl-vms] .us-rows > li').length`;
-    const machinesBefore = await app.run(machines);
+    // As the page draws them, by id. Its rows come as they sync, after the section and the providers may be drawn, so
+    // each of the hub's is waited for; then the list is exactly those.
+    const machines = `[...document.querySelectorAll('.us-page #pl-nodes li.ndr[data-node], .us-page section[aria-labelledby=pl-away] [data-detail-key], .us-page section[aria-labelledby=pl-vms] [data-detail-key]')].map((e) => e.dataset.node ?? e.dataset.detailKey).sort()`;
+    const machinesShown = async () => {
+      await app.until(`((shown) => ${J(machinesBefore)}.every((id) => shown.includes(id)))(${machines})`, 20_000);
+      return app.run(machines);
+    };
+    assert.deepEqual(await machinesShown(), machinesBefore);
 
     // Order: the first is primary, the rest fail over in turn; moved, the hub keeps the new order. Any provider the demo
     // seeded comes first, then the two added here.
@@ -275,7 +290,8 @@ test("Cloud sandboxes: thread and job sandboxes, Wake, Stop, Destroy, warm bases
     // No ghost nodes: no thread's sandbox is a machine, and Places counts what it did.
     await openSettings(app, "places");
     await app.until(`[...document.querySelectorAll('.us-page .sbxs .us-row-n')].some((n) => n.textContent.trim() === 'Mock Cloud')`, 20_000);
-    assert.equal(await app.run(machines), machinesBefore);
+    assert.deepEqual(machinesKept(), machinesBefore, "the hub keeps no machine for a thread's sandbox");
+    assert.deepEqual(await machinesShown(), machinesBefore);
     assert.doesNotMatch(await app.run(`[...document.querySelectorAll('#pl-nodes, section[aria-labelledby=pl-away], section[aria-labelledby=pl-vms]')].map((e) => e.textContent).join(' ')`), /sb-run|sb-sleep|Mock Cloud/);
     const nodes = rowsOf(app.hub, "node");
     assert.ok(nodes.every((n) => !n.sandbox || n.sandbox !== cloud.id), `no Node row is a thread's sandbox: ${J(nodes.map((n) => n.name))}`);

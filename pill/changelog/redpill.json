@@ -3,6 +3,125 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.6",
+      "released_at": "2026-12-30T00:25:00Z",
+      "title": "Model Input Controls, Save Cards on File, and Theme-Matched Chrome",
+      "summary": "Lets you view and configure each model's media inputs with clear composer by-path attachment badges, introduces dedicated owner-only Inbox approvals to save a Vault payment card on file with a merchant, and matches browser top bars, status bars, and window chrome to your Appearance theme across web, Windows Desktop, and Mobile. Also replaces Deliverable breadcrumbs with direct Close, Previous, and Next stepping, moves threads to the top when you write in them, adds uncancelled Stripe Link payment notices, fixes adaptive thinking for Claude models on Pi, and hardens Isolated VMs, file walls, and sync streams.",
+      "highlights": [
+        {
+          "id": "multimodal-input-controls-and-by-path-chips",
+          "title": "Per-model input capability controls and composer by-path badges",
+          "description": "In Settings > Models, you can now view and manually toggle what media inputs each model accepts — Vision, PDFs, Audio, and Video — across both subscriptions and API providers, and see input capabilities (including Vision) listed directly on pill-router models. When you attach an image, PDF, audio, or video file in the composer, Pill checks what the chosen model and harness actually accept inline before you send and marks unsupported or oversized files with a clear by path badge so you know up front when the agent will read the file from disk instead of seeing it inline."
+        },
+        {
+          "id": "save-vault-card-on-file-approvals",
+          "title": "Dedicated approval asks for saving a Vault card on file",
+          "description": "Agents can now ask permission to save a Vault payment card on file with a merchant when nothing is charged today, through a dedicated Save card Inbox ask rather than a spend request. Only the workspace owner can approve it (entering the Vault password when locked via Unlock & Allow saving), both the Inbox ask and the approval form always display the fixed warning that the merchant can charge the card later for any amount and Pill cannot stop it, and each approval is limited to a single browser tab within a 4-hour checkout window with no charge amount permitted. Spend requests continue requiring an amount above zero and guide agents to Save card instead when nothing is due upfront."
+        },
+        {
+          "id": "appearance-theme-matched-chrome-and-status-bars",
+          "title": "Appearance theme matching across top bars, status bars, and window chrome",
+          "description": "Your chosen Appearance theme now carries seamlessly into browser top bars, mobile status bars, sign-in and pairing screens, and pop-out windows across web browsers, Safari (updating live as you switch themes without reloading), home-screen web apps, Windows Desktop, and Mobile (with the companion iOS and Android update). System clocks, battery indicators, Android bar icons, and window titles automatically pick light or dark contrast to stay legible even on custom themes with inverted light or dark backgrounds, and pop-out windows open in the readable tone with accurate footer sizing."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-deliverables-and-chat",
+          "title": "Interface, Deliverables & Chat",
+          "items": [
+            {
+              "id": "deliverables-close-previous-next-bar",
+              "title": "Direct Close, Previous, and Next stepping in Deliverables",
+              "description": "Every Deliverable viewer bar now starts with Close, Previous, and Next controls plus your position in the current list instead of breadcrumbs — stepping cleanly through a thread's files, a sorted and filtered folder, the Deliverables Library, a gallery, or an ask or notice's attachments and pins while keeping your view placement and landing back on the last file shown when closed. On narrow phones, the filename stacks cleanly above the count and revision (truncating waiting-proposal labels neatly beside PDF Edit, Undo, and Redo buttons), one consistent bar stays visible while opening or when a file cannot be read, and Compare's change stepper now points up and down so left and right arrows always move between files."
+            },
+            {
+              "id": "member-messages-bump-threads-to-top",
+              "title": "Threads jump to the top when you write in them",
+              "description": "Sending a message, attaching files, steering a running turn, or replying from a channel now moves that unpinned thread straight to the top of its sidebar list, and newly created, forked, or moved threads start there too. Pinned threads stay where you placed them, agent, routine, and Hub background activity never reshuffles your list, and empty or refused messages leave thread order untouched."
+            },
+            {
+              "id": "in-app-chat-layout-chinese-icons-and-local-hub",
+              "title": "Tighter In-app chat layout, Chinese sidebar icons, and local Linux Hub access",
+              "description": "Keeps the In-app chat's Send button and reply quotes cleanly inside narrow windows, removes the blank strip beneath the header and the separator line above long scrolling drafts, and fixes Chinese sidebar group headers (Working, Waiting, Snoozed, and Settled, including under Outcomes) showing a duplicate chevron instead of their proper icons. Also ensures Pill on Linux never treats a Hub running on the same computer as offline when the browser reports no network, keeping wiki image uploads and automatic page recovery working."
+            }
+          ]
+        },
+        {
+          "id": "integrations-payments-and-vault",
+          "title": "Integrations, Payments & Vault",
+          "items": [
+            {
+              "id": "clearer-plugin-sandbox-and-machine-access-warnings",
+              "title": "Clearer sandbox warnings and Machine access details for plugins",
+              "description": "Sharing an integration with other Machines and approving custom plugins now state clearly when triggers or actions run outside the sandbox — placing Triggers not sandboxed and Not sandboxed on their own line across Settings, Inbox asks, and thread cards even when the plugin's Machine is offline, unreachable, or cannot sandbox. Custom plugin technical details now group Machine access up front (Mac requirements, external files, and macOS permissions) with consistent Needs: A Mac wording."
+            },
+            {
+              "id": "stripe-link-uncancelled-payment-notices-and-cards",
+              "title": "Uncancelled Stripe Link payment alerts and cleaner spend cards",
+              "description": "Posts an owner-only Inbox notice if Stripe Link still approves a payment after you denied its spend ask — naming the requested amount and payee with a prominent Open in Link button that withdraws automatically once Link confirms the request ended — and stops denied payment decisions from being undone after the provider has acted. Cleans up Stripe Link spend rows, thread cards, red fault chips, and narrow phone notice buttons so details never repeat or overflow, while hardening payment ownership lookups so unrelated unreadable records never block payments."
+            },
+            {
+              "id": "steadier-integration-setup-aws-stdin-and-recovery",
+              "title": "Pinned setup Machines, Telegram code notices, AWS piped input, and cleaner recovery",
+              "description": "Keeps Runs on locked to the chosen Machine while installing a companion such as Web Browser (releasing cleanly if setup fails), and explains in Telegram setup when a login code is taking longer than 45 seconds after submitting your phone number or starting QR sign-in. Allows remote and cloud-sandbox AWS CLI calls to pass piped standard input and remote command scripts while still blocking local file reads in non-path options. Also scopes disconnect cleanups strictly to each integration's own rows with gradual retry backoff and counts a hanging OAuth token renewal once instead of twice so healthy profiles are not falsely marked unreachable."
+            },
+            {
+              "id": "safer-vault-reads-and-machine-availability-checks",
+              "title": "Retryable Vault read errors and accurate offline-Machine lease checks",
+              "description": "Treats temporary Vault database read failures as retryable errors rather than claiming a secret link expired, a card is missing, or a synced login lost its upstream source or created a conflict — while keeping spent or out-of-tries unlock links closed. Checks secret leases and Machine connectivity in the right order so disconnected Machines report as away instead of too old, closes unused unlocks when a Vault Machine is away, and never ends an active lease early because its Machine was temporarily unreachable."
+            }
+          ]
+        },
+        {
+          "id": "models-harnesses-and-sandboxes",
+          "title": "Models, Harnesses, Sandboxes & Isolated VMs",
+          "items": [
+            {
+              "id": "adaptive-thinking-claude-on-pi-and-system-jobs",
+              "title": "Adaptive thinking for Claude models on Pi and the gateway, plus Pi system jobs",
+              "description": "Fixes first-turn failures on newer Claude models (including latest aliases on OpenRouter and the Anthropic API) when running on Pi or through Pill's gateway by translating thinking requests to adaptive effort levels and omitting unsupported options without breaking prompt caches. Also allows read-only background system jobs (naming, Memory, dictation cleanup, consultations, and standbys) to run cleanly on Pi with tools turned off."
+            },
+            {
+              "id": "larger-provider-catalogs-preserving-active-models",
+              "title": "Larger provider model catalogs that protect your active models",
+              "description": "Gives discovered provider catalogs their own 1,000-model limit separate from manually added models (which keep their own 400-model room), reports when a provider lists more models than fit, and keeps models you enabled, customized, or turned off when a large provider reorders its list. Manually adding models past the limit now returns a clean refusal instead of silently dropping entries."
+            },
+            {
+              "id": "clearer-ephemeral-sandbox-stop-warnings",
+              "title": "Clearer erase warnings when stopping ephemeral cloud sandboxes",
+              "description": "Kept cloud sandboxes without background snapshots now display Snapshots: Off on their Settings page and warn clearly in Stop dialogs (across both desktop and phone lists) that stopping will erase the sandbox and any unsynced work — returning you to the provider list afterward just like Destroy."
+            },
+            {
+              "id": "isolated-vm-teardown-saved-states-and-claude-slots",
+              "title": "Cleaner Isolated VM teardown, saved-state protection, and Claude account switches",
+              "description": "Ends killed commands inside Isolated VMs promptly even when they have unread input or keep printing output, clears stalled guest tunnels after 30 seconds of inactivity, prevents concurrent folder-removal races during VM stop, keeps stopped-VM threads isolated across Machine restarts, and queues harness switches cleanly behind active VM work instead of failing them. Preserves Linux VM saved states through slow version checks or hypervisor upgrades, locks shared harness files read-only, and remembers up to 32 removed or replaced Claude Code slot logins (matching by email or account ID) so switching or removing accounts never cross-contaminates credentials."
+            }
+          ]
+        },
+        {
+          "id": "hub-sync-and-security",
+          "title": "Hub, Sync & Security",
+          "items": [
+            {
+              "id": "direct-e2e-sync-streams-and-bounded-disconnects",
+              "title": "Lower-overhead end-to-end sync streams and bounded disconnect cleanup",
+              "description": "Delivers end-to-end encrypted Hub and relay stream messages straight to the sync feed in memory without redundant internal WebSocket framing or copies, lowering per-connection memory use while preserving clean disconnect reasons. Bounds leaving and unauthenticated client sockets with 5-second drain timeouts and ping throttling so stalled peers never exhaust Hub connection slots or drop active streams."
+            },
+            {
+              "id": "mount-alias-file-walls-and-git-submodule-guards",
+              "title": "Mounted-overlay file walls and tighter confined Git submodule guards",
+              "description": "Closes mounted folder overlay and alias-path gaps across file walls, Places, Quick Go-To indexing, and Machine write checks. Hardens confined Git checkouts, switches, restores, and status checks against host-side submodule command execution (blocking unsafe submodule flags and configs, capping huge listings, and guarding small-file reads against symlinks and pipes), and keeps one clean pin per commit fetched by ID with strict unreadable-object checks."
+            },
+            {
+              "id": "faster-server-tunnels-assistant-routing-and-rollbacks",
+              "title": "Faster server tunnel reconnects, steadier assistant routing, and cleaner rollbacks",
+              "description": "Reconnects Agent-Managed server tunnels as soon as a server joins instead of waiting up to 30 seconds and avoids false away counts during overlapping upkeep rounds. Prevents queued cross-thread runs from bypassing Isolated VM walls or leaking tokens on refusal, stops half-opened MCP sessions immediately on close, and improves assistant channel recognition, steer ordering, and stop handling for unread turns. Keeps task claim clocks accurate when blocking asks settle or asking threads are removed, continues undoing failed update swaps past individual file errors with accurate database rollback reports, attributes blocked channel-plugin hosts accurately without overwriting health states, and clips echoed invalid inputs in error messages so hints stay readable."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.4-redpill.5",
       "released_at": "2026-12-29T18:35:00Z",
       "title": "Simplified & Traditional Chinese, Near-Instant Thread Switching, and Safer Vault Edits",

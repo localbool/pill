@@ -81,7 +81,7 @@ const LIGHT = {
   "--u-text": "#121311",
   "--u-text-2": "#5A5C54",
   "--u-fault": "#B81528",
-  "--u-ok": "#22894B",
+  "--u-ok": "#1A6B3A",
   "--u-focus": "#121311",
   "--u-select": "rgba(18, 19, 17, 0.18)",
   "--u-warn": "#685E04",
@@ -112,7 +112,8 @@ export interface Surfaces {
   fault: Hex;
 }
 
-/** The palettes in Pill's own colours, whose amber stands at 102 as Pill Default's does. */
+/** The palettes in Pill's own colours: their amber stands at 102, as Pill Default's does, and their purple is never the
+ *  terminal's (`semanticFor`). */
 const PILL_OWN = new Set(["pill", "true-black", "high-contrast"]);
 
 /**
@@ -128,9 +129,11 @@ export function semanticFor(p: Palette, shade: Shade, s: Surfaces): Record<strin
   const floor = PILL_OWN.has(p.id) ? 102 : shade === "dark" ? 84 : 72;
   const [yl, yc, yh] = oklch(m.renamed);
   const warn = yh >= floor && yh <= 112 ? m.renamed : fromLch(yl, Math.max(yc, 0.09), floor);
-  // Purple: the palette's own nearest hue 300 (285 to 325, and no grey); with none, its blue turned to 300.
+  // Purple: the palette's own nearest hue 300 (285 to 325, and no grey); with none, its blue turned to 300. In Pill's own
+  // colours the terminal's are a program's alone, and never asked.
   const off = (c: Hex) => Math.abs(oklch(c)[2] - 300);
-  const own = [m.key, m.string, m.number, m.name, m.ansi?.magenta, m.ansi?.blue]
+  const printed = PILL_OWN.has(p.id) ? null : m.ansi;
+  const own = [m.key, m.string, m.number, m.name, printed?.magenta, printed?.blue]
     .filter((c): c is Hex => !!c && oklch(c)[1] >= 0.05 && oklch(c)[2] >= 285 && oklch(c)[2] <= 325)
     .sort((a, b) => off(a) - off(b))[0];
   const [bl, bc] = oklch(m.modified);

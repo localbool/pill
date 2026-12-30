@@ -112,9 +112,22 @@
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk::before{content:""}
 }
 
+/* The wordmark is the drawing for the page's ground, dark or light (`data-ground` on the root, theme.ts), wherever the
+   lockup stands: a member's own theme may have a dark ground for its Light, where the mode's own drawing is black on
+   black. Said once here, over the boards' swap by mode (0,4,1), whose sheets a re-pull writes over; under the system's
+   below (0,5,1) and the narrow sidebar's (0,6,1). The guide and the secret form say theirs beside their own sizes. */
+html[data-ground="ink"] .wmk.wmk > svg:first-child,
+html[data-ground="paper"] .wmk.wmk > svg:last-child {
+  display: block;
+}
+html[data-ground="ink"] .wmk.wmk > svg:last-child,
+html[data-ground="paper"] .wmk.wmk > svg:first-child {
+  display: none;
+}
+
 /* Windows' High Contrast paints the page in the system's own dark or light whatever Pill's mode is, and leaves a drawing's
    colours alone: there the wordmark is the one drawn for the system's, wherever the lockup stands (the sidebar, sign-in,
-   the first sync, the lock). Heavier than the boards' swap by mode (0,4,1), lighter than the narrow sidebar's rules above
+   the first sync, the lock). Heavier than the swap by the ground (0,4,2), lighter than the narrow sidebar's rules above
    (0,6,1), so the buddy still stands alone there. */
 @media (forced-colors: active) {
   @media (prefers-color-scheme: dark) {
@@ -392,12 +405,14 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    `--side-in`   a row's room at each end, inside its box;
    `--side-e`    E from the column's own edge, where no row's box stands between (the phone's rows stand 8px in);
    `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
-   `--row-zone`  what a thread's row keeps past that room for its time or its mark;
-   `--wake-zone` the same of a snoozed one, for the day and hour it wakes (both wider in Chinese: cjk.css);
+   `--row-zone`  what a thread's row keeps past that room for its time or its mark
+                 (wider in Chinese: cjk.css);
+   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: six of its type's own size
+                 (78), so it grows with the text. The widest (`Wed 00:00`) is 69 of it, `周三 09:00` 66;
    `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box;
    `--ra-foot`   the foot of a thread's first line, from its row's top (6 or 12, and 20): as far down as the ground behind
                  the row's actions goes, however tall they are to a finger. */
-.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:60px;--fold-gap:4px}
+.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(6 * var(--u-fs-13,13px));--fold-gap:4px}
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
@@ -626,7 +641,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27.phn>.col .tfl-body li[data-sw]>.ra.ra.ra.ra.ra{padding-inline-end:0}
 .bd .app.r27.phn>.col .tfl-body .og-pg>.og-less{margin-inline-end:0}
 .bd .app.r27.phn>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(16px + var(--row-zone))}
-.bd .app.r27.phn>.col li.trw:has(>.wk)>.row{padding-inline-end:calc(24px + var(--wake-zone))}
+.bd .app.r27.phn>.col li.trw:has(>.wk)>.row{padding-inline-end:calc(var(--side-in) + var(--wake-zone))}
 .bd .app.r27.phn>.col li.trw>.row{grid-template-columns:minmax(0,1fr) repeat(4,max-content)}
 .bd .app.r27.phn>.col li.trw>.row>.dft{grid-column:2}
 .bd .app.r27.phn>.col li.trw>.row>:is(.rc,.np){grid-column:3}

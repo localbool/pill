@@ -591,7 +591,7 @@ test("diagrams: what plainly reaches elsewhere is refused before Mermaid sees it
   // A scheme split by a tab (which the URL parser would drop) is split by a space instead: no longer a scheme at all.
   assert.equal(D.plainSource("click A ht\ttps:example.invalid"), "click A ht tps:example.invalid");
   // Every setting a diagram could use to bring back HTML labels or restyle itself is locked, Mermaid's own too.
-  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "limits", "measurer", "deterministic", "idPrefix", "output", "linkSchemes", "imageLabels", "htmlLabels", "flowchart", "sequence", "class", "state", "er", "gantt", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "theme", "darkMode", "look", "layout", "groupTitlePosition"])
+  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "limits", "measurer", "deterministic", "idPrefix", "output", "linkSchemes", "imageLabels", "htmlLabels", "flowchart", "sequence", "class", "state", "er", "gantt", "journey", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "theme", "darkMode", "look", "layout", "groupTitlePosition"])
     assert.ok(D.SECURE.includes(k), k);
 });
 
@@ -604,6 +604,45 @@ test("diagrams: a title for whoever cannot see it, read a line at a time", () =>
   assert.equal(D.diagramTitle("erDiagram"), "Entity relationship diagram");
   assert.equal(D.diagramTitle("whatever"), "Diagram");
   assert.equal(D.diagramTitle(""), "Diagram");
+  assert.equal(D.diagramTitle("constructor"), "Diagram");
+  for (const [source, title] of Object.entries({ "radar-beta": "Radar chart", kanban: "Kanban board", "treeView-beta": "Tree view", packet: "Packet diagram", "packet-beta": "Packet diagram", "venn-beta": "Venn diagram", eventmodeling: "Event model", "cynefin-beta": "Cynefin diagram", "treemap-beta": "Treemap", "xychart-beta": "XY chart" }))
+    assert.equal(D.diagramTitle(`${source}\n  x`), title);
+  // Its kind, which its colours go by: past front matter, settings on one line or many, and comments.
+  for (const [source, kind] of [
+    ["radar-beta\n  axis a", "radar"],
+    ["radar-beta:\n  axis a", "radar"],
+    ["%%{init: {}}%%\nmindmap\n  root", "mindmap"],
+    ["%%{init: {}}%% timeline\n  a : b", "timeline"],
+    ["%%{\n  init: {\n    'theme': 'dark'\n  }\n}%%\n%% why\n\ntreemap-beta\n\"a\": 1", "treemap"],
+    ["---\ntitle: mindmap\n---\n  Kanban\n", "kanban"],
+    ["stateDiagram-v2", "statediagram-v2"],
+    ["%%{init: {", ""],
+    // A comment or a quote ends its first word, as a space does.
+    ["radar-beta%% note\n  axis a", "radar"],
+    ["mindmap%%{init: {}}%%\n  root", "mindmap"],
+    ['treemap-beta"Work"\n  "a": 1', "treemap"],
+    ["sequenceDiagram\r\n  A->>B: hi", "sequencediagram"],
+    // Settings after settings on one line; ones never closed are a comment, but closed further down are still settings.
+    ["%%{init: {}}%%%%{wrap}%% %%{init: {}}%% radar-beta\n  axis a", "radar"],
+    ["%%{init: {\nmindmap\n  root", "mindmap"],
+    ["%%{init: {}}%%\n%%{wrap\nradar-beta", "radar"],
+    ["%%{init: {\nmindmap\n}}%%\nradar-beta", "radar"],
+    // Front matter ends where it began, as far in: a `---` further in is its words. With none so far in, one with no indent.
+    ["---\ntitle: |\n  a\n  ---\n  gantt\n---\nradar-beta", "radar"],
+    ["  ---\n  title: x\n  ---\n  kanban", "kanban"],
+    ["  ---\n  title: x\n---\nkanban", "kanban"],
+    ["\ufeff---\r\ntitle: x\r\n---\r\npacket\r\n", "packet"],
+    ["---\ntitle: x\nradar-beta", ""],
+    ["", ""],
+  ])
+    assert.equal(D.diagramKind(source), kind, source);
+  // Read once: the longest a diagram may be, of nothing but what is passed over.
+  for (const unit of ["%%{init", "%%{init\n", "%%{a}%%", "%%{a}%%\n", "%%\n", "---\n", " ---\n", " \n", "a%"]) {
+    const long = unit.repeat(Math.floor(D.DIAGRAM_MOST / unit.length));
+    const at = performance.now();
+    D.diagramKind(long);
+    assert.ok(performance.now() - at < 100, `${JSON.stringify(unit)}: ${Math.round(performance.now() - at)} ms`);
+  }
 });
 
 test("diagrams: stylesheet text cleaned of anything that loads, and held still under reduced motion", () => {

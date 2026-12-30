@@ -183,7 +183,7 @@ test("Base 1: no orange, no window width query, and nothing that reaches a shipp
     const selectors = [...text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(^|\})\s*([^{}@]+)\{/g)].map((m) => m[2].trim()).filter((s) => !/^(from|to|\d+%)$/.test(s));
     for (const s of selectors) {
       for (const part of topLevel(s)) {
-        const ok = /\.u-|^:root$|^html\[data-mode="paper"\]$|^\.pd\[data-mode="paper"\]$|^html\[data-mode="paper"\] \.pd\[data-mode="ink"\]$|^\.pd\[data-mode\]$|^html\[data-u-at="(phone|desk)"\]$|^html\[data-u-at="desk"\]:not\(\[data-u-kb\], \[data-u-kb-bar\]\)$|^html\[data-u-dock="off"\]$|^html(\[data-u-at="phone"\])?\[data-u-kb\]$|^html(\[data-u-at="(phone|desk)"\])?\[data-u-kb-bar(="native")?\]$|^html:not\(\[data-u-at\]\) \.phn$|^\.sel\.pd-sel\.pd-sel\[data-fault\]/.test(part);
+        const ok = /\.u-|^:root$|^html\[data-mode="paper"\]$|^\.pd\[data-mode="paper"\]$|^html\[data-mode="paper"\] \.pd\[data-mode="ink"\]$|^\.pd\[data-mode\]$|^html\[data-ground="(ink|paper)"\]\[data-mode="(ink|paper)"\]( \.pd\[data-mode="(ink|paper)"\])?$|^html\[data-u-at="(phone|desk)"\]$|^html\[data-u-at="desk"\]:not\(\[data-u-kb\], \[data-u-kb-bar\]\)$|^html\[data-u-dock="off"\]$|^html(\[data-u-at="phone"\])?\[data-u-kb\]$|^html(\[data-u-at="(phone|desk)"\])?\[data-u-kb-bar(="native")?\]$|^html:not\(\[data-u-at\]\) \.phn$|^\.sel\.pd-sel\.pd-sel\[data-fault\]/.test(part);
         assert.ok(ok, `${name}: "${part}" reaches only the kit`);
       }
     }

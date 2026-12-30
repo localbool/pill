@@ -91,6 +91,14 @@ export function fromLch(L: number, C: number, H: number): Hex {
   return hexOf(rgb.map(encode) as Rgb);
 }
 
+const other = (shade: Shade): Shade => (shade === "dark" ? "light" : "dark");
+
+/**
+ * Which of Dark and Light a ground itself is, whatever its mode is called: a member's own theme may have a dark ground for
+ * its Light. The mode where its own ink (white on Dark, black on Light) has 3:1 on `ground`, else the other.
+ */
+export const toneOf = (ground: Hex, shade: Shade): Shade => (contrast(shade === "dark" ? "#FFFFFF" : "#000000", ground) >= 3 ? shade : other(shade));
+
 /** Text that reads on a fill: always at least 4.5:1, as white or black always is. */
 export function onFill(fill: Hex): Hex {
   const best = contrast("#121311", fill) > contrast("#FFFFFF", fill) ? "#121311" : "#FFFFFF";
@@ -116,6 +124,9 @@ export function autoFix(c: Hex, shade: Shade, pairs: readonly Pair[]): Hex | nul
   return pass(end) ? end : null;
 }
 
+/** `autoFix` the tone's own way first, then the other: a color has one of the two on any ground but a middling one. */
+export const fixEither = (c: Hex, tone: Shade, pairs: readonly Pair[]): Hex | null => autoFix(c, tone, pairs) ?? autoFix(c, other(tone), pairs);
+
 /**
  * `c` where it reads on every one of `grounds` at `least`. If not, moved in lightness, hue kept: the shade's own way
  * first, then the other. Where no lightness of its hue does (grounds far apart, one dark and one light), the grey that
@@ -123,7 +134,7 @@ export function autoFix(c: Hex, shade: Shade, pairs: readonly Pair[]): Hex | nul
  */
 export function readable(c: Hex, shade: Shade, grounds: readonly Hex[], least: number): Hex {
   const pairs = grounds.map((g) => [g, least] as const);
-  const moved = autoFix(c, shade, pairs) ?? autoFix(c, shade === "dark" ? "light" : "dark", pairs);
+  const moved = fixEither(c, shade, pairs);
   if (moved) return moved;
   let best = "#000000";
   let ratio = 0;
@@ -146,13 +157,13 @@ export function clampSurface(c: Hex, shade: Shade): Hex {
 
 /** An accent as it is drawn on `surfaces`: moved only as far as 3:1 on each needs. Null where no lightness reaches it. */
 export function resolveAccent(hex: Hex, shade: Shade, surfaces: readonly Hex[]): AccentFill | null {
-  const fill = autoFix(hex, shade, surfaces.map((s) => [s, 3] as const));
+  const fill = fixEither(hex, shade, surfaces.map((s) => [s, 3] as const));
   return fill === null ? null : { fill, on: onFill(fill), moved: fill.toUpperCase() !== hex.toUpperCase() };
 }
 
-/** A changed line's ground: the change color's hue over the panel, as quiet as Pill Default's. */
+/** A changed line's ground: the change color's hue over the panel, as quiet as Pill Default's on a panel of that tone. */
 export function lineTint(panel: Hex, change: Hex, shade: Shade): Hex {
-  const dark = shade === "dark";
+  const dark = toneOf(panel, shade) === "dark";
   const [L] = oklch(panel);
   const H = oklch(change)[2];
   for (let i = 0; i <= 160; i++) {

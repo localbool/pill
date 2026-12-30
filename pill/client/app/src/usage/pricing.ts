@@ -36,27 +36,22 @@ export interface PricingRead {
   modelPricing?: ModelPricing[];
 }
 
-/** A model to ask a price for: its key (the usage id, else its name) and its name. */
+/**
+ * A model to ask a price for, keyed by its name: the one thing every read gives it. The usage read's own id would change
+ * the key as that read lands or fails, and remake the row with what is typed in its open editor.
+ */
 export interface Unpriced {
   key: string;
   name: string;
 }
 
-/** The models with no price detected, each once, by name: none when every used model has a price. */
+/**
+ * The models with no price detected, each once, in the hub's order (by name): none when every used model has a price.
+ * `fallback`, the settings reply's own list, stands in until the usage read is in.
+ */
 export function unpricedOf(read: PricingRead | null | undefined, fallback: string[] = []): Unpriced[] {
-  const names = read?.unpricedModels;
-  if (!Array.isArray(names)) return [...new Set(fallback.filter(Boolean))].map((name) => ({ key: name, name }));
-  const wanted = new Set(names);
-  const out: Unpriced[] = [];
-  const seen = new Set<string>();
-  for (const p of read?.modelPricing ?? []) {
-    if (p.priceDetected || !wanted.has(p.name) || seen.has(p.name)) continue;
-    seen.add(p.name);
-    out.push({ key: String(p.model), name: p.name });
-  }
-  // A name the pricing list does not carry is still asked for, keyed by its name.
-  for (const name of names) if (name && !seen.has(name)) (seen.add(name), out.push({ key: name, name }));
-  return out;
+  const names = Array.isArray(read?.unpricedModels) ? read.unpricedModels : fallback;
+  return [...new Set(names.filter(Boolean))].map((name) => ({ key: name, name }));
 }
 
 // ------------------------------------------------------------ bounds (R4A `check_price`)

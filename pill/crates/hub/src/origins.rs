@@ -81,15 +81,32 @@ fn on_this_machine(origin: &str) -> bool {
 
 /// Whether a page of `origin` may, as far as the request itself says.
 fn known(origin: &str, head: &Head) -> bool {
-    if APPS.contains(&origin) || on_this_machine(origin) {
-        return true;
-    }
+    APPS.contains(&origin) || on_this_machine(origin) || dialled(origin, head)
+}
+
+/// Whether an origin (`plain`) is a page of the address a request dialled.
+fn dialled(origin: &str, head: &Head) -> bool {
     // The address dialled: what the browser said, and what a proxy that
     // changed it says it was: the first of several, which the proxy nearest
     // the browser said. Neither is a page's to set.
     let Some((scheme, at)) = web(origin) else { return false };
     let dialled = [head.header("host"), head.header("x-forwarded-host").and_then(|hosts| hosts.split(',').next())];
     dialled.into_iter().flatten().any(|host| without_own_port(scheme, &host.trim().to_ascii_lowercase()) == at)
+}
+
+/// Whether the page a request is from is one of the very address it asks, port
+/// and all, and whether over https: the only pages the hub's cookies are for
+/// ([`crate::device_auth`]). None for any other page, and where the browser
+/// did not say: narrower than [`Origins::allow`] on purpose, which lets in any
+/// page on this machine.
+pub(crate) fn own_page(head: &Head) -> Option<bool> {
+    let mut said = head.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("origin"));
+    let (origin, None) = (plain(&said.next()?.1)?, said.next()) else { return None };
+    if head.headers.iter().any(|(name, site)| name.eq_ignore_ascii_case("sec-fetch-site") && site != "same-origin") {
+        return None;
+    }
+    let (scheme, _) = web(&origin)?;
+    dialled(&origin, head).then_some(scheme == "https")
 }
 
 /// The pages let in: those above, and those of the addresses the workspace

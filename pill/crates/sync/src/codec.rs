@@ -138,13 +138,14 @@ pub fn decode_wiped<T: DeserializeOwned>(message: &[u8], most: usize) -> Result<
 
 /// Whether what a message was read as may hold a secret, so its bytes are
 /// written over once it is read: a command or a read that may carry one
-/// ([`guarded_command`], [`guarded_read`]), a secret form's frame, or one
-/// that did not read (whatever it was).
+/// ([`guarded_command`], [`guarded_read`]), a secret form's frame, a device's
+/// new key (its token comes with it), or one that did not read (whatever it
+/// was).
 pub(crate) fn holds_secrets(read: &Result<ClientFrame, Unread>) -> bool {
     match read {
         Ok(ClientFrame::Cmd(command)) => guarded_command(&command.name),
         Ok(ClientFrame::Get(get)) => matches!(&get.what, Wanted::Read { name, .. } if guarded_read(name)),
-        Ok(ClientFrame::SecretIntake(_)) | Err(_) => true,
+        Ok(ClientFrame::SecretIntake(_) | ClientFrame::DeviceKeyAdd(_)) | Err(_) => true,
         Ok(_) => false,
     }
 }
@@ -322,6 +323,9 @@ mod wiped_tests {
             assert!(matches!(&read, Ok(ClientFrame::Get(_))), "{name}: {read:?}");
             assert_eq!(holds_secrets(&read), holds, "{name}");
         }
+        let key = read(serde_json::json!({ "t": "device_key_add", "public_key": "BA", "token": "the-devices-own" }));
+        assert!(matches!(&key, Ok(ClientFrame::DeviceKeyAdd(_))), "{key:?}");
+        assert!(holds_secrets(&key), "the device's token comes with its key");
         assert!(holds_secrets(&read(serde_json::json!({ "t": "cmd", "id": "c", "name": 7 }))), "one that did not read");
     }
 }

@@ -1418,8 +1418,17 @@ mod tests {
     struct Rec {
         record: Record,
         clock: Arc<crate::clock::ManualClock>,
-        dir: std::path::PathBuf,
+        dir: Dir,
         n: u64,
+    }
+
+    /// A folder removed with its test.
+    struct Dir(std::path::PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     impl Rec {
@@ -1429,11 +1438,25 @@ mod tests {
             let clock = Arc::new(crate::clock::ManualClock::at(T0));
             let path = dir.join("record.db");
             crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+            Rec { record: Rec::open(&dir, &clock), clock, dir: Dir(dir), n: 0 }
+        }
+
+        fn open(dir: &std::path::Path, clock: &Arc<crate::clock::ManualClock>) -> Record {
             let (events, _events) = mpsc::unbounded_channel();
             let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
             let transcripts = Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), events.clone()).unwrap();
-            let record = Record::open(&path, transcripts.said().unwrap(), clock.clone(), events, false, DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-            Rec { record, clock, dir, n: 0 }
+            Record::open(&dir.join("record.db"), transcripts.said().unwrap(), clock.clone(), events, false, DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
+        }
+
+        /// The hub stopped, `change` made to its record on disk, and the hub
+        /// started on it again.
+        async fn restarted(self, change: impl FnOnce(&rusqlite::Connection)) -> Rec {
+            let Rec { record, clock, dir, n } = self;
+            let mut revision = record.follow();
+            drop(record);
+            tokio::time::timeout(Duration::from_secs(10), async { while revision.changed().await.is_ok() {} }).await.expect("its writer stops");
+            change(&rusqlite::Connection::open(dir.0.join("record.db")).unwrap());
+            Rec { record: Rec::open(&dir.0, &clock), clock, dir, n }
         }
 
         async fn hub(&mut self, command: Command) -> Output {
@@ -1490,12 +1513,6 @@ mod tests {
         async fn sweep_at(&mut self, at: Millis) -> Swept {
             self.clock.set(at);
             sweep(&self.record, at).await
-        }
-    }
-
-    impl Drop for Rec {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -1574,6 +1591,60 @@ mod tests {
             SessionRotation { session_started_at: Some(T0 + 7 * HOUR), rotation_nudged_at: None, rotation_pending: None, session_generation: 1, started_by: Some("turn1:m1".into()) }
         );
         assert!(r.sweep_at(T0 + 10 * HOUR).await.due.is_empty(), "a fresh session has its own four hours");
+    }
+
+    /// A thread its record kept waiting for all its helpers, though the last
+    /// had settled (a build before held it by an ask that does not block it),
+    /// is told of both answers, once, on the first tick after the hub starts;
+    /// the turn that takes them over, it rotates as any idle thread does.
+    #[tokio::test]
+    async fn a_thread_left_waiting_on_settled_helpers_is_let_go_as_the_hub_starts_and_rotates() {
+        let mut r = Rec::new("left-waiting");
+        let parent = r.conversation("Sam", "imessage").await;
+        r.turn(&parent).await;
+        let mut helpers = Vec::new();
+        for title in ["The audit", "The benchmark"] {
+            let wanted = serde_json::from_value(serde_json::json!({ "parent": parent, "title": title, "wait_mode": "all" })).unwrap();
+            r.hub(Command::HubHelperWanted(wanted)).await;
+            let id = r.row(&parent).await.waits_on_helpers.last().cloned().expect("waited on");
+            helpers.push(id);
+        }
+        let (one, two) = (helpers[0].clone(), helpers[1].clone());
+        r.turn(&one).await;
+        let wake = serde_json::from_value(serde_json::json!({ "target": { "kind": "thread", "thread": two }, "due_at": T0 + 9 * HOUR })).unwrap();
+        r.member(Command::WakeSet(wake)).await;
+        r.turn(&two).await;
+        let row = r.row(&parent).await;
+        assert_eq!((&row.waits_on_helpers, &row.helper_answers_pending), (&vec![two.clone()], &vec![one.clone()]), "the premise: one answer waits for the other");
+
+        // What held the last one up goes with no word of it.
+        let mut r = r
+            .restarted(|conn| {
+                let gone = conn.execute("UPDATE r_wake SET state = 'cancelled', body = json_set(body, '$.state', 'cancelled') WHERE state = 'pending'", []).unwrap();
+                assert_eq!(gone, 1, "the premise");
+            })
+            .await;
+        let row = r.row(&parent).await;
+        assert_eq!(busy_reason(&row), Some("helpers are working for it"), "the premise: never rotated");
+        assert!(row.helper_wait_armed, "the premise: {row:?}");
+
+        for _ in 0..2 {
+            r.record.tick();
+            r.record.barrier().await;
+        }
+        let row = r.row(&parent).await;
+        assert!(row.waits_on_helpers.is_empty() && row.helper_answers_pending.is_empty() && !row.helper_wait_armed, "{row:?}");
+        let told: String = row.queued.iter().map(|m| m.text.as_str()).collect();
+        for helper in [&one, &two] {
+            assert_eq!(told.matches(helper.as_str()).count(), 1, "told once: {told}");
+        }
+
+        r.turn(&parent).await;
+        let row = r.row(&parent).await;
+        assert_eq!(busy_reason(&row), None, "{row:?}");
+        let swept = r.sweep_at(T0 + 4 * HOUR).await;
+        assert!(swept.due.contains(&parent) && swept.nudged.is_empty(), "{swept:?}");
+        assert!(r.row(&parent).await.rotation.is_pending());
     }
 
     /// Due by its context alone: at its role's mark, idle and quiet after a

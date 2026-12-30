@@ -309,7 +309,11 @@ async fn a_thread_between_machines_is_run_by_none_and_one_never_placed_by_any() 
             w.mac.1.until("its first piece, acknowledged", |frame| acked(frame, &unplaced, 1)).await;
             assert_eq!(w.lives_on(&unplaced), Some(w.mac.0.clone()));
         } else {
+            let shown = w.member.thread(unplaced.as_str()).0["node"].clone();
+            assert_eq!(shown, names["node"], "the premise: shown where its row says");
             w.pieces_not_the_macs(&unplaced, &[1, 2]).await;
+            assert!(w.hub.transcripts.view(&unplaced).is_none(), "nothing is kept of it");
+            assert_eq!(w.member.thread(unplaced.as_str()).0["node"], shown, "shown there still");
             assert_eq!(asks(&mut w.mac.1, &unplaced, &helps, 6).await, no_leave(), "its first piece sent before: {names}");
         }
     }

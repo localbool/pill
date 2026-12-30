@@ -66,8 +66,9 @@ const numOf = (o: Record<string, unknown>, rest: readonly number[] = []): Num | 
 
 /** Words that start with a number, and what follows it. */
 const LEADS = /^([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,8}))?)(.*)$/su;
-/** A letter then a letter, or a digit then a digit: one word or number still. Not before a Han one: those have no spaces. */
-const WITHIN = /^(?:[\p{L}\p{M}](?!\p{Script=Han})\p{L}|\p{Nd}\p{Nd})$/u;
+/** A letter then a letter, or a digit then a digit: one word or number still. Not before a Han one, a kana or a Hangul
+ *  one: a unit in Chinese, Japanese or Korean follows its number with no space. */
+const WITHIN = /^(?:[\p{L}\p{M}](?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])\p{L}|\p{Nd}\p{Nd})$/u;
 /** Whether words end with a unit, whole: "1.2M people" with "people", "$42/h" with "/h", never "5 km" with "m". */
 const endsIn = (words: string, unit: string): boolean =>
   words.endsWith(unit) && !WITHIN.test(`${[...words.slice(0, words.length - unit.length)].at(-1) ?? ""}${[...unit][0] ?? ""}`);
@@ -174,7 +175,9 @@ export function blocksOf(template: string, d: Record<string, unknown>): Block[] 
       const currency = str(d.currency) || ledBy(words);
       const unit = str(d.unit);
       const pts = m.pts.map((p) => p[1]);
-      const scaled = scaleIn(words, pts.at(-1), [unit, currency, signOf(currency).sign]);
+      // Its unit is said beside each point, so what is left of the words is their scale: "1.2M" of "1.2M people".
+      const figure = unit && endsIn(words, unit) ? words.slice(0, -unit.length).trimEnd() : words;
+      const scaled = scaleIn(figure, pts.at(-1), [unit, currency, signOf(currency).sign]);
       // In a scale a decimal is much: "1M" never says 0.8 as "1M", so its points keep what they need over the words' own.
       const decimals = scaled ? Math.max(scaled.decimals, decimalsFor(value, pts, decimalsOf(d))) : decimalsFor(value, [...pts, ...(g === null ? [] : [g])], decimalsOf(d) ?? PLACES.exec(words)?.[1]?.length ?? null, currency);
       return [

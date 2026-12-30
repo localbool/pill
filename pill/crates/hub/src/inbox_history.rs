@@ -17,6 +17,8 @@
 //! never a secret's or a private part's), why it was withdrawn, a request's
 //! integration, reason and answer, and the names of its project, thread and
 //! role. No secret's value is ever read or said: the record keeps none.
+//! What the hub words itself (a verdict, a decision, a sender with no name
+//! of its own) is found by the app's Chinese for it too ([`CHINESE`]).
 //!
 //! One read of the record answers it whole: every ask, notice and request
 //! is read once, and each project, thread and role they name once, however
@@ -25,10 +27,10 @@
 use std::collections::{HashMap, HashSet};
 
 use pill_proto::reads::{
-    inbox_history_cursor, parse_inbox_history_cursor, InboxHistoryArgs, InboxHistoryEntry, InboxHistoryEntryKind, InboxHistoryEntryStatus, InboxHistoryKind, InboxHistoryOut,
+    inbox_history_cursor, parse_inbox_history_cursor, InboxHistoryAnswer, InboxHistoryArgs, InboxHistoryEntry, InboxHistoryEntryKind, InboxHistoryEntryStatus, InboxHistoryKind, InboxHistoryOut,
     InboxHistoryStatus, RowCollection, INBOX_HISTORY_PREVIEW_MOST,
 };
-use pill_proto::{Actor, AnswerValue, Ask, AskState, IntegrationAccessDecision, IntegrationAccessRequestRow, IntegrationPlace, IntegrationRequestState, Notice, Part, PartSpec, Project, ProjectId, Revision, Role, Thread, ThreadId, ThreadOrigin};
+use pill_proto::{Actor, AnswerValue, Ask, AskState, IntegrationAccessDecision, IntegrationAccessRequestRow, IntegrationPlace, IntegrationRequestState, Notice, Part, PartAnswer, PartSpec, Project, ProjectId, Revision, Role, Thread, ThreadId, ThreadOrigin};
 use pill_record::{RecordStore, SqliteStore, StoreError};
 use serde_json::Value;
 
@@ -262,23 +264,152 @@ fn holds(words: &str, terms: &[String]) -> bool {
     terms.iter().all(|term| words.contains(term.as_str()))
 }
 
+/// The hub's own words as the app says them in Chinese: the catalogs' key
+/// (`client/app/src/i18n/catalogs/*/asks.ts`), the English, `zh-CN` and
+/// `zh-TW`. A query in Chinese finds a row by what the row reads there.
+/// `client/app/test/inbox-history.test.mjs` holds each to the catalogs.
+const CHINESE: &[(&str, &str, &str, &str)] = &[
+    ("approved", "Approved", "已批准", "已核准"),
+    ("pr.merged", "Merged", "已合并", "已合併"),
+    ("declined", "Declined", "已拒绝", "已拒絕"),
+    ("signedOff", "Signed off", "已验收", "已驗收"),
+    ("hist.secretSaved", "Secret saved", "已保存机密", "已儲存機密"),
+    ("given", "Given", "已提供", "已提供"),
+    ("hist.yes", "Yes", "是", "是"),
+    ("hist.no", "No", "否", "否"),
+    ("share.always", "Always allowed", "始终允许", "一律允許"),
+    ("fact.defaultModel", "Default model", "默认模型", "預設模型"),
+    ("hist.file1", "1 file", "1 个文件", "1 個檔案"),
+    ("nFiles", "{n} files", "{n}个文件", "{n}個檔案"),
+    ("hist.prReview", "Approved as a review on {forge}; not merged", "已在{forge}审查并批准，未合并", "已在{forge}審查並核准，未合併"),
+    ("hist.prReviewNote", "Approved as a review on {forge}; not merged. Review comment: {comment}", "已在{forge}审查并批准，未合并。审查评论：{comment}", "已在{forge}審查並核准，未合併。審查留言：{comment}"),
+    ("hist.prMergedSha", "Merged on {forge} ({sha}) via {method}", "已在{forge}合并（{sha}，{method}）", "已在{forge}合併（{sha}，{method}）"),
+    ("hist.prMerged", "Merged on {forge} via {method}", "已在{forge}合并（{method}）", "已在{forge}合併（{method}）"),
+    ("hist.merge.merge", "merge", "合并提交", "合併提交"),
+    ("hist.merge.squash", "squash", "压缩并合并", "壓縮並合併"),
+    ("hist.merge.rebase", "rebase", "变基并合并", "重定基底並合併"),
+    ("pr.changes", "Changes requested", "已要求更改", "已要求變更"),
+    ("hist.granted", "Granted", "已授权", "已授權"),
+    ("share.onceDone", "Allowed once", "已允许一次", "已允許一次"),
+    ("unl.denied", "Denied", "未允许", "未允許"),
+    ("hist.accessKind", "Access", "访问权限", "存取權限"),
+    ("hist.who.assistant", "Assistant", "助手", "助理"),
+    ("hist.who.routine", "Routine", "自动化", "自動化"),
+    ("hist.who.member", "Member", "成员", "成員"),
+    ("hist.who.outside", "Outside", "外部人员", "外部人員"),
+    ("notice", "Notice", "通知", "通知"),
+];
+
+/// What the hub says as `said`, in `zh-CN` and in `zh-TW`; none where
+/// Chinese says it the same (Hive, Pill).
+fn chinese(said: &str) -> Option<[&'static str; 2]> {
+    CHINESE.iter().find(|(_, english, ..)| *english == said).map(|(_, _, cn, tw)| [*cn, *tw])
+}
+
+/// `words` in Chinese with its `{placeholders}` filled in turn, as the app
+/// fills them (`i18n/spacing.ts`): `spaced`, one space between Chinese and
+/// the Latin letters or digits beside it.
+fn filled(words: &str, values: &[(&str, &str)], spaced: bool) -> String {
+    let gap = |before: Option<char>, after: Option<char>| -> &'static str {
+        let han = |c: Option<char>| c.is_some_and(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+        let latin = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        if spaced && (han(before) && latin(after) || latin(before) && han(after)) { " " } else { "" }
+    };
+    let mut out = words.to_owned();
+    for (name, value) in values {
+        let Some((before, after)) = out.split_once(&format!("{{{name}}}")) else { continue };
+        let (open, close) = (gap(before.chars().last(), value.chars().next()), gap(value.chars().last(), after.chars().next()));
+        out = format!("{before}{open}{value}{close}{after}");
+    }
+    out
+}
+
+/// Adds what the hub says as `said` in Chinese to what is searched, its
+/// placeholders filled by language: as the row reads, and with no space
+/// beside a name or a number, as it may be typed.
+fn chinese_words(said: &str, values: [&[(&str, &str)]; 2], words: &mut Vec<String>) {
+    for (own, values) in chinese(said).into_iter().flatten().zip(values) {
+        let shown = filled(own, values, true);
+        let close = filled(&own.replace(' ', ""), values, false);
+        if close != shown {
+            words.push(close);
+        }
+        words.push(shown);
+    }
+}
+
+/// Adds an answer the hub or a forge's action worded, in Chinese, to what is
+/// searched. Never called for a person's own words ([`own_words`]).
+fn answer_chinese(said: &str, words: &mut Vec<String>) {
+    fn alike(said: &str, values: &[(&str, &str)], words: &mut Vec<String>) {
+        chinese_words(said, [values, values], words);
+    }
+    if let Some(on) = said.strip_prefix("Approved as a review on ") {
+        let Some((forge, rest)) = on.split_once("; not merged") else { return };
+        match rest.strip_prefix(". Review comment: ") {
+            Some(comment) => alike("Approved as a review on {forge}; not merged. Review comment: {comment}", &[("forge", forge), ("comment", comment)], words),
+            None => alike("Approved as a review on {forge}; not merged", &[("forge", forge)], words),
+        }
+    } else if let Some((on, [cn, tw])) = said.strip_prefix("Merged on ").and_then(|on| on.rsplit_once(" via ")).and_then(|(on, method)| Some((on, chinese(method)?))) {
+        alike("Merged", &[], words);
+        match on.strip_suffix(')').and_then(|on| on.rsplit_once(" (")) {
+            Some((forge, sha)) => chinese_words("Merged on {forge} ({sha}) via {method}", [cn, tw].map(|method| [("forge", forge), ("sha", sha), ("method", method)]).each_ref().map(|v| v.as_slice()), words),
+            None => chinese_words("Merged on {forge} via {method}", [cn, tw].map(|method| [("forge", on), ("method", method)]).each_ref().map(|v| v.as_slice()), words),
+        }
+    } else if let Some(asked) = said.strip_prefix("Changes requested") {
+        let asked = asked.strip_prefix(": ").unwrap_or_default();
+        words.extend(chinese("Changes requested").into_iter().flatten().map(|label| if asked.is_empty() { label.to_owned() } else { format!("{label}：{asked}") }));
+    } else if let Some(n) = said.strip_suffix(" files") {
+        alike("{n} files", &[("n", n)], words);
+    } else {
+        alike(said, &[], words);
+    }
+}
+
+/// Who an entry is from, as its row names them.
+struct Who {
+    name: String,
+    /// Whether the name is the hub's own word for one it knows no name of,
+    /// not a role's or a person's.
+    hubs: bool,
+}
+
+impl Who {
+    fn hubs(name: &str) -> Who {
+        Who { name: name.into(), hubs: true }
+    }
+
+    fn named(name: String) -> Who {
+        Who { name, hubs: false }
+    }
+
+    /// Adds the name to what is searched, and what Chinese says for the
+    /// hub's own: never for a role that has the same name.
+    fn searched(&self, words: &mut Vec<String>) {
+        words.push(self.name.clone());
+        if self.hubs {
+            chinese_words(&self.name, [&[], &[]], words);
+        }
+    }
+}
+
 /// Who is named for a thread: its role's name, else Hive in a project and
 /// the assistant outside every one.
-fn thread_who(names: &mut Names, thread: &ThreadId, project: Option<&ProjectId>) -> Result<String, StoreError> {
+fn thread_who(names: &mut Names, thread: &ThreadId, project: Option<&ProjectId>) -> Result<Who, StoreError> {
     Ok(match names.role_name(thread)? {
-        Some(role) => capitalized(&role),
-        None if project.is_some() => "Hive".into(),
-        None => "Assistant".into(),
+        Some(role) => Who::named(capitalized(&role)),
+        None if project.is_some() => Who::hubs("Hive"),
+        None => Who::hubs("Assistant"),
     })
 }
 
-fn actor_who(names: &mut Names, by: &Actor, project: Option<&ProjectId>) -> Result<String, StoreError> {
+fn actor_who(names: &mut Names, by: &Actor, project: Option<&ProjectId>) -> Result<Who, StoreError> {
     Ok(match by {
         Actor::Thread { thread } => thread_who(names, thread, project)?,
-        Actor::Hub => "Pill".into(),
-        Actor::Routine { .. } => "Routine".into(),
-        Actor::Member { .. } | Actor::Page { .. } => "Member".into(),
-        Actor::Outside { name } => if name.trim().is_empty() { "Outside".into() } else { name.clone() },
+        Actor::Hub => Who::hubs("Pill"),
+        Actor::Routine { .. } => Who::hubs("Routine"),
+        Actor::Member { .. } | Actor::Page { .. } => Who::hubs("Member"),
+        Actor::Outside { name } => if name.trim().is_empty() { Who::hubs("Outside") } else { Who::named(name.clone()) },
     })
 }
 
@@ -321,20 +452,22 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
         AskState::Withdrawn => (InboxHistoryEntryStatus::Withdrawn, ask.withdrawn.as_ref().map(|w| w.at).unwrap_or(ask.raised.at)),
         AskState::Open => (InboxHistoryEntryStatus::Open, ask.surfaced_at.unwrap_or(ask.raised.at)),
     };
+    let answers = (ask.state == AskState::Answered).then(|| answers_of(&ask.parts));
     let preview = match ask.state {
-        AskState::Answered => answers_said(ask),
+        AskState::Answered => answers_said(&ask.parts, answers.as_deref().unwrap_or_default()),
         AskState::Withdrawn => ask.withdrawn.as_ref().map(withdrawn_said).filter(|n| !n.is_empty()).unwrap_or_else(|| plain(&ask.brief.context)),
         AskState::Open => plain(&ask.brief.context),
     };
     let project_name = project.as_ref().and_then(|p| names.project_name(p));
     let words = if names.search {
-        let mut words = vec![ask.id.to_string(), ask.title.clone(), ask.brief.context.clone(), who.clone()];
+        let mut words = vec![ask.id.to_string(), ask.title.clone(), ask.brief.context.clone()];
+        who.searched(&mut words);
         if let Some(w) = &ask.withdrawn {
             words.push(w.note.clone());
             words.extend(attached_names(w));
         }
         for part in &ask.parts {
-            part_words(ask, part, &mut words);
+            part_words(part, ask.state == AskState::Answered, &mut words);
         }
         words.extend(project_name.clone());
         words.extend(thread_title.clone());
@@ -348,6 +481,8 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
     let cut = sight.thread.is_some() && ask.parts.iter().any(runs);
     let told = |text: String| if cut { pill_proto::link_tokens::redact(&text) } else { text };
     let (words, preview) = (told(words), told(preview));
+    // Each answer is cut of its keys whole, before it is made short.
+    let answers = answers.map(|answers| short_answers(answers.into_iter().map(|a| InboxHistoryAnswer { text: told(a.text), ..a }).collect()));
     let entry = InboxHistoryEntry {
         kind: InboxHistoryEntryKind::Ask,
         id: ask.id.to_string(),
@@ -358,9 +493,11 @@ fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, Store
         project_name,
         thread: ask.thread.clone().filter(|t| sight.sees_thread_id(t)),
         thread_title,
-        who,
+        who_own: !who.hubs,
+        who: who.name,
         title: told(plain(&ask.title)),
         preview: short(&preview),
+        answers,
         blocking: ask.blocking,
         parts_count: u32::try_from(ask.parts.len()).unwrap_or(u32::MAX),
         deliverable_name: None,
@@ -375,8 +512,9 @@ fn unsaid(part: &Part) -> bool {
 }
 
 /// What a part asks and how it was answered, for the search: never a
-/// secret's or a private part's answer or note.
-fn part_words(ask: &Ask, part: &Part, words: &mut Vec<String>) {
+/// secret's or a private part's answer or note, and that it was given or
+/// declined only once the ask is `answered`, when its row says so.
+fn part_words(part: &Part, answered: bool, words: &mut Vec<String>) {
     match &part.spec {
         PartSpec::Choice { question, options, .. } => {
             words.push(question.clone());
@@ -412,18 +550,43 @@ fn part_words(ask: &Ask, part: &Part, words: &mut Vec<String>) {
         }
         PartSpec::Page { .. } => {}
     }
+    let Some(answer) = &part.answer else { return };
+    let said = answer_said(part);
+    if let Some(said) = said.as_deref().filter(|said| (answered || !unsaid(part)) && !own_words(part, said)) {
+        answer_chinese(said, words);
+    }
     if unsaid(part) {
         return;
     }
-    if let Some(answer) = &part.answer {
-        words.extend(answer_said(ask, part));
-        words.push(answer.note.clone());
+    words.extend(said);
+    words.push(answer.note.clone());
+    // What a forge's action did is its note's too, where its answer is a yes.
+    if forge_worded(answer, &answer.note) {
+        answer_chinese(&plain(&answer.note), words);
+    }
+}
+
+/// Whether `said`, an answer's words or its note, is what an action on a
+/// pull request says it did (`git_forge::settlement`), not a person's: the
+/// answer came through that action, and it starts as the action's words do.
+fn forge_worded(answer: &PartAnswer, said: &str) -> bool {
+    matches!(answer.through.as_str(), "pr_approve" | "pr_merge" | "pr_request_changes") && ["Approved as a review on ", "Merged on ", "Changes requested"].iter().any(|says| said.starts_with(says))
+}
+
+/// Whether how a part was answered (`said`, [`answer_said`]) is in a
+/// person's or an agent's own words, not the hub's or a forge's action's.
+fn own_words(part: &Part, said: &str) -> bool {
+    let Some(answer) = part.answer.as_ref().filter(|_| !unsaid(part)) else { return false };
+    match &answer.value {
+        AnswerValue::Text { .. } => !forge_worded(answer, said),
+        AnswerValue::Chosen { .. } | AnswerValue::Model { model: Some(_) } => true,
+        AnswerValue::Yes | AnswerValue::No | AnswerValue::Always { .. } | AnswerValue::Given { .. } | AnswerValue::Files { .. } | AnswerValue::Model { model: None } => false,
     }
 }
 
 /// How one part was answered, in plain words; none for a part answered
 /// with nothing to say, and never a secret's or private part's words.
-fn answer_said(_ask: &Ask, part: &Part) -> Option<String> {
+fn answer_said(part: &Part) -> Option<String> {
     let answer = part.answer.as_ref()?;
     if unsaid(part) {
         return match &answer.value {
@@ -472,12 +635,16 @@ fn answer_said(_ask: &Ask, part: &Part) -> Option<String> {
 }
 
 /// An answered ask's answers, each part's in order.
-fn answers_said(ask: &Ask) -> String {
-    let said: Vec<String> = ask.parts.iter().filter_map(|part| answer_said(ask, part)).collect();
-    if !said.is_empty() {
-        return said.join("; ");
+fn answers_of(parts: &[Part]) -> Vec<InboxHistoryAnswer> {
+    parts.iter().filter_map(|part| answer_said(part).map(|text| InboxHistoryAnswer { own: own_words(part, &text), text })).collect()
+}
+
+/// An answered ask's answers on one line, else the first note given with one.
+fn answers_said(parts: &[Part], answers: &[InboxHistoryAnswer]) -> String {
+    if !answers.is_empty() {
+        return answers.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join("; ");
     }
-    ask.parts.iter().filter(|p| !unsaid(p)).filter_map(|p| p.answer.as_ref()).map(|a| plain(&a.note)).find(|n| !n.is_empty()).unwrap_or_default()
+    parts.iter().filter(|p| !unsaid(p)).filter_map(|p| p.answer.as_ref()).map(|a| plain(&a.note)).find(|n| !n.is_empty()).unwrap_or_default()
 }
 
 /// Why an ask was withdrawn, as its row shows it: the note's words (not that
@@ -513,7 +680,11 @@ fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Fou
     let (title, rest) = title_and_rest(&notice.text);
     let project_name = project.as_ref().and_then(|p| names.project_name(p));
     let words = if names.search {
-        let mut words = vec![notice.id.to_string(), notice.text.clone(), who.clone()];
+        let mut words = vec![notice.id.to_string(), notice.text.clone()];
+        who.searched(&mut words);
+        if title.is_empty() {
+            chinese_words("Notice", [&[], &[]], &mut words);
+        }
         words.extend(project_name.clone());
         words.extend(thread_title.clone());
         searched(words)
@@ -530,9 +701,11 @@ fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Fou
         project_name,
         thread,
         thread_title,
-        who,
+        who_own: !who.hubs,
+        who: who.name,
         title: if title.is_empty() { "Notice".into() } else { title },
         preview: short(&rest),
+        answers: None,
         blocking: false,
         parts_count: 0,
         deliverable_name: None,
@@ -560,14 +733,25 @@ fn request_entry(names: &mut Names, sight: &Sight, request: &IntegrationAccessRe
     let decision = request.decision.map(decision_said);
     let project_name = project.as_ref().and_then(|p| names.project_name(p));
     let integration = request.integration_id.trim().to_owned();
+    // A reason of Markdown's marks alone has no words, and is none.
+    let reason = plain(&request.reason);
     let preview = match (answered, decision) {
-        (true, Some(said)) if !request.reason.trim().is_empty() => format!("{said}: {}", plain(&request.reason)),
+        (true, Some(said)) if !reason.is_empty() => format!("{said}: {reason}"),
         (true, Some(said)) => said.to_owned(),
-        _ => plain(&request.reason),
+        _ => reason.clone(),
     };
     let words = if names.search {
-        let mut words = vec![request.id.to_string(), integration.clone(), request.reason.clone(), who.clone(), "access".into()];
-        words.extend(decision.map(str::to_owned));
+        let mut words = vec![request.id.to_string(), integration.clone(), request.reason.clone(), "access".into()];
+        who.searched(&mut words);
+        // As the row reads: a decision only once it is answered, and the
+        // reason without its Markdown.
+        words.push(preview.clone());
+        // In Chinese as the app joins them: the title with no space, as it
+        // may be typed, and the decision before its reason (`i18n/join.ts`).
+        words.extend(chinese("Access").into_iter().flatten().map(|label| format!("{integration}{label}")));
+        for label in decision.filter(|_| answered).and_then(chinese).into_iter().flatten() {
+            words.push(if reason.is_empty() { label.to_owned() } else { format!("{label}：{reason}") });
+        }
         words.extend(project_name.clone());
         words.extend(thread_title.clone());
         searched(words)
@@ -584,9 +768,11 @@ fn request_entry(names: &mut Names, sight: &Sight, request: &IntegrationAccessRe
         project_name,
         thread: Some(request.thread.clone()).filter(|t| sight.sees_thread_id(t)),
         thread_title,
-        who,
+        who_own: !who.hubs,
+        who: who.name,
         title: format!("{} access", capitalized(&integration)),
         preview: short(&preview),
+        answers: None,
         blocking: request.blocking,
         parts_count: 0,
         deliverable_name: None,
@@ -613,6 +799,30 @@ fn short(text: &str) -> String {
     }
     let cut: String = text.chars().take(INBOX_HISTORY_PREVIEW_MOST - 1).collect();
     format!("{}…", cut.trim_end())
+}
+
+/// Answers held, all together, to what [`short`] holds their one line to:
+/// the one that goes past it is cut with an ellipsis, and none follows it.
+fn short_answers(answers: Vec<InboxHistoryAnswer>) -> Vec<InboxHistoryAnswer> {
+    const BETWEEN: usize = "; ".len();
+    let whole = answers.iter().map(|a| a.text.chars().count()).sum::<usize>() + BETWEEN * answers.len().saturating_sub(1);
+    if whole <= INBOX_HISTORY_PREVIEW_MOST {
+        return answers;
+    }
+    let mut kept = Vec::new();
+    let mut room = INBOX_HISTORY_PREVIEW_MOST - 1;
+    for mut answer in answers {
+        let long = answer.text.chars().count();
+        if long > room {
+            let cut: String = answer.text.chars().take(room).collect();
+            answer.text = format!("{}…", cut.trim_end());
+            kept.push(answer);
+            break;
+        }
+        kept.push(answer);
+        room = room.saturating_sub(long + BETWEEN);
+    }
+    kept
 }
 
 /// Markdown said as plain words on one line: no heading, quote or list
@@ -667,6 +877,7 @@ fn unlinked(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn markdown_is_said_as_plain_words() {
@@ -692,6 +903,182 @@ mod tests {
         assert_eq!(withdrawn_said(&gone("", false)), "");
         let spoken = format!("Not now.\n\n{}", pill_proto::attach::DICTATION_SIGNATURE);
         assert_eq!(withdrawn_said(&gone(&spoken, false)), "Not now.");
+    }
+
+    /// A part as the record keeps it, answered.
+    fn answered(spec: Value, value: Value, through: &str, note: &str) -> Part {
+        serde_json::from_value(json!({ "id": "p", "spec": spec, "answer": { "value": value, "note": note, "at": 1, "through": through } })).unwrap()
+    }
+
+    fn preflight() -> Value {
+        json!({ "kind": "preflight_approval", "action": "Merge the fix", "target": "acme/site#12", "undo": "Revert it" })
+    }
+
+    fn found(part: &Part) -> String {
+        found_in(part, true)
+    }
+
+    /// What a part is found by, in an ask `answered` or not.
+    fn found_in(part: &Part, answered: bool) -> String {
+        let mut words = Vec::new();
+        part_words(part, answered, &mut words);
+        searched(words)
+    }
+
+    fn finds(part: &Part, query: &str) -> bool {
+        holds(&found(part), &terms_of(Some(query)))
+    }
+
+    #[test]
+    fn each_answer_says_whose_words_it_is_in() {
+        let approve = json!({ "kind": "approve", "action": "Book it", "does": "Holds the hall" });
+        let text = json!({ "kind": "text", "question": "When?" });
+        let choice = json!({ "kind": "choice", "question": "Go?", "options": [{ "id": "a", "label": "Approved", "consequence": "" }] });
+        let model = json!({ "kind": "model", "question": "Which?" });
+        let parts = [
+            answered(approve.clone(), json!({ "kind": "yes" }), "web", ""),
+            answered(text.clone(), json!({ "kind": "text", "text": "Yes; but **after** the launch" }), "web", ""),
+            answered(choice, json!({ "kind": "chosen", "options": ["a"] }), "web", ""),
+            answered(model.clone(), json!({ "kind": "model", "model": null }), "web", ""),
+            answered(json!({ "kind": "secret", "name": "KEY", "what": "A key", "service": "" }), json!({ "kind": "given" }), "web", "hush-note"),
+            answered(json!({ "kind": "private", "what": "A code" }), json!({ "kind": "given" }), "web", "hush-note"),
+        ];
+        let answers = answers_of(&parts);
+        let told: Vec<(&str, bool)> = answers.iter().map(|a| (a.text.as_str(), a.own)).collect();
+        assert_eq!(told, [("Approved", false), ("Yes; but after the launch", true), ("Approved", true), ("Default model", false), ("Secret saved", false), ("Given", false)]);
+        assert_eq!(answers_said(&parts, &answers), "Approved; Yes; but after the launch; Approved; Default model; Secret saved; Given");
+
+        // No answer with words: the line is a note's, and no answer is told.
+        let noted = [answered(text, json!({ "kind": "text", "text": " " }), "web", "Approved")];
+        assert_eq!((answers_of(&noted), answers_said(&noted, &[])), (Vec::new(), "Approved".to_owned()));
+        let hushed = [answered(json!({ "kind": "private", "what": "A code" }), json!({ "kind": "given" }), "web", "hush-note")];
+        assert_eq!(answers_said(&hushed, &[]), "", "a private part's note is never said");
+    }
+
+    /// What `git_forge` settles an ask with, itself: its words are its own
+    /// only when they came through its action.
+    #[test]
+    fn a_pull_requests_settlement_is_not_a_persons_words() {
+        use crate::integrations::git_forge::{settlement, ActionAsk, ForgeKind, MergeMethod, PrAction};
+        let done = |action: PrAction, comment: Option<&str>, sha: Option<&str>, kind: Option<&str>| {
+            let ask = ActionAsk { action, comment: comment.map(str::to_owned), method: MergeMethod::Squash, head_sha: None };
+            settlement(&ask, ForgeKind::Github, sha, kind)
+        };
+        let sha = Some("fedcba9876543210");
+        let cases = [
+            (done(PrAction::Approve, None, None, None), "已在 GitHub 审查并批准，未合并", "已在 GitHub 審查並核准，未合併"),
+            (done(PrAction::Approve, Some("Ship it"), None, None), "已在 GitHub 审查并批准，未合并。审查评论：Ship it", "已在 GitHub 審查並核准，未合併。審查留言：Ship it"),
+            (done(PrAction::Merge, None, sha, Some("pr_approve")), "已在 GitHub 合并（fedcba9，压缩并合并）", "已在 GitHub 合併（fedcba9，壓縮並合併）"),
+            (done(PrAction::Merge, None, None, Some("pr_approve")), "已在 GitHub 合并（压缩并合并）", "已在 GitHub 合併（壓縮並合併）"),
+            (done(PrAction::RequestChanges, Some("Fix the tests"), None, None), "已要求更改：Fix the tests", "已要求變更：Fix the tests"),
+        ];
+        for ((value, through, note), cn, tw) in cases {
+            let forges = answered(preflight(), value.clone(), through, &note);
+            let [answer] = &answers_of(std::slice::from_ref(&forges))[..] else { panic!("one answer") };
+            assert!(!answer.own, "{answer:?}");
+            for shown in [cn, tw] {
+                assert!(finds(&forges, shown), "{shown}: {}", found(&forges));
+                assert!(finds(&forges, &shown.replace("在 GitHub ", "在github")), "typed with no spaces: {shown}");
+            }
+            // The same words through the app are the member's.
+            let members = answered(preflight(), value, "web", "");
+            assert!(answers_of(std::slice::from_ref(&members))[0].own);
+            assert!(!finds(&members, cn) && !finds(&members, tw), "{}", found(&members));
+        }
+        // A merge that is a plain yes says how in its note.
+        let (value, through, note) = done(PrAction::Merge, None, sha, None);
+        let merged = answered(preflight(), value, through, &note);
+        for query in ["已批准", "已核准", "已合并", "已合併", "merged squash", "approved"] {
+            assert!(finds(&merged, query), "{query}: {}", found(&merged));
+        }
+        // A person's words through the action, were there any, stay theirs.
+        assert!(answers_of(&[answered(preflight(), json!({ "kind": "text", "text": "Yes" }), "pr_merge", "")])[0].own);
+    }
+
+    #[test]
+    fn a_verdict_is_found_by_its_chinese_and_a_persons_same_word_is_not() {
+        let approve = json!({ "kind": "approve", "action": "Book it", "does": "Holds the hall" });
+        let text = json!({ "kind": "text", "question": "When?" });
+        let files = |n: usize| json!({ "kind": "files", "files": (0..n).map(|i| format!("att_01JD000000000000000000000{i}")).collect::<Vec<_>>() });
+        let file = json!({ "kind": "file", "question": "Which?" });
+        for (part, said, cn, tw) in [
+            (answered(approve.clone(), json!({ "kind": "yes" }), "web", ""), "approved", "已批准", "已核准"),
+            (answered(approve.clone(), json!({ "kind": "no" }), "web", ""), "declined", "已拒绝", "已拒絕"),
+            (answered(approve.clone(), json!({ "kind": "always" }), "web", ""), "always allowed", "始终允许", "一律允許"),
+            (answered(json!({ "kind": "sign_off", "what": "The poster" }), json!({ "kind": "yes" }), "web", ""), "signed off", "已验收", "已驗收"),
+            (answered(json!({ "kind": "model", "question": "Which?" }), json!({ "kind": "model", "model": null }), "web", ""), "default model", "默认模型", "預設模型"),
+            (answered(file.clone(), files(1), "web", ""), "1 file", "1 个文件", "1 個檔案"),
+            (answered(file, files(3), "web", ""), "3 files", "3 个文件", "3 個檔案"),
+        ] {
+            assert!(finds(&part, said), "{said}, as before: {}", found(&part));
+            for shown in [cn, tw] {
+                assert!(finds(&part, shown) && finds(&part, &shown.replace(' ', "")), "{shown}: {}", found(&part));
+            }
+        }
+        let members = answered(text, json!({ "kind": "text", "text": "Approved" }), "web", "Declined");
+        assert!(finds(&members, "approved") && finds(&members, "declined"));
+        for never in ["已批准", "已核准", "已拒绝", "已拒絕"] {
+            assert!(!finds(&members, never), "{never}: {}", found(&members));
+        }
+        // A secret's row is found by what it reads, never by what was given with it.
+        let secret = answered(json!({ "kind": "secret", "name": "KEY", "what": "A key", "service": "" }), json!({ "kind": "given" }), "web", "hush-note");
+        assert!(finds(&secret, "已保存机密") && finds(&secret, "已儲存機密"));
+        assert!(!finds(&secret, "hush-note") && !finds(&secret, "secret saved"), "{}", found(&secret));
+    }
+
+    #[test]
+    fn a_hushed_parts_verdict_is_found_only_once_its_ask_is_answered() {
+        let secret = json!({ "kind": "secret", "name": "KEY", "what": "A key", "service": "" });
+        let private = json!({ "kind": "private", "what": "A key" });
+        for (spec, value, cn, tw) in [
+            (&secret, "given", "已保存机密", "已儲存機密"),
+            (&secret, "no", "已拒绝", "已拒絕"),
+            (&private, "given", "已提供", "已提供"),
+            (&private, "no", "已拒绝", "已拒絕"),
+        ] {
+            let part = answered(spec.clone(), json!({ "kind": value }), "web", "hush-note");
+            let (open, done) = (found_in(&part, false), found_in(&part, true));
+            for shown in [cn, tw] {
+                assert!(done.contains(shown) && !open.contains(shown), "{shown}: {open:?}, {done:?}");
+            }
+            for words in [open, done] {
+                assert!(words.contains("a key") && !words.contains("hush-note"), "{words:?}");
+            }
+        }
+        // Any other part's is found as it was.
+        let approve = answered(json!({ "kind": "approve", "action": "Book it", "does": "Holds the hall" }), json!({ "kind": "yes" }), "web", "");
+        assert_eq!(found_in(&approve, false), found_in(&approve, true));
+    }
+
+    #[test]
+    fn a_name_of_the_hubs_own_is_found_in_chinese_and_a_roles_alike_is_not() {
+        let words = |who: Who| {
+            let mut words = Vec::new();
+            who.searched(&mut words);
+            words
+        };
+        assert_eq!(words(Who::hubs("Assistant")), ["Assistant", "助手", "助理"]);
+        assert_eq!(words(Who::named("Assistant".into())), ["Assistant"]);
+        assert_eq!(words(Who::hubs("Hive")), ["Hive"]);
+    }
+
+    #[test]
+    fn answers_are_as_short_in_all_as_the_line_they_make() {
+        let made = |texts: &[&str]| texts.iter().map(|t| InboxHistoryAnswer { text: (*t).to_owned(), own: true }).collect::<Vec<_>>();
+        let line = |answers: &[InboxHistoryAnswer]| answers.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join("; ");
+        let (half, long) = ("é".repeat(119), "é".repeat(400));
+        for texts in [&["Approved", "Friday"][..], &[&half, &half], &[&half, &half, "Yes"], &[&long], &["No", &long, "Yes"], &[&half, &long]] {
+            let whole = made(texts);
+            let kept = short_answers(whole.clone());
+            assert_eq!(line(&kept), short(&line(&whole)), "{texts:?}");
+            assert!(line(&kept).chars().count() <= INBOX_HISTORY_PREVIEW_MOST);
+        }
+        let many = short_answers(made(&["Yes"; 1_000]));
+        assert!(many.len() < 60 && many.iter().map(|a| a.text.chars().count()).sum::<usize>() <= INBOX_HISTORY_PREVIEW_MOST);
+        // No room left for even a letter: still said to go on.
+        let full = short_answers(made(&[&"é".repeat(238), "Yes"]));
+        assert_eq!(full.last().map(|a| a.text.as_str()), Some("…"));
+        assert!(short_answers(Vec::new()).is_empty());
     }
 
     #[test]

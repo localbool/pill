@@ -2734,6 +2734,8 @@ mod tests {
             tier: CapabilityTier::Standard,
             auth: auth.clone(),
             tool_most: usize::MAX,
+            read_only_tools: None,
+            tier_tools: None,
         };
         let call = |tool: &str, args: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
         let answer = |said: Value| json!({ "jsonrpc": "2.0", "id": 1, "result": { "structuredContent": said } });

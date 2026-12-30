@@ -429,7 +429,8 @@ enum Does {
     /// Fails in these words, the hub's own.
     Says(&'static str),
     GivesNothing,
-    /// Never answers, until it is dropped or [`Scripted::answer`]ed (then it fails).
+    /// Never answers, until it is dropped or [`Scripted::answer`]ed (then it
+    /// fails as a machine that did not answer, which is tried again).
     Holds,
 }
 
@@ -516,7 +517,7 @@ impl PieceReader for Scripted {
                 Does::GivesNothing => Ok(Vec::new()),
                 Does::Holds => {
                     self.answer.notified().await;
-                    Err(format!("{MACHINE_SAYS} went away"))
+                    Err(MACHINE_DID_NOT_ANSWER.to_owned())
                 }
             }
         })
@@ -547,13 +548,13 @@ async fn head_alone(addr: SocketAddr, path: &str) -> TcpStream {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_piece_that_fails_once_is_asked_for_again_and_the_file_comes_whole() {
+async fn a_piece_with_no_answer_is_asked_for_again_and_the_file_comes_whole() {
     let relay = relay().await;
     let (downloads, hub_id) = hub(&relay).await;
     let contents = bytes(3 * MIB as usize + 12_345);
-    // The second piece fails, then (asked again) the last one too: each has
-    // its own second try.
-    let machine = Scripted::new(contents.clone(), &[Does::Gives, Does::Fails, Does::Gives, Does::Gives, Does::Fails]);
+    // The second piece gets no answer, then (asked again) the last one
+    // neither: each has its own second try.
+    let machine = Scripted::new(contents.clone(), &[Does::Gives, Does::Says(MACHINE_WENT_AWAY), Does::Gives, Does::Gives, Does::Says(MACHINE_DID_NOT_ANSWER)]);
     let path = link(&hub_id, &on_a_machine(&downloads, &machine, 1));
     assert_eq!(head_when_up(relay.addr(), &path).await.status, 200);
     let got = http(relay.addr(), "GET", &path, &[]).await;
@@ -566,19 +567,21 @@ async fn a_piece_that_fails_once_is_asked_for_again_and_the_file_comes_whole() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_piece_that_fails_twice_or_comes_empty_cuts_the_download_off() {
+async fn a_piece_unanswered_twice_unreadable_or_empty_cuts_the_download_off() {
     let relay = relay().await;
     let (downloads, hub_id) = hub(&relay).await;
     let contents = bytes(3 * MIB as usize);
     let mut up = false;
     for (script, asked) in [
-        (vec![Does::Gives, Does::Fails, Does::Fails], vec![(0, MIB), (MIB, MIB), (MIB, MIB)]),
-        (vec![Does::Gives, Does::Fails, Does::GivesNothing], vec![(0, MIB), (MIB, MIB), (MIB, MIB)]),
-        // The file is not what it was: never asked again, though it would be
-        // given then (rewritten in place, it is back at its size).
+        (vec![Does::Gives, Does::Says(MACHINE_DID_NOT_ANSWER), Does::Says(MACHINE_WENT_AWAY)], vec![(0, MIB), (MIB, MIB), (MIB, MIB)]),
+        (vec![Does::Gives, Does::Says(MACHINE_WENT_AWAY), Does::GivesNothing], vec![(0, MIB), (MIB, MIB), (MIB, MIB)]),
+        // The file could not be read (deleted, say) or is not what it was:
+        // never asked again, though it would be given then (made again or
+        // rewritten in place, it is back at its size).
+        (vec![Does::Gives, Does::Fails], vec![(0, MIB), (MIB, MIB)]),
         (vec![Does::Gives, Does::GivesNothing], vec![(0, MIB), (MIB, MIB)]),
         (vec![Does::Gives, Does::Says(FILE_CHANGED)], vec![(0, MIB), (MIB, MIB)]),
-        (vec![Does::Gives, Does::Fails, Does::Says(FILE_CHANGED)], vec![(0, MIB), (MIB, MIB), (MIB, MIB)]),
+        (vec![Does::Gives, Does::Says(MACHINE_DID_NOT_ANSWER), Does::Says(FILE_CHANGED)], vec![(0, MIB), (MIB, MIB), (MIB, MIB)]),
     ] {
         let machine = Scripted::new(contents.clone(), &script);
         let path = link(&hub_id, &on_a_machine(&downloads, &machine, 1));
@@ -601,7 +604,7 @@ async fn a_first_piece_that_fails_is_a_502_asked_for_once_and_spends_nothing() {
     let relay = relay().await;
     let (downloads, hub_id) = hub(&relay).await;
     let contents = bytes(MIB as usize + 5);
-    let machine = Scripted::new(contents.clone(), &[Does::Fails, Does::GivesNothing]);
+    let machine = Scripted::new(contents.clone(), &[Does::Says(MACHINE_DID_NOT_ANSWER), Does::GivesNothing]);
     let path = link(&hub_id, &on_a_machine(&downloads, &machine, 1));
     assert_eq!(head_when_up(relay.addr(), &path).await.status, 200);
     for asked in 1..=2 {
@@ -642,8 +645,8 @@ async fn a_read_ahead_is_let_go_with_its_download_and_never_tried_again() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(machine.asked().len(), 2, "a cleared link's piece is never tried again");
 
-    // The relay gone while the next piece is read, which then fails: nobody
-    // is there to try again for. The first piece came whole before, so the
+    // The relay gone while the next piece is read, which then gets no answer:
+    // nobody is there to try again for. The first piece came whole before, so the
     // download waits on that read alone, not on sending.
     let machine = Scripted::new(contents.clone(), &[Does::Gives, Does::Holds]);
     let path = link(&hub_id, &on_a_machine(&downloads, &machine, 1));
@@ -740,14 +743,14 @@ async fn cut_off_downloads_in_a_process_of_their_own() {
     let path = made(&small);
     assert_eq!(head_when_up(addr, &path).await.status, 200);
     assert_eq!(http(addr, "GET", &path, &[]).await.body.len(), 10);
-    // A piece that fails twice, one that comes empty, a file seen to change
-    // (at once, then at the second try), a machine that never answers and
-    // one that goes away.
+    // A piece that cannot be read, one that comes empty, a file seen to
+    // change (at once, then at the second try), a machine that never answers
+    // and one that goes away.
     for script in [
-        vec![Does::Gives, Does::Fails, Does::Fails],
+        vec![Does::Gives, Does::Fails],
         vec![Does::Gives, Does::GivesNothing],
         vec![Does::Gives, Does::Says(FILE_CHANGED)],
-        vec![Does::Gives, Does::Fails, Does::Says(FILE_CHANGED)],
+        vec![Does::Gives, Does::Says(MACHINE_WENT_AWAY), Does::Says(FILE_CHANGED)],
         vec![Does::Gives, Does::Says(MACHINE_DID_NOT_ANSWER), Does::Says(MACHINE_DID_NOT_ANSWER)],
         vec![Does::Gives, Does::Says(MACHINE_WENT_AWAY), Does::Says(MACHINE_WENT_AWAY)],
     ] {

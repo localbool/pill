@@ -755,7 +755,7 @@ function fixtures(now) {
     { name: "unknown-peer", at: now, entry: ask({ asked_at: asked, peer_thread: "thr_01M9DF68C0KN5V8R26FZKNZVJB", peer_label: "thr_01M9DF68C0KN5V8R26FZKNZVJB", state: "sent", blocking: false }) },
     { name: "consult-running", at: now, entry: consult({ started_at: now - 12_000 }) },
     { name: "consult-done", at: now, entry: consult({ started_at: asked, state: "done", answer: "Yes. The settle step reads the ledger first, so a retry finds the landed write and returns it.", duration_ms: 2400 }) },
-    { name: "consult-long", at: now, entry: consult({ started_at: asked, harness: null, effort: null, role_name: null, model: "claude-opus-5-5[1m]", read_only: true, state: "done", answer: long, duration_ms: 41_000, question: `Read the settle step and the ledger writer and say whether a retry can double-write. ${"Consider every path through the retry loop, the timeout handler and the cancellation branch. ".repeat(4)}` }) },
+    { name: "consult-long", at: now, entry: consult({ started_at: asked, harness: null, effort: null, role_name: null, model: "claude-opus-5-5[1m]", read_only: true, state: "done", answer: long, duration_ms: 41_000, question: `Read the settle step and the ledger writer and say whether a retry can double-write. ${"Consider every path through the retry loop, the timeout handler and the cancellation branch. ".repeat(10)}` }) },
     { name: "consult-failed", at: now, entry: consult({ started_at: asked, state: "failed", error: "thr_01M9B4MHH1STZQ13ARPZQXGEZ7 not found: Error at reduce/run.rs:781" }) },
     { name: "consult-busy", at: now, entry: consult({ started_at: asked, state: "failed", error: "529 overloaded_error: Overloaded" }) },
     { name: "consult-timed-out", at: now, entry: consult({ started_at: asked, model: "gemini-4-neon", harness: "antigravity", state: "timed_out", duration_ms: 60_000 }) },
@@ -1142,8 +1142,8 @@ test("every peer and consult card, Dark and Light, at 1440, 834 and 390: words, 
           assert.equal(b.bg, play.step, `${at}: rich-play's ${part} shell block on the card's step`);
           assert.deepEqual([b.mt, b.top, b.mb], ["0px", 0, "0px"], `${at}: rich-play's ${part} flush with its box's top and bottom`);
         }
-        // Play's Run: its mark and its word on one row (never 9a/9c's inline-grid stacking them), its pill on the card's own
-        // ground against the block's step, so it reads as a button in Dark and Light.
+        // Play's Run: its mark and its word on one row (never 9a/9c's inline-grid stacking them), its pill a
+        // step forward from the block it stands on (lighter in Dark, darker in Light), so it reads as a button in both.
         const runs = await page.run(`[...document.querySelectorAll('[data-case=rich-play] .peer .cbk')].map((k) => {
           const b = k.querySelector('.cbp'), ic = b.querySelector('.ic, svg'), w = b.querySelector('span');
           const r = b.getBoundingClientRect(), ri = ic.getBoundingClientRect(), rw = w.getBoundingClientRect();
@@ -1173,7 +1173,9 @@ test("every peer and consult card, Dark and Light, at 1440, 834 and 390: words, 
           });
           // A card's answer holding a block: as wide as the card's own words allow (on a phone, its own row under the time).
           const fills = ['rich-play', 'rich-code'].map((n) => { const c = document.querySelector('[data-case=' + n + '] .peer'), a = c.querySelector('.xa-b'), cs = getComputedStyle(c); return { at: n, w: Math.round(a.getBoundingClientRect().width), room: Math.round(c.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)) }; });
-          return { plays, blocks, fills };
+          // An answer's row, its words short, long or cut: the words reach the time, and the time the card's end.
+          const rows = ['rich-answered', 'rich-incoming', 'rich-long', 'rich-code'].map((n) => { const c = document.querySelector('[data-case=' + n + '] .peer'), x = (e) => e.getBoundingClientRect(), a = x(c.querySelector('.xa-b')), t = x(c.querySelector('.xa .xn')), r = x(c.querySelector('.xa')); return { at: n, gap: Math.round(t.left - a.right), end: Math.round(r.right - t.right), top: Math.round(t.top - r.top), row: t.top < a.bottom && a.top < t.bottom, over: Math.max(0, c.scrollWidth - c.clientWidth) }; });
+          return { plays, blocks, fills, rows };
         })()`);
         assert.deepEqual(ctl.plays.map((p) => p.at), ["rich-play", "rich-play", "rich-play", "thread-reply"], `${at}: every command block`);
         assert.deepEqual(ctl.blocks.map((b) => b.at), ["rich-code", "thread-reply"], `${at}: every fenced block`);
@@ -1200,6 +1202,7 @@ test("every peer and consult card, Dark and Light, at 1440, 834 and 390: words, 
           }
         }
         if (phone) for (const f of ctl.fills) assert.ok(f.w >= f.room - 1, `${at}: ${f.at}'s answer with a block takes the card's width on a phone: ${J(f)}`);
+        for (const r of ctl.rows) assert.deepEqual([r.end, r.top, r.over, r.row ? r.gap : 8], [0, 0, 0, 8], `${at}: ${r.at}'s time at the card's end, on the answer's first line, the words beside it: ${J(r)}`);
         // A second opinion's answer opening on a table: on the card's step, flush with its top, its code on the panel.
         const cr = await page.run(`(() => {
           const c = document.querySelector('[data-case=consult-rich] .cns'), a = c.querySelector('.cns-a'), v = a.firstElementChild;

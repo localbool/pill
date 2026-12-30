@@ -441,9 +441,9 @@ textarea.vf-in.u-input {
   width: min(100%, 480px);
   min-height: 24px; /* a chip's, with one or without: the mark never moves */
 }
-/* The lockup, quiet at the foot: whose page this is, never whose request. One drawing for each mode, at the form's own
-   size, wherever the form is served (the app's board sheets size `.wmk` for its shell; the standalone bundle loads
-   none of them). */
+/* The lockup, quiet at the foot: whose page this is, never whose request. One drawing for a dark ground, one for a light
+   (`data-ground` on the root: theme.ts, or the standalone form's own start), at the form's own size, wherever the form
+   is served (the app's board sheets size `.wmk` for its shell; the standalone bundle loads none of them). */
 .vf-foot .vf-wmk {
   display: block;
   flex: none;
@@ -457,10 +457,10 @@ textarea.vf-in.u-input {
   height: 20px;
 }
 .vf-foot .vf-wmk svg:last-child,
-.vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:first-child {
+html[data-ground="paper"] .vf-page .vf-foot .vf-wmk svg:first-child {
   display: none;
 }
-.vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:last-child {
+html[data-ground="paper"] .vf-page .vf-foot .vf-wmk svg:last-child {
   display: block;
 }
 /* In Windows' High Contrast the page is the system's dark or light, not the form's: so is the lockup (as sidebar-ux.css's,

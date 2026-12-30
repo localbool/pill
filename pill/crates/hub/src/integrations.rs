@@ -58,10 +58,10 @@ use std::time::Duration;
 use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, allowed_above_reason, blocked_flag, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, flag_value_off_hosts, flag_value_off_hosts_reason, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, argparse_tail_reason, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
-    INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
+    INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_flag_override_argparse, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
 };
 pub use pill_proto::integrations_exec::OwnerStep;
@@ -367,6 +367,18 @@ impl Entry {
     pub fn tier_rules(&self) -> IntegrationTierRules {
         let levels = self.manifest.runtime.tier_subcommands.clone().unwrap_or_default();
         IntegrationTierRules { read_only: levels.read_only, standard: levels.standard, admin: levels.admin }
+    }
+
+    /// An MCP server's tool lists at `tier`, as its manifest's
+    /// `runtime.tier_tools` says: the Read-only allowlist (only for a
+    /// Read-only grant, and only where `read_only` lists its tools), and
+    /// the most a grant at `tier` may list and call
+    /// ([`pill_plugin::integration::TierTools::ceiling`]). Both `None`
+    /// where it lists none ([`crate::remote_mcp::ToolPolicy::with_tier_tools`]).
+    pub fn mcp_tier_tools(&self, tier: CapabilityTier) -> (Option<&[String]>, Option<&[String]>) {
+        let Some(levels) = self.manifest.runtime.tier_tools.as_ref() else { return (None, None) };
+        let read_only = if tier == CapabilityTier::ReadOnly { levels.read_only.as_deref() } else { None };
+        (read_only, levels.ceiling(plugin_tier(tier)))
     }
 
     /// The levels its manifest offers (`runtime.capability_tiers`), in
@@ -1158,16 +1170,24 @@ fn plan_run_held(entry: &Entry, profile: &str, given: CapabilityTier, granted: C
     })
 }
 
-/// Whether `argv` passes no flag blocked at `tier`, by its exact name or,
-/// where the manifest normalizes them, by another spelling.
+/// Whether `argv` breaks no rule a level may set of its own at `tier`: it
+/// passes no blocked flag, by its exact name or, where the manifest
+/// normalizes them, by another spelling or, where it reads older `argparse`
+/// clusters, after `=`, and holds no blocked value.
 fn flags_pass_at(entry: &Entry, tier: CapabilityTier, fixed: &[String], after: &[String], argv: &[String]) -> bool {
     let blocked = entry.blocked_flags_for(Some(tier));
-    blocked_flag(&blocked, fixed, after, argv).is_none() && (!entry.manifest.runtime.normalize_blocked_flags() || normalized_blocked_flag(&blocked, fixed, after, argv).is_none())
+    let (runtime, level) = (&entry.manifest.runtime, Some(plugin_tier(tier)));
+    blocked_flag(&blocked, fixed, after, argv).is_none()
+        && (!runtime.normalize_blocked_flags() || normalized_blocked_flag(&blocked, fixed, after, argv).is_none())
+        && (!runtime.argparse_clusters() || argparse_blocked_flag(&blocked, fixed, after, argv).is_none())
+        && blocked_arg_prefix(&runtime.arg_prefixes_blocked_at(level), argv).is_none()
+        && blocked_flag_value_substring(&runtime.flag_value_substrings_blocked_at(level), fixed, after, argv).is_none()
+        && flag_value_off_hosts(&runtime.flag_value_hosts_at(level), fixed, after, argv).is_none()
 }
 
 /// The least level above `held` the integration offers that runs `argv`
-/// with the flags it passes: none when a flag of it is blocked at every
-/// level, or no such level's list names its command.
+/// with the flags and values it passes: none when one of them is blocked at
+/// every level, or no such level's list names its command.
 fn flags_allowed_at(entry: &Entry, held: CapabilityTier, fixed: &[String], after: &[String], argv: &[String]) -> Option<CapabilityTier> {
     let (rules, offered) = (entry.tier_rules(), entry.offered_tiers());
     [CapabilityTier::Standard, CapabilityTier::Admin]
@@ -1381,11 +1401,13 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     // allows it; one blocked at every level, or its level unknown, none.
     // `--profile` refused where Pill keeps the profiles says where one is
     // named; never where there is only one to name.
+    let allowed_above = || tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?)));
+    let refused = |why: String| match allowed_above() {
+        Some((held, allowed_at)) => allowed_above_reason(&why, held, allowed_at),
+        None => why,
+    };
     let flag_refused = |rule: &BlockedFlagRule| {
-        let why = match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
-            Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
-            None => blocked_flag_reason(rule, entry.name()),
-        };
+        let why = refused(blocked_flag_reason(rule, entry.name()));
         if rule.flag == "--profile" && rule.subcommand.is_none() && spec.multi_profile {
             format!("{why}; pass `profile` as a top-level argument to `integration_exec` instead")
         } else {
@@ -1404,6 +1426,15 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
             return Err(flag_refused(rule));
         }
     }
+    // A one-letter blocked flag in a single-dash word's tail after `=`
+    // (`runtime.argparse_clusters`: older `argparse` reads `-m=b` as
+    // `-m -b`), the plugin runner's and the node's one rule.
+    let argparse = manifest.runtime.argparse_clusters();
+    if argparse {
+        if let Some(rule) = argparse_blocked_flag(&blocked_flags, &fixed, after, argv) {
+            return Err(argparse_tail_reason(&flag_refused(rule)));
+        }
+    }
     // A run's secret config file is pill's to name: no call points the tool
     // at another, whatever the manifest's blocked flags say.
     if let Some(config) = spec.secret_config_file.as_ref() {
@@ -1416,9 +1447,19 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
                 return Err(blocked_flag_reason(&rule, entry.name()));
             }
         }
+        if argparse {
+            if let Some(rule) = secret_config_flag_override_argparse(&flag_only, &prefix_args, &manifest.runtime.args, argv) {
+                return Err(argparse_blocked_flag_reason(&rule, entry.name()));
+            }
+        }
     }
-    if let Some((prefix, _)) = blocked_arg_prefix(&manifest.runtime.blocked_arg_prefixes, argv) {
-        return Err(blocked_arg_prefix_reason(prefix, entry.name()));
+    // The prefixes of every level and of the caller's own
+    // (`runtime.tier_blocked_arg_prefixes`), sent to the node as one list, so
+    // one from before the level's own still holds them.
+    let level = tier.map(plugin_tier);
+    let blocked_arg_prefixes = manifest.runtime.arg_prefixes_blocked_at(level);
+    if let Some((prefix, _)) = blocked_arg_prefix(&blocked_arg_prefixes, argv) {
+        return Err(refused(blocked_arg_prefix_reason(prefix, entry.name())));
     }
     if let Some((sub, _)) = blocked_arg_substring(&manifest.runtime.blocked_arg_substrings, argv) {
         return Err(blocked_arg_substring_reason(sub, entry.name()));
@@ -1428,6 +1469,19 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let value_suffixes: Vec<_> = manifest.runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect();
     if let Some(hit) = blocked_flag_value_suffix(&value_suffixes, argv) {
         return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, entry.name()));
+    }
+    // A flag value holding what the manifest blocks for it
+    // (`runtime.blocked_flag_value_substrings`: a `/` in Azure's `ad user show
+    // --id`), and an address at none of its hosts (`runtime.flag_value_hosts`:
+    // `keyvault secret show --id`), at the caller's level: the plugin
+    // runner's and the node's one rule each.
+    let value_substrings = manifest.runtime.flag_value_substrings_blocked_at(level);
+    if let Some((rule, substring)) = blocked_flag_value_substring(&value_substrings, &fixed, after, argv) {
+        return Err(refused(blocked_flag_value_substring_reason(rule, substring, entry.name())));
+    }
+    let value_hosts = manifest.runtime.flag_value_hosts_at(level);
+    if let Some(rule) = flag_value_off_hosts(&value_hosts, &fixed, after, argv) {
+        return Err(refused(flag_value_off_hosts_reason(rule, entry.name())));
     }
     if manifest.runtime.block_dotted_flags() && dotted_flag(argv).is_some() {
         return Err(dotted_flag_reason(entry.name()));
@@ -1467,11 +1521,14 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         proxied: false,
         blocked_subcommands: manifest.runtime.blocked_subcommands.clone(),
         blocked_flags,
-        blocked_arg_prefixes: manifest.runtime.blocked_arg_prefixes.clone(),
+        blocked_arg_prefixes,
         blocked_arg_substrings: manifest.runtime.blocked_arg_substrings.clone(),
         blocked_flag_value_suffixes: value_suffixes,
+        blocked_flag_value_substrings: value_substrings,
+        flag_value_hosts: value_hosts,
         block_dotted_flags: manifest.runtime.block_dotted_flags(),
         normalize_blocked_flags: manifest.runtime.normalize_blocked_flags(),
+        argparse_clusters: manifest.runtime.argparse_clusters(),
         block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
         block_coder_paths: manifest.runtime.block_coder_paths(),
         non_path_flags: manifest.runtime.non_path_flags.iter().map(pill_plugin::integration::NonPathFlag::rule).collect(),
@@ -2494,8 +2551,12 @@ pub fn mcp_needs_isolate_home(entry: &Entry) -> bool {
 /// And every server the hub signs in itself (`oauth_pkce`,
 /// [`pill_plugin::integration::AuthWay::hub_pkce`]): only a session opened
 /// through the hub has its sign-in renewed and handed over first.
+/// And every grant whose level the manifest holds to a list of tools
+/// (`runtime.tier_tools`, at that level or one above it): only the hub
+/// holds a session to it, so a Standard or Admin grant on the server's own
+/// machine is held as from anywhere else.
 pub fn mcp_held_by_hub(entry: &Entry, tier: CapabilityTier) -> bool {
-    tier == CapabilityTier::ReadOnly || entry.manifest.retention.is_some() || entry.manifest.auth.ways().iter().any(|way| way.hub_pkce())
+    tier == CapabilityTier::ReadOnly || entry.manifest.retention.is_some() || entry.manifest.auth.ways().iter().any(|way| way.hub_pkce()) || entry.mcp_tier_tools(tier).1.is_some()
 }
 
 /// Whether an integration may be reached from another machine, a sandbox
@@ -2803,50 +2864,52 @@ pub const RUNTIME_UNKNOWN: &str = "where this thread runs is not known: it uses 
 
 /// The profiles of an integration `thread` may use where it runs, each
 /// with its access (for one with no profiles, its whole use); none for a
-/// runtime not known. A profile not listed here is invisible to it.
+/// runtime not known. A profile not listed here is invisible to it. Read
+/// from this integration's rows alone: another's that does not read is no
+/// error, and its own is.
 fn usable(store: &SqliteStore, thread: &ThreadId, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, pill_record::StoreError> {
     if runtime.is_none() {
         return Ok(Vec::new());
     }
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Vec::new()) };
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    Ok(ThreadUse::read(store, &row, &connections)?.usable(integration, profiles, runtime, now))
+    let connection = store.integration_connection_of(integration)?;
+    ThreadUse::read(store, &row)?.usable(integration, connection.as_ref(), profiles, runtime, now)
 }
 
 /// What a thread's use of every integration is resolved from
 /// ([`pill_proto::resolve_integration_access`], as
-/// `pill_record::resolve_integration_access_for_thread` resolves one),
-/// read once: its opening and its list of tools ask of each integration
-/// connected as every turn starts. Its Allow once grants are read by its own
-/// index alone (`SqliteStore::integration_grants_of`), the rest from the
-/// small integration tables: fit for the record's short readers.
+/// `pill_record::resolve_integration_access_for_thread` resolves one): the
+/// reach of its work, read once, as its opening asks of each integration
+/// connected as every turn starts; and, for each asked of, what the places
+/// may use of that one (`SqliteStore::integration_policies_of`) and the
+/// thread's Allow once grants of it (`SqliteStore::integration_grants_of_in`),
+/// each by its index: fit for the record's short readers.
 struct ThreadUse<'a> {
+    store: &'a SqliteStore,
     row: &'a Thread,
     reaching: pill_proto::Reaching,
-    connections: &'a [IntegrationConnectionRow],
-    policies: Vec<pill_proto::IntegrationAccessPolicy>,
-    thread_grants: Vec<pill_proto::IntegrationThreadGrant>,
 }
 
 impl ThreadUse<'_> {
-    /// `connections`: every connection the record keeps, as read already.
-    fn read<'a>(store: &SqliteStore, row: &'a Thread, connections: &'a [IntegrationConnectionRow]) -> Result<ThreadUse<'a>, pill_record::StoreError> {
-        Ok(ThreadUse { row, reaching: crate::reach::reaching(store, row)?, connections, policies: store.all()?, thread_grants: store.integration_grants_of(&row.id)? })
+    fn read<'a>(store: &'a SqliteStore, row: &'a Thread) -> Result<ThreadUse<'a>, pill_record::StoreError> {
+        Ok(ThreadUse { store, row, reaching: crate::reach::reaching(store, row)? })
     }
 
-    /// [`usable`], from these rows and the `profiles` given.
-    fn usable(&self, integration: &str, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)> {
+    /// [`usable`], from the integration's `connection` and the `profiles`
+    /// given.
+    fn usable(&self, integration: &str, connection: Option<&IntegrationConnectionRow>, profiles: &[IntegrationProfileRow], runtime: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Vec<(Option<IntegrationProfileRow>, EffectiveIntegrationAccess)>, pill_record::StoreError> {
         if runtime.is_none() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let view = pill_proto::IntegrationAccessView { connections: self.connections, profiles, policies: &self.policies, thread_grants: &self.thread_grants };
+        let (policies, thread_grants) = (self.store.integration_policies_of(integration)?, self.store.integration_grants_of_in(&self.row.id, integration)?);
+        let view = pill_proto::IntegrationAccessView { connections: connection.map_or(&[], std::slice::from_ref), profiles, policies: &policies, thread_grants: &thread_grants };
         let work = pill_proto::IntegrationWork::thread(&self.reaching, self.row, runtime);
         let access = |profile: Option<&IntegrationProfileRow>| pill_proto::resolve_integration_access(&view, &work, integration, profile.map(|p| &p.id), now);
         let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == integration).collect();
         if own.is_empty() {
-            return access(None).map(|access| (None, access)).into_iter().collect();
+            return Ok(access(None).map(|access| (None, access)).into_iter().collect());
         }
-        own.into_iter().filter_map(|p| access(Some(p)).map(|access| (Some(p.clone()), access))).collect()
+        Ok(own.into_iter().filter_map(|p| access(Some(p)).map(|access| (Some(p.clone()), access))).collect())
     }
 }
 
@@ -3757,10 +3820,10 @@ fn run_as(store: &SqliteStore, thread: &ThreadId, key: &str, named: Option<&str>
     let Some(row) = store.find::<Thread>(thread.as_str())? else { return Ok(Err(format!("there is no thread {thread}"))) };
     let runtime = crate::access_policy::runtime_of(store, &row)?;
     let Some(runtime) = runtime else { return Ok(Err(RUNTIME_UNKNOWN.to_owned())) };
-    let Some(connection) = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key) else {
+    let Some(connection) = store.integration_connection_of(key)? else {
         return Ok(Err(not_connected(key, withheld)));
     };
-    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+    let profiles = store.integration_profiles_of(key)?;
     let usable = usable(store, thread, key, &profiles, Some(&runtime), now)?;
     // Picked among those the live manifest lets run, as the catalog
     // lists them: one held below every offered level never asks a
@@ -4449,6 +4512,10 @@ fn is_connected(integration: &str, connection: Option<&IntegrationConnectionRow>
 /// as the bridge that gives its tools reads it
 /// ([`crate::mcp_proxy::remote_ready`]), never from its last check alone: one
 /// whose sign-in is not kept is signed out here too, whatever its row says.
+///
+/// One whose own policies, or the thread's grants of it, do not read is told
+/// of as one the thread may use nothing of (`usable` empty), said in the
+/// hub's log. Any other error is the whole's.
 #[allow(clippy::too_many_arguments)]
 pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime: Option<&EffectiveRuntime>, connections: &[IntegrationConnectionRow], profiles: &[IntegrationProfileRow], tokens: Option<&crate::remote_mcp::RemoteMcpTokenStore>, now: pill_proto::Millis) -> Result<Value, pill_record::StoreError> {
     let connection = connections.iter().find(|c| c.integration_id == entry.id);
@@ -4471,7 +4538,14 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
     let remote_ok = reach_allowed(entry, connection);
     let mut listed = Vec::new();
     if connected {
-        let mut uses = usable(store, thread, &entry.id, profiles, runtime, now)?;
+        let mut uses = match usable(store, thread, &entry.id, profiles, runtime, now) {
+            Ok(uses) => uses,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: {} is listed to thread {thread} as none it may use, as what it may use of it could not be read: {err}", entry.name());
+                Vec::new()
+            }
+            Err(err) => return Err(err),
+        };
         uses.retain(|(p, _)| p.as_ref().is_none_or(|p| signed_in.contains(&&p.id)));
         for (p, tier) in described_tiers(entry, remote_ok, uses, runtime) {
             listed.push(match p {
@@ -4701,6 +4775,11 @@ fn usable_cli(entry: &Entry, mut given: Vec<(Option<IntegrationProfileRow>, Capa
 /// level of each, or left out where that says none. A workspace with none on
 /// reads its connections alone, and one with none signed in its profiles
 /// besides: never where the thread runs, nor what it is given.
+///
+/// Each is read alone, its connection and profiles as what it is given of it
+/// ([`ThreadUse::usable`]): one whose own rows, or the thread's grants of it,
+/// do not read is left out, said in the hub's log, and keeps no other from
+/// being. Any other error is the whole's.
 fn usable_up_to<T>(
     store: &SqliteStore,
     row: &Thread,
@@ -4713,24 +4792,76 @@ fn usable_up_to<T>(
     if row.contact_conversation() {
         return Ok(Vec::new());
     }
-    let wanted = |entry: &&Entry| !catalog.withholds(&entry.id) && wanted(entry);
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    let mut on: Vec<(&IntegrationConnectionRow, &Entry)> = connections.iter().filter(|c| c.enabled).filter_map(|c| Some((c, catalog.catalog().get(&c.integration_id).filter(wanted)?))).collect();
-    if on.is_empty() {
-        return Ok(Vec::new());
+    // Where the thread runs and its work's reach, read once, with the first
+    // that is on and signed in.
+    let mut at: Option<(EffectiveRuntime, ThreadUse<'_>)> = None;
+    let mut found = Vec::new();
+    for entry in catalog.catalog().iter().filter(|entry| !catalog.withholds(&entry.id) && wanted(entry)) {
+        if found.len() >= most {
+            break;
+        }
+        let (connection, profiles) = match signed_in_rows_of(store, &entry.id) {
+            Ok(Some(rows)) => rows,
+            Ok(None) => continue,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: thread {} is not told of {}, as what the record holds of it could not be read: {err}", row.id, entry.name());
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let (runtime, uses): &(EffectiveRuntime, ThreadUse<'_>) = match &mut at {
+            Some(at) => at,
+            None => {
+                let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
+                at.insert((runtime, ThreadUse::read(store, row)?))
+            }
+        };
+        let used = match uses.usable(&entry.id, Some(&connection), &profiles, Some(runtime), now) {
+            Ok(used) => used,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: thread {} is not told of {}, as what it may use of it could not be read: {err}", row.id, entry.name());
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let given = described_tiers(entry, reach_allowed(entry, Some(&connection)), used, Some(runtime));
+        if !given.is_empty() {
+            found.extend(said(entry, given));
+        }
     }
-    let profiles = store.all::<IntegrationProfileRow>()?;
-    on.retain(|(connection, entry)| is_connected(&entry.id, Some(connection), &profiles));
-    if on.is_empty() {
-        return Ok(Vec::new());
+    Ok(found)
+}
+
+/// The connection of `integration` and its profiles, where it can be used by
+/// someone ([`is_connected`]): its profiles are read only where it is on, and
+/// no other integration's row is.
+fn signed_in_rows_of(store: &SqliteStore, integration: &str) -> Result<Option<(IntegrationConnectionRow, Vec<IntegrationProfileRow>)>, pill_record::StoreError> {
+    let Some(connection) = store.integration_connection_of(integration)?.filter(|c| c.enabled) else { return Ok(None) };
+    let profiles = store.integration_profiles_of(integration)?;
+    Ok(is_connected(integration, Some(&connection), &profiles).then_some((connection, profiles)))
+}
+
+/// An integration's connection, if it has one, and its profiles.
+type OwnRows = (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>);
+
+/// The connection of `integration`, if it has one, and its profiles, on or
+/// not: no other integration's row is read.
+fn rows_of(store: &SqliteStore, integration: &str) -> Result<OwnRows, pill_record::StoreError> {
+    Ok((store.integration_connection_of(integration)?, store.integration_profiles_of(integration)?))
+}
+
+/// [`rows_of`] one of those a thread is listed: none where its own do not
+/// read, which leaves it out of the list, said in the hub's log, and keeps no
+/// other from being on it. Any other error is the whole's.
+fn listed_rows_of(store: &SqliteStore, entry: &Entry, thread: &ThreadId) -> Result<Option<OwnRows>, pill_record::StoreError> {
+    match rows_of(store, &entry.id) {
+        Ok(rows) => Ok(Some(rows)),
+        Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+            eprintln!("pill-hub: {} is not listed to thread {thread}, as what the record holds of it could not be read: {err}", entry.name());
+            Ok(None)
+        }
+        Err(err) => Err(err),
     }
-    let Some(runtime) = effective_runtime_for_opening(store, row)? else { return Ok(Vec::new()) };
-    let uses = ThreadUse::read(store, row, &connections)?;
-    let found = on.into_iter().filter_map(|(connection, entry)| {
-        let given = described_tiers(entry, reach_allowed(entry, Some(connection)), uses.usable(&entry.id, &profiles, Some(&runtime), now), Some(&runtime));
-        if given.is_empty() { None } else { said(entry, given) }
-    });
-    Ok(found.take(most).collect())
 }
 
 /// Whether every way in to an integration is finished with a code its page
@@ -4749,9 +4880,30 @@ fn told_of(entry: &Entry, code_sign_in: bool, connected: &BTreeSet<String>) -> b
     code_sign_in || connected.contains(&entry.id) || !signs_in_by_code_alone(entry)
 }
 
-/// The integrations the owner has a connection to, by id.
-async fn connected_ids(way: &WayIn) -> Result<BTreeSet<String>, String> {
-    way.record.read(|store| Ok(store.all::<IntegrationConnectionRow>()?.into_iter().map(|c| c.integration_id).collect())).await.map_err(|err| err.to_string())
+/// Those of `known` the owner has a connection to, by id. One whose
+/// connection does not read is taken for one not connected, said in the hub's
+/// log, and keeps no other from being told. Any other error is the whole's.
+async fn connected_ids(way: &WayIn, known: &crate::custom_plugins::Known) -> Result<BTreeSet<String>, String> {
+    let known = known.clone();
+    way.record
+        .read(move |store| {
+            let mut connected = BTreeSet::new();
+            for entry in known.iter() {
+                match store.integration_connection_of(&entry.id) {
+                    Ok(Some(_)) => {
+                        connected.insert(entry.id.clone());
+                    }
+                    Ok(None) => {}
+                    Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                        eprintln!("pill-hub: {} is taken for not connected, as its connection could not be read: {err}", entry.name());
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(connected)
+        })
+        .await
+        .map_err(|err| err.to_string())
 }
 
 /// `integration_catalog`.
@@ -4763,7 +4915,7 @@ async fn list(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Str
     // listed only where it was connected before and is on still.
     let known = way.custom_plugins.for_agents();
     let all = &*known;
-    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
+    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way, &known).await?);
     let withheld = |id: &str| is_withheld_built_in(id, |feature| way.offers_feature(feature));
     let entries: Vec<Entry> = all.iter().filter(|e| !withheld(&e.id) || connected.contains(&e.id)).filter(|e| told_of(e, code_sign_in, &connected)).filter(|e| query.as_deref().is_none_or(|q| asked_for(all, e, q))).cloned().collect();
     let mut listed = described_for(way, thread, entries, usable_only).await?;
@@ -4830,7 +4982,8 @@ fn listing(shown: &[Value], total: usize, note: &str) -> Value {
 
 /// What `thread` is told of each of `entries` ([`described`], with its
 /// [`catalog_note`]), in their order; with `usable_only`, only of those it
-/// may use now.
+/// may use now. One whose own connection or profiles do not read is left out
+/// ([`listed_rows_of`]).
 async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usable_only: bool) -> Result<Vec<Value>, String> {
     let (id, now) = (thread.clone(), way.clock.now());
     let tokens = crate::remote_mcp::RemoteMcpTokenStore::new(way.keys.clone());
@@ -4838,11 +4991,10 @@ async fn described_for(way: &WayIn, thread: &ThreadId, entries: Vec<Entry>, usab
         .read(move |store| {
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
             let runtime = crate::access_policy::runtime_of(store, &row)?;
-            let connections = store.all::<IntegrationConnectionRow>()?;
-            let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
             for entry in &entries {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
+                let Some((connection, profiles)) = listed_rows_of(store, entry, &id)? else { continue };
+                let mut one = described(store, entry, &id, runtime.as_ref(), connection.as_slice(), &profiles, Some(&tokens), now)?;
                 if !usable_only || one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
                     if let Some(fields) = one.as_object_mut() {
                         fields.extend(catalog_note(entry));
@@ -5815,7 +5967,7 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
     // The built-ins and the owner's approved plugins: one in test, or held
     // back, is never suggested.
     let known = way.custom_plugins.for_agents();
-    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way).await?);
+    let (code_sign_in, connected) = (way.offers_feature(CODE_SIGN_IN), connected_ids(way, &known).await?);
     let renders = way.offers_feature(media_render::FEATURE);
     let leases = way.offers_feature(vault_lease::FEATURE);
     // Where drafts are not offered, what is said of one says nothing of them.
@@ -5830,13 +5982,12 @@ async fn suggest(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, 
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(None) };
             let runtime = crate::access_policy::runtime_of(store, &row)?;
             let in_vm = crate::file_write::runs_in_vm(store, &row)?;
-            let connections = store.all::<IntegrationConnectionRow>()?;
-            let profiles = store.all::<IntegrationProfileRow>()?;
             let mut out = Vec::new();
             for (_, entry) in &ranked {
-                let mut one = described(store, entry, &id, runtime.as_ref(), &connections, &profiles, Some(&tokens), now)?;
+                let Some((connection, profiles)) = listed_rows_of(store, entry, &id)? else { continue };
+                let mut one = described(store, entry, &id, runtime.as_ref(), connection.as_slice(), &profiles, Some(&tokens), now)?;
                 // A thread on the machine that keeps it may still ask.
-                let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(&connections, &profiles, &entry.id, None).contains(node));
+                let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
                 let next = if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) { "ask for it: `integration_request_access`" } else { next_step(entry, &one, in_vm) };
                 one["next"] = json!(next);
                 if let Some(fields) = one.as_object_mut() {
@@ -6412,8 +6563,12 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
     // passing its checks, is not one an agent may ask for: said as any
     // integration not in the catalog is, and so is an id nothing has: the
     // two are never told apart by what is refused, or in what order.
-    if entry.is_none() && (way.custom_plugins.kept_as(&integration).is_some() || !connected_ids(way).await?.contains(&integration)) {
-        return Err(format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"));
+    if entry.is_none() {
+        let key = integration.clone();
+        let there = way.custom_plugins.kept_as(&integration).is_none() && way.record.read(move |store| store.integration_connection_of(&key)).await.map_err(|err| err.to_string())?.is_some();
+        if !there {
+            return Err(format!("no integration `{integration}` in the catalog: `integration_catalog` lists them"));
+        }
     }
     // Asked within the manifest's levels: none named, the most it offers;
     // one it does not offer is refused before any card is made.
@@ -6438,13 +6593,12 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
             if runtime.is_none() {
                 return Ok(Err(RUNTIME_UNKNOWN.to_owned()));
             }
-            let connections = store.all::<IntegrationConnectionRow>()?;
+            let (connection, profiles) = rows_of(store, &key)?;
             // One held back is never one to suggest connecting instead, as
             // the record says of any other not connected.
-            if withheld && !connections.iter().any(|c| c.integration_id == key) {
+            if withheld && connection.is_none() {
                 return Ok(Err(not_connected(&key, withheld)));
             }
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
             // A profile is asked for by name; one not found is said so with
             // no other's name.
             let profile = match named.as_deref() {
@@ -6457,12 +6611,12 @@ async fn request_access(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<
             // A grant alone could never let this thread reach a tool kept
             // elsewhere that its owner turned off for other machines.
             if let Some(entry) = &entry {
-                let hosts = hosts_of(&connections, &profiles, &key, profile.as_ref());
+                let hosts = hosts_of(connection.as_slice(), &profiles, &key, profile.as_ref());
                 let mut names = Vec::new();
                 for host in &hosts {
                     names.push(store.find::<pill_proto::Node>(host.as_str())?.map_or_else(|| host.to_string(), |n| n.name));
                 }
-                let connection = connections.iter().find(|c| c.integration_id == key);
+                let connection = connection.as_ref();
                 let remote_ok = reach_allowed(entry, connection);
                 if let Err(why) = reachable_from(entry, remote_ok, &hosts, &names, runtime.as_ref()) {
                     // Its owner turned off Other machines and sandboxes
@@ -9474,8 +9628,8 @@ fn told_of_profile(store: &SqliteStore, profile: &IntegrationProfileRow) -> bool
 /// read as one of no compartment would pass for open work.
 fn assistant_sees_integration(store: &SqliteStore, integration: &str) -> Result<bool, pill_record::StoreError> {
     let mut given = false;
-    for policy in store.all::<pill_proto::IntegrationAccessPolicy>()? {
-        if policy.integration_id != integration || !policy.all_profiles {
+    for policy in store.integration_policies_of(integration)? {
+        if !policy.all_profiles {
             continue;
         }
         let projects = match policy.place.project() {
@@ -10167,9 +10321,9 @@ pub struct RoutineUse {
 /// `at`: the runtime the use is made from (a gate's node), held to the
 /// place's runtime scope as a thread there would be
 /// (`IntegrationWork::place_at`); none for a trigger, which runs on its
-/// host's own manifest words.
+/// host's own manifest words. Read from this integration's rows alone.
 pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: &str, profile_named: &str, at: Option<&EffectiveRuntime>, now: pill_proto::Millis) -> Result<Option<RoutineUse>, pill_record::StoreError> {
-    let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == integration).collect();
+    let profiles = store.integration_profiles_of(integration)?;
     let profile = profiles.iter().find(|p| p.id.as_str() == profile_named || p.slug == profile_named).cloned();
     if profile.is_none() && !(profiles.is_empty() && profile_named == DEFAULT_PROFILE) {
         return Ok(None);
@@ -10182,13 +10336,13 @@ pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: 
     // where its use is made from is held to that policy's runtime scope,
     // as `IntegrationWork::place_at` holds it.
     if let Some(at) = at {
-        let scope = store.all::<pill_proto::IntegrationAccessPolicy>()?.into_iter().find(|p| p.place == place && p.integration_id == integration).map(|p| p.runtime);
+        let scope = store.integration_policies_of(integration)?.into_iter().find(|p| p.place == place).map(|p| p.runtime);
         let holds = scope.is_none_or(|runtime| pill_proto::AccessPolicy { audience: pill_proto::AudienceScope::All, runtime }.runtime_allows(Some(at)));
         if !holds {
             return Ok(None);
         }
     }
-    let owner_proxy = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration).and_then(|c| c.proxy_allowed);
+    let owner_proxy = store.integration_connection_of(integration)?.and_then(|c| c.proxy_allowed);
     Ok(Some(RoutineUse { profile, access, owner_proxy }))
 }
 
@@ -10240,7 +10394,8 @@ pub fn polls_a_tool(entry: &Entry, trigger: &str) -> bool {
 }
 
 /// How a trigger's call of a hosted server goes for a profile: its server,
-/// its sign-in and its level.
+/// its sign-in and its level, with the manifest's tool lists at that level
+/// (`runtime.tier_tools`).
 pub(crate) fn polled_server(entry: &Entry, profile: Option<&IntegrationProfileRow>, call: &pill_proto::integrations_exec::McpPollRun) -> Result<crate::mcp_proxy::RemotePlan, String> {
     let provider = profile.and_then(|p| p.provider.as_deref());
     let endpoints = entry.remote_mcp_endpoints(provider, &entry.kept_fields(profile))?;
@@ -10248,7 +10403,8 @@ pub(crate) fn polled_server(entry: &Entry, profile: Option<&IntegrationProfileRo
     let endpoint = crate::view_contracts::adapter::remote_endpoint(&endpoints, server).cloned().ok_or_else(|| format!("{} has no server `{server}`", entry.name()))?;
     let auth = remote_mcp_auth(entry, provider)?;
     let token_key = crate::remote_mcp::token_key(&entry.id, profile.map(|p| p.id.as_str()));
-    Ok(crate::mcp_proxy::RemotePlan { integration: entry.id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX })
+    let (read_only_tools, tier_tools) = crate::mcp_proxy::tier_lists(entry, call.tier);
+    Ok(crate::mcp_proxy::RemotePlan { integration: entry.id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX, read_only_tools, tier_tools })
 }
 
 /// The run an `mcp_poll` trigger the manifest let through (`spec`) makes: one
@@ -10439,7 +10595,8 @@ pub fn trigger_confined(entry: &Entry) -> bool {
 /// least that lets it run (read-only where its manifest names read-only
 /// commands that hold it, and passes no flag blocked at read-only alone,
 /// by its exact name or, where the manifest normalizes them, by another
-/// spelling, as [`plan_program`] reads it), held by the caller to its
+/// spelling or, where it reads older `argparse` clusters, after `=`, as
+/// [`plan_program`] reads it), held by the caller to its
 /// place's grant.
 pub fn routine_poll_tier(entry: &Entry, own: CapabilityTier, granted: CapabilityTier, said: Option<CapabilityTier>, args: &[String]) -> CapabilityTier {
     if let Some(tier) = said {
@@ -12006,6 +12163,51 @@ pub(crate) mod tests {
         assert!(tier_allows(&rules, CapabilityTier::Standard, CapabilityTier::Standard, &v(&["click", "@e1"])).is_ok(), "standard has no list");
     }
 
+    /// `itm_01MAHTPYF76BHNARA749RRZGB3`: the value rules of the caller's level
+    /// are held when a run is planned, and those alone go to the node; a
+    /// refusal a higher level would not give says which.
+    #[test]
+    fn a_plan_holds_a_flags_values_to_the_callers_level_and_carries_its_rules() {
+        use pill_plugin::integration::{BlockedFlagValueSubstrings, CapabilityTier as Level, FlagValueHosts, TierBlockedArgPrefix};
+        let catalog = bundled();
+        let mut entry = catalog.get("github").unwrap().clone();
+        let runtime = &mut entry.manifest.runtime;
+        let subs = |flag: &str, tier: Option<Level>| BlockedFlagValueSubstrings { subcommand: Some(v(&["pr", "list"])), flag: Some(flag.into()), abbrev_from: None, substrings: v(&["/", "%"]), tier };
+        runtime.blocked_arg_prefixes = v(&["@-"]);
+        runtime.tier_blocked_arg_prefixes = vec![TierBlockedArgPrefix { prefix: "@".into(), tier: Level::ReadOnly }];
+        runtime.blocked_flag_value_substrings = vec![subs("--author", Some(Level::ReadOnly)), subs("--label", None)];
+        runtime.flag_value_hosts = vec![FlagValueHosts { subcommand: None, flag: "--app".into(), abbrev_from: None, hosts: v(&["*.example.com"]), tier: None }];
+        let plan = |tier: CapabilityTier, words: &[&str]| plan_run_for_tier(&entry, "work", tier, &[v(&["pr", "list"]), v(words)].concat());
+
+        let why = plan(CapabilityTier::ReadOnly, &["--author", "a/secret"]).unwrap_err();
+        assert_eq!(why, "GitHub never takes a `--author` value holding `/` for `pr list` at read-only: the standard level allows it");
+        let why = plan(CapabilityTier::ReadOnly, &["--search=@secret"]).unwrap_err();
+        assert!(why.starts_with("GitHub never takes an argument starting with `@`") && why.ends_with("at read-only: the standard level allows it") && !why.contains("secret"), "{why}");
+        let why = plan(CapabilityTier::ReadOnly, &["--label", "a/b"]).unwrap_err();
+        assert_eq!(why, "GitHub never takes a `--label` value holding `/` for `pr list`", "blocked at every level: none is named");
+        // Two rules broken, one of them at every level: no level allows it.
+        let why = plan(CapabilityTier::ReadOnly, &["--author", "a/b", "--label", "a/b"]).unwrap_err();
+        assert!(!why.contains("allows it"), "{why}");
+        for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+            assert!(plan(tier, &["--label=a%2fb"]).is_err(), "{tier:?}");
+            let why = plan(tier, &["--app", "https://evil.example/?k=secret"]).unwrap_err();
+            assert!(why.contains("`*.example.com`") && !why.contains("evil") && !why.contains("secret"), "{why}");
+            assert!(plan(tier, &["--app", "https://a.example.com/x", "--author", "ada", "--label", "bug"]).is_ok(), "{tier:?}");
+        }
+        assert!(plan(CapabilityTier::Standard, &["--author", "a/b", "--search", "@me"]).is_ok());
+
+        let read = plan(CapabilityTier::ReadOnly, &["--author", "ada"]).unwrap();
+        assert_eq!(read.blocked_arg_prefixes, v(&["@-", "@"]), "one list, so a node from before a level's own holds them");
+        assert_eq!(read.blocked_flag_value_substrings.iter().map(|rule| rule.flag.as_deref()).collect::<Vec<_>>(), [Some("--author"), Some("--label")]);
+        assert_eq!(read.flag_value_hosts.len(), 1);
+        let standard = plan(CapabilityTier::Standard, &["--author", "ada"]).unwrap();
+        assert_eq!(standard.blocked_arg_prefixes, v(&["@-"]));
+        assert_eq!(standard.blocked_flag_value_substrings.iter().map(|rule| rule.flag.as_deref()).collect::<Vec<_>>(), [Some("--label")]);
+        // No level known: the strictest reading, every rule.
+        assert!(plan_run(&entry, "work", &v(&["pr", "list", "--author", "a/b"])).is_err());
+        assert_eq!(plan_run(&entry, "work", &v(&["pr", "list"])).unwrap().blocked_flag_value_substrings.len(), 2);
+    }
+
     #[test]
     fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder() {
         let catalog = bundled();
@@ -12149,6 +12351,64 @@ pub(crate) mod tests {
         assert_eq!(routine_poll_tier(&link, Admin, Admin, None, &folded_include), Standard);
         assert!(plan_run_for_tier(&link, "work", routine_poll_tier(&link, Admin, Admin, None, &folded_include), &folded_include).is_ok(), "the level it picks runs it");
         assert_eq!(routine_poll_tier(&link, Admin, Admin, None, &v(&["spend-request", "retrieve", "lsrq_1", "--format", "json"])), ReadOnly);
+    }
+
+    /// `itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`: where a manifest reads older
+    /// `argparse` clusters (`runtime.argparse_clusters`: CPython before
+    /// 3.11.9 and 3.12.0 to 3.12.2 read `-m=b` as `-m -b`), a one-letter
+    /// blocked flag in a caller's single-dash word after `=` is refused when
+    /// the hub plans a run, at the levels it holds at, and carried to the
+    /// node; a run's secret config file flag with it; and a gate's call
+    /// takes no level that would refuse it.
+    #[test]
+    fn a_blocked_short_flag_after_an_equals_sign_is_refused_when_planned_where_the_manifest_reads_argparse_clusters() {
+        use CapabilityTier::{ReadOnly, Standard};
+        let catalog = bundled();
+        let citeurl = catalog.get("citeurl").expect("citeurl is bundled");
+        assert!(citeurl.manifest.runtime.argparse_clusters(), "CiteURL is a Python argparse CLI");
+        for tier in [ReadOnly, Standard] {
+            for argv in [v(&["process", "-m=b", "-i", "brief.md"]), v(&["lookup", "-s=b", "347 U.S. 483"]), v(&["lookup", "-n=sb", "347 U.S. 483"])] {
+                let why = plan_run_for_tier(citeurl, "work", tier, &argv).unwrap_err();
+                assert!(why.starts_with("the flag `-b` is blocked"), "{tier:?} {argv:?}: {why}");
+                assert!(why.contains("as its own word (`-c value`)"), "{tier:?} {argv:?}: says how to pass a value: {why}");
+            }
+            // The exact and cluster rules' refusals are as they were.
+            for argv in [v(&["process", "-b", "-i", "brief.md"]), v(&["process", "-mb", "-i", "brief.md"])] {
+                let why = plan_run_for_tier(citeurl, "work", tier, &argv).unwrap_err();
+                assert!(why.starts_with("the flag `-b` is blocked") && !why.contains("own word"), "{tier:?} {argv:?}: {why}");
+            }
+        }
+        let write = v(&["process", "-m=ox", "-i", "brief.md"]);
+        let why = plan_run_for_tier(citeurl, "work", ReadOnly, &write).unwrap_err();
+        assert!(why.starts_with("the flag `-o` is blocked"), "{why}");
+        assert!(why.contains(" at read-only: the standard level allows it; older Python"), "says the level that allows it, as for `-o` itself: {why}");
+        assert!(plan_run_for_tier(citeurl, "work", Standard, &write).is_ok(), "-o is Read-only's alone");
+        for argv in [v(&["process", "-m", "-i", "brief.md"]), v(&["lookup", "-s", "347 U.S. 483"]), v(&["process", "-m=x", "-i", "brief.md"]), v(&["process", "-m=B", "-i", "brief.md"])] {
+            assert!(plan_run_for_tier(citeurl, "work", ReadOnly, &argv).is_ok(), "{argv:?}");
+        }
+        let planned = plan_run_for_tier(citeurl, "work", ReadOnly, &v(&["lookup", "347 U.S. 483"])).unwrap();
+        assert!(planned.argparse_clusters, "carried to the node");
+        let mut plain = citeurl.clone();
+        plain.manifest.runtime.argparse_clusters = None;
+        assert!(plan_run_for_tier(&plain, "work", Standard, &v(&["lookup", "-s=b", "347 U.S. 483"])).is_ok(), "only where the manifest says");
+        assert!(!plan_run_for_tier(&plain, "work", ReadOnly, &v(&["lookup", "347 U.S. 483"])).unwrap().argparse_clusters);
+
+        // A gate's call: Read-only would refuse `-m=ox` when planned, so its
+        // level is Standard, as for `-o` itself.
+        assert_eq!(routine_poll_tier(citeurl, Standard, Standard, None, &write), Standard);
+        assert_eq!(routine_poll_tier(&plain, Standard, Standard, None, &write), ReadOnly, "exact names alone");
+        assert_eq!(routine_poll_tier(citeurl, Standard, Standard, None, &v(&["process", "-m", "-i", "brief.md"])), ReadOnly);
+
+        // A secret config file's one-letter flag after `=`, whatever the
+        // manifest's own blocked flags say.
+        let mut contabo = catalog.get("contabo").expect("contabo is bundled").clone();
+        contabo.manifest.runtime.blocked_flags.retain(|rule| rule.flag != "--config");
+        contabo.manifest.profiles.as_mut().unwrap().secret_config_file.as_mut().unwrap().flag = "-c".into();
+        let argv = v(&["get", "instances", "-v=c", "/tmp/mine.yaml"]);
+        assert!(plan_run(&contabo, "work", &argv).is_ok(), "exact names alone");
+        contabo.manifest.runtime.argparse_clusters = Some(true);
+        let why = plan_run(&contabo, "work", &argv).unwrap_err();
+        assert!(why.contains("the flag `-c` is blocked") && why.contains("as its own word"), "{why}");
     }
 
     #[test]
@@ -19357,5 +19617,400 @@ pub(crate) mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A workspace whose integrations' rows are made not to read, one
+    /// integration's at a time: a machine, and a project with a thread on it.
+    pub(crate) struct Unread {
+        pub(crate) store: SqliteStore,
+        pub(crate) node: NodeId,
+        pub(crate) project: pill_proto::ProjectId,
+        /// The thread's row, as it runs on the machine.
+        pub(crate) row: Thread,
+        owner: Actor,
+        sent: u32,
+        dir: std::path::PathBuf,
+    }
+
+    impl Unread {
+        pub(crate) const NOW: pill_proto::Millis = 1_800_000_000_000;
+        pub(crate) const CONNECTIONS: &str = "r_integration_connection";
+        pub(crate) const PROFILES: &str = "r_integration_profile";
+        pub(crate) const POLICIES: &str = "r_integration_access";
+        pub(crate) const GRANTS: &str = "r_integration_thread_grant";
+
+        /// With each of `integrations` as [`Unread::give`] gives it.
+        pub(crate) fn new(name: &str, integrations: &[&str]) -> Unread {
+            let dir = crate::nodes::door_tests::scratch(name);
+            let mut store = SqliteStore::open(dir.join("record.db")).unwrap();
+            let owner = Actor::Member { member: store.init("A workspace", "Its owner", Unread::NOW).unwrap() };
+            let mut sent = 0;
+            let mut made = |name: &str, args: Value| Unread::tell(&mut store, &mut sent, &owner, name, args);
+            let node: NodeId = made("node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).parse().unwrap();
+            let project = made("project.create", json!({ "name": "Ops" }));
+            let thread = made("thread.create", json!({ "title": "look", "project": project }));
+            let row = Thread { node: Some(node.clone()), ..store.find::<Thread>(&thread).unwrap().unwrap() };
+            let mut world = Unread { store, node, project: project.parse().unwrap(), row, owner, sent, dir };
+            integrations.iter().for_each(|integration| world.give(integration));
+            world
+        }
+
+        fn tell(store: &mut SqliteStore, sent: &mut u32, by: &Actor, name: &str, args: Value) -> String {
+            use pill_record::RecordStore;
+            *sent += 1;
+            let command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&pill_proto::Envelope::new(format!("c-{sent}"), by.clone(), command), Unread::NOW).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+
+        /// What the owner does: the id of what it made, if anything.
+        pub(crate) fn owner(&mut self, name: &str, args: Value) -> String {
+            Unread::tell(&mut self.store, &mut self.sent, &self.owner, name, args)
+        }
+
+        pub(crate) fn hub(&mut self, name: &str, args: Value) -> String {
+            Unread::tell(&mut self.store, &mut self.sent, &Actor::Hub, name, args)
+        }
+
+        /// Connected on the machine, its one profile (`work`) signed in, and
+        /// the whole of it given the project to read.
+        pub(crate) fn give(&mut self, integration: &str) {
+            self.owner("integration.connect", json!({ "integration_id": integration, "default_node": self.node }));
+            self.owner("integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "standard" }));
+            self.found(integration, ProfileAuthState::Ok);
+            self.owner("integration.set_access", json!({ "place": { "kind": "project", "project": self.project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": "read_only" }));
+        }
+
+        /// Its profile's sign-in as a check finds it.
+        pub(crate) fn found(&mut self, integration: &str, state: ProfileAuthState) {
+            let profile = self.profiles(integration).remove(0).id;
+            self.hub("hub.integration_profile_checked", json!({ "profile": profile, "auth_state": state }));
+        }
+
+        /// Allowed once to the thread, at more than its project is given.
+        pub(crate) fn once(&mut self, integration: &str) {
+            let ask = json!({ "thread": self.row.id, "integration_id": integration, "all_profiles": true, "requested_tier": "standard", "reason": "To open one issue." });
+            let request = self.hub("hub.integration_request_access", ask);
+            self.owner("integration.resolve_access_request", json!({ "request": request, "decision": "allow_once" }));
+        }
+
+        pub(crate) fn profiles(&self, integration: &str) -> Vec<IntegrationProfileRow> {
+            self.store.integration_profiles_of(integration).unwrap()
+        }
+
+        pub(crate) fn runtime(&self) -> EffectiveRuntime {
+            EffectiveRuntime::Node { node: self.node.clone() }
+        }
+
+        /// What `read` says while the one row of `integration` in `table`
+        /// does not read.
+        pub(crate) fn spoiled<T>(&self, table: &str, integration: &str, read: impl FnOnce() -> T) -> T {
+            let set = |body: &str| crate::remote_mcp_oauth::tests::in_one_row(&self.dir.join("record.db"), &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+            set("'~' || body");
+            let whole = match table {
+                Unread::CONNECTIONS => self.store.all::<IntegrationConnectionRow>().map(|rows| rows.len()),
+                Unread::PROFILES => self.store.all::<IntegrationProfileRow>().map(|rows| rows.len()),
+                Unread::POLICIES => self.store.all::<pill_proto::IntegrationAccessPolicy>().map(|rows| rows.len()),
+                _ => self.store.all::<pill_proto::IntegrationThreadGrant>().map(|rows| rows.len()),
+            };
+            assert!(whole.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
+            let said = read();
+            set("substr(body, 2)");
+            said
+        }
+
+        /// What `read` says while the store has no `table`: an error, and no
+        /// row's own fault.
+        pub(crate) fn refused_without<T>(&self, table: &str, read: impl FnOnce() -> Result<T, pill_record::StoreError>) {
+            let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            raw.execute_batch(&format!("PRAGMA legacy_alter_table = ON; ALTER TABLE {table} RENAME TO its_away")).unwrap();
+            let said = read().map(|_| ());
+            raw.execute_batch(&format!("ALTER TABLE its_away RENAME TO {table}")).unwrap();
+            assert!(matches!(&said, Err(err @ pill_record::StoreError::Sql(_)) if !crate::mcp_proxy::is_unreadable_row_error(err)), "no {table}: {said:?}");
+        }
+    }
+
+    impl Drop for Unread {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// What a thread may use of an integration, and what its opening tells it
+    /// of, is read past another's policy, or its own Allow once of another,
+    /// that does not read. One whose own does not is an error asked of alone,
+    /// and left out of the opening alone. A store that does not answer is an
+    /// error for both.
+    #[test]
+    fn a_thread_is_told_of_its_integrations_past_one_whose_access_does_not_read() {
+        const ALL: [&str; 3] = ["docker", "github", "wacli"];
+        let mut w = Unread::new("told-past", &ALL);
+        ALL.iter().for_each(|integration| w.once(integration));
+        let (w, runtime) = (&w, w.runtime());
+        let told = || usable_clis(&w.store, &w.row, catalog(), Unread::NOW).map(|clis| clis.into_iter().map(|cli| (cli.id, cli.profiles)).collect::<Vec<_>>());
+        let but = |one: &str| ALL.into_iter().filter(|of| *of != one).map(|of| (of.to_owned(), vec![("work".to_owned(), CapabilityTier::Standard)])).collect::<Vec<_>>();
+        let used = |of: &str, profiles: &[IntegrationProfileRow]| usable(&w.store, &w.row.id, of, profiles, Some(&runtime), Unread::NOW).map(|used| used.into_iter().map(|(_, access)| access.capability_tier).collect::<Vec<_>>());
+        assert_eq!(told().unwrap(), but("none"), "the premise: each by its Allow once");
+        let profiles = ALL.map(|of| w.profiles(of));
+        for table in [Unread::POLICIES, Unread::GRANTS] {
+            for integration in ALL {
+                w.spoiled(table, integration, || {
+                    assert_eq!(told().unwrap(), but(integration), "{integration}'s {table}");
+                    assert!(has_usable_cli(&w.store, &w.row, catalog(), Unread::NOW).unwrap(), "{integration}'s {table}: another is found");
+                    for (of, profiles) in ALL.into_iter().zip(&profiles) {
+                        let said = used(of, profiles);
+                        if of == integration {
+                            assert!(matches!(&said, Err(err) if crate::mcp_proxy::is_unreadable_row_error(err)), "{of}'s own {table}: {said:?}");
+                        } else {
+                            assert_eq!(said.unwrap(), [CapabilityTier::Standard], "{of}, past {integration}'s {table}");
+                        }
+                    }
+                });
+                assert_eq!(told().unwrap(), but("none"), "{integration}'s {table}: read again");
+            }
+            w.refused_without(table, told);
+            w.refused_without(table, || used("github", &profiles[1]));
+        }
+        // Asked of alone, one is read past another's connection too.
+        w.spoiled(Unread::CONNECTIONS, "docker", || assert_eq!(used("github", &profiles[1]).unwrap(), [CapabilityTier::Standard]));
+        w.refused_without(Unread::CONNECTIONS, || used("github", &profiles[1]));
+    }
+
+    /// A routine's use of an integration, and whether the owner's assistant
+    /// may be told of one, are read past another's rows that do not read; its
+    /// own that do not are an error.
+    #[test]
+    fn a_routines_use_and_what_the_assistant_is_told_are_read_past_another_integrations_rows() {
+        let w = Unread::new("routine-past", &["github", "docker"]);
+        let (scope, runtime) = (pill_proto::Scope::Project { project: w.project.clone() }, w.runtime());
+        let used = || routine_use(&w.store, &scope, "github", "work", Some(&runtime), Unread::NOW).map(|used| used.map(|used| (used.profile.unwrap().slug, used.access.capability_tier)));
+        let sees = || assistant_sees_integration(&w.store, "github");
+        let given = Some(("work".to_owned(), CapabilityTier::ReadOnly));
+        assert_eq!((used().unwrap(), sees().unwrap()), (given.clone(), true), "the premise");
+        for table in [Unread::POLICIES, Unread::PROFILES, Unread::CONNECTIONS] {
+            w.spoiled(table, "docker", || assert_eq!((used().unwrap(), sees().unwrap()), (given.clone(), true), "another's {table}"));
+            w.spoiled(table, "github", || assert!(used().is_err(), "its own {table}"));
+            w.refused_without(table, used);
+        }
+        w.spoiled(Unread::POLICIES, "github", || assert!(sees().is_err(), "its own policy"));
+        w.refused_without(Unread::POLICIES, sees);
+    }
+
+    /// The bundled catalog, with each of `also` bounding what Pill keeps as
+    /// Google Workspace does.
+    pub(crate) fn also_bounding(also: &[&str]) -> Catalog {
+        let mut catalog = bundled();
+        let retention = catalog.get("google-workspace").unwrap().manifest.retention.clone();
+        assert!(retention.is_some(), "the premise");
+        for id in also {
+            catalog.entries.get_mut(*id).unwrap().manifest.retention.clone_from(&retention);
+        }
+        catalog
+    }
+
+    /// An opening lists the command-line integrations a thread may use, and
+    /// whether any has an event to wait on, past one whose connection or
+    /// profile does not read, an MCP server it never asks of among them; one
+    /// whose own does not is left out alone. A store that does not answer is
+    /// an error.
+    #[test]
+    fn an_opening_lists_past_an_integration_whose_connection_or_profile_does_not_read() {
+        const CLIS: [&str; 3] = ["docker", "github", "wacli"];
+        let w = Unread::new("opened-past", &["docker", "exa", "github", "wacli"]);
+        assert!(is_mcp(catalog().get("exa").unwrap()), "the premise");
+        let opened = || opening_integrations(&w.store, &w.row, catalog(), Unread::NOW, true, true).map(|opened| (opened.clis.into_iter().map(|cli| cli.id).collect::<Vec<_>>(), opened.has_events));
+        let any = || has_usable_cli(&w.store, &w.row, catalog(), Unread::NOW);
+        let events = || has_usable_events(&w.store, &w.row, catalog(), Unread::NOW);
+        let all = (CLIS.map(str::to_owned).to_vec(), true);
+        assert_eq!((opened().unwrap(), any().unwrap(), events().unwrap()), (all.clone(), true, true), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            for integration in ["docker", "exa", "github", "wacli"] {
+                w.spoiled(table, integration, || {
+                    // At read-only, GitHub alone of them has an event to wait on.
+                    let but: Vec<&str> = CLIS.into_iter().filter(|of| *of != integration).collect();
+                    let (clis, has_events) = opened().unwrap();
+                    assert_eq!((clis, has_events), (but.iter().map(|id| (*id).to_owned()).collect(), integration != "github"), "{integration}'s {table}");
+                    assert_eq!((any().unwrap(), events().unwrap()), (true, integration != "github"), "{integration}'s {table}");
+                });
+                assert_eq!(opened().unwrap(), all, "{integration}'s {table}: read again");
+            }
+            w.refused_without(table, opened);
+            w.refused_without(table, any);
+        }
+    }
+
+    /// An integration whose own policy, or the thread's Allow once of it, does
+    /// not read is told of as one the thread may use nothing of; another's
+    /// changes nothing. A store that does not answer is an error.
+    #[test]
+    fn an_integration_whose_access_does_not_read_is_told_of_as_one_not_given() {
+        let mut w = Unread::new("described-closed", &["docker", "github"]);
+        ["docker", "github"].iter().for_each(|integration| w.once(integration));
+        let runtime = w.runtime();
+        let (connection, profiles) = rows_of(&w.store, "github").unwrap();
+        let told = || described(&w.store, catalog().get("github").unwrap(), &w.row.id, Some(&runtime), connection.as_slice(), &profiles, None, Unread::NOW);
+        let whole = told().unwrap();
+        assert_eq!((&whole["connected"], whole["usable"].as_array().unwrap().len()), (&json!(true), 1), "the premise: {whole}");
+        let closed = {
+            let mut closed = whole.clone();
+            closed["usable"] = json!([]);
+            closed
+        };
+        for table in [Unread::POLICIES, Unread::GRANTS] {
+            w.spoiled(table, "docker", || assert_eq!(told().unwrap(), whole, "another's {table}"));
+            w.spoiled(table, "github", || assert_eq!(told().unwrap(), closed, "its own {table}"));
+            assert_eq!(told().unwrap(), whole, "{table}: read again");
+            w.refused_without(table, told);
+        }
+    }
+
+    /// [`Unread`] on a hub that runs: a thread of a project, at a machine that
+    /// is not connected.
+    pub(crate) struct UnreadHub {
+        pub(crate) hub: crate::Hub,
+        pub(crate) node: NodeId,
+        pub(crate) project: pill_proto::ProjectId,
+        pub(crate) thread: ThreadId,
+        owner: Actor,
+        dir: PathBuf,
+    }
+
+    impl UnreadHub {
+        /// With each of `integrations` connected on the machine, its one
+        /// profile (`work`) signed in, and the whole of it given the project
+        /// at `standard`.
+        pub(crate) async fn new(name: &str, integrations: &[&str]) -> UnreadHub {
+            let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub(name, None).await;
+            let made = async |id: String, name: &str, args: Value| match send_wiped(&hub, &owner, &id, json!({ "name": name, "args": args })).await {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            };
+            let node: NodeId = made("pair".into(), "node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await.parse().unwrap();
+            let project: pill_proto::ProjectId = made("project".into(), "project.create", json!({ "name": "Ops" })).await.parse().unwrap();
+            let thread: ThreadId = made("thread".into(), "thread.create", json!({ "title": "look", "project": project, "target": format!("node:{node}") })).await.parse().unwrap();
+            for integration in integrations {
+                made(format!("connect-{integration}"), "integration.connect", json!({ "integration_id": integration, "default_node": node })).await;
+                let profile = made(format!("add-{integration}"), "integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "standard" })).await;
+                let found = pill_proto::IntegrationProfileChecked::found(profile.parse().unwrap(), ProfileAuthState::Ok, None);
+                hub.record.hub(format!("found-{integration}"), Command::HubIntegrationProfileChecked(found)).await.unwrap();
+                made(format!("access-{integration}"), "integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": "standard" })).await;
+            }
+            UnreadHub { hub, node, project, thread, owner, dir }
+        }
+
+        /// What the owner does: the id of what it made, if anything.
+        pub(crate) async fn owner(&self, id: &str, name: &str, args: Value) -> String {
+            match send_wiped(&self.hub, &self.owner, id, json!({ "name": name, "args": args })).await {
+                pill_proto::Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        }
+
+        /// What `read` says while the one row of `integration` in `table`
+        /// does not read.
+        pub(crate) async fn spoiled<T>(&self, table: &'static str, integration: &str, read: impl std::future::Future<Output = T>) -> T {
+            let path = self.hub.config.record_path();
+            let set = |body: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+            set("'~' || body");
+            let whole = self.hub.record.read(move |store| match table {
+                Unread::CONNECTIONS => store.all::<IntegrationConnectionRow>().map(|rows| rows.len()),
+                Unread::PROFILES => store.all::<IntegrationProfileRow>().map(|rows| rows.len()),
+                _ => store.all::<pill_proto::IntegrationAccessPolicy>().map(|rows| rows.len()),
+            });
+            assert!(whole.await.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
+            let said = read.await;
+            set("substr(body, 2)");
+            said
+        }
+
+        /// What `read` says while the store has no `table`.
+        pub(crate) async fn without<T>(&self, table: &str, read: impl std::future::Future<Output = T>) -> T {
+            let raw = rusqlite::Connection::open(self.hub.config.record_path()).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            raw.execute_batch(&format!("PRAGMA legacy_alter_table = ON; ALTER TABLE {table} RENAME TO its_away")).unwrap();
+            let said = read.await;
+            raw.execute_batch(&format!("ALTER TABLE its_away RENAME TO {table}")).unwrap();
+            said
+        }
+
+        pub(crate) async fn end(self) {
+            self.hub.stop().await;
+            let _ = std::fs::remove_dir_all(self.dir);
+        }
+    }
+
+    /// `integration_catalog` and `integration_suggest` answer past another
+    /// integration's connection, profile or policy that does not read. One
+    /// whose own connection or profile does not is left out alone; one whose
+    /// own policy does not is told of as one the thread may use nothing of. A
+    /// store that does not answer is an error for both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_catalog_and_what_is_suggested_are_told_past_an_integration_whose_rows_do_not_read() {
+        const ALL: [&str; 3] = ["docker", "github", "wacli"];
+        let w = UnreadHub::new("listed-past", &ALL).await;
+        let listed = async |args: Value| super::list(&w.hub.way, &w.thread, &args).await.map(|mut said| said["integrations"].take());
+        let github = async || listed(json!({ "query": "github" })).await;
+        let suggested = async || super::suggest(&w.hub.way, &w.thread, &json!({ "task": "open a github pull request" })).await.map(|mut said| said["suggestions"].take());
+        let one = |rows: &Value, id: &str| rows.as_array().unwrap().iter().find(|row| row["id"] == id).cloned();
+        let but = |rows: &Value, id: &str| Value::Array(rows.as_array().unwrap().iter().filter(|row| row["id"] != id).cloned().collect());
+        // The room one leaves in an answer goes to more of what is said of the
+        // others, so those of a listing are held to their line of its index.
+        let index_but = |rows: &Value, id: &str| Value::Array(but(rows, id).as_array().unwrap().iter().map(|row| super::index_row(row, &["id", "name", "connected", "usable"])).collect());
+        let usable = async || {
+            let rows = listed(json!({ "usable_only": true })).await.unwrap();
+            let mut ids: Vec<String> = rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect();
+            ids.sort();
+            ids
+        };
+        let (said, offered) = (github().await.unwrap(), suggested().await.unwrap());
+        assert_eq!(usable().await, ALL, "the premise");
+        for rows in [&said, &offered] {
+            let own = one(rows, "github").unwrap_or_else(|| panic!("the premise: {rows}"));
+            assert_eq!(own["usable"].as_array().unwrap().len(), 1, "the premise: {own}");
+        }
+        for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
+            let (now, then, given) = w.spoiled(table, "docker", async { (github().await, suggested().await, usable().await) }).await;
+            assert_eq!((now.unwrap(), then.unwrap()), (said.clone(), offered.clone()), "another's {table}");
+            assert_eq!(given, ["github", "wacli"], "docker's {table}");
+
+            let (now, then, given) = w.spoiled(table, "github", async { (github().await.unwrap(), suggested().await.unwrap(), usable().await) }).await;
+            assert_eq!(given, ["docker", "wacli"], "its own {table}");
+            assert_eq!((index_but(&now, "github"), but(&then, "github")), (index_but(&said, "github"), but(&offered, "github")), "its own {table}: the rest");
+            for rows in [&now, &then] {
+                match one(rows, "github") {
+                    Some(own) => assert_eq!((table, &own["connected"], &own["usable"]), (Unread::POLICIES, &json!(true), &json!([])), "{own}"),
+                    None => assert_ne!(table, Unread::POLICIES, "told of still: {rows}"),
+                }
+            }
+
+            let (now, then) = w.without(table, async { (github().await, suggested().await) }).await;
+            assert!(now.is_err() && then.is_err(), "no {table}: {now:?} {then:?}");
+            assert_eq!((github().await.unwrap(), suggested().await.unwrap()), (said.clone(), offered.clone()), "{table}: read again");
+        }
+        w.end().await;
+    }
+
+    /// What a run uses, and a request for more, are worked out past another
+    /// integration's connection or profile that does not read, and an id
+    /// nothing has is refused in the same words; its own that does not is an
+    /// error.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_and_a_request_for_access_are_worked_out_past_another_integrations_rows() {
+        let w = UnreadHub::new("run-as-past", &["docker", "github"]).await;
+        let way = &w.hub.way;
+        let runs = async || super::run_profile(way, &w.thread, "github", None).await.map(|profile| profile.map(|profile| profile.slug));
+        let asks = async |integration: &str| super::request_access(way, &w.thread, &json!({ "integration": integration, "tier": "standard", "reason": "To open one issue." })).await.map(|said| said["asked"].clone());
+        let unknown = asks("no-such-one").await.unwrap_err();
+        assert_eq!((runs().await, asks("github").await), (Ok(Some("work".to_owned())), Ok(json!(true))), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            let said = w.spoiled(table, "docker", async { (runs().await, asks("github").await, asks("no-such-one").await) }).await;
+            assert_eq!(said, (Ok(Some("work".to_owned())), Ok(json!(true)), Err(unknown.clone())), "another's {table}");
+            let said = w.spoiled(table, "github", async { (runs().await, asks("github").await) }).await;
+            assert!(said.0.is_err() && said.1.is_err(), "its own {table}: {said:?}");
+        }
+        w.end().await;
     }
 }

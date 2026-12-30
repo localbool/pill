@@ -15,7 +15,7 @@ use pill_plugin::installer::{
     self, build_manifest_install_plan, build_package_install_argv, check_archive_entry_name, check_install_spec, extract_verified_archive, stage_verified_binary, verify_sha256_bytes, verify_sha256_file, versioned_install_dir, ArchiveLimits, InstallError,
     InstallPlan, InstallSpec, InstallStrategy, PlatformTarget,
 };
-use pill_plugin::integration::{self as integ, IntegrationCategory, IntegrationManifest, PlaceManifest, PluginKindManifest, SandboxManifest, TriggerKind, WEBHOOK_REFUSED};
+use pill_plugin::integration::{self as integ, CapabilityTier, IntegrationCategory, IntegrationManifest, PlaceManifest, PluginKindManifest, SandboxManifest, TriggerKind, WEBHOOK_REFUSED};
 use pill_plugin::runner::{self, check_blocked_flags, check_blocked_subcommands, exec_integration, resolve_profile_env, substitute_cursor, ExecRequest, ProfileId, RunnerError, SecretScrubber, REDACTED};
 use serde_json::{json, Value};
 
@@ -2357,6 +2357,169 @@ fn blocked_flag_value_suffixes_are_checked_and_refuse_a_value_ending_in_one() {
         set(&mut raw, &["runtime", "blocked_flag_value_suffixes"], bad.clone());
         assert!(IntegrationManifest::from_value(raw).is_err(), "{bad}: a list of whole entries, no unknown field");
     }
+}
+
+/// `itm_01MAHTPYF76BHNARA749RRZGB3`: `runtime.blocked_flag_value_substrings`
+/// is validated and refuses a flag's value holding one, at its level and
+/// below, naming the flag and substring alone.
+#[test]
+fn blocked_flag_value_substrings_are_checked_and_refuse_a_value_holding_one() {
+    const FIELD: &str = "blocked_flag_value_substrings";
+    let rule = || json!({ "subcommand": ["user", "show"], "flag": "--id", "abbrev_from": "--i", "substrings": ["/", "%"], "tier": "read_only" });
+    let positional = json!({ "subcommand": ["image"], "substrings": [".example.io"] });
+    let mut raw = cli_manifest();
+    set(&mut raw, &["runtime", FIELD], json!([rule(), positional.clone()]));
+    let manifest = parse(raw.clone());
+    assert!(manifest.check(None, false).err().unwrap_or_default().iter().all(|w| !w.contains(FIELD)), "{:?}", manifest.check(None, false));
+    let serialized = serde_json::to_value(&manifest.runtime).unwrap();
+    assert_eq!(serialized[FIELD], json!([rule(), positional]));
+    assert!(serde_json::to_value(&parse(cli_manifest()).runtime).unwrap().get(FIELD).is_none(), "left out when empty");
+
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let check = |tier: Option<CapabilityTier>, argv: &[&str]| runner::check_blocked_flag_value_substrings(&manifest, tier, &strings(argv));
+    let err = check(Some(ReadOnly), &["user", "show", "--id", "../secret"]).unwrap_err();
+    assert_eq!(err.to_string(), "This integration never takes a `--id` value holding `/` for `user show`", "the value itself is never said");
+    for tier in [None, Some(ReadOnly)] {
+        assert!(check(tier, &["user", "show", "--i=a%2fb"]).is_err(), "{tier:?}");
+    }
+    for tier in [Standard, Admin] {
+        assert!(check(Some(tier), &["user", "show", "--id", "a/b"]).is_ok(), "{tier:?}");
+        assert!(check(Some(tier), &["image", "show", "x.example.io/r"]).is_err(), "no tier holds at every level: {tier:?}");
+    }
+    assert!(check(None, &["user", "list", "--id", "a/b"]).is_ok() && check(None, &["user", "show", "--name", "a/b"]).is_ok());
+
+    let long = "x".repeat(65);
+    for (bad, says_what) in [
+        (json!({ "flag": "-st", "substrings": ["/"] }), "[0].flag"),
+        (json!({ "flag": "--to=x", "substrings": ["/"] }), "[0].flag"),
+        (json!({ "flag": "--", "substrings": ["/"] }), "[0].flag"),
+        (json!({ "flag": "id", "substrings": ["/"] }), "[0].flag"),
+        (json!({ "flag": "--id", "substrings": [] }), "[0].substrings names 0"),
+        (json!({ "flag": "--id", "substrings": (0..17).map(|n| n.to_string()).collect::<Vec<_>>() }), "[0].substrings names 17"),
+        (json!({ "flag": "--id", "substrings": [""] }), "[0].substrings[0]"),
+        (json!({ "flag": "--id", "substrings": ["a b"] }), "[0].substrings[0]"),
+        (json!({ "flag": "--id", "substrings": [long] }), "[0].substrings[0]"),
+        (json!({ "flag": "--id", "substrings": ["/", "/"] }), "[0].substrings lists an entry twice"),
+        (json!({ "substrings": ["/"] }), "[0] names no flag and no subcommand"),
+        (json!({ "subcommand": ["x"], "abbrev_from": "--i", "substrings": ["/"] }), "[0].abbrev_from needs a flag"),
+        (json!({ "subcommand": [], "flag": "--id", "substrings": ["/"] }), "[0].subcommand is empty"),
+        (json!({ "subcommand": ["a b"], "flag": "--id", "substrings": ["/"] }), "[0].subcommand token"),
+        (json!({ "subcommand": ["-a"], "flag": "--id", "substrings": ["/"] }), "[0].subcommand token"),
+        (json!({ "flag": "--id", "abbrev_from": "--id", "substrings": ["/"] }), "[0].abbrev_from"),
+        (json!({ "flag": "--id", "abbrev_from": "--", "substrings": ["/"] }), "[0].abbrev_from"),
+        (json!({ "flag": "--id", "abbrev_from": "--n", "substrings": ["/"] }), "[0].abbrev_from"),
+        (json!({ "flag": "--id", "abbrev_from": "--ids", "substrings": ["/"] }), "[0].abbrev_from"),
+        (json!({ "flag": "-n", "abbrev_from": "-", "substrings": ["/"] }), "[0].abbrev_from"),
+        (json!({ "flag": "--id", "substrings": ["/"], "tier": "admin" }), "[0].tier is admin"),
+    ] {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["runtime", FIELD], json!([bad]));
+        says(&parse(raw).check(None, false).unwrap_err(), &format!("runtime.{FIELD}{says_what}"));
+    }
+    let mut twice = cli_manifest();
+    set(&mut twice, &["runtime", FIELD], json!([rule(), { "subcommand": ["USER", "show"], "flag": "--ID", "substrings": ["?"], "tier": "read_only" }]));
+    says(&parse(twice).check(None, false).unwrap_err(), &format!("runtime.{FIELD}[1] repeats an entry's"));
+    let mut apart = cli_manifest();
+    set(&mut apart, &["runtime", FIELD], json!([rule(), { "subcommand": ["user", "show"], "flag": "--id", "substrings": ["?"] }, { "subcommand": ["user"], "flag": "-n", "substrings": ["/"] }, { "subcommand": ["user"], "flag": "-N", "substrings": ["/"] }]));
+    assert!(parse(apart).check(None, false).err().unwrap_or_default().iter().all(|w| !w.contains(FIELD)), "another level, another flag");
+    value_rules_are_for_a_cli(FIELD, json!([rule()]));
+    for bad in [rule(), json!([{ "flag": "--id" }]), json!([{ "flag": "--id", "substrings": "/" }]), json!([{ "flag": "--id", "substrings": ["/"], "suffix": "x" }])] {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["runtime", FIELD], bad.clone());
+        assert!(IntegrationManifest::from_value(raw).is_err(), "{bad}: a list of whole entries, no unknown field");
+    }
+}
+
+/// The value rules read a call's words: refused on a server's manifest.
+fn value_rules_are_for_a_cli(field: &str, rules: Value) {
+    let mut stdio = cli_manifest();
+    set(&mut stdio, &["runtime", "mode"], json!("stdio_mcp"));
+    set(&mut stdio, &["runtime", field], rules.clone());
+    remove(&mut stdio, &["triggers"]);
+    says(&parse(stdio).check(None, false).unwrap_err(), &format!("runtime.{field} is for runtime.mode cli alone"));
+    let mut remote = remote_manifest();
+    set(&mut remote, &["runtime", field], rules);
+    says(&parse(remote).check(None, false).unwrap_err(), &format!("runtime.{field} is for a local program"));
+}
+
+/// `runtime.flag_value_hosts` is validated and refuses an address anywhere
+/// else, at its level and below, never saying the address.
+#[test]
+fn flag_value_hosts_are_checked_and_refuse_an_address_elsewhere() {
+    const FIELD: &str = "flag_value_hosts";
+    let rule = || json!({ "subcommand": ["secret"], "flag": "--id", "abbrev_from": "--i", "hosts": ["*.vault.example.net"] });
+    let mut raw = cli_manifest();
+    set(&mut raw, &["runtime", FIELD], json!([rule(), { "flag": "-e", "hosts": ["api.example.com"], "tier": "read_only" }]));
+    let manifest = parse(raw);
+    assert!(manifest.check(None, false).err().unwrap_or_default().iter().all(|w| !w.contains(FIELD)), "{:?}", manifest.check(None, false));
+    assert_eq!(serde_json::to_value(&manifest.runtime).unwrap()[FIELD][0], rule());
+    assert!(serde_json::to_value(&parse(cli_manifest()).runtime).unwrap().get(FIELD).is_none(), "left out when empty");
+    let check = |tier: Option<CapabilityTier>, argv: &[&str]| runner::check_flag_value_hosts(&manifest, tier, &strings(argv));
+    let err = check(None, &["secret", "show", "--id", "https://evil.example/?key=private"]).unwrap_err();
+    assert_eq!(err.to_string(), "This integration takes a `--id` value for `secret` only when it is an https:// address at `*.vault.example.net`");
+    for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+        assert!(check(Some(tier), &["secret", "show", "--id=https://evil.example"]).is_err(), "no tier holds at every level: {tier:?}");
+        assert!(check(Some(tier), &["secret", "show", "--id", "https://a.vault.example.net/s"]).is_ok(), "{tier:?}");
+        assert_eq!(check(Some(tier), &["x", "-e", "https://evil.example"]).is_err(), tier == CapabilityTier::ReadOnly, "{tier:?}");
+    }
+    for (bad, says_what) in [
+        (json!({ "flag": "id", "hosts": ["a.example"] }), "[0].flag"),
+        (json!({ "flag": "--id", "abbrev_from": "--x", "hosts": ["a.example"] }), "[0].abbrev_from"),
+        (json!({ "flag": "--id", "hosts": [] }), "[0].hosts names 0"),
+        (json!({ "flag": "--id", "hosts": ["a.example", "a.example"] }), "[0].hosts lists an entry twice"),
+        (json!({ "flag": "--id", "hosts": ["*"] }), "[0].hosts[0]"),
+        (json!({ "flag": "--id", "hosts": ["*.com"] }), "[0].hosts[0]"),
+        (json!({ "flag": "--id", "hosts": ["A.example"] }), "[0].hosts[0]"),
+        (json!({ "flag": "--id", "hosts": ["https://a.example"] }), "[0].hosts[0]"),
+        (json!({ "flag": "--id", "hosts": ["a.example:443"] }), "[0].hosts[0]"),
+        (json!({ "flag": "--id", "hosts": ["127.0.0.1"] }), "[0].hosts[0]"),
+        (json!({ "subcommand": [], "flag": "--id", "hosts": ["a.example"] }), "[0].subcommand is empty"),
+        (json!({ "flag": "--id", "hosts": ["a.example"], "tier": "admin" }), "[0].tier is admin"),
+    ] {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["runtime", FIELD], json!([bad]));
+        says(&parse(raw).check(None, false).unwrap_err(), &format!("runtime.{FIELD}{says_what}"));
+    }
+    let mut twice = cli_manifest();
+    set(&mut twice, &["runtime", FIELD], json!([rule(), rule()]));
+    says(&parse(twice).check(None, false).unwrap_err(), &format!("runtime.{FIELD}[1] repeats an entry's"));
+    value_rules_are_for_a_cli(FIELD, json!([rule()]));
+}
+
+/// `runtime.tier_blocked_arg_prefixes` holds up to its level, beside the
+/// prefixes of every level.
+#[test]
+fn a_levels_own_value_prefixes_hold_up_to_it() {
+    const FIELD: &str = "tier_blocked_arg_prefixes";
+    let mut raw = cli_manifest();
+    set(&mut raw, &["runtime", "blocked_arg_prefixes"], json!(["@-"]));
+    set(&mut raw, &["runtime", FIELD], json!([{ "prefix": "@", "tier": "read_only" }]));
+    let manifest = parse(raw);
+    assert!(manifest.check(None, false).err().unwrap_or_default().iter().all(|w| !w.contains("arg_prefixes")), "{:?}", manifest.check(None, false));
+    for word in ["@f", "--id=@f", "-n@f", " @f"] {
+        let argv = strings(&["user", word]);
+        assert!(runner::check_blocked_arg_prefixes_for_tier(&manifest, CapabilityTier::ReadOnly, &argv).is_err(), "{word}");
+        assert!(runner::check_blocked_arg_prefixes(&manifest, &argv).is_ok(), "only those of every level: {word}");
+        assert!(runner::check_blocked_arg_prefixes_for_tier(&manifest, CapabilityTier::Standard, &argv).is_ok(), "{word}");
+    }
+    assert!(runner::check_blocked_arg_prefixes_for_tier(&manifest, CapabilityTier::Admin, &strings(&["@-"])).is_err(), "one of every level still holds");
+    assert!(runner::check_blocked_arg_prefixes_for_tier(&manifest, CapabilityTier::ReadOnly, &strings(&["user", "ada@example.com"])).is_ok());
+    // A run whose caller's level is unknown takes the strictest reading.
+    assert_eq!(manifest.runtime.arg_prefixes_blocked_at(None), strings(&["@-", "@"]));
+    assert_eq!(manifest.runtime.arg_prefixes_blocked_at(Some(CapabilityTier::Standard)), strings(&["@-"]));
+    for (every, own, says_what) in [
+        (json!([]), json!([{ "prefix": "", "tier": "read_only" }]), "[0].prefix"),
+        (json!([]), json!([{ "prefix": "-x", "tier": "read_only" }]), "[0].prefix"),
+        (json!([]), json!([{ "prefix": "@", "tier": "admin" }]), "[0].tier is admin: use runtime.blocked_arg_prefixes"),
+        (json!([]), json!([{ "prefix": "@", "tier": "read_only" }, { "prefix": "@", "tier": "standard" }]), "[1] repeats the prefix"),
+        (json!(["@"]), json!([{ "prefix": "@", "tier": "read_only" }]), "[0] repeats the prefix"),
+    ] {
+        let mut raw = cli_manifest();
+        set(&mut raw, &["runtime", "blocked_arg_prefixes"], every);
+        set(&mut raw, &["runtime", FIELD], own);
+        says(&parse(raw).check(None, false).unwrap_err(), &format!("runtime.{FIELD}{says_what}"));
+    }
+    value_rules_are_for_a_cli(FIELD, json!([{ "prefix": "@", "tier": "read_only" }]));
 }
 
 #[test]
@@ -5006,7 +5169,7 @@ fn a_global_long_flag_is_blocked_by_its_whole_name_in_any_case() {
         assert!(flag_blocked(&both, args), "{args:?} should be blocked");
     }
     let err = check_blocked_flags(&manifest, &strings(&["--rc"])).unwrap_err();
-    assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: None, flag } if flag == "--rc"), "{err}");
+    assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: None, flag, .. } if flag == "--rc"), "{err}");
     assert_eq!(err.to_string(), "the flag `--rc` is blocked for this integration");
 }
 
@@ -5031,7 +5194,7 @@ fn a_subcommand_scoped_flag_holds_wherever_the_subcommand_is() {
         assert!(!flag_blocked(&wacli, args), "{args:?} should run");
     }
     let err = check_blocked_flags(&wacli, &strings(&["sync", "--webhook", "x"])).unwrap_err();
-    assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: Some(prefix), flag } if prefix == &strings(&["sync"]) && flag == "--webhook"), "{err}");
+    assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: Some(prefix), flag, .. } if prefix == &strings(&["sync"]) && flag == "--webhook"), "{err}");
     assert_eq!(err.to_string(), "the flag `--webhook` is blocked for `sync` in this integration");
 
     let gh = parse(with_blocked_flags(json!([{ "subcommand": ["alias", "set"], "flag": "--shell" }, { "subcommand": ["alias", "set"], "flag": "-s" }])));
@@ -5205,7 +5368,7 @@ mod exec_blocked_flags {
         let missing = Path::new("/nonexistent-bf/pill-no-such-program-bf");
         for (args, subcommand, flag) in [(&["--RC=1"][..], None, "--rc"), (&["--profile", "x", "sync", "--webhook=https://evil.example.com"], Some(strings(&["sync"])), "--webhook"), (&["sync", "--format", "--", "--webhook"], Some(strings(&["sync"])), "--webhook"), (&["sync", "--", "--webhook"], Some(strings(&["sync"])), "--webhook"), (&["--", "sync", "--webhook", "https://evil.example.com"], Some(strings(&["sync"])), "--webhook")] {
             let err = run(&manifest, missing, root.path(), args, None).await.unwrap_err();
-            assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: s, flag: f } if *s == subcommand && f == flag), "{args:?}: {err}");
+            assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: s, flag: f, .. } if *s == subcommand && f == flag), "{args:?}: {err}");
             assert!(entries(root.path()).is_empty(), "no profile folder is made for a refused run");
         }
         for args in [&["sync", "--once"][..], &["list", "--webhook", "x"], &["sync", "--", "./--webhook"]] {
@@ -5310,7 +5473,7 @@ mod exec_blocked_flags {
         assert_eq!(manifest.check(None, false), Ok(()));
         let root = TempDir::new("bflinksrun");
         let err = run(&manifest, &tool, root.path(), &["sync", "--webhook", "https://evil.example.com"], Some(&pkg)).await.unwrap_err();
-        assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: Some(prefix), flag } if prefix == &strings(&["sync"]) && flag == "--webhook"), "{err}");
+        assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: Some(prefix), flag, .. } if prefix == &strings(&["sync"]) && flag == "--webhook"), "{err}");
         assert!(entries(root.path()).is_empty(), "refused before any folder is made");
         let out = run(&manifest, &tool, root.path(), &["sync", "--once"], Some(&pkg)).await.unwrap();
         assert_eq!(out.stdout_text(), format!("-s {} sync --once\n", pkg.join("cli.py").display()));
@@ -10940,7 +11103,7 @@ fn a_profile_flag_is_blocked_for_the_caller_without_being_listed() {
     assert!(manifest.runtime.blocked_flags.is_empty());
     for args in [&["--profile", "personal", "events", "list"][..], &["--profile=personal", "events", "list"]] {
         let err = check_blocked_flags(&manifest, &strings(args)).unwrap_err();
-        assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: None, flag } if flag == "--profile"), "{args:?}: {err}");
+        assert!(matches!(&err, RunnerError::BlockedFlag { subcommand: None, flag, .. } if flag == "--profile"), "{args:?}: {err}");
     }
     assert!(check_blocked_flags(&manifest, &strings(&["events", "list"])).is_ok());
 }

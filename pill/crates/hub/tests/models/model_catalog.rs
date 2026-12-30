@@ -444,7 +444,7 @@ impl Hubbed {
             .iter()
             .map(|m| pill_proto::wire::DiscoveredHarnessModel { id: (*m).into(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), ..Default::default() })
             .collect();
-        let command = Command::HubHarnessModelsDiscovered(pill_proto::command::HarnessModelsDiscovered { harness: "muse".into(), models, keep_unlisted: false });
+        let command = Command::HubHarnessModelsDiscovered(pill_proto::command::HarnessModelsDiscovered { harness: "muse".into(), models, keep_unlisted: false, none_listed: false });
         self.hub.record.hub(id.to_owned(), command).await.expect("written");
     }
 }

@@ -2013,6 +2013,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
+    /// Waits until the flights under way have, in order of size, `askers`
+    /// waiting on each, and each was sent to its machine: an asker joins
+    /// only after reads of the record, however long those take.
+    async fn flown(s: &Setup, askers: &[usize]) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut waiting: Vec<usize> = s.actions.state().flights.values().map(|flying| flying.answers.len()).collect();
+            waiting.sort_unstable();
+            if waiting == askers && s.link.calls() >= askers.len() {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "askers on each flight: {waiting:?}, not {askers:?}, after {} runs", s.link.calls());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn runs_with_the_same_arguments_share_one_flight() {
         let s = setup("single-flight", |_| {}).await;
@@ -2022,18 +2038,19 @@ mod tests {
         let (p1, p2, p3) = (s.page.clone(), s.page.clone(), s.page.clone());
         let (o1, o2, o3) = (owner.clone(), owner.clone(), owner.clone());
         let first = tokio::spawn(async move { a.run(&p1, "prs", json!({ "repo": "pill", "n": 1 }), o1, &Shown::Unsaid).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        flown(&s, &[1]).await;
         // The same arguments, written in another order: the same flight.
         let second = tokio::spawn(async move { b.run(&p2, "prs", json!({ "n": 1, "repo": "pill" }), o2, &Shown::Unsaid).await });
         // Other arguments: a flight of their own.
         let third = tokio::spawn(async move { c.run(&p3, "prs", json!({ "repo": "other" }), o3, &Shown::Unsaid).await });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        flown(&s, &[1, 2]).await;
         assert_eq!(s.link.calls(), 2, "one run for the two alike, one for the other");
         assert_eq!(s.actions.pending().0, 2);
         drop(held);
         let (one, two) = (first.await.unwrap().unwrap(), second.await.unwrap().unwrap());
         assert_eq!(one, two, "both told what the one run came to");
         third.await.unwrap().unwrap();
+        assert_eq!(s.link.calls(), 2, "and none since");
         assert_eq!(s.actions.pending(), (0, 0));
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -2059,12 +2076,8 @@ mod tests {
         s.link.answers(ok_with("{\"rows\":[3]}"));
         s.link.online.lock().unwrap().insert(s.node.clone());
         s.actions.node_up(s.node.clone());
-        for _ in 0..100 {
-            if dataset(&s).await.last_good.as_ref() != Some(&good) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        // Its dataset is put before its flight is let go of.
+        until(|| async { dataset(&s).await.last_good.as_ref() != Some(&good) && s.actions.pending() == (0, 0) }).await;
         let after = dataset(&s).await;
         assert_ne!(after.last_good.as_ref(), Some(&good), "refreshed once its node was back");
         assert_eq!((after.waiting, after.state), (None, SidebarPageDatasetState::Fresh));
@@ -2119,6 +2132,18 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(200)).await;
             s.link.calls()
         };
+        // A tick sends it, and it lands: its `nth` run, however long that takes.
+        let ran = |nth: usize| {
+            let s = &s;
+            async move {
+                s.actions.tick().await;
+                let until = std::time::Instant::now() + Duration::from_secs(30);
+                while (s.link.calls(), s.actions.pending()) != (nth, (0, 0)) {
+                    assert!(std::time::Instant::now() < until, "{} runs, not {nth}, with {:?} pending", s.link.calls(), s.actions.pending());
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        };
         assert_eq!(republish_as_another(&s, |a| a.schedule_ms = Some(600_000)).await, by_hand, "the same closure");
         assert_eq!(quiet().await, 0, "a tick ran a schedule nobody approved");
         for asker in [Asker::Member(s.owner.clone()), Asker::Schedule] {
@@ -2136,13 +2161,13 @@ mod tests {
         assert_eq!(s.link.calls(), 0, "nothing reached the machine");
 
         s.record.apply(approve("ten-minutes").await).await.unwrap();
-        assert_eq!(quiet().await, 1, "on the schedule he approved");
+        ran(1).await; // On the schedule he approved.
         // Shorter than he said: not run, though its time comes.
         assert_eq!(republish_as_another(&s, |a| a.schedule_ms = Some(60_000)).await, by_hand);
         s.clock.advance(700_000);
         assert_eq!(quiet().await, 1, "a tick ran a shorter schedule than was approved");
         s.record.apply(approve("one-minute").await).await.unwrap();
-        assert_eq!(quiet().await, 2);
+        ran(2).await;
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
@@ -2264,23 +2289,13 @@ mod tests {
         let held = s.link.hold.clone().acquire_many_owned(1_000).await.unwrap();
         let (actions, page, owner) = (s.actions.clone(), s.page.clone(), s.owner.clone());
         let leader = tokio::spawn(async move { actions.run(&page, "prs", json!({}), Asker::Member(owner), &Shown::Unsaid).await });
-        for _ in 0..100 {
-            if s.link.calls() == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until(|| async { s.link.calls() == 1 }).await;
         // The asker's line closes: its task is aborted mid-flight.
         leader.abort();
         assert!(leader.await.unwrap_err().is_cancelled());
         drop(held);
         // The flight still lands and lets its key go.
-        for _ in 0..200 {
-            if s.actions.pending() == (0, 0) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until(|| async { s.actions.pending() == (0, 0) }).await;
         assert_eq!(s.actions.pending(), (0, 0), "the key is let go");
         // The same key runs again.
         s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Shown::Unsaid).await.unwrap();
@@ -2390,12 +2405,7 @@ mod tests {
     async fn a_scheduled_action_keeps_its_dataset_warm_on_the_tick() {
         let s = setup("schedule", |a| a.schedule_ms = Some(60_000)).await;
         s.actions.tick().await;
-        for _ in 0..100 {
-            if s.link.calls() == 1 && dataset(&s).await.state == SidebarPageDatasetState::Fresh {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until(|| async { s.link.calls() == 1 && dataset(&s).await.state == SidebarPageDatasetState::Fresh }).await;
         assert_eq!(s.link.calls(), 1, "its first refresh");
         // Not again before its time.
         s.actions.tick().await;
@@ -2404,12 +2414,7 @@ mod tests {
         // Its time came.
         s.clock.advance(61_000);
         s.actions.tick().await;
-        for _ in 0..100 {
-            if s.link.calls() == 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until(|| async { s.link.calls() == 2 }).await;
         assert_eq!(s.link.calls(), 2);
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -2593,12 +2598,7 @@ mod tests {
             let (actions, page, owner) = (s.actions.clone(), s.page.clone(), owner.clone());
             async move { actions.run(&page, "prs", json!({}), owner, &Shown::Unsaid).await }
         });
-        for _ in 0..1_000 {
-            if s.link.calls() == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        until(|| async { s.link.calls() == 1 }).await;
         assert_eq!(s.link.calls(), 1, "the premise: it went before the move");
         s.record.freeze(true).await;
         drop(held);
@@ -2651,12 +2651,13 @@ mod tests {
             tokio::spawn(async move { actions.run(&page, "prs", json!({}), asker, &Shown::Unsaid).await })
         };
         let (mine, mine_too, beas) = (run(&s.owner), run(&s.owner), run(&bea));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        flown(&s, &[1, 2]).await;
         assert_eq!(s.link.calls(), 2, "the owner's two runs share a flight; Bea's is her own");
         drop(held);
         for done in [mine, mine_too, beas] {
             done.await.unwrap().unwrap();
         }
+        assert_eq!(s.link.calls(), 2, "and none since");
         let sent = s.link.sent.lock().unwrap().clone();
         let givens: HashSet<String> = sent.iter().map(|o| o.auth_inputs[0].bundle.secret.clone().unwrap()).collect();
         assert_eq!(givens, [format!("tok_{}", s.owner), format!("tok_{bea}")].into());
@@ -2719,13 +2720,22 @@ mod tests {
         s.record.read(|store| store.events_since(pill_proto::Revision::ZERO)).await.unwrap().into_iter().filter(|e| e.kind == kind).count()
     }
 
-    /// Waits for a condition the hub's own tasks bring about.
-    async fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) {
-        for _ in 0..200 {
-            if done().await {
-                return;
+    /// How long a test waits for what must come before it fails: far past
+    /// what a loaded machine takes. Only a failing test ever waits it out.
+    const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+    /// Waits for a condition the hub's own tasks bring about; one that never
+    /// comes true within [`LONGEST_WAIT`] fails the test, saying which wait
+    /// it was, never carried on from as if it had.
+    #[track_caller]
+    fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) -> impl std::future::Future<Output = ()> {
+        let asked_at = std::panic::Location::caller();
+        async move {
+            let until = std::time::Instant::now() + LONGEST_WAIT;
+            while !done().await {
+                assert!(std::time::Instant::now() < until, "never came true within {LONGEST_WAIT:?}: the wait at {asked_at}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 

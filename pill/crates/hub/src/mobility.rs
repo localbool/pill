@@ -1351,7 +1351,8 @@ mod tests {
         assert!(crate::fleet::live_read_file_kept(&db));
         assert!(!crate::fleet::live_read_file_kept(&short) && !crate::fleet::live_read_file_kept(&other), "closed again");
         assert!(is_sqlite(&dir.join("gone.db")).unwrap_err().contains("gone.db"), "a file gone is said");
-        // A folder opens, but cannot be read: said, never "not a database".
+        // A folder is refused by its `stat`, before any open
+        // (`InvalidInput`): said, never "not a database".
         std::fs::create_dir(dir.join("folder.db")).unwrap();
         assert!(is_sqlite(&dir.join("folder.db")).is_err());
         let _ = std::fs::remove_dir_all(&dir);

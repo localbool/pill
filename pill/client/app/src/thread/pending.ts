@@ -932,16 +932,20 @@ function answeredFor(thread: string, id: string, copy: Turn | undefined, seenAt:
  * device looked is left out for longer than the beat (`answered`, as `pendingFor` last read it).
  *
  * One the transcript shows already (`shownAlready`) is listed for as long as it waits, whatever copy is there, and left
- * out while a turn takes it, or may be.
+ * out while a turn takes it, or may be: wherever it is in the queue then, as another may be moved before it meanwhile.
  */
 export function aheadOfQueue(thread: string, turns: Turn[], queued: Row[], now = Date.now(), taking: string | null = null, runningSince = 0, unsaid = false): string | null {
   tick();
   const head = queued[0];
   const text = head ? textOf(head) : "";
+  if (taking && queued.some((q) => String(q.id) === taking && shownAlready(q))) {
+    noteSeen(thread, turns, now);
+    return taking;
+  }
   if (!head || !text) return null;
   const seenAt = noteSeen(thread, turns, now);
   const id = String(head.id);
-  if (shownAlready(head)) return id === taking ? id : null;
+  if (shownAlready(head)) return null;
   if (alreadyDelivered(thread, id, text)) return id;
   const took = id === taking && !unsaid;
   const at = Number(head.at) || 0;

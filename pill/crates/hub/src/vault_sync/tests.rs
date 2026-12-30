@@ -839,7 +839,7 @@ async fn a_hub_only_manager_never_syncs_on_a_machine() {
     let opened = open_source(&h.hub.way.keys, &id).unwrap();
     // `machine_away` would say it went looking for the machine.
     assert_eq!(h.hub.way.pull_items(&source, &opened).await.err(), Some(NotRun::new("provider_unavailable")));
-    let push = Push { op: WritebackOp::Upsert, item: login("k1", "Bank", "local"), base: None, changed: Default::default() };
+    let push = Push { op: WritebackOp::Upsert, item: login("k1", "Bank", "local"), base: None, changed: Default::default(), given: None };
     assert_eq!(h.hub.way.push_to_machine(&source, &opened, &None, push).await.err(), Some(NotRun::new("provider_unavailable")));
     let prov = crate::keys::synced::Provenance { source_id: id.clone(), external_id: "k1".into(), ..Default::default() };
     assert_eq!(h.hub.way.jit_fetch_item(&source, &prov).await.err(), Some(NotRun::new("provider_unavailable")), "nor a live fetch (VS-1R3 X2)");
@@ -6142,4 +6142,92 @@ async fn the_socket_touches_no_password_managers_key() {
     }
     assert_eq!(vault_now(&h), was);
     assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_first"));
+}
+
+/// #89617: websites let go one push after another, with no pull between, on a
+/// login with more than a pull carries: each push is told what was here at the
+/// last sync, and takes nothing that never was. The next pull brings it in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn websites_let_go_push_after_push_take_none_that_was_never_here() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("push-oversized").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "Oversized", &[]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let external = "Oversized-Many";
+    let urls: Vec<String> = (0..vs::URLS_MOST + 2).map(|n| format!("https://h{n:02}.example.com/")).collect();
+    let all: Vec<&str> = urls.iter().map(String::as_str).collect();
+    let item = |urls: &[&str]| with_urls(external, "Many", "one", urls).with(|i| i.vault = Some("Oversized".into()));
+    adapters().onepassword.put_upstream(&salt, item(&all));
+    sync(&h, &id, "pull").await;
+    let name = &keys.synced_name_of(&id, external).unwrap();
+    let sorted = |mut urls: Vec<String>| {
+        urls.sort();
+        urls
+    };
+    for gone in 1..=3 {
+        save(&h, name, "Many", value_with("one", &all[gone..vs::URLS_MOST])).await.unwrap();
+        sync(&h, &id, "push").await;
+        assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced, "{gone}");
+        assert_eq!(sorted(there_now(external).urls.clone()), urls[gone..], "{gone} let go, and nothing else");
+        let told = adapters().onepassword.vault.lock().unwrap().push_urls_given.last().cloned().unwrap();
+        assert_eq!(told, Some(vs::url_fingerprints(&salt, &urls[gone - 1..vs::URLS_MOST])), "{gone}");
+    }
+    sync(&h, &id, "pull").await;
+    let here = keys.try_secret_raw(name).unwrap().unwrap().0;
+    assert!(all[3..].iter().all(|url| here.contains(url)), "{here}");
+
+    // In conflict, and settled as here: a website added there meanwhile, which
+    // the owner was shown, goes too.
+    save(&h, name, "Many", value_with("one", &all[4..8])).await.unwrap();
+    adapters().onepassword.put_upstream(&salt, item(&[&all[3..], &[PAY]].concat()));
+    sync(&h, &id, "pull").await;
+    assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Conflict, "the premise");
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+    assert_eq!(sorted(there_now(external).urls.clone()), urls[4..8]);
+}
+
+/// A write-back is told the urls noted only as it changes them: none for
+/// another field's, nor for a delete. They stay noted all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_push_is_told_the_urls_here_only_as_it_changes_them() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let h = Hub::start("push-urls-told").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "UrlsTold", &[]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let external = "UrlsTold-Bank";
+    let urls = ["https://one.example.com/", "https://two.example.com/"];
+    adapters().onepassword.put_upstream(&salt, with_urls(external, "Bank", "one", &urls).with(|i| i.vault = Some("UrlsTold".into())));
+    sync(&h, &id, "pull").await;
+    let name = &keys.synced_name_of(&id, external).unwrap();
+    let told = || {
+        let vault = adapters().onepassword.vault.lock().unwrap();
+        (vault.pushes, vault.push_urls_given.last().cloned().unwrap())
+    };
+    save(&h, name, "Bank", value_with("two", &urls)).await.unwrap();
+    sync(&h, &id, "push").await;
+    let (first, given) = told();
+    assert_eq!((there_now(external).password.as_str(), given), ("two", None), "its password alone");
+    save(&h, name, "Bank", value_with("two", &urls[..1])).await.unwrap();
+    sync(&h, &id, "push").await;
+    let noted = vs::url_fingerprints(&salt, &urls.map(str::to_owned));
+    assert_eq!((told(), there_now(external).urls.clone()), ((first + 1, Some(noted)), vec![urls[0].to_owned()]));
+    h.owner("secret.delete", json!({ "name": name })).await.unwrap();
+    sync(&h, &id, "push").await;
+    assert_eq!(told(), (first + 2, None), "its delete");
+}
+
+/// What was noted before the urls were ([`URLS_GIVEN`]) reads as it did, and
+/// tells of none.
+#[test]
+fn urls_noted_beside_the_fields_change_none_of_them() {
+    let item = login("a", "GitHub", "one");
+    let noted = field_hashes(SALT, &item);
+    assert_eq!(urls_given(Some(&noted)), Some(vs::url_fingerprints(SALT, &item.urls)));
+    assert_eq!(urls_given(Some(&field_hashes(SALT, &item.clone().with(|i| i.urls.clear())))), Some(BTreeSet::new()));
+    let before = without_urls_given(Some(&noted));
+    assert_eq!((urls_given(before.as_deref()), urls_given(None)), (None, None));
+    assert!(all_noted(before.as_deref()) && changed_fields(SALT, &item, before.as_deref()).is_empty());
+    assert!(!noted.contains("github.com"), "no url in the clear");
 }

@@ -527,7 +527,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
             </span>
           </Show>
         </span>
-        <span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), whoWord(e.who, e.project))}</span>
+        <span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), whoWord(e.who, e.project, e.who_own))}</span>
         <span class="ih-state">
           <span class="ih-status" data-status={statusOf(e)}>
             <bdi>{statusWord({ status: statusOf(e) })}</bdi>

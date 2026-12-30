@@ -1,6 +1,6 @@
 // A stage: a canvas a capsule is drawn on. It draws while its scene moves and once more, finer, when it comes to rest.
 
-import { canDraw, draw, drained, ready, share, tooSlow, warm } from "./engine";
+import { behind, canDraw, draw, drained, ready, share, tooSlow, warm } from "./engine";
 import type { Look, Scene } from "./engine";
 import { filmed, run, running, unseen } from "./clock";
 import { Ring } from "./ring";
@@ -257,8 +257,12 @@ export class Stage {
   /** Draws it here and now: what takes over from another stage is there before that one goes. */
   now(): void {
     this.wake();
+    this.due = true;
     this.tick(0);
+    this.due = false;
   }
+  /** It is to be drawn whatever the graphics chip still has to do. */
+  private due = false;
   dispose(): void {
     this.gone = true;
     this.clean = null;
@@ -305,6 +309,12 @@ export class Stage {
     if (filmed()) {
       this.paint(scene, 3, moving ? FILM_SPP : REST_SPP);
       return (this.on = moving);
+    }
+    // The chip is not done with the last one: this frame goes undrawn, and the page on. It is no frame in time either: the
+    // next one drawn is timed from the last that was.
+    if (!this.due && behind()) {
+      if (moving) this.rest = this.clean = null;
+      return (this.on = moving || !this.o.passing);
     }
     const now = performance.now();
     if (moving && this.lastAt && this.o.climb) this.climbed(now - this.lastAt);

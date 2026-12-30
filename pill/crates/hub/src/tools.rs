@@ -5519,6 +5519,22 @@ impl ArgsWrong {
     pub fn shape_if(wrong: bool) -> ArgsWrong {
         if wrong { ArgsWrong::Shape } else { ArgsWrong::None }
     }
+
+    /// A command the record refused: its shape only where `sent`, the
+    /// arguments as handed to `WayIn` (never the call's own, before another
+    /// name or a list sent as text was read as meant; nor what `WayIn` then
+    /// fills in itself, such as a board claim), cannot be read as `command`
+    /// at all (`WayIn`'s "`name`: …"). A refusal of what they asked (an id a
+    /// thread may not choose, a policy) read them whole, though it may
+    /// begin the same: one that says a value back (a skill's slug) begins
+    /// with whatever was sent.
+    fn of_rejected(rejected: &Rejected, command: &str, sent: &Value) -> ArgsWrong {
+        match rejected {
+            Rejected::Invalid { reason } if reason.starts_with(&format!("`{command}`: ")) && crate::tool_args::command(command, sent.clone()).is_err() => ArgsWrong::Shape,
+            Rejected::Invalid { .. } | Rejected::AskRefused { .. } => ArgsWrong::Refused,
+            _ => ArgsWrong::None,
+        }
+    }
 }
 
 /// What a call whose arguments were wrong is told: its error, then, where
@@ -5565,7 +5581,9 @@ fn collection_of_a_tool(tool: &str, arguments: &Value, wrong: ArgsWrong, among: 
 
 /// What a call refused for a missing field is told of it, a line each: the
 /// keys it sent at its top that the tool's schema does not name (their names
-/// alone, never a value; what each may have meant is not guessed), and the
+/// alone, never a value; what each may have meant is not guessed), but for
+/// another name that was read as its field (`thread_send`'s `Recipient`,
+/// [`crate::tool_args::read_as_a_field`]), and the
 /// words the field takes where the schema holds it to some, as it does what
 /// tells a union's kinds apart ([`crate::tool_args::kinds_at`]: `parts[0]:
 /// missing field `kind``). Those words only where what was sent there lacks
@@ -5579,7 +5597,8 @@ fn missing_hint(why: &str, tool: &ToolSpec, sent: &Value) -> String {
     if let (Some(sent), Some(named)) = (sent.as_object(), named) {
         // A command's idempotency key is read off any call, and few
         // schemas say it.
-        let unknown: Vec<&str> = sent.keys().map(String::as_str).filter(|key| !named.contains_key(*key) && *key != IDEMPOTENCY_KEY).collect();
+        let read = |key: &str| named.contains_key(key) || key == IDEMPOTENCY_KEY || crate::tool_args::read_as_a_field(&tool.name, sent, key);
+        let unknown: Vec<&str> = sent.keys().map(String::as_str).filter(|key| !read(key)).collect();
         if !unknown.is_empty() {
             said.push_str(&format!("\nNot in its schema: {}", pill_proto::tool_run::keys_listed(unknown)));
         }
@@ -6236,9 +6255,21 @@ fn waits_long(tool: &str, args: &Value) -> bool {
 /// one that is not `blocking` too: that node takes it for a blocking one
 /// with no arguments, and where it sends the call again (a reconnect, a busy
 /// hub) writes it anew with a `wait_ms` alone, what it was given lost.
+/// Any, unless it says [`pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE`],
+/// reads a call naming its tool by `tool` as refused, as the first do text:
+/// only a read that does not wait long runs so for it.
 fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> Option<String> {
-    let Shape::ToolRun { depth, canonical, text, input } = *shape else { return None };
+    let Shape::ToolRun { depth, canonical, text, input, by_tool } = *shape else { return None };
     if node == NodeReads::EveryShape {
+        return None;
+    }
+    if by_tool && (waits_long(tool, args) || !reads(tool)) {
+        return Some(format!(
+            "`tool_run` runs `{tool}` only named by `name` (not `tool`) on this thread's machine (update Pill on that machine to run either): {}",
+            run_shape(Some(tool))
+        ));
+    }
+    if node == NodeReads::NoToolKey {
         return None;
     }
     if text && node != NodeReads::NoInput && (waits_long(tool, args) || !reads(tool)) {
@@ -6268,16 +6299,20 @@ fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bo
 /// Whether a call's node reads every `tool_run` shape the hub runs
 /// ([`pill_proto::wire::TOOL_RUN_SHAPES_FEATURE`],
 /// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
-/// [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`]): what [`unwrapped`]
+/// [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`],
+/// [`pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE`]): what [`unwrapped`]
 /// holds back for one that does not ([`held_back`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeReads {
     /// Every shape, as [`pill_proto::tool_run::unwrap`] reads it.
     EveryShape,
-    /// Every shape but `input` for `args`: a node from before Hill-Climb
+    /// Every shape but `tool` for `name`: a node from before Hill-Climb
+    /// Wave 11B.
+    NoToolKey,
+    /// Neither that nor `input` for `args`: a node from before Hill-Climb
     /// Wave 9A.
     NoInput,
-    /// Neither that nor `args` sent as JSON text: a node from before
+    /// None of those nor `args` sent as JSON text: a node from before
     /// Hill-Climb Wave 23D.
     ObjectArgs,
     /// Only the canonical shape ([`pill_proto::tool_run::legacy_reads`]):
@@ -8171,6 +8206,8 @@ impl Tools {
                     NodeReads::ObjectArgs
                 } else if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE) {
                     NodeReads::NoInput
+                } else if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TOOL_KEY_FEATURE) {
+                    NodeReads::NoToolKey
                 } else {
                     NodeReads::EveryShape
                 }
@@ -9223,6 +9260,10 @@ impl Tools {
         let heavy_jobs_to = heavy_jobs_given(command, &arguments);
         // What a refusal of it may yet be answered by (`refused_calls`).
         let asked = crate::refused_calls::Asked::of(command, &arguments);
+        // The arguments as handed to `WayIn`, before what it fills in itself,
+        // for how a refusal bears on them: kept only where they are not the
+        // call's own as it came.
+        let read_as = (arguments != frame.arguments).then(|| arguments.clone());
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
         let sent = Box::pin(self.way.send_shown(start.shown(command), actor, Some(id), command, arguments, Vec::new())).await;
@@ -9382,16 +9423,7 @@ impl Tools {
                 if let (Some(by), Some(jobs)) = (&staged_by, self.way.files().and_then(|files| files.jobs())) {
                     jobs.unstage_by(by);
                 }
-                // Wrong in shape only where the record could not read the
-                // arguments as the command at all (`WayIn`'s "`name`: …",
-                // and the arguments as sent read the same); a refusal of
-                // what they asked (an id a thread may not choose, a policy)
-                // read them whole.
-                let wrong = match &rejected {
-                    Rejected::Invalid { reason } if reason.starts_with(&format!("`{command}`: ")) && crate::tool_args::command(command, frame.arguments.clone()).is_err() => ArgsWrong::Shape,
-                    Rejected::Invalid { .. } | Rejected::AskRefused { .. } => ArgsWrong::Refused,
-                    _ => ArgsWrong::None,
-                };
+                let wrong = ArgsWrong::of_rejected(&rejected, command, read_as.as_ref().unwrap_or(&frame.arguments));
                 let mut why = refusal(&rejected);
                 if !offers_leases {
                     why = crate::integrations::vault_lease::without_unlock_said(&why);
@@ -15338,12 +15370,12 @@ pub(crate) mod tests {
             assert!(matches!(via, Via::BadToolRun(_)), "{wrong}");
             assert_eq!(same.tool, TOOL_RUN);
         }
-        // The tool named under a key that is no `name` is shown in the
-        // call's shape, and never run.
+        // The tool named under a key that is no `name` or `tool` is shown in
+        // the call's shape, and never run.
         for (wrong, keys, tool) in [
-            (json!({ "tool": "wiki_write", "input_file": "page.json" }), "`input_file`, `tool`", "wiki_write"),
+            (json!({ "Name": "wiki_write", "input_file": "page.json" }), "`Name`, `input_file`", "wiki_write"),
             (json!({ "Name": "record_rows", "Arguments": { "collection": "items" } }), "`Arguments`, `Name`", "record_rows"),
-            (json!({ "tool": "no_such_tool", "input": {} }), "`input`, `tool`", "<tool>"),
+            (json!({ "Name": "no_such_tool", "input": {} }), "`Name`, `input`", "<tool>"),
         ] {
             let (same, via) = unwrap_call(TOOL_RUN, wrong.clone());
             assert_eq!((same.tool.as_str(), &same.arguments), (TOOL_RUN, &wrong));
@@ -15546,6 +15578,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// Hill-Climb Wave 11B: `tool` for `name`, `name` first. A node that does
+    /// not say `tool_run_tool_key` takes such a call for a refused one, so
+    /// for it only a read that does not wait long runs so, at any level; the
+    /// rest are told to name the tool by `name`, and it runs what does.
+    #[test]
+    fn a_tool_named_by_tool_runs_for_an_older_node_only_where_it_reads_it_harmlessly() {
+        let older = [NodeReads::NoToolKey, NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical];
+        for (name, args, harmless) in [
+            ("board_read", json!({ "channel": "x" }), true),
+            ("wiki_index", json!({}), true),
+            ("board_read", json!({ "channel": "x", "wait": 30 }), false),
+            ("recall_ask", json!({ "question": "q" }), false),
+            ("board_post", json!({ "channel": "x", "body": "b" }), false),
+            ("consult_model", json!({ "prompt": "p", "blocking": false }), false),
+        ] {
+            for sent in [json!({ "tool": name, "args": args }), json!({ "name": null, "tool": name, "args": args }), json!({ "name": TOOL_RUN, "args": { "tool": name, "args": args } })] {
+                let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
+                assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node: {sent}");
+                for node in older {
+                    let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                    if harmless {
+                        assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?} {sent}");
+                    } else {
+                        assert!(matches!(&via, Via::BadToolRun(why) if why.contains("(not `tool`)") && why.contains(&run_shape(Some(name)))), "{node:?} {sent}: {via:?}");
+                        assert_eq!((frame.tool.as_str(), &frame.arguments), (TOOL_RUN, &sent), "{node:?}: as it came");
+                    }
+                }
+            }
+            // By its `name`, whatever `tool` says beside it, it is no such call.
+            let both = json!({ "name": name, "tool": "wiki_write", "args": args });
+            for node in older.into_iter().chain([NodeReads::EveryShape]) {
+                let (frame, via) = unwrapped(frame(TOOL_RUN, both.clone()), &known, &reads, node);
+                assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?}");
+            }
+        }
+        // Every other shape still runs for a node from just before it.
+        for sent in [json!({ "name": "board_read", "input": { "wait": 30 } }), json!({ "name": "board_post", "args": "{\"channel\":\"x\",\"body\":\"b\"}" }), json!({ "name": TOOL_RUN, "input": { "name": "board_post", "args": { "channel": "x", "body": "b" } } })] {
+            assert_eq!(unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, NodeReads::NoToolKey).1, Via::ToolRun, "{sent}");
+        }
+    }
+
     /// Wave 23D: a node that does not say `tool_run_text_args` takes a call
     /// whose `args` are JSON text for a refused one, so it would give a long
     /// wait up early and never warn that a late command may still be done:
@@ -15669,7 +15742,14 @@ pub(crate) mod tests {
             ("mcp_pill_call_tool", json!({ "name": "pill:tool_run", "args": { "name": "mcp_pill_wiki_index" } })),
             (TOOL_RUN, json!({ "name": "mcp_pill_cua_click" })),
             (TOOL_RUN, json!({})),
+            // Its tool named by `tool` (Hill-Climb Wave 11B).
             (TOOL_RUN, json!({ "tool": "wiki_write", "input_file": "page.json" })),
+            (TOOL_RUN, json!({ "tool": "threads_index", "args": { "project": "p" } })),
+            (TOOL_RUN, json!({ "name": "board_read", "tool": "wiki_write", "args": { "wait": 30 } })),
+            (TOOL_RUN, json!({ "name": " ", "tool": "mcp_pill_board_read", "args": { "wait": 30 } })),
+            (TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "tool": "board_post", "args": { "channel": "x", "body": "b" } } })),
+            (TOOL_RUN, json!({ "name": 3, "tool": "board_read" })),
+            (TOOL_RUN, json!({ "tool": "" })),
             (TOOL_RUN, json!({ "Name": "record_rows", "Arguments": { "collection": "items" } })),
             ("board_read", json!({ "wait": 5 })),
             ("pill_search_tools", json!({ "query": "q" })),
@@ -16464,8 +16544,8 @@ pub(crate) mod tests {
         assert!(said.contains("missing field `text`\nNot in its schema: `question`\nExpected: thread_ask_peer("), "{said}");
         assert!(!said.contains("Which port"), "{said}");
         // Another case of a field is not the field.
-        let said = told("thread_send", "`thread.send`: missing field `thread`", json!({ "Recipient": "a", "Message": "b" }));
-        assert!(said.contains("\nNot in its schema: `Message`, `Recipient`\n"), "{said}");
+        let said = told("thread_send", "`thread.send`: missing field `thread`", json!({ "Thread": "a", "Text": "b" }));
+        assert!(said.contains("\nNot in its schema: `Text`, `Thread`\n"), "{said}");
         // Capped, and a key that is no plain name made one.
         let many: serde_json::Map<String, Value> = (0..9).map(|n| (format!("k{n}`\n{}", "x".repeat(60)), json!("a secret"))).collect();
         let said = told("board_label", why, Value::Object(many));
@@ -16521,6 +16601,79 @@ pub(crate) mod tests {
         assert_eq!(missing_field("missing field `kind`"), Some((String::new(), "kind")));
         assert_eq!(missing_field("the arguments of `x`: missing field `a`"), Some((String::new(), "a")));
         assert_eq!(missing_field("`a` is missing"), None);
+    }
+
+    /// Hill-Climb Wave 11B: another name read as a tool's field is never
+    /// said to be none of its schema's, whatever read it (the aliases, the
+    /// synonyms or serde), and a key nothing reads still is, beside it or
+    /// alone. Each call is read and refused as [`Tools::dispatch`] does it,
+    /// and hinted from what was sent.
+    #[test]
+    fn wave_11b_a_name_read_as_a_field_is_not_told_as_unknown() {
+        let all = all_registered();
+        let (thread, item, project) = ("thr_01M9MYSZ810B9B9QGWMNZF7PY7", "itm_01M9GPZBWX6NV6QXY0TV476KHK", "prj_01M9EP1RB5S2JDN5RBGCR35HKM");
+        let told = |name: &str, sent: Value| {
+            let tool = all.iter().find(|tool| tool.name == name).unwrap_or_else(|| panic!("`{name}`"));
+            let mut read = sent.clone();
+            crate::tool_aliases::read_aliases(name, &mut read).unwrap();
+            crate::tool_args::normalized(name, &mut read).unwrap();
+            let why = match name {
+                "board_search" => crate::tool_args::from_args::<pill_proto::board::BoardSearchArgs>(read).map(drop).map_err(|why| format!("the arguments of `{name}`: {why}")),
+                "record_rows" => crate::tool_args::from_args::<pill_proto::reads::RecordRowsArgs>(read).map(drop).map_err(|why| format!("the arguments of `{name}`: {why}")),
+                _ => {
+                    let command = pill_proto::registry().into_iter().map(|spec| spec.name).find(|command| command.replace('.', "_") == name).unwrap();
+                    crate::tool_args::command(command, read).map(drop).map_err(|why| format!("`{command}`: {why}"))
+                }
+            };
+            let why = why.expect_err(name);
+            assert!(why.contains("missing field `"), "{name} {sent}: {why}");
+            let said = argument_hint(&why, tool, ArgsWrong::Shape, false, &sent);
+            assert!(said.starts_with(&why) && said.ends_with(&expected_line(tool)), "{said}");
+            let unknown = said.lines().find_map(|line| line.strip_prefix("Not in its schema: ")).unwrap_or_default().to_owned();
+            (why, unknown)
+        };
+        // Each other name alone, then beside a key nothing reads.
+        for (name, sent, missing) in [
+            ("thread_send", json!({ "Recipient": thread }), "text"),
+            ("thread_send", json!({ "Recipient": null }), "thread"),
+            ("thread_send", json!({ "Message": "go" }), "thread"),
+            ("thread_send", json!({ "message": "go" }), "thread"),
+            ("thread_send", json!({ "body": "go" }), "thread"),
+            ("thread_send", json!({ "body": "go", "message": "go", "Message": "go" }), "thread"),
+            ("thread_steer", json!({ "Recipient": thread }), "text"),
+            ("thread_steer", json!({ "Message": "go" }), "thread"),
+            ("board_post", json!({ "text": null }), "body"),
+            ("board_reply", json!({ "post": 7 }), "body"),
+            ("board_reply", json!({ "seq": "7" }), "body"),
+            ("item_close", json!({ "id": item }), "proof"),
+            ("item_close", json!({ "item_id": item }), "proof"),
+            ("board_search", json!({ "channel": "dev/" }), "query"),
+            ("project_set_places", json!({ "tasks": [] }), "project"),
+            ("role_create", json!({ "scope": { "kind": "project", "project": project }, "when_to_use": "Always." }), "name"),
+            ("role_update", json!({ "when_to_use": "Always." }), "role"),
+            ("board_task_complete", json!({ "token": "t" }), "seq"),
+        ] {
+            let (why, unknown) = told(name, sent.clone());
+            assert!(why.ends_with(&format!("missing field `{missing}`")), "{name} {sent}: {why}");
+            assert_eq!(unknown, "", "{name} {sent}");
+            let mut beside = sent.clone();
+            beside["zzz"] = json!("a secret");
+            assert_eq!(told(name, beside).1, "`zzz`", "{name} {sent}");
+        }
+        // Another tool's name, another case of one, and a synonym this call
+        // did not have read are still said.
+        for (name, sent, unknown) in [
+            ("thread_ask_peer", json!({ "Recipient": thread, "Message": "go" }), "`Message`, `Recipient`"),
+            ("thread_send", json!({ "recipient": thread, "Message": "go" }), "`recipient`"),
+            ("thread_steer", json!({ "thread": thread, "body": "go" }), "`body`"),
+            ("item_close", json!({ "id": "7", "proof": { "kind": "manual", "note": "done" } }), "`id`"),
+            ("item_close", json!({ "id": item, "item_id": item }), "`id`, `item_id`"),
+            ("item_close", json!({ "item": item, "id": item }), "`id`"),
+            ("board_reply", json!({ "post": 7, "re": 7 }), "`post`, `re`"),
+            ("record_rows", json!({ "table": "nope" }), "`table`"),
+        ] {
+            assert_eq!(told(name, sent.clone()).1, unknown, "{name} {sent}");
+        }
     }
 
     /// PB-4B M5: what `tool_find` says of how many it answers is what it
@@ -17492,6 +17645,41 @@ pub(crate) mod tests {
             assert!(waits.settle_op(&thread, question, PeerOutcome::Answered { by, text: (*text).into() }, Some(fallback)), "taken from the runner");
         }
         (hub, thread, dir)
+    }
+
+    /// A refusal of what a call asked is never told as its shape, though it
+    /// begins as a shape's does and the call's own arguments, before they
+    /// were read as meant (a list sent as text, another name for a field),
+    /// could not be read as the command: a skill whose slug is its command's
+    /// own name is refused saying the slug back. What cannot be read still
+    /// is, whatever was read as meant in it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refusal_of_rewritten_arguments_is_told_by_what_the_record_was_given() {
+        let (hub, thread, dir) = hub_with_answers("refused-as-read", &[]).await;
+        let files = json!([{ "path": "SKILL.md", "utf8": "# Figures" }]);
+        let text = files.to_string();
+        // The list as a list, and as text: refused alike.
+        for (call, files) in [("list", files.clone()), ("text", json!(text))] {
+            let sent = json!({ "slug": "skill.create", "name": "Figures", "files": files });
+            assert_eq!(crate::tool_args::command("skill.create", sent.clone()).is_err(), call == "text", "the premise: the text alone cannot be read as sent");
+            let (_, why) = hub.tools.call_as_thread(&thread, call, "skill_create", sent).await;
+            let why = why.expect("refused");
+            assert!(why.starts_with("`skill.create`: a skill's slug is "), "the premise, a refusal that begins as a shape's: {why}");
+            assert!(!why.contains("\nExpected: "), "{call}: {why}");
+        }
+        // A field missing beside a list sent as text, or another name read.
+        let (_, why) = hub.tools.call_as_thread(&thread, "no-slug", "skill_create", json!({ "name": "Figures", "files": text })).await;
+        let why = why.expect("refused");
+        assert!(why.starts_with("`skill.create`: missing field `slug`") && why.contains("\nExpected: skill_create("), "{why}");
+        let (_, why) = hub.tools.call_as_thread(&thread, "no-text", "thread_send", json!({ "Recipient": thread })).await;
+        let why = why.expect("refused");
+        assert!(why.starts_with("`thread.send`: missing field `text`") && why.contains("\nExpected: thread_send("), "{why}");
+        // Another name read, and refused for what it asked.
+        let (_, why) = hub.tools.call_as_thread(&thread, "blank", "thread_send", json!({ "Recipient": thread, "Message": " " })).await;
+        let why = why.expect("refused");
+        assert!(!why.contains("\nExpected: "), "{why}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Runs `call` of `tool` and answers it, as a node's frame is.

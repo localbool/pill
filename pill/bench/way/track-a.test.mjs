@@ -589,6 +589,10 @@ test("invokedCheck: every mapped tool needs one successful call, a tool_run coun
   const coverage = { tools: { a_x: { scenarios: ["s"] }, b_y: { scenarios: ["s"] }, c_z: { exempt: "never run" } } };
   assert.deepEqual(invokedCheck({ coverage, calls: [{ tool: "a_x", ok: true }, { tool: "b_y", ok: false }] }), { pass: false, mapped: 2, invoked: 1, never: ["b_y"] });
   assert.equal(invokedCheck({ coverage, calls: [{ tool: "a_x", ok: true }, { tool: "tool_run", ok: true, args: { name: "b_y" } }] }).pass, true);
+  // By `tool` where its `name` is left out, null or blank; never past a name of another kind.
+  const never = (args) => invokedCheck({ coverage, calls: [{ tool: "a_x", ok: true }, { tool: "tool_run", ok: true, args }] }).never;
+  for (const args of [{ tool: "b_y" }, { name: null, tool: "b_y" }, { name: " ", tool: "b_y" }, { name: "b_y", tool: "a_x" }]) assert.deepEqual(never(args), [], JSON.stringify(args));
+  for (const args of [{ name: "a_x", tool: "b_y" }, { name: 7, tool: "b_y" }, { name: "", tool: "" }, {}, null]) assert.deepEqual(never(args), ["b_y"], JSON.stringify(args));
   assert.equal(invokedCheck({ coverage: { tools: {} }, calls: [] }).pass, false);
 });
 
@@ -917,6 +921,30 @@ test("callsFromSessionLines reads Claude Code and Codex calls with their answers
   assert.equal(calls[1].args_object, true);
   assert.deepEqual(calls[2].args, { channel: "dev/x" });
   assert.deepEqual(foundIn(calls[0].result, ["rule_add", "rule_edit", "rule"]), ["rule_add", "rule_edit"]);
+});
+
+test("callsFromSessionLines reads a tool_run named by tool where its name is left out or blank", () => {
+  const ran = (input) => callsFromSessionLines([{ type: "tool_use", id: "t", name: "mcp__pill__tool_run", input }])[0].runs;
+  for (const input of [{ tool: "rule_add" }, { name: null, tool: "rule_add" }, { name: " ", tool: "rule_add" }, { name: "rule_add", tool: "rule_edit" }]) assert.equal(ran(input), "rule_add", JSON.stringify(input));
+  assert.equal(ran({ name: 7, tool: "rule_add" }), null);
+  assert.equal(ran({}), null);
+});
+
+test("a tool_run's arguments are read under args, input or arguments, from the session to the trace", () => {
+  const read = (given) => {
+    const calls = callsFromSessionLines([{ type: "tool_use", id: "t", name: "mcp__pill__tool_run", input: { name: "rule_add", ...given } }]);
+    const { trace } = mergeTrace([{ tool: "rule_add", ok: true }], calls, ["rule_add"]);
+    return [trace[0].args, calls[0].args_object];
+  };
+  const x = { text: "x" };
+  for (const key of ["args", "input", "arguments"]) {
+    assert.deepEqual(read({ [key]: x }), [x, true], key);
+    assert.deepEqual(read({ [key]: JSON.stringify(x) }), [x, false], `${key} as text`);
+    assert.deepEqual(read({ [key]: [x] }), [null, false], `${key}: a list`);
+  }
+  assert.deepEqual(read({ args: x, input: { text: "y" }, arguments: { text: "z" } }), [x, true]);
+  assert.deepEqual(read({ args: null, input: x, arguments: { text: "z" } }), [x, true]);
+  assert.deepEqual(read({}), [{}, false], "none given");
 });
 
 test("callsFromSessionLines reads the calls a Codex Code Mode script made, once each, in the order they started", () => {

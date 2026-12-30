@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { asEnglish } from "./i18n-english.mjs";
+import { hubHidden } from "./hub-hidden.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
@@ -25,13 +26,13 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
-/** `src/<rel>.tsx` with no page: JSX draws nothing, imports are `stub` but those named in `real`. */
-async function loadTsx(rel, real = {}) {
+/** `src/<rel>.tsx` with no page: JSX draws nothing (or what `h` makes of it), imports are `stub` but those named in `real`. */
+async function loadTsx(rel, real = {}, h = () => null) {
   const js = ts.transpileModule(source(`${rel}.tsx`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__sp0b_${Math.random().toString(36).slice(2)}`;
-  globalThis[deps] = { real, stub };
+  globalThis[deps] = { real, stub, h };
   const body = js
     .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
@@ -41,7 +42,7 @@ async function loadTsx(rel, real = {}) {
     .replace(/^import\s+(\w+)\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, name) => `const ${name} = globalThis.${deps}.stub;`);
   assert.doesNotMatch(body, /^import\s/m, `an import of ${rel} was not stood in for`);
   const out = join(mkdtempSync(join(tmpdir(), "pill-sp0b-")), `${rel.replaceAll("/", "__")}.mjs`);
-  writeFileSync(out, `const __h = () => null; const __F = () => null;\n${body}`);
+  writeFileSync(out, `const __h = globalThis.${deps}.h; const __F = () => null;\n${body}`);
   return import(pathToFileURL(out).href);
 }
 
@@ -428,4 +429,134 @@ test("Attach a plugin: GPU and macOS badges where a sandbox plugin's manifest sa
   for (const c of badges.capabilityChips({ gpus: ["L4", "H100"], macos: { min_lease_hours: 24, xcode_preinstalled: true } })) {
     assert.doesNotMatch(c.parts.join(" "), /\.\s|\b(is|are|has|have|runs|takes)\b/, `no prose: ${c.parts}`);
   }
+});
+
+test("Attach a plugin: off until every check passed, but for a sandbox plugin's own bad name with another typed", async () => {
+  const { attachable } = await loadTsx("settings/AttachPlugin");
+  const v = (...failed) => ({ ok: failed.length === 0, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((name) => ({ name, ok: false, detail: "" }))] });
+  for (const kind of ["sandbox", "channel"]) {
+    assert.equal(attachable(kind, null, "Lab"), false, `${kind}: not checked, or its path changed since`);
+    assert.equal(attachable(kind, v(), ""), true, `${kind}: every check passed`);
+    for (const failed of ["path", "manifest", "program", "secret", "describe", "errors", "count", "probe"]) {
+      assert.equal(attachable(kind, v(failed), "Lab"), false, `${kind}: ${failed} failed`);
+    }
+    assert.equal(attachable(kind, v("name", "errors"), "Lab"), false, `${kind}: more than its name failed`);
+    assert.equal(attachable(kind, { ok: false, checks: [] }, "Lab"), false, `${kind}: not checked whole`);
+    for (const blank of ["", "  "]) assert.equal(attachable(kind, v("name"), blank), false, `${kind}: no other name`);
+  }
+  assert.equal(attachable("sandbox", v("name"), "Lab"), true);
+  assert.equal(attachable("channel", v("name"), "Lab"), false, "a channel plugin's checks are all needed");
+});
+
+test("Attach a plugin: the Name field's placeholder is the plugin's own name, never one that turns or hides text", async () => {
+  const { ownName, shownName } = await loadTsx("settings/AttachPlugin");
+  const v = (name, ...failed) => ({ name, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((f) => ({ name: f, ok: false, detail: "" }))] });
+  for (const good of ["Lab Boxes", "Café 沙箱", "Lab \u{1F468}\u200D\u{1F4BB}", "Lab \u2601\uFE0F", "می\u200Cخواهم", "क्\u200Dष", "葛\u{E0100}"]) {
+    assert.equal(ownName(v(good)), good);
+    assert.equal(ownName(v(good, "errors")), good, "another check's failing is no matter of its name");
+    assert.equal(ownName(v(good, "name")), "", "the hub refused it");
+  }
+  assert.equal(ownName(null), "", "not checked");
+  for (const bad of ["", "  ", "Lab\u202Eved", "Lab\u2066x\u2069", "Lab\nx", "Lab\u2028x", "Lab\u3164", "Lab\uFFF9x", "Lab\uFFF0", "\u200D", "\uFE0F", "\u200C\uFE0E", "\u{E0100}", "\u2800", " \u200D "]) {
+    assert.equal(ownName(v(bad)), "", JSON.stringify(bad));
+  }
+  // The field takes it from there alone, else the default.
+  assert.match(A, /<TextIn id=\{`\$\{id\}-n`\} value=\{name\(\)\} onInput=\{setName\} placeholder=\{ownName\(current\(\)\) \|\| "[^"]+"\} \/>/);
+  // As the hub's `check_sandbox_provider_name` (crates/proto/src/places.rs), every code point: what a name may hold, and
+  // what is a name alone.
+  const proto = readFileSync(resolve(SRC, "../../../crates/proto/src/places.rs"), "utf8");
+  assert.match(proto, /pub fn sandbox_provider_name_takes\(c: char\) -> bool \{\s*!\(c\.is_control\(\) \|\| matches!\(c, '\\u\{2028\}' \| '\\u\{2029\}'\) \|\| crate::invisible::hidden\(c, crate::invisible::Joiners::Allowed\)\)\s*\}/);
+  const shapes = proto.match(/let shapes = matches!\(c, ([^)]*)\);/)[1].split(" | ").map((part) => [...part.matchAll(/\\u\{([0-9A-F]+)\}/g)].map((m) => parseInt(m[1], 16)));
+  assert.match(proto, /sandbox_provider_name_takes\(c\) && !\(c\.is_whitespace\(\) \|\| c == '\\u\{2800\}' \|\| shapes\)/);
+  const hidden = hubHidden();
+  const differ = [];
+  for (let cp = 0; cp <= 0x10ffff && differ.length <= 16; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue; // a Rust char is never a surrogate
+    const c = String.fromCodePoint(cp);
+    const takes = !(cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029 || hidden(cp));
+    const shows = takes && !(/\p{White_Space}/u.test(c) || cp === 0x2800 || shapes.some(([lo, hi = lo]) => cp >= lo && cp <= hi));
+    // Written out as Rust's `escape_unicode` has it, where the hub's `shown_name` does: what a name may not hold, and all
+    // but a plain space of one that shows nothing (the white space around it gone first).
+    const out = `\\u{${cp.toString(16)}}`;
+    const alone = /\p{White_Space}/u.test(c) ? "" : shows ? c : out;
+    if ((ownName(v(`a${c}b`)) !== "") !== takes || (ownName(v(c)) !== "") !== shows || shownName(`a${c}b`) !== `a${takes ? c : out}b` || shownName(c) !== alone) differ.push(cp.toString(16).padStart(4, "0"));
+  }
+  assert.deepEqual(differ, [], "code points the hub takes and the placeholder or a shown name does not, or the other way");
+});
+
+test("Attach a plugin: a plugin's own name is written out where it would turn, hide or break text, else said as it is", async () => {
+  const { shownName } = await loadTsx("settings/AttachPlugin");
+  for (const same of ["", "Lab Boxes", "iMessage (Sendblue)", "Café 沙箱", "Lab \u{1F468}\u200D\u{1F4BB}", "Lab \u2601\uFE0F", "می\u200Cخواهم", "क्\u200Dष", "葛\u{E0100}", "1.0.0-rc.1+build.5", "Lab\\u{202e}ved"]) {
+    assert.equal(shownName(same), same);
+  }
+  for (const [name, said] of [
+    ["  Lab \n", "Lab"],
+    ["Lab\u202Eved", "Lab\\u{202e}ved"],
+    ["Lab\nattached", "Lab\\u{a}attached"],
+    ["Lab\u200B\u3164\u{E0041}", "Lab\\u{200b}\\u{3164}\\u{e0041}"],
+    ["\u200D \uFE0F", "\\u{200d} \\u{fe0f}"],
+    ["\u2800", "\\u{2800}"],
+  ]) {
+    assert.equal(shownName(name), said);
+  }
+});
+
+test("Attach a plugin: its list and what `done` hears (the channel's \"{name} attached\") say a plugin's own name so", async () => {
+  // The form run with no page: its signals kept between draws by their order, its elements as plain objects.
+  const For = () => null;
+  const Show = () => null;
+  const h = (tag, props, ...kids) => {
+    if (tag === For) return (props.each ?? []).map((item, i) => kids[0](item, () => i));
+    if (tag === Show) return props.when ? kids.map((k) => (typeof k === "function" ? k(() => props.when) : k)) : (props.fallback ?? null);
+    return { tag, props: props ?? {}, kids };
+  };
+  const walk = (node) => (Array.isArray(node) ? node.flatMap(walk) : node && typeof node === "object" ? [node, ...walk(node.kids)] : []);
+  const words = (node) => (Array.isArray(node) ? node.map(words).join("") : node && typeof node === "object" ? words(node.kids) : typeof node === "string" ? node : "");
+  const BAD = "Lab\u202Eved\nx";
+  const SAID = "Lab\\u{202e}ved\\u{a}x";
+  const plugin = (path, name, more = {}) => ({ id: `dev.example.${path}`, name, version: "1.0.0", path, kind: "channel", ...more });
+  const list = [plugin("good", "Lab \u{1F468}\u200D\u{1F4BB}"), plugin("bad", BAD, { version: "1.0.0-\u202Ex" }), plugin("setup", BAD, { setup_url: "https://example.com/keys", setup_note: "Make a key" }), { ...plugin("unnamed", ""), id: "dev.example\u200B" }];
+  for (const [typed, own, heard] of [
+    ["", BAD, SAID],
+    ["", " Lab \u{1F468}\u200D\u{1F4BB} ", "Lab \u{1F468}\u200D\u{1F4BB}"],
+    [" Mine ", BAD, "Mine"],
+    ["", "", ""],
+  ]) {
+    const held = [];
+    let at = 0;
+    const createSignal = (first) => {
+      const i = at++;
+      if (!(i in held)) held[i] = first;
+      return [() => held[i], (n) => (held[i] = typeof n === "function" ? n(held[i]) : n)];
+    };
+    const read = async (name) => (name === "plugins.available" ? { plugins: list } : { ok: true, summary: "", name: own, version: "1.0.0", checks: [{ name: "manifest", ok: true, detail: "" }] });
+    const sent = [];
+    const send = (name, args) => (sent.push([name, args]), { answer: Promise.resolve({ ok: true }) });
+    const { AttachPlugin } = await loadTsx("settings/AttachPlugin", { "solid-js": { createSignal, For, Show }, "../sync": { read, send }, "../ui": { str }, "./DetailParts": { safeHref: str, siteName: str }, "./Form": { uid: () => "ap" } }, h);
+    const done = [];
+    const draw = async () => {
+      at = 0;
+      const drawn = AttachPlugin({ kind: "channel", done: (name) => done.push(name) });
+      await new Promise((r) => setTimeout(r));
+      return walk(drawn);
+    };
+    await draw();
+    const all = await draw();
+    // Each row by its radio: its name in `b`, its version beside it. A setup page's row is drawn as the others are.
+    const rows = all.filter((n) => (n.tag === "label" || n.tag === "div") && n.props.class?.popt).map((n) => walk(n));
+    assert.deepEqual(
+      rows.map((row) => [words(row.find((n) => n.tag === "b")), words(row.filter((n) => n.tag === "span" && n.props.class === "q"))]),
+      [["Lab \u{1F468}\u200D\u{1F4BB}", "1.0.0"], [SAID, "1.0.0-\\u{202e}x"], [SAID, "1.0.0"], ["dev.example\\u{200b}", "1.0.0"], ["Another folder", ""]],
+    );
+    // Picked by its folder, checked, then attached: only what is said changes, never what is sent.
+    all.find((n) => n.tag === "input" && n.props.value === "bad").props.onChange();
+    await new Promise((r) => setTimeout(r));
+    if (typed) all.find((n) => n.props.id === "ap-n" && n.props.onInput).props.onInput(typed);
+    all.find((n) => n.tag === "form").props.onSubmit({ preventDefault() {} });
+    await new Promise((r) => setTimeout(r));
+    assert.deepEqual(sent, [["plugin.attach", { kind: "channel", path: "bad", ...(typed ? { name: typed.trim() } : {}) }]]);
+    assert.deepEqual(done, [heard]);
+  }
+  // Both channel pages toast what `done` hears.
+  assert.match(source("assistant/Lines.tsx"), /done=\{\(attached\) => \{\s*if \(attached === undefined\) return ctx\.pick\("lines", null\);\s*say\(`\$\{attached \|\| "The plugin"\} attached`\)/);
 });

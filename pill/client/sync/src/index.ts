@@ -33,6 +33,8 @@ export type { HubKeyChanged, MultiLineOptions, RouteSnapshot } from "./multiline
 export { ROUTE_ORDER, directRoute, e2eUrlOf, feedOf, isE2eKey, isHubKey, isLanHost, isLoopbackHost, isTailnetHost, isTailscaleIp, kindOfFeed, mixedContentBlocked, needsE2e, pageIsSecure, pillJsonOf, rankOf, relayRoute, routesOf, sortRoutes, wayOf, withScheme } from "./routes.js";
 export type { Route, RouteKind, RouteState, RouteStatus } from "./routes.js";
 export type { EngineOptions, HubHealth } from "./engine.js";
+export { AUTH_DATABASE, WEB_TOKEN_HARDENING, askSession, canKeepKeys, dropKeys, newDeviceKey, openToken, originOf, randomHex, readKeys, sealToken, writeKeys } from "./browserKeys.js";
+export type { AuthWay, DeviceAuth, KeyRecord } from "./browserKeys.js";
 export { IdbDisk, NoDisk, keptOffDevice } from "./disk.js";
 export type { Disk } from "./disk.js";
 export { carryPlain, plainWayOf, throughPlainWay } from "./plainWay.js";

@@ -527,6 +527,65 @@ fn an_asks_words_go_and_an_open_one_is_withdrawn() {
     assert!(skipped(&w.hub(purge(None, None)).unwrap()), "nothing left to do");
 }
 
+/// What a purge leaves of an answered ask in Memory is what a check of the
+/// whole index would: its words as they read now, found by none of the old
+/// ones, its enrichment's phrases among them. A record opened again does
+/// not check, so nothing else would put it right.
+#[test]
+fn a_purged_ask_is_indexed_as_it_reads_now_and_by_nothing_it_was() {
+    let dir = std::env::temp_dir().join(format!("pill-retention-index-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let docs = || -> Vec<String> {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT json_array(d.doc_id, d.project_id, d.thread_id, d.audience, d.at, d.title, d.superseded_by, d.answered_by, f.title, f.heading, f.body, hex(f.alias)) \
+                 FROM curated_doc d JOIN curated_fts f ON f.rowid = d.fts ORDER BY d.doc_id",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        rows
+    };
+    let mut w = World::with(SqliteStore::open(&path).unwrap());
+    let p = w.project("Launch");
+    let worker = w.thread(Some(&p), "Read the mail");
+    let t0 = w.now;
+    let ask = raised(&w.ok(World::agent(&worker), raise(&worker, "Zephyrine summary", "The zephyrine summary of the inbox is ready for review today.", vec![source(t0)])));
+    let hive = ask.for_hive.clone().expect("raised to its project's Hive");
+    w.ok(
+        World::agent(&hive),
+        Command::AskAnswer(AskAnswer {
+            retention_sources: vec![source(t0)],
+            note_files: Vec::new(),
+            note_stored: Vec::new(),
+            note_refs: Vec::new(),
+            kept_files: Vec::new(),
+            ask: ask.id.clone(),
+            part: "p1".into(),
+            value: AnswerValue::Text { text: "Say the zephyrine total".into() },
+            through: "web".into(),
+            note: String::new(),
+            expect_rev: None,
+        }),
+    );
+    let doc = format!("ask:{}", ask.id);
+    let made_from = w.store.curated_enrich_source(&doc, 0).unwrap().unwrap();
+    assert_eq!(w.store.curated_apply_enrichment(&doc, &made_from.stamp, &["halcyon digest".into()], &[]).unwrap().aliases, 1);
+    assert!(memory_found(&w, "zephyrine") >= 1 && memory_found(&w, "halcyon") == 1, "the premise: found by its words and its enrichment's");
+
+    w.hub(purge(None, None)).unwrap();
+    assert_eq!((memory_found(&w, "zephyrine"), memory_found(&w, "halcyon")), (0, 0));
+    let left = docs();
+    assert!(left.iter().any(|d| d.contains(&doc) && d.contains(RETENTION_REMOVED_LINE)), "as it reads now: {left:?}");
+    drop(w);
+    rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE curated_state").unwrap();
+    drop(SqliteStore::open(&path).unwrap());
+    assert_eq!(docs(), left, "a check of the whole index changes nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An item filed from the integration's data, and one dropped with a
 /// note of it, lose their words; where they are, their state and what
 /// waits on them stay; a clean item waiting on the first is untouched.

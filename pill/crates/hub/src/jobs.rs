@@ -11818,14 +11818,30 @@ esac
     /// `World::ended` may return while they are still held. Gives what it
     /// last read: empty, or what was never let go of.
     async fn emptied<T>(read: impl Fn() -> Vec<T>) -> Vec<T> {
-        for _ in 0..200 {
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        loop {
             let held = read();
-            if held.is_empty() {
+            if held.is_empty() || std::time::Instant::now() >= until {
                 return held;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        read()
+    }
+
+    /// How long a test waits for what must come before it fails: far past
+    /// what a loaded machine takes. Only a failing test ever waits it out.
+    const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+    /// Waits until `done`, looking often; one that never comes true within
+    /// [`LONGEST_WAIT`] fails the test there, saying `what`, never carried
+    /// on from as if it had.
+    #[cfg(target_os = "linux")]
+    async fn comes_true(what: &str, done: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        while !done() {
+            assert!(std::time::Instant::now() < until, "never came true: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// A thread's machine reading its files for the hub, as a node does
@@ -12041,14 +12057,15 @@ esac
         }
 
         async fn ended(&self, job: &JobId) -> Job {
-            for _ in 0..400 {
+            let until = std::time::Instant::now() + LONGEST_WAIT;
+            loop {
                 let row = self.row(job).await;
                 if row.state.ended() {
                     return row;
                 }
+                assert!(std::time::Instant::now() < until, "{job} never ended: {row:?}");
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            panic!("the job never ended");
         }
 
         /// The next order to run a command on the machine.
@@ -12534,15 +12551,15 @@ esac
         std::fs::write(&gate, "").unwrap();
         let job = w.sandbox_job(&format!("echo kept-run; {}; echo kept-done", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
         jobs.start(job.clone()).await;
-        let mut row = w.row(&job).await;
-        for _ in 0..400 {
-            if row.sandbox_id.is_some() && row.state == JobState::Running {
-                break;
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        let kept = loop {
+            let row = w.row(&job).await;
+            if let (Some(kept), JobState::Running) = (&row.sandbox_id, row.state) {
+                break kept.clone();
             }
+            assert!(std::time::Instant::now() < until, "the record never said which sandbox it keeps while it runs: {row:?}");
             tokio::time::sleep(Duration::from_millis(25)).await;
-            row = w.row(&job).await;
-        }
-        let kept = row.sandbox_id.clone().expect("the record says which sandbox it keeps while it runs");
+        };
         let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
         assert_eq!(ledger.all().iter().map(|l| (l.sandbox.clone(), l.kept)).collect::<Vec<_>>(), [(kept.clone(), true)]);
         let noted = noted_running(&w, &jobs, &job, "kept-run").await;
@@ -22238,13 +22255,11 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Waits until the job has said `line`.
     async fn said_line(jobs: &Jobs, job: &JobId, line: &str) {
-        for _ in 0..400 {
-            if all_text(jobs, job).contains(line) {
-                return;
-            }
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        while !all_text(jobs, job).contains(line) {
+            assert!(std::time::Instant::now() < until, "never said {line:?}: {}", all_text(jobs, job));
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("never said {line:?}: {}", all_text(jobs, job));
     }
 
     /// Answers every order as [`answer_until_pulled`] does, but the first
@@ -23492,13 +23507,14 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// Waits until `job` said `line` and its journal notes its output read.
     async fn noted_running(w: &World, jobs: &Jobs, job: &JobId, line: &str) -> crate::sandboxes::ActiveJob {
         said_line(jobs, job, line).await;
-        for _ in 0..400 {
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        loop {
             if let Some(noted) = journal(w).get(job.as_str()).filter(|a| a.read != crate::sandboxes::ReadFrom::default()) {
                 return noted;
             }
+            assert!(std::time::Instant::now() < until, "{job} was never noted running: {:?}: {}", journal(w).all(), all_text(jobs, job));
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        panic!("{job} was never noted running: {:?}: {}", journal(w).all(), all_text(jobs, job));
     }
 
     /// Waits until the disk holds all `job` printed so far.
@@ -23546,13 +23562,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(journaled.is_empty(), "{journaled:?}");
         let held = emptied(|| crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json")).all()).await;
         assert!(held.is_empty(), "{held:?}");
-        for _ in 0..100 {
-            if again.sandboxes.get().unwrap().scheduler.running().0 == 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(again.sandboxes.get().unwrap().scheduler.running().0, 0, "its slot let go");
+        comes_true("its slot let go", || again.sandboxes.get().unwrap().scheduler.running().0 == 0).await;
         // And what the disk keeps of it reads the same.
         let stands = JobOutputStore::open(&w.output_path()).unwrap().stands(job.as_str()).unwrap().unwrap();
         assert!(stands.ended, "{stands:?}");
@@ -23571,20 +23581,22 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let job = w.sandbox_job(&format!("echo $$ > {}; echo up; {}", w.dir.join("pid").display(), held_while(&gate)), json!({ "upload": false })).await;
         jobs.start(job.clone()).await;
         let noted = noted_running(&w, &jobs, &job, "up").await;
+        // The process that wrote its id is this job's command: the shell
+        // that runs the job's own `cmd` file, named by its arguments.
+        let pid = std::fs::read_to_string(w.dir.join("pid")).unwrap().trim().to_owned();
+        let command_file = format!("pill-job-{job}/cmd");
+        let runs_as = || std::fs::read(format!("/proc/{pid}/cmdline")).map(|args| String::from_utf8_lossy(&args).into_owned()).unwrap_or_default();
+        assert!(runs_as().contains(&command_file), "{pid} runs {:?}, not {command_file}", runs_as());
         jobs.crash();
         let again = w.sandboxed_again(&machine).await;
         again.stop(&job);
         let row = w.ended(&job).await;
         assert_eq!(row.state, JobState::Stopped, "{}", all_text(&again, &job));
         assert_eq!(lines(&plugin.join("destroyed")), std::slice::from_ref(&noted.sandbox_id));
-        let pid = std::fs::read_to_string(w.dir.join("pid")).unwrap().trim().to_owned();
-        for _ in 0..100 {
-            if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "its command was ended");
+        // Asked to end, then a second later killed: ended once nothing of
+        // that id runs it. Gone, only its end left to read (a zombie has no
+        // arguments), or the id another process's by now.
+        comes_true("its command was ended", || !runs_as().contains(&command_file)).await;
         std::fs::remove_file(&gate).unwrap();
         let journaled = emptied(|| journal(&w).all()).await;
         assert!(journaled.is_empty(), "{journaled:?}");
@@ -23666,13 +23678,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(row.state, JobState::Failed);
         assert!(row.log.as_deref().unwrap_or_default().contains("nobody waits for it"), "{row:?}");
         let ended = w.dir.join("state").join(format!("pill-job-{old}"));
-        for _ in 0..200 {
-            if !ended.exists() && lines(&plugin.join("destroyed")).contains(&made) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(!ended.exists(), "its command ended in the sandbox it was given");
+        comes_true("its command ended in the sandbox it was given", || !ended.exists()).await;
+        comes_true("the sandbox made for the other destroyed", || lines(&plugin.join("destroyed")).contains(&made)).await;
         assert_eq!(lines(&plugin.join("destroyed")), [made], "the one made for it destroyed, the kept one never");
         assert!(plugin.join("boxes").join(&kept).is_dir());
         let journaled = emptied(|| journal(&w).all()).await;
@@ -25792,12 +25799,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         // It exited, its exit noted, and its files dropped, as the hub stopped.
         std::fs::remove_file(&gate).unwrap();
         let dir = w.dir.join("state").join(format!("pill-job-{job}"));
-        for _ in 0..200 {
-            if dir.join("exit").exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        comes_true("its command exited, its exit noted there", || dir.join("exit").exists()).await;
         journal(&w).update(job.as_str(), |a| a.exited = Some(0));
         std::fs::remove_dir_all(&dir).unwrap();
         let again = w.sandboxed_again(&machine).await;
@@ -25846,12 +25848,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             // It exited as the hub stopped, its exit noted.
             std::fs::remove_file(&gate).unwrap();
             let dir = w.dir.join("state").join(format!("pill-job-{job}"));
-            for _ in 0..200 {
-                if dir.join("exit").exists() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
+            comes_true("its command exited, its exit noted there", || dir.join("exit").exists()).await;
             journal(&w).update(job.as_str(), |a| a.exited = Some(0));
             if !pulled {
                 let archive: Command = serde_json::from_value(json!({ "name": "thread.archive", "args": { "thread": thread } })).unwrap();

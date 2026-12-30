@@ -45,12 +45,12 @@ fn muse_list() -> Vec<DiscoveredHarnessModel> {
 }
 
 fn discovered(harness: &str, models: Vec<DiscoveredHarnessModel>) -> Command {
-    Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models, keep_unlisted: false })
+    Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models, keep_unlisted: false, none_listed: false })
 }
 
 /// As the hub says it before every node is back since it started.
 fn discovered_keeping(harness: &str, models: Vec<DiscoveredHarnessModel>) -> Command {
-    Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models, keep_unlisted: true })
+    Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models, keep_unlisted: true, none_listed: false })
 }
 
 /// A row as a member, an account or pill-router keeps it: all but which
@@ -370,3 +370,69 @@ fn a_list_the_hub_asks_to_keep_the_rest_beside_removes_nothing() {
     assert_eq!(rows(&w), ["muse-new-2.0", "muse-wonder-1.0"]);
 }
 
+
+/// No node lists any of a harness's models any more, and the hub says so:
+/// its own rows go, one a member or an account keeps stays and is no longer
+/// one of its own, and another harness's are untouched. Said again, nothing
+/// changes; a list after it brings them back.
+#[test]
+fn a_harness_no_node_lists_any_more_has_no_models_of_its_own() {
+    let mut w = World::new();
+    for harness in ["muse", "codex"] {
+        w.harness(harness);
+    }
+    add_model(&mut w, "gpt-kept", &[], &[]);
+    w.hub(discovered("codex", vec![listed("gpt-a", &["low"]), listed("gpt-kept", &["low"])])).unwrap();
+    w.hub(discovered("muse", muse_list())).unwrap();
+    let muses = muse_list().len();
+    assert_eq!(rows(&w).len(), muses + 2);
+    assert_eq!(row(&w, "gpt-kept").listed_by, ["codex"]);
+
+    let none = |harness: &str| Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models: Vec::new(), keep_unlisted: false, none_listed: true });
+    w.hub(none("codex")).unwrap();
+    assert_eq!(rows(&w).len(), muses + 1);
+    assert!(!rows(&w).contains(&"gpt-a".to_owned()));
+    assert!(row(&w, "gpt-kept").listed_by.is_empty());
+    let models = w.store.all::<Model>().unwrap();
+    assert_eq!(api::harness_native_models("codex", &models, &[]), None, "nothing bounds it");
+    assert!(api::harness_native_models("muse", &models, &[]).is_some());
+    assert_eq!(skipped(&w.hub(none("codex")).unwrap()), Some("harness models unchanged"));
+
+    w.hub(discovered("codex", vec![listed("gpt-a", &["low"])])).unwrap();
+    assert!(rows(&w).contains(&"gpt-a".to_owned()));
+}
+
+/// A row the harness brought that pill-router or an account supplies too
+/// stays once no node lists the harness, and is no longer the harness's:
+/// nothing of it is held for a harness that lists nothing.
+#[test]
+fn a_row_kept_once_no_node_lists_its_harness_is_no_longer_its_own() {
+    let mut w = World::new();
+    w.harness("muse");
+    w.harness("opencode");
+    w.account("acct");
+    w.hub(discovered("muse", muse_list())).unwrap();
+    let served = [("muse-ember-1.0".to_owned(), String::new())].into();
+    w.ok(w.member(), Command::AccountUpdate(AccountUpdate { account: "acct".into(), plan: None, format: None, address: None, credential: None, models: Some(served), billed_by_use: None }));
+    w.ok(w.member(), Command::PillRouterConnect(PillRouterConnect { url: "http://127.0.0.1:8317".into(), enabled: None, verify: true, has_key: false, key: None, secret_ref: None }));
+    let routed = PillRouterModel { id: "muse-ember-1.1".into(), aliases: Vec::new(), wires: vec![PillRouterWire::OpenaiChat], harnesses: vec!["opencode".into()], available: true, http_tools_supported: true, enabled: true, efforts: Vec::new(), tier_kinds: Vec::new(), speeds: Vec::new(), default_speed: None, input: None };
+    w.hub(Command::HubPillRouterSynced(HubPillRouterSynced { url: None, has_key: None, status: PillRouterStatus { ok: true, ..Default::default() }, models: vec![routed] })).unwrap();
+    for both in ["muse-ember-1.0", "muse-ember-1.1"] {
+        assert_eq!((row(&w, both).from_pill_router, row(&w, both).from_harness.as_deref()), (false, Some("muse")), "{both}");
+    }
+    // Left out of a list alone, the account's is still the one Muse brought.
+    w.hub(discovered("muse", vec![listed("muse-wonder-1.0", ALL), listed("muse-ember-1.1", ALL)])).unwrap();
+    let left_out = row(&w, "muse-ember-1.0");
+    assert_eq!((left_out.from_harness.as_deref(), left_out.listed_by), (Some("muse"), Vec::<String>::new()));
+
+    let none = || Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: Vec::new(), keep_unlisted: false, none_listed: true });
+    w.hub(none()).unwrap();
+    assert_eq!(rows(&w), ["muse-ember-1.0", "muse-ember-1.1"]);
+    for name in ["muse-ember-1.0", "muse-ember-1.1"] {
+        let kept = row(&w, name);
+        assert_eq!((kept.from_harness, kept.listed_by, kept.state), (None, Vec::<String>::new(), ModelState::Up), "{name}");
+        // pill-router's own from here; one an account serves is the account's.
+        assert_eq!(kept.from_pill_router, name == "muse-ember-1.1", "{name}");
+    }
+    assert_eq!(skipped(&w.hub(none()).unwrap()), Some("harness models unchanged"));
+}

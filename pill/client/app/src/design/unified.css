@@ -53,7 +53,7 @@
   --u-rule: color-mix(in srgb, var(--u-text) 10%, transparent); /* the one hairline: bars, panes, table rows */
   --u-button: var(--u-paper); /* a primary action's fill (`Btn kind="pri"`) */
   --u-on-button: var(--u-ink);
-  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved) */
+  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved); and in a diagram, a critical Gantt task's tint and outline and a very-high Kanban card's stripe (wiki/diagramLook.ts, owner-approved) */
   --u-shade: rgb(18 19 17 / 0.4);
   --u-scrim: color-mix(in srgb, #121311 56%, transparent);
   /* Find's matches, one tint wherever words are searched (a thread, a Wiki doc, a file): every match a tone of the
@@ -160,7 +160,7 @@ html[data-mode="paper"],
   --u-line: #d6d6d0;
   --u-button: var(--u-ink);
   --u-on-button: var(--u-paper);
-  --u-fault: #c0182a; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved) */
+  --u-fault: #c0182a; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved); and in a diagram, a critical Gantt task's tint and outline and a very-high Kanban card's stripe (wiki/diagramLook.ts, owner-approved) */
   --u-shade: rgb(18 19 17 / 0.1);
   --u-scrim: color-mix(in srgb, #121311 32%, transparent);
   /* Heavier than Dark's 18%: the same wash is a smaller step in lightness on a light surface, and a dimmed one is lost. */
@@ -185,7 +185,7 @@ html[data-mode="paper"] .pd[data-mode="ink"] {
   --u-line: var(--u-ink-3);
   --u-button: var(--u-paper);
   --u-on-button: var(--u-ink);
-  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved) */
+  --u-fault: #ff5c6c; /* on one small icon or one word, never a border or a fill; the one fill: the phone dock's More count while Health is not well (.u-dock-n.bad, owner-approved); and in a diagram, a critical Gantt task's tint and outline and a very-high Kanban card's stripe (wiki/diagramLook.ts, owner-approved) */
   --u-shade: rgb(18 19 17 / 0.4);
   --u-scrim: color-mix(in srgb, #121311 56%, transparent);
   --u-switch-mix: 18%;
@@ -1890,6 +1890,24 @@ dialog.u-sheet[data-out] > .u-sheet-in {
 html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
   box-shadow: inset 0 0 0 1px var(--u-rule), var(--u-shadow-window);
 }
+/* A member's own theme may have a ground of the other tone than its mode's name (`data-ground` on the root, theme.ts).
+   What dims, lifts and edges its page is then the ground's tone, as Pill's own Dark or Light has it. Said only where
+   the two differ, so every other theme is drawn by the rules above alone. The app's own parts say theirs beside
+   their own rules (places.css, app.css). */
+html[data-ground="ink"][data-mode="paper"],
+html[data-ground="ink"][data-mode="paper"] .pd[data-mode="paper"] {
+  --_sheet-edge: inset 0 1px 0 color-mix(in srgb, var(--u-text) 10%, transparent);
+}
+html[data-ground="paper"][data-mode="ink"],
+html[data-ground="paper"][data-mode="ink"] .pd[data-mode="ink"] {
+  --_sheet-edge: inset 0 0 0 0 transparent;
+}
+html[data-ground="ink"][data-mode="paper"]:not([data-u-at="phone"]) .u-sheet-in {
+  box-shadow: inset 0 0 0 1px var(--u-rule), var(--u-shadow-window);
+}
+html[data-ground="paper"][data-mode="ink"]:not([data-u-at="phone"]) .u-sheet-in {
+  box-shadow: var(--u-shadow-window);
+}
 .u-grab {
   display: none;
 }
@@ -2628,8 +2646,9 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
    apart, with Clear all under them. Every card is the same crisp 1px edge all round: no timer is drawn, no bar, no
    ring, no stripe; the time runs in the model alone (`kit/toastModel.ts`). `kit/Toast.tsx` sets each card's place. */
 .u-toasts {
-  /* Base 1 only: the Dark surface is a step between the panel and a control (#222320), Light's is the page's own. */
-  --u-toast-bg: color-mix(in srgb, var(--u-ink-2) 60%, var(--u-ink-3) 40%);
+  /* The surfaces' roles, never Base 1's own names, so the deck is the palette's. On a dark ground the front card is a
+     step between the panel and what floats (#222320 on Pill Default); on a light one it is the page's own. */
+  --u-toast-bg: color-mix(in srgb, var(--u-panel) 60%, var(--u-float) 40%);
   --u-toast-edge: color-mix(in srgb, var(--u-text) 10%, transparent);
   --u-toast-well: color-mix(in srgb, var(--u-text) 7%, transparent);
   --u-toast-btn: color-mix(in srgb, var(--u-text) 10%, transparent);
@@ -2642,17 +2661,19 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
   /* Before the deck comes back from behind a menu: the press that closes one menu to open the next takes about 100ms. */
   --u-toast-wait: 120ms;
   /* The deck at rest: each card behind the front one a step further into the ground. */
-  --u-toast-bg-1: var(--u-ink-2);
-  --u-toast-bg-2: color-mix(in srgb, var(--u-ink) 45%, var(--u-ink-2) 55%);
+  --u-toast-bg-1: var(--u-panel);
+  --u-toast-bg-2: color-mix(in srgb, var(--u-ground) 45%, var(--u-panel) 55%);
 }
-html[data-mode="paper"] .u-toasts {
+/* By the ground's own tone (`data-ground`, theme.ts), never the mode's: on a member's own theme with a dark ground for
+   its Light, these steps would have the cards behind come forward, lighter than the front one. */
+html[data-ground="paper"] .u-toasts {
   --u-toast-bg: var(--u-ground);
-  --u-toast-bg-1: color-mix(in srgb, var(--u-paper) 50%, var(--u-paper-2) 50%);
-  --u-toast-bg-2: var(--u-paper-2);
-  /* Paper on paper: a firmer edge and an ink shadow, so a card stands off the page. */
+  --u-toast-bg-1: color-mix(in srgb, var(--u-ground) 50%, var(--u-panel) 50%);
+  --u-toast-bg-2: var(--u-panel);
+  /* Paper on paper: a firmer edge and a shadow, both in the palette's own ink, so a card stands off the page. */
   --u-toast-edge: color-mix(in srgb, var(--u-text) 16%, transparent);
-  --u-toast-shadow: 0 1px 2px var(--u-shade), 0 12px 28px -8px color-mix(in srgb, var(--u-ink) 18%, transparent);
-  --u-toast-shadow-back: 0 1px 2px var(--u-shade), 0 6px 14px -6px color-mix(in srgb, var(--u-ink) 14%, transparent);
+  --u-toast-shadow: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 12px 28px -8px color-mix(in srgb, var(--u-text) 18%, transparent);
+  --u-toast-shadow-back: 0 1px 2px color-mix(in srgb, var(--u-text) 10%, transparent), 0 6px 14px -6px color-mix(in srgb, var(--u-text) 14%, transparent);
 }
 /* The host: a manual popover in the top layer, so it stands over an open sheet. It takes no room and no press. */
 .u-toasts {

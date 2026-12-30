@@ -2015,6 +2015,18 @@ pub enum InboxHistoryEntryStatus {
     Dismissed,
 }
 
+/// How one part of an ask was answered, in an `inbox.history` entry: plain
+/// words, never a secret's value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxHistoryAnswer {
+    pub text: String,
+    /// Whether the words are a person's or an agent's own (typed, an
+    /// option's, a model's name), to be shown as written. Left out where
+    /// Pill worded the answer, which an app may say in its own language.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
+
 /// One entry of `inbox.history`, in plain words: never a secret's value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InboxHistoryEntry {
@@ -2035,10 +2047,22 @@ pub struct InboxHistoryEntry {
     pub thread_title: Option<String>,
     /// Who asked or posted it.
     pub who: String,
+    /// Whether `who` is a role's or a person's own name, to be shown as
+    /// written. Left out where it is Pill's own word for one with no name,
+    /// which an app may say in its own language, and by a hub that does not
+    /// say which.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub who_own: bool,
     pub title: String,
     /// The answer, the outcome or the words after the title, plain and short.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preview: String,
+    /// An answered ask's answers, one a part that has one to say, in order:
+    /// what `preview` joins with `; `, and as short in all. Empty where
+    /// `preview` is an answer's note. None for any other entry, and from a
+    /// hub that does not say them apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<InboxHistoryAnswer>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocking: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -3141,6 +3165,9 @@ pub enum JobOutputFrom {
 
 /// One job's output, for `job.output`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+// Unknown keys are refused, not dropped: a guessed `offset` or `tail_bytes`
+// read as nothing would answer from byte 0 as if it had been honoured.
+#[serde(deny_unknown_fields)]
 pub struct JobOutputArgs {
     // B95: also read as `id`, the key `job_start` answers with. Not in the schema.
     #[serde(alias = "id")]
@@ -3260,6 +3287,13 @@ mod tests {
         assert_eq!(serde_json::to_value(&zero).unwrap(), serde_json::json!({ "job": job, "after": 0, "max_bytes": 512, "from": "head" }));
         assert!(serde_json::from_value::<JobOutputArgs>(serde_json::json!({ "job": job, "id": job })).is_err(), "both keys at once are refused");
         assert!(serde_json::from_value::<JobOutputArgs>(serde_json::json!({ "after": 0 })).is_err(), "neither key is still refused");
+        for key in ["offset", "tail_bytes", "lines"] {
+            for named in ["job", "id"] {
+                let err = serde_json::from_value::<JobOutputArgs>(serde_json::json!({ named: job, key: 5000 })).expect_err("an unknown key is refused").to_string();
+                assert!(err.contains(&format!("unknown field `{key}`")), "{named} + {key}: {err}");
+                assert!(err.contains("`job`") && err.contains("`after`"), "{named} + {key} names what it takes: {err}");
+            }
+        }
 
         let page = "pag_01M9D1C1B0AAH8K71QE6PTNPP8";
         let canonical: PageReadArgs = serde_json::from_value(serde_json::json!({ "page": page, "version": 2 })).expect("page");
@@ -3600,6 +3634,32 @@ mod tests {
         assert_eq!(spec.args["required"], serde_json::json!(["query"]), "{}", spec.args);
         assert!(!APP_ONLY_READS.contains(&"threads.search") && !MEMBER_ONLY_READS.contains(&"threads.search") && !READS_THAT_WRITE.contains(&"threads.search"));
         assert_eq!((THREADS_SEARCH_DEFAULT_LIMIT, THREADS_SEARCH_MAX_LIMIT, THREADS_SEARCH_QUERY_MAX), (20, 50, 500));
+    }
+
+    #[test]
+    fn an_inbox_history_entry_says_its_answers_apart_only_where_it_has_them() {
+        let bare = serde_json::json!({ "kind": "ask", "id": "ask_1", "status": "answered", "at": 2, "raised_at": 1, "who": "Hive", "title": "Ship it?", "preview": "Approved" });
+        let older: InboxHistoryEntry = serde_json::from_value(bare.clone()).unwrap();
+        assert_eq!(older.answers, None, "a hub that does not say them");
+        assert_eq!(serde_json::to_value(&older).unwrap(), bare, "left out, never null");
+        let of = |answers| serde_json::to_value(InboxHistoryEntry { answers: Some(answers), ..older.clone() }).unwrap()["answers"].clone();
+        assert_eq!(of(Vec::new()), serde_json::json!([]), "a note's line says it has none");
+        let two = vec![InboxHistoryAnswer { text: "Approved".into(), own: false }, InboxHistoryAnswer { text: "No; later".into(), own: true }];
+        let said = serde_json::json!([{ "text": "Approved" }, { "text": "No; later", "own": true }]);
+        assert_eq!(of(two.clone()), said);
+        assert_eq!(serde_json::from_value::<Vec<InboxHistoryAnswer>>(said).unwrap(), two);
+    }
+
+    #[test]
+    fn an_inbox_history_entry_says_a_name_is_its_own_only_where_it_is() {
+        let bare = serde_json::json!({ "kind": "notice", "id": "ntc_1", "status": "active", "at": 1, "raised_at": 1, "who": "Member", "title": "Shipped" });
+        let older: InboxHistoryEntry = serde_json::from_value(bare.clone()).unwrap();
+        assert!(!older.who_own, "a hub that does not say it");
+        assert_eq!(serde_json::to_value(&older).unwrap(), bare, "left out where it is Pill's word");
+        let named = InboxHistoryEntry { who_own: true, ..older };
+        let said = serde_json::to_value(&named).unwrap();
+        assert_eq!(said["who_own"], true);
+        assert_eq!(serde_json::from_value::<InboxHistoryEntry>(said).unwrap(), named);
     }
 
     #[test]

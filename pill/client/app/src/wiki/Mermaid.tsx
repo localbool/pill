@@ -22,8 +22,9 @@ import { svgUrl } from "../md/imageRef";
 import { blobOfDataUrl, openDeliverableOverlay } from "../deliverables/overlayStore";
 import { focusScroller } from "../md/Words";
 import { Ic } from "../ui";
-import { DIAGRAM_MOST, EDGES_MOST, SECURE, cleanSvg, diagramTitle, plainSource, refusal } from "./diagram";
+import { DIAGRAM_MOST, EDGES_MOST, SECURE, cleanSvg, diagramKind, diagramTitle, plainSource, refusal } from "./diagram";
 import { LAYOUT, finish, themeFor } from "./diagramLook";
+import type { DiagramColours } from "./diagramLook";
 import { FRAME_STYLE, frameToken, framePage, readReply } from "./diagramFrame";
 import type { FrameReply } from "./diagramFrame";
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
@@ -230,7 +231,7 @@ function hexOf(css: string, fallback: string): string {
 }
 
 /** The app's colours for a diagram, read from its tokens where it is drawn. */
-function palette(at: HTMLElement, dark: boolean) {
+function palette(at: HTMLElement, dark: boolean): DiagramColours {
   const probe = document.createElement("span");
   probe.style.display = "none";
   at.appendChild(probe);
@@ -247,8 +248,9 @@ function palette(at: HTMLElement, dark: boolean) {
   const line = read("--line", dark ? "#3a3b37" : "#d9d8d2");
   // A chart's series, in the app's own order (`design/canvas.css`): Mermaid's are creams that hardly show on the panel.
   const series = (dark ? ["#3987e5", "#ec4c22", "#1baf7a", "#bb7f00", "#7d6ae6", "#d2648f"] : ["#2a78d6", "#e0461a", "#14966a", "#a87200", "#6250d6", "#c05289"]).map((hex, i) => read(`--s${i}`, hex));
+  const fault = read("--u-fault", dark ? "#ff5c6c" : "#c0182a");
   probe.remove();
-  return themeFor({ surf, fill, text, text2, line, series }, dark);
+  return { surf, fill, text, text2, line, fault, series };
 }
 
 /**
@@ -256,12 +258,12 @@ function palette(at: HTMLElement, dark: boolean) {
  * cleaned of anything that could load, run or link elsewhere, finished as the app draws one (`diagramLook.ts`), and held
  * still under `reduced` motion.
  */
-function sized(svg: string, reduced: boolean): string {
+function sized(svg: string, reduced: boolean, colours: DiagramColours): string {
   const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
   const root = doc.documentElement;
   if (root.nodeName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) throw new Error("Not a drawing");
   cleanSvg(root, reduced);
-  finish(root);
+  finish(root, colours);
   const vb = (root.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
   if (vb.length === 4 && vb.every(Number.isFinite) && vb[2]! > 0 && vb[3]! > 0) {
     root.setAttribute("width", String(Math.ceil(vb[2]!)));
@@ -273,11 +275,11 @@ function sized(svg: string, reduced: boolean): string {
 }
 
 /**
- * The settings every diagram is drawn with: the app's colours, and what a diagram may not change. `output.cssVariables`
- * off writes each colour as itself: Mermaid's own way is variables in the drawing's root `style`, which `sized` takes
- * off. `maxEdges` is said because Mermaid 13's own is ten times 12's: a phone lays the diagram out too.
+ * The settings `source` is drawn with: the app's colours, as its kind wears them, and what a diagram may not change.
+ * `output.cssVariables` off writes each colour as itself: Mermaid's own way is variables in the drawing's root `style`,
+ * which `sized` takes off. `maxEdges` is said because Mermaid 13's own is ten times 12's: a phone lays the diagram out too.
  */
-function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
+function configFor(source: string, dark: boolean, colours: DiagramColours): Record<string, unknown> {
   return {
     startOnLoad: false,
     securityLevel: "stricter",
@@ -287,9 +289,11 @@ function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
     maxEdges: EDGES_MOST,
     theme: "base",
     darkMode: dark,
-    themeVariables: palette(at, dark),
+    themeVariables: themeFor(colours, dark, diagramKind(source)),
     fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
     ...LAYOUT,
+    // More people than Mermaid's own six variables hold start again from the first.
+    journey: { actorColours: [...colours.series] },
     output: { cssVariables: false },
     suppressErrorRendering: true,
   };
@@ -297,9 +301,11 @@ function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
 
 /** A diagram drawn in the frame and cleaned: its picture's address, or why it wasn't. */
 async function drawn(source: string, dark: boolean, at: HTMLElement, reduced: boolean): Promise<string> {
-  const r = await drawInFrame(plainSource(source), configFor(dark, at));
+  const words = plainSource(source);
+  const colours = palette(at, dark);
+  const r = await drawInFrame(words, configFor(words, dark, colours));
   if (!r.ok) throw new Error("This diagram couldn't be drawn");
-  return svgUrl(new TextEncoder().encode(sized(r.svg, reduced)));
+  return svgUrl(new TextEncoder().encode(sized(r.svg, reduced, colours)));
 }
 
 /** A diagram drawn: its picture's address, or why it wasn't. A refused one never reaches Mermaid. */
@@ -412,14 +418,16 @@ if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) {
     },
     async unguarded(source: string): Promise<{ ok: boolean; svg?: string; why?: string; csp: string[] }> {
       let r: Drawn;
+      const dark = themeType() === "dark";
+      const colours = palette(document.body, dark);
       try {
-        r = await drawInFrame(source, configFor(themeType() === "dark", document.body));
+        r = await drawInFrame(source, configFor(source, dark, colours));
       } catch (e) {
         return { ok: false, why: String(e), csp: [] };
       }
       // What the frame's policy blocked is kept, whether or not what came back is a drawing.
       try {
-        return r.ok ? { ok: true, svg: sized(r.svg, false), csp: r.csp } : { ok: false, why: r.why, csp: r.csp };
+        return r.ok ? { ok: true, svg: sized(r.svg, false, colours), csp: r.csp } : { ok: false, why: r.why, csp: r.csp };
       } catch (e) {
         return { ok: false, why: String(e), csp: r.csp };
       }

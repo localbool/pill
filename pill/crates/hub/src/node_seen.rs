@@ -249,14 +249,17 @@ impl Nodes {
 
     /// When each machine was last seen, as the record kept it: read once as
     /// the hub starts, so a machine that does not come back is still told by
-    /// the time it had.
+    /// the time it had. What the harnesses of a node that is no machine of
+    /// the workspace's listed, kept from before the hub started, is let go of.
     pub(crate) async fn seed_seen(&self, record: &Record) {
         let nodes = match record.read(|store| store.all::<Node>()).await {
             Ok(nodes) => nodes,
             Err(err) => return eprintln!("pill-hub: when each machine was last seen could not be read: {err}"),
         };
+        let machines: Vec<Node> = nodes.into_iter().filter(Node::is_machine).collect();
+        self.inner.keep_harness_models_of(&machines.iter().map(|node| node.id.clone()).collect());
         let mut known = self.inner.seen.held();
-        for node in nodes.into_iter().filter(Node::is_machine) {
+        for node in machines {
             if let Some(at) = node.last_seen {
                 let seen = known.nodes.entry(node.id).or_insert(SeenNode { at, persisted_at: Some(at), owed: false });
                 seen.at = seen.at.max(at);
@@ -264,10 +267,11 @@ impl Nodes {
         }
     }
 
-    /// Lets go of when `node` was last seen: it lost its access, and says
-    /// nothing more of any device.
+    /// Lets go of when `node` was last seen, and of the models its harnesses
+    /// listed: it lost its access, and says nothing more of any device.
     pub(crate) fn forget_seen(&self, node: &NodeId) {
         self.inner.seen.forget(node);
+        self.inner.forget_harness_models(node);
     }
 
     /// Whether `node` is connected now, and when it was last seen: since the

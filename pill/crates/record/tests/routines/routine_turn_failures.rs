@@ -377,6 +377,86 @@ fn a_long_turn_failure_is_cut_as_every_runs_error_is() {
     assert_eq!(message, &error);
 }
 
+/// A turn the hub could not place where it was to run (a machine or a sandbox
+/// provider it inherits from the workspace, kept since for a sealed project,
+/// or revoked) fails its run in the hub's words, which name it: kept on the
+/// run, in the history of its end and in the ask that it keeps failing by no
+/// name, for every thread that sees the routine reads those. One its work is
+/// still told of is named, on the run.
+#[test]
+fn a_turn_refused_where_it_was_to_run_names_it_nowhere_its_run_is_read() {
+    const TAKEN: &str = "SECRET vault";
+    for at in ["a machine", "a sandbox provider"] {
+        for since in [None, Some("sealed"), Some("revoked")] {
+            if (at, since) == ("a sandbox provider", Some("revoked")) {
+                continue;
+            }
+            let told = format!("{at}, {since:?}");
+            let mut w = World::new();
+            let member = w.member();
+            let says = |w: &mut World, name: &str, args: serde_json::Value| w.ok(member.clone(), serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap());
+            let vault = w.project("Vault");
+            let sealed: CompartmentId = made(&says(&mut w, "compartment.create", serde_json::json!({ "name": "Client A", "sealed": true })));
+            says(&mut w, "project.set_compartment", serde_json::json!({ "project": vault, "compartment": sealed }));
+            let (kept, target) = if at == "a machine" {
+                let node: NodeId = made(&says(&mut w, "node.pair", serde_json::json!({ "name": TAKEN, "public_key": format!("sha256:{:064x}", 7) })));
+                let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&node)).expect("its place").id;
+                says(&mut w, "place.update", serde_json::json!({ "place": place, "name": TAKEN }));
+                (serde_json::json!({ "kind": "place", "place": place }), format!("node:{node}"))
+            } else {
+                says(&mut w, "sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": "/opt/lab", "name": TAKEN, "fields": {} }));
+                let lab = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+                (serde_json::json!({ "kind": "sandbox_provider", "provider": lab }), format!("sandbox:{lab}"))
+            };
+            let starts_there = |w: &mut World| drop(says(w, "workspace.set_target", serde_json::json!({ "target": target })));
+            if since == Some("sealed") {
+                // Kept for the vault's work alone; the routine's runs at the
+                // other machine, till new runs are set to start here.
+                says(&mut w, "node.pair", serde_json::json!({ "name": "Desk", "public_key": format!("sha256:{:064x}", 8) }));
+                let reach = Reach { projects: ProjectReach::Only { projects: vec![vault.clone()] }, ..Reach::nowhere() };
+                says(&mut w, "reach.set", serde_json::json!({ "target": kept, "reach": reach, "force": true }));
+            } else {
+                starts_there(&mut w);
+            }
+            let id = same_thread_routine(&mut w, "Night sweep");
+            for _ in 1..ROUTINE_FAILURES_ASK {
+                let (_, thread) = run_now(&mut w, &id);
+                its_turn(&mut w, &thread);
+                turn_over(&mut w, &thread, HowEnded::Failed);
+            }
+            // The last before it is asked about: let in, then placed nowhere.
+            let (run, thread) = run_now(&mut w, &id);
+            let row = its_turn(&mut w, &thread);
+            match since {
+                Some("sealed") => starts_there(&mut w),
+                Some(_) => drop(says(&mut w, "node.revoke", serde_json::json!({ "node": target.strip_prefix("node:").unwrap() }))),
+                None => {}
+            }
+            // As `pill_hub::targets::place_classified` says it.
+            let said = format!("{TAKEN} does not reach this work: set who may use it in Places first, or choose another (set as where new runs start: change it there)");
+            if let Some(took) = row.may_take().map(str::to_owned) {
+                w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: took })).unwrap();
+            }
+            let over = w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn: row.turn.clone(), how: HowEnded::Failed, reason: Some(said) })).unwrap();
+            // The turn's own end is its thread's to read, not the run's.
+            let events: Vec<Event> = over.events.into_iter().filter(|e| e.kind != EventKind::TurnEnded).collect();
+            let ran = run_row(&w, &run);
+            assert!(failed_at_turn(&ran), "{told}: {ran:?}");
+            let error = ran.error.clone().expect("its error");
+            assert_eq!(error.contains(TAKEN), since.is_none(), "{told}: {error}");
+            assert!(error.starts_with("its turn failed: ") && !error.contains("sbx_") && !error.contains("nod_"), "{told}: {error}");
+            let Some(RoutineRunOutcome::Error { message, .. }) = &ran.outcome else { panic!("{told}: {:?}", ran.outcome) };
+            assert_eq!(message, &error, "{told}");
+            assert_eq!(routine(&w, &id).state, RoutineState::Off, "{told}");
+            let asks = serde_json::to_string(&w.store.all::<Ask>().unwrap()).unwrap();
+            assert!(asks.contains("its turn failed"), "{told}: asked about: {asks}");
+            if since.is_some() {
+                assert!(!asks.contains(TAKEN) && !serde_json::to_string(&events).unwrap().contains(TAKEN), "{told}: {asks} {events:?}");
+            }
+        }
+    }
+}
+
 // ------------------------------------------ parked for its sandbox, given up
 
 /// #44807 P1-1: the routine's own turn ended for now (parked for its cloud

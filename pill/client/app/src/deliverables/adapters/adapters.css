@@ -680,25 +680,25 @@ html[data-mode="paper"] .dla-zoom-over{--dlv-over:color-mix(in srgb,var(--u-text
    file: its 44 by 44 press is the finger's invisible reach below. A line's, a quote's and a track's number keep it. */
 .dla[data-placement="mobile"] :is(.dla-tool,input:where(:not([type=checkbox],[type=radio])),select,.dla-review-chip),.dla[data-placement="mobile"] :where(:not(.dla-pin))>.dla-pin-n{min-height:44px;min-width:44px}
 /* A note's chip is a 32px face in that 44px, the first one's on the stage's edge. */
-.dla[data-placement="mobile"] .dla-review-chip{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+.dla[data-placement="mobile"] .dla-review-chip{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
 .dla[data-placement="mobile"] .dla-review-notes{gap:0;margin-inline-start:-6px}
 .dla[data-placement="mobile"] .dla-tools{min-height:48px}
 .dla[data-placement="mobile"] :is(.dla-tool,.dla-field)>.ic{width:18px;height:18px}
 @media (pointer:coarse){.dla :is(.dla-tool,input:where(:not([type=checkbox],[type=radio])),select,.dla-review-chip){min-height:44px;min-width:44px}.dla-track{height:44px}.dla-tools{min-height:48px}.dla :is(.dla-tool,.dla-field)>.ic{width:18px;height:18px}.dla-seg{padding:0}.dla-stepper{padding:0}.dla-stepper>.dla-tool.is-icon{width:44px;height:44px}.dla .dla-stepper .dla-pageno input{height:44px}
   /* Under a finger a 44px target paints a 32px face (deliverables.css, Iter 1.5): a transparent border holds every
      state's fill inside it, never on a mouse, whose 32px tools paint their whole box. */
-  .dla :is(.dla-tools,.pdfe-bar) .dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dla :is(.dla-tools,.pdfe-bar) .dla-tool{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dla :is(.dla-tools,.pdfe-bar) .dla-tool:not(.is-icon){padding-inline:6px}
-  .dla .dla-more .dla-tool{box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box;padding-inline:8px}
+  .dla .dla-more .dla-tool{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var(--u-r-pill);background-clip:padding-box;padding-inline:8px}
   /* The faces, not their clear borders, stand on the bar's edges and 12px apart. */
   .dla .dla-more-acts{gap:0;margin-inline-end:-6px}
   .dla[data-placement="mobile"] .dla-more-acts{margin-inline:-6px}
-  .dla .dla-review-chip{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dla .dla-review-chip{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   .dla .dla-review-notes{gap:0;margin-inline-start:-6px}
   /* A choice on a track (Preview | Source, Unified | Split): a 28px thumb, 2px clear of it all round (deliverables.css). */
   .dla .dla-tools .dla-seg>.dla-tool{border-block:8px solid transparent;border-inline:2px solid transparent;border-radius:16px/22px;padding-inline:10px}
   /* A picker in the row (a recording's speed) is one of its tools: the same 32px face, never a slab beside Play. */
-  .dla .dla-tools .dlv-pick>select{box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
+  .dla .dla-tools .dlv-pick>select{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;background-clip:padding-box}
   .dla .dla-tools .dlv-pick>.ic{inset-inline-end:19px}
 }
 /* A finger's reach on a note's pin: under a finger, and in a phone's window (600px or less, route.ts `phone`) wherever any

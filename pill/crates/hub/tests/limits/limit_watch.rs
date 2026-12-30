@@ -2985,12 +2985,16 @@ async fn another_threads_answer_never_lets_go_of_a_fenced_workers_message() {
 
 /// #65400 P2-1: a fenced worker's own ask answered, the answer joining the
 /// line that told it its claim was taken (no event of its own): its fence
-/// goes, and it runs, what it never read first, the answer after it.
+/// goes, and it runs, what it never read first, the answer after it. The
+/// answer is a no: one that approves carries the member's direct word, so it
+/// is told in a message of its own, never joined into the hub's line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_answer_joining_a_waiting_line_lets_go_of_its_askers_message() {
     let mut w = Counting::start("limit-watch-answer-joined").await;
     let turn = w.turn().await;
-    let ask = asks(&mut w.client, &w.worker, "Which branch stays?", true);
+    let part = json!({ "id": "drop", "kind": "approve", "action": "Drop the old branch", "does": "Deletes it.", "where": "The repository", "undo": "Push it again." });
+    let raised = w.client.done("ask.raise", json!({ "thread": w.worker, "title": "Drop the old branch?", "blocking": true, "parts": [part] }));
+    let ask = raised["output"]["ask"]["id"].as_str().expect("the ask's id").to_owned();
     w.stops(&turn).await;
     w.client.done("item.hold", json!({ "item": w.item, "holder": { "kind": "agent" }, "note": "Placed again", "auto_dispatch": false }));
     // The line telling it so, the owner's doing, let its watch go first.
@@ -3000,13 +3004,13 @@ async fn an_answer_joining_a_waiting_line_lets_go_of_its_askers_message() {
     w.never_runs().await;
     let told = |events: &[serde_json::Value], worker: &str| events_of(events, "thread.message_queued", worker).len();
     let before = told(&w.client.events(), &w.worker);
-    answers(&mut w.client, &ask);
+    w.client.done("ask.answer", json!({ "ask": ask, "part": "drop", "value": { "kind": "no" }, "through": "the app" }));
     let again = w.turn().await;
     assert_eq!(again.message.text, "Count the links", "what it never read goes first");
     assert_eq!(told(&w.client.events(), &w.worker), before, "the answer joined the line that waited");
     run(&mut w.node, &w.tid, &again, 3, ended(TurnOutcome::Completed)).await;
     let next = w.turn().await;
-    assert!(next.message.text.contains("Claim revoked") && next.message.text.contains(ANSWER), "{:?}", next.message.text);
+    assert!(next.message.text.contains("Claim revoked") && next.message.text.contains("Drop the old branch: no"), "{:?}", next.message.text);
 }
 
 /// #65400 P2-1: a fenced worker told an answer to its own ask, another ask

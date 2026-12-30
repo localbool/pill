@@ -6,7 +6,8 @@
 // (structured-content.css, `…button.u-wrap[aria-pressed="true"]`) ties with every coarse rule and did the same: on an
 // iPad (a finger, not a phone's frame) Wrap on drew 44px in the wiki and in a thread's reply alike. A command block's
 // (Play, canvas.css) pressed and hovered fills (`.cbhd .u-ib[aria-pressed="true"]`, 0,3,0) outrank its coarse rule
-// (`.cbhd .u-ib`, 0,2,0) the same way: on an iPad its Wrap on drew 44px too (#41957 Review 1 P2-1).
+// (`.cbhd .u-ib`, 0,2,0) the same way: on an iPad its Wrap on drew 44px too (#41957 Review 1 P2-1). So do its fills under
+// the keyboard (an iPad's own), alone and on a Wrap that is on.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -134,6 +135,22 @@ test("Wrap on fills with the control step (a page's code is the panel, the root'
   assert.ok(above(spec(ph.sel), spec(co.sel)), "the phone's callout outranks the callout's");
 });
 
+test("a callout's keyboard cue on Wrap and Copy: the pointer's fill there, and on Wrap while it is on a step past it that outranks its own fill and every hover, colours alone", () => {
+  const H = "[data-markdown=code-header]";
+  const EITHER = ":is(button.u-wrap,button.u-copy)";
+  const PAST = `.wk .wk-co .wk-md.pz-w ${H} button.u-wrap[data-on][aria-pressed=true]:focus-visible`;
+  const TRACKPAD = '.wk:not(.wk-ph) .wk-co .wk-md [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover:not(:disabled)';
+  const fill = (sel) => all.find((r) => r.sel === sel)?.decls;
+  assert.equal(fill(`.wk .wk-co .wk-md.pz-w ${H} ${EITHER}:focus-visible`), "background-color:var(--u-surf)");
+  assert.equal(fill(`.wk.wk-ph .wk-co .wk-md.pz-w ${H} ${EITHER}:focus-visible`), "background-color:var(--control)");
+  assert.equal(fill(PAST), "background-color:color-mix(in srgb,var(--text) 8%,var(--control))");
+  const own = `.wk.wk-ph .wk-co .wk-md.pz-w ${H} button.u-wrap[data-on]`, hover = `.wk.wk-ph .wk-co .wk-md.pz-w ${H} ${EITHER}:hover`;
+  // Each it is weighed against is a rule its sheet still has.
+  for (const sel of [own, hover]) assert.ok(fill(sel), sel);
+  assert.ok(rules(src("design/pointer-hover.css")).some((r) => r.sel === TRACKPAD), TRACKPAD);
+  for (const sel of [own, hover, TRACKPAD]) assert.ok(above(spec(PAST), spec(sel)), `the keyboard's fill outranks ${sel}`);
+});
+
 test("the specificity counter reads :is() as its most specific argument", () => {
   assert.deepEqual(spec(PHONE), [0, 6, 1]);
   assert.deepEqual(spec(".wk .wk-co .wk-md.pz-w [data-markdown=code-header] button.u-wrap[data-on]"), [0, 7, 1]);
@@ -165,21 +182,40 @@ test("a command block's (Play) Wrap and Copy: a 6px clear edge under a finger, a
   const coarse = all.filter((r) => r.sel === ".cbhd .u-ib");
   assert.equal(coarse.length, 2, "the base rule and the coarse rule");
   assert.match(coarse[1].decls, EDGE);
-  // Hovered, pressed (Wrap on) and held: each outranks the coarse rule, so each fills with a colour alone.
-  let seen = 0;
+  // Hovered, pressed (Wrap on), held and under the keyboard: each outranks the coarse rule, so each fills with a colour
+  // alone. The keyboard on a Wrap that is on is a step past the step it already stands on.
+  const PAST = '.cbhd .u-ib[aria-pressed="true"]:focus-visible';
+  const seen = [];
   for (const r of all) {
     for (const sel of splitTop(r.sel)) {
-      if (!/^\.cbhd \.u-ib(:hover|:active|\[aria-pressed)/.test(sel)) continue;
-      seen++;
+      if (!/^\.cbhd \.u-ib(:hover|:active|:focus-visible|\[aria-pressed)/.test(sel) || !/background(-color)?\s*:/.test(r.decls)) continue;
+      seen.push(sel);
       assert.doesNotMatch(r.decls, /(^|;)\s*background\s*:/, `canvas.css: ${sel} fills with the background shorthand (it resets background-clip under a finger)`);
-      assert.match(r.decls, /background-color:var\(--step\)/, `canvas.css: ${sel} stands on the step`);
+      if (sel === PAST) assert.match(r.decls, /background-color:color-mix\(in srgb,var\(--text\) 8%,var\(--step\)\)/, `canvas.css: ${sel} stands a step past the step`);
+      else assert.match(r.decls, /background-color:var\(--step\)/, `canvas.css: ${sel} stands on the step`);
+      assert.doesNotMatch(r.decls, /outline(?!-offset)|box-shadow/, `canvas.css: ${sel} draws no ring`);
     }
   }
-  assert.equal(seen, 3, "hover, active and pressed: the state rules are still there to guard");
+  assert.deepEqual(seen.sort(), [".cbhd .u-ib:active", ".cbhd .u-ib:focus-visible", ".cbhd .u-ib:hover", '.cbhd .u-ib[aria-pressed="true"]', PAST], "hover, active, pressed and the keyboard's: the state rules are still there to guard");
+  // High Contrast's own ring (no-focus-outline.css) stands inside: outside, `.cbk`'s overflow would cut it off.
+  for (const sel of [".cbhd .u-ib:focus-visible", ".cbhd .cbp:focus-visible"]) assert.ok(all.some((r) => r.sel === sel && /(^|;)outline-offset:-2px(;|$)/.test(r.decls)), `canvas.css: ${sel} keeps High Contrast's ring inside`);
+  assert.ok(above(spec(PAST), spec('.cbhd .u-ib[aria-pressed="true"]')) && above(spec(PAST), spec(".cbhd .u-ib:hover")), "the keyboard on a Wrap that is on outranks on and hovered");
   assert.ok(above(spec('.cbhd .u-ib[aria-pressed="true"]'), spec(".cbhd .u-ib")), "pressed outranks the coarse rule");
 });
 
-const STATES = [":hover", ":active", '[aria-pressed="true"]'];
+test("a command's output: its Copy and Stop are 44px to a finger and painted 32, on a phone and on an iPad, whatever fills it", () => {
+  const DISC = /box-sizing:border-box;width:44px;height:44px;padding:6px;background-clip:content-box/;
+  for (const sel of [".phn .cbk .jos .ib", ".cbk .jos .ib"]) {
+    assert.match(rules(canvas).find((r) => r.sel === sel)?.decls ?? "", DISC, sel);
+    // The older icon button's hover (board9c.css) fills with the shorthand: the clip outranks it.
+    assert.ok(above(spec(sel), spec(".ib:hover")), sel);
+  }
+  // Stop fills the row it stands in: painted whole, it would touch the output's edge.
+  for (const sel of [".phn .cbk .jos .btn", ".cbk .jos .btn"]) assert.match(rules(canvas).find((r) => r.sel === sel)?.decls ?? "", /height:44px;border-block:6px solid transparent;background-clip:padding-box/, sel);
+  for (const of of ["ib", "btn"]) assert.doesNotMatch(rules(canvas).find((r) => r.sel === `.cbk .jos .${of}:focus-visible`).decls, /(^|;)\s*background\s*:|background-clip/, "the keyboard's fill is a colour alone");
+});
+
+const STATES = [":hover", ":active", '[aria-pressed="true"]', ":focus-visible"];
 /** The states of a command block's Wrap and Copy no top-level `.cbhd .u-ib…` rule above `floor` clips again
  *  (`missing`), and those rules (`clips`). Top level only: under `@media (hover: hover)` or `(pointer: fine)` the clip
  *  would never reach a finger, where the clear edge is drawn. */
@@ -191,7 +227,7 @@ function clipGaps(sheet, floor) {
   return { clips, missing: STATES.filter((state) => !clips.some((sel) => sel.includes(state))) };
 }
 
-test("a command block's Wrap and Copy keep their clip when pressed or hovered, above the kit's own .u-ib fills", () => {
+test("a command block's Wrap and Copy keep their clip when pressed, hovered or under the keyboard, above the kit's own .u-ib fills", () => {
   // The kit's icon-button states (unified.css): a press fills with the background shorthand, a hover with its colour alone.
   // Whatever outranks them must say the clip again, or a finger's press paints the clear edge (#41957 Review 2 R1:
   // Play's Wrap and Copy flashed 44px on an iPad while pressed).
@@ -204,7 +240,7 @@ test("a command block's Wrap and Copy keep their clip when pressed or hovered, a
 });
 
 test("the clip said again counts at the sheet's top level only: wrapped in a hover or fine-pointer @media it fails", () => {
-  const R1 = '.cbhd .u-ib:is(:hover,:active,[aria-pressed="true"]):not(:disabled){background-clip:padding-box}';
+  const R1 = '.cbhd .u-ib:is(:hover,:active,[aria-pressed="true"]):not(:disabled){background-clip:padding-box}\n.cbhd .u-ib:focus-visible:not(:disabled){background-clip:padding-box}';
   const floor = [0, 3, 0];
   assert.ok(topLevel(canvas).includes(R1), "canvas.css says R1 at its top level");
   assert.deepEqual(clipGaps(R1, floor).missing, []);

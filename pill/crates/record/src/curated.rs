@@ -29,6 +29,15 @@
 //! board post that is not deleted or a notice. Schema step 5 backfills it
 //! from every live row ([`create`]).
 //!
+//! A few documents are also made from a row besides their own, and follow
+//! that one in its own transaction too: a rule for one role is found by the
+//! role's name ([`follow_role`]), an ask's or a decision's audience is whose
+//! its thread is ([`follow_owners`]), and every document of a project is in
+//! the project's compartment ([`set_project_compartment`]). So a record
+//! this build left is in step as it is opened, and `curated_state` says so
+//! ([`in_step`]): the pass over every row ([`reconcile`]) is only made
+//! where that does not hold.
+//!
 //! `audience` says who may ever be given a document, before any project
 //! rule: `workspace` (a workspace rule or role: every caller that reads
 //! project internals), `project` (a project's: those that read its
@@ -117,9 +126,68 @@ pub(crate) fn shaped_as_built(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(shape_of(conn)? == *built)
 }
 
+/// Which build's reading of the rows the index was last brought in step by,
+/// and up to where: one row (`id` = 1), beside [`CURATED`] and no part of
+/// its shape, so a record from before it keeps what enrichments wrote.
+///
+/// - `stamp`: what derived its documents ([`stamp`]);
+/// - `schema_version`: the record's, as it was brought in step;
+/// - `last_rev`, `last_seq`: the newest event it is in step with
+///   ([`advanced`]). A build that knows nothing of this table leaves them
+///   behind with the first event it writes;
+/// - `doc_count`: how many documents [`write`] left there;
+/// - `dirty`: something could not be followed ([`mark_dirty`]), or a read
+///   or a write of the index found it damaged ([`note_damage`]).
+///
+/// Kept in the transaction of every change to what it tells of. Where it
+/// is missing, or any of it is not as the record is, nothing is known of
+/// the index and the next open checks it whole.
+const STATE: &str = "\
+CREATE TABLE IF NOT EXISTS curated_state (\
+  id INTEGER PRIMARY KEY CHECK (id = 1), stamp TEXT NOT NULL, schema_version INTEGER NOT NULL, \
+  last_rev INTEGER NOT NULL, last_seq INTEGER NOT NULL, doc_count INTEGER NOT NULL, \
+  dirty INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;";
+
+/// The version of what a row's document is made of. **Raise it with any
+/// change to what [`doc_of`], [`write`] or [`indexed_as`] derive from the
+/// same rows**, wherever the change is: in this file, in what they call
+/// (`reduce::ask::answer_line` and `noted_items`, `Owners::whose`, how
+/// `pill_proto` reads a row kept by an older build), or in what a schema
+/// step or the hub writes to those rows other than through `Ctx::put`. A
+/// build with another version than the index was brought in step by checks
+/// every document once as it opens the record, keeping what enrichments
+/// wrote; one that changes them and not this leaves the documents it did
+/// not write itself as the build before it made them.
+/// [`KINDS`] and [`BACKFILL_ROWS`] are part of the [`stamp`] as they are,
+/// and so are the words what is redacted is told by
+/// ([`crate::redact::fingerprint`]), which has a version of its own for
+/// the rest ([`crate::redact::RULES_VERSION`]).
+///
+/// Version 2: an ask is found by every gate it is for, and a shared
+/// assistant note says who wrote it (`answered_by`).
+const DERIVATION_VERSION: u32 = 2;
+
+/// What this build derives documents by, as `curated_state` keeps it.
+fn stamp() -> String {
+    let rows: Vec<String> = BACKFILL_ROWS.iter().map(|(kind, cond)| format!("{}({cond})", kind.as_str())).collect();
+    format!("derived={DERIVATION_VERSION};redacted={}-{:016x};kinds={};rows={}", crate::redact::RULES_VERSION, crate::redact::fingerprint(), KINDS.join(","), rows.join(","))
+}
+
 /// The tables of the curated tier, dropped: step 5 makes them again from
 /// nothing, whatever a build before it left.
 const DROP_CURATED: &str = "DROP TABLE IF EXISTS curated_fts; DROP TABLE IF EXISTS curated_doc;";
+
+/// The tables FTS5 keeps `curated_fts` in beside its words
+/// (`curated_fts_content`), empty as it makes them, where any is gone or
+/// has lost its first rows. FTS5 takes up no index without them, not even to
+/// make it again or drop it. Only where `curated_fts` is there.
+const FTS_TABLES: &str = "\
+CREATE TABLE IF NOT EXISTS curated_fts_data (id INTEGER PRIMARY KEY, block BLOB);\
+CREATE TABLE IF NOT EXISTS curated_fts_idx (segid, term, pgno, PRIMARY KEY (segid, term)) WITHOUT ROWID;\
+CREATE TABLE IF NOT EXISTS curated_fts_docsize (id INTEGER PRIMARY KEY, sz BLOB);\
+CREATE TABLE IF NOT EXISTS curated_fts_config (k PRIMARY KEY, v) WITHOUT ROWID;\
+INSERT OR IGNORE INTO curated_fts_data (id, block) VALUES (1, x''), (10, x'00000000000000');\
+INSERT OR IGNORE INTO curated_fts_config (k, v) VALUES ('version', 4);";
 
 /// BM25 over `curated_fts`: a title, a heading or an alias says what a
 /// document is about more than a word in passing in its body.
@@ -623,7 +691,192 @@ struct Had {
     alias: String,
 }
 
-/// Writes (or takes out) one row's document, in the caller's transaction.
+/// Runs `sql` over `curated_state`, where the record has it: a table made
+/// by hand (a test's), or a step on a record from before it, has none, and
+/// is checked whole when it is next opened.
+fn state_write(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<()> {
+    match conn.prepare_cached(sql) {
+        Ok(mut stmt) => stmt.execute(params).map(|_| ()),
+        Err(err) => {
+            let made: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'curated_state')", [], |row| row.get(0))?;
+            if made {
+                Err(err)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Events were written at `rev`, numbered `first` to `last`, with every
+/// document they changed already written: the index is in step up to them.
+/// Only from the revision and the event right before them, so where another
+/// build wrote in between, what it wrote is never taken as followed.
+pub(crate) fn advanced(conn: &Connection, rev: Revision, first: u64, last: u64) -> R<()> {
+    let (rev, first, last) = (rev.0 as i64, first as i64, last as i64);
+    Ok(state_write(
+        conn,
+        "UPDATE curated_state SET last_rev = ?1, last_seq = ?2 WHERE id = 1 AND last_rev = ?1 - 1 AND last_seq = ?3 - 1",
+        params![rev, last, first],
+    )?)
+}
+
+/// Something the index follows could not be read: the next open checks
+/// every document.
+fn mark_dirty(conn: &Connection) -> R<()> {
+    Ok(state_write(conn, "UPDATE curated_state SET dirty = 1 WHERE id = 1", [])?)
+}
+
+/// Whether an error says the index may be damaged, so it would fail the
+/// same way until it is put right: SQLite finds a table of it malformed (a
+/// row of its words gone: `fts5: missing row`), one of the tables FTS5
+/// keeps it in is not there, or FTS5 fails with no word of why. Never what
+/// says something of this moment alone (busy, locked, a full disk, a read
+/// cut short), nor a refusal, which is no error of SQLite's. A malformed
+/// table is not named, so from a change it may be any of the record's.
+pub(crate) fn damaged(err: &rusqlite::Error) -> bool {
+    use rusqlite::ffi::{SQLITE_CORRUPT, SQLITE_ERROR};
+    match err.sqlite_error().map(|e| e.extended_code & 0xff) {
+        Some(SQLITE_CORRUPT) => true,
+        Some(SQLITE_ERROR) => {
+            let said = err.to_string();
+            said.contains("curated_") || said.contains("SQL logic error")
+        }
+        _ => false,
+    }
+}
+
+/// A read or a write of the index failed with `err`, and what it did is
+/// rolled back: where that says the index may be damaged ([`damaged`]), the
+/// next open is told to put it right ([`mend`]). Nothing else would: the
+/// change that failed left no trace, and an open looks at no document
+/// between the first and the last ([`in_step`]). Best effort, in a write of
+/// its own: where it cannot be said now, the next failure says it.
+///
+/// A `reader`'s connection may not write, and may be inside a read of an
+/// older state, so it is said on one opened for it, which waits a second at
+/// most for the writer and never folds the log back.
+pub(crate) fn note_damage(conn: &Connection, reader: bool, err: &rusqlite::Error) {
+    if !damaged(err) {
+        return;
+    }
+    const MARK: &str = "UPDATE curated_state SET dirty = 1 WHERE id = 1 AND dirty = 0";
+    let on_its_own = || -> rusqlite::Result<usize> {
+        use rusqlite::{config::DbConfig, OpenFlags};
+        let known: bool = conn.query_row("SELECT dirty != 0 FROM curated_state WHERE id = 1", [], |row| row.get(0))?;
+        let Some(path) = conn.path().filter(|path| !known && !path.is_empty()) else { return Ok(0) };
+        let writer = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        writer.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        writer.execute_batch("PRAGMA busy_timeout = 1000; PRAGMA wal_autocheckpoint = 0;")?;
+        writer.execute(MARK, [])
+    };
+    let marked = if reader { on_its_own() } else { conn.execute(MARK, []) };
+    if marked.is_ok_and(|rows| rows > 0) {
+        eprintln!("pill-record: warning: SQLite found damage in the record ({err}): Memory's curated index is checked, and made again where it can be, the next time the record is opened");
+    }
+}
+
+/// `curated_state` made where the record has none, or one of another
+/// shape: before the index is filled or checked whole, so no document
+/// written has to look for it.
+pub(crate) fn make_state(conn: &Connection) -> rusqlite::Result<()> {
+    if state_shaped(conn)? {
+        return Ok(());
+    }
+    conn.execute_batch(&format!("DROP TABLE IF EXISTS curated_state; {STATE}"))
+}
+
+/// The index was just made, or checked whole ([`create`], [`reconcile`]):
+/// `curated_state` ([`make_state`]) says so, in the same transaction. Still
+/// `dirty` where what a search finds documents by was in doubt and is not
+/// `mended`: the next open tries again.
+pub(crate) fn mark_in_step(conn: &Connection, mended: bool) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO curated_state (id, stamp, schema_version, last_rev, last_seq, doc_count, dirty) \
+         VALUES (1, ?1, ?2, (SELECT COALESCE(MAX(rev), 0) FROM events), (SELECT COALESCE(MAX(seq), 0) FROM events), (SELECT count(*) FROM curated_doc), ?3)",
+        params![stamp(), crate::migrate::CURRENT_SCHEMA_VERSION, !mended],
+    )?;
+    Ok(())
+}
+
+/// Whether `curated_state` is there as this build makes it.
+fn state_shaped(conn: &Connection) -> rusqlite::Result<bool> {
+    let sql: Option<Option<String>> = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'curated_state'", [], |row| row.get(0)).optional()?;
+    // SQLite keeps a table's words as given, but for `IF NOT EXISTS`.
+    let made = STATE.replacen("IF NOT EXISTS ", "", 1);
+    Ok(sql.flatten().is_some_and(|sql| sql == made.trim_end_matches(';')))
+}
+
+/// Whether the index is in step with every row already, so opening the
+/// record need not check it: this build (or one that derives the same)
+/// brought it in step, it has followed every event since, and it holds as
+/// many documents as were left there. Read in one statement, so of one
+/// state of the record, and from the ends of indexes and one count, never
+/// a row. A trigger on its tables, which nothing here makes, means its
+/// writes may not have done what they say.
+///
+/// Then the words of its first and last documents are read
+/// ([`ends_held`]): a table of `curated_fts` gone or emptied is told by
+/// that, as an error or as nothing there. A document damaged between them
+/// is told by whatever next reads it ([`note_damage`]).
+///
+/// Its tables are the caller's to have checked ([`shaped_as_built`]).
+pub(crate) fn in_step(conn: &Connection) -> rusqlite::Result<bool> {
+    if !state_shaped(conn)? {
+        return Ok(false);
+    }
+    let holds: Option<bool> = conn
+        .query_row(
+            "SELECT stamp = ?1 AND schema_version = ?2 AND dirty = 0 \
+               AND last_rev = (SELECT COALESCE(MAX(rev), 0) FROM events) \
+               AND last_seq = (SELECT COALESCE(MAX(seq), 0) FROM events) \
+               AND doc_count = (SELECT count(*) FROM curated_doc) \
+               AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND tbl_name IN ('curated_doc', 'curated_fts')) \
+             FROM curated_state WHERE id = 1",
+            params![stamp(), crate::migrate::CURRENT_SCHEMA_VERSION],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(holds.unwrap_or(false) && ends_held(conn)?)
+}
+
+/// Whether `curated_fts` holds the words of the first and the last
+/// document there are: two rows read by their number, whatever the size of
+/// the index.
+fn ends_held(conn: &Connection) -> rusqlite::Result<bool> {
+    let ends: [Option<i64>; 2] = conn.query_row("SELECT (SELECT min(fts) FROM curated_doc), (SELECT max(fts) FROM curated_doc)", [], |row| Ok([row.get(0)?, row.get(1)?]))?;
+    let mut words = conn.prepare("SELECT length(body) FROM curated_fts WHERE rowid = ?1")?;
+    for fts in ends.into_iter().flatten() {
+        let held: Option<Option<i64>> = words.query_row([fts], |row| row.get(0)).optional()?;
+        if held.flatten().is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether what a search finds documents by is in doubt: the index is said
+/// to be `dirty`, or an end of it is not there. An error of a lasting kind
+/// says so as well.
+pub(crate) fn doubted(conn: &Connection) -> rusqlite::Result<bool> {
+    let dirty: Option<bool> = if state_shaped(conn)? { conn.query_row("SELECT dirty != 0 FROM curated_state WHERE id = 1", [], |row| row.get(0)).optional()? } else { None };
+    Ok(dirty == Some(true) || !ends_held(conn)?)
+}
+
+/// What a search finds documents by made again from the words `curated_fts`
+/// keeps, where it is in doubt ([`doubted`]). Before [`reconcile`], which
+/// compares words alone: an index whose words all read, and whose own index
+/// of them is damaged, would pass it and fail every search after. No word,
+/// name or enrichment is lost by it. In a transaction of its own, rolled
+/// back whole where it fails (`crate::schema::ensure_curated`).
+pub(crate) fn mend(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(FTS_TABLES)?;
+    conn.execute("INSERT INTO curated_fts (curated_fts) VALUES ('rebuild')", [])?;
+    Ok(())
+}
+
+/// Writes (or takes out) one row's document, in the caller's transaction,
+/// with the count `curated_state` keeps of them.
 /// A document whose words did not change keeps when it was said where its
 /// row has no time of its own (a role, an outcome without a statement),
 /// and what its enrichment gave it: its aliases and the newer document
@@ -703,6 +956,7 @@ fn write(around: &mut Around<'_>, kind: &'static str, row_id: &str, doc: Option<
         // Gone, or no longer searched: nothing is superseded by it now.
         if had.is_some() {
             conn.prepare_cached("UPDATE curated_doc SET superseded_by = NULL WHERE superseded_by = ?1")?.execute([&doc_id])?;
+            state_write(conn, "UPDATE curated_state SET doc_count = doc_count - 1 WHERE id = 1", [])?;
         }
         return Ok(());
     };
@@ -719,6 +973,9 @@ fn write(around: &mut Around<'_>, kind: &'static str, row_id: &str, doc: Option<
     let alias = join_alias(&doc.alias, &prior, &enriched);
     conn.prepare_cached("INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (?1, ?2, ?3, ?4, ?5)")?
         .execute(params![fts, if kind == "rule" { String::new() } else { doc.title.clone() }, doc.heading, doc.body, alias])?;
+    if had.is_none() {
+        state_write(conn, "UPDATE curated_state SET doc_count = doc_count + 1 WHERE id = 1", [])?;
+    }
     Ok(())
 }
 
@@ -727,13 +984,109 @@ pub(crate) fn on_put(conn: &Connection, kind: RowKind, row_id: &str, body: &str,
     let Some(name) = kind_of(kind) else { return Ok(()) };
     let around = &mut Around::new(conn);
     let doc = doc_of(around, kind, body)?;
-    write(around, name, row_id, doc, now)
+    write(around, name, row_id, doc, now)?;
+    if kind == RowKind::Role {
+        follow_role(conn, row_id)?;
+    }
+    Ok(())
 }
 
 /// A row was removed: its document goes.
 pub(crate) fn on_remove(conn: &Connection, kind: RowKind, row_id: &str) -> R<()> {
     let Some(name) = kind_of(kind) else { return Ok(()) };
-    write(&mut Around::new(conn), name, row_id, None, 0)
+    write(&mut Around::new(conn), name, row_id, None, 0)?;
+    if kind == RowKind::Role {
+        follow_role(conn, row_id)?;
+    }
+    Ok(())
+}
+
+/// A role was written or removed: each rule in force for it alone is found
+/// by its name now (none, once it is removed). One indexed whose row is no
+/// longer in force, or does not read, is taken out, as a check of the whole
+/// index would.
+fn follow_role(conn: &Connection, role: &str) -> R<()> {
+    let rules: Vec<String> = conn
+        .prepare_cached("SELECT row_id FROM curated_doc WHERE doc_id > 'rule:' AND doc_id < 'rule;' AND role_id = ?1")?
+        .query_map([role], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let around = &mut Around::new(conn);
+    for id in rules {
+        let row: Option<(i64, String)> = conn
+            .prepare_cached("SELECT rev, body FROM r_rule WHERE id = ?1 AND gone = 0")?
+            .query_row([&id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let brought = match row {
+            Some((rev, body)) => bring(around, RowKind::Rule, "rule", &id, rev, &body),
+            None => Ok(false),
+        };
+        match brought {
+            Ok(true) => {}
+            Ok(false) => write(around, "rule", &id, None, 0)?,
+            Err(crate::ctx::Stop::Sql(err)) => return Err(err.into()),
+            // The role's own row does not read: never a reason to refuse
+            // the change that wrote it.
+            Err(_) => mark_dirty(conn)?,
+        }
+    }
+    Ok(())
+}
+
+/// What tells whose a thread is changed ([`crate::reduce::assistant::told_otherwise`]):
+/// the row of one of `threads`, a routine's, or which thread is the owner's
+/// assistant's. Each answered ask and decision of those threads, and of
+/// every thread outside any project (the only ones told by a parent, a
+/// routine or anything else than their own row), is for whom it is now.
+/// Only that is written: its words, its enrichment and the edges into it
+/// stay, as a check of the whole index would leave them.
+pub(crate) fn follow_owners(conn: &Connection, threads: &[String]) -> R<()> {
+    type Told = (String, String, Option<String>, String, Option<String>);
+    let mut docs: Vec<Told> = Vec::new();
+    // By the ends of the document ids of a kind: the posts of a board,
+    // most of the index, are never read.
+    for (from, to) in [("ask:", "ask;"), ("decision:", "decision;")] {
+        let rows = conn
+            .prepare_cached(
+                "SELECT doc_id, thread_id, project_id, audience, contact_id FROM curated_doc \
+                 WHERE doc_id > ?1 AND doc_id < ?2 AND (thread_id IN (SELECT id FROM r_thread WHERE project IS NULL) OR thread_id IN (SELECT value FROM json_each(?3)))",
+            )?
+            .query_map(params![from, to, serde_json::to_string(threads)?], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?
+            .collect::<Result<Vec<Told>, _>>()?;
+        docs.extend(rows);
+    }
+    let around = &mut Around::new(conn);
+    for (doc_id, thread, project, audience, contact) in docs {
+        let (Ok(thread), Ok(project)) = (ThreadId::parse(&thread), project.as_deref().map(ProjectId::parse).transpose()) else { continue };
+        match around.audience(Some(&thread), project.as_ref()) {
+            Ok((now, who)) if now == audience && who == contact => {}
+            Ok((now, who)) => {
+                conn.prepare_cached("UPDATE curated_doc SET audience = ?2, contact_id = ?3 WHERE doc_id = ?1")?.execute(params![doc_id, now, who])?;
+            }
+            Err(crate::ctx::Stop::Sql(err)) => return Err(err.into()),
+            // A row on the way up does not read, so whose it is cannot be
+            // told: out of the index, as a check of it whole leaves one,
+            // and looked at again at the next open. Never a reason to
+            // refuse the change in hand.
+            Err(_) => {
+                if let Some((kind, id)) = doc_id.split_once(':') {
+                    if let Some(kind) = KINDS.iter().copied().find(|k| *k == kind) {
+                        write(around, kind, id, None, 0)?;
+                    }
+                }
+                mark_dirty(conn)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A project moved to `compartment` (none: to none): so did every document
+/// of it. Only that is written: no word, name it went by, enrichment or
+/// edge of any.
+pub(crate) fn set_project_compartment(conn: &Connection, project: &ProjectId, compartment: Option<&CompartmentId>) -> R<()> {
+    conn.prepare_cached("UPDATE curated_doc SET compartment_id = ?2 WHERE project_id = ?1 AND compartment_id IS NOT ?2")?
+        .execute(params![project.as_str(), compartment.map(|c| c.as_str())])?;
+    Ok(())
 }
 
 /// When a row was last changed, where the record still has the event: for
@@ -748,20 +1101,16 @@ fn changed_at(conn: &Connection, rev: i64) -> rusqlite::Result<Option<Millis>> {
 pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
     // Made again from nothing, inside the step's transaction: never a
     // half-filled or older shape trusted as done.
+    let there: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'curated_fts')", [], |row| row.get(0))?;
+    if there {
+        conn.execute_batch(FTS_TABLES)?;
+    }
     conn.execute_batch(DROP_CURATED)?;
     conn.execute_batch(CURATED)?;
     let around = &mut Around::new(conn);
-    for (kind, cond) in [
-        (RowKind::Rule, "state = 'active'"),
-        (RowKind::Role, "1"),
-        (RowKind::Ask, "state = 'answered'"),
-        (RowKind::WikiPage, "archived = 0"),
-        (RowKind::Outcome, "1"),
-        (RowKind::BoardPost, "1"),
-        (RowKind::Decision, "status != 'retracted'"),
-        (RowKind::AssistantNote, "1"),
-    ] {
-        let name = crate::schema::table(kind);
+    for (row_kind, cond) in BACKFILL_ROWS {
+        let Some(kind) = kind_of(*row_kind) else { continue };
+        let name = crate::schema::table(*row_kind);
         // A kind whose table a later step makes (decisions, step 13) has
         // nothing to backfill yet when step 5 runs on an older record.
         let made: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [name], |row| row.get(0))?;
@@ -774,7 +1123,7 @@ pub(crate) fn create(conn: &Connection) -> rusqlite::Result<()> {
             .collect::<Result<_, _>>()?;
         for (id, rev, body) in rows {
             let at = changed_at(conn, rev)?.unwrap_or(0);
-            let done = doc_of(around, kind, &body).and_then(|doc| write(around, kind_of(kind).unwrap_or("rule"), &id, doc, at));
+            let done = doc_of(around, *row_kind, &body).and_then(|doc| write(around, kind, &id, doc, at));
             // A failure of SQLite fails the step; a row that does not read
             // is left out.
             if let Err(crate::ctx::Stop::Sql(err)) = done {
@@ -1057,6 +1406,21 @@ fn hit_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<CuratedHit> {
     })
 }
 
+/// [`hit_of`] a document its words found, or its id. Where its words are
+/// gone from the index that is damaged, and said to be as FTS5 says it of a
+/// row it matched ([`damaged`]): never a read that leaves the document out
+/// unsaid.
+fn hit_with_words(row: &rusqlite::Row<'_>) -> rusqlite::Result<CuratedHit> {
+    use rusqlite::{ffi, types::ValueRef};
+    // Its heading, body and alias, as `hit_columns` gives them.
+    for column in 8..=10 {
+        if row.get_ref(column)? != ValueRef::Null {
+            return hit_of(row);
+        }
+    }
+    Err(rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT_VTAB), Some("curated_fts: a document found has none of its words".into())))
+}
+
 /// The documents a search's words find, best first, as `hits(fts, score)`:
 /// those of the kinds in `?2`, said within `[?3, ?4)`, that the caller may
 /// be given ([`reach_cond`]), at most `?11`. Two that score the same are in
@@ -1074,11 +1438,13 @@ fn hits_sql() -> String {
     )
 }
 
-/// What [`search`] reads.
+/// What [`search`] reads. A document found whose words are gone is still
+/// given, with none ([`hit_with_words`]): FTS5 says a row it matched is
+/// missing, but of one asked for by its rowid only that there is none.
 fn search_sql() -> String {
     format!(
         "WITH {hits} SELECT {columns} \
-         FROM hits h CROSS JOIN curated_doc d ON d.fts = h.fts CROSS JOIN curated_fts f ON f.rowid = h.fts \
+         FROM hits h CROSS JOIN curated_doc d ON d.fts = h.fts LEFT JOIN curated_fts f ON f.rowid = h.fts \
          LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
          ORDER BY h.score, h.fts",
         hits = hits_sql(),
@@ -1110,7 +1476,7 @@ pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], 
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(
         params![query, kinds, after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled],
-        hit_of,
+        hit_with_words,
     )?;
     let mut out = Vec::new();
     let mut caller = None;
@@ -1143,7 +1509,8 @@ pub fn is_doc_id(id: &str) -> bool {
 /// each only where `reach` lets it in: held in SQL exactly as [`search`]
 /// holds what it finds, so an id named by anything outside the record (a
 /// model's answer) never reads a document the caller could not have found.
-/// In the order named; one not there, or out of reach, left out unsaid.
+/// In the order named; one not there, or out of reach, left out unsaid; one
+/// there whose words are gone, an error ([`hit_with_words`]).
 pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>) -> R<Vec<CuratedHit>> {
     let mut wanted: Vec<&str> = Vec::new();
     for id in ids.iter().map(|id| id.trim()).filter(|id| is_doc_id(id)) {
@@ -1160,7 +1527,7 @@ pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String]
     let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
     let sql = format!(
         "SELECT {columns}, d.doc_id \
-         FROM curated_doc d JOIN curated_fts f ON f.rowid = d.fts \
+         FROM curated_doc d LEFT JOIN curated_fts f ON f.rowid = d.fts \
          LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
          WHERE d.doc_id IN (SELECT value FROM json_each(?1)) \
            AND d.kind IN (SELECT value FROM json_each(?2)) \
@@ -1188,7 +1555,7 @@ pub(crate) fn get_by_ids(conn: &Connection, reach: &CuratedReach, ids: &[String]
             BY_IDS_MOST as i64,
             p.owner, p.circle, p.walled
         ],
-        |row| Ok((row.get::<_, String>(17)?, hit_of(row)?)),
+        |row| Ok((row.get::<_, String>(17)?, hit_with_words(row)?)),
     )?;
     let mut found: Vec<(String, CuratedHit)> = Vec::new();
     let mut caller = None;
@@ -2121,25 +2488,15 @@ pub(crate) fn reconcile(conn: &Connection) -> rusqlite::Result<()> {
         let rows: Vec<(String, i64, String)> =
             conn.prepare(&format!("SELECT id, rev, body FROM {name} WHERE gone = 0 AND ({cond})"))?.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect::<Result<_, _>>()?;
         for (id, rev, body) in rows {
-            let doc = match doc_of(around, *row_kind, &body) {
-                Ok(Some(doc)) => doc,
+            match bring(around, *row_kind, kind, &id, rev, &body) {
+                Ok(true) => {
+                    kept.insert(format!("{kind}:{id}"));
+                }
                 // Not a document (or a row that does not read as its
                 // kind): left out, as step 5 leaves it.
-                Ok(None) => continue,
-                Err(crate::ctx::Stop::Sql(err)) => return Err(err),
-                Err(_) => continue,
-            };
-            let doc_id = format!("{kind}:{id}");
-            kept.insert(doc_id.clone());
-            match indexed_as(around, &doc_id, &doc) {
-                Ok(true) => continue,
                 Ok(false) => {}
                 Err(crate::ctx::Stop::Sql(err)) => return Err(err),
                 Err(_) => {}
-            }
-            let at = changed_at(conn, rev)?.unwrap_or(0);
-            if let Err(crate::ctx::Stop::Sql(err)) = write(around, kind, &id, Some(doc), at) {
-                return Err(err);
             }
         }
     }
@@ -2154,6 +2511,30 @@ pub(crate) fn reconcile(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     Ok(())
+}
+
+/// One live row's document written where it differs from what the index
+/// holds, as a write of the row would leave it: whether the row is one the
+/// index holds. A document that cannot be written for a row besides its own
+/// that does not read (its project's) stays as it was, and the next open is
+/// told to look again (a check of the whole index, which has looked, says
+/// after that it is in step).
+fn bring(around: &mut Around<'_>, row_kind: RowKind, kind: &'static str, id: &str, rev: i64, body: &str) -> R<bool> {
+    let Some(doc) = doc_of(around, row_kind, body)? else { return Ok(false) };
+    let put = match indexed_as(around, &format!("{kind}:{id}"), &doc) {
+        Ok(true) => return Ok(true),
+        Err(crate::ctx::Stop::Sql(err)) => return Err(err.into()),
+        Ok(false) | Err(_) => {
+            let at = changed_at(around.conn, rev)?.unwrap_or(0);
+            write(around, kind, id, Some(doc), at)
+        }
+    };
+    match put {
+        Ok(()) => {}
+        Err(crate::ctx::Stop::Sql(err)) => return Err(err.into()),
+        Err(_) => mark_dirty(around.conn)?,
+    }
+    Ok(true)
 }
 
 /// Whether the index holds `doc` already as a write of it would leave it
@@ -2311,6 +2692,176 @@ mod tests {
             reconcile(conn).unwrap();
             assert_eq!(doc_count(conn).unwrap(), POSTS as u64, "{pass}");
             assert_eq!(reads(conn), projects.len() as i32, "{pass}: one read a project, not one a document");
+        }
+    }
+
+    /// What a row of each kind is indexed as, word for word, at the version
+    /// that says so: a record's documents are only made again from its rows
+    /// where that moves. Where this fails, a change reads the rows
+    /// otherwise: raise [`DERIVATION_VERSION`] (or, where what is redacted
+    /// changed, [`crate::redact::RULES_VERSION`]) with it, then put here
+    /// what it makes now.
+    #[test]
+    fn what_a_row_is_indexed_as_changes_only_with_its_version() {
+        const MADE_AT: (u32, u32) = (2, 2);
+        const MADE: &[&str] = &[
+            "rule|project|-|-|Count at dawn|at=5|by=-||Count at dawn. Never at dusk.|",
+            "role|workspace|-|-|Ruff counter|at=9|by=-||Hand every tally here.|",
+            "ask|member|-|-|Which hide?|at=7|by=owner|Which hide, north or south?|About the hide.\\nWhich hide, north or south?: “The north one” (answered by the owner)\\nNote with the answer: Mind the gate|hide.pick, hide.paint",
+            "wiki|project|-|plover/roost|Plover roost|at=6|by=-|Plover\\nCounting|# Plover\\n## Counting\\npassword: [redacted], key [redacted token], card ****1111\\nlogin: root / [redacted]|plover/roost The roost count",
+            "outcome|project|-|-|Survey published|at=4|by=-||Every hide counted.|outcome open",
+            "board|project|-|surveys/plover|Moved to Thursday|at=3|by=-|surveys/plover|Moved to Thursday\\nBring a scope.|kind=note",
+            "decision|project|decision:dec_01M9KZ0000000000000000000B|-|Hide|at=2|by=agent||Count from the north hide (decided by an agent)\\nWhy: The wind\\nSuperseded by dec_01M9KZ0000000000000000000B|decision superseded agent",
+            "assistant_note|owner|-|trusted_circle|Walk Sunday|at=1|by=ctc_01M9KZ0000000000000000000C||Walk at the hide.|assistant note trusted circle active",
+        ];
+        let project = "prj_01M9KZ0000000000000000000P";
+        let member = "mem_01M9KZ0000000000000000000M";
+        let revs = |mut row: serde_json::Value| {
+            row["rev"] = 1.into();
+            row["created_rev"] = 1.into();
+            row.to_string()
+        };
+        let rows = [
+            (RowKind::Rule, revs(serde_json::json!({ "id": "rul_01M9KZ0000000000000000000A", "scope": { "kind": "project", "project": project }, "text": "Count at dawn. Never at dusk.", "origin": { "member": member, "words": "x", "at": 5 }, "state": "active", "kind": { "kind": "way" } }))),
+            (RowKind::Role, revs(serde_json::json!({ "id": "rol_01M9KZ0000000000000000000A", "scope": { "kind": "workspace" }, "name": "Ruff counter", "text": "Hand every tally here." }))),
+            (RowKind::Ask, revs(serde_json::json!({
+                "id": "ask_01M9KZ0000000000000000000A", "title": "Which hide?", "state": "answered", "gate": "hide.pick", "gates": ["hide.pick", "hide.paint"], "raised": { "by": { "kind": "hub" }, "at": 1 }, "brief": { "context": "About the hide." },
+                "parts": [{ "id": "p1", "spec": { "kind": "text", "question": "Which hide, north or south?" }, "answer": { "value": { "kind": "text", "text": "The north one" }, "note": "Mind the gate", "by": member, "at": 7, "through": "web" } }],
+            }))),
+            (RowKind::WikiPage, revs(serde_json::json!({
+                "id": "wk_01M9KZ0000000000000000000A", "project": project, "slug": "plover/roost", "title": "Plover roost", "summary": "The roost count", "version": 1, "created_at": 1, "updated_at": 6, "verified_at": 1, "updated_by": { "kind": "hub" },
+                "body": "# Plover\n## Counting\npassword: hunter22, key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv, card 4111 1111 1111 1111\nlogin: root / Kestrel77!",
+            }))),
+            (RowKind::Outcome, revs(serde_json::json!({ "id": "out_01M9KZ0000000000000000000A", "project": project, "title": "Survey published", "rank": "000001", "state": "open", "statement": { "text": "Every hide counted.", "by": { "kind": "hub" }, "at": 4 } }))),
+            (RowKind::BoardPost, revs(serde_json::json!({ "id": "bpo_01M9KZ0000000000000000000A", "seq": 1, "channel": "bch_01M97JDN156SG6Y6BCW7BDJDYG", "project": project, "path": "surveys/plover", "by": { "kind": "hub" }, "body": "Moved to Thursday\nBring a scope.", "labels": { "kind": "note" }, "at": 3 }))),
+            (RowKind::Decision, revs(serde_json::json!({ "id": "dec_01M9KZ0000000000000000000A", "project": project, "title": "Hide", "statement": "Count from the north hide", "rationale": "The wind", "status": "superseded", "superseded_by": "dec_01M9KZ0000000000000000000B", "decided_by": "agent", "at": 2, "updated_at": 2 }))),
+            (RowKind::AssistantNote, revs(serde_json::json!({ "id": "ano_01M9KZ0000000000000000000A", "scope": "trusted_circle", "author_contact_id": "ctc_01M9KZ0000000000000000000C", "title": "Walk Sunday", "body": "Walk at the hide.", "status": "active", "at": 1, "updated_at": 1 }))),
+        ];
+        let conn = &Connection::open_in_memory().unwrap();
+        crate::schema::create(conn).unwrap();
+        let mut made = Vec::new();
+        for (kind, body) in &rows {
+            let name = kind_of(*kind).unwrap();
+            assert!(doc_of(&mut Around::new(conn), *kind, body).unwrap().is_some(), "the {name} reads, and is indexed: {body}");
+            on_put(conn, *kind, name, body, 9).unwrap();
+            let line: String = conn
+                .query_row(
+                    "SELECT concat_ws('|', d.kind, d.audience, COALESCE(d.superseded_by, '-'), COALESCE(d.path, '-'), d.title, 'at=' || d.at, 'by=' || COALESCE(d.answered_by, '-'), f.heading, f.body, f.alias) \
+                     FROM curated_doc d JOIN curated_fts f ON f.rowid = d.fts WHERE d.doc_id = ?1",
+                    [format!("{name}:{name}")],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            made.push(line.replace('\n', "\\n"));
+        }
+        assert_eq!(rows.iter().map(|(kind, _)| kind_of(*kind).unwrap()).collect::<std::collections::BTreeSet<_>>(), KINDS.iter().copied().collect(), "a row of every kind");
+        assert_eq!((made.iter().map(String::as_str).collect::<Vec<_>>(), (DERIVATION_VERSION, crate::redact::RULES_VERSION)), (MADE.to_vec(), MADE_AT), "raise the version with what it makes");
+    }
+
+    /// Only an error that says the index itself is damaged is kept for the
+    /// next open: never one of the moment, nor another table's.
+    #[test]
+    fn an_error_of_the_moment_never_says_the_index_is_damaged() {
+        use rusqlite::ffi;
+        let error = |code: i32, said: &str| rusqlite::Error::SqliteFailure(ffi::Error::new(code), Some(said.to_owned()));
+        for (code, said) in [
+            (ffi::SQLITE_CORRUPT_VTAB, "fts5: missing row 2 from content table 'main'.'curated_fts_content'"),
+            (ffi::SQLITE_CORRUPT, "database disk image is malformed"),
+            (ffi::SQLITE_ERROR, "no such table: main.curated_fts_content"),
+            (ffi::SQLITE_ERROR, "vtable constructor failed: curated_fts"),
+            (ffi::SQLITE_ERROR, "SQL logic error"),
+        ] {
+            assert!(damaged(&error(code, said)), "{said}");
+        }
+        for (code, said) in [
+            (ffi::SQLITE_BUSY, "database is locked"),
+            (ffi::SQLITE_LOCKED, "database table is locked: curated_doc"),
+            (ffi::SQLITE_FULL, "database or disk is full"),
+            (ffi::SQLITE_IOERR, "disk I/O error"),
+            (ffi::SQLITE_INTERRUPT, "interrupted"),
+            (ffi::SQLITE_NOMEM, "out of memory"),
+            (ffi::SQLITE_READONLY, "attempt to write a readonly database"),
+            (ffi::SQLITE_CONSTRAINT, "UNIQUE constraint failed: curated_doc.doc_id"),
+            (ffi::SQLITE_ERROR, "no such column: gone_by"),
+        ] {
+            assert!(!damaged(&error(code, said)), "{said}");
+        }
+        assert!(!damaged(&rusqlite::Error::QueryReturnedNoRows));
+    }
+
+    /// A role renamed where a rule for it cannot be followed: one whose
+    /// project's row does not read stays as it was and the next open is told
+    /// to look again; one that is in force no more is taken out.
+    #[test]
+    fn a_rule_that_cannot_follow_its_role_is_looked_at_again() {
+        const PROJECT: &str = "prj_01M9KZ0000000000000000000P";
+        const ROLE: &str = "rol_01M9KZ0000000000000000000A";
+        const RULE: &str = "rul_01M9KZ0000000000000000000A";
+        let role = |name: &str| serde_json::json!({ "id": ROLE, "scope": { "kind": "workspace" }, "name": name, "text": "Hand every tally here.", "rev": 1, "created_rev": 1 }).to_string();
+        let rule = |state: &str| {
+            serde_json::json!({ "id": RULE, "scope": { "kind": "project", "project": PROJECT }, "role": ROLE, "text": "Count at dawn", "origin": { "member": "mem_01M9KZ0000000000000000000M", "words": "x", "at": 5 }, "state": state, "kind": { "kind": "way" }, "rev": 1, "created_rev": 1 }).to_string()
+        };
+        let left = |project: Option<&str>, state: &str| -> (Option<String>, i64) {
+            let conn = &Connection::open_in_memory().unwrap();
+            crate::schema::create(conn).unwrap();
+            let put = |sql: &str, id: &str, body: &str| conn.execute(sql, params![id, body]).unwrap();
+            put("INSERT INTO r_role (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", ROLE, &role("Ruff counter"));
+            put("INSERT INTO r_rule (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", RULE, &rule("active"));
+            on_put(conn, RowKind::Rule, RULE, &rule("active"), 1).unwrap();
+            let state_of = |conn: &Connection| conn.query_row("SELECT dirty FROM curated_state", [], |row| row.get::<_, i64>(0)).unwrap();
+            assert_eq!(state_of(conn), 0, "the premise");
+            if let Some(body) = project {
+                put("INSERT INTO r_project (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", PROJECT, body);
+            }
+            put("UPDATE r_rule SET body = ?2 WHERE id = ?1", RULE, &rule(state));
+            put("UPDATE r_role SET body = ?2 WHERE id = ?1", ROLE, &role("Reeve keeper"));
+            on_put(conn, RowKind::Role, ROLE, &role("Reeve keeper"), 2).unwrap();
+            let alias = conn.query_row("SELECT f.alias FROM curated_doc d JOIN curated_fts f ON f.rowid = d.fts WHERE d.doc_id = ?1", [format!("rule:{RULE}")], |row| row.get(0)).optional().unwrap();
+            (alias, state_of(conn))
+        };
+        let (followed, dirty) = left(None, "active");
+        assert!(followed.is_some_and(|alias| alias.starts_with("Reeve keeper")) && dirty == 0);
+        let (kept, dirty) = left(Some("{}"), "active");
+        assert!(kept.is_some_and(|alias| alias.starts_with("Ruff counter")) && dirty == 1, "as it was, and looked at again");
+        assert_eq!(left(None, "removed"), (None, 0), "in force no more");
+    }
+
+    /// `curated_state` follows events only from the ones right before
+    /// them, so what another build wrote in between is never covered up;
+    /// and a record without it is written to all the same.
+    #[test]
+    fn the_state_never_passes_over_an_event_it_did_not_follow() {
+        let conn = &Connection::open_in_memory().unwrap();
+        conn.execute_batch(CURATED).unwrap();
+        // None there: a document and an event are written, and nothing is
+        // said of either.
+        let rule = "{\"id\":\"rul_01M9KZ0000000000000000000A\",\"scope\":{\"kind\":\"workspace\"},\"text\":\"Count at dawn\",\"origin\":{\"member\":\"mem_01M9KZ0000000000000000000M\",\"words\":\"x\",\"at\":5},\"state\":\"active\",\"kind\":{\"kind\":\"way\"},\"rev\":1,\"created_rev\":1}";
+        on_put(conn, RowKind::Rule, "a", rule, 1).unwrap();
+        advanced(conn, Revision(1), 1, 2).unwrap();
+        mark_dirty(conn).unwrap();
+        assert_eq!(doc_count(conn).unwrap(), 1);
+        assert!(!in_step(conn).is_ok_and(|yes| yes));
+
+        crate::schema::create(conn).unwrap();
+        let said = || conn.query_row("SELECT last_rev, last_seq, doc_count FROM curated_state", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))).unwrap();
+        assert_eq!(said(), (0, 0, 0), "the rule has no row: taken out as the record is made");
+        assert!(in_step(conn).unwrap());
+        advanced(conn, Revision(1), 1, 3).unwrap();
+        assert_eq!(said(), (1, 3, 0));
+        advanced(conn, Revision(3), 4, 4).unwrap();
+        assert_eq!(said(), (1, 3, 0), "a revision was missed");
+        advanced(conn, Revision(2), 5, 5).unwrap();
+        assert_eq!(said(), (1, 3, 0), "an event was missed");
+        advanced(conn, Revision(2), 4, 4).unwrap();
+        assert_eq!(said(), (2, 4, 0));
+        assert!(!in_step(conn).unwrap(), "the record has no such events");
+        // One written, written again and taken out: counted once.
+        for (body, count) in [(Some(rule), 1), (Some(rule), 1), (None, 0), (None, 0)] {
+            match body {
+                Some(body) => on_put(conn, RowKind::Rule, "a", body, 1).unwrap(),
+                None => on_remove(conn, RowKind::Rule, "a").unwrap(),
+            }
+            assert_eq!(said().2, count);
         }
     }
 

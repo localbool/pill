@@ -902,14 +902,14 @@ mod tests {
         let mock = Arc::new(MockCommandRunner::new().installed(DCLI));
         let item = ExternalItem::new("{AAAA-1111}", "GitHub").with(|i| i.password = PASSWORD.into());
         for op in [WritebackOp::Upsert, WritebackOp::Delete] {
-            let req = PushRequest { source_id: "vs_dl".into(), op, item: item.clone(), base_revision: Some("h1:x".into()), changed: BTreeSet::from([pill_proto::vault::ItemField::Password]), secrets: secrets(Some(KEYS)), settings: BTreeMap::new() };
+            let req = PushRequest { source_id: "vs_dl".into(), op, item: item.clone(), base_revision: Some("h1:x".into()), changed: BTreeSet::from([pill_proto::vault::ItemField::Password]), urls_given: None, secrets: secrets(Some(KEYS)), settings: BTreeMap::new() };
             assert_eq!(adapter(&mock).push(&req).await.unwrap_err(), SyncError::ReadOnly);
         }
         assert!(mock.runs().is_empty());
         // Through the registry, refused before the adapter is asked.
         let mut registry = ProviderRegistry::empty();
         registry.register(Box::new(adapter(&mock)));
-        let req = PushRequest { source_id: "vs_dl".into(), op: WritebackOp::Upsert, item, base_revision: None, changed: BTreeSet::new(), secrets: secrets(None), settings: BTreeMap::new() };
+        let req = PushRequest { source_id: "vs_dl".into(), op: WritebackOp::Upsert, item, base_revision: None, changed: BTreeSet::new(), urls_given: None, secrets: secrets(None), settings: BTreeMap::new() };
         assert_eq!(registry.push(crate::SyncLocality::Hub, VaultProvider::Dashlane, &req).await.unwrap_err(), SyncError::ReadOnly);
     }
 

@@ -18,15 +18,21 @@ export const isTime = (at: number): boolean => at >= TIME_LEAST && at <= TIME_MO
 const ms = (x: number): number => (x < 1e11 ? x * 1000 : x);
 const DAY_MS = 86_400_000;
 /** What a line's points are told by: "" their hour too, where its range is short; "here" their date alone, by this device's
- *  clock; "utc" their date alone, as it is in UTC; "live" as "utc", but for the last, a moment by this device's clock. */
+ *  clock; "utc" their date alone, as it is in UTC; "live" as "utc", but for the last, a moment by this device's clock,
+ *  whose day there is never before the day of the one ahead of it. */
 export type Dated = "" | "here" | "utc" | "live";
 /** 00:00 UTC, as a plain date is: but the last date there can be, whose noon is past it (`whenAt`). */
 const isPlain = (at: number): boolean => ms(at) % DAY_MS === 0 && ms(at) < TIME_MOST;
+/** The day a point is on, counted from 1970: in UTC, and by this device's clock. */
+const dayUtc = (at: number): number => Math.floor(ms(at) / DAY_MS);
+const dayHere = (at: number): number => ((d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS)(new Date(ms(at)));
 /**
  * How a line's points are dated. All at 00:00 UTC they are plain dates ("2026-12-24", as most code reads one), and are
  * those dates in every zone: west of UTC this device's clock has each a day early. So are all before a last one at
- * another time, a day or more from the first: days, then now. Else, all at one time of day by this device's clock or by
- * UTC's (which no change of the clocks moves), to the minute, that time tells none from another, and the date alone does.
+ * another time, a day or more from the first: days, then now. Now is on this device's day, unless that is before the day
+ * ahead of it (west of UTC, in the evening): then it is a plain date too, its own in UTC, and the line keeps one calendar.
+ * Else, all at one time of day by this device's clock or by UTC's (which no change of the clocks moves), to the minute,
+ * that time tells none from another, and the date alone does.
  */
 export function datedBy(ats: readonly number[]): Dated {
   if (!ats.length || !ats.every(isTime)) return "";
@@ -36,10 +42,12 @@ export function datedBy(ats: readonly number[]): Dated {
   if (long < 3_600_000) return "";
   const one = (of: (at: number) => number) => ats.every((at) => of(at) === of(ats[0]!));
   const clock = (at: number) => ((d) => d.getHours() * 60 + d.getMinutes())(new Date(ms(at)));
-  // This device's own midnights are its dates, the last one too where the clocks change before it (London, late March).
   const own = one(clock);
-  if (long >= DAY_MS && !(own && clock(ats[0]!) === 0) && ats.slice(0, -1).every(isPlain)) return "live";
-  return own || one((at) => Math.floor(ms(at) / 60_000) % 1440) ? "here" : "";
+  const utc = one((at) => Math.floor(ms(at) / 60_000) % 1440);
+  // One time of day here and not in UTC is days by this device's clock, over a change of it: its midnights in London in
+  // late March, 20:00 in New York in early November. No last one is live there.
+  if (long >= DAY_MS && (utc || !own) && ats.slice(0, -1).every(isPlain)) return dayHere(ats.at(-1)!) < dayUtc(ats.at(-2)!) ? "utc" : "live";
+  return own || utc ? "here" : "";
 }
 /** `end`: a point named under the end of its line, where a range of days needs no hour. `dated`: how its line's points are
  *  (`datedBy`); by their date alone, no hour is said at all. A live last one says its date, and its hour with it. */

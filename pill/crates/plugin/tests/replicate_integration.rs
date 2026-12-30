@@ -71,7 +71,7 @@ fn blocked(manifest: &IntegrationManifest, argv: &[&str]) -> bool {
 fn refused_flag(manifest: &IntegrationManifest, argv: &[&str]) -> Option<String> {
     match check_blocked_flags(manifest, &strings(argv)) {
         Ok(()) => None,
-        Err(RunnerError::BlockedFlag { subcommand: None, flag }) => Some(flag),
+        Err(RunnerError::BlockedFlag { subcommand: None, flag, .. }) => Some(flag),
         Err(other) => panic!("{argv:?}: unexpected {other:?}"),
     }
 }

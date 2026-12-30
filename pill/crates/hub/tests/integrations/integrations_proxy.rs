@@ -778,13 +778,14 @@ async fn a_tool_that_works_on_files_starts_in_its_threads_folder_on_its_own_mach
 /// Fix Wave L7-A: a call from another machine is never given a folder of the
 /// thread's, which is not there: MLflow keeps its store with its profile,
 /// Bruno is told it had none, and Web Browser says why no browser started. On a
-/// hub as it ships, Web Browser's call goes as it always did, whatever its
-/// machine can hold.
+/// hub told to leave held browsers out, Web Browser's call goes as it always
+/// did, whatever its machine can hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
     let mut w = World::open_with("integrations-run-folder-elsewhere", &features, Runs::Laptop, |hub, plugins, _studio| {
         every_bundled(plugins);
+        hub.set_env("PILL_HUB_FEATURES", &format!("-{}", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE));
         hub.stop();
         hub.start_again();
     })
@@ -8190,7 +8191,7 @@ fn link_stays_the_firsts(paid: &Value, before: &Value) {
 
 /// [`link_word_unread_of_a_payment_there_is`], of Link's yes. Whose the payment
 /// is comes out only once it can be read: it is told where it stands, as the
-/// thread's whose it is, and nothing else on it moves.
+/// thread that asked, and nothing else on it moves.
 async fn link_yes_unread_of_a_payment_there_is(w: &mut World, id: &str, threads: [ThreadId; 2]) {
     let (before, _) = link_word_unread_of_a_payment_there_is(w, id, threads, &link_works_yes(id)).await;
     let paid = link_paid_as_the_firsts(w, id).await;
@@ -8382,6 +8383,60 @@ async fn the_members_check_of_a_link_request_nobody_follows_writes_over_no_other
         assert_eq!(paid["references"], json!([id, "25.00 USD", "Link account Personal", "csmrpd_card1"]), "{paid}");
     }
     link_left_alone(&mut w, "nothing is owed").await;
+}
+
+/// The thread that asked, in its own next call, once another of its project made
+/// the payment: that says where it stands, and keeps whose it is, its merchant,
+/// account and card. No later look of the hub's writes anything else there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_asking_threads_own_next_link_call_writes_over_no_other_threads_payment() {
+    let mut w = link_world("integrations-proxy-link-asker-beside").await;
+    let [first, second] = link_one_project(&mut w).await;
+    let ends = [("lsrq_650", "approved", "resolved"), ("lsrq_651", "canceled", "cancelled"), ("lsrq_652", "requires_action", "open")];
+    let mut theirs = Vec::new();
+    for (id, ..) in ends {
+        let ask = link_asked_unpaid(&mut w, id, &first).await;
+        link_left_alone(&mut w, "its watch ended at its first look").await;
+        let paid = link_paid_by_another(&mut w, id, &ask, &second).await;
+        theirs.push((ask, paid));
+    }
+    link_left_alone(&mut w, "and so did those of the other's calls").await;
+
+    w.thread = first;
+    for ((id, status, stands), (ask, before)) in ends.into_iter().zip(&theirs) {
+        let told = link_call(&mut w, "retrieve", id, link_firsts_word(id, status)).await;
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (ask, &before["id"]), "{told}");
+        let after = link_row(&mut w, "outward_action", &before["id"]);
+        link_stays_the_firsts(&after, before);
+        assert_eq!((&after["status"], &after["summary"]), (&json!(stands), &json!(format!("Stripe Link spend request {}, 25.00 USD, Another Shop", status.replace('_', " ")))), "{after}");
+        assert_eq!(link_payments(&mut w, id).len(), 1, "{id}: one payment");
+    }
+    link_left_alone(&mut w, "nothing is owed").await;
+}
+
+/// The same of a request the member denied, Link not saying what came of it, and
+/// then the thread's own cancel: the other's payment is told that it ended, and
+/// nothing else, and so the ask is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_asking_threads_cancel_of_a_denied_link_request_writes_over_no_other_threads_payment() {
+    let mut w = link_world("integrations-proxy-link-asker-denied").await;
+    let [first, second] = link_one_project(&mut w).await;
+    let id = "lsrq_653";
+    let ask = link_asked_unpaid(&mut w, id, &first).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let before = link_paid_by_another(&mut w, id, &ask, &second).await;
+    link_left_alone(&mut w, "and so did that of the other's call").await;
+    link_deny(&mut w, &ask, id, &[Value::Null, Value::Null]).await;
+    wait("what came of the no", QUICK, || link_row(&mut w, "outward_action", &before["id"])["summary"].as_str().is_some_and(|s| s.contains("not confirmed")).then_some(()));
+
+    w.thread = first;
+    let told = link_call(&mut w, "cancel", id, link_firsts_word(id, "canceled")).await;
+    assert_eq!(told["pill_outward_id"], before["id"], "{told}");
+    let after = link_row(&mut w, "outward_action", &before["id"]);
+    link_stays_the_firsts(&after, &before);
+    assert_eq!((&after["status"], &after["summary"]), (&json!("cancelled"), &json!("Stripe Link spend request canceled, 25.00 USD, Another Shop")), "{after}");
+    assert_eq!(link_payments(&mut w, id).len(), 1, "one payment");
+    assert_eq!(link_checked(&mut w, &ask, &[]).await, ("denied".to_owned(), true), "over, and nobody is asked");
 }
 
 /// The same while whose the payment is cannot be read: the member is told that
@@ -8853,6 +8908,81 @@ async fn a_denied_link_request_is_over_only_once_its_payment_says_so() {
         assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "cancelled", "{id}");
         assert_eq!(link_checked(&mut w, &ask, &[]).await, ("denied".to_owned(), true), "{id}: over, and nobody is asked");
     }
+}
+
+/// A request one project's thread asked about and the member denied, Link
+/// letting it through, its payment another project's thread's own: the ask says
+/// it was not cancelled, and the payment is as that thread left it. The ask, and
+/// the payment.
+async fn link_denied_beside_anothers_payment(w: &mut World, id: &str, [first, second]: &[ThreadId; 2]) -> (Value, Value) {
+    let ask = link_asked_unpaid(w, id, first).await;
+    w.thread = second.clone();
+    let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "B's supplier", "references": [id, "B's own note"], "summary": "B's own words" })).await;
+    assert!(w.result(&recorded).await.error.is_none());
+    let payment = link_payments(w, id).remove(0);
+    link_left_alone(w, "its watch ended at its first look").await;
+    link_deny(w, &ask, id, &[Value::Null, link_firsts_word(id, "approved")]).await;
+    link_denied(w, &ask, &payment["id"], Some("not_cancelled"), "open");
+    assert_eq!(link_payments(w, id), std::slice::from_ref(&payment), "not the asking thread's to write");
+    (ask, payment)
+}
+
+/// The world's thread says again that a denied request goes on, and the hub
+/// cancels it once more, Link printing each of `printed` in turn.
+async fn link_cancelled_again(w: &mut World, id: &str, payment: &Value, printed: &[Value]) {
+    let told = link_call_with(w, "work", "retrieve", id, link_firsts_word(id, "approved")).await;
+    assert_eq!((told["pill_hold"].as_str(), &told["pill_outward_id"]), (Some("denied_in_inbox"), &payment["id"]), "{told}");
+    for (said, call) in printed.iter().zip(["cancel", "retrieve"]) {
+        assert_eq!(argv_of(&link_says(w, said).await), words(&["spend-request", call, id, "--format", "json"]));
+    }
+}
+
+/// What came of a denied request's cancel, on a payment the thread that asked
+/// may not write: it is told by the thread whose call had it cancelled again,
+/// where it stands alone, whether Link let it through or it is over. The ask
+/// says it is over only with that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_request_cancelled_again_is_told_on_the_payment_of_the_thread_that_brought_it() {
+    let mut w = link_world("integrations-proxy-link-denied-again").await;
+    let threads = link_two_projects(&mut w).await;
+    let id = "lsrq_660";
+    let (ask, before) = link_denied_beside_anothers_payment(&mut w, id, &threads).await;
+
+    link_cancelled_again(&mut w, id, &before, &[Value::Null, link_firsts_word(id, "approved")]).await;
+    let after = wait("its payment", QUICK, || Some(link_row(&mut w, "outward_action", &before["id"])).filter(|row| row["summary"] != before["summary"]));
+    link_stays_the_firsts(&after, &before);
+    assert_eq!((after["status"].as_str(), after["summary"].as_str()), (Some("open"), Some(format!("Stripe Link spend request {id} denied in Inbox, but Link let it through and did not cancel it: check the payment in Link").as_str())), "{after}");
+    link_denied(&mut w, &ask, &before["id"], Some("not_cancelled"), "open");
+
+    link_cancelled_again(&mut w, id, &before, &[json!({ "id": id, "status": "canceled" })]).await;
+    link_denied(&mut w, &ask, &before["id"], None, "cancelled");
+    let after = link_row(&mut w, "outward_action", &before["id"]);
+    link_stays_the_firsts(&after, &before);
+    assert_eq!(after["summary"], format!("Stripe Link spend request {id} denied in Inbox and cancelled at Link"), "{after}");
+    assert_eq!(link_payments(&mut w, id), [after], "one payment");
+    assert_eq!(link_checked(&mut w, &ask, &[]).await, ("denied".to_owned(), true), "over, and nobody is asked");
+}
+
+/// The same while the record does not take that thread's word on its payment:
+/// the ask does not say it is over, so a later try puts both right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_request_cancelled_again_is_over_only_once_the_payment_took_it() {
+    let mut w = link_world("integrations-proxy-link-denied-again-busy").await;
+    let threads = link_two_projects(&mut w).await;
+    let id = "lsrq_661";
+    let canceled = json!({ "id": id, "status": "canceled" });
+    let (ask, before) = link_denied_beside_anothers_payment(&mut w, id, &threads).await;
+
+    let busy = AskBusy::action(&w, &before["id"]);
+    link_cancelled_again(&mut w, id, &before, std::slice::from_ref(&canceled)).await;
+    link_left_alone(&mut w, "nothing follows it").await;
+    assert_eq!(link_row(&mut w, "outward_action", &before["id"]), before, "not taken");
+    link_denied(&mut w, &ask, &before["id"], Some("not_cancelled"), "open");
+    busy.over();
+
+    link_cancelled_again(&mut w, id, &before, &[canceled]).await;
+    link_denied(&mut w, &ask, &before["id"], None, "cancelled");
+    link_stays_the_firsts(&link_row(&mut w, "outward_action", &before["id"]), &before);
 }
 
 /// A request the member denied and Link then said was over is known to be:
@@ -10421,10 +10551,10 @@ fn a_live_view_is_told_from_a_relay_id_that_holds_wss() {
 /// and never in the call's answer, the file it writes or the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cloud_browsers_live_view_is_asked_for_once_and_never_said_to_the_agent() {
-    use pill_proto::integrations_exec::{LiveViewUrl, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE};
+    use pill_proto::integrations_exec::{LiveViewUrl, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_REMOTE_BROWSER_FEATURE};
     const LIVE_1: &str = "https://live.browser-use.com/?wss=wss%3A%2F%2Fone-bearer";
     const LIVE_2: &str = "https://live.browser-use.com/?wss=wss%3A%2F%2Ftwo-bearer";
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_OUTPUT_FILE_FEATURE, INTEGRATION_REMOTE_BROWSER_FEATURE];
     let mut w = World::open_with("integrations-live-view", &features, Runs::LaptopSaves, |hub, root, _| {
         let to = root.join("integrations/agent-browser");
         std::fs::create_dir_all(&to).unwrap();

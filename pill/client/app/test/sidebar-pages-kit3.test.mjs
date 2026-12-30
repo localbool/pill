@@ -70,7 +70,7 @@ test("tokens: all 24 theme modes are the spec's table, and what is pushed is wha
 });
 
 test("tokens: a View of kit 1 or 2 keeps its --u-ok; kit 3's is said by one rule over the push", () => {
-  assert.deepEqual([colorsFor("dark")["--u-ok"], colorsFor("light")["--u-ok"]], ["#2E9E5B", "#22894B"]);
+  assert.deepEqual([colorsFor("dark")["--u-ok"], colorsFor("light")["--u-ok"]], ["#2E9E5B", "#1A6B3A"]);
   for (const { p, mode, name } of MODES) if (p.id !== "pill") assert.equal(colorsFor(mode, p)["--u-ok"], p[mode].added, name);
   assert.match(CSS, /\nhtml\[data-kit="3"\] \{ --u-ok: var\(--u-added\) !important; \}\n/);
 });

@@ -2,7 +2,7 @@
 // section 2): its colors in rows, how each reads where it is used, and the moves that make one read. Pure: no page, no
 // signals. What a theme leaves out is worked out as the page draws it (`wholeCustom`), and is never written here.
 
-import { autoFix, contrast, isHex, oklch, onFill } from "./color";
+import { contrast, fixEither, isHex, oklch, onFill, toneOf } from "./color";
 import { autoFixContrast, baseOf, contrastRows, presetOf, wholeCustom } from "./palettes";
 import type { ThemeDraft } from "./importExport";
 import type { CustomSyntaxPalette, CustomThemePalette, Hex, PaletteMode, Shade } from "./types";
@@ -143,14 +143,15 @@ export const lowIn = (t: ThemeDraft, shade: Shade): number => [...rowsOf(t, shad
 export const fixAll = (t: ThemeDraft): ThemeDraft => ({ ...t, dark: autoFixContrast(t.dark, "dark", baseOf(t)), light: autoFixContrast(t.light, "light", baseOf(t)) });
 
 /**
- * One color moved, in lightness alone, until it reads on everything it is used on. Where no lightness of its hue does (its
- * surfaces are too far apart, or stand in the middle), the whole mode is fixed, surfaces first.
+ * One color moved, in lightness alone, until it reads on everything it is used on: the ground's own way first, then the
+ * other. Where no lightness of its hue does (its surfaces are too far apart, or stand in the middle), the whole mode is
+ * fixed, surfaces first.
  */
 export function fixRow(t: ThemeDraft, shade: Shade, token: Token): ThemeDraft {
   const m = whole(t, shade);
   const r = contrastRows(m, NEED).find((x) => x.token === token);
   if (!r || r.least >= NEED) return t;
-  const color = token === "on_button" ? onFill(m.button) : autoFix(r.color, shade, r.pairs.map((p) => [m[p.on as keyof PaletteMode] as Hex, NEED] as const));
+  const color = token === "on_button" ? onFill(m.button) : fixEither(r.color, toneOf(m.ground, shade), r.pairs.map((p) => [m[p.on as keyof PaletteMode] as Hex, NEED] as const));
   return color ? { ...t, [shade]: withColor(t[shade], token, color) } : { ...t, [shade]: autoFixContrast(t[shade], shade, baseOf(t)) };
 }
 

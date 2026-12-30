@@ -2457,12 +2457,21 @@ impl ReachLookup for StoreLook<'_> {
     }
 }
 
-fn held_in(store: &SqliteStore, integration_id: &str) -> Result<Held, StoreError> {
+/// What a store holds of an integration: its connection, its profiles, what
+/// each place may use of it and the Allow once grants of it to `thread`, read
+/// alone, so another integration's that does not read, or another thread's
+/// grant, is no error here. For a place alone, no grant is read: one is a
+/// thread's, and gives a place nothing (`resolve_integration_access`).
+fn held_in(store: &SqliteStore, thread: Option<&ThreadId>, integration_id: &str) -> Result<Held, StoreError> {
+    let grants = match thread {
+        Some(thread) => store.integration_grants_of_in(thread, integration_id)?,
+        None => Vec::new(),
+    };
     Ok(Held {
-        connections: store.all::<IntegrationConnectionRow>()?.into_iter().filter(|c| c.integration_id == integration_id).collect(),
-        profiles: store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == integration_id).collect(),
-        policies: store.all::<IntegrationAccessPolicy>()?.into_iter().filter(|p| p.integration_id == integration_id).collect(),
-        grants: store.all::<IntegrationThreadGrant>()?.into_iter().filter(|g| g.integration_id == integration_id).collect(),
+        connections: store.integration_connection_of(integration_id)?.into_iter().collect(),
+        profiles: store.integration_profiles_of(integration_id)?,
+        policies: store.integration_policies_of(integration_id)?,
+        grants,
     })
 }
 
@@ -2480,7 +2489,7 @@ pub fn resolve_access_for_thread(
     runtime: Option<&EffectiveRuntime>,
     now: Millis,
 ) -> Result<Option<EffectiveIntegrationAccess>, StoreError> {
-    let held = held_in(store, integration_id)?;
+    let held = held_in(store, Some(thread), integration_id)?;
     thread_access(store, thread, &held, integration_id, profile, runtime, now)
 }
 
@@ -2497,7 +2506,7 @@ pub fn given_level_for_thread(
     runtime: Option<&EffectiveRuntime>,
     now: Millis,
 ) -> Result<Option<CapabilityTier>, StoreError> {
-    let mut held = held_in(store, integration_id)?;
+    let mut held = held_in(store, Some(thread), integration_id)?;
     for connection in &mut held.connections {
         connection.capability_tiers.clear();
     }
@@ -2543,7 +2552,7 @@ pub fn resolve_access_for_place(
     now: Millis,
 ) -> Result<Option<EffectiveIntegrationAccess>, StoreError> {
     let reaching = Reaching::work(reach_ctx_of(place.project(), &StoreLook(store))?);
-    let held = held_in(store, integration_id)?;
+    let held = held_in(store, None, integration_id)?;
     Ok(resolve_integration_access(&held.view(), &IntegrationWork::place(&reaching), integration_id, profile, now))
 }
 
@@ -2561,6 +2570,6 @@ pub fn resolve_access_for_place_at(
     now: Millis,
 ) -> Result<Option<EffectiveIntegrationAccess>, StoreError> {
     let reaching = Reaching::work(reach_ctx_of(place.project(), &StoreLook(store))?);
-    let held = held_in(store, integration_id)?;
+    let held = held_in(store, None, integration_id)?;
     Ok(resolve_integration_access(&held.view(), &IntegrationWork::place_at(&reaching, runtime), integration_id, profile, now))
 }

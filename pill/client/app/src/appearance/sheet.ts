@@ -7,7 +7,7 @@
 // Every value written here is a color the engine made or `isHex` passed: a name or a color of a member's theme never
 // reaches the sheet as text.
 
-import { autoFix, isHex, mix, withAlpha } from "./color";
+import { fixEither, isHex, mix, toneOf, withAlpha } from "./color";
 import { accentOn } from "./palettes";
 import { ansiFor } from "./terminalColors";
 import type { Palette, PaletteMode, Shade } from "./types";
@@ -30,7 +30,9 @@ export const NAME_HUES: Readonly<Record<Shade, readonly string[]>> = {
 /** The roles of one mode of a palette, by their tokens. */
 export function paletteVars(p: Palette, shade: Shade): Record<string, string> {
   const m: PaletteMode = p[shade];
-  const dark = shade === "dark";
+  // How strong a shadow is, and which hues read, go by the ground itself: a member's Light may have a dark one.
+  const tone = toneOf(m.ground, shade);
+  const dark = tone === "dark";
   const a = ansiFor(p, shade);
   const out: Record<string, string> = {
     "--u-ground": m.ground,
@@ -49,7 +51,6 @@ export function paletteVars(p: Palette, shade: Shade): Record<string, string> {
     "--u-scrim": withAlpha(m.shade, dark ? 0.56 : 0.32),
     "--u-switch-mix": `${m.switch_mix}%`,
     "--u-switch-mix-hover": `${m.switch_mix + 6}%`,
-    "--u-toast-bg": dark ? mix(m.panel, m.float, 0.4) : m.float,
     "--u-key": m.key,
     "--u-string": m.string,
     "--u-number": m.number,
@@ -64,10 +65,10 @@ export function paletteVars(p: Palette, shade: Shade): Record<string, string> {
   if (m.tint_deleted) out["--u-tint-deleted"] = m.tint_deleted;
   // Each name's hue kept, moved in lightness until it reads on every surface a name sits on.
   const least = p.id === "high-contrast" ? 7 : 4.5;
-  NAME_HUES[shade].forEach((c, i) => (out[`--u${i}`] = autoFix(c, shade, [m.ground, m.panel, m.float].map((bg) => [bg, least] as const)) ?? m.text));
+  NAME_HUES[tone].forEach((c, i) => (out[`--u${i}`] = fixEither(c, tone, [m.ground, m.panel, m.float].map((bg) => [bg, least] as const)) ?? m.text));
   // A job's output, by its sixteen names (design/canvas.css).
   const ansi = [a.black, a.red, a.green, a.yellow, a.blue, a.magenta, a.cyan, a.white, a.brightBlack, a.brightRed, a.brightGreen, a.brightYellow, a.brightBlue, a.brightMagenta, a.brightCyan, a.brightWhite];
-  ansi.forEach((c, i) => (out[`--a${i}`] = i === 0 ? m.text_muted : c));
+  ansi.forEach((c, i) => (out[`--a${i}`] = i === 0 && dark ? m.text_muted : c));
   return out;
 }
 

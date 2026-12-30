@@ -19,7 +19,7 @@ use pill_proto::reads::{
     UsageDashboardArgs,
 };
 use pill_proto::{
-    reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
+    reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, ExecTarget, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{RecordStore, SqliteStore, Stored, StoreError, SweptWorkers};
@@ -2593,6 +2593,8 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     // What it says of the board is held to the caller's read gate
     // (its grants): a caller refused the board is told nothing of
     // it, neither its recent posts nor its threads marked ready.
+    // Why a routine or a claim's thread failed is told a caller as a
+    // read of runs, routines and threads tells it ([`why_told`]).
     let (of, now, seer, reader) = (project.clone(), with.now, sight.clone(), actor.clone());
     let (digest, text) = record
         .read_bulk("project_check_in_state", move |store| {
@@ -2618,7 +2620,9 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
             // The ready items paged after the digest's own sight
             // weighs each: a role names only the project's own or
             // the workspace's shared ones, never a built-in's.
-            store.check_in_digest_filtered(&of, now, caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool), gate.as_ref(), caller.then_some(&reaches as &dyn Fn(&Reach) -> bool), caller.then_some(&sees_routine as &dyn Fn(&pill_proto::Routine) -> bool), &asked, sees_rules)
+            let read = std::cell::RefCell::new(None);
+            let why = |wrong: pill_record::WentWrong<'_>| why_told(store, &seer, &read, wrong);
+            store.check_in_digest_told(&of, now, caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool), gate.as_ref(), caller.then_some(&reaches as &dyn Fn(&Reach) -> bool), caller.then_some(&sees_routine as &dyn Fn(&pill_proto::Routine) -> bool), caller.then_some(&why as pill_record::WhyTold<'_>), &asked, sees_rules)
         })
         .await
         .map_err(store_err)?;
@@ -2675,6 +2679,56 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     })
 }
 
+/// Why something a check-in digest names went wrong, as the caller is told
+/// the same words of its row: a run's error ([`Seer::scrub_failure`]), a
+/// watcher's last one ([`Seer::scrub_watch`]) and a thread's last turn's
+/// reason ([`Seer::scrub_last_turn`]). `read`: what they are weighed by, read
+/// once, and only when a digest has such words to say. Where it cannot be
+/// read, none are told.
+fn why_told(store: &SqliteStore, sight: &Sight, read: &std::cell::RefCell<Option<About>>, wrong: pill_record::WentWrong<'_>) -> Option<String> {
+    use pill_record::WentWrong;
+    fn json<T: serde::Serialize>(row: &T) -> Value {
+        serde_json::to_value(row).unwrap_or(Value::Null)
+    }
+    let told = || -> Result<Value, StoreError> {
+        let mut read = read.borrow_mut();
+        let about = match read.take() {
+            Some(about) => about,
+            None => About::read_for(store, AboutNeeds { routines: true, machines: true, ..AboutNeeds::default() })?,
+        };
+        let about = read.insert(about);
+        if let WentWrong::Turn(thread) = wrong {
+            about.load_turn_ends(store, sight.thread.as_ref(), [thread])?;
+        }
+        let seer = Seer::new(sight, about);
+        Ok(match wrong {
+            WentWrong::Run(run) => {
+                let mut row = json(run);
+                seer.scrub_failure(&mut row);
+                row["error"].take()
+            }
+            WentWrong::Watch(routine) => {
+                let mut row = json(routine);
+                seer.scrub_watch(&mut row, routine);
+                row["watch"]["status"]["last_error"].take()
+            }
+            WentWrong::Turn(thread) => {
+                let mut row = json(thread);
+                seer.scrub_last_turn(&mut row);
+                row["last_turn"]["reason"].take()
+            }
+        })
+    };
+    match told() {
+        Ok(words) => words.as_str().map(str::to_owned),
+        Err(_) => Some(match wrong {
+            WentWrong::Run(_) => UNTOLD_RUN.to_owned(),
+            WentWrong::Watch(_) => UNTOLD_WATCH.to_owned(),
+            WentWrong::Turn(_) => UNTOLD_TURN.to_owned(),
+        }),
+    }
+}
+
 /// `lifecycle.preflight`, for [`read_seen_here`].
 async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     use pill_proto::reads::{LifecyclePreflight, LifecycleTarget};
@@ -2723,7 +2777,7 @@ async fn answer_plugin_validate(record: &Record, with: &ReadWith<'_>, sight: Box
     }
     let way = with.way.ok_or("plugins are checked on the hub")?;
     let validation = match asked.kind {
-        pill_proto::places::PluginAttachKind::Sandbox => way.places.sandboxes.validate(asked.path.trim(), asked.credential.as_deref()).await.0,
+        pill_proto::places::PluginAttachKind::Sandbox => way.places.sandboxes.validate(asked.path.trim(), None, asked.credential.as_deref()).await.0,
         pill_proto::places::PluginAttachKind::Channel => crate::channels::validate_plugin(asked.path.trim()).await.0,
     };
     serde_json::to_value(validation).map_err(|err| err.to_string())
@@ -4142,6 +4196,93 @@ struct About {
     /// ([`About::load_pr_links_seen`]); where it is not, a thread is told
     /// no tie (fails closed).
     pr_links_seen: HashSet<String>,
+    /// The machines, places and sandbox providers, and where each routine's
+    /// turns run: what a run's error and a watcher's status are told by
+    /// ([`Seer::scrub_run`], [`Seer::scrub_watch`]).
+    machines: Machines,
+}
+
+/// Where work runs, as [`AboutNeeds::machines`] reads it.
+#[derive(Default)]
+struct Machines {
+    /// Whether what follows, down to `default`, is read ([`Machines::load`]).
+    loaded: bool,
+    nodes: Vec<pill_proto::Node>,
+    places: Vec<pill_proto::Place>,
+    providers: Vec<pill_proto::SandboxProvider>,
+    /// The workspace's target (`Where new runs start`).
+    default: Option<ExecTarget>,
+    /// Where the turns of each routine run, by its id: what the thread its
+    /// last turn was in runs at and the machine that thread lives on, else
+    /// what the next would. Read only with the routines.
+    turns: HashMap<String, Vec<ExecTarget>>,
+    /// Where each thread runs whose last turn's reason a read is to tell, by
+    /// its id ([`About::load_turn_ends`]).
+    threads: HashMap<String, Vec<ExecTarget>>,
+}
+
+impl Machines {
+    fn read(store: &SqliteStore, routines: &HashMap<String, pill_proto::Routine>) -> Result<Machines, StoreError> {
+        let mut read = Machines::default();
+        read.load(store)?;
+        // Named by a routine that starts its own thread; none: its project's
+        // Hive.
+        let roles: Vec<pill_proto::Role> = if routines.is_empty() { Vec::new() } else { store.all()? };
+        for (id, row) in routines {
+            let named = row.does.named_thread().or_else(|| row.last_thread.clone());
+            let thread = match &named {
+                Some(thread) => store.find::<Thread>(thread.as_str())?,
+                None => None,
+            };
+            let at = match &thread {
+                Some(thread) => read.runs_at(store, thread)?,
+                None => {
+                    let role = match &row.does {
+                        pill_proto::RoutineDoes::Turn { role: Some(role), .. } => roles.iter().find(|r| &r.id == role),
+                        _ => roles.iter().find(|r| r.project_role == Some(pill_proto::ProjectRole::Hive) && r.scope == row.scope),
+                    };
+                    let project = match &row.scope {
+                        pill_proto::Scope::Project { project } => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
+                        pill_proto::Scope::Workspace => None,
+                    };
+                    let role = role.and_then(|role| role.target.as_ref());
+                    row.settings.target.as_ref().or(role).or(project.as_ref()).or(read.default.as_ref()).cloned().into_iter().collect()
+                }
+            };
+            read.turns.insert(id.clone(), at);
+        }
+        Ok(read)
+    }
+
+    /// Every machine, place and sandbox provider, read once.
+    fn load(&mut self, store: &SqliteStore) -> Result<(), StoreError> {
+        if self.loaded {
+            return Ok(());
+        }
+        let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
+        self.default = workspace.as_ref().and_then(|ws| ws.default_target.clone());
+        self.providers = workspace.map(|ws| ws.sandbox_providers).unwrap_or_default();
+        (self.nodes, self.places, self.loaded) = (store.all()?, store.all()?, true);
+        Ok(())
+    }
+
+    /// Where a thread's turns run: what it runs at, whoever set it, and the
+    /// machine it lives on.
+    fn runs_at(&self, store: &SqliteStore, thread: &Thread) -> Result<Vec<ExecTarget>, StoreError> {
+        let project = match &thread.project {
+            Some(project) => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
+            None => None,
+        };
+        let mut at: Vec<ExecTarget> = crate::targets::effective_of(store, thread, project.as_ref(), self.default.as_ref())?.into_iter().collect();
+        // A provider's sandbox it lives in is told of by its provider: that
+        // node is no other thread's to be told of.
+        let sandbox = |node: &pill_proto::NodeId| self.nodes.iter().find(|row| &row.id == node)?.sandbox.clone();
+        at.extend(thread.node.as_ref().map(|node| match sandbox(node) {
+            Some(provider) => ExecTarget::Sandbox { provider },
+            None => ExecTarget::Node { node: node.clone() },
+        }));
+        Ok(at)
+    }
 }
 
 /// The most items waiting behind one item that are read by their keys on
@@ -4207,6 +4348,8 @@ struct AboutNeeds {
     rules: bool,
     /// Each thing's wall ([`Seer::thing_seen`]).
     things: bool,
+    /// Where work runs ([`Machines`]).
+    machines: bool,
 }
 
 impl AboutNeeds {
@@ -4229,6 +4372,7 @@ impl AboutNeeds {
             reaches: true,
             rules: true,
             things: true,
+            machines: true,
         }
     }
 
@@ -4263,7 +4407,9 @@ impl AboutNeeds {
                 // By the task and outcome its runs go to and the task its
                 // last run filed ([`Seer::sees_routine`]): one not read
                 // would read as gone, and so as holding nothing.
-                C::Routines => (needs.items, needs.item_rows, needs.threads, needs.outcomes) = (true, true, true, true),
+                // Told how its watcher stands by where that runs
+                // ([`Seer::scrub_watch`]).
+                C::Routines => (needs.items, needs.item_rows, needs.threads, needs.outcomes, needs.machines) = (true, true, true, true, true),
                 // Told only the routines it sees of those a row names
                 // ([`Seer::hide_unseen_routines`]), each decided as a
                 // routine's own row is.
@@ -4312,8 +4458,9 @@ impl AboutNeeds {
                 // what a routine's runs go to).
                 C::Jobs => (needs.items, needs.item_rows, needs.threads, needs.outcomes, needs.routines, needs.places) = (true, true, true, true, true, true),
                 // By its routine, told only the items it sees of those it
-                // touched.
-                C::Runs => (needs.items, needs.item_rows, needs.threads, needs.outcomes, needs.routines) = (true, true, true, true, true),
+                // touched, and why it failed by where it ran
+                // ([`Seer::scrub_run`]).
+                C::Runs => (needs.items, needs.item_rows, needs.threads, needs.outcomes, needs.routines, needs.machines) = (true, true, true, true, true, true),
                 // By the thread or job waiting ([`Seer::runner`]).
                 C::QueueEntries => (needs.items, needs.threads, needs.jobs) = (true, true, true),
                 // By its rule, item, thing and who used it.
@@ -4365,6 +4512,7 @@ impl About {
             reaches: HashMap::new(),
             rules: HashMap::new(),
             things: HashMap::new(),
+            machines: Machines::default(),
             pr_links_seen: HashSet::new(),
         };
         if needs.item_rows {
@@ -4426,6 +4574,9 @@ impl About {
         }
         if needs.routines {
             about.routines = store.all::<pill_proto::Routine>()?.into_iter().map(|r| (r.id.to_string(), r)).collect();
+        }
+        if needs.machines {
+            about.machines = Machines::read(store, &about.routines)?;
         }
         if needs.remembered {
             about.remembered = store.remembered_by_project()?.into_iter().map(|(project, since)| (project.to_string(), since)).collect();
@@ -4581,6 +4732,23 @@ impl About {
             about.routines.insert(id, routine);
         }
         Ok(about)
+    }
+
+    /// Where each of `threads` runs whose last turn says why it ended, for
+    /// `reader`, a thread, to be told that by ([`Seer::scrub_last_turn`]):
+    /// its own reason it reads whole, and a member every one. One not read
+    /// here is told no reason.
+    fn load_turn_ends<'t>(&mut self, store: &SqliteStore, reader: Option<&Thread>, threads: impl IntoIterator<Item = &'t Thread>) -> Result<(), StoreError> {
+        let Some(reader) = reader else { return Ok(()) };
+        for thread in threads {
+            if thread.id == reader.id || !thread.last_turn.as_ref().is_some_and(|last| last.reason.is_some()) {
+                continue;
+            }
+            self.machines.load(store)?;
+            let at = self.machines.runs_at(store, thread)?;
+            self.machines.threads.insert(thread.id.to_string(), at);
+        }
+        Ok(())
     }
 
     /// The pull request ties the thread `reader` sees, as the record
@@ -4805,6 +4973,7 @@ impl About {
             reaches: HashMap::new(),
             rules: HashMap::new(),
             things: HashMap::new(),
+            machines: Machines::default(),
         };
         // What their `sources` name, as every read of items reads it.
         if collection == RowCollection::Items {
@@ -5512,6 +5681,7 @@ impl<'a> Seer<'a> {
                     // a channel's is ([`Seer::place`]).
                     drop_unseen_id(&mut row, "place", |place| self.place(place));
                     drop_unseen_id(&mut row, "pinned_place", |place| self.place(place));
+                    self.scrub_last_turn(&mut row);
                     true
                 } else if !id.is_empty() && self.granted_threads.contains(id) {
                     row = granted_summary(&row);
@@ -5740,7 +5910,13 @@ impl<'a> Seer<'a> {
             // A routine by its scope, the thread it turns in when it names
             // one, and what its runs go to, as `entities.resolve` and
             // `lifecycle.preflight` decide it ([`sees_routine_in`]).
-            C::Routines => serde_json::from_value::<pill_proto::Routine>(row.clone()).is_ok_and(|r| self.sees_routine(&r)),
+            C::Routines => {
+                let seen = serde_json::from_value::<pill_proto::Routine>(row.clone()).ok().filter(|r| self.sees_routine(r));
+                if let Some(routine) = &seen {
+                    self.scrub_watch(&mut row, routine);
+                }
+                seen.is_some()
+            }
             // A notice is seen by what it is about, as any row is, and
             // never past the thread that posted it ([`Seer::poster_held`]).
             C::Notices => self.about_seen_durable(&row) && !self.poster_held(&row),
@@ -6109,8 +6285,10 @@ impl<'a> Seer<'a> {
     /// payloads, from any wall), what its gate printed (`gate_output`) or
     /// what it waited on while held (`held`, which may name work past a
     /// wall); its summary, error and outcome's words with no user part in
-    /// an address.
+    /// an address; and why it failed as [`UNTOLD_RUN`] where it ran, or was
+    /// to run, on what the caller is not told of ([`Seer::told_words`]).
     fn scrub_run(&self, row: &mut Value) {
+        self.scrub_failure(row);
         let Some(fields) = row.as_object_mut() else { return };
         for key in ["trigger", "gate_output", "held"] {
             fields.remove(key);
@@ -6128,6 +6306,138 @@ impl<'a> Seer<'a> {
                 redact_userinfo(outcome, key);
             }
         }
+    }
+
+    /// A run's error and its outcome's message, by what the caller is told of
+    /// where the stage that failed runs: a gate or a script
+    /// where it is pinned, a turn where its thread runs, one refused at
+    /// dispatch any of them. Only the hub's own words name a machine, but no
+    /// row says which words are whose. Its summary is what the program made of
+    /// a run, a good one's too: never a failure's words.
+    fn scrub_failure(&self, row: &mut Value) {
+        use pill_proto::{RoutineDoes, RoutineWhen};
+        if self.member() {
+            return;
+        }
+        let failed = row["outcome"]["kind"] == "error";
+        let stage = if failed { row["outcome"]["stage"].as_str() } else { None };
+        // One never begun is said why by the record, of no machine.
+        let missed = row["result"] == "missed";
+        let of = |stages: &[&str]| stage.is_none_or(|stage| stage == "dispatch" || stages.contains(&stage));
+        let told = match row["routine"].as_str().and_then(|id| Some((id, self.about.routines.get(id)?))) {
+            _ if missed => true,
+            Some((id, routine)) => {
+                let gate = routine.gate.as_ref().is_none_or(|gate| !of(&["gate"]) || self.told_runs_on(&gate.runs_on));
+                let script = match &routine.does {
+                    RoutineDoes::Script { runs_on, .. } => !of(&["script"]) || self.told_runs_on(runs_on),
+                    _ => true,
+                };
+                let watch = match &routine.when {
+                    RoutineWhen::Watch(watch) => !of(&["watch"]) || self.told_runs_on(&watch.runs_on),
+                    _ => true,
+                };
+                let turns = matches!(routine.does, RoutineDoes::Turn { .. });
+                let turn = !turns || !of(&["turn"]) || self.about.machines.turns.get(id).is_some_and(|at| at.iter().all(|target| self.told_target(target)));
+                gate && script && watch && turn
+            }
+            None => false,
+        };
+        self.told_words(row, "error", told, UNTOLD_RUN);
+        if failed {
+            if let Some(outcome) = row.get_mut("outcome") {
+                self.told_words(outcome, "message", told, UNTOLD_RUN);
+            }
+        }
+    }
+
+    /// A routine's watcher, or its integration's trigger, as the caller is
+    /// told how it stands: why it waits, backs off or crashed as
+    /// [`UNTOLD_WATCH`] where it runs, or is to, on what the caller is not
+    /// told of.
+    fn scrub_watch(&self, row: &mut Value, routine: &pill_proto::Routine) {
+        let Some(status) = row.get_mut("watch").and_then(|watch| watch.get_mut("status")) else { return };
+        let pinned = match &routine.when {
+            pill_proto::RoutineWhen::Watch(watch) => self.told_runs_on(&watch.runs_on),
+            _ => true,
+        };
+        let on = status["node"].as_str().is_none_or(|node| self.sight.machines.iter().any(|m| m.as_str() == node));
+        for key in ["reason", "last_error"] {
+            self.told_words(status, key, pinned && on, UNTOLD_WATCH);
+        }
+    }
+
+    /// Why another thread's last turn failed or was interrupted, as
+    /// [`UNTOLD_TURN`] where it ran, or was to run, on what the caller is not
+    /// told of ([`About::load_turn_ends`]). A thread's own is told whole.
+    fn scrub_last_turn(&self, row: &mut Value) {
+        let id = row["id"].as_str().unwrap_or_default();
+        if self.sight.thread.as_ref().is_some_and(|me| me.id.as_str() == id) {
+            return;
+        }
+        let told = self.about.machines.threads.get(id).is_some_and(|at| at.iter().all(|target| self.told_target(target)));
+        if let Some(last) = row.get_mut("last_turn") {
+            self.told_words(last, "reason", told, UNTOLD_TURN);
+        }
+    }
+
+    /// The words at `key` of a row as the caller is told them: `untold` in
+    /// their place where they are of what it is not told of (`told`), or name
+    /// a machine, a place or a sandbox provider it is not, wherever they are
+    /// from (a program pinned nowhere says of any machine it may run on).
+    fn told_words(&self, row: &mut Value, key: &str, told: bool, untold: &str) {
+        let Some(words) = row.get(key).and_then(Value::as_str).filter(|words| !words.is_empty()) else { return };
+        if !self.member() && (!told || self.names_untold(words)) {
+            row[key] = json!(untold);
+        }
+    }
+
+    /// Whether the caller is told of where a program is pinned; one pinned
+    /// nowhere names none.
+    fn told_runs_on(&self, runs_on: &pill_proto::RoutineRunsOn) -> bool {
+        match runs_on {
+            pill_proto::RoutineRunsOn::Node { node } => self.sight.machine(node),
+            pill_proto::RoutineRunsOn::Place { place } => self.about.machines.places.iter().any(|row| &row.id == place && self.told_place(row)),
+            pill_proto::RoutineRunsOn::Kind { .. } | pill_proto::RoutineRunsOn::ProjectDefault => true,
+        }
+    }
+
+    fn told_place(&self, place: &pill_proto::Place) -> bool {
+        place.node.as_ref().is_none_or(|node| self.sight.machine(node)) && self.sight.reached(&place.reach)
+    }
+
+    /// Whether the caller is told of the machine, the machine whose Isolated
+    /// VM, or each sandbox provider `target` names. One not there is told of
+    /// to no thread.
+    fn told_target(&self, target: &ExecTarget) -> bool {
+        let provider = |id: &pill_proto::SandboxProviderId| self.about.machines.providers.iter().any(|row| &row.id == id && self.told_provider(row));
+        match target {
+            ExecTarget::Node { node } => self.sight.machine(node),
+            ExecTarget::Vm { node } => self.sight.machine(node) || self.about.machines.nodes.iter().any(|row| &row.id == node && self.told_vm(row)),
+            ExecTarget::Sandbox { provider: id } => provider(id),
+            ExecTarget::SandboxChain { providers } => providers.iter().all(provider),
+            ExecTarget::SandboxAuto => true,
+        }
+    }
+
+    fn told_vm(&self, node: &pill_proto::Node) -> bool {
+        !node.revoked && !self.contact_conversation() && self.sight.reached(&pill_proto::targets::vm_reach(&self.about.machines.places, node))
+    }
+
+    fn told_provider(&self, provider: &pill_proto::SandboxProvider) -> bool {
+        !self.contact_conversation() && self.sight.reaching.as_ref().is_some_and(|mine| pill_proto::targets::provider_covers(Some(mine), provider))
+    }
+
+    /// Whether `words` name a machine, a place or a sandbox provider the
+    /// caller is not told of, by a name that stands in them as words of its
+    /// own. By the letters alone: nothing says a word was meant as the name.
+    /// So where a machine or a place has an ordinary name ("Studio", "Build"),
+    /// other words that hold it read as naming it, a program's own error too,
+    /// and are withheld whole. That errs on the side of saying too little.
+    fn names_untold(&self, words: &str) -> bool {
+        let all = &self.about.machines;
+        all.nodes.iter().any(|row| stands_in(words, &row.name) && !self.sight.machine(&row.id) && !self.told_vm(row))
+            || all.places.iter().any(|row| stands_in(words, &row.name) && !self.told_place(row))
+            || all.providers.iter().any(|row| stands_in(words, &row.name) && !self.told_provider(row))
     }
 
     /// Whether a prompt snippet is the caller's to read, as the record
@@ -6681,6 +6991,23 @@ impl<'a> Seer<'a> {
         }
         self.sight.sealed_from.contains(&poster) || (self.sight.held.contains(&poster) && self.about_nothing(row))
     }
+}
+
+/// What a thread reads in place of why a run failed, where the run was, or
+/// was to be, on a machine, at a place or with a sandbox provider it is not
+/// told of ([`Seer::scrub_failure`]).
+const UNTOLD_RUN: &str = "it could not go through where it runs, which this thread is not told of";
+/// The same of why another thread's last turn failed or was interrupted
+/// ([`Seer::scrub_last_turn`]).
+const UNTOLD_TURN: &str = "it ran, or was to run, where this thread is not told of";
+/// The same of why a watcher waits, or failed ([`Seer::scrub_watch`]).
+const UNTOLD_WATCH: &str = "it cannot run where it is to run, which this thread is not told of";
+
+/// Whether `name` stands in `words` as words of its own, not within another.
+fn stands_in(words: &str, name: &str) -> bool {
+    let name = name.trim();
+    let within = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    !name.is_empty() && words.match_indices(name).any(|(at, _)| !within(words[..at].chars().next_back()) && !within(words[at + name.len()..].chars().next()))
 }
 
 /// Takes `key` out of a row unless it names nothing (left out, null or
@@ -7316,6 +7643,15 @@ pub(crate) fn rewind_version(versions: &[pill_proto::ThreadVersion], asked: Opti
 /// It touches no file, its node takes no checkpoint for it, and it is no
 /// turn to the member. One opened by a message, or a harness's own that did
 /// anything at all, counts, compacted on its way or not.
+///
+/// A member's message run again after its turn failed is not written a
+/// second time ([`pill_proto::QueuedMessage::in_transcript`]), so a run that
+/// fails again with nothing said has no message and no piece of its own, as
+/// a refused compaction has none. Its start tells them apart: it says a
+/// member's message opens it (`TurnMark::Started::member`), as a
+/// compaction's never does. Its node took a checkpoint for it, so left out
+/// it would hide another turn that has none. The same run of a message of
+/// the hub's or another thread's has no such word and is still not counted.
 #[derive(Default)]
 struct TurnsRead {
     /// The turn open now: where it began, and whether it counts.
@@ -7330,9 +7666,10 @@ impl TurnsRead {
         use pill_proto::transcript::EntryBody;
         use pill_proto::wire::TurnMark;
         match &piece.turn {
-            Some(TurnMark::Started { .. }) => {
+            Some(TurnMark::Started { member, .. }) => {
                 let closed = self.close();
-                self.open = Some((piece.seq, std::mem::take(&mut self.said)));
+                let said = std::mem::take(&mut self.said);
+                self.open = Some((piece.seq, said || *member));
                 return closed;
             }
             Some(TurnMark::Ended { .. }) => {
@@ -7689,6 +8026,8 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     let asker = sight.thread.clone().filter(|_| matches!(collection, RowCollection::Projects | RowCollection::Asks));
     // Who the hidden check-ins the hub has swept are weighed for.
     let swept_for = sight.thread.clone().zip(sight.reaching.clone());
+    // Who threads' last turns are told to ([`About::load_turn_ends`]).
+    let turns_reader = sight.thread.clone().filter(|_| reader);
     // Pull request ties, as the record decides them for a thread.
     let pr_reader = sight.thread.clone().filter(|_| collection == RowCollection::PrLinks);
     // Threads as they stand now: read as rows, made current from the
@@ -7731,6 +8070,11 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 // What items' sources name, for a thread ([`Seer::scrub_sources`]).
                 if !needs_member && collection == RowCollection::Items {
                     about.load_item_sources(store, &rows)?;
+                }
+                if turns_reader.is_some() {
+                    about.load_turn_ends(store, turns_reader.as_ref(), &threads)?;
+                    let untyped: Vec<Thread> = rows.iter().filter(|row| !row["last_turn"]["reason"].is_null()).filter_map(|row| serde_json::from_value(row.clone()).ok()).collect();
+                    about.load_turn_ends(store, turns_reader.as_ref(), &untyped)?;
                 }
                 // Of only the rows the read could tell, as asks are weighed.
                 let could_tell = |row: &&Value| only_id.as_deref().is_none_or(|id| row["id"] == id) && only_state.as_deref().is_none_or(|state| state_of_row(collection, row).as_deref() == Some(state));
@@ -7973,7 +8317,11 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
     }
     let mut about = match (agent, asked.collection) {
         (false, _) => About::read_for(store, AboutNeeds::default())?,
-        (true, RowCollection::Threads) => About::beside(store, &json(&threads))?,
+        (true, RowCollection::Threads) => {
+            let mut about = About::beside(store, &json(&threads))?;
+            about.load_turn_ends(store, sight.thread.as_ref(), &threads)?;
+            about
+        }
         (true, RowCollection::Items) => {
             let by_key = if waits_by_key { About::beside_items(store, false, &rows)? } else { None };
             match by_key {
@@ -12194,6 +12542,7 @@ mod thread_refs {
             reaches: HashMap::new(),
             rules: HashMap::new(),
             things: HashMap::new(),
+            machines: Machines::default(),
         }
     }
 
@@ -14968,7 +15317,9 @@ mod tp2_collections {
     #[test]
     fn a_runs_outcome_is_told_with_no_user_part_in_an_address() {
         let w = world();
-        let about = About::read(&w.store).unwrap();
+        let mut about = About::read(&w.store).unwrap();
+        let routine = json!({ "id": "rtn_01JD0000000000000000000001", "scope": { "kind": "workspace" }, "name": "Feed", "state": "on", "when": { "kind": "manual" }, "does": { "kind": "script", "script": { "kind": "argv", "program": "fetch" } }, "rev": 0, "created_rev": 0 });
+        about.routines.insert("rtn_01JD0000000000000000000001".into(), serde_json::from_value(routine).unwrap());
         let open = sight_for(&w.store, &w.open_thread);
         let seer = Seer::new(&open, &about);
         let said = format!("fetched https://bot:{TOKEN}@example.com/feed");
@@ -17707,6 +18058,41 @@ mod rewind_targets {
         assert_eq!(counts(1), (4, 4), "the member's turn running now is one");
         drop(transcripts);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A member's message run again after its turn failed is not written a
+    /// second time: a run that fails again with nothing said still counts,
+    /// by its start alone, and never hides a turn with no checkpoint. A
+    /// compaction refused between them has the same pieces and does not.
+    #[test]
+    fn a_run_again_that_wrote_nothing_is_a_turn_and_a_refused_compaction_is_not() {
+        let mut ids = IdGen::new();
+        let (member, thread): (MemberId, ThreadId) = (ids.id(1), ids.id(1));
+        let piece = |entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq: 0, at: 0, block: 0, open: false, entry, detail: None, turn, ask: None, retract: false };
+        let said = || piece(Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: "Count the links".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
+        let started = |member: bool| piece(None, Some(TurnMark::Started { harness: None, model: None, member, grant: None, turn_id: None }));
+        let failed = || piece(None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("400".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }));
+        // The starts of the turns counted, numbered from 1.
+        let counted = |pieces: Vec<EntryFrame>| -> Vec<u64> {
+            let mut turns = TurnsRead::default();
+            let mut began: Vec<u64> = pieces.into_iter().zip(1..).filter_map(|(piece, seq)| turns.read(&EntryFrame { seq, ..piece })).collect();
+            began.extend(turns.close());
+            began
+        };
+
+        // First run (2), a refused compaction (4), two silent runs (6, 8).
+        let pieces = vec![said(), started(true), failed(), started(false), failed(), started(true), failed(), started(true), failed()];
+        assert_eq!(counted(pieces), [2, 6, 8]);
+        // The first run had no checkpoint, the two after it had one each.
+        let target = RewindTarget { turns_after: 3, ..RewindTarget::default() };
+        assert_eq!(turns_without_checkpoints(&target, true, 2, 0), 1, "the first is not hidden by theirs");
+        // One running now, nothing said yet, is a turn too.
+        assert_eq!(counted(vec![said(), started(true), failed(), started(true)]), [2, 4]);
+        // Of the hub's or another thread's message, nothing tells it from a
+        // compaction: not counted, until it does anything at all.
+        assert_eq!(counted(vec![said(), started(true), failed(), started(false), failed()]), [2]);
+        let text = piece(Some(EntryBody::Text { text: "On it".into() }), None);
+        assert_eq!(counted(vec![said(), started(true), failed(), started(false), text, failed()]), [2, 4]);
     }
 }
 

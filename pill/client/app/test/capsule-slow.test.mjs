@@ -16,6 +16,7 @@ const ENGINE = `
   export const canDraw = () => !e.slow && e.ready;
   export const ready = () => e.ready;
   export const tooSlow = () => void (e.slow = true);
+  export const behind = () => !!e.behind;
   export const share = () => 1;
   export const warm = (then) => then();
   export const drained = async () => (e.asked++, typeof e.drain === "function" ? e.drain(e.draws.at(-1)) : e.drain);

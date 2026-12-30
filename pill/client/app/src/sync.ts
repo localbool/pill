@@ -3,7 +3,7 @@
 // nothing else. Nothing here waits on the network.
 
 import { Pill, ROOT_DEPTH, carryPlain } from "@pill/sync";
-import type { DeliverablesEvent, Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
+import type { DeliverablesEvent, DeviceAuth, Expect, ListSpec, Picks, PlainWay, Row, Status, Window } from "@pill/sync";
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { lineageWalk } from "./thread/lineage";
@@ -17,7 +17,8 @@ import { isThreadId, isTypedId } from "./ids";
 import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { sentByHand } from "./asks/byHand";
-import { HUB_KEY, holdHub, keepHub, unsealed } from "./shell/link";
+import { watchHarden } from "./shell/deviceAuth";
+import { HUB_KEY, authIn, holdHub, isMark, keepHub, noteDevice, unsealed } from "./shell/link";
 import { createStatus } from "./statusSignal";
 import { t } from "./i18n/t";
 
@@ -76,6 +77,14 @@ export { hub as hubConfig };
 
 /** The token the screen started with: a kept config for another device (another tab signed in since) is not this screen's. */
 let ownToken = "";
+/** The device this screen is, once the hub's welcome named it. */
+let ownDevice: string | null = null;
+
+/** Whether this page is a browser's own, as `main.tsx` says it: the only one that gives its token up (`shell/deviceAuth.ts`). */
+let hardensHere: () => boolean = () => false;
+export function hardenWhere(here: () => boolean): void {
+  hardensHere = here;
+}
 
 /** Whether this device was paired through a pill.link relay: the line may go back to it whenever another way drops. */
 let pairedByRelay = false;
@@ -298,7 +307,9 @@ function keptNow(): Kept {
     // On a sealed phone and the desktop the kept config has no token of its own: it is put back, in memory only.
     const c = migrate(unsealed(JSON.parse(raw) as unknown));
     if (!c) return { at: "gone" };
-    return c.token === ownToken ? { at: "ours", c } : { at: "other" };
+    // Another tab of this browser moved the device off its token (`shell/deviceAuth.ts`): the same device, named otherwise.
+    const own = c.token === ownToken || (!!c.auth && c.auth.device === (ownDevice ?? hub()?.device));
+    return own ? { at: "ours", c } : { at: "other" };
   } catch {
     return { at: "gone" };
   }
@@ -425,7 +436,9 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pairedByRelay = !!relay;
   trusting = false;
   ownToken = c.token;
+  noteDevice((ownDevice = null));
   setHub(c);
+  const auth = isMark(c.token) ? authIn(c) : null;
   const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
   // A settings write's lane marks are one hub's, one copy's (settings/writeLane.ts, #23132 N3): a line started (to this
   // hub or another) starts them again, as does a status that says another hub, a sign-out, or the copy gone back.
@@ -441,12 +454,14 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   const races = racesWays(c);
   pill = await Pill.start({
     url: c.url,
-    token: c.token,
+    // One that only names the device (`markOf`) is no token: what it says instead is settled on each line.
+    token: auth ? "" : c.token,
     worker,
     // The copy's name, the same whichever way the line is on.
     name: c.cacheName || c.url,
     project,
     workingSet: true,
+    ...(auth ? { auth } : {}),
     // The worker cannot tell by itself in the Android app (its page is `https://localhost`): told, when `main.tsx` said.
     ...(typeof pageSecureNow() === "boolean" ? { pageSecure: pageSecureNow() as boolean } : {}),
     ...(plainWay ? { plainWay } : {}),
@@ -484,6 +499,12 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
     setStatus(s);
+    if (s.device && s.device !== ownDevice) {
+      noteDevice((ownDevice = s.device));
+      // Another tab moved this device off its token before this one knew which device it is: told by the device now.
+      const kept = isMark(ownToken) ? null : keptNow();
+      if (kept?.at === "ours" && isMark(kept.c.token)) queueMicrotask(() => takeKept());
+    }
     // As the welcome says whether the choice is offered: what is kept holds only there.
     tellLowBandwidth(hub(), s.features);
     if (s.hubKeyChanged) {
@@ -507,14 +528,48 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
     changeHub((h) => learnKeys(h, learned, replace));
   });
   watchReady(pill);
+  // A browser gives its plain token up where the hub offers it, and mends what stands in for it.
+  let given = auth;
+  const engine = pill;
+  const tellAuth = (now: DeviceAuth) => {
+    given = now;
+    engine.setAuth(now);
+  };
+  if (hardensHere()) {
+    engine.onStatus(
+      watchHarden({
+        read: () => {
+          const kept = keptNow();
+          return pill === engine && kept.at === "ours" ? kept.c : null;
+        },
+        write: (next) => {
+          try {
+            holdHub(next);
+          } catch {
+            return false;
+          }
+          ownToken = next.token;
+          setHub(next);
+          return true;
+        },
+        addDeviceKey: (key, token) => engine.addDeviceKey(key, token),
+        setAuth: tellAuth,
+        device: () => engine.status.device ?? null,
+        lost: () => engine.status.authLost ?? [],
+        given: () => given,
+      }),
+    );
+  }
   // Another tab changed the ways, or trusted the hub's new key: this screen takes them too.
-  globalThis.addEventListener?.("storage", (e: StorageEvent) => {
-    if (e.key !== HUB_KEY || e.storageArea !== localStorage) return;
+  const takeKept = () => {
     const kept = keptNow();
     const was = hub();
     if (kept.at !== "ours" || !was) return;
     const next = kept.c;
-    keepHub(e.newValue);
+    keepHub(localStorage.getItem(HUB_KEY));
+    ownToken = next.token;
+    const now = isMark(next.token) ? authIn(next) : null;
+    if (now && JSON.stringify(now) !== JSON.stringify(given)) tellAuth(now);
     // The same config written again (the same keys learned in two tabs): nothing to draw, nothing to hand the engine.
     if (configText(next) !== configText(was)) {
       setHub(next);
@@ -526,6 +581,9 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
       trustedKept = changed.said;
       trustHubKey();
     }
+  };
+  globalThis.addEventListener?.("storage", (e: StorageEvent) => {
+    if (e.key === HUB_KEY && e.storageArea === localStorage) takeKept();
   });
   return pill;
 }

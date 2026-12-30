@@ -13,19 +13,11 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { splitList } from "./css-selectors.mjs";
+import { outsideForced } from "./forced-colors-pixels.mjs";
 
 const LAYER = join(import.meta.dirname, "../src/deliverables");
 const sheets = (dir) => readdirSync(dir).flatMap((n) => { const p = join(dir, n); return statSync(p).isDirectory() ? sheets(p) : p.endsWith(".css") ? [p] : []; });
-/** A sheet without its `@media (forced-colors:active)` blocks: Windows' High Contrast has system colours and edges of its own, held by high-contrast-forced-colors.test.mjs. */
-const usual = (css) => {
-  for (let at; (at = css.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {
-    let end = css.indexOf("{", at) + 1;
-    for (let deep = 1; deep > 0 && end < css.length; end++) deep += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
-    css = css.slice(0, at) + css.slice(end);
-  }
-  return css;
-};
-const ALL = [join(LAYER, "deliverables.css"), ...["office", "pdf", "adapters", "archive"].flatMap((d) => sheets(join(LAYER, d)))].map((p) => ({ name: p.slice(LAYER.length + 1), css: usual(readFileSync(p, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")) }));
+const ALL = [join(LAYER, "deliverables.css"), ...["office", "pdf", "adapters", "archive"].flatMap((d) => sheets(join(LAYER, d)))].map((p) => ({ name: p.slice(LAYER.length + 1), css: outsideForced(readFileSync(p, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")) }));
 // (A token's fallback, `var(--u-r-hover,8px)`, is not a corner of its own.)
 const RULES = ALL.flatMap(({ name, css }) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ name, sel: m[1].trim().replace(/\s+/g, " "), body: m[2].replace(/var\((--[\w-]+),[^()]*\)/g, "var($1)") })));
 

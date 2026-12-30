@@ -212,6 +212,12 @@ test("Inbox lists the open requests, under its place", () => {
   assert.equal(R.inboxRequests.length, 2, "no filter picks left to pass: the place is the only scope");
 });
 
+test("a profile's account: a line may end after an address's @, never inside a handle or another name", () => {
+  assert.deepEqual(R.atBreaks("Personal, alexandra.k@north-wholesale.example"), ["Personal, alexandra.k@", "north-wholesale.example"]);
+  assert.deepEqual(R.atBreaks("a@one.example, b@two.example"), ["a@", "one.example, b@", "two.example"]);
+  for (const whole of ["Every profile", "Work, octo-work", "Work, @octo", "Work, @octo.dev", "Work, octo@home", "Work, a @ b.example", ""]) assert.deepEqual(R.atBreaks(whole), [whole], whole);
+});
+
 test("the access request card: three answers of its own, no Dismiss beside Deny (Ruling 2)", () => {
   const src = code("settings/integrations/AccessRequestCard.tsx");
   assert.ok(!/Dismiss/.test(src), "no Dismiss");

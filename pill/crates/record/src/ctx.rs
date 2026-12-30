@@ -891,6 +891,12 @@ pub(crate) struct Ctx<'a> {
     /// it gave (`setup::source_add`); every other check still reads the
     /// member.
     pub in_turn: Option<ThreadId>,
+    /// The owner's assistant thread whose answer is taken now as the
+    /// member's (`ask::acting_as`): it reads what the answer is refused
+    /// with, so what stands in the way is said by its sight
+    /// (`routine::reading_thread`). It says who reads, never who may: every
+    /// check weighs the member, whose authority the answer has.
+    pub read_by: Option<ThreadId>,
     /// Items this change readied for Hive to place, each woken for once
     /// the reactions rest (`hub::flush_unblock_wakes`): one wake a project.
     pub pending_unblock_wakes: Vec<PendingUnblockWake>,
@@ -987,6 +993,7 @@ impl Ctx<'_> {
         }
         row.stamp(self.now);
         let rev = self.rev;
+        let new = row.revs().1 .0 == 0;
         let created = {
             let (row_rev, created_rev) = row.revs();
             if created_rev.0 == 0 {
@@ -1001,6 +1008,10 @@ impl Ctx<'_> {
         let curated = crate::curated::kind_of(T::KIND).is_some().then(|| body.clone());
         // So does where its words came from (`retention_provenance`).
         let tagged = crate::provenance::tagged_kind(T::KIND).then(|| body.clone());
+        // And whose a thread's asks and decisions are, where this says it
+        // otherwise than the row did: a row never written before tells it
+        // of nothing indexed yet.
+        let whose = if new { Vec::new() } else { crate::reduce::assistant::told_otherwise(self.conn, T::KIND, &key, &body)? };
         let mut params: Vec<Sql> = vec![
             Sql::Text(key.clone()),
             Sql::Integer(rev.0 as i64),
@@ -1013,6 +1024,9 @@ impl Ctx<'_> {
         stmt.execute(params_from_iter(params.iter()))?;
         if let Some(body) = curated {
             crate::curated::on_put(self.conn, T::KIND, &key, &body, self.now)?;
+        }
+        if !whose.is_empty() {
+            crate::curated::follow_owners(self.conn, &whose)?;
         }
         if let Some(body) = tagged {
             crate::provenance::on_put(self.conn, T::KIND, &key, &body)?;

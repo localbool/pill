@@ -260,30 +260,38 @@ fn citeurl_never_serves_a_web_app_or_opens_a_browser_at_any_level() {
     }
 }
 
-/// Known gap (Review 1 P2-1), kept visible: CPython 3.11.0-3.11.8 and
-/// 3.12.0-3.12.2 `argparse` reads the tail after `=` in a single-dash word
-/// of a flag that takes no value as more flags (`-m=b` is `-m -b`), while
-/// the runner's one-letter rule matches only before `=` (`-s=L` is a flag
-/// and its value, as most CLIs read it). So on those interpreters these
-/// spellings reach `-b` at every level and `-o` at Read-only. CiteURL's
-/// AUDIT.md names the gap and the interpreters; the platform fix (an
-/// argparse-aware rule for `-X=` words) is `itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`.
-/// When it lands, these flip to refused and this test is updated with it.
+/// Review 1 P2-1, closed by `itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`: CPython
+/// before 3.11.9 and 3.12.0-3.12.2 `argparse` reads the tail after `=` in a
+/// single-dash word of a flag that takes no value as more flags (`-m=b` is
+/// `-m -b`). CiteURL sets `runtime.argparse_clusters`, so the runner reads
+/// a one-letter blocked flag there too: these reach neither `-b` at any
+/// level nor `-o` at Read-only, on any Python.
 #[test]
-fn citeurl_known_gap_older_argparse_reads_flags_after_an_equals_sign() {
-    let (citeurl, _) = load("citeurl");
-    for (tier, argv) in [
-        (CapabilityTier::ReadOnly, &["process", "-m=b", "-i", "brief.md"][..]),
-        (CapabilityTier::Standard, &["process", "-m=b", "-i", "brief.md"]),
-        (CapabilityTier::ReadOnly, &["lookup", "-s=b", "347 U.S. 483"]),
-        (CapabilityTier::Standard, &["lookup", "-s=b", "347 U.S. 483"]),
-        (CapabilityTier::ReadOnly, &["process", "-m=ox", "-i", "brief.md"]),
+fn citeurl_refuses_flags_older_argparse_reads_after_an_equals_sign() {
+    let (citeurl, value) = load("citeurl");
+    assert_eq!(value["runtime"]["argparse_clusters"], true);
+    for (tier, argv, flag) in [
+        (CapabilityTier::ReadOnly, &["process", "-m=b", "-i", "brief.md"][..], "-b"),
+        (CapabilityTier::Standard, &["process", "-m=b", "-i", "brief.md"], "-b"),
+        (CapabilityTier::ReadOnly, &["lookup", "-s=b", "347 U.S. 483"], "-b"),
+        (CapabilityTier::Standard, &["lookup", "-s=b", "347 U.S. 483"], "-b"),
+        (CapabilityTier::Standard, &["p", "-rn=sb", "-i", "brief.md"], "-b"),
+        (CapabilityTier::ReadOnly, &["process", "-m=ox", "-i", "brief.md"], "-o"),
+        (CapabilityTier::ReadOnly, &["l", "-n=o", "out.txt", "347 U.S. 483"], "-o"),
     ] {
-        assert!(check_blocked_flags_for_tier(&citeurl, tier, &strings(argv)).is_ok(), "{tier:?} {argv:?}: the runner reads -X=... as one flag and its value (known gap, itm_01MAC4HQ3Y1Z4RXS34BRRC0BND)");
+        assert!(
+            matches!(check_blocked_flags_for_tier(&citeurl, tier, &strings(argv)), Err(RunnerError::BlockedFlag { flag: ref got, .. }) if got == flag),
+            "{tier:?} {argv:?}: refused as {flag}"
+        );
     }
-    // The same letters before `=` stay refused.
+    // Writing a file stays Standard's.
+    assert!(check_blocked_flags_for_tier(&citeurl, CapabilityTier::Standard, &strings(&["process", "-m=ox", "-i", "brief.md"])).is_ok());
+    // The same letters before `=` stay refused, and plain flags run.
     for argv in [&["process", "-mb=x", "-i", "brief.md"][..], &["process", "-mo=x", "-i", "brief.md"], &["lookup", "-b=1", "347 U.S. 483"]] {
         assert!(check_blocked_flags_for_tier(&citeurl, CapabilityTier::ReadOnly, &strings(argv)).is_err(), "{argv:?}");
+    }
+    for argv in [&["process", "-m", "-r", "-i", "brief.md"][..], &["lookup", "-s", "-n", "347 U.S. 483"], &["process", "-m=x", "-i", "brief.md"]] {
+        assert!(check_blocked_flags_for_tier(&citeurl, CapabilityTier::ReadOnly, &strings(argv)).is_ok(), "{argv:?}");
     }
 }
 

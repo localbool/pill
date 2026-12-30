@@ -200,10 +200,12 @@ pill-hub plugin test ./bin/provider [--live [--yes]]
 ```
 
 It checks that `describe` answers in time with `api: 1` and only known
-fields (given no secret, as the hub runs it), that every declared read
-works in the documented shape, that every undeclared command exits 3 with
-`unsupported`, that errors are JSON on stdout, and that no secret is ever
-printed (including by `describe`, even though it is given none). `--live`
+fields (given no secret, as the hub runs it), that the `name` it gives is
+one a provider may have (plain text on one line, with at least one
+character that shows), that every declared read works in the documented
+shape, that every undeclared command exits 3 with `unsupported`, that errors
+are JSON on stdout, and that no secret is ever printed (including by
+`describe`, even though it is given none). `--live`
 also runs a full `create`, `status`, `exec`, `sync`, `destroy` cycle against
 the real account, once every other check passes, and asks before anything
 that costs money (`--yes` answers for a script: `--live --yes`). Declined,

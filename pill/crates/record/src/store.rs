@@ -54,6 +54,10 @@ pub(crate) const NOTES_OF_PAGE: &str = "json_extract(body, '$.page') = ?";
 /// ([`SqliteStore::integration_grants_of`]).
 pub(crate) const INTEGRATION_GRANTS_OF: &str = "thread = ?";
 
+/// A thread's own Allow once grants of one integration, by the same index
+/// ([`SqliteStore::integration_grants_of_in`]).
+pub(crate) const INTEGRATION_GRANTS_OF_IN: &str = "thread = ? AND integration_id = ?";
+
 /// The open items one thread claims, by the `claim_thread` index.
 pub(crate) const OPEN_ITEMS_CLAIMED_BY: &str = "claim_thread = ? AND state = 'open'";
 
@@ -187,6 +191,14 @@ fn refusable<T>(done: R<T>) -> Result<T, StoreError> {
         Stop::No(rejected) => StoreError::Refused(Box::new(rejected)),
         other => other.into(),
     })
+}
+
+/// What was done in `tx`, committed where it was done, rolled back where
+/// it was not.
+fn kept<T>(tx: rusqlite::Transaction<'_>, done: R<T>) -> R<T> {
+    let done = done?;
+    tx.commit()?;
+    Ok(done)
 }
 
 impl From<Stop> for StoreError {
@@ -673,6 +685,10 @@ pub const READER_MMAP_BYTES: i64 = 64 * 1024 * 1024;
 /// folded it back: 64 MiB.
 pub const WAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 
+/// Set to `1`, every open checks Memory's curated tier whole against the
+/// rows, whatever the record says of it: for a look at a record in doubt.
+const RECONCILE_ENV: &str = "PILL_CURATED_RECONCILE";
+
 /// Why a command with `expect` from anyone but a member or the hub is
 /// refused. It names no row, so it reads the same whatever was named.
 const EXPECT_REFUSED: &str = "`expect` is a member's: send the command without it";
@@ -1002,8 +1018,8 @@ impl SqliteStore {
     /// the whole of it: `file` (the file opened and its version read, its
     /// log recovered), `pragmas`, `migrate` (the steps from an older
     /// schema), `tables` (the tables and indexes there, made where not),
-    /// `curated` (Memory's curated tier brought in step), `verify` and
-    /// `last`. Empty for a reader.
+    /// `curated` (Memory's curated tier brought in step, or found to be),
+    /// `verify` and `last`. Empty for a reader.
     pub fn open_steps(&self) -> &[(&'static str, Duration)] {
         &self.opened
     }
@@ -1073,6 +1089,7 @@ impl SqliteStore {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             f(&mut ctx)
         };
@@ -1110,6 +1127,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         let out = f(&mut ctx);
         self.conn.execute_batch("ROLLBACK")?;
@@ -1143,6 +1161,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         read(&ctx)
     }
@@ -1150,7 +1169,7 @@ impl SqliteStore {
     fn with(mut conn: Connection, mut laps: schema::Laps) -> Result<SqliteStore, StoreError> {
         // A record written by a newer build is refused before anything,
         // even the journal mode, is written to it.
-        migrate::refuse_newer(&conn, CURRENT_SCHEMA_VERSION)?;
+        let found = migrate::refuse_newer(&conn, CURRENT_SCHEMA_VERSION)?;
         laps.lap("file");
         conn.execute_batch(&format!(
             "PRAGMA journal_mode = WAL;\
@@ -1172,7 +1191,10 @@ impl SqliteStore {
         laps.lap("migrate");
         // Indexes this version declares that the record lacks are made, as
         // they always were; a table or column that differs is refused.
-        schema::create_timed(&conn, &mut laps)?;
+        // A step may have written any row, so what it left is checked whole;
+        // so is it where whoever runs the hub asks for it.
+        let check = found != CURRENT_SCHEMA_VERSION || std::env::var_os(RECONCILE_ENV).is_some_and(|set| set == "1");
+        schema::create_timed(&conn, &mut laps, check)?;
         schema::verify(&conn)?;
         crate::reduce::remote::keep_said_off(&conn)?;
         laps.lap("verify");
@@ -1527,6 +1549,7 @@ impl SqliteStore {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             let mut row = Workspace {
                 default_target: None,
@@ -1920,9 +1943,18 @@ impl SqliteStore {
     /// The Allow once grants given to `thread`, of any integration, lapsed
     /// or not (`IntegrationThreadGrant::holds_for` says which hold), read
     /// through the grants' `thread` index: no other thread's are read. What
-    /// a thread may use is resolved from its own alone, as every turn starts.
+    /// it may use of one integration is resolved from its grants of that one
+    /// alone ([`SqliteStore::integration_grants_of_in`]).
     pub fn integration_grants_of(&self, thread: &ThreadId) -> Result<Vec<IntegrationThreadGrant>, StoreError> {
         Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF, &[Sql::Text(thread.to_string())])?)
+    }
+
+    /// The Allow once grants of `integration` given to `thread`, lapsed or
+    /// not, as [`SqliteStore::integration_grants_of`] reads them all: another
+    /// thread's, or one of another integration, that does not read is no
+    /// error here, and one of its own is.
+    pub fn integration_grants_of_in(&self, thread: &ThreadId, integration: &str) -> Result<Vec<IntegrationThreadGrant>, StoreError> {
+        Ok(ctx::list::<IntegrationThreadGrant>(&self.conn, INTEGRATION_GRANTS_OF_IN, &[Sql::Text(thread.to_string()), Sql::Text(integration.to_owned())])?)
     }
 
     /// The profiles of `integration`, read as the record's own changes read
@@ -1938,6 +1970,13 @@ impl SqliteStore {
     /// does not read is no error here, and its own is.
     pub fn integration_connection_of(&self, integration: &str) -> Result<Option<IntegrationConnectionRow>, StoreError> {
         Ok(ctx::list::<IntegrationConnectionRow>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?.into_iter().next())
+    }
+
+    /// What each place may use of `integration`, read as its profiles are
+    /// ([`SqliteStore::integration_profiles_of`]): another integration's that
+    /// does not read is no error here, and its own is.
+    pub fn integration_policies_of(&self, integration: &str) -> Result<Vec<IntegrationAccessPolicy>, StoreError> {
+        Ok(ctx::list::<IntegrationAccessPolicy>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?)
     }
 
     /// Whether `integration` had a connection that was removed since: the
@@ -3838,6 +3877,16 @@ impl SqliteStore {
             .optional()?)
     }
 
+    /// What a read or a write of Memory's curated tier gave, its own
+    /// transaction over: where it failed because the tier is damaged, the
+    /// next open is told so ([`crate::curated::note_damage`]).
+    fn curated<T>(&self, done: R<T>) -> Result<T, StoreError> {
+        if let Err(Stop::Sql(err)) = &done {
+            crate::curated::note_damage(&self.conn, self.reader, err);
+        }
+        refusable(done)
+    }
+
     /// Memory's curated tier (`curated_fts`, schema 5): the documents of
     /// `kinds` that hold any of `words` (as [`Self::curated_terms`] takes
     /// them), best first by BM25, said within `[after, before)`, at most
@@ -3848,7 +3897,7 @@ impl SqliteStore {
     #[allow(clippy::too_many_arguments)]
     pub fn curated_search(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
         let terms = recall_terms(words);
-        refusable(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
+        self.curated(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
     }
 
     /// The documents named by `ids` (`<kind>:<row id>`, three at most) of
@@ -3857,7 +3906,7 @@ impl SqliteStore {
     /// an id from outside the record (a planner's answer) never reads a
     /// document the caller could not have found.
     pub fn curated_get_by_ids(&self, reach: &crate::curated::CuratedReach, ids: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>) -> Result<Vec<crate::curated::CuratedHit>, StoreError> {
-        refusable(crate::curated::get_by_ids(&self.conn, reach, ids, kinds, after, before))
+        self.curated(crate::curated::get_by_ids(&self.conn, reach, ids, kinds, after, before))
     }
 
     /// The catalogue Memory's planner chooses from: ids, kinds, titles and
@@ -3865,13 +3914,13 @@ impl SqliteStore {
     /// board posts, then the `matched` that hold the most of `words`).
     pub fn curated_catalogue(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], newest: u32, matched: u32) -> Result<Vec<crate::curated::CatalogueEntry>, StoreError> {
         let terms = recall_terms(words);
-        refusable(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
+        self.curated(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
     }
 
     /// Every superseded document of `kinds` `reach` lets in whose newer
     /// document it lets in too, at most `limit`, newest first.
     pub fn curated_superseded(&self, reach: &crate::curated::CuratedReach, kinds: &[&str], limit: u32) -> Result<Vec<crate::curated::Superseded>, StoreError> {
-        refusable(crate::curated::superseded(&self.conn, reach, kinds, limit))
+        self.curated(crate::curated::superseded(&self.conn, reach, kinds, limit))
     }
 
     /// Of the documents a caller found (by id, and wiki pages by project
@@ -3879,13 +3928,13 @@ impl SqliteStore {
     /// along its chain that `reach` lets in (every hop held to it in SQL,
     /// cycle-safe and bounded): only those named are read.
     pub fn curated_superseded_for(&self, reach: &crate::curated::CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> Result<Vec<crate::curated::Superseded>, StoreError> {
-        refusable(crate::curated::superseded_for(&self.conn, reach, doc_ids, pages))
+        self.curated(crate::curated::superseded_for(&self.conn, reach, doc_ids, pages))
     }
 
     /// What an enrichment of one curated document is made from: none for
     /// one not there, not enriched, or a contact's.
     pub fn curated_enrich_source(&self, doc_id: &str, candidates_most: u32) -> Result<Option<crate::curated::EnrichSource>, StoreError> {
-        refusable(crate::curated::enrich_source(&self.conn, doc_id, candidates_most))
+        self.curated(crate::curated::enrich_source(&self.conn, doc_id, candidates_most))
     }
 
     /// Writes what an enrichment of `doc_id` gave (alias phrases, the
@@ -3895,16 +3944,15 @@ impl SqliteStore {
     /// writes, between commands.
     pub fn curated_apply_enrichment(&self, doc_id: &str, stamp: &str, aliases: &[String], replaces: &[String]) -> Result<crate::curated::Enriched, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        let done = refusable(crate::curated::apply_enrichment(&tx, doc_id, stamp, aliases, replaces))?;
-        tx.commit()?;
-        Ok(done)
+        let done = crate::curated::apply_enrichment(&tx, doc_id, stamp, aliases, replaces);
+        self.curated(kept(tx, done))
     }
 
     /// The next curated documents of `kinds` after `at` for a backfill's
     /// walk, at most `limit`, in a stable order, with where the walk stands
     /// after them (none: done).
     pub fn curated_backfill_ids(&self, kinds: &[&str], at: &crate::curated::BackfillAt, limit: u32) -> Result<(Vec<String>, crate::curated::BackfillAt), StoreError> {
-        refusable(crate::curated::doc_ids_after(&self.conn, kinds, at, limit))
+        self.curated(crate::curated::doc_ids_after(&self.conn, kinds, at, limit))
     }
 
     /// The curated documents of `kinds` after `at` (at most `limit`) made
@@ -3914,20 +3962,19 @@ impl SqliteStore {
     /// between commands. How many, and where the walk stands after them.
     pub fn curated_refresh(&self, kinds: &[&str], at: &crate::curated::BackfillAt, limit: u32) -> Result<(usize, crate::curated::BackfillAt), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        let done = refusable(crate::curated::refresh_after(&tx, kinds, at, limit))?;
-        tx.commit()?;
-        Ok(done)
+        let done = crate::curated::refresh_after(&tx, kinds, at, limit);
+        self.curated(kept(tx, done))
     }
 
     /// How many documents the curated tier holds: one count (Wave HM-6's
     /// BM25 floor reads it with every turn it weighs).
     pub fn curated_doc_count(&self) -> Result<u64, StoreError> {
-        refusable(crate::curated::doc_count(&self.conn))
+        self.curated(crate::curated::doc_count(&self.conn))
     }
 
     /// How much of the curated tier is enriched and superseded, per kind.
     pub fn curated_stats(&self) -> Result<crate::curated::CuratedStats, StoreError> {
-        refusable(crate::curated::stats(&self.conn))
+        self.curated(crate::curated::stats(&self.conn))
     }
 
     /// A question's words as the curated tier is searched for them: lower
@@ -4439,6 +4486,7 @@ impl SqliteStore {
             shown: shown.clone(),
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         refusable(read(&ctx))
     }
@@ -4564,6 +4612,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         refusable(read(&ctx))
     }
@@ -4598,6 +4647,7 @@ impl SqliteStore {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         refusable(crate::reduce::channel::location_target(&ctx, channel, to))
     }
@@ -4811,13 +4861,32 @@ impl SqliteStore {
         asked: &pill_proto::reads::CheckInStateArgs,
         sees_rules: bool,
     ) -> Result<(crate::check_in::CheckInDigest, String), StoreError> {
+        self.check_in_digest_told(project, now, sees, board, reaches, sees_routine, None, asked, sees_rules)
+    }
+
+    /// [`SqliteStore::check_in_digest_filtered`], why a routine, a watcher
+    /// or a thread's turn went wrong said as the caller is told it (`why`:
+    /// none for the member), in the digest and in its text alike.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_in_digest_told(
+        &self,
+        project: &ProjectId,
+        now: Millis,
+        sees: Option<&dyn Fn(&ThreadId) -> bool>,
+        board: Option<&crate::board::ReadGate>,
+        reaches: Option<&dyn Fn(&Reach) -> bool>,
+        sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+        why: Option<crate::check_in::WhyTold<'_>>,
+        asked: &pill_proto::reads::CheckInStateArgs,
+        sees_rules: bool,
+    ) -> Result<(crate::check_in::CheckInDigest, String), StoreError> {
         // Asked for nothing past the project: the digest as it is, no page
         // said beside it.
         let filter = crate::check_in::ReadyFilter::from(asked);
         let filter = (filter != crate::check_in::ReadyFilter::default()).then_some(filter);
         self.reading(now, |ctx| {
             let row: Project = ctx.need(project.as_str())?;
-            let digest = crate::check_in::digest_filtered(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, sees_routine, filter.as_ref(), sees_rules)?;
+            let digest = crate::check_in::digest_filtered(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, sees_routine, why, filter.as_ref(), sees_rules)?;
             let text = crate::check_in::render(&digest);
             Ok((digest, text))
         })
@@ -5160,10 +5229,18 @@ impl SqliteStore {
         refusable(crate::outward::open(&self.conn))
     }
 
-    /// The asks of `thread` that name `action` anywhere: for the hub's own
-    /// upkeep. One that cannot be read is said in the log and left out.
-    pub fn outward_asks_naming(&self, thread: &ThreadId, action: &OutwardActionId) -> Result<Vec<Ask>, StoreError> {
-        refusable(crate::outward::asks_of_thread_naming(&self.conn, thread, action))
+    /// The asks of `thread`, open, answered or withdrawn, for the hub's own
+    /// upkeep of the outward actions they recorded. One that cannot be read is
+    /// said in the log and left out, where [`Self::all_asks_of_thread`] fails.
+    pub fn outward_asks_of_thread_lenient(&self, thread: &ThreadId) -> Result<Vec<Ask>, StoreError> {
+        refusable(crate::outward::asks_of_thread(&self.conn, thread))
+    }
+
+    /// Whether `action` is what an outward draft on an ask of `thread` recorded
+    /// on its yes, one that goes through an integration that is `gated`. An ask
+    /// that cannot be read fails the look only where it may be that draft's.
+    pub fn outward_action_is_gated_draft(&self, thread: &ThreadId, action: &OutwardActionId, gated: impl Fn(&str) -> bool) -> Result<bool, StoreError> {
+        refusable(crate::outward::is_gated_draft(&self.conn, thread, action, gated))
     }
 
     /// Whether `actor` may see and change `action`: as `outward.record` holds
@@ -5448,6 +5525,7 @@ impl SqliteStore {
             shown: env.shown.clone(),
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         // Read here, in the change itself, so no device paired or revoked
         // meanwhile is missed.
@@ -5786,6 +5864,12 @@ fn write_events(conn: &Connection, events: &[Event]) -> R<()> {
             event.row.id,
             event.detail.to_string(),
         ])?;
+    }
+    // The one place an event is written: what Memory's curated tier says it
+    // is in step with moves in the same transaction. One change's events
+    // have one revision, and numbers in a row.
+    if let (Some(first), Some(last)) = (events.first(), events.last()) {
+        crate::curated::advanced(conn, last.rev, first.seq, last.seq)?;
     }
     Ok(())
 }
@@ -6273,6 +6357,7 @@ impl SqliteStore {
                     Err(error) => {
                         let _ = self.conn.execute_batch("ROLLBACK");
                         (self.rev, self.seq) = before;
+                        crate::curated::note_damage(&self.conn, self.reader, &error);
                         Err(Rejected::Failed { error: error.to_string() })
                     }
                 }
@@ -6280,6 +6365,11 @@ impl SqliteStore {
             Err(stop) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
                 (self.rev, self.seq) = before;
+                // A document the change wrote may be what failed: said
+                // once nothing of the change is left.
+                if let Stop::Sql(error) = &stop {
+                    crate::curated::note_damage(&self.conn, self.reader, error);
+                }
                 Err(stop.into_rejected())
             }
         };
@@ -6307,6 +6397,11 @@ impl SqliteStore {
             return (failed(error.to_string(), commands.len()), spans.timing());
         }
         let mut results = Vec::with_capacity(commands.len());
+        // The first error of a command that says the index is damaged: told
+        // once this transaction is over. Inside it SQLite may take no write
+        // after a damaged page, not even past the rollback to a savepoint,
+        // and a commit that fails would undo it.
+        let mut damage = None;
         for command in commands {
             let before = (self.rev, self.seq);
             let step = match self.conn.execute_batch("SAVEPOINT one") {
@@ -6321,16 +6416,31 @@ impl SqliteStore {
                 Err(stop) => {
                     let _ = self.conn.execute_batch("ROLLBACK TO one; RELEASE one");
                     (self.rev, self.seq) = before;
-                    results.push(Err(stop.into_rejected()));
+                    results.push(Err(match stop {
+                        Stop::Sql(error) => {
+                            let rejected = Rejected::Failed { error: error.to_string() };
+                            if damage.is_none() && crate::curated::damaged(&error) {
+                                damage = Some(error);
+                            }
+                            rejected
+                        }
+                        stop => stop.into_rejected(),
+                    }));
                 }
             }
         }
         let committing = Instant::now();
         let committed = self.conn.execute_batch("COMMIT");
         spans.commit = committing.elapsed();
-        if let Err(error) = committed {
+        if committed.is_err() {
             let _ = self.conn.execute_batch("ROLLBACK");
             (self.rev, self.seq) = start;
+        }
+        // Whichever way it ended, and whatever the commit itself failed on.
+        for error in damage.iter().chain(committed.as_ref().err()) {
+            crate::curated::note_damage(&self.conn, self.reader, error);
+        }
+        if let Err(error) = committed {
             return (failed(error.to_string(), commands.len()), spans.timing());
         }
         for applied in results.iter().flatten() {
@@ -6380,6 +6490,7 @@ impl SqliteStore {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             t.hub = hub::tick_timed(&mut ctx, sweep_idle, &mut hives)?;
             // Once, on the first tick after the record opens (after
@@ -6434,8 +6545,10 @@ impl SqliteStore {
             Ok(events) => {
                 let at = Instant::now();
                 if let Err(error) = self.conn.execute_batch("COMMIT") {
+                    // Never left open: no change after it could begin.
                     let _ = self.conn.execute_batch("ROLLBACK");
                     self.check_ins.undone();
+                    crate::curated::note_damage(&self.conn, self.reader, &error);
                     return Err(error.into());
                 }
                 t.commit_ms = whole_ms(at.elapsed());
@@ -6462,6 +6575,9 @@ impl SqliteStore {
             Err(stop) => {
                 let _ = self.conn.execute_batch("ROLLBACK");
                 self.check_ins.undone();
+                if let Stop::Sql(error) = &stop {
+                    crate::curated::note_damage(&self.conn, self.reader, error);
+                }
                 Err(stop.into())
             }
         }
@@ -8452,6 +8568,7 @@ mod contact_model_choice_tests {
             shown: Shown::Unsaid,
             local_key: false,
             in_turn: None,
+            read_by: None,
         };
         assert!(ctx.put(&mut row).is_ok(), "the contact's tag is written");
 
@@ -8626,6 +8743,7 @@ mod pulse_held_tests {
                 shown: Shown::Unsaid,
                 local_key: false,
                 in_turn: None,
+                read_by: None,
             };
             assert!(ctx.put(&mut row).is_ok(), "the row is written");
             self.n += 1;
@@ -9149,6 +9267,10 @@ mod timing_tests {
         let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
         assert!(at("fire_due_routines") < at("check_in_with_hives"), "{names:?}");
         assert_eq!(at("fire_due_routines"), at("sweep_idle_claims") + 1, "{names:?}");
+        // Helpers that settled are let go of once the wakes due are told, and
+        // before a routine whose turn waits on them is looked at.
+        assert_eq!(at("sweep_settled_helpers"), at("sweep_closed_items") + 1, "{names:?}");
+        assert!(at("sweep_settled_helpers") < at("fire_due_routines"), "{names:?}");
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();
@@ -9785,6 +9907,132 @@ mod integration_connection_tests {
 }
 
 #[cfg(test)]
+mod integration_policies_tests {
+    use pill_proto::{Actor, Command, Envelope, IntegrationAccessPolicy, IntegrationPlace, Output};
+
+    use super::{RecordStore, SqliteStore};
+
+    /// What each place may use of an integration is read alone: every place's
+    /// there now, none taken back since, and none of another integration's,
+    /// which is no error where it does not read. Its own that does not is one.
+    #[test]
+    fn an_integrations_policies_are_read_past_all_but_its_own() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = Actor::Member { member: store.init("A workspace", "Its owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut tell = |store: &mut SqliteStore, name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c-{sent}"), owner.clone(), command), 1_000).unwrap().output
+        };
+        let mut project = |store: &mut SqliteStore, name: &str| match tell(store, "project.create", serde_json::json!({ "name": name })) {
+            Output::Created { row } => IntegrationPlace::Project { project: row.id.parse().unwrap() },
+            other => panic!("{other:?}"),
+        };
+        let (atlas, borealis) = (project(&mut store, "Atlas"), project(&mut store, "Borealis"));
+        for integration in ["github", "linear"] {
+            tell(&mut store, "integration.connect", serde_json::json!({ "integration_id": integration }));
+        }
+        let mut give = |store: &mut SqliteStore, place: &IntegrationPlace, integration: &str, all: bool| {
+            tell(store, "integration.set_access", serde_json::json!({ "place": place, "integration_id": integration, "all_profiles": all, "max_capability_tier": "read_only" }));
+        };
+        for place in [&IntegrationPlace::Home, &atlas, &borealis] {
+            give(&mut store, place, "github", true);
+        }
+        give(&mut store, &atlas, "linear", true);
+        give(&mut store, &borealis, "github", false);
+        let places = |store: &SqliteStore, integration: &str| {
+            let policies = store.integration_policies_of(integration).unwrap();
+            assert!(policies.iter().all(|policy| policy.integration_id == integration), "{policies:?}");
+            let mut places: Vec<IntegrationPlace> = policies.into_iter().map(|policy| policy.place).collect();
+            places.sort();
+            places
+        };
+        let mut githubs = vec![IntegrationPlace::Home, atlas.clone()];
+        githubs.sort();
+        assert_eq!(places(&store, "github"), githubs, "not the one taken back");
+        assert_eq!(places(&store, "linear"), [atlas]);
+        assert!(places(&store, "notion").is_empty(), "given nowhere");
+
+        let spoil = |store: &SqliteStore, integration: &str, place: &str| {
+            let sql = "UPDATE r_integration_access SET body = '~' || body WHERE integration_id = ?1 AND place = ?2 AND gone = 0";
+            assert_eq!(store.conn.execute(sql, [integration, place]).unwrap(), 1, "{integration} at {place}");
+        };
+        let linears = store.integration_policies_of("linear").unwrap().remove(0).place;
+        spoil(&store, "linear", &linears.key());
+        assert!(store.all::<IntegrationAccessPolicy>().is_err(), "the premise: another's does not read");
+        assert_eq!(places(&store, "github"), githubs);
+        assert!(store.integration_policies_of("linear").is_err(), "its own does not read");
+
+        spoil(&store, "github", &IntegrationPlace::Home.key());
+        assert!(store.integration_policies_of("github").is_err(), "one of its own does not read");
+    }
+}
+
+#[cfg(test)]
+mod integration_grants_tests {
+    use pill_proto::{Actor, Command, Envelope, IntegrationThreadGrant, Output, ThreadId};
+
+    use super::{RecordStore, SqliteStore};
+
+    /// A thread's Allow once grants of an integration are read alone: those
+    /// there now, none ended since, and none of another integration's, or of
+    /// another thread's, which is no error where it does not read. Its own
+    /// that does not is one.
+    #[test]
+    fn a_threads_grants_of_an_integration_are_read_past_all_but_its_own() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = Actor::Member { member: store.init("A workspace", "Its owner", 1_000).unwrap() };
+        let mut sent = 0;
+        let mut tell = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| {
+            sent += 1;
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            match store.apply(&Envelope::new(format!("c-{sent}"), actor.clone(), command), 1_000).unwrap().output {
+                Output::Created { row } => row.id,
+                _ => String::new(),
+            }
+        };
+        let project = tell(&mut store, &owner, "project.create", serde_json::json!({ "name": "Atlas" }));
+        let [asking, sibling]: [ThreadId; 2] = ["Fix the retries", "Another task"].map(|title| tell(&mut store, &owner, "thread.create", serde_json::json!({ "title": title, "project": project })).parse().unwrap());
+        for integration in ["github", "linear"] {
+            tell(&mut store, &owner, "integration.connect", serde_json::json!({ "integration_id": integration }));
+        }
+        let mut once = |store: &mut SqliteStore, thread: &ThreadId, integration: &str| {
+            let request = tell(store, &Actor::Hub, "hub.integration_request_access", serde_json::json!({ "thread": thread, "integration_id": integration, "all_profiles": true, "requested_tier": "read_only", "reason": "To read one issue." }));
+            tell(store, &owner, "integration.resolve_access_request", serde_json::json!({ "request": request, "decision": "allow_once" }));
+        };
+        for (thread, integration) in [(&asking, "github"), (&asking, "linear"), (&sibling, "github")] {
+            once(&mut store, thread, integration);
+        }
+        let read = |store: &SqliteStore, thread: &ThreadId, integration: &str| {
+            let grants = store.integration_grants_of_in(thread, integration)?;
+            assert!(grants.iter().all(|grant| grant.thread == *thread && grant.integration_id == integration), "{grants:?}");
+            Ok::<_, super::StoreError>(grants.len())
+        };
+        assert_eq!(store.integration_grants_of(&asking).unwrap().len(), 2, "the premise: of two integrations");
+        assert_eq!([read(&store, &asking, "github").unwrap(), read(&store, &asking, "linear").unwrap(), read(&store, &sibling, "github").unwrap()], [1; 3]);
+        assert_eq!([read(&store, &sibling, "linear").unwrap(), read(&store, &asking, "notion").unwrap()], [0; 2], "given none");
+
+        let change = |store: &SqliteStore, set: &str, thread: &ThreadId, integration: &str| {
+            let sql = format!("UPDATE r_integration_thread_grant SET {set} WHERE thread = ?1 AND integration_id = ?2 AND gone = 0");
+            assert_eq!(store.conn.execute(&sql, [thread.as_str(), integration]).unwrap(), 1, "{integration} to {thread}");
+        };
+        const SPOILED: &str = "body = '~' || body";
+        change(&store, SPOILED, &asking, "linear");
+        assert!(store.integration_grants_of(&asking).is_err(), "the premise: its grant of another does not read");
+        assert_eq!(read(&store, &asking, "github").unwrap(), 1, "past its own of another integration");
+        change(&store, SPOILED, &sibling, "github");
+        assert!(store.all::<IntegrationThreadGrant>().is_err() && read(&store, &sibling, "github").is_err(), "the premise: another thread's does not read");
+        assert_eq!(read(&store, &asking, "github").unwrap(), 1, "past another thread's of the same");
+
+        change(&store, SPOILED, &asking, "github");
+        assert!(read(&store, &asking, "github").is_err(), "its own does not read");
+        change(&store, "gone = 1", &asking, "github");
+        assert_eq!(read(&store, &asking, "github").unwrap(), 0, "ended: no longer read");
+    }
+}
+
+#[cfg(test)]
 mod claim_thread_tests {
     //! The reads of one thread's claims by the `claim_thread` index
     //! (`OPEN_ITEMS_CLAIMED_BY`, `OWED_ITEMS_CLAIMED_BY`, `ITEMS_CLAIMED_BY`,
@@ -10155,6 +10403,104 @@ mod outward_reach_tests {
             (&gone, [false; 5]),
         ] {
             assert_eq!([0, 1, 2, 3, 4].map(|n: usize| store.outward_may_touch(who, &actions[n]).unwrap()), touches, "{who:?}");
+        }
+    }
+
+    /// Where an approved email or invite stands, and its line, are no thread's to
+    /// change: told by its thread's own asks, however they write the action, and by
+    /// those of no thread where it is none's. An ask that cannot be read is in the
+    /// way of that only where it names the action, and may be its draft's. A
+    /// message's are its thread's.
+    #[test]
+    fn an_outward_draft_is_no_threads_to_settle_beside_asks_that_cannot_be_read() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+        let n = std::cell::Cell::new(0);
+        let tried = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| {
+            n.set(n.get() + 1);
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            store.apply(&Envelope::new(format!("c{}", n.get()), by.clone(), command), NOW).map(|applied| applied.output)
+        };
+        let send = |store: &mut SqliteStore, by: &Actor, name: &str, args: serde_json::Value| tried(store, by, name, args).unwrap_or_else(|why| panic!("{name}: {why:?}"));
+        let made = |output: Output| match output {
+            Output::Created { row } => row.id,
+            Output::Raised { ask } => ask.id.to_string(),
+            other => panic!("{other:?}"),
+        };
+        send(&mut store, &member, "harness.add", json!({ "name": "a-harness", "version": "1" }));
+        let project = made(send(&mut store, &member, "project.create", json!({ "name": "Supply" })));
+        let thread = made(send(&mut store, &member, "thread.create", json!({ "title": "Answer", "harness": "a-harness", "project": project })));
+        let by = Actor::Thread { thread: thread.parse().unwrap() };
+        // The ask of a draft the member approved, and the action that recorded.
+        let drafted = |store: &mut SqliteStore, channel: &str, subject: &str| {
+            let part = json!({ "id": "p1", "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": subject, "body": "We accept.", "integration_id": "gmail" });
+            let ask = made(send(store, &by, "ask.raise", json!({ "thread": thread, "title": "Send the terms", "context": "They wait on it.", "parts": [part], "blocking": false })));
+            send(store, &member, "ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "the app" }));
+            let action = store.find::<Ask>(&ask).unwrap().unwrap().parts.into_iter().find_map(|part| match part.spec {
+                PartSpec::OutwardDraft { outward_action_id, .. } => outward_action_id,
+                _ => None,
+            });
+            (ask, action.expect("recorded on the yes"))
+        };
+        let (mail, sent) = drafted(&mut store, "email", "Terms");
+        let (loose, by_none) = drafted(&mut store, "calendar_invite", "Of no thread");
+        let (_, said) = drafted(&mut store, "message", "Hello");
+        let (unread, _) = drafted(&mut store, "email", "Unread");
+        let Output::OutwardAction { id: order, .. } = send(&mut store, &by, "outward.record", json!({ "kind": "order", "counterparty": "Shop", "summary": "Waits" })) else { panic!() };
+        let as_kept = |store: &SqliteStore, id: &OutwardActionId| store.find::<OutwardAction>(id.as_str()).unwrap().unwrap();
+        let count = std::cell::Cell::new(0);
+        // What the thread's word on `id` came to: whether it was taken, refused
+        // as no thread's, or not weighed. Kept only where it was taken.
+        let settles = |store: &mut SqliteStore, id: &OutwardActionId| {
+            count.set(count.get() + 1);
+            let (before, summary) = (as_kept(store, id), format!("Said {} times", count.get()));
+            let told = match tried(store, &by, "outward.record", json!({ "id": id, "summary": summary })) {
+                Ok(_) => "taken",
+                Err(Rejected::NotAllowed { .. }) => "refused",
+                Err(Rejected::Failed { .. }) => "not weighed",
+                Err(other) => panic!("{other:?}"),
+            };
+            let after = as_kept(store, id);
+            assert_eq!(after.summary, if told == "taken" { summary } else { before.summary.clone() });
+            told
+        };
+
+        for table in ["r_ask", "r_outward_action"] {
+            let id = if table == "r_ask" { loose.as_str() } else { by_none.as_str() };
+            assert_eq!(store.conn.execute(&format!("UPDATE {table} SET body = json_remove(body, '$.thread') WHERE id = ?1"), [id]).unwrap(), 1);
+        }
+        store.conn.execute("UPDATE r_ask SET thread = NULL WHERE id = ?1", [&loose]).unwrap();
+        assert_eq!([&sent, &by_none, &said, &order].map(|id| settles(&mut store, id)), ["refused", "refused", "taken", "taken"]);
+
+        // One that names none of them, though its words may say one, and one that
+        // escapes something: in the way of nothing, of the thread or of none.
+        for (prose, on) in [(format!("As {order} and {sent} say"), Some(&thread)), ("Two\nlines".to_owned(), Some(&thread)), (format!("As {by_none} says"), None)] {
+            store.conn.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7, '$.context', ?2), thread = ?3 WHERE id = ?1", rusqlite::params![unread, prose, on]).unwrap();
+            assert_eq!([&sent, &by_none, &said, &order].map(|id| settles(&mut store, id)), ["refused", "refused", "taken", "taken"], "{prose}");
+        }
+        store.conn.execute("UPDATE r_ask SET thread = ?2 WHERE id = ?1", [&unread, &thread]).unwrap();
+
+        // The drafts' own asks write the action another way.
+        for ask in [&mail, &loose] {
+            assert_eq!(store.conn.execute("UPDATE r_ask SET body = replace(body, '\"oac_', '\"\\u006fac_') WHERE id = ?1", [ask]).unwrap(), 1);
+        }
+        assert_eq!([&sent, &by_none].map(|id| settles(&mut store, id)), ["refused", "refused"], "escaped");
+
+        // One that cannot be read names the action, however it writes it: it may be
+        // its draft's, unless one that can be read says it is.
+        for named in [json!(order).to_string(), json!(order).to_string().replace("oac_", "\\u006fac_")] {
+            store.conn.execute("UPDATE r_ask SET body = json_set(body, '$.context', 'x', '$.note', json(?2)) WHERE id = ?1", [&unread, &named]).unwrap();
+            let body: String = store.conn.query_row("SELECT body FROM r_ask WHERE id = ?1", [&unread], |row| row.get(0)).unwrap();
+            assert!(body.contains(&named), "the premise: {body}");
+            assert_eq!([&order, &sent, &said].map(|id| settles(&mut store, id)), ["not weighed", "refused", "taken"], "{named}");
+        }
+        // Not where it is another thread's.
+        store.conn.execute("UPDATE r_ask SET thread = NULL WHERE id = ?1", [&unread]).unwrap();
+        assert_eq!(settles(&mut store, &order), "taken");
+        // The draft's own ask is the one that cannot be read.
+        for (ask, action) in [(&mail, &sent), (&loose, &by_none)] {
+            store.conn.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", [ask]).unwrap();
+            assert_eq!(settles(&mut store, action), "not weighed");
         }
     }
 }

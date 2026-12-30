@@ -563,6 +563,25 @@ pub struct FailedRoutine {
     pub last_started: Option<Millis>,
 }
 
+/// What went wrong, whose words a digest says ([`WhyTold`]).
+#[derive(Clone, Copy, Debug)]
+pub enum WentWrong<'a> {
+    /// A routine's failed run (`Run::error`).
+    Run(&'a Run),
+    /// A routine's watcher, crashed or backing off (its `last_error`).
+    Watch(&'a Routine),
+    /// A thread's last turn, failed or interrupted (`TurnOver::reason`).
+    Turn(&'a Thread),
+}
+
+/// Why something went wrong, as the digest's reader is told it: the hub's
+/// words name the machine, the place or the sandbox provider it ran at,
+/// which a reader of another project may not be told of. Asked before the
+/// words are cut and the digest is rendered, so what it withholds is in
+/// neither the digest nor its Markdown. None: the member and the hub's own
+/// check-in, told the words as they are kept.
+pub type WhyTold<'a> = &'a dyn Fn(WentWrong<'_>) -> Option<String>;
+
 /// An open outcome with nothing left owed under it, that has done
 /// something (offered, or an item under it settled): Hive closes it, or
 /// files what is still missing.
@@ -1520,7 +1539,7 @@ fn claim_waiting(ctx: &Ctx, item: &Item, thread: &Thread, asks: &[Ask], held: bo
     Ok(false)
 }
 
-fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>) -> R<Vec<StalledClaim>> {
+fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut AskSight<'_>, behind_seen: &mut BehindSight<'_>, why: Option<WhyTold<'_>>) -> R<Vec<StalledClaim>> {
     let mut out = Vec::new();
     // Each claiming thread's open asks, read once however many it holds.
     let mut asked: HashMap<ThreadId, Vec<Ask>> = HashMap::new();
@@ -1577,6 +1596,14 @@ fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut As
             .then_some(thread.last_turn.as_ref())
             .flatten()
             .filter(|turn| turn.how == HowEnded::Interrupted);
+        // Why it ended, as the reader is told it.
+        let reason = |turn: &TurnOver| {
+            let words = match why {
+                Some(told) => told(WentWrong::Turn(&thread)),
+                None => turn.reason.clone(),
+            };
+            words.map(|r| cut(&r, WORDS_CHARS)).filter(|r| !r.is_empty())
+        };
         let asks: &[Ask] = match asked.entry(thread.id.clone()) {
             Entry::Occupied(read) => read.into_mut(),
             Entry::Vacant(unread) => unread.insert(open_asks_of(ctx, &thread.id)?),
@@ -1596,12 +1623,12 @@ fn stalled(ctx: &Ctx, project: &ProjectId, policy: &CheckInPolicy, seen: &mut As
             sweep_eligible,
             failed: failed.is_some(),
             failed_ms: failed.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
-            failure_reason: failed.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
+            failure_reason: failed.and_then(reason),
             queued_count,
             blocked_by: seen_blocking_ask(ctx, asks, seen)?,
             waiting: claim_waiting(ctx, &item, &thread, asks, held, seen)?,
             interrupted_ms: interrupted.map(|turn| ctx.now.saturating_sub(turn.at).max(0)),
-            interrupted_reason: interrupted.and_then(|turn| turn.reason.as_deref()).map(|r| cut(r, WORDS_CHARS)).filter(|r| !r.is_empty()),
+            interrupted_reason: interrupted.and_then(reason),
             title: cut(&item.title, TITLE_CHARS),
             item: item.id.clone(),
             role,
@@ -2210,7 +2237,8 @@ fn last_failed_at(ctx: &Ctx, routine: &RoutineId) -> R<Option<Millis>> {
 /// check-in (`since_at`; none: always), so it is said once, not at every
 /// check-in after it was dealt with. One the digest does not see
 /// ([`routine_seen`]) is left out whole: its name and its last error are
-/// what its own runs say.
+/// what its own runs say. The last error of one it sees is said as the
+/// reader is told it (`why`).
 fn failed_routines(
     ctx: &Ctx,
     project: &ProjectId,
@@ -2218,6 +2246,7 @@ fn failed_routines(
     seen: &mut AskSight<'_>,
     behind_seen: &mut BehindSight<'_>,
     sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+    why: Option<WhyTold<'_>>,
 ) -> R<Vec<FailedRoutine>> {
     let mut failing = Vec::new();
     for r in ctx.list::<Routine>(&format!("{} = ?", crate::schema::SCOPE_PROJECT), &[Sql::Text(project.to_string())])? {
@@ -2243,8 +2272,14 @@ fn failed_routines(
             }
         }
         let last_error = match watch_error {
-            Some(error) => Some(error),
-            None if newest_failed => crate::reduce::routine::newest_run(ctx, &r.id)?.and_then(|run| run.error),
+            Some(error) => match why {
+                Some(told) => told(WentWrong::Watch(&r)),
+                None => Some(error),
+            },
+            None if newest_failed => crate::reduce::routine::newest_run(ctx, &r.id)?.and_then(|run| match why {
+                Some(told) => told(WentWrong::Run(&run)),
+                None => run.error,
+            }),
             None => None,
         }
         .map(|e| cut(&e, ERROR_CHARS))
@@ -3134,7 +3169,7 @@ pub(crate) fn digest_with_ready(
     counted: Option<&HashSet<ItemId>>,
     sees_rules: bool,
 ) -> R<CheckInDigest> {
-    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, known_ready, counted, None, sees_rules)
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, None, known_ready, counted, None, sees_rules)
 }
 
 /// [`digest_reaching`], its ready items paged through `filter`
@@ -3145,7 +3180,8 @@ pub(crate) fn digest_with_ready(
 /// `ready_page` says where the page stands. With no `filter`, the digest
 /// unpaged. `sees_routine`: whether the caller is told a routine by a read
 /// of routines (none: the member and the hub), weighed beside the digest's
-/// own sight of it ([`routine_seen`]).
+/// own sight of it ([`routine_seen`]). `why`: why what failed did, as the
+/// caller is told it ([`WhyTold`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn digest_filtered(
     ctx: &Ctx,
@@ -3156,10 +3192,11 @@ pub(crate) fn digest_filtered(
     board: Option<&crate::board::ReadGate>,
     reaches: Option<&dyn Fn(&Reach) -> bool>,
     sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+    why: Option<WhyTold<'_>>,
     filter: Option<&ReadyFilter>,
     sees_rules: bool,
 ) -> R<CheckInDigest> {
-    digest_inner(ctx, project, since, since_at, caller, board, reaches, sees_routine, None, None, filter, sees_rules)
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, sees_routine, why, None, None, filter, sees_rules)
 }
 
 /// A digest that takes this long, in milliseconds, or longer says where its
@@ -3212,6 +3249,7 @@ fn digest_inner(
     board: Option<&crate::board::ReadGate>,
     reaches: Option<&dyn Fn(&Reach) -> bool>,
     sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+    why: Option<WhyTold<'_>>,
     known_ready: Option<&[Item]>,
     counted: Option<&HashSet<ItemId>>,
     filter: Option<&ReadyFilter>,
@@ -3288,7 +3326,7 @@ fn digest_inner(
     let unasked_on_member = unasked_on_member(ctx, id, &ledger, &asked_items, &mut seen, &mut behind_seen)?;
     let unscheduled_outside = unscheduled_outside(ctx, id, &ledger, &open, &mut seen, &mut behind_seen)?;
     laps.end("asks");
-    let mut stalled = stalled(ctx, id, &project.check_in_policy, &mut seen, &mut behind_seen)?;
+    let mut stalled = stalled(ctx, id, &project.check_in_policy, &mut seen, &mut behind_seen, why)?;
     if let Some(counted) = counted {
         for claim in stalled.iter_mut().filter(|claim| !claim.ungoverned && counted.contains(&claim.item)) {
             claim.idle_check_ins = claim.idle_check_ins.saturating_add(1);
@@ -3378,7 +3416,7 @@ fn digest_inner(
             (kept_ready(ctx, &mut seen, &mut behind_seen, rows)?, Some(page))
         }
     };
-    let failed = failed_routines(ctx, id, since_at, &mut seen, &mut behind_seen, sees_routine)?;
+    let failed = failed_routines(ctx, id, since_at, &mut seen, &mut behind_seen, sees_routine, why)?;
     laps.end("ready_page");
     let outcomes_ready = ready_outcomes(ctx, id, None, &mut behind_seen)?;
     laps.end("outcomes_ready");
@@ -6568,6 +6606,13 @@ mod interrupted_claim_tests {
                     let rest = digest.stalled.iter().find(|s| &s.item == emptied).expect("named");
                     assert_eq!((rest.queued_count, rest.interrupted_ms, rest.interrupted_reason.as_deref()), (0, None, None), "nothing waits: nothing said");
                     assert!(!serde_json::to_string(rest).unwrap().contains("interrupted"), "0 B when unset");
+                    // A reader told why in other words reads those alone, in
+                    // the digest and in its text.
+                    let why = |wrong: super::WentWrong<'_>| matches!(wrong, super::WentWrong::Turn(thread) if thread.id == *cut_by).then(|| "withheld".to_owned());
+                    let told = super::digest_filtered(ctx, &row, None, None, None, None, None, None, Some(&why), None, false)?;
+                    assert_eq!(told.stalled[0].interrupted_reason.as_deref(), Some("withheld"), "{state:?}");
+                    let text = super::render(&told);
+                    assert!(text.contains("interrupted 1m27s ago: withheld]") && !text.contains(WHY), "{text}");
                 }
                 // Ended otherwise: the messages counted, no interruption.
                 for how in [HowEnded::Completed, HowEnded::Failed] {

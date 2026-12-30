@@ -54,7 +54,8 @@ pub const HARNESSES: &[&str] = pill_proto::api::NODE_MODEL_DISCOVERY_HARNESSES;
 /// settings cannot be had, which it asks for anew each time
 /// ([`look_settings`]): so as long as the harness gives its own look at what
 /// it offers. One that takes longer lists nothing new until the next look,
-/// and what the hub has stays.
+/// and what the hub has stays meanwhile, for a week after it came
+/// (`pill_hub::nodes::HARNESS_MODELS_KEPT_MS`).
 pub const LOOK_LASTS: Duration = Duration::from_secs(25);
 
 /// How often a connected node looks again.
@@ -536,15 +537,55 @@ const CODEX_CACHE_AHEAD: Duration = Duration::from_secs(24 * 60 * 60);
 /// not JSON, or lists nothing.
 ///
 /// The disk is read on a blocking thread ([`codex_cache`]), never the
-/// runtime's own.
+/// runtime's own; one at a time for a home ([`CodexLook`]), so a disk that
+/// never answers holds one thread, not one more with each look.
 async fn discover_codex(paths: &Paths, harness: &str, limit: Duration) -> Result<Option<Vec<DiscoveredHarnessModel>>, String> {
     let (paths, harness) = (paths.clone(), harness.to_owned());
-    let read = tokio::task::spawn_blocking(move || codex_cache(&paths, &harness, std::time::SystemTime::now()));
+    let Some(looking) = CodexLook::start(paths.harness_home(&harness)?) else {
+        return Err("ChatGPT's models cache is still being read for an earlier look".to_owned());
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        let _looking = looking;
+        codex_cache(&paths, &harness, std::time::SystemTime::now())
+    });
     match tokio::time::timeout(limit, read).await {
         Ok(Ok(listed)) => listed,
         Ok(Err(why)) => Err(format!("ChatGPT's models cache could not be read: {why}")),
         Err(_) => Err(format!("ChatGPT's models cache was not read within {} s", limit.as_secs().max(1))),
     }
+}
+
+/// A look at the models cache of one Codex home, from its start until its
+/// read ends, however long after the look was given up on.
+struct CodexLook(PathBuf);
+
+impl CodexLook {
+    fn homes() -> std::sync::MutexGuard<'static, std::collections::HashSet<PathBuf>> {
+        static HOMES: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+        HOMES.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// None while one of `home` still reads.
+    fn start(home: PathBuf) -> Option<CodexLook> {
+        // Made only where it was not there: one made and let go of would take
+        // the lock again under itself, and the other's place with it.
+        let new = CodexLook::homes().insert(home.clone());
+        new.then(|| CodexLook(home))
+    }
+}
+
+impl Drop for CodexLook {
+    fn drop(&mut self) {
+        CodexLook::homes().remove(&self.0);
+    }
+}
+
+/// Whether the cache at `path` was found stale, or fresh again: true where
+/// that is news, so it is said once.
+fn stale_is_news(path: &Path, stale: bool) -> bool {
+    static STALE: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+    let mut known = STALE.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if stale { known.insert(path.to_path_buf()) } else { known.remove(path) }
 }
 
 /// [`discover_codex`]'s look, on the calling thread, its cache's age told
@@ -559,17 +600,22 @@ fn codex_cache(paths: &Paths, harness: &str, now: std::time::SystemTime) -> Resu
         return Ok(None);
     };
     // Never a link out of the node's folder. The file is opened where its
-    // links lead, and opened through no link itself ([`read_most`]).
+    // links lead, from the node's folder down through no link ([`read_most`]):
+    // none put on the way since is followed.
     paths.inside(&path)?;
     let real = std::fs::canonicalize(&path).map_err(|why| format!("ChatGPT's models cache could not be read: {why}"))?;
     let data = std::fs::canonicalize(&paths.data).map_err(|why| format!("{}: {why}", paths.data.display()))?;
-    if !real.starts_with(&data) {
+    let Ok(below) = real.strip_prefix(&data) else {
         return Err(format!("{} leads to {}, outside the node's folder", path.display(), real.display()));
-    }
-    let bytes = read_most(&real, CODEX_CACHE_MOST).map_err(|why| format!("ChatGPT's models cache could not be read: {why}"))?;
+    };
+    let bytes = read_most(&data, below, CODEX_CACHE_MOST).map_err(|why| format!("ChatGPT's models cache could not be read: {why}"))?;
     let cache: Value = serde_json::from_slice(&bytes).map_err(|_| "ChatGPT's models cache is not JSON".to_owned())?;
-    if !codex_cache_fresh(&cache, now) {
-        tracing::debug!(harness, cache = %path.display(), "Codex's models cache is stale or says no time it was fetched: not listed");
+    let stale = !codex_cache_fresh(&cache, now);
+    let news = stale_is_news(&path, stale);
+    if stale {
+        if news {
+            tracing::info!(harness, cache = %path.display(), "Codex's models cache is stale or says no time it was fetched: not listed until Codex fetches it again");
+        }
         return Ok(None);
     }
     let models = codex_entries(&cache);
@@ -579,20 +625,15 @@ fn codex_cache(paths: &Paths, harness: &str, now: std::time::SystemTime) -> Resu
     Ok(Some(models))
 }
 
-/// The regular file at `path`, whole; refused past `most` bytes. On Unix it
-/// is opened through no link (`O_NOFOLLOW`) and never waits to open (a FIFO
-/// put in its place, `O_NONBLOCK`), and is read only once the handle opened
-/// is known to be a regular file.
-fn read_most(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+/// The regular file at `below` in the folder `root` (as it really is),
+/// whole; refused past `most` bytes. It is opened a folder at a time from
+/// `root`, through no link ([`pill_platform::sealed_root`]), and never waits
+/// to open (a FIFO put in its place), and is read only once the handle
+/// opened is known to be a regular file.
+fn read_most(root: &Path, below: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    use pill_platform::sealed_root::{OsSealedRoot, SealedRoot};
     use std::io::Read;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
+    let file = OsSealedRoot::open(root)?.open_read(below)?;
     if !file.metadata()?.file_type().is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
@@ -1682,31 +1723,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The file is opened through no link and read only where the handle
-    /// opened is a regular file: a link is refused as it is opened, a FIFO
-    /// is opened without waiting for a writer and refused unread.
+    /// The file is opened through no link, itself or a folder on the way,
+    /// and read only where the handle opened is a regular file: a link is
+    /// refused as it is opened, a FIFO is opened without waiting for a writer
+    /// and refused unread.
     #[test]
     fn the_cache_is_read_only_from_a_regular_file_opened_through_no_link() {
         let (dir, _) = node_folder("codex-read");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("models_cache.json");
-        std::fs::write(&file, "{}").unwrap();
-        assert_eq!(read_most(&file, 16).unwrap(), b"{}");
-        assert!(read_most(&file, 1).unwrap_err().to_string().contains("longer than"));
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let read = |below: &str, most: u64| read_most(&dir, Path::new(below), most);
+        std::fs::write(dir.join("home/models_cache.json"), "{}").unwrap();
+        assert_eq!(read("home/models_cache.json", 16).unwrap(), b"{}");
+        assert!(read("home/models_cache.json", 1).unwrap_err().to_string().contains("longer than"));
         #[cfg(unix)]
         {
-            let link = dir.join("link.json");
-            std::os::unix::fs::symlink(&file, &link).unwrap();
-            assert!(read_most(&link, 16).is_err(), "never through a link");
+            std::os::unix::fs::symlink(dir.join("home/models_cache.json"), dir.join("link.json")).unwrap();
+            assert!(read("link.json", 16).is_err(), "never through a link");
+            std::os::unix::fs::symlink(dir.join("home"), dir.join("swapped")).unwrap();
+            assert!(read("swapped/models_cache.json", 16).is_err(), "nor through a folder that became one");
             let fifo = dir.join("fifo.json");
             let name = std::ffi::CString::new(fifo.to_string_lossy().into_owned()).unwrap();
             // SAFETY: a FIFO made in the test's own folder.
             assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
             let began = std::time::Instant::now();
-            assert!(read_most(&fifo, 16).unwrap_err().to_string().contains("not a regular file"));
+            assert!(read("fifo.json", 16).unwrap_err().to_string().contains("not a regular file"));
             assert!(began.elapsed() < Duration::from_secs(5), "never waited for a writer");
         }
-        assert!(read_most(&dir, 16).is_err(), "a folder is no regular file");
+        assert!(read("home", 16).is_err(), "a folder is no regular file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a look at a home's cache still reads (a disk that never
+    /// answers), another starts no read of it; another home's does, and so
+    /// does the next once it ended. A stale cache is news once, until it was
+    /// fresh again.
+    #[tokio::test]
+    async fn one_look_at_a_codex_home_reads_at_a_time_and_a_stale_cache_is_said_once() {
+        let (dir, paths) = node_folder("codex-one-look");
+        let home = paths.harness_home("codex").unwrap();
+        let held = CodexLook::start(home.clone()).expect("none reads yet");
+        assert!(discover_codex(&paths, "codex", LOOK_LASTS).await.unwrap_err().contains("still being read"));
+        assert!(CodexLook::start(home.with_file_name("codex-security")).is_some());
+        drop(held);
+        assert_eq!(discover_codex(&paths, "codex", LOOK_LASTS).await, Ok(None));
+        assert_eq!(discover_codex(&paths, "codex", LOOK_LASTS).await, Ok(None), "its read ended with it");
+        let cache = home.join("models_cache.json");
+        assert_eq!([true, true, false, false, true].map(|stale| stale_is_news(&cache, stale)), [true, false, true, false, true]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

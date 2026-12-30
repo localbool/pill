@@ -268,7 +268,8 @@ function PriceEditor(props: {
   const [d, setD] = createSignal<PriceDraft>(props.draft, { ownedWrite: true });
   const [tried, setTried] = createSignal(false);
   const problem = createMemo(() => checkDraft(d(), props.owns.map((p) => p.from)));
-  const shown = () => (tried() ? problem() : null);
+  // Not while a write is out: the new start day is in `owns` before the old one is dropped, and would read as another's.
+  const shown = () => (tried() && !props.busy ? problem() : null);
   const badAt = (at: string) => (shown()?.at === at ? shown()!.words : "");
   const put = (patch: Partial<PriceDraft>) => setD((x) => ({ ...x, ...patch }));
   const ids = { h: uid("pe"), from: uid("pf"), split: uid("ps") };
@@ -484,6 +485,17 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   /** The settings not read, or the time zone not saved: said in the time zone's section, never in an editor. */
   const [readWhy, setReadWhy] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  /** Busy from the start of `run` to its end, however many writes it makes: never let go between two of them. */
+  let writing = 0;
+  const whileBusy = async <T,>(run: () => Promise<T>): Promise<T> => {
+    writing++;
+    setBusy(true);
+    try {
+      return await run();
+    } finally {
+      setBusy(--writing > 0);
+    }
+  };
   /** The usage read's pricing parts, over all of the usage: which used models have no price detected. */
   const readPricing = async () => {
     try {
@@ -497,9 +509,13 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   // re-read that answers late cannot undo a save.
   let asked = 0;
   let shownAt = 0;
-  const change = async (c?: UsageChange, words = t("usage.usageSettings.notSaved")) => {
+  /** The words of the last write refused, for an editor opened again on them. */
+  let refused = "";
+  /** `same`: whether the editor a price write came from is still the one open. Where it is not, `why` is another's. */
+  const change = (c?: UsageChange, words?: string, same?: () => boolean) => (c ? whileBusy(() => ask(c, words, same)) : ask());
+  const ask = async (c?: UsageChange, words = t("usage.usageSettings.notSaved"), same = () => true) => {
     const n = ++asked;
-    if (c) (setBusy(true), setWhy(""));
+    if (c && c.op !== "tz" && same()) setWhy("");
     try {
       const next = (await the().usageSettings(c)) as Got;
       if (n > shownAt) (shownAt = n, setGot(next), setReadWhy(""));
@@ -508,11 +524,11 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
       return true;
     } catch (err) {
       if (c?.op === "tz") setReadWhy(plainWords(err, words));
-      else if (c) setWhy(priceRefusal(err, words));
-      else if (n > shownAt) setReadWhy(plainWords(err, t("usage.usageSettings.couldntReadUsageSettings")));
+      else if (c) {
+        refused = priceRefusal(err, words);
+        if (same()) setWhy(refused);
+      } else if (n > shownAt) setReadWhy(plainWords(err, t("usage.usageSettings.couldntReadUsageSettings")));
       return false;
-    } finally {
-      if (c) setBusy(false);
     }
   };
   createEffect(link, () => void change());
@@ -556,41 +572,72 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   const [q, setQ] = createSignal("");
   const [all, setAll] = createSignal(false);
   const found = createMemo(() => searchRows(rows(), q()));
-  const listed = () => (q().trim() || all() ? found() : found().slice(0, FIRST));
+  /** The first rows, and the open one wherever it sorts: a price set on another model never takes its editor away. */
+  const listed = createMemo(() => {
+    const list = found();
+    if (q().trim() || all()) return list;
+    const head = list.slice(0, FIRST);
+    const m = open();
+    const kept = m && !head.some((r) => r.id === m) ? list.find((r) => r.id === m) : undefined;
+    return kept ? [...head, kept] : head;
+  });
 
   const ownsOf = (m: string) => rowOf(m)?.owns ?? [];
-  /** Saved; a price whose start moved then lets go of the row at its old start. */
-  const save = async (d: PriceDraft) => {
-    if (!(await change(changeOf(d)))) return;
-    const old = movedOf(d);
-    if (old && !(await change(old, t("usage.usageSettings.savedPriceStillThere", { from: old.from })))) return;
-    close();
+  /**
+   * Whether the editor open now is still the one open later. Cancel and the other rows stay usable while a write is out,
+   * so what it does to the editor once answered is only for the editor it came from, never one opened since.
+   */
+  const sameEditor = () => {
+    const [m, shownKey] = [open(), draftKey()];
+    return () => open() === m && draftKey() === shownKey;
   };
+  /**
+   * Saved; a price whose start moved then lets go of the row at its old start. Where that is refused, the price is saved
+   * all the same: the editor, if still the one open, opens again on its new day with why, so Save works from there.
+   */
+  const save = (d: PriceDraft) =>
+    whileBusy(async () => {
+      const [m, same] = [open(), sameEditor()];
+      if (!(await change(changeOf(d), undefined, same))) return;
+      const old = movedOf(d);
+      if (old && !(await change(old, t("usage.usageSettings.savedPriceStillThere", { from: old.from }), same))) {
+        if (same()) (openOn(m, d.from), setWhy(refused));
+        return;
+      }
+      if (same()) close();
+    });
   /** Every own price of the model dropped, one by one: the built-in price applies again. */
-  const reset = async (d: PriceDraft) => {
-    for (const drop of resetOf({ ...d, own: null, owns: ownsOf(d.model).map((p) => p.from) })) if (!(await change(drop, t("usage.usageSettings.notReset")))) return;
-    close();
-  };
+  const reset = (d: PriceDraft) =>
+    whileBusy(async () => {
+      const same = sameEditor();
+      for (const drop of resetOf({ ...d, own: null, owns: ownsOf(d.model).map((p) => p.from) })) if (!(await change(drop, t("usage.usageSettings.notReset"), same))) return;
+      if (same()) close();
+    });
   const dropOne = async (m: string, from: string) => {
-    const was = draftOf(m, rowOf(m), at()).own?.from;
-    if (!(await change(dropAt(rowOf(m)?.id ?? m, from), t("usage.usageSettings.notRemoved")))) return;
+    const [was, same] = [draftOf(m, rowOf(m), at()).own?.from, sameEditor()];
+    if (!(await change(dropAt(rowOf(m)?.id ?? m, from), t("usage.usageSettings.notRemoved"), same))) return;
+    if (!same()) return;
     if (!ownsOf(m).length) return close();
     if (was === from) openOn(m);
   };
-  const editor = (m: string, name: string) => (
-    <Show when={open() === m ? draftKey() : 0} keyed>
+  /**
+   * A row's price, open in place. A component, never a call in the row's JSX: each read that lands gives a kept row a new
+   * object, and a call reading it there would run again, remaking the form and dropping its focus and what is typed.
+   */
+  const EditorAt = (row: { model: string; name: string }): JSX.Element => (
+    <Show when={open() === row.model ? draftKey() : 0} keyed>
       {(_shown: number) => (
       <PriceEditor
-        name={name}
-        draft={draftOf(m, rowOf(m), at())}
-        owns={ownsOf(m)}
+        name={row.name}
+        draft={draftOf(row.model, rowOf(row.model), at())}
+        owns={ownsOf(row.model)}
         busy={busy()}
         why={why()}
         onCancel={close}
         onSave={(d) => void save(d)}
         onReset={(d) => void reset(d)}
-        onOpenAt={(on) => openOn(m, on)}
-        onDropAt={(from) => void dropOne(m, from)}
+        onOpenAt={(on) => openOn(row.model, on)}
+        onDropAt={(from) => void dropOne(row.model, from)}
       />
       )}
     </Show>
@@ -626,7 +673,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
         </Sec>
       </Show>
 
-      <Show when={shownUnpriced().length}>
+      <Show when={shownUnpriced().length > 0}>
         <Sec title={t("usage.usageSettings.unpricedModels")} id={ids.np} class="u-set-sec uzp">
           <p class="u-set-lead">{t("usage.usageSettings.theirUsageLeftOutTotals")}</p>
           <ul class="u-list r5p-list" aria-labelledby={ids.np}>
@@ -641,7 +688,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       </Btn>
                     }
                   />
-                  {editor(u().name, u().name)}
+                  <EditorAt model={u().name} name={u().name} />
                 </li>
               )}
             </For>
@@ -697,12 +744,12 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       </span>
                     </span>
                   </button>
-                  {editor(r().id, r().name)}
+                  <EditorAt model={r().id} name={r().name} />
                 </li>
               )}
             </For>
           </ul>
-          <Show when={!q().trim() && !all() && found().length > FIRST}>
+          <Show when={!q().trim() && !all() && found().length > listed().length}>
             <div class="u-set-foot">
               <Btn class="r5p-all" onClick={() => setAll(true)}>
                 {t("usage.usageSettings.showAll", { n: found().length })}

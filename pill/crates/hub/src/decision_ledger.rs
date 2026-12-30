@@ -23,6 +23,7 @@ use pill_proto::wire::EntryFrame;
 use pill_proto::*;
 
 use crate::record::Record;
+use crate::transcripts::Transcripts;
 
 /// The most decisions one message is captured as.
 pub const CAPTURED_MOST: usize = 3;
@@ -468,6 +469,11 @@ const OPENING_LOOKBACK: u64 = 8;
 /// The most pieces read to find a turn's opening message.
 const OPENING_READ_MOST: usize = 512;
 
+/// How many pieces a page holds, and how many pages are read back at most,
+/// to find a message shown before its turn ([`shown_before_seq`]).
+const SHOWN_PAGE: usize = 512;
+const SHOWN_PAGES: usize = 8;
+
 /// The transcript piece of the member's message that opened a turn, from
 /// that turn's pieces (`pieces`, in order; its start mark at `started`):
 /// the member's message whose words are the turn's message's (`text`),
@@ -493,13 +499,48 @@ pub fn opening_seq(pieces: &[EntryFrame], started: u64, text: &str) -> Option<u6
         .map(|(seq, _)| seq)
 }
 
+/// The transcript piece of a member's message that says `text`, for one the
+/// transcript showed before the turn that began at `started`
+/// ([`QueuedMessage::in_transcript`]): the nearest before it, however many
+/// turns failed on it in between, each adding pieces and no copy of it. Read
+/// back a page at a time, [`SHOWN_PAGES`] at most. None where it is not among
+/// them: never another message, as one in the turn itself was steered in.
+fn shown_before_seq(transcripts: &Transcripts, thread: &ThreadId, started: u64, text: &str) -> Option<u64> {
+    let said = text.trim();
+    let is = |piece: &&EntryFrame| !piece.retract && matches!(&piece.entry, Some(EntryBody::Message { from: MessageFrom::Member { .. }, text, .. }) if text.trim() == said);
+    let mut below = started;
+    for _ in 0..SHOWN_PAGES {
+        let pieces = transcripts.read_before(thread, below, SHOWN_PAGE).ok()?;
+        if let Some(piece) = pieces.iter().rev().find(is) {
+            return Some(piece.seq);
+        }
+        below = pieces.first()?.seq;
+    }
+    None
+}
+
+/// Where `message`, which started the turn of `thread` from piece `started`
+/// to `ended`, sits in the transcript: above that turn or in it
+/// ([`opening_seq`]), or, shown by an earlier turn that failed on it, before
+/// it ([`shown_before_seq`]). This reads the disk: call it off the async
+/// threads.
+fn source_seq_of(transcripts: &Transcripts, thread: &ThreadId, started: u64, ended: u64, message: &QueuedMessage) -> Option<u64> {
+    if message.in_transcript {
+        return shown_before_seq(transcripts, thread, started, &message.text);
+    }
+    let from = started.saturating_sub(OPENING_LOOKBACK);
+    let most = usize::try_from(ended.saturating_sub(from)).unwrap_or(OPENING_READ_MOST).clamp(1, OPENING_READ_MOST);
+    let pieces = transcripts.read(thread, from.saturating_sub(1), most, false).ok()?;
+    opening_seq(&pieces, started, &message.text)
+}
+
 /// After a completed turn of `thread` that `message` started, ended at
 /// transcript piece `ended`: when a member sent it and it states a
 /// decision, capture it beside the reply (`tokio::spawn`), never holding
 /// the turn's end up, stamped with where that message sits in the
 /// transcript (an edit from there on retracts it). `turn`: the turn it ran
 /// in, for the command keys (else the message's id).
-pub(crate) fn capture_after_turn(record: &Record, transcripts: &crate::transcripts::Transcripts, thread: &ThreadId, turn: Option<&TurnId>, message: &QueuedMessage, ended: u64) {
+pub(crate) fn capture_after_turn(record: &Record, transcripts: &Transcripts, thread: &ThreadId, turn: Option<&TurnId>, message: &QueuedMessage, ended: u64) {
     if !matches!(message.by, Actor::Member { .. }) {
         return;
     }
@@ -508,16 +549,11 @@ pub(crate) fn capture_after_turn(record: &Record, transcripts: &crate::transcrip
         return;
     }
     let started = transcripts.view(thread).map(|view| view.started_seq).unwrap_or(0);
-    let (record, transcripts, thread, message_id, text) = (record.clone(), transcripts.clone(), thread.clone(), message_id_of(message), message.text.clone());
+    let (record, transcripts, thread, message_id, message) = (record.clone(), transcripts.clone(), thread.clone(), message_id_of(message), message.clone());
     let key = turn.map(|t| t.to_string()).unwrap_or_else(|| message.id.clone());
     tokio::spawn(async move {
         let id = thread.clone();
-        let from = started.saturating_sub(OPENING_LOOKBACK);
-        let most = usize::try_from(ended.saturating_sub(from)).unwrap_or(OPENING_READ_MOST).clamp(1, OPENING_READ_MOST);
-        let source_seq = tokio::task::spawn_blocking(move || transcripts.read(&id, from.saturating_sub(1), most, false).ok().and_then(|pieces| opening_seq(&pieces, started, &text)))
-            .await
-            .ok()
-            .flatten();
+        let source_seq = tokio::task::spawn_blocking(move || source_seq_of(&transcripts, &id, started, ended, &message)).await.ok().flatten();
         let id = thread.clone();
         let scope = record.read(move |store| store.decision_capture_scope(&id)).await;
         let (project, active) = match scope {
@@ -577,6 +613,7 @@ pub async fn write_capture(record: &Record, thread: &ThreadId, project: &Project
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pill_proto::wire::{TurnMark, TurnOutcome};
 
     fn titles(text: &str) -> Vec<String> {
         extract(text).into_iter().map(|c| c.title).collect()
@@ -807,5 +844,60 @@ mod tests {
         // An older node keeps attachments' notes after the words.
         let noted = vec![said(6, "From now on, use Postgres for storage.\n[attached: schema.sql]"), reply(8), said(9, "Also add an index on user_id."), reply(10)];
         assert_eq!(opening_seq(&noted, 7, "From now on, use Postgres for storage."), Some(6));
+    }
+
+    /// A message shown once and run again until it was answered: found
+    /// where it was shown, however many silent runs failed in between, and
+    /// past a whole page of pieces. A member's steer into the turn that
+    /// answered it is never taken for it, found or not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_run_again_many_times_is_found_where_it_was_first_shown() {
+        const SAID: &str = "From now on, use Postgres for storage.";
+        const STEER: &str = "From now on, use Postgres for storage. Also add an index on user_id.";
+        let dir = std::env::temp_dir().join(format!("pill-hub-decision-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx).unwrap();
+        let mut ids = IdGen::new();
+        let (node, member): (NodeId, MemberId) = (ids.id(1), ids.id(1));
+        // Each a thread whose message, shown or not, failed `silent` runs of
+        // `streamed` pieces taken back, then was steered and answered.
+        for (shown, silent, streamed) in [(true, 1, 0), (true, 12, 0), (true, 3, 400), (false, 12, 0)] {
+            let thread: ThreadId = ids.id(1);
+            let mut pieces: Vec<EntryFrame> = Vec::new();
+            let mut add = |entry: Option<EntryBody>, turn: Option<TurnMark>, retract: bool| {
+                let seq = pieces.len() as u64 + 1;
+                pieces.push(EntryFrame { thread: thread.clone(), seq, at: seq as i64, block: seq, open: false, entry, detail: None, turn, ask: None, retract });
+                seq
+            };
+            let by_member = |text: &str| Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: text.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None });
+            let started = || Some(TurnMark::Started { harness: None, model: None, member: true, grant: None, turn_id: None });
+            let ended = |outcome: TurnOutcome| Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None });
+            add(by_member("An older message"), None, false);
+            let opener = add(by_member(if shown { SAID } else { "Another message" }), None, false);
+            for _ in 0..=silent {
+                add(None, started(), false);
+                for _ in 0..streamed {
+                    add(None, None, true);
+                }
+                add(None, ended(TurnOutcome::Failed), false);
+            }
+            let began = add(None, started(), false);
+            add(by_member(STEER), None, false);
+            add(Some(EntryBody::Text { text: "Noted.".into() }), None, false);
+            let over = add(None, ended(TurnOutcome::Completed), false);
+            for piece in pieces {
+                transcripts.take(&node, &piece);
+                transcripts.write(&node, piece).await;
+            }
+            transcripts.flush().await;
+
+            let message = QueuedMessage { id: "failed-1".into(), text: SAID.into(), by: Actor::Member { member: member.clone() }, at: 0, via: None, via_id: None, via_from: None, via_group: None, via_event: Default::default(), attachments: Vec::new(), mentions: Vec::new(), via_reply_to: None, via_reply_to_text: None, via_parts: Vec::new(), from_routine: None, via_unproven: false, via_from_name: None, job_ended: Vec::new(), execution_target: None, directed_by: None, local_key: false, attached: None, opened_file: false, coalesced_ids: Vec::new(), coalesced_from: Vec::new(), in_transcript: true };
+            assert_eq!(source_seq_of(&transcripts, &thread, began, over, &message), shown.then_some(opener), "shown {shown}, {silent} silent runs of {streamed}");
+        }
+        drop(transcripts);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

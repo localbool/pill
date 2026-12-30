@@ -1258,7 +1258,7 @@ fn remote_mcps_run_no_program() {
     let cases = Cases { validator: Validator::new(&schema) };
     cases.refused("a program called by the hub itself", template(), |m| m["runtime"]["execution_locality"] = json!("hub_direct"), "/runtime/execution_locality", "not");
     cases.refused("a remote MCP run on a node", remote(), |m| m["runtime"]["execution_locality"] = json!("any_node"), "/runtime/execution_locality", "const");
-    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
+    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("argparse_clusters", json!(false)), ("argparse_clusters", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
         cases.refused(&format!("a remote MCP with {field}"), remote(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "false");
     }
     // Fixed headers: a hosted server's alone, plain names no one else sets,
@@ -1435,6 +1435,20 @@ fn flag_spellings_are_normalized_by_a_boolean() {
     }
     for value in [json!("true"), json!(1), json!([true])] {
         cases.refused(&format!("normalize_blocked_flags {value}"), template(), |m| m["runtime"]["normalize_blocked_flags"] = value.clone(), "/runtime/normalize_blocked_flags", "type");
+    }
+}
+
+/// `runtime.argparse_clusters` (`itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`): a
+/// boolean for a local program, never a remote MCP's (above).
+#[test]
+fn older_argparse_clusters_are_read_by_a_boolean() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("argparse_clusters {on}"), template(), |m| m["runtime"]["argparse_clusters"] = json!(on));
+    }
+    for value in [json!("true"), json!(1), json!([true])] {
+        cases.refused(&format!("argparse_clusters {value}"), template(), |m| m["runtime"]["argparse_clusters"] = value.clone(), "/runtime/argparse_clusters", "type");
     }
 }
 
@@ -1693,6 +1707,99 @@ fn a_proxy_max_tier_comes_only_with_an_allowlist() {
         "/runtime/proxy_max_tier",
         "enum",
     );
+}
+
+/// `runtime.tier_tools`: per level, an MCP server's tools by name, only
+/// on one `remote_mcp` server (never a bundle) or a `stdio_mcp` one that
+/// names its levels; each level 1 to 256 unique tool names. The schema and
+/// `IntegrationManifest::check` refuse it alike. (That each level is
+/// offered, a lower level within a higher one, the Read-only tools said in
+/// one place and every probe a Read-only read are the Rust check's alone:
+/// `tier_tools.rs`.)
+#[test]
+fn tier_tools_are_for_one_mcp_server_that_names_its_levels() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let perplexity = read_json(&pill_dir().join("plugins/integrations/perplexity/pill-plugin.json"));
+    let bundle = read_json(&pill_dir().join("plugins/integrations/google-workspace/pill-plugin.json"));
+    let held = |m: &mut Value| {
+        m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+        m["runtime"]["tier_tools"] = json!({ "standard": ["search", "create_page"] });
+    };
+    cases.valid("a hosted server's Standard list", remote(), held);
+    cases.valid("a hosted server's every level", remote(), |m| {
+        held(m);
+        m["runtime"]["capability_tiers"] = json!(["read_only", "standard", "admin"]);
+        m["runtime"]["tier_tools"] = json!({ "read_only": ["search"], "standard": ["search", "create_page"], "admin": ["search", "create_page", "delete_page"] });
+    });
+    cases.valid("a stdio server's lists", perplexity.clone(), |m| {
+        m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+        m["runtime"]["tier_tools"] = json!({ "read_only": ["perplexity_search"], "standard": ["perplexity_search", "perplexity_ask"] });
+    });
+    cases.valid("256 tools", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!((0..256).map(|n| format!("tool_{n}")).collect::<Vec<_>>());
+    });
+    cases.refused(
+        "tier tools on a cli",
+        template(),
+        |m| m["runtime"]["tier_tools"] = json!({ "standard": ["search"] }),
+        "/runtime/mode",
+        "enum",
+    );
+    cases.refused(
+        "tier tools on a bundle",
+        bundle,
+        |m| m["runtime"]["tier_tools"] = json!({ "standard": ["search_threads"] }),
+        "/runtime/remote_mcp_servers",
+        "false",
+    );
+    cases.refused(
+        "tier tools with no levels offered",
+        remote(),
+        |m| {
+            held(m);
+            m["runtime"].as_object_mut().unwrap().remove("capability_tiers");
+        },
+        "/runtime",
+        "required",
+    );
+    cases.refused(
+        "tier tools with an empty list of levels offered",
+        remote(),
+        |m| {
+            held(m);
+            m["runtime"]["capability_tiers"] = json!([]);
+        },
+        "/runtime/capability_tiers",
+        "minItems",
+    );
+    cases.refused("no level listed", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"] = json!({});
+    }, "/runtime/tier_tools", "minProperties");
+    cases.refused("an unknown level", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["owner"] = json!(["search"]);
+    }, "/runtime/tier_tools/owner", "propertyNames");
+    cases.refused("a level listing nothing", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!([]);
+    }, "/runtime/tier_tools/standard", "minItems");
+    cases.refused("a tool named twice", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!(["search", "search"]);
+    }, "/runtime/tier_tools/standard", "uniqueItems");
+    cases.refused("257 tools", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!((0..257).map(|n| format!("tool_{n}")).collect::<Vec<_>>());
+    }, "/runtime/tier_tools/standard", "maxItems");
+    for bad in ["", "two words", "a/b", "ünïcode", &"x".repeat(129)] {
+        cases.refused(&format!("tool name {bad:?}"), remote(), |m| {
+            held(m);
+            m["runtime"]["tier_tools"]["standard"] = json!(["search", bad]);
+        }, "/runtime/tier_tools/standard/1", "pattern");
+    }
 }
 
 #[test]
@@ -2254,6 +2361,45 @@ fn blocked_flag_value_suffixes_are_one_flag_a_short_suffix_and_only_for_a_cli() 
     cases.refused("a delimiter too long", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "lua", "strip_after": ["123456789"] }]), "/runtime/blocked_flag_value_suffixes/0/strip_after/0", "maxLength");
     cases.refused("no suffix", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t" }]), "/runtime/blocked_flag_value_suffixes/0", "required");
     cases.refused("an unknown field", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "lua", "strip": ["+"] }]), "/runtime/blocked_flag_value_suffixes/0/strip", "false");
+}
+
+#[test]
+fn the_flag_value_rules_are_one_rule_in_the_schema_and_the_check() {
+    use pill_plugin::integration::{BLOCKED_ARG_PREFIX_MAX, BLOCKED_ARG_SUBSTRING_MAX, BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST, FLAG_VALUE_HOSTS_MOST, NON_PATH_FLAG_PATTERN};
+    let schema = schema();
+    let entry = |field: &str| &schema["$defs"]["runtime"]["properties"][field]["items"]["properties"];
+    let (subs, hosts) = (entry("blocked_flag_value_substrings"), entry("flag_value_hosts"));
+    assert_eq!(subs["flag"]["pattern"], NON_PATH_FLAG_PATTERN);
+    assert_eq!(hosts["flag"]["pattern"], NON_PATH_FLAG_PATTERN);
+    assert_eq!(subs["substrings"]["maxItems"], BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST);
+    assert_eq!(subs["substrings"]["items"]["maxLength"], BLOCKED_ARG_SUBSTRING_MAX);
+    assert_eq!(hosts["hosts"]["maxItems"], FLAG_VALUE_HOSTS_MOST);
+    assert_eq!(entry("tier_blocked_arg_prefixes")["prefix"]["maxLength"], BLOCKED_ARG_PREFIX_MAX);
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    let set = |field: &'static str, value: Value| move |m: &mut Value| m["runtime"][field] = value.clone();
+    const SUBS: &str = "blocked_flag_value_substrings";
+    const HOSTS: &str = "flag_value_hosts";
+    const PREFIXES: &str = "tier_blocked_arg_prefixes";
+    let whole = json!([{ "subcommand": ["user", "show"], "flag": "--id", "abbrev_from": "--i", "substrings": ["/", "%"], "tier": "read_only" }, { "subcommand": ["image"], "substrings": ["x"] }, { "flag": "-n", "substrings": ["/"] }]);
+    cases.valid("value substrings", template(), set(SUBS, whole.clone()));
+    let host = json!([{ "subcommand": ["secret"], "flag": "--id", "abbrev_from": "--i", "hosts": ["*.vault.example.net", "a.example"], "tier": "standard" }]);
+    cases.valid("value hosts", template(), set(HOSTS, host.clone()));
+    let prefix = json!([{ "prefix": "@", "tier": "read_only" }]);
+    cases.valid("a level's prefixes", template(), set(PREFIXES, prefix.clone()));
+    for (field, value) in [(SUBS, whole), (HOSTS, host), (PREFIXES, prefix)] {
+        cases.refused(&format!("{field} on a remote MCP"), remote(), set(field, value), &format!("/runtime/{field}"), "false");
+    }
+    cases.refused("neither a flag nor a subcommand", template(), set(SUBS, json!([{ "substrings": ["/"] }])), "/runtime/blocked_flag_value_substrings/0", "anyOf");
+    cases.refused("an abbreviation of no flag", template(), set(SUBS, json!([{ "subcommand": ["x"], "abbrev_from": "--i", "substrings": ["/"] }])), "/runtime/blocked_flag_value_substrings/0", "required");
+    cases.refused("no substrings", template(), set(SUBS, json!([{ "flag": "--id" }])), "/runtime/blocked_flag_value_substrings/0", "required");
+    cases.refused("an empty list of substrings", template(), set(SUBS, json!([{ "flag": "--id", "substrings": [] }])), "/runtime/blocked_flag_value_substrings/0/substrings", "minItems");
+    cases.refused("a cluster", template(), set(SUBS, json!([{ "flag": "-st", "substrings": ["/"] }])), "/runtime/blocked_flag_value_substrings/0/flag", "pattern");
+    cases.refused("admin", template(), set(SUBS, json!([{ "flag": "--id", "substrings": ["/"], "tier": "admin" }])), "/runtime/blocked_flag_value_substrings/0/tier", "enum");
+    for bad in ["*", "*.com", "A.example", "https://a.example", "a.example:443", "a_b.example", "a.example."] {
+        cases.refused(&format!("the host {bad:?}"), template(), set(HOSTS, json!([{ "flag": "--id", "hosts": [bad] }])), "/runtime/flag_value_hosts/0/hosts/0", "pattern");
+    }
+    cases.refused("a prefix at no level", template(), set(PREFIXES, json!([{ "prefix": "@" }])), "/runtime/tier_blocked_arg_prefixes/0", "required");
 }
 
 /// A whole `extension_pair`, as Your Browser declares it.

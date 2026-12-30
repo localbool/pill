@@ -996,7 +996,7 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   request body from its standard input would otherwise act on words no Read-only subcommand list
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
-- **A browser (Web Browser alone; Redpill builds for now).** A thread on another machine or in a sandbox may open a browser
+- **A browser (Web Browser alone).** A thread on another machine or in a sandbox may open a browser
   on the machine that keeps Web Browser, on macOS, or on Linux 6.12 or later with unprivileged user
   namespaces; any other machine is never sent such a call. It is held apart from every other call, and none of the
   above changes for those. It is kept between calls, and ends when it is closed, 30 minutes after the
@@ -1649,6 +1649,49 @@ that file, readable by its owner only, and the log says so. A store that is ther
 refuses, is different: the app writes no file, leaves one that is there already, does not pair, and
 opens at its sign-in page. The hub keeps running for your other devices. Unlock the store and open Pill
 again.
+
+**A browser's sign-in.** A browser has no such store, and keeps its device token in the page's storage,
+which any script running in the page could read and send elsewhere. Where the hub offers
+`web_token_hardening` (off for now, on with `PILL_HUB_FEATURES=web_token_hardening`), it holds one or both of
+these instead, and the token leaves the page's storage once they were tried:
+
+- **A session, on a page the hub itself serves.** The hub sets a cookie no script can read (`HttpOnly`,
+  `SameSite=Strict`, and over https `Secure` with the `__Host-` prefix). A browser sends a cookie to every
+  port of a host, so on `localhost` any other server you run there is sent it too. So the cookie is only half:
+  the page keeps the other half, and neither opens anything alone. For each line the page trades both, at
+  `POST /session/token`, for an access token good for one hello within a minute. The hub answers `/session/`
+  only to a page of the very address and port asked. A cookie is replaced after 30 days of use, and ends after
+  400 days without any. The one before stays good until its replacement is first used, and 10 minutes more, so an
+  answer that never arrived signs nobody out.
+- **A key, wherever the page is served over https or on this computer** (`app.pill.link` and the relay
+  included). The browser makes an ECDSA P-256 key whose bytes no script can read, and signs a new challenge from
+  the hub for each line. The signature names the hub and the device, so it is no use for another. The hub keeps
+  the public half. It takes one only with the device's own token: a line signed in by a session or by the key
+  before gives a device no new key. The hub's log names every key it keeps, and an Inbox notice says when one took
+  another's place.
+
+`keys.db` holds only a digest of each session and the public keys. Every use is checked against the device's
+own row, so revoking a device ends all of it at once, wherever it is used from. "Sign out this device" revokes it
+and deletes what the browser held. "Sign in again" only deletes what the browser held: the device stays in
+Settings, Devices, until you remove it there. Four limits:
+
+- **This protects what the browser stores, not a page that runs someone else's script.** A copy of the page's
+  storage no longer signs anyone in. But a script running in the page acts as you for as long as it runs. It can
+  read and send what you can, and pair another device, which stays until you remove it: it shows in Settings,
+  Devices. It can also send an access token elsewhere, and a connection opened with it there within its minute
+  can outlast the page: it ends when it closes, or when you remove the device. The script can't read the cookie or
+  a key's bytes. It can sign with the key, or pass the key itself (not its bytes) to another page open in the same
+  browser.
+- Until this is on for everyone, the browser also keeps the device token encrypted under a second key of that
+  kind, to sign in to a hub that was rolled back to an earlier version. A script in the page could have the
+  browser decrypt it, and use it from elsewhere, or to have the hub keep a key of the script's own. It goes when
+  that fallback does, and until then this risk is reduced, not closed.
+- Over plain http to another machine a browser offers neither `Secure` cookies nor keys. The session is all
+  there is, and anyone on that network path can read it, as they can the rest of the line.
+- With the feature turned off again, the hub starts no new session and takes no key, but a session it gave before
+  stays good until it ends or its device is removed. After going back to a release from before this, the app that
+  release serves finds no token and says you are signed out: pair the browser again. An app newer than its hub
+  (`app.pill.link`) signs in with the encrypted token instead.
 
 ## The Vault password
 

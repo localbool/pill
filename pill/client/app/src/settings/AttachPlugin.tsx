@@ -77,8 +77,8 @@ const foundOf = (a: Row): Found[] =>
   ((a.plugins as Row[] | undefined) ?? [])
     .map((p) => ({
       id: str(p.id),
-      name: str(p.name) || str(p.id),
-      version: str(p.version),
+      name: shownName(str(p.name) || str(p.id)),
+      version: shownName(str(p.version)),
       path: str(p.path),
       taken: p.attached === true || p.installed === true,
       // Where it is set up outside pill.dev, as its manifest says (`plugins.available[].setup_url`, `setup_note`).
@@ -99,6 +99,44 @@ const validationOf = (a: Row): Validation => ({
   version: str(a.version),
   checks: ((a.checks as Row[] | undefined) ?? []).map((c) => ({ name: str(c.name), ok: c.ok === true, detail: str(c.detail) })),
 });
+
+/**
+ * Whether what was checked can be attached: every check passed, or only a sandbox plugin's own name failed and another
+ * is typed (the hub checks that one as it attaches).
+ */
+export function attachable(kind: "sandbox" | "channel", v: Pick<Validation, "ok" | "checks"> | null, name: string): boolean {
+  if (!v) return false;
+  if (v.ok) return true;
+  const failed = v.checks.filter((c) => !c.ok);
+  return kind === "sandbox" && !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
+}
+
+// What no provider's name may hold, and what shows on its own in one, as the hub's `check_sandbox_provider_name` has
+// them: a joiner or a variation selector (`\p{VS}`) shapes an emoji or a word, and is no name alone.
+const NAME_REFUSED = /[\p{Cc}\u2028\u2029\uFFF9-\uFFFB]|(?![\u200C\u200D\p{VS}])\p{Default_Ignorable_Code_Point}/u;
+const NAME_SHOWS = /[^\s\u2800\u200C\u200D\p{VS}]/u;
+
+/**
+ * The checked plugin's own name, where it can stand as the Name field's placeholder: "" for one the hub's check failed,
+ * or that would turn the field's text around, hide some of it or show nothing (a channel plugin's is not checked).
+ */
+export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
+  const name = v?.name.trim() ?? "";
+  if (v?.checks.some((c) => !c.ok && c.name === "name")) return "";
+  return NAME_SHOWS.test(name) && !NAME_REFUSED.test(name) ? name : "";
+}
+
+/**
+ * A plugin's own name (or version) as it is said in the list and once attached: what no name may hold is written out
+ * (`\u{202e}`), so none turns the text around, hides or breaks a line, as the hub's checks say it (`shown_name`). Of one
+ * that shows nothing, everything but its spaces is. Any other name is as it was.
+ */
+export function shownName(name: string): string {
+  // Not `trim`: it takes U+FEFF off too, which the hub writes out.
+  const all = Array.from(name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+  const blank = !all.some((c) => NAME_SHOWS.test(c) && !NAME_REFUSED.test(c));
+  return all.map((c) => (c !== " " && (blank || NAME_REFUSED.test(c)) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c)).join("");
+}
 
 /** The checks as rows: passed or failed, what it is, and what the hub saw. */
 function Checks(props: { v: Validation }): JSX.Element {
@@ -154,6 +192,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
   const other = () => found() !== null && (!found()!.length || picked() === "");
   const at = () => path().trim();
   const current = () => (checked()?.path === at() ? checked()!.v : null);
+  const ready = () => attachable(props.kind, current(), name());
   let n = 0;
   const validate = async () => {
     if (!at() || checking()) return;
@@ -172,7 +211,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
     }
   };
   const attach = async () => {
-    if (!current()?.ok || attaching()) return;
+    if (!ready() || attaching()) return;
     setAttaching(true);
     setWhy("");
     try {
@@ -183,7 +222,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
         ...(props.kind === "sandbox" && key().trim() ? { key: key().trim() } : {}),
         ...(props.kind === "sandbox" && heavy() ? { use_for_heavy_jobs: true } : {}),
       }).answer;
-      if (a.ok) return props.done(name().trim() || current()?.name || "");
+      if (a.ok) return props.done(shownName(name().trim() || current()?.name || ""));
       setWhy(hubWords((a as { reason?: unknown }).reason, NOT_ATTACHED()));
     } catch {
       setWhy(NOT_ATTACHED());
@@ -197,7 +236,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
       aria-label={t("settings.sandboxes.attachPlugin")}
       onSubmit={(e) => {
         e.preventDefault();
-        void (current()?.ok ? attach() : validate());
+        void (ready() ? attach() : validate());
       }}
     >
       <div class="stfb">
@@ -286,7 +325,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
           </FormRow>
         </Show>
         <FormRow label={t("settingsInline.devices.name")} id={`${id}-n`}>
-          <TextIn id={`${id}-n`} value={name()} onInput={setName} placeholder={current()?.name || t("settings.attachPlugin.manifest2")} />
+          <TextIn id={`${id}-n`} value={name()} onInput={setName} placeholder={ownName(current()) || t("settings.attachPlugin.manifest2")} />
         </FormRow>
         <Show when={props.kind === "sandbox"}>
           <FormRow label={t("settings.sandboxes.apiKey")} id={`${id}-k`}>
@@ -304,11 +343,11 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
           {t("settingsInline.form.cancel")}
         </button>
         <span class="sp" />
-        <button type={current()?.ok ? "button" : "submit"} class="btn ton" disabled={!at() || checking()} data-busy={checking() ? "" : undefined} onClick={current()?.ok ? () => void validate() : undefined}>
+        <button type={ready() ? "button" : "submit"} class="btn ton" disabled={!at() || checking()} data-busy={checking() ? "" : undefined} onClick={ready() ? () => void validate() : undefined}>
           {checking() ? t("settingsInline.updates.checking") : current() ? t("settingsInline.places.checkAgain") : t("settings.attachPlugin.validate")}
         </button>
         {/* The hub probes the plugin again as it attaches (up to a minute): the button says so meanwhile. */}
-        <button type={current()?.ok ? "submit" : "button"} class="btn pri" disabled={!current()?.ok || attaching()} data-busy={attaching() ? "" : undefined}>
+        <button type={ready() ? "submit" : "button"} class="btn pri" disabled={!ready() || attaching()} data-busy={attaching() ? "" : undefined}>
           {attaching() ? t("settings.attachPlugin.attaching") : t("settings.attachPlugin.attach")}
         </button>
       </div>

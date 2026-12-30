@@ -253,7 +253,8 @@ fn lineage_has_room(ctx: &Ctx, parent: &Thread) -> R<()> {
 /// member and the hub name any whole folder outright (`~`, a volume, a
 /// checkout, a thread's own folder in Pill's state), but never one that
 /// is, or reaches into, one that holds secrets or runs on its own
-/// (`pill_proto::path_is_secret`). A routine, an outside caller or
+/// (`pill_proto::secret_as_read`: by a lookalike too). A routine, an
+/// outside caller or
 /// anything else names only a folder a task may
 /// (`pill_proto::task_paths_ok_of`) and one sent with no one asked
 /// (`pill_proto::folder_sent_only_when_asked`): never a whole machine,
@@ -267,7 +268,7 @@ fn folder_named_outright(ctx: &Ctx, folder: &str) -> R<String> {
             // A thread's own folder in Pill's state (`~/.pill/node/threads/<id>`,
             // with nothing secret inside it) is the node's to give, as the
             // node holds it; nothing else that holds secrets is.
-            if pill_proto::normal_path(folder).is_some_and(|path| pill_proto::path_is_secret(&path) && pill_proto::thread_workspace_of(&path).is_none()) {
+            if pill_proto::normal_path(folder).is_some_and(|path| pill_proto::secret_as_read(&path) && pill_proto::thread_workspace_of(&path).is_none()) {
                 return invalid("a thread's folder never holds keys, logins, pill's own state or what runs on its own");
             }
             Ok(folder.to_owned())
@@ -3871,15 +3872,21 @@ fn claimed_item_wakes(ctx: &Ctx, thread: &Thread) -> R<bool> {
 /// made, on an open item that waits on nothing, held by a thread that is
 /// not its project's Hive (the watchdog leaves a Hive be).
 fn holds_live_claim(ctx: &Ctx, thread: &Thread) -> R<bool> {
+    Ok(live_claims(ctx, thread)?.iter().any(|item| item.open_waits().next().is_none()))
+}
+
+/// The open items a thread that is not its project's Hive holds a live claim
+/// on, with when it was made: those the watchdog starts it on now, and those
+/// it will once what they wait on is over ([`holds_live_claim`]).
+fn live_claims(ctx: &Ctx, thread: &Thread) -> R<Vec<Item>> {
     if let Some(role) = &thread.role {
         if ctx.get::<Role>(role.as_str())?.is_some_and(|role| role.project_role == Some(ProjectRole::Hive)) {
-            return Ok(false);
+            return Ok(Vec::new());
         }
     }
-    let held = ctx.list::<Item>("claim_thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])?;
-    Ok(held.iter().any(|item| {
-        item.open_waits().next().is_none() && item.claim.as_ref().is_some_and(|claim| claim.thread == thread.id && claim.lease_until > ctx.now && claim.claimed_at.is_some())
-    }))
+    let mut held = ctx.list::<Item>("claim_thread = ? AND state = 'open'", &[Sql::Text(thread.id.to_string())])?;
+    held.retain(|item| item.claim.as_ref().is_some_and(|claim| claim.thread == thread.id && claim.lease_until > ctx.now && claim.claimed_at.is_some()));
+    Ok(held)
 }
 
 /// One way a thread is blocked, told to its parent once
@@ -5956,12 +5963,7 @@ pub(crate) fn helper_cancelled(ctx: &mut Ctx, helper: &Thread, notice: CancelNot
     if !parent.waits_on_helpers.contains(&helper.id) {
         return Ok(());
     }
-    let awaited = parent.helper_wait_armed || parent.helper_wait_indefinite;
-    parent.waits_on_helpers.retain(|id| *id != helper.id);
-    if parent.waits_on_helpers.is_empty() && !parent.helper_wait_indefinite {
-        parent.helper_wait_armed = false;
-    }
-    wait_over(&mut parent);
+    let awaited = waits_no_more(&mut parent, &helper.id);
     ctx.put(&mut parent)?;
     if parent.state == ThreadState::Archived {
         return Ok(());
@@ -5981,29 +5983,13 @@ pub(crate) fn helper_cancelled(ctx: &mut Ctx, helper: &Thread, notice: CancelNot
         if remaining > 0 {
             return Ok(());
         }
-        let reports = take_pending(ctx, &mut parent, &mut sight, except)?;
-        let Some(from) = reports.last().map(|report| report.id.clone()) else {
-            // Nothing to tell: a parent with nothing left to wait on may
-            // have settled itself, its own parent waiting on it.
-            return check_settled_helper(ctx, &parent.id);
+        // Failing closed, as [`gone_verb`]: the event of the wake is the
+        // parent's to read, and never names one it may not be told of.
+        let named = match notice {
+            CancelNotice::Removed { parent_reaches } => parent_reaches,
+            CancelNotice::Archived { .. } | CancelNotice::Silent => sight.reaches(ctx, &helper.id).unwrap_or(false),
         };
-        if parent.state == ThreadState::Running {
-            if awaited {
-                for report in &reports {
-                    hub::queue_helper_told(ctx, &parent.id, &report.line(0, None))?;
-                }
-            }
-            return Ok(());
-        }
-        let Some(out) = resume_parent(ctx, &parent, &reports, 0, None)? else {
-            return Ok(());
-        };
-        ctx.emit(
-            EventKind::ThreadResumeQueued,
-            ctx::row_ref(&parent),
-            json!({ "from": from, "cancelled": helper.id, "started": matches!(out, Output::Started), "remaining": 0 }),
-        );
-        return Ok(());
+        return tell_kept_answers(ctx, &mut parent, &mut sight, except, awaited, named.then_some(&helper.id));
     };
     let reports = if remaining == 0 { take_pending(ctx, &mut parent, &mut sight, except)? } else { Vec::new() };
     let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
@@ -6037,6 +6023,51 @@ pub(crate) fn helper_cancelled(ctx: &mut Ctx, helper: &Thread, notice: CancelNot
     Ok(())
 }
 
+/// `parent` waits on `helper` no more, and awaits nothing once it waits on
+/// none (unless with no end). Whether it awaited word of its helpers until
+/// now. Not written.
+fn waits_no_more(parent: &mut Thread, helper: &ThreadId) -> bool {
+    let awaited = parent.helper_wait_armed || parent.helper_wait_indefinite;
+    parent.waits_on_helpers.retain(|id| id != helper);
+    if parent.waits_on_helpers.is_empty() && !parent.helper_wait_indefinite {
+        parent.helper_wait_armed = false;
+    }
+    wait_over(parent);
+    awaited
+}
+
+/// The last helper `parent` waited on was let go of with nothing told of it:
+/// the answers that waited for it ([`take_pending`], `except` aside) are told
+/// now, waking a parent at rest, or for the next turn of one that runs, when
+/// it `awaited` them. With none to tell, a parent that settled by it is
+/// reported to its own parent. `cancelled`: the one let go of, for the event;
+/// none where nothing may name it.
+fn tell_kept_answers(ctx: &mut Ctx, parent: &mut Thread, sight: &mut ParentSight, except: Option<&ThreadId>, awaited: bool, cancelled: Option<&ThreadId>) -> R<()> {
+    let reports = take_pending(ctx, parent, sight, except)?;
+    let Some(from) = reports.last().map(|report| report.id.clone()) else {
+        // Nothing to tell: a parent with nothing left to wait on may
+        // have settled itself, its own parent waiting on it.
+        return let_go_of_its_waits(ctx, &parent.id);
+    };
+    if parent.state == ThreadState::Running {
+        if awaited {
+            for report in &reports {
+                hub::queue_helper_told(ctx, &parent.id, &report.line(0, None))?;
+            }
+        }
+        return Ok(());
+    }
+    let Some(out) = resume_parent(ctx, parent, &reports, 0, None)? else {
+        return Ok(());
+    };
+    let mut detail = json!({ "from": from, "started": matches!(out, Output::Started), "remaining": 0 });
+    if let Some(cancelled) = cancelled {
+        detail["cancelled"] = json!(cancelled);
+    }
+    ctx.emit(EventKind::ThreadResumeQueued, ctx::row_ref(parent), detail);
+    Ok(())
+}
+
 /// How a parent is told `helper` went (`notice`), when it is told at all:
 /// never for a [`CancelNotice::Silent`] going, to a hidden check-in, nor
 /// to one behind whose wall it is ([`ParentSight`]).
@@ -6065,7 +6096,9 @@ fn gone_verb(ctx: &Ctx, parent: &Thread, helper: &Thread, notice: CancelNotice, 
 /// is told its parent as that turn's end would have been
 /// ([`helper_ended`]); one whose last turn was told already is let go,
 /// untold ([`helper_cancelled`]). Nothing for one archived, one never ran,
-/// or one no parent waits on.
+/// or one no parent waits on. One whose last turn was cut short is told of
+/// too: with what was left to run it gone, nothing may carry it on (but see
+/// [`let_go_of_its_waits`]).
 pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
     let Some(child) = ctx.get::<Thread>(child.as_str())? else {
         return Ok(());
@@ -6095,6 +6128,155 @@ pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
     }
     let how = last.how;
     helper_ended(ctx, &child, how, None)
+}
+
+/// [`check_settled_helper`] for a thread let go of its own last wait with
+/// nothing told: one cut short for now goes on, or is given up as failed,
+/// and is told then ([`turn_abandoned`]).
+fn let_go_of_its_waits(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    if ctx.get::<Thread>(thread.as_str())?.and_then(|row| row.last_turn).is_some_and(|last| last.how == HowEnded::Interrupted) {
+        return Ok(());
+    }
+    check_settled_helper(ctx, thread)
+}
+
+/// The threads that wait on a helper, through the index on how many each
+/// waits on (`schema::THREAD_WAITS_ON_HELPERS`, written exactly so).
+pub(crate) const THREADS_WAITING_ON_HELPERS: &str = "json_array_length(body, '$.waits_on_helpers') > 0";
+
+/// Every thread still waiting on a helper that will never wake it (it
+/// settled, went, or never was) is let go of that wait
+/// ([`reconcile_waits_on_helpers`]). What settles a helper tells its parent
+/// as it happens ([`check_settled_helper`]); this finds what no event will:
+/// a wait a record kept from before a rule changed (a non-blocking ask once
+/// held its helper up), and a claim that lapsed on a helper that never ran.
+/// Run on every tick, so as the hub starts too; with nothing stale it writes
+/// nothing.
+pub(crate) fn sweep_settled_helpers(ctx: &mut Ctx) -> R<()> {
+    for key in ctx.keys(RowKind::Thread, THREADS_WAITING_ON_HELPERS, &[])? {
+        if let Ok(parent) = ThreadId::parse(&key) {
+            reconcile_waits_on_helpers(ctx, &parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Why a thread a parent still waits on will never wake it
+/// ([`stale_wait`]).
+enum StaleWait {
+    /// It settled after a turn: told as that turn's end would have been, or
+    /// let go untold if it was told already ([`check_settled_helper`]).
+    Settled,
+    /// It was archived or removed, or it never ran and nothing will start
+    /// it ([`helper_cancelled`]).
+    Gone(Box<Thread>, CancelNotice),
+    /// Its end is not this parent's to hear: no such thread, another's
+    /// helper, or the parent itself ([`prune_stale_helper`]).
+    NotIts,
+}
+
+/// Whether `parent` waits on the thread `id` for nothing, and why; none for
+/// one that may still wake it. One whose last turn was cut short is left
+/// waited on though it is at rest: that turn ended for now, to go on once
+/// its sandbox or machine is back, or to be given up as failed, which is
+/// told then ([`turn_abandoned`]). One that never ran is waited on while it
+/// holds any live claim ([`live_claims`]), though the item waits on
+/// something first: the hub starts it once that is over. Another's helper is
+/// never this parent's to wait on, whatever it does.
+fn stale_wait(ctx: &Ctx, parent: &ThreadId, id: &ThreadId) -> R<Option<StaleWait>> {
+    if id == parent {
+        return Ok(Some(StaleWait::NotIts));
+    }
+    let its = |helper: &Thread| waited_parent_of(helper).is_some_and(|(of, _)| of == parent);
+    let Some(helper) = ctx.get::<Thread>(id.as_str())? else {
+        return Ok(Some(match super::registry::any_thread(ctx.conn, id.as_str())? {
+            Some(removed) if its(&removed) => {
+                // Failing closed: a sight that cannot be read names nothing.
+                let parent_reaches = ParentSight::new(parent).reaches(ctx, id).unwrap_or(false);
+                StaleWait::Gone(Box::new(removed), CancelNotice::Removed { parent_reaches })
+            }
+            _ => StaleWait::NotIts,
+        }));
+    };
+    if !its(&helper) {
+        return Ok(Some(StaleWait::NotIts));
+    }
+    if helper.state == ThreadState::Archived {
+        return Ok(Some(StaleWait::Gone(Box::new(helper), CancelNotice::Archived { self_archived: false })));
+    }
+    if helper.last_turn.as_ref().is_some_and(|last| last.how == HowEnded::Interrupted) || !truly_settled(ctx, &helper)? {
+        return Ok(None);
+    }
+    if helper.last_turn.is_some() {
+        return Ok(Some(StaleWait::Settled));
+    }
+    if !live_claims(ctx, &helper)?.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(StaleWait::Gone(Box::new(helper), CancelNotice::Silent)))
+}
+
+/// A parent is let go of each wait that will never wake it ([`stale_wait`]),
+/// told of it as if it had ended (or gone) just now, with the answers that
+/// waited for it. Those that settled go first: waiting for any one, the
+/// first of them ends the wait on the rest, and waiting for all, their
+/// answers are told with the last to go, in one wake either way.
+fn reconcile_waits_on_helpers(ctx: &mut Ctx, parent_id: &ThreadId) -> R<()> {
+    let Some(mut parent) = ctx.get::<Thread>(parent_id.as_str())? else {
+        return Ok(());
+    };
+    if parent.waits_on_helpers.is_empty() {
+        return Ok(());
+    }
+    // Archived before archiving let go of its waits: nothing wakes it.
+    if parent.state == ThreadState::Archived {
+        parent.waits_on_helpers.clear();
+        parent.helper_answers_pending.clear();
+        parent.helper_answers_pending_directed.clear();
+        parent.helper_wait_armed = false;
+        parent.helper_wait_indefinite = false;
+        wait_over(&mut parent);
+        return ctx.put(&mut parent);
+    }
+    let (mut settled, mut gone) = (Vec::new(), Vec::new());
+    for id in parent.waits_on_helpers {
+        match stale_wait(ctx, parent_id, &id)? {
+            Some(StaleWait::Settled) => settled.push(id),
+            Some(_) => gone.push(id),
+            None => {}
+        }
+    }
+    for id in settled.into_iter().chain(gone) {
+        // Letting go of the one before may have ended the whole wait.
+        let waits = ctx.get::<Thread>(parent_id.as_str())?.is_some_and(|parent| parent.state != ThreadState::Archived && parent.waits_on_helpers.contains(&id));
+        if !waits {
+            continue;
+        }
+        match stale_wait(ctx, parent_id, &id)? {
+            Some(StaleWait::Settled) => check_settled_helper(ctx, &id)?,
+            Some(StaleWait::Gone(helper, notice)) => helper_cancelled(ctx, &helper, notice)?,
+            Some(StaleWait::NotIts) => prune_stale_helper(ctx, parent_id, &id)?,
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// `parent` waits no more on a thread whose end is not its to hear
+/// ([`StaleWait::NotIts`]), which is never named to it nor in an event. Was
+/// it the last, the answers that waited for it are told
+/// ([`tell_kept_answers`]).
+fn prune_stale_helper(ctx: &mut Ctx, parent: &ThreadId, id: &ThreadId) -> R<()> {
+    let mut parent: Thread = ctx.need(parent.as_str())?;
+    let awaited = waits_no_more(&mut parent, id);
+    parent.helper_answers_pending.retain(|pending| pending != id);
+    parent.helper_answers_pending_directed.retain(|word| word.helper != *id);
+    ctx.put(&mut parent)?;
+    if !parent.waits_on_helpers.is_empty() {
+        return Ok(());
+    }
+    let mut sight = ParentSight::new(&parent.id);
+    tell_kept_answers(ctx, &mut parent, &mut sight, Some(id), awaited, None)
 }
 
 /// A thread's queue emptied while it is at rest (its last message taken
@@ -8342,6 +8524,11 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
             row.helper_wait_armed = armed;
             ctx.put(&mut row)?;
         }
+        // Left with nothing to wait on, it may have settled itself, its own
+        // parent waiting on it, as in [`tell_kept_answers`].
+        if row.waits_on_helpers.is_empty() {
+            return let_go_of_its_waits(ctx, &parent.id);
+        }
         return Ok(());
     };
     let told_remaining = sight.count_reachable(ctx, &parent.waits_on_helpers)?;
@@ -9376,6 +9563,10 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
         let mut helper = row.clone();
         helper.helper_of_turn = of_turn;
         helper_ended(ctx, &helper, how, directed.as_ref())?;
+        // Nor does it rest waiting on a helper that will never wake it.
+        if !helper.waits_on_helpers.is_empty() {
+            reconcile_waits_on_helpers(ctx, &id)?;
+        }
     }
     // A hidden worker something lasting keeps is shown, whatever became
     // of the turn; one cut short goes on, and is looked at when it ends.
@@ -9391,7 +9582,7 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
         }
     }
     if let Some((routine, run)) = routine_turn {
-        super::routine::on_turn_ended(ctx, &routine, run.as_ref(), how, reason.as_deref())?;
+        super::routine::on_turn_ended(ctx, &id, &routine, run.as_ref(), how, reason.as_deref())?;
     }
     // Whoever the turn was for: a routine's turn that waited on helpers is
     // over with the turn their answer woke, the hub's.
@@ -9434,7 +9625,7 @@ pub(crate) fn turn_abandoned(ctx: &mut Ctx, a: &TurnAbandoned) -> R<Output> {
     helper_ended(ctx, &row, HowEnded::Failed, None)?;
     show_lasting_worker(ctx, &row.id)?;
     if let Some(Actor::Routine { routine }) = &row.turn_by {
-        super::routine::on_turn_ended(ctx, routine, row.turn_routine_run.as_ref(), HowEnded::Failed, Some(&a.reason))?;
+        super::routine::on_turn_ended(ctx, &row.id, routine, row.turn_routine_run.as_ref(), HowEnded::Failed, Some(&a.reason))?;
     }
     super::routine::wake_folded_in(ctx, &row.id)?;
     Ok(Output::Done)

@@ -1436,7 +1436,7 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
 /// A provider's name as it may be kept: not empty, and plain text on one
 /// line (`check_sandbox_provider_name`), since it is said in job and
 /// status lines.
-fn provider_named(name: &str) -> R<()> {
+pub(crate) fn provider_named(name: &str) -> R<()> {
     named(name, "the provider's name")?;
     pill_proto::places::check_sandbox_provider_name(name.trim()).or_else(invalid)
 }

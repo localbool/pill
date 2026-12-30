@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Two wiki docs' diagrams, drawn by the real app (UI Quality Gate, layer 3): a flowchart, a sequence, a state, a class,
-// an entity relationship and a bar and line chart in one; a pie, a mind map, a gantt and a journey in the other. At
+// Three wiki docs' diagrams, drawn by the real app (UI Quality Gate, layer 3): a flowchart, a sequence, a state, a
+// class, an entity relationship and a bar and line chart in one; a pie, a mind map, a gantt, a journey, a timeline and a
+// kanban in the next; a radar, a tree, a packet, a Venn, an event model, a Cynefin and a treemap in the last. At
 // Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink) and Light (paper):
 // each diagram in view and opened larger, and each doc whole. The manifest says which diagrams scroll sideways.
 //
@@ -42,6 +43,7 @@ const DIAGRAMS = {
   participant Hub
   participant Agent
   App->>+Hub: Send message
+  Hub->>Hub: Save it first
   Hub-->>App: Saved
   Hub->>+Agent: Start turn
   loop Until done
@@ -124,6 +126,7 @@ const DIAGRAMS = {
   title The release plan
   dateFormat YYYY-MM-DD
   axisFormat %d %b
+  excludes weekends
   todayMarker off
   section Build
   Upgrade :done, a1, 2026-01-05, 5d
@@ -145,10 +148,101 @@ const DIAGRAMS = {
     Open it larger: 5: Reader
   section Reply
     Leave a note: 4: Reader, Writer`,
+  timeline: `timeline
+  accTitle: How the app grew
+  title How the app grew
+  section First
+    January : Threads : Inbox
+    February : Wiki
+  section Then
+    March : Board : Roles
+    April : Phone app
+  section Now
+    May : Diagrams`,
+  kanban: `kanban
+  accTitle: The week's board
+  ready[Ready]
+    t1[Write the notes]@{ assigned: 'Sam', priority: 'Very High' }
+    t2[Check the build]@{ priority: 'High' }
+  doing[In progress]
+    t3[Draw the diagrams]@{ ticket: 'T-12', priority: 'Low' }
+  review[Review]
+    t4[Read the change]@{ priority: 'Very Low' }
+  done[Done]
+    t5[Merge the fix]`,
+  radar: `radar-beta
+  accTitle: Review scores
+  title Review scores
+  axis speed["Speed"], safety["Safety"], craft["Craft"], clarity["Clarity"], cost["Cost"]
+  curve a["This week"]{85, 90, 60, 70, 60}
+  curve b["Last week"]{60, 70, 90, 85, 75}
+  curve c["Goal"]{95, 80, 70, 90, 85}
+  max 100
+  min 0`,
+  treeview: `treeView-beta
+  accTitle: Where things are
+  "app"
+    "src"
+      "wiki.ts" ## draws a page
+      "look.ts" :::highlight ## its colours
+    "test" icon(folder)
+      "look.test.ts" icon(file)
+    "README.md"`,
+  packet: `packet
+  accTitle: A message on the wire
+  title A message on the wire
+  0-15: "Source port"
+  16-31: "Destination port"
+  32-63: "Sequence number"
+  64-67: "Offset"
+  68-79: "Flags"
+  80-95: "Window"
+  96-127: "Data"`,
+  venn: `venn-beta
+  title Who does what
+  set A["Design"]
+  set B["Build"]
+  set C["Review"]
+  union A,B["Craft"]
+  union B,C["Tests"]
+  union A,C["Taste"]
+  union A,B,C["Ship"]`,
+  eventmodeling: `eventmodeling
+  tf 01 ui CartScreen
+  tf 02 cmd AddItem
+  tf 03 evt ItemAdded
+  tf 04 rmo CartView
+  tf 05 pcr PriceCheck
+  tf 06 cmd RemoveItem
+  tf 07 evt ItemRemoved`,
+  cynefin: `cynefin-beta
+  accTitle: How to decide
+  title How to decide
+  complex
+    "Market research"
+  complicated
+    "Compare options"
+  chaotic
+    "Handle an outage"
+  clear
+    "Standard pricing"
+  confusion
+    "New request"
+  complex --> complicated : "Pattern found"
+  clear --> chaotic : "Complacency"`,
+  treemap: `treemap-beta
+accTitle: Hours by kind of work
+"Work"
+    "Build": 30
+    "Review": 20
+"Rest"
+    "Docs": 10
+    "Talk": 8`,
 };
 const DOCS = [
   { slug: "how-it-fits", title: "How it fits together", whole: "whole", names: ["flowchart", "sequence", "state", "class", "er", "xychart"] },
-  { slug: "plans-and-shares", title: "Plans and shares", whole: "whole-more", names: ["pie", "mindmap", "gantt", "journey"] },
+  { slug: "plans-and-shares", title: "Plans and shares", whole: "whole-more", names: ["pie", "mindmap", "gantt", "journey", "timeline", "kanban"] },
+  { slug: "scores-and-maps", title: "Scores and maps", whole: "whole-last", names: ["radar", "treeview", "packet", "venn", "eventmodeling", "cynefin", "treemap"] },
 ];
 const NAMES = Object.keys(DIAGRAMS);
 const bodyOf = (names) => `How the pieces fit together.\n\n${names.map((n) => `## ${n[0].toUpperCase()}${n.slice(1)}\n\n\`\`\`mermaid\n${DIAGRAMS[n]}\n\`\`\``).join("\n\n")}\n`;
@@ -215,7 +309,7 @@ try {
         }
         // The doc whole: the window made as tall as what its pane scrolls.
         const tall = await app.run(`(() => { const p = document.querySelector('.wk .wk-pane'); p.scrollTop = 0; return Math.ceil(innerHeight + p.scrollHeight - p.clientHeight); })()`);
-        await size(f, Math.min(tall, 7000));
+        await size(f, Math.min(tall, 8000));
         await sleep(400);
         await shot(`${at}-${whole}.png`, f);
       }

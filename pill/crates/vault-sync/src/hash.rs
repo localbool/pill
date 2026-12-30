@@ -5,6 +5,8 @@
 //! value tells nothing of the value without the source's key; canonical so
 //! the same item gives the same fingerprint on every machine and the hub.
 
+use std::collections::BTreeSet;
+
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -85,6 +87,21 @@ pub fn item_hash_hex_salt(salt_hex: &str, item: &ExternalItem) -> Option<String>
     Some(item_hash(&salt, item))
 }
 
+/// The keyed fingerprint of each of `urls` as Pill keeps it (normalized):
+/// what is noted at a sync of the urls an item had here, for a later
+/// write-back to know them by ([`crate::PushRequest::urls_given`]).
+pub fn url_fingerprints(salt: &[u8], urls: &[String]) -> BTreeSet<String> {
+    urls.iter().map(|url| url_fingerprint(salt, &crate::domain::normalize_url(url).unwrap_or_else(|| url.trim().to_owned()))).collect()
+}
+
+/// One normalized url's keyed fingerprint: 16 hex, enough to tell an item's
+/// few urls apart.
+pub(crate) fn url_fingerprint(salt: &[u8], url: &str) -> String {
+    let mut message = Zeroizing::new(b"pill.vault_sync.url.v1\0".to_vec());
+    message.extend_from_slice(url.as_bytes());
+    hex(&hmac_sha256(salt, &message)[..8])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +139,14 @@ mod tests {
         assert!(!a.contains("correct"));
         assert_eq!(item_hash_hex_salt("0a0b", &item()), Some(item_hash(&[0x0a, 0x0b], &item())));
         assert_eq!(item_hash_hex_salt("zz", &item()), None);
+    }
+
+    #[test]
+    fn a_urls_fingerprint_is_keyed_and_of_its_normalized_form() {
+        let of = |salt: &[u8], url: &str| url_fingerprints(salt, &[url.to_owned()]);
+        assert_eq!(of(b"a", "https://GitHub.com/login?x=1"), of(b"a", "https://github.com/login"));
+        assert_ne!(of(b"a", "https://github.com/login"), of(b"b", "https://github.com/login"), "keyed");
+        assert_ne!(of(b"a", "https://github.com/login"), of(b"a", "https://github.com/"));
+        assert!(of(b"a", "https://github.com/").iter().all(|print| print.len() == 16 && print.bytes().all(|b| b.is_ascii_hexdigit())));
     }
 }

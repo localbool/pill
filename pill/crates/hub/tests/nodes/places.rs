@@ -1089,6 +1089,16 @@ fn a_plugin_built_by_hand_is_checked_whole_then_attached() {
     let again = client.cmd("plugin.attach", json!({ "kind": "sandbox", "path": good })).expect_err("once");
     assert!(refusal(&again).contains("attached already"), "{again}");
 
+    // A name no provider may have fails its check, and so its attach, unless
+    // it is attached under another.
+    let hidden = lab(&scratch.dir, "hidden", &LAB_MANIFEST.replace("Lab Boxes", "Lab\u{3164}Boxes"), Some(PLUGIN));
+    let hidden_v = validate(&mut client, json!({ "kind": "sandbox", "path": hidden }));
+    assert!(failed(&hidden_v).len() == 1 && failed(&hidden_v)[0].0 == "name", "{hidden_v}");
+    let refused = client.cmd("plugin.attach", json!({ "kind": "sandbox", "path": hidden })).expect_err("its name is refused");
+    assert!(refusal(&refused).contains("invisible character"), "{refused}");
+    client.done("plugin.attach", json!({ "kind": "sandbox", "path": hidden, "name": "Bench" }));
+    assert_eq!(workspace(&mut client)["sandbox_providers"][1]["name"], "Bench");
+
     // A channel plugin: the legacy webhook fixture, copied, checked by its conformance
     // probe; its own debounce said, read only.
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");

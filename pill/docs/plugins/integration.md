@@ -369,6 +369,11 @@ keeps the defaults.
   with (`["|", "http://", "https://"]`), for a program that reads a file
   name as a command or an address. One split by a tab or a line break is
   refused too. See [blocked value prefixes](#security-and-packaging-rules).
+- `tier_blocked_arg_prefixes` (a `cli` only) lists more of them that hold
+  up to a level: `[{"prefix": "@", "tier": "read_only"}]` refuses an
+  `@<file>` word at read-only alone, for a program that puts the file's
+  text in place of the word (the Azure CLI), so no rule on a call's words
+  is passed in a file, and a standard caller still hands it `@params.json`.
 - `blocked_arg_substrings` (a `cli` only) lists substrings no word of a
   call may hold anywhere (`["${"]`), for a program that expands a value
   mid-word (the Stripe CLI's `x${.env:KEY}`), where no prefix rule sees
@@ -379,6 +384,17 @@ keeps the defaults.
   "strip_after": ["+", "-"]}`), for a program that picks what to run from
   how a flag's value ends (Pandoc's no-dot Lua writer, `-t ./wlua`). See
   [blocked flag value suffixes](#security-and-packaging-rules).
+- `blocked_flag_value_substrings` (a `cli` only) lists what a flag's value
+  may not hold (`{"subcommand": ["ad", "user", "show"], "flag": "--id",
+  "substrings": ["/", "?", "%", ".."]}`), for a program that writes the
+  value into an address as typed (the Azure CLI). `tier` holds one up to a
+  level, as for `blocked_flags`. See
+  [blocked flag value substrings](#security-and-packaging-rules).
+- `flag_value_hosts` (a `cli` only) lists flags whose value is an address
+  the program sends the sign-in to, and the only hosts it may name
+  (`{"subcommand": ["keyvault", "secret"], "flag": "--id", "hosts":
+  ["*.vault.azure.net"]}`). `tier` as above. See
+  [flag value hosts](#security-and-packaging-rules).
 - `block_dotted_flags: true` refuses every dotted flag in a call
   (`--sandbox.x=1`, `-s.x`), for a CLI whose parser nests dotted names
   (`yargs`, `minimist`, `cac`, `meow`). See
@@ -392,6 +408,12 @@ keeps the defaults.
   `--allowNet:x` is refused too. Held by the plugin runner, the hub and
   the hosting node alike, on every run. See
   [flag spellings](#security-and-packaging-rules).
+- `argparse_clusters: true` (`false` when left out) also matches a call's
+  single-dash words against the one-letter `blocked_flags` entries after
+  `=`, as older Python `argparse` reads them (`-m=b` is `-m -b` on
+  CPython before 3.11.9 and 3.12.0 to 3.12.2). Held by the plugin
+  runner, the hub and the hosting node alike, on every run. See
+  [older argparse clusters](#security-and-packaging-rules).
 - `block_bare_env_vars: true` (`false` when left out) refuses a bare
   variable in a call from another machine or a sandbox (`$HOME`,
   `--in=$AWS_CONFIG_FILE`, `-d$HOME`, `$HOME.bak`), not only one before a
@@ -554,7 +576,7 @@ keeps the defaults.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
-  `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
+  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
   `output_redaction`, `allow_read_only_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
@@ -693,6 +715,36 @@ keeps the defaults.
   folder of that name with all it holds. The hub and the hosting node both
   hold it. No run is ever given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
   `bunfig.toml`, `.env`, `.env.*` or `.envrc`, at any depth: leave those out.
+- `tier_tools`: per level, the only tools of an MCP server a grant at
+  that level may list and call, by name:
+  `{ "read_only": ["search", "fetch"], "standard": ["search", "fetch", "create_page"] }`.
+  The hub holds it at every level, on the server's own machine too (a
+  `stdio_mcp` server whose level is listed is reached through the hub
+  there). A level left out is held to the next level up that lists its
+  tools, so `read_only` stays within `standard` within `admin`; one with
+  no level listed above it is held by whatever else holds it (tool
+  annotations or scopes at Read-only, nothing more at Standard or Admin).
+  At Read-only, a write or a tool the server annotates
+  `destructiveHint: true` stays refused wherever tool annotations
+  (`tool_annotations`, the default), `both`, an API key or a `read_only`
+  list here hold the grant: `read_only` here takes the place of tool
+  annotations as the list of reads (never a destructive one), and a
+  `standard` list alone never lets such a grant call a write. Under
+  `read_only_enforcement` `oauth_scopes` alone, with no `read_only` list,
+  the hub holds the names to the ceiling and the sign-in's verified
+  Read-only scopes hold the rest, on the server. A `stdio_mcp` server's
+  setup check (`test_mcp_tool`) is still run by its hosting machine only
+  when the server annotates the tool `readOnlyHint: true`, whatever
+  `read_only` here names. Each level listed is one
+  `capability_tiers` offers and names 1 to 256 tools, each once (1 to 128
+  letters, digits, `_`, `-` or `.`), and every tool a lower listed level
+  names. Only for `remote_mcp` (one server, never `remote_mcp_servers`,
+  whose servers may share a tool's name) or `stdio_mcp`, with
+  `capability_tiers`. Read-only tools are said in one place: here, or an
+  API key's `auth.remote_mcp_api_key.read_only_tools` (which `standard`
+  and `admin` here then name too). Every way's `test_mcp_tool`, and every
+  `mcp_poll` trigger's `tool_name`, is one a Read-only grant may call
+  under it.
 - `proxy_max_tier`: the highest level a call from another machine or a
   sandbox runs at, whatever its grant (`read_only`, `standard` or `admin`).
   The hub holds the grant down to it before it reads `tier_subcommands`,
@@ -1628,6 +1680,54 @@ sheet.
   single-dash cluster, never a `normalize_blocked_flags` spelling (yargs's
   `--writeTo` or `--write_to`) or a Go-style single-dash long flag
   (`-to=x`), so list every spelling such a CLI takes or block the flag.
+- **Blocked flag value substrings.** Some programs write a flag's value
+  into the address they call as typed: the Azure CLI's `ad user show --id
+  ../applications/<id>` reads an application, and a `?` in the value cuts
+  the rest of the address off. The same characters are ordinary in other
+  values, so `blocked_arg_substrings` cannot say it;
+  `"blocked_flag_value_substrings": [{"subcommand": ["ad", "user",
+  "show"], "flag": "--id", "abbrev_from": "--i", "substrings": ["/", "?",
+  "%", "\\", ".."], "tier": "read_only"}]` does. Name `%` with the others:
+  a program may turn `%2e%2e` back into `..`. A flag's values are what
+  follows `=` (or `:`, or a line break) in its word, or the next word,
+  whatever it looks like, and then every word up to the next one that is
+  plainly a flag, since a flag may take several (`--ids a b`). A long
+  flag's name is matched in any ASCII case and a short one's letter in its
+  own, wherever it sits in a single-dash word. `abbrev_from` is the
+  shortest spelling an argparse CLI also takes for a long flag; choose one
+  that starts no other flag of the command (`--resource-t` for
+  `--resource-type`, not `--resource`). Left out, only the whole name is
+  read. With no `flag`, every word of the call under `subcommand` is read:
+  for a value the program takes without one. A value is also read with its
+  tabs and line breaks dropped. `tier` holds an entry up to a level. For a
+  `cli` alone; 1 to 16 substrings an entry, each 1 to 64 characters with no
+  whitespace; one entry for each subcommand, flag and tier. The refusal
+  names the flag and the substring, never the value. Only the call's own
+  words are read, `--` hides nothing, and the plugin runner, the hub and
+  the hosting node each apply the same rule. Not seen: a value the program
+  reads from a file (`@<file>`: see `tier_blocked_arg_prefixes`) or takes
+  from its own configuration; spellings only a name-folding or
+  single-dash-long-flag parser takes (`--userId`, `-id=x`); and, among a
+  flag's several values, a word with whitespace that looks like another
+  flag with its own value (`--ids "--foo=x / y"`), which argparse takes for
+  one more ID when it knows no `--foo`. If the program joins its words
+  before it reads them, such a word can hide a value: refuse what starts
+  the join too (`[` for the Azure CLI's `--ids`).
+- **Flag value hosts.** Some flags name the address the sign-in is sent to:
+  the Azure CLI's `keyvault secret show --id https://<host>/secrets/s`
+  sends the member's token to any host written there. `permissions.network`
+  stops that only for calls from another machine or a sandbox;
+  `"flag_value_hosts": [{"subcommand": ["keyvault", "secret"], "flag":
+  "--id", "abbrev_from": "--i", "hosts": ["*.vault.azure.net"]}]` stops it
+  on every run. Every value of the flag, found as above, must be `https://`
+  or no scheme, then a plain DNS name `hosts` covers, then nothing, `:443`,
+  or a path, query or fragment. Anything a parser could take elsewhere is
+  refused: another scheme or port, a user name, a `%` or `\` in the host,
+  whitespace or a control character. Name only hosts the vendor runs: a
+  wildcard over a domain where anyone can have a site
+  (`*.azurewebsites.net`) lets the sign-in go there. For a `cli` alone; 1
+  to 16 hosts an entry, in lower case. The refusal names the flag and the
+  hosts, never the value.
 - **Flag spellings.** A CLI whose parser folds flag names (`yargs`
   expands `--allow-net` to `allowNet` and reads either; lodash's
   `camelCase` and `deburr` drop punctuation and accents) reads
@@ -1655,6 +1755,28 @@ sheet.
   config file is given with included. `args`, the profile's flag and the
   host's setup steps are never refused, and a trigger's `command_args`
   may pass no blocked flag by another spelling.
+- **Older argparse clusters.** A one-letter `blocked_flags` entry is
+  found in a single-dash word's part before `=` alone (`-s=L` is a flag
+  and its value, as most CLIs read it). CPython before 3.11.9 and
+  3.12.0 to 3.12.2 `argparse` read further: after a flag that takes no
+  value, the text after `=` is more short flags, so `-m=b` is `-m -b` and
+  `-m=ox` is `-m -o x` (3.11.9 and 3.12.3 fixed it; 3.13 and later are
+  unaffected). A machine's default Python may be older, and a `uv` or
+  `pipx` install runs on it, so a Python `argparse` CLI with a blocked
+  one-letter flag sets `"argparse_clusters": true`: each single-dash word
+  (never `--x=y`) is also matched after its first `=`, case-sensitively,
+  under the entry's own subcommand and level (`-m=b`, `-s=xb`, `-m=b=1`
+  for `-b`; never `-m=B`), and the refusal names the entry, never the
+  word. Longer entries are not read there: `argparse` reads one letter at
+  a time. It fails safe: a short flag's value given after `=` that holds
+  a blocked letter (`-p=build` with `-b` blocked) is refused too, so a
+  caller passes the value as its own word (`-p build`). Held end to end,
+  as flag spellings are: by the plugin runner, the hub and the hosting
+  node, proxied runs and a secret config file's one-letter flag included;
+  a trigger's `command_args` pass no blocked flag this way either. A
+  Click CLI refuses `-m=b` itself (`-=` is no option), unless a command
+  sets `ignore_unknown_options`, which skips the `=` and reads `-b`: set
+  it there too.
 - **Dotted flags.** A CLI whose parser nests dotted names (`yargs`, with
   dot-notation on by default; `minimist`, `cac`, `meow`) reads
   `--sandbox.x=1`, `--sandbox.developer` or `--no-analytics.x` as a
@@ -2316,6 +2438,8 @@ its tools are held to these rules, whatever the server says:
   if called. `_meta` is taken out of every tool agents see and out
   of every call's result and content, so a token meant for an app's view
   never reaches a model. A tool that is unknown or listed twice is refused.
+  Where `runtime.tier_tools` lists the grant's level (or one above it),
+  only the tools it names are listed or called, at every level.
 - **Fixed headers.** `runtime.remote_mcp_headers` names up to 16 headers
   the hub sends with every MCP request to the server (each of a
   bundle's), for a switch the vendor reads from one:
@@ -2421,7 +2545,7 @@ may be left out: the way's one secret, sent as `Authorization: Bearer
 | `secret` | The secret sent, by name: one required text secret of the way. Left out: the way's only secret. |
 | `header` | The header it goes in, written exactly in lower case: `authorization` (left out, as `Bearer <key>`), `x-api-key`, `api-key` or `x-browser-use-api-key` (each the key bare). No other header is taken. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`) or `tool_allowlist` (only the tools `read_only_tools` names, and never one with `destructiveHint: true`, for a server that annotates nothing). |
-| `read_only_tools` | The tools a Read-only grant may list and call: 1 to 64 tool names, each named once. Needed with `tool_allowlist`, refused otherwise; the way's `test_mcp_tool` must be one of them. |
+| `read_only_tools` | The tools a Read-only grant may list and call: 1 to 64 tool names, each named once. Needed with `tool_allowlist`, refused otherwise; the way's `test_mcp_tool` must be one of them. Never beside `runtime.tier_tools.read_only` (with `tool_annotations`, that list holds a Read-only grant instead), and every one is named by `runtime.tier_tools.standard` and `admin` where they are listed. |
 | `allow_custom_host` | `true`: the server is the member's own, named in `runtime.remote_mcp_url` by a `url` or `host` field (see **Its address** above). Left out (`false`): the address is the manifest's. |
 
 ```json
@@ -3189,10 +3313,10 @@ server that allows a single session at a time stays the threads'. A
 `remote_mcp` server's runs in the hub, under the profile's own sign-in, renewed
 as a thread's is.
 
-A hub offers this by the product feature `integration_mcp_triggers`. A Redpill
-hub does by default; a Stable hub does not yet, unless told to by name
-(`PILL_HUB_FEATURES`). Elsewhere the catalog names no such trigger, and a routine or
-subscription that asks for one is refused. A machine on an older Pill is never
+A hub offers this by the product feature `integration_mcp_triggers`: every hub
+does, unless told to leave it out (`PILL_HUB_FEATURES=-integration_mcp_triggers`).
+There the catalog names no such trigger, and a routine or subscription that asks
+for one is refused. A machine on an older Pill is never
 sent one: the trigger waits, and says to update it.
 
 ### Triggers, or why none

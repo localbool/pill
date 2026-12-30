@@ -13,6 +13,10 @@ import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
+import { WEB_TOKEN_HARDENING } from "./browserKeys.js";
+import type { DeviceAuth } from "./browserKeys.js";
+import { Credentials, authOf } from "./deviceAuth.js";
+import type { HelloAuth } from "./deviceAuth.js";
 import { BINARY_BYTES, COLLECTIONS, CUA_FRAME_DEFERRAL, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, RELAY_EARLY_HELLO, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
 import type { Hello, AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, LiveScreenHeld, LiveScreenReceived, Pace, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
@@ -44,6 +48,8 @@ export interface EngineOptions {
   url: string;
   /** What the device was given when it was paired. */
   token: string;
+  /** How this browser says which device it is, in place of `token` (`deviceAuth.ts`). */
+  auth?: DeviceAuth;
   /** Where the copy is kept. Nothing by default. */
   disk?: Disk;
   /** How the page is told things. */
@@ -1032,6 +1038,7 @@ export class Engine {
     // Said in every hello, which the hub reads strictly: a project id it cannot read is Home (as `view` takes it).
     this.project = opts.project != null && isProjectId(opts.project) ? opts.project : null;
     this.appVersion = opts.appVersion || null;
+    this.creds = opts.auth ? new Credentials(opts.auth) : null;
     this.disk = opts.disk ?? new NoDisk();
     this.post = opts.post;
     this.threads = new Threads(opts.bounds ?? BOUNDS);
@@ -1047,6 +1054,10 @@ export class Engine {
       // it is given longer than a socket's.
       ...(opts.dialMost !== undefined ? { dialMost: opts.dialMost } : opts.relay ? { dialMost: RELAY_DIAL_MOST } : {}),
       ...(opts.waitUpdating !== undefined ? { waitUpdating: opts.waitUpdating } : {}),
+      // With more ways than one, each is settled as it is raced (`multiLine`), before the race's own socket opens. One
+      // still dialling as the ways came is settled here all the same.
+      authorise: (ws) => (authOf(ws) ? null : this.authorise(ws, this.opts.relay ? null : this.opts.url)),
+      refused: (ws) => this.creds !== null && this.creds.refused(authOf(ws)?.by ?? null),
       greet: (moved) => this.greet(moved),
       frame: (frame, size) => this.frame(frame, size),
       state: (state, why) => this.lineState(state, why),
@@ -1057,6 +1068,15 @@ export class Engine {
     const relayKey = opts.relay?.hubKey;
     this.e2eKey = isE2eKey(opts.e2eKey) ? opts.e2eKey : isE2eKey(relayKey) ? relayKey : null;
     if (opts.routes) this.multiLine(opts.routes);
+  }
+
+  /** How this browser says which device it is, where it says no token of its own. */
+  private creds: Credentials | null = null;
+
+  /** Settles what the hello on `ws` says of this device; null where it says its token, or has said it already (`early`). */
+  private authorise(ws: WebSocket, url: string | null): Promise<void> | null {
+    if ((ws as { saidEarly?: unknown }).saidEarly) return null;
+    return this.creds ? this.creds.authorise(ws, url) : null;
   }
 
   /** The race over every way known, made the first time more than the paired way is: the next dial races them. With `routes`, the ways known from now on; without, those known stay. */
@@ -1076,6 +1096,7 @@ export class Engine {
       e2eKey: this.e2eKey,
       ...(this.opts.socket ? { socket: this.opts.multi?.socket ?? this.opts.socket } : {}),
       ...(this.opts.pageSecure !== undefined && this.opts.multi?.pageSecure === undefined ? { pageSecure: this.opts.pageSecure } : {}),
+      authorise: (ws, url) => this.authorise(ws, url),
       idle: () => this.idle(),
       early: () => this.early(),
       learned: (keys) => {
@@ -1691,11 +1712,12 @@ export class Engine {
 
   // ------------------------------------------------------------------ the line
 
-  /** The hello, as this device stands now. */
-  private hello(tails: Record<string, number>): Hello {
+  /** The hello, as this device stands now. `auth`: what the socket it goes on settled it says of the device (`authOf`). */
+  private hello(tails: Record<string, number>, auth?: HelloAuth): Hello {
     return {
       t: "hello",
-      token: this.opts.token,
+      token: auth ? auth.token : this.opts.token,
+      ...(auth?.proof ? { proof: auth.proof } : {}),
       have: { ...this.copy.have },
       project: this.project,
       tails,
@@ -1717,8 +1739,11 @@ export class Engine {
    * The line's first frames for a dial to say in its end-to-end hello, a round trip before the line is open: the hello,
    * with the tails that fit (a hub sends anew what it is not told of), and the threads on screen. Only what a relay may
    * play to the hub again: no command, and nothing that waits for an answer. `greet` says the rest, and what changed.
+   * A browser that proves which device it is (`Credentials`) says nothing early: it does so by a challenge of the very
+   * line, and no token of its goes ahead of one.
    */
   private early(): readonly Uint8Array[] | null {
+    if (this.creds) return null;
     if (!this.ready || this.earlyOff) {
       this.earlyOff = false;
       return null;
@@ -1763,7 +1788,7 @@ export class Engine {
     const turns = this.pacer.reset(this.throughRelay(), this.lineFragment());
     // Moved to this line without a drop, too: a thread nothing shows is not opened on it.
     this.forgetClosing();
-    const hello = this.hello(this.allTails());
+    const hello = this.hello(this.allTails(), authOf(this.line.socket));
     const out: Array<ClientFrame | Uint8Array<ArrayBuffer>> = [];
     // What this socket said before it was open. A copy let go or taken since cannot go on from what that hello said the
     // device holds: said afresh, on another line.
@@ -1959,6 +1984,7 @@ export class Engine {
           }
         }
         this.line.welcomed();
+        this.creds?.welcomed((frame.features ?? []).includes(WEB_TOKEN_HARDENING));
         this.welcomes++;
         // A catch-up follows: said so before anything below posts a status, so none says `ready` in between.
         this.beginCatchUp();
@@ -2553,6 +2579,11 @@ export class Engine {
           op: "view_contract_changed",
           change: { page: String(frame.page ?? ""), slot: String(frame.slot ?? ""), seq: Number(frame.seq) || 0, kind, generation: Number(frame.generation) || 0 },
         });
+        break;
+      }
+      case "device_key_kept": {
+        const { t: _t, ...kept } = frame;
+        this.post({ op: "device_key_kept", kept });
         break;
       }
       case "bye":
@@ -3326,6 +3357,15 @@ export class Engine {
       case "unregister_push":
         this.pushReg = null;
         if (this.notificationsV1 && this.line.open) this.line.send({ t: "unregister_push" });
+        break;
+      case "device_key_add":
+        if (this.line.open && this.features?.includes(WEB_TOKEN_HARDENING)) this.line.send({ t: "device_key_add", public_key: message.public_key, token: message.token });
+        else this.post({ op: "device_key_kept", kept: { error: "the hub is not reached, or keeps no device keys" } });
+        break;
+      case "auth":
+        // The line that is open stays as it is: the next one says it this way.
+        this.creds = new Credentials(message.auth);
+        this.status();
         break;
       case "online":
         // Before the device's copy is read (the worker hears `online` itself, from its first moment), it is owed: an
@@ -4935,6 +4975,7 @@ export class Engine {
       ...(this.pacer.on && this.lineFragment() > NARROW_FRAGMENT ? { relayWide: true, relayFragment: this.lineFragment() } : {}),
       ...(why || this.versionRefused ? { why: why || this.versionRefused! } : {}),
       ...(this.signedOut !== null ? { signedOut: this.signedOut } : {}),
+      ...(this.creds ? { authLost: this.creds.lost } : {}),
     };
     this.post({ op: "status", status });
     // Its rows may have changed nothing the page watches: that they are all told is said by itself.

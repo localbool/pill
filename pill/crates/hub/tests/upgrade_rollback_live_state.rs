@@ -873,9 +873,10 @@ struct Before {
 
 /// Tables a later step fills from rows that stay (schema 5's curated tier,
 /// `curated_doc` and its search `curated_fts`, backfilled from every live
-/// curated row; the `next-schema` step's index of every event's kind):
-/// dropped with their rows when a record is taken back before that step.
-const DERIVED: &[&str] = &["event_kinds", "curated_doc", "curated_fts"];
+/// curated row, and `curated_state`, the one row that says they are in
+/// step; the `next-schema` step's index of every event's kind): dropped
+/// with their rows when a record is taken back before that step.
+const DERIVED: &[&str] = &["event_kinds", "curated_doc", "curated_fts", "curated_state"];
 
 /// Takes out of a record this build wrote the rows of tables schema `at`
 /// does not have, with their history: what a release of schema `at` never
@@ -1933,9 +1934,10 @@ fn a_live_record_from_schema_20_upgrades_to_21_with_its_views_approvals_as_they_
     let after = table_names(&raw(&path));
     assert!(tables.is_subset(&after), "no table is dropped");
     // Those every open makes, at whatever version, and no step of its own
-    // (`schema::ensure_rollback_tables`).
+    // (`schema::ensure_rollback_tables`, and `curated_state` with the check
+    // of the curated index).
     #[cfg(not(feature = "next-schema"))]
-    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
+    assert_eq!(after.difference(&tables).map(String::as_str).collect::<Vec<_>>(), ["board_seq_floor", "curated_state", "rollback_reconciled", "rollback_rev_gaps"], "the step changes no table");
     assert_eq!(integrity(&path), "ok");
     let bytes = std::fs::read(&path).unwrap();
     let mut old_reader = raw(&path);

@@ -54,6 +54,14 @@ pub fn normal_path(path: &str) -> Option<String> {
     })
 }
 
+/// `path` as a drive that folds letters reads it ([`crate::wire::folded`]),
+/// put in one form again: a part left empty or `.` once its invisible
+/// characters are gone (`/etc/\u{200B}/shadow`, `~/.\u{200B}/.pill`) is taken
+/// out as [`normal_path`] takes any. `None` when nothing is left.
+pub(crate) fn as_read(path: &str) -> Option<String> {
+    normal_path(&crate::wire::folded(path))
+}
+
 /// Whole folders a task never names: the machine, a home folder, the
 /// system's own. Matched without regard to case (macOS folders are not).
 pub const BROAD: &[&str] = &[
@@ -172,12 +180,16 @@ pub fn too_broad(path: &str) -> bool {
 /// `/System/Volumes/<volume>`, or either behind the data volume's other
 /// names), as it is written: one a sandbox is never sent, as its pack
 /// could fill the machine's disk ([`crate::sandbox_jobs::pack_line`]
-/// refuses one by its real path too). Matched without regard to case.
+/// refuses one by its real path too), or as a drive that folds letters
+/// reads it ([`as_read`]: `/Volume\u{17F}/Disk`). Matched without regard to
+/// case.
 pub fn whole_volume(path: &str) -> bool {
-    let Some(path) = normal_path(path) else { return false };
-    let lower = path.to_lowercase();
-    let parts: Vec<&str> = lower.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
-    lower.starts_with('/') && volume_root_parts(&parts)
+    let whole = |path: String| {
+        let lower = path.to_lowercase();
+        let parts: Vec<&str> = lower.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+        lower.starts_with('/') && volume_root_parts(&parts)
+    };
+    normal_path(path).is_some_and(whole) || as_read(path).is_some_and(whole)
 }
 
 /// What follows the home folder in a path, part by part: after `~`, or
@@ -198,17 +210,28 @@ pub const SECRET_FILES: &[&str] = &["/etc/shadow", "/etc/sudoers", "/etc/master.
 
 /// Whether a path (put in one form, see [`normal_path`]) reaches into a
 /// folder or file that holds secrets: one of [`SECRET_FOLDERS`] anywhere
-/// in it, or one of [`SECRET_FILES`].
+/// in it, or one of [`SECRET_FILES`]. By the path as written alone: one to
+/// refuse is held to what a drive reads as well ([`secret_as_read`]).
 pub fn path_is_secret(path: &str) -> bool {
     let lower = path.to_lowercase();
-    if SECRET_FILES.iter().any(|file| lower == *file || lower.starts_with(&format!("{file}/")) || lower.starts_with(&format!("{file}.d"))) {
+    let parts: Vec<&str> = lower.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect();
+    let whole = format!("/{}", parts.join("/"));
+    if lower.starts_with('/') && SECRET_FILES.iter().any(|file| whole == *file || whole.starts_with(&format!("{file}/")) || whole.starts_with(&format!("{file}.d"))) {
         return true;
     }
-    let parts: Vec<&str> = lower.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
     if SECRET_FOLDERS.iter().any(|folder| parts.windows(folder.len()).any(|window| window == *folder)) {
         return true;
     }
     under_home(&parts, lower.starts_with('/')).is_some_and(|rest| HOME_SECRET_FOLDERS.iter().any(|folder| rest.starts_with(folder)))
+}
+
+/// [`path_is_secret`], of the path as written or as a drive that folds
+/// letters reads it ([`as_read`]): `~/.\u{17F}sh` is `~/.ssh` there,
+/// `~/.p\u{200B}ill` is `~/.pill`, `/etc/\u{200B}/shadow` is `/etc/shadow`.
+/// What a caller refuses by; one that lets a thread's own folder through
+/// all the same tells it by the path as written ([`thread_workspace_of`]).
+pub fn secret_as_read(path: &str) -> bool {
+    path_is_secret(path) || as_read(path).is_some_and(|read| path_is_secret(&read))
 }
 
 /// Folders and files of the machine's user that hold keys and logins, by
@@ -375,13 +398,20 @@ pub fn host_link_unsure(path: &str) -> String {
 /// outright, [`crate::sandbox_jobs::JobSandbox::check_for`]; a task's
 /// paths name one only where the thread was given it), or a folder
 /// that holds a secret of [`SECRET_FOLDERS`] named in several parts
-/// (`~/.codex` holds `auth.json`, `~/.config` holds `gh`). A pack leaves secrets out by their names inside the folder it
-/// sends, so one whose name begins with the folder itself would go.
+/// (`~/.codex` holds `auth.json`, `~/.config` holds `gh`). A pack leaves
+/// the secret itself out by its full path; what lies beside it, the
+/// settings and history of the program that keeps it, would still go.
 /// `library` and `library/application support` count only right under a
 /// home (through the data volume's other names too), so a project's own
-/// `library` is not one.
+/// `library` is not one. Told of the path as written and as a drive that
+/// folds letters reads it ([`as_read`]): `~/.con\u{FB01}g` is `~/.config`.
 pub fn folder_sent_only_when_asked(path: &str) -> bool {
     let Some(path) = normal_path(path) else { return true };
+    asked_as_written(&path) || as_read(&path).is_none_or(|read| asked_as_written(&read))
+}
+
+/// [`folder_sent_only_when_asked`], of a path in one form as it is given.
+fn asked_as_written(path: &str) -> bool {
     let lower = path.to_lowercase();
     let absolute = lower.starts_with('/');
     let parts: Vec<&str> = lower.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
@@ -425,7 +455,9 @@ const THREADS_UNDER_HOME: &[&[&str]] = &[
 /// that holds secrets (a `.ssh`, a `.aws`, a `.netrc`...): never
 /// `~/.pill`, `~/.pill/node`, `~/.pill/node/threads` itself, nor any
 /// other part of Pill's state.
-fn thread_workspace(path: &str) -> Option<(String, String)> {
+/// By the path as written alone: what a drive that folds letters makes of
+/// it is for [`thread_workspace`] and [`thread_workspace_named`] to weigh.
+fn workspace_as_written(path: &str) -> Option<(String, String)> {
     if path.contains('\\') {
         return None;
     }
@@ -463,12 +495,60 @@ fn thread_workspace(path: &str) -> Option<(String, String)> {
     Some((thread, format!("{lead}{}", written[..=at].join("/"))))
 }
 
+/// [`workspace_as_written`], where nothing in the path holds secrets or
+/// climbs out as a drive that folds letters reads it either
+/// ([`as_read`]: `<thread>/.\u{17F}sh` is its `.ssh`). A lookalike
+/// of a thread's folder (`~/.p\u{200B}ill/...`) is never one: it is another
+/// folder on most drives.
+fn thread_workspace(path: &str) -> Option<(String, String)> {
+    let (thread, root) = workspace_as_written(path)?;
+    let fold = as_read(path)?.to_lowercase();
+    let parts: Vec<&str> = fold.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.contains(&"..") || SECRET_FOLDERS.iter().any(|folder| parts.windows(folder.len()).any(|window| window == *folder)) {
+        return None;
+    }
+    // As if read from the thread's folder too (`<thread>/~/.p\u{200B}ill`).
+    let inside = normal_path(path)?.strip_prefix(root.as_str())?.trim_start_matches('/').to_owned();
+    as_read(&inside).is_none_or(|inside| !path_is_secret(&inside)).then_some((thread, root))
+}
+
+/// The thread whose own folder a path lies in by its shape alone
+/// ([`THREADS_UNDER_HOME`], then a thread's id), whatever lies inside it,
+/// keys and logins too, and in whatever case the id is written: the id as
+/// the record writes it. None for a path that climbs with `..`, which no
+/// caller lets through and whose words do not say where it leads.
+fn workspace_by_shape(path: &str) -> Option<String> {
+    let lower = normal_path(path)?.to_lowercase();
+    let parts: Vec<&str> = lower.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.contains(&"..") {
+        return None;
+    }
+    let rest = under_home(&parts, lower.starts_with('/'))?;
+    THREADS_UNDER_HOME.iter().find_map(|prefix| {
+        let id = rest.strip_prefix(*prefix)?.first()?;
+        crate::ids::ThreadId::parse(id).ok().map(|thread| thread.to_string())
+    })
+}
+
 /// The thread whose own folder (`~/.pill/node/threads/<thread>`) `path`
 /// lies in, as the path names it: see [`thread_workspace`]. `None` for any
 /// other path, and for one that reaches into a folder that holds secrets
-/// inside the thread's.
+/// inside the thread's. For letting a path through as a thread's folder;
+/// to keep others' folders out, [`thread_workspace_named`].
 pub fn thread_workspace_of(path: &str) -> Option<String> {
     thread_workspace(path).map(|(thread, _)| thread)
+}
+
+/// The thread whose own folder `path` may lie in, as the record writes its
+/// id: the one the path names as written, else as a drive that folds letters
+/// reads it ([`as_read`]), so `~/.p\u{200B}ill/node/threads/<thread>` names
+/// that thread's, and so does `~/.pill/node/threads/THR_...`. A path that
+/// reaches a folder of keys or logins inside it (`<thread>/.ssh`) names it
+/// too. Told to keep others' folders out, never to let one in: a lookalike
+/// is no thread's own ([`own_thread_workspace_path`]), not even that of the
+/// thread it names.
+pub fn thread_workspace_named(path: &str) -> Option<String> {
+    workspace_by_shape(path).or_else(|| workspace_by_shape(&as_read(path)?))
 }
 
 /// The folder of a thread's own `path` lies in, as the path writes it
@@ -481,7 +561,8 @@ pub fn thread_workspace_root(path: &str) -> Option<String> {
 /// (`~/.pill/node/threads/<thread>`, or the same under `/Users/<name>`,
 /// `/home/<name>` or `/root`), with nothing inside it that holds secrets.
 /// Pill's state is never a task's ([`path_is_secret`]); a thread's own
-/// folder is its own all the same, and no other thread's is.
+/// folder is its own all the same, and no other thread's is, nor a path
+/// that only a drive that folds letters reads as its own.
 pub fn own_thread_workspace_path(path: &str, thread: &str) -> bool {
     if crate::ids::ThreadId::parse(thread).is_err() {
         return false;
@@ -509,7 +590,8 @@ fn shared_folder(path: &str) -> bool {
 /// absolute path, no `..`, no `\`, no control characters, not too long, its
 /// last part `threads`, in a folder that is a node's own (never a whole
 /// machine, home, system or shared folder, nor a whole volume), and with
-/// nothing along it that holds keys, logins or Pill's state. A node whose
+/// nothing along it that holds keys, logins or Pill's state, each also as a
+/// drive that folds letters reads it ([`as_read`]). A node whose
 /// data lies under a home's `.pill` needs none: its threads' folders are
 /// told by [`own_thread_workspace_path`].
 pub fn threads_dir_ok(said: &str) -> Option<String> {
@@ -520,9 +602,17 @@ pub fn threads_dir_ok(said: &str) -> Option<String> {
     if !dir.starts_with('/') || dir.chars().count() > TASK_PATH_CHARS_MOST || dir.split('/').any(|part| part == "..") {
         return None;
     }
-    let data = dir.strip_suffix("/threads")?;
+    let read = as_read(&dir)?;
+    if read.split('/').any(|part| part == "..") {
+        return None;
+    }
     let broad = |path: &str| path.is_empty() || too_broad(path) || whole_volume(path) || shared_folder(path);
-    if broad(data) || broad(&dir) || path_is_secret(&dir) || host_read(&dir) == HostRead::Never {
+    for dir in [&dir, &read] {
+        if broad(dir.strip_suffix("/threads")?) || broad(dir) {
+            return None;
+        }
+    }
+    if secret_as_read(&dir) || host_read(&dir) == HostRead::Never {
         return None;
     }
     Some(dir)
@@ -553,7 +643,10 @@ pub fn own_thread_workspace_root_under(path: &str, thread: &str, threads_dir: Op
     if !named.eq_ignore_ascii_case(thread) {
         return None;
     }
-    if !inside.is_empty() && (path_is_secret(inside) || host_read(inside) == HostRead::Never || path_is_secret(&path) || host_read(&path) == HostRead::Never) {
+    if crate::wire::folded(inside).split('/').any(|part| part == "..") {
+        return None;
+    }
+    if !inside.is_empty() && (secret_as_read(inside) || host_read(inside) == HostRead::Never || secret_as_read(&path) || host_read(&path) == HostRead::Never) {
         return None;
     }
     Some(format!("{threads}/{named}"))
@@ -568,12 +661,19 @@ pub fn own_thread_workspace_path_under(path: &str, thread: &str, threads_dir: Op
 
 /// Whether `path` is where a node keeps its threads' own folders
 /// (`threads_dir`, held to [`threads_dir_ok`] again here) or lies in it, by
-/// whatever name it goes: without regard to case, behind the data volume's
-/// other names or `/private` ([`one_name`]), and under `~` where the node's
-/// lie under a home. Told to keep others' folders out, never to let one in:
-/// a path that only may be there counts.
+/// whatever name it goes: without regard to case, with the letters a drive
+/// takes for others folded in ([`crate::wire::folded`]), behind the data
+/// volume's other names or `/private` ([`one_name`]), and under `~` where the
+/// node's lie under a home. Told to keep others' folders out, never to let
+/// one in: a path that only may be there counts.
 fn in_threads_dir(path: &str, threads_dir: Option<&str>) -> bool {
-    let (Some(threads), Some(path)) = (threads_dir.and_then(threads_dir_ok), normal_path(path)) else { return false };
+    let Some(threads) = threads_dir.and_then(threads_dir_ok) else { return false };
+    lies_in(path, &threads) || lies_in(&crate::wire::folded(path), &crate::wire::folded(&threads))
+}
+
+/// [`in_threads_dir`], of the two as they are given.
+fn lies_in(path: &str, threads: &str) -> bool {
+    let Some(path) = normal_path(path) else { return false };
     let (threads, path) = (threads.to_lowercase(), path.to_lowercase());
     let split = |path: &str| path.split('/').filter(|part| !part.is_empty()).map(str::to_owned).collect::<Vec<_>>();
     let (threads, parts) = (split(&threads), split(&path));
@@ -594,7 +694,7 @@ fn in_threads_dir(path: &str, threads_dir: Option<&str>) -> bool {
 /// neither in its own folder there ([`own_thread_workspace_path_under`]) nor
 /// in one its line gave it (`given`, which counts only where it names a
 /// folder in there itself: a wider one given, `/srv`, gives none of them).
-/// The same for these as [`thread_workspace_of`] tells for the folders
+/// The same for these as [`thread_workspace_named`] tells for the folders
 /// under a home.
 pub fn anothers_thread_folder(path: &str, thread: &str, threads_dir: Option<&str>, given: &[String]) -> bool {
     in_threads_dir(path, threads_dir)
@@ -608,7 +708,8 @@ pub fn anothers_thread_folder(path: &str, thread: &str, threads_dir: Option<&str
 /// [`TASK_PATH_CHARS_MOST`] characters; never a whole machine, home or
 /// system folder (`/`, `~`, `/Users`, `/etc`...), a home folder by its
 /// full name (`/Users/ana`), nor anything that reaches into a folder that
-/// holds secrets ([`path_is_secret`]); no path twice, at most
+/// holds secrets ([`path_is_secret`]), each also as a drive that folds
+/// letters reads it ([`crate::wire::folded`]); no path twice, at most
 /// [`TASK_PATHS_MOST`] of them.
 pub fn task_paths_ok(given: &[String]) -> Result<Vec<String>, String> {
     task_paths_ok_of(given, &[])
@@ -644,19 +745,21 @@ pub fn task_paths_ok_of(given: &[String], threads: &[&str]) -> Result<Vec<String
             // the caller sent is what it looks for.
             return Err(format!("a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{}` is not", raw.trim()));
         }
-        if path.split('/').any(|part| part == "..") {
+        // Were nothing left of it, it would be the whole machine: refused.
+        let fold = as_read(path).unwrap_or_else(|| "/".into());
+        if [path, fold.as_str()].iter().any(|path| path.split('/').any(|part| part == "..")) {
             return Err(format!("a task's path never climbs out with `..`: `{path}`"));
         }
-        if too_broad(path) {
+        if too_broad(path) || too_broad(&fold) {
             return Err(format!("a task names the folders it needs, never a whole machine, home or system folder: `{path}` is too broad"));
         }
-        if path_is_secret(path) && !threads.iter().any(|thread| own_thread_workspace_path(path, thread)) {
+        if secret_as_read(path) && !threads.iter().any(|thread| own_thread_workspace_path(path, thread)) {
             // Another thread's own folder is what one reaches for to take up
             // its work: told how that is handed on. By the path's shape
             // alone, so it says nothing of what is there; and with no tool
             // named, as a contact's conversation is refused here too and
             // holds none of them. A path of keys or logins is told nothing.
-            let hint = if thread_workspace_of(path).is_some() { "; a thread's work is handed on another way: a published branch, a page or a board post" } else { "" };
+            let hint = if workspace_as_written(path).or_else(|| workspace_as_written(&as_read(path)?)).is_some() { "; a thread's work is handed on another way: a published branch, a page or a board post" } else { "" };
             return Err(format!("a task never reads a folder that holds keys, logins or Pill's own state: `{path}`{hint}"));
         }
         if !out.iter().any(|had| had == path) {
@@ -2169,6 +2272,13 @@ mod tests {
         ] {
             assert!(folder_sent_only_when_asked(asked), "{asked}");
         }
+        // As a drive that folds letters reads them.
+        for asked in ["~/Library/Application \u{17F}upport", "~/.con\u{FB01}g", "~/.co\u{200B}dex", "~/.local/\u{200B}/share", "/U\u{17F}ers/ana/Library", "/Volume\u{17F}/Disk", "~/.g\u{200E}emini"] {
+            assert!(folder_sent_only_when_asked(asked), "{asked:?}");
+        }
+        for sent in ["~/o\u{FB03}ce", "/srv/stra\u{DF}e", "/Volumes/Disk/stra\u{DF}e"] {
+            assert!(!folder_sent_only_when_asked(sent), "{sent:?}");
+        }
         // Folders inside them are folders, sent like any other.
         for sent in [
             "/System/Volumes/Data/Volumes/External/pill-wt-b98",
@@ -2212,6 +2322,9 @@ mod tests {
             "/Volumes/Macintosh HD/Volumes/External",
             "/Volumes/Macintosh HD/System/Volumes/Data",
             "/Volumes/Macintosh HD/System/Volumes/Update",
+            "/Volume\u{17F}/Disk",
+            "/Vol\u{200B}umes/Disk/\u{200B}",
+            "/System/Volume\u{17F}/Data",
         ] {
             assert!(whole_volume(volume), "{volume}");
             assert!(folder_sent_only_when_asked(volume), "{volume}");
@@ -2437,6 +2550,129 @@ mod tests {
         assert_eq!(kept, vec![format!("~/.pill/node/threads/{OTHER}/b"), "/srv/x".to_owned()]);
     }
 
+    /// `thread`'s own folder written with letters a drive that folds them
+    /// reads as the plain ones, or with invisible characters.
+    fn lookalikes(thread: &str) -> Vec<String> {
+        vec![
+            format!("~/.p\u{200B}ill/node/threads/{thread}"),
+            format!("~/.\u{2060}pill/node/threads/{thread}/out"),
+            format!("~/.pill/no\u{00AD}de/threads/{thread}/out"),
+            format!("~/.pill/node/thread\u{17F}/{thread}/out"),
+            format!("~/.pill/node/\u{FEFF}threads/{thread}/out"),
+            format!("~/.pill/node/threads/\u{200B}{thread}/out"),
+            format!("~/.pill/node/threads/{thread}\u{200D}/out"),
+            format!("~/.pill/\u{200B}/node/threads/{thread}/out"),
+            format!("~/.P\u{200C}ILL/Node/Thread\u{17F}/{thread}/out"),
+            format!("/Users/ana/.pi\u{200B}ll/node/threads/{thread}/out"),
+            format!("/U\u{17F}ers/ana/.pill/node/threads/{thread}/out"),
+            format!("/root/.pil\u{200B}l/node/threads/{thread}"),
+            format!("/System/Volume\u{17F}/Data/Users/ana/.pill/node/threads/{thread}"),
+            format!("~/.p\u{200B}ill/hub/local-node/data/threads/{thread}/out"),
+            format!("~/.pill/hub/local-node/data/thread\u{17F}/{thread}"),
+            // A part that is `.`, or nothing, once folded.
+            format!("~/.\u{200B}/.pill/node/threads/{thread}/out"),
+            format!("~/\u{200B}./.pill/node/threads/{thread}/out"),
+            format!("~/.pill/.\u{200B}/node/\u{200B}/threads/{thread}/out"),
+            format!("/Users/ana/.\u{200B}/.pill/node/threads/{thread}"),
+            // What HFS+ passes over in a name.
+            format!("~/.p\u{200E}ill/node/threads/{thread}/out"),
+            format!("~/.pill/no\u{202A}de/threads/{thread}"),
+            format!("~/.pill/node/threads\u{206F}/{thread}/out"),
+        ]
+    }
+
+    /// A lookalike of a thread's folder names whose it may be, so another
+    /// thread's is refused as it is by its plain name, and is no thread's own,
+    /// not even that of the thread it names.
+    #[test]
+    fn a_lookalike_of_a_threads_folder_is_anothers_and_never_its_own() {
+        for thread in [SELF, OTHER] {
+            for path in lookalikes(thread) {
+                assert_eq!(thread_workspace_named(&path).as_deref(), Some(thread), "{path:?}");
+                assert_eq!((thread_workspace_of(&path), thread_workspace_root(&path)), (None, None), "{path:?}");
+                assert!(!own_thread_workspace_path(&path, SELF), "{path:?}");
+                for said in [None, Some("/srv/pill/threads")] {
+                    assert!(!own_thread_workspace_path_under(&path, SELF, said), "{path:?}");
+                }
+                let one = std::slice::from_ref(&path);
+                for refused in [task_paths_ok(one), task_paths_ok_for(one, Some(SELF)), task_paths_ok_of(one, &[SELF, OTHER])] {
+                    let why = refused.unwrap_err();
+                    assert!(why.contains("Pill's own state") && why.contains("a thread's work is handed on another way"), "{path:?}: {why}");
+                }
+                assert!(task_paths_kept_of(one, &[SELF, OTHER]).is_empty(), "{path:?}");
+            }
+        }
+        // The id in any case, and whatever lies inside: whose it is, as the
+        // record writes the id, and no way in.
+        for inside in ["", "/out", "/.git/hooks", "/.ssh/id_rsa", "/.pill-overlays/x", "/.g\u{200B}it/hooks", "/~/.pill/x"] {
+            for named in [OTHER.to_owned(), OTHER.to_lowercase(), OTHER.to_uppercase(), OTHER.replace("thr_", "Thr_")] {
+                for state in ["~/.pill/node/threads", "/Users/ana/.p\u{200B}ill/node/threads", "~/.pill/hub/local-node/data/threads"] {
+                    let path = format!("{state}/{named}{inside}");
+                    assert_eq!(thread_workspace_named(&path).as_deref(), Some(OTHER), "{path:?}");
+                    assert!(!own_thread_workspace_path(&path, SELF), "{path:?}");
+                    assert!(task_paths_ok_for(std::slice::from_ref(&path), Some(SELF)).is_err(), "{path:?}");
+                }
+            }
+        }
+        // A lookalike letter in the id itself.
+        let (id, like) = ("thr_01JD000000000000000000000S", "thr_01JD000000000000000000000\u{17F}");
+        assert_eq!(thread_workspace_named(&format!("~/.pill/node/threads/{like}/out")).as_deref(), Some(id));
+        // As written, it names what it did.
+        for path in own_paths() {
+            assert_eq!(thread_workspace_named(&path).as_deref(), Some(SELF), "{path:?}");
+        }
+        for path in ["/srv/data", "~/work", "~/.pill/node/threads", "~/.pi\u{200B}ll/node", "/srv/.p\u{200B}ill/node/threads/x", "~/.pill/node/threads/thr_nope/.git/hooks", "~/.pill/hub/record.db", "", "\u{200B}"] {
+            assert_eq!(thread_workspace_named(path), None, "{path:?}");
+        }
+        assert_eq!(thread_workspace_named(&format!("~/.pill/node/threads/{OTHER}/../x")), None);
+    }
+
+    /// Letters a drive folds inside a thread's own folder, or in the home's
+    /// name, leave it its own; what they make a secret or a climb never is.
+    #[test]
+    fn a_threads_own_folder_is_held_to_what_a_drive_reads_inside_it() {
+        for path in [
+            format!("~/.pill/node/threads/{SELF}/stra\u{DF}e/o\u{FB03}ce"),
+            format!("/Users/strau\u{DF}/.pill/node/threads/{SELF}/repo"),
+            format!("~/.pill/node/threads/{SELF}/a\u{200D}b"),
+        ] {
+            assert!(own_thread_workspace_path(&path, SELF), "{path:?}");
+            assert_eq!(task_paths_ok_for(std::slice::from_ref(&path), Some(SELF)), Ok(vec![path.clone()]), "{path:?}");
+        }
+        for inside in [
+            ".\u{17F}sh/id_ed25519", ".aw\u{17F}", "repo/.g\u{200B}it/hooks", ".\u{200B}./x", "~/.p\u{200B}ill/x", "Library/Keychain\u{17F}",
+            // A part that is `.`, or nothing, once folded.
+            ".git/.\u{200B}/hooks", ".config/\u{200B}./gh", ".config/\u{200B}/gcloud", "~/.\u{200B}/.pill/x", ".s\u{200E}sh/id_ed25519",
+        ] {
+            for (path, said) in [(format!("~/.pill/node/threads/{SELF}/{inside}"), None), (format!("/srv/pill/threads/{SELF}/{inside}"), Some("/srv/pill/threads"))] {
+                assert!(!own_thread_workspace_path_under(&path, SELF, said), "{path:?}");
+            }
+            let path = format!("~/.pill/node/threads/{SELF}/{inside}");
+            assert!(task_paths_ok_for(std::slice::from_ref(&path), Some(SELF)).is_err(), "{path:?}");
+            // Whose it is is still told, to keep others out.
+            assert_eq!(thread_workspace_named(&path).as_deref(), Some(SELF), "{path:?}");
+        }
+        // Keys, whole homes and climbs are never a task's by a lookalike
+        // either; a name that only holds such letters is.
+        for bad in ["~/.\u{17F}sh", "/srv/x/.aw\u{17F}/credentials", "~/.p\u{200B}ill", "/U\u{17F}ers/ana", "/srv/\u{200B}../etc", "~/Lib\u{200B}rary", "/\u{200B}", "~/\u{200B}", "/U\u{202E}sers/ana"] {
+            assert!(task_paths_ok(&[bad.to_owned()]).is_err(), "{bad:?} let through");
+        }
+        // Nor by a part that is `.`, or nothing, once folded.
+        for bad in [
+            "/etc/\u{200B}/shadow", "/etc/.\u{200B}/sudoers", "/private/\u{200B}/etc/master.passwd", "~/.\u{200B}/.pill/hub/record.db", "~/.config/.\u{200B}/gh", "/srv/repo/.git/.\u{200B}/hooks",
+            "~/Library/.\u{200B}/Keychains", "~/.codex/\u{200B}/auth.json", "~/.s\u{200E}sh", "~/.\u{202A}aws", "~/.k\u{206A}ube",
+        ] {
+            assert!(secret_as_read(bad), "{bad:?}");
+            assert!(task_paths_ok(&[bad.to_owned()]).is_err(), "{bad:?} let through");
+        }
+        for (path, secret) in [("/etc//shadow", true), ("/etc/./shadow", true), ("~/./.pill/x", true), ("~/.config/./gh", true), ("/srv/./app", false), ("/etc/./hosts", false)] {
+            assert_eq!(path_is_secret(path), secret, "{path:?}");
+        }
+        for ok in ["/srv/stra\u{DF}e", "~/o\u{FB03}ce", "/Users/strau\u{DF}/work"] {
+            assert_eq!(task_paths_ok(&[ok.to_owned()]), Ok(vec![ok.to_owned()]));
+        }
+    }
+
     /// A hub's bundled node keeps a thread's folder under the hub's own in
     /// `~/.pill`: that thread's alone, and nothing else of the hub's data.
     #[test]
@@ -2569,6 +2805,11 @@ mod tests {
             format!("/var/lib/pill/threads/{other}"),
             format!("/System/Volumes/Data/private/var/lib/pill/threads/{other}"),
             format!("/Private/VAR/lib/pill/Threads/{other}"),
+            // Lookalikes, of its own folder too: only as written is it its.
+            format!("/private/var/lib/pi\u{200B}ll/threads/{other}"),
+            format!("/var/lib/pill/thread\u{17F}/{other}/out"),
+            format!("/var/lib/pill/thread\u{17F}/{SELF}/out"),
+            format!("{threads}/{SELF}\u{200B}/out"),
         ] {
             assert!(anothers(&path, &[]), "{path}");
             // A wider folder given gives none of them.
@@ -2643,13 +2884,22 @@ mod tests {
             "/var/root/threads",
             "/private/var/root/threads",
             "/System/Volumes/Data/private/var/root/threads",
+            // And by lookalikes of them.
+            "/Users/ana/.p\u{200B}ill/threads",
+            "/home/ana/.\u{17F}sh/threads",
+            "/tm\u{200B}p/threads",
+            "/srv/.\u{200B}./threads",
+            "/srv/\u{200B}/threads",
+            "/\u{200B}/threads",
+            "/Volume\u{17F}/Disk/threads",
+            "/var/.\u{200B}/lib/threads",
         ] {
             assert_eq!(threads_dir_ok(bad), None, "{bad:?} taken");
             assert!(!own_thread_workspace_path_under(&format!("{bad}/{SELF}/a.md"), SELF, Some(bad)) || own_thread_workspace_path(&format!("{bad}/{SELF}/a.md"), SELF), "{bad:?} let a path through");
         }
         assert!(threads_dir_ok(&format!("/srv/{}/threads", "a".repeat(TASK_PATH_CHARS_MOST))).is_none());
         // A node's own folder inside a shared one is its own all the same.
-        for own in ["/tmp/hivebench-a1/threads", "/private/tmp/hivebench-a1/threads", "/var/lib/pill-hub/data/threads", "/private/var/lib/pill-hub/threads", "/Volumes/Disk/tmp/pill/threads"] {
+        for own in ["/srv/stra\u{DF}e/threads", "/tmp/hivebench-a1/threads", "/private/tmp/hivebench-a1/threads", "/var/lib/pill-hub/data/threads", "/private/var/lib/pill-hub/threads", "/Volumes/Disk/tmp/pill/threads"] {
             assert_eq!(threads_dir_ok(own).as_deref(), Some(own));
         }
         assert!(too_broad("/var/root") && too_broad("/private/var/root") && !too_broad("/var/root/work"));

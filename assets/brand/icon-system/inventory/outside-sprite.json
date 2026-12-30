@@ -92,6 +92,7 @@
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/inbound_shipments/index.html", "kind": "arrow", "n": 5, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, Back's, a row's, a link's and Next's chevron, as the kit's fold draws its own"},
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/stock_cover/index.html", "kind": "arrow", "n": 5, "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's, Back's, a row's, a link's and Next's chevron, as the kit's fold draws its own"},
   {"file": "pill/crates/hub/stock_views/cybersecurity/findings/index.html", "kind": "arrow", "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's chevron, as the kit's fold draws its own"},
+  {"file": "pill/crates/hub/stock_views/legal/redline_decisions/index.html", "kind": "arrow", "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: a menu's chevron, as the kit's fold draws its own"},
   {"file": "pill/crates/hub/stock_views/accounting/close_board/index.html", "kind": "arrow", "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: the tick of a signed step"},
   {"file": "pill/crates/hub/stock_views/video_production/selects_board/index.html", "kind": "arrow", "why": "A View's own frame cannot reach the sprite, and <pill-icon> has no arrows: the tick of a chosen role"},
   {"file": "pill/crates/hub/stock_views/ecommerce_ops/stock_cover/index.html", "kind": "element", "why": "Chart"}

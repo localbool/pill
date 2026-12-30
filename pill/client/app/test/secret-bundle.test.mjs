@@ -28,6 +28,31 @@ function build(out) {
   if (out) env.VITE_PILL_SECRETS_I18N = "1";
   execFileSync(process.execPath, [join(APP, "node_modules/vite/bin/vite.js"), "build", "-c", "vite.secrets.config.ts", "--logLevel", "error", ...(out ? ["--outDir", out, "--emptyOutDir"] : [])], { cwd: APP, stdio: "inherit", env });
 }
+/**
+ * The most the page's script may weigh, in bytes: its own, and with one language's words. Measured 2026-12-30, by source
+ * map: 195 KB in English alone; 199 KB offering the languages, and 9 KB for one's words. Of the 199: the form and its
+ * English 59, the end-to-end client 50 (tunnel and relay 26, frames and intake 15, inflate 9), Solid 46, the tooltip and
+ * its placing 27, the vault's checks 7, the lockups 7, the rest 3. The room left (about a tenth) is less than the app or the
+ * whole of `@pill/sync` would take: past it, look for what came in before raising these.
+ * Both are the deploy's (`SECRETS_SCRIPT_MOST`, `SECRETS_I18N_SCRIPT_MOST`), read from it: a form this lets by is one it
+ * publishes.
+ */
+const deployMost = (name) => {
+  const most = Number(new RegExp(`^${name} = ([\\d_]+)$`, "m").exec(readFileSync(DEPLOY, "utf8"))?.[1].replaceAll("_", ""));
+  assert.ok(most > 0, `deploy-app-pages.py says ${name}`);
+  return most;
+};
+const OWN_MOST = deployMost("SECRETS_SCRIPT_MOST");
+const WITH_WORDS_MOST = deployMost("SECRETS_I18N_SCRIPT_MOST");
+/** The deploy's own script, asked about the build in `dist`. */
+const deploy = (dist, ...args) => spawnSync("python3", ["-I", DEPLOY, "--project", "pill-secrets", "--dist", dist, ...args], { encoding: "utf8" });
+/** The deploy takes the build in `dist`: as this checkout's own, and as a release's is checked, against its own public/ folder. */
+const deployTakes = (dist) => {
+  for (const source of [[], ["--source", join(APP, "secrets/public")]]) {
+    const checked = deploy(dist, "--check", ...source);
+    assert.equal(checked.status, 0, checked.stderr);
+  }
+};
 const CHINESE = Object.fromEntries(await Promise.all(["zh-CN", "zh-TW"].map(async (l) => [l, (await load(`i18n/catalogs/${l}/secretForm.ts`)).secretForm])));
 const scripts = (dist) => readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js")).map((f) => ({ name: f, text: readFileSync(join(dist, "assets", f), "utf8") }));
 /** The Chinese characters a script holds. */
@@ -52,7 +77,7 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   const assets = readdirSync(join(DIST, "assets"));
   const js = assets.filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(DIST, "assets", f), "utf8")).join("\n");
   const bytes = assets.filter((f) => f.endsWith(".js")).reduce((n, f) => n + statSync(join(DIST, "assets", f)).size, 0);
-  assert.ok(bytes < 200_000, `the form's script is small: ${bytes} bytes`);
+  assert.ok(bytes < OWN_MOST, `the form's script is small: ${bytes} bytes`);
   for (const bad of ["localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker(", "IdbDisk"]) assert.ok(!js.includes(bad), `the bundle names ${bad}`);
   // Nothing of the app: its shell, its sync engine, its settings.
   for (const app of ["Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine"]) assert.ok(!js.includes(app), `the bundle holds ${app}`);
@@ -82,14 +107,9 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   assert.match(headers, /^\/\*\n(?:  .*\n)*?  ! Access-Control-Allow-Origin\n/m);
   // What a stable release publishes to secrets.pill.link (.github/workflows/deploy-app-pages.yml): the deploy's own check
   // takes this build, and it says what it was built from, which is read and never published.
-  const deploy = (...args) => spawnSync("python3", ["-I", DEPLOY, "--project", "pill-secrets", "--dist", DIST, ...args], { encoding: "utf8" });
-  const checked = deploy("--check");
-  assert.equal(checked.status, 0, checked.stderr);
-  // As a release's build is checked: against its own public/ folder.
-  const released = deploy("--check", "--source", join(APP, "secrets/public"));
-  assert.equal(released.status, 0, released.stderr);
+  deployTakes(DIST);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(DIST, "pill-build.json"), "utf8"))).sort(), ["app_version", "commit", "dirty"]);
-  const manifest = JSON.parse(deploy("--dry-run").stdout);
+  const manifest = JSON.parse(deploy(DIST, "--dry-run").stdout);
   assert.ok(manifest["/index.html"] && !manifest["/pill-build.json"] && !manifest["/_headers"]);
 });
 
@@ -109,7 +129,10 @@ test("built to offer the app's languages: each Chinese is a chunk of its own, as
     for (const f of js) for (const bad of ["localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker("]) assert.ok(!f.text.includes(bad), `${f.name} names ${bad}`);
     // What a page fetches is its own script and one language's words.
     const size = (files) => files.reduce((n, f) => n + Buffer.byteLength(f.text), 0);
-    for (const l of [cn, tw]) assert.ok(size(own) + size(js.filter((f) => l.includes(f.name))) < 200_000, `still small in ${l}: ${size(own)} bytes, and ${size(js) - size(own)} for the languages`);
+    assert.ok(size(own) < OWN_MOST, `the page's own script is small: ${size(own)} bytes`);
+    for (const l of [cn, tw]) assert.ok(size(own) + size(js.filter((f) => l.includes(f.name))) < WITH_WORDS_MOST, `still small in ${l}: ${size(own)} bytes, and ${size(js) - size(own)} for the languages`);
+    // And the deploy's own check weighs it so: every language's words together are no page's.
+    deployTakes(out);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

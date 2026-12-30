@@ -1291,7 +1291,9 @@ fn clip_input(mut input: Value) -> Value {
         return input;
     }
     // Arguments a `tool_run` was sent as text are cut as the object they
-    // are: cut as words, they would no longer say what it ran.
+    // are: cut as words, they would no longer say what it ran. Nor would a
+    // blank `name` beside its `tool`, a `…` put in it: it is emptied, too
+    // short for either cut below to put one there.
     let said = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
     let run = match said("kind") {
         "mcp" => said("server") == pill_proto::tool_run::PILL_SERVER && pill_proto::tool_run::is_run(said("tool")),
@@ -1299,7 +1301,7 @@ fn clip_input(mut input: Value) -> Value {
         _ => false,
     };
     if let Some(given) = input.get_mut("input").filter(|_| run) {
-        pill_proto::tool_run::args_as_objects(given);
+        pill_proto::tool_run::ready_to_cut(given);
     }
     fn cut(value: Value) -> Value {
         match value {
@@ -1348,11 +1350,13 @@ enum Level {
 /// smallest first, else put in words and cut; any with no room left is
 /// counted under `…`.
 fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) -> serde_json::Map<String, Value> {
-    use pill_proto::tool_run::{args_key_in, is_run, PILL_SERVER, RUN_DEPTH};
+    use pill_proto::tool_run::{args_key_in, is_run, name_key_in, PILL_SERVER, RUN_DEPTH};
     let said = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default();
     // The key a `tool_run`'s arguments are read from: another beside it is no
     // more than any other field.
     let args = args_key_in(map);
+    // And the key it names its tool by.
+    let named = name_key_in(map);
     // What names the call, what carries more of it, and the levels of
     // `tool_run` left to read there.
     let (names, carrier, runs): (&[&str], Option<&str>, usize) = match level {
@@ -1364,7 +1368,7 @@ fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) 
         },
         Level::Given { runs: 0 } => (&["integration", "profile"], None, 0),
         // An integration's id beside `args` is no run's: only one in them is.
-        Level::Given { runs } => (&["name"], args, if is_run(said("name")) { runs - 1 } else { 0 }),
+        Level::Given { runs } => (std::slice::from_ref(&named), args, if is_run(said(named)) { runs - 1 } else { 0 }),
     };
     // A field as JSON: its key, `:`, its value and a `,`.
     let size = |key: &str, value: &Value| Value::from(key).to_string().len() + value.to_string().len() + 2;
@@ -1374,7 +1378,7 @@ fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) 
     let mut kept = serde_json::Map::new();
     for key in names {
         let Some(value) = map.get(*key).filter(|value| value.is_string()) else { continue };
-        let written = *key == "name" && matches!(level, Level::Given { .. }) && !is_run(said("name"));
+        let written = *key == named && matches!(level, Level::Given { .. }) && !is_run(said(named));
         let cap = if written { CALL_NAME_BYTES.max(within(key, left / 2)) } else { CALL_NAME_BYTES };
         let value = if value.to_string().len() <= cap { value.clone() } else { clip_words(value, cap) };
         // One there is no room for is cut as any other field is.
@@ -2807,7 +2811,7 @@ impl Merge {
     /// to open it goes into the list first when the engine never showed it.
     /// `false` when a turn is open: that one's own end is still to come.
     /// A cut is ended only while its message still waits, in the list or, run
-    /// again, by its name alone; a refusal ends the turn of the ask it was
+    /// again, to begin a turn; a refusal ends the turn of the ask it was
     /// for. `turn_id`: the record's turn it was asked for in; none, the one
     /// its message says as it is shown here, or none at all where a turn waits
     /// already: a refusal that names none is never that turn's.
@@ -2822,6 +2826,42 @@ impl Merge {
         // A refusal that names no turn is of none that waits.
         let let_go = how == TurnEnd::Failed && turn_id.is_none();
         self.ends_unbegun(id, why, how, now, who, turn_id, let_go)
+    }
+
+    /// [`Merge::never_began`] of a turn the node stopped before it began,
+    /// closed as cut already in its message's row. `coming`: whether a run of
+    /// a message is on its way all the same, the hub having asked for it
+    /// again, said here ([`Merge::note_waiting_turn`]) or not yet, whatever
+    /// turn this names, if any: where it is `id`, this says nothing; where it
+    /// is another, it is left waiting, in the list and by name, and this ends
+    /// the older by itself.
+    pub(crate) fn cut_unbegun(&mut self, id: &str, why: &str, now: Millis, who: &dyn Senders, turn_id: Option<TurnId>, coming: impl Fn(&str) -> bool) -> bool {
+        if self.st.turn_open || coming(id) {
+            return false;
+        }
+        let name = self.st.waiting_message.clone().filter(|message| coming(message));
+        let turn = name.as_ref().and_then(|_| {
+            self.st.waiting_message = None;
+            self.st.waiting_turn.take()
+        });
+        let (listed, waiting) = std::mem::take(&mut self.st.waiting).into_iter().partition::<Vec<_>, _>(|message| name.as_ref() == Some(message) || coming(message));
+        self.st.waiting = waiting;
+        let (asked, others) = std::mem::take(&mut self.st.yet_to_begin).into_iter().partition::<Vec<_>, _>(|message| name.as_ref() == Some(message) || coming(message));
+        self.st.yet_to_begin = others;
+        let ended = self.never_began(id, why, TurnEnd::Cut, now, who, turn_id);
+        if ended {
+            // The end took the member's word with those it answers.
+            self.st.waiting_member |= listed.iter().any(|message| who.hub_message(message).is_some_and(|known| matches!(known.from, MessageFrom::Member { .. })));
+        }
+        self.st.waiting.extend(listed);
+        self.st.yet_to_begin.extend(asked);
+        // Put back as it was: with nothing ended, nothing changed.
+        if name.is_some() {
+            self.st.waiting_message = name;
+            self.st.waiting_turn = turn;
+            self.state_changed |= ended;
+        }
+        ended
     }
 
     /// The engine refused the run of `id` after its turn, the record's
@@ -2865,9 +2905,11 @@ impl Merge {
         // shows once and so no longer waits.
         if how != TurnEnd::Failed && !self.st.waiting.iter().any(|waiting| waiting == id) {
             // One the list showed already waits, asked for again, by its name
-            // alone ([`Merge::note_waiting_turn`]), let go as its turn begins:
-            // a name still kept is of a turn that never did.
-            if self.st.waiting_message.as_deref() != Some(id) {
+            // or as one yet to begin ([`Merge::note_waiting_turn`]), both let
+            // go as its turn begins: either still kept is of a turn that never
+            // did. By the latter alone where it named none, or another's took
+            // its name's place.
+            if self.st.waiting_message.as_deref() != Some(id) && !self.st.yet_to_begin.iter().any(|asked| asked == id) {
                 return false;
             }
             // Its end answers it, or it would never be run again.
@@ -5006,6 +5048,157 @@ mod tests {
         merge.journal(1, &json!({ "type": "textDelta", "text": "two" }), 4, &who);
         merge.journal(2, &done(), 5, &who);
         assert_eq!(marks_turn(merge.take()), both(&second));
+    }
+
+    /// Two turns' messages wait, the older cut in its row as the node stopped,
+    /// and the newer asked for since: its run is on the way. The older ends
+    /// alone, by its own name or none, and the newer's begins and ends as
+    /// itself, answering its own message alone, in the list already or not.
+    /// Not asked for since, it was cut with the older: one end for both.
+    #[test]
+    fn a_cut_leaves_the_turn_another_message_was_asked_for_in_since() {
+        let [first, second] = record_turns();
+        let both = |turn: Option<&TurnId>| [("started", turn.cloned()), ("ended", turn.cloned())];
+        for own in [Some(&first), None] {
+            for (listed, since) in [(true, true), (false, true), (true, false)] {
+                let what = format!("{own:?}, listed: {listed}, asked for since: {since}");
+                let (mut merge, mut who, _) = setup();
+                who.hub.push(("m2".into(), "next".into()));
+                who.turns.lock().unwrap().insert("m2".into(), second.clone());
+                merge.transcript(&user("m1", "hello", None), 1, &who);
+                if listed {
+                    merge.transcript(&user("m2", "next", Some("m1")), 2, &who);
+                }
+                merge.note_waiting_turn("m2", Some(second.clone()));
+                merge.take();
+                assert!(merge.cut_unbegun("m1", "the node stopped first", 3, &who, own.cloned(), |message| since && message == "m2"), "{what}");
+                let batch = merge.take().unwrap();
+                if !since {
+                    assert_eq!(batch.answered, ["m1", "m2"], "{what}");
+                    assert_eq!(marks_turn(Some(batch)), both(Some(&second)), "{what}");
+                    assert_eq!(names_waiting(&merge), (None, None), "{what}");
+                    continue;
+                }
+                assert_eq!((batch.answered.clone(), batch.turn_end), (vec!["m1".to_owned()], Some(TurnEnd::Cut)), "{what}");
+                assert_eq!(marks_turn(Some(batch)), both(own), "{what}");
+                assert_eq!(names_waiting(&merge), (Some(&second), Some("m2")), "{what}");
+                assert_eq!(merge.state().waiting, if listed { vec!["m2"] } else { vec![] }, "{what}");
+                assert_eq!(merge.state().yet_to_begin, ["m2"], "{what}");
+                if !listed {
+                    merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
+                }
+                speaks(&mut merge, &who);
+                let at = merge.state().journal;
+                merge.journal(at + 1, &done(), 21, &who);
+                let batch = merge.take().unwrap();
+                assert_eq!(batch.answered, ["m2"], "{what}");
+                assert_eq!(marks_turn(Some(batch)), both(Some(&second)), "{what}");
+            }
+        }
+    }
+
+    /// A message cut in a turn of no name and asked for since in a named one,
+    /// told before the cut is read: the cut says nothing, and that turn is
+    /// still the message's to begin. One not asked for since is ended by the
+    /// name it waits under, which its row no longer says.
+    #[test]
+    fn a_cut_of_a_turn_of_no_name_leaves_its_messages_named_one_asked_for_since() {
+        let [second] = record_turns();
+        for since in [true, false] {
+            let (mut merge, who, _) = run_again(None);
+            merge.note_waiting_turn("m1", Some(second.clone()));
+            merge.take();
+            assert_eq!(merge.cut_unbegun("m1", "the node stopped first", 5, &who, None, |_| since), !since);
+            let batch = merge.take();
+            assert_eq!(batch.as_ref().map(|batch| &batch.answered[..]), (!since).then_some(&["m1".to_owned()][..]), "since: {since}");
+            assert_eq!(names_waiting(&merge), if since { (Some(&second), Some("m1")) } else { (None, None) }, "since: {since}");
+            if since {
+                speaks(&mut merge, &who);
+                assert_eq!(completes(&mut merge, &who), ["m1"]);
+            }
+        }
+    }
+
+    /// A message the list showed before, asked for again before the node
+    /// stopped, waits as one yet to begin alone where its turn had no name, or
+    /// another's took its name's place: cut, its turn is ended all the same,
+    /// and it is left for no turn to take up. The other's, its run on the way,
+    /// still begins, and answers its own message alone.
+    #[test]
+    fn a_cut_ends_the_turn_of_a_message_that_waits_by_no_name() {
+        let [first, second] = record_turns();
+        let both = |turn: Option<&TurnId>| [("started", turn.cloned()), ("ended", turn.cloned())];
+        for own in [Some(&first), None] {
+            for sibling in [true, false] {
+                if own.is_some() && !sibling {
+                    continue; // waits by its name
+                }
+                let what = format!("{own:?}, sibling: {sibling}");
+                let (mut merge, who, _) = run_again(own);
+                if sibling {
+                    merge.note_waiting_turn("m2", Some(second.clone()));
+                }
+                assert_ne!(merge.state().waiting_message.as_deref(), Some("m1"), "{what}: the premise");
+                merge.take();
+                assert!(merge.cut_unbegun("m1", "the node stopped first", 5, &who, own.cloned(), |message| message == "m2"), "{what}");
+                let batch = merge.take().unwrap();
+                assert_eq!((&batch.answered[..], batch.turn_end), (&["m1".to_owned()][..], Some(TurnEnd::Cut)), "{what}");
+                assert_eq!(marks_turn(Some(batch)), both(own), "{what}");
+                assert_eq!(merge.state().yet_to_begin, if sibling { vec!["m2"] } else { vec![] }, "{what}");
+                if sibling {
+                    assert_eq!(names_waiting(&merge), (Some(&second), Some("m2")), "{what}");
+                    merge.transcript(&user("m2", "next", Some("m1")), 6, &who);
+                }
+                speaks(&mut merge, &who);
+                assert_eq!(completes(&mut merge, &who), if sibling { vec!["m2"] } else { vec![] }, "{what}");
+            }
+        }
+    }
+
+    /// Another message in the list was asked for again as well, its newer turn
+    /// not said here yet: the cut leaves it in the list, a member's still a
+    /// member's, and its turn begins as theirs.
+    #[test]
+    fn a_cut_leaves_a_members_message_in_the_list_before_its_newer_turn_is_said() {
+        let [first, second] = record_turns();
+        for own in [Some(&first), None] {
+            let (mut merge, mut who, _) = setup();
+            who.hub.push(("sm2".into(), "next".into()));
+            merge.transcript(&user("m1", "hello", None), 1, &who);
+            merge.transcript(&user("sm2", "next", Some("m1")), 2, &who);
+            assert!(merge.state().waiting_member, "the premise");
+            merge.take();
+            assert!(merge.cut_unbegun("m1", "the node stopped first", 3, &who, own.cloned(), |message| message == "sm2"));
+            let batch = merge.take().unwrap();
+            assert_eq!(batch.answered, ["m1"], "{own:?}");
+            assert_eq!((&merge.state().waiting[..], merge.state().waiting_member), (&["sm2".to_owned()][..], true), "{own:?}");
+            merge.note_waiting_turn("sm2", Some(second.clone()));
+            speaks(&mut merge, &who);
+            let started: Vec<_> = merge.take().unwrap().pieces.into_iter().filter_map(|piece| match piece.turn? {
+                TurnMark::Started { member, turn_id, .. } => Some((member, turn_id)),
+                _ => None,
+            }).collect();
+            assert_eq!(started, [(true, Some(second.clone()))], "{own:?}");
+        }
+    }
+
+    /// A cut that ends nothing changes nothing, so nothing is said of it: its
+    /// message is over already, and another waits, by name, in the list and to
+    /// begin.
+    #[test]
+    fn a_cut_that_ends_nothing_changes_nothing() {
+        let [second] = record_turns();
+        let (mut merge, who, _) = run_again(None);
+        merge.unnamed_turn_gone("m1");
+        merge.note_waiting_turn("m2", Some(second.clone()));
+        who.turns.lock().unwrap().insert("m2".into(), second.clone());
+        merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
+        assert_eq!(names_waiting(&merge), (Some(&second), Some("m2")), "the premise");
+        merge.take();
+        let before = serde_json::to_string(merge.state()).unwrap();
+        assert!(!merge.cut_unbegun("m1", "the node stopped first", 5, &who, None, |message| message == "m2"));
+        assert_eq!(serde_json::to_string(merge.state()).unwrap(), before);
+        assert!(merge.take().is_none());
     }
 
     /// The same message is asked for in a newer turn before the older one is
@@ -10344,6 +10537,9 @@ mod tests {
             (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "input": exec(), "arguments": { "rows": long() } } }), "/input/input"),
             (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "input": exec() } } }), "/input/input/input"),
             (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "args": exec() } } }), "/input/input/args"),
+            // Its tool named by `tool`, at either level (Hill-Climb Wave 11B).
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "tool": "integration_exec", "args": exec(), "rows": long() } }), "/input/args"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "", "tool": "tool_run", "args": { "tool": "integration_exec", "args": exec() } } }), "/input/args/args"),
         ] {
             let cut = clipped(call);
             let given = cut.pointer(path).unwrap_or_else(|| panic!("{path}: {cut}"));
@@ -10400,6 +10596,55 @@ mod tests {
         // A name past its most is words: cut.
         let titled = clip_input(json!({ "kind": "unknown", "name": "n".repeat(900), "input": { "rows": long() } }));
         assert!(titled["name"].as_str().is_some_and(|name| name.len() <= CALL_NAME_BYTES && name.ends_with('\u{2026}')), "{titled}");
+    }
+
+    /// Hill-Climb Wave 11B: a blank `name` beside the `tool` that names a
+    /// run is never cut to a `…`, which would be read as its name: neither
+    /// one too long to keep, nor a short one its call has no room for.
+    #[test]
+    fn a_blank_name_is_never_cut_to_one_beside_the_tool_that_names_a_run() {
+        let exec = || json!({ "integration": "gws", "profile": "work" });
+        // Cut, each level still names its tool by `tool`, as it was sent.
+        let named = |call: Value, depth: usize| {
+            assert!(call.to_string().len() > TRACE_INPUT_BYTES);
+            let cut = clip_input(call);
+            assert!(cut.to_string().len() <= TRACE_INPUT_BYTES, "{cut}");
+            let mut level = &cut["input"];
+            for at in 1..=depth {
+                assert_eq!(pill_proto::tool_run::name_key_in(level.as_object().unwrap()), "tool", "{at}: {cut}");
+                assert_eq!(level["tool"], if at == depth { "integration_exec" } else { "tool_run" }, "{at}: {cut}");
+                level = &level["args"];
+            }
+            let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);
+            assert_eq!((run.tool.as_ref(), &run.arguments["integration"], &run.arguments["profile"]), ("integration_exec", &json!("gws"), &json!("work")), "{cut}");
+        };
+        for kind in [json!({ "kind": "mcp", "server": "pill", "tool": "tool_run" }), json!({ "kind": "unknown", "name": "mcp__pill__tool_run" })] {
+            let call = |input: Value| {
+                let mut call = kind.clone();
+                call["input"] = input;
+                call
+            };
+            // Past what a string is kept of: all there is to cut, and beside
+            // more than there is room for.
+            let long = " ".repeat(5_000);
+            named(call(json!({ "name": long, "tool": "integration_exec", "args": exec() })), 1);
+            named(call(json!({ "name": long, "tool": "integration_exec", "args": exec(), "rows": vec!["zephyrine".repeat(20); 40] })), 1);
+            named(call(json!({ "name": long, "tool": "tool_run", "args": { "name": long, "tool": "integration_exec", "args": exec() } })), 2);
+            // Short, crowded by more and more fields larger than it, so its
+            // share is at some point each size there is no room for it at.
+            for blank in [4, 12, 40] {
+                for fields in 170..420 {
+                    let mut given = json!({ "name": " ".repeat(blank), "tool": "integration_exec", "args": exec() });
+                    for n in 0..fields {
+                        given[format!("field_{n:04}")] = json!("zephyrine".repeat(5));
+                    }
+                    if fields % 10 == 0 {
+                        named(call(json!({ "tool": "tool_run", "args": given.clone() })), 2);
+                    }
+                    named(call(given), 1);
+                }
+            }
+        }
     }
 
     #[test]

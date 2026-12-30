@@ -416,67 +416,107 @@ pub(crate) fn first_of(conn: &Connection, kind: &str, reference: &str) -> R<Opti
     Ok(first)
 }
 
-/// Every open action, whoever may see it, each read by itself: one that cannot
-/// be read is said in the log and left out, in the way of no other.
-pub(crate) fn open(conn: &Connection) -> R<Vec<OutwardAction>> {
-    let sql = format!("SELECT id, body FROM {} WHERE gone = 0 AND status = ?", crate::schema::table(RowKind::OutwardAction));
+/// The rows whose `column` is `value`, each read by itself: one that cannot be
+/// read is said in the log and left out, in the way of no other.
+fn readable<T: serde::de::DeserializeOwned>(conn: &Connection, kind: RowKind, column: &str, value: &str) -> R<Vec<T>> {
+    let sql = format!("SELECT id, body FROM {} WHERE gone = 0 AND {column} = ?", crate::schema::table(kind));
     let mut stmt = conn.prepare_cached(&sql)?;
-    let mut rows = stmt.query([OutwardActionStatus::Open.as_str()])?;
+    let mut rows = stmt.query([value])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         match serde_json::from_slice(row.get_ref(1)?.as_bytes().map_err(rusqlite::Error::from)?) {
-            Ok(action) => out.push(action),
-            Err(err) => eprintln!("pill-record: open outward action {} could not be read, and is left out: {err}", row.get::<_, String>(0)?),
+            Ok(read) => out.push(read),
+            Err(err) => eprintln!("pill-record: {} {}, whose {column} is {value}, could not be read, and is left out: {err}", kind.as_str(), row.get::<_, String>(0)?),
         }
     }
     Ok(out)
 }
 
-/// The asks that name `action` anywhere, of `thread` alone when one is said,
-/// each with its id and read by itself, as [`first_of`] reads actions: one that
-/// does not name it is passed over, whether or not it could be read.
-fn asks_naming(conn: &Connection, action: &OutwardActionId, thread: Option<&ThreadId>) -> R<Vec<(String, serde_json::Result<Ask>)>> {
-    let of_thread = if thread.is_some() { " AND thread = ?2" } else { "" };
-    let sql = format!("SELECT id, body FROM {} WHERE gone = 0{of_thread} AND (instr(body, ?1) > 0 OR instr(body, '\\') > 0)", crate::schema::table(RowKind::Ask));
-    let params: Vec<String> = std::iter::once(serde_json::to_string(action.as_str())?).chain(thread.map(ToString::to_string)).collect();
+/// Every open action, whoever may see it, beside any that cannot be read
+/// ([`readable`]).
+pub(crate) fn open(conn: &Connection) -> R<Vec<OutwardAction>> {
+    readable(conn, RowKind::OutwardAction, "status", OutwardActionStatus::Open.as_str())
+}
+
+/// Every ask of `thread`, beside any that cannot be read ([`readable`]).
+pub(crate) fn asks_of_thread(conn: &Connection, thread: &ThreadId) -> R<Vec<Ask>> {
+    readable(conn, RowKind::Ask, "thread", thread.as_str())
+}
+
+/// Whose asks a look for an action's draft reads.
+#[derive(Clone, Copy)]
+enum AskedBy<'a> {
+    Anyone,
+    /// This thread, or no thread.
+    Only(Option<&'a ThreadId>),
+}
+
+/// The asks of `by` that name `action` anywhere, each read by itself, as
+/// [`first_of`] reads actions: one that does not name it is passed over, whether
+/// or not it could be read.
+fn asks_naming(conn: &Connection, action: &OutwardActionId, by: AskedBy) -> R<Vec<serde_json::Result<Ask>>> {
+    let mut params = vec![Sql::Text(serde_json::to_string(action.as_str())?)];
+    let of_thread = match by {
+        AskedBy::Anyone => "",
+        AskedBy::Only(thread) => {
+            params.push(thread.map_or(Sql::Null, |thread| Sql::Text(thread.to_string())));
+            " AND thread IS ?2"
+        }
+    };
+    let sql = format!("SELECT body FROM {} WHERE gone = 0{of_thread} AND (instr(body, ?1) > 0 OR instr(body, '\\') > 0)", crate::schema::table(RowKind::Ask));
     let mut stmt = conn.prepare_cached(&sql)?;
     let mut rows = stmt.query(params_from_iter(params.iter()))?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let body = row.get_ref(1)?.as_bytes().map_err(rusqlite::Error::from)?;
+        let body = row.get_ref(0)?.as_bytes().map_err(rusqlite::Error::from)?;
         if names(&String::from_utf8_lossy(body), action.as_str()) {
-            out.push((row.get(0)?, serde_json::from_slice(body)));
+            out.push(serde_json::from_slice(body));
         }
     }
     Ok(out)
 }
 
-/// Whether an ask's outward draft, of any channel, recorded `action` on its
-/// yes. An ask that names it and cannot be read may be that draft's: with none
-/// that can be read and is, the look fails.
-pub(crate) fn is_draft(conn: &Connection, action: &OutwardActionId) -> R<bool> {
+/// Whether an outward draft `like` that, on an ask of `by`, recorded `action`
+/// on its yes: told by the id stamped on its part, which the record alone writes,
+/// a fresh one for each yes. So the first ask read whose part is stamped with it
+/// says, whether that is `like` or not, and no other is looked at. An ask that
+/// names it and cannot be read may be that draft's: with none read that is, the
+/// look fails.
+fn of_a_draft(conn: &Connection, action: &OutwardActionId, by: AskedBy, like: impl Fn(&PartSpec) -> bool) -> R<bool> {
+    let stamped = |spec: &&PartSpec| matches!(spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action);
     let mut unread = None;
-    for (_, ask) in asks_naming(conn, action, None)? {
+    for ask in asks_naming(conn, action, by)? {
         match ask {
-            Ok(ask) if ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action)) => return Ok(true),
-            Ok(_) => {}
+            Ok(ask) => {
+                let mut drafts = ask.parts.iter().map(|part| &part.spec).filter(stamped).peekable();
+                if drafts.peek().is_some() {
+                    return Ok(drafts.any(like));
+                }
+            }
             Err(err) => unread = Some(err),
         }
     }
     unread.map_or(Ok(false), |err| Err(err.into()))
 }
 
-/// The asks of `thread` that name `action`. One that cannot be read is said in
-/// the log and left out.
-pub(crate) fn asks_of_thread_naming(conn: &Connection, thread: &ThreadId, action: &OutwardActionId) -> R<Vec<Ask>> {
-    let mut out = Vec::new();
-    for (id, ask) in asks_naming(conn, action, Some(thread))? {
-        match ask {
-            Ok(ask) => out.push(ask),
-            Err(err) => eprintln!("pill-record: ask {id}, which names outward action {action}, could not be read, and is left out: {err}"),
-        }
-    }
-    Ok(out)
+/// Whether `action` is an outward draft's, of any channel, on whichever thread
+/// ([`of_a_draft`]).
+pub(crate) fn is_draft(conn: &Connection, action: &OutwardActionId) -> R<bool> {
+    of_a_draft(conn, action, AskedBy::Anyone, |_| true)
+}
+
+/// Whether `action` is an email's or an invite's draft's ([`of_a_draft`]). The
+/// ask is the action's own thread's, or no thread's as it is none's, so only
+/// those are read. A `message` draft is not one: Pill never sends it, the thread
+/// that asked does, and says how it went.
+pub(crate) fn is_mail_or_invite(conn: &Connection, action: &OutwardAction) -> R<bool> {
+    of_a_draft(conn, &action.id, AskedBy::Only(action.thread.as_ref()), |spec| matches!(spec, PartSpec::OutwardDraft { channel: OutwardDraftChannel::Email | OutwardDraftChannel::CalendarInvite, .. }))
+}
+
+/// Whether `action` is the draft's, of any channel, that an ask of `thread` says
+/// goes through an integration that is `gated` ([`of_a_draft`]).
+pub(crate) fn is_gated_draft(conn: &Connection, thread: &ThreadId, action: &OutwardActionId, gated: impl Fn(&str) -> bool) -> R<bool> {
+    of_a_draft(conn, action, AskedBy::Only(Some(thread)), |spec| matches!(spec, PartSpec::OutwardDraft { integration_id: Some(integration), .. } if gated(integration)))
 }
 
 /// Whether `body`, JSON or not, holds `reference` as a string of its own,
@@ -718,7 +758,7 @@ mod tests {
         let ask = |channel: &str, action: Option<u8>, context: &str| {
             json!({
                 "id": "ask_01ARZ3NDEKTSV4RRFFQ69G5FA1", "title": "Send it", "state": "answered", "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1,
-                "parts": [{ "id": "p1", "spec": { "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": "Terms", "body": context, "outward_action_id": action.map(id) } }],
+                "parts": [{ "id": "p1", "spec": { "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": "Terms", "body": context, "integration_id": "gmail", "outward_action_id": action.map(id) } }],
             })
         };
         let unread = |mut body: Value| {
@@ -730,7 +770,9 @@ mod tests {
             conn.execute("INSERT OR REPLACE INTO r_ask (id, rev, created_rev, gone, body, thread) VALUES (?1, 1, 1, ?2, ?3, ?4)", rusqlite::params![format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), gone, body, thread(on).to_string()]).unwrap();
         };
         let drafts = |n: u8| is_draft(&conn, &of(n)).map_err(|_| "unread");
-        let naming = |on: u8, n: u8| asks_of_thread_naming(&conn, &thread(on), &of(n)).unwrap().len();
+        // The same through an integration, by the asks of one thread alone.
+        let through = |on: u8, n: u8, integration: &str| is_gated_draft(&conn, &thread(on), &of(n), |id| id == integration).map_err(|_| "unread");
+        let gated = |on: u8, n: u8| through(on, n, "gmail");
 
         // None of these is the first's draft, and most cannot be read. Each is JSON
         // all the same, as an index of the asks reads it so.
@@ -745,14 +787,14 @@ mod tests {
         ];
         for other in &others {
             keep(1, 1, other, false);
-            assert_eq!((drafts(1), naming(1, 1)), (Ok(false), usize::from(*other == quoted)), "{other}");
+            assert_eq!((drafts(1), gated(1, 1)), (Ok(false), Ok(false)), "{other}");
         }
         // Each of these may be.
         for may_be in [unread(ask("email", Some(1), "Hi")), escaped(unread(ask("message", Some(1), "Hi"))), unread(serde_json::from_str(&quoted).unwrap()), json!({ "outward_action_id": id(1) }).to_string()] {
             keep(1, 1, &may_be, false);
-            assert_eq!((drafts(1), drafts(3), naming(1, 1)), (Err("unread"), Ok(false), 0), "{may_be}");
+            assert_eq!((drafts(1), drafts(3), gated(1, 1), gated(2, 1), gated(1, 3)), (Err("unread"), Ok(false), Err("unread"), Ok(false), Ok(false)), "{may_be}");
             keep(1, 1, &may_be, true);
-            assert_eq!(drafts(1), Ok(false), "gone: {may_be}");
+            assert_eq!((drafts(1), gated(1, 1)), (Ok(false), Ok(false)), "gone: {may_be}");
         }
         // It is one's, of any channel, beside whatever cannot be read.
         for other in others.iter().cloned().chain([unread(ask("email", Some(1), "Hi"))]) {
@@ -761,10 +803,84 @@ mod tests {
                 let body = ask(channel, Some(1), "Hi").to_string();
                 for body in [body.clone(), escaped(body)] {
                     keep(2, 2, &body, false);
-                    assert_eq!((drafts(1), drafts(3), naming(2, 1), naming(2, 2), naming(3, 1)), (Ok(true), Ok(false), 1, 0, 0), "{body} beside {other}");
+                    assert_eq!((drafts(1), drafts(3), gated(2, 1), gated(2, 2), gated(3, 1)), (Ok(true), Ok(false), Ok(true), Ok(false), Ok(false)), "{body} beside {other}");
+                    assert_eq!(through(2, 1, "resend"), Ok(false), "through another: {body}");
                 }
             }
         }
+    }
+
+    /// The draft an action is of, once read, says what kind it is: an ask that
+    /// names the action too and cannot be read is in no way of that, whichever of
+    /// them is read first. With none that is stamped with the action, or only one
+    /// that is gone, that ask may be the draft's, and the look fails.
+    #[test]
+    fn a_draft_that_can_be_read_is_told_by_itself_beside_asks_that_cannot_be() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&conn).unwrap();
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+        let mut action = row(1, "email", &[]);
+        action["thread"] = json!(thread);
+        let action: OutwardAction = serde_json::from_value(action).unwrap();
+        let ask = |channel: &str, stamped: bool| {
+            json!({
+                "id": "ask_01ARZ3NDEKTSV4RRFFQ69G5FA1", "title": "Send it", "state": "answered", "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1,
+                "parts": [{ "id": "p1", "spec": { "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": "Terms", "body": format!("As \"{}\" says", id(1)), "integration_id": "gmail", "outward_action_id": stamped.then(|| id(1)) } }],
+            })
+        };
+        let keep = |n: u8, body: &Value, gone: bool| {
+            conn.execute("INSERT OR REPLACE INTO r_ask (id, rev, created_rev, gone, body, thread) VALUES (?1, 1, 1, ?2, ?3, ?4)", rusqlite::params![format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), gone, body.to_string(), thread.to_string()]).unwrap();
+        };
+        // Whether it is a draft's, an email's or invite's, and one through each integration.
+        let told = || {
+            let through = |integration: &str| is_gated_draft(&conn, &thread, &action.id, |id| id == integration).map_err(|_| "unread");
+            (is_draft(&conn, &action.id).map_err(|_| "unread"), is_mail_or_invite(&conn, &action).map_err(|_| "unread"), through("gmail"), through("resend"))
+        };
+        let unread = {
+            let mut body = ask("email", true);
+            body["title"] = json!(7);
+            body
+        };
+        for (draft, beside) in [(2, 3), (3, 2)] {
+            keep(beside, &unread, false);
+            for (channel, mail) in [("message", false), ("email", true), ("calendar_invite", true)] {
+                keep(draft, &ask(channel, true), false);
+                assert_eq!(told(), (Ok(true), Ok(mail), Ok(true), Ok(false)), "{channel}, the draft's ask {draft} beside {beside}");
+                keep(draft, &ask(channel, true), true);
+                assert_eq!(told(), (Err("unread"), Err("unread"), Err("unread"), Err("unread")), "{channel}, gone: {draft} beside {beside}");
+                keep(draft, &ask(channel, false), false);
+                assert_eq!(told(), (Err("unread"), Err("unread"), Err("unread"), Err("unread")), "{channel}, only named: {draft} beside {beside}");
+            }
+        }
+    }
+
+    /// A thread's asks are listed beside any that cannot be read, and none of
+    /// another's, nor one that is gone.
+    #[test]
+    fn a_threads_asks_are_read_for_outward_actions_beside_rows_that_cannot_be() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&conn).unwrap();
+        let thread = |n: u8| format!("thr_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse::<ThreadId>().unwrap();
+        let ask = |n: u8| json!({ "id": format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), "title": "Send it", "state": "answered", "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1, "parts": [] });
+        let keep = |n: u8, on: Option<u8>, body: Value, gone: bool| {
+            conn.execute("INSERT INTO r_ask (id, rev, created_rev, gone, body, thread) VALUES (?1, 1, 1, ?2, ?3, ?4)", rusqlite::params![format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), gone, body.to_string(), on.map(|on| thread(on).to_string())]).unwrap();
+        };
+        let mut unread = ask(2);
+        unread["title"] = json!(7);
+        keep(1, Some(1), ask(1), false);
+        keep(2, Some(1), unread, false);
+        keep(3, Some(1), json!({ "title": "no ask" }), false);
+        keep(4, Some(1), ask(4), true);
+        keep(5, Some(2), ask(5), false);
+        keep(6, None, ask(6), false);
+        keep(7, Some(1), ask(7), false);
+        let of = |n: u8| {
+            let mut found: Vec<String> = asks_of_thread(&conn, &thread(n)).unwrap().into_iter().map(|ask| ask.id.to_string()).collect();
+            found.sort();
+            found
+        };
+        let ids = |ns: &[u8]| ns.iter().map(|n| format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}")).collect::<Vec<_>>();
+        assert_eq!((of(1), of(2), of(3)), (ids(&[1, 7]), ids(&[5]), ids(&[])));
     }
 
     /// A row that says twice what it is, or of what, says neither: it is in the

@@ -131,13 +131,13 @@ import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
 import { showLowBandwidth as putUpLowBandwidth } from "./lowBandwidth";
-import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
+import { askPlainThrough, changeHub, editHub, hardenWhere, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
 import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
-import { freshReload } from "./shell/freshReload";
+import { answers, bootReload, chunkReload, ownHealthz } from "./shell/freshReload";
 import { isChunkLoadError } from "./shell/chunkLoadError";
 import { showUpdating } from "./shell/Updating";
 import { assumeRunning } from "./shell/whatsNewState";
@@ -158,9 +158,10 @@ import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
 import { HUB_KEY, cutOff, holdHub, keptConfig, noteKeptHub, openHub, sealHub, unsealed, wipePending, wipeUnopened } from "./shell/link";
 import { migrate } from "./hubConfig";
+import { keepsInBrowser, sealFresh, sweepKeys } from "./shell/deviceAuth";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
-import { getPlatform, shouldProbeOwnOrigin } from "./platform";
+import { getPlatform, screensComeWithApp, shouldProbeOwnOrigin } from "./platform";
 import { startForeground } from "./platform/foreground";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
@@ -201,36 +202,33 @@ if ((globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__) (globalThis as { 
 // Whether this page refuses plain ways to other machines, as the platform reads it: a browser's https page does, the
 // iOS and Android apps never (`sync.ts` tells the engine, and Settings' Connections offers those ways).
 readPageSecureWith(refusesPlain);
+hardenWhere(() => keepsInBrowser(getPlatform().connectOnly));
 // A page brought back to the front takes a hub update it missed while away, when nothing would be lost (`Update.tsx`).
 watchResume();
 
 /**
  * A lazy chunk that will not load: on a static host (app.pill.link) a deploy replaces every hashed file, so a page
  * opened before it asks for chunks that are gone, and gets the app's index.html instead. The page loads again, once:
- * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop. Only
- * when a reload loses nothing and lands somewhere: words typed and not kept, a hold (`unsaved.ts`), commands not yet
- * answered, or no network to a hub elsewhere, and the import fails as it is and "Update ready" offers the reload instead. A chunk that came
- * and threw as it was evaluated is not this: a reload would bring the same one, so its error is left to whoever asked,
- * and said in the console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
+ * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop, and a tab
+ * whose storage cannot keep count of that never reloads by itself. Only when a reload loses nothing and lands somewhere:
+ * words typed and not kept, a hold (`unsaved.ts`), commands not yet answered, no network to a hub elsewhere, or nothing
+ * healthy at the page's own `/healthz` (its hub stopped, or restarting), and the import fails as it is, the page stays
+ * to connect again, and "Update ready" offers the reload instead (until the line is open again, where nothing answering
+ * was all that held it). Screens that come with the app
+ * (`screensComeWithApp`) are never reloaded for one: the same ones would load. A chunk that came and threw as it was
+ * evaluated is not this: a reload would bring the same one, so its error is left to whoever asked, and said in the
+ * console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
  */
-const RELOADED = "pill.chunk-reload";
-window.addEventListener("vite:preloadError", (e) => {
-  if (!isChunkLoadError(e.payload)) {
-    console.error(e.payload);
-    return;
-  }
-  // The app's language, which says so itself and leaves the page as it is.
-  if (catalogFailed(e.payload)) return;
-  const last = Number(sessionStorage.getItem(RELOADED) ?? 0);
-  if (Date.now() - last < 60_000) return;
-  if (unsaved() || (status()?.waiting ?? 0) > 0 || cutOff()) {
-    offerChunkReload();
-    return;
-  }
-  sessionStorage.setItem(RELOADED, String(Date.now()));
-  e.preventDefault();
-  void freshReload();
+const chunkFailed = chunkReload({
+  notLoaded: isChunkLoadError,
+  catalog: catalogFailed,
+  bundled: () => screensComeWithApp(),
+  held: () => unsaved() || (status()?.waiting ?? 0) > 0 || cutOff(),
+  offer: offerChunkReload,
+  store: () => sessionStorage,
+  address: ownHealthz,
 });
+window.addEventListener("vite:preloadError", (e) => void chunkFailed(e.payload));
 
 /**
  * The pairing link this page was opened at, whole (a pill.link relay link names its relay and hub in its address,
@@ -268,6 +266,7 @@ async function config(): Promise<Config | Fault | { link: Link }> {
   // On the phone, the device token is read from the vault (Keychain / Keystore), and in the desktop app it is handed
   // over by its shell (the system's key store): never left in `localStorage`.
   const held = keptConfig(await openHub(getPlatform()));
+  if (keepsInBrowser(getPlatform().connectOnly)) void sweepKeys();
   // A kept config that does not parse (cut short, written corrupt) is read as none: the sign-in page or the link.
   if (held) return held as unknown as Config;
   // This screen signs in: its page, a chunk of its own, asked for while the address below answers.
@@ -394,6 +393,11 @@ async function main() {
     const signedIn = (got: Config) => {
       if (finished) return;
       finished = true;
+      // Where the hub takes a browser without its token, it is never written down, not even now (`sealFresh`).
+      if (got.hardens && keepsInBrowser(platform.connectOnly)) return void sealFresh(got, true).then(keep, () => keep(got));
+      keep(got);
+    };
+    const keep = ({ hardens: _hardens, ...got }: Config) => {
       holdHub(got);
       // Through a relay its hub was asked nothing: English until its welcome says.
       if (got.mode === "relay") offerUnpaired(false);
@@ -724,30 +728,39 @@ function showBoot(): void {
 
 /**
  * The app could not start after the boot loader went up (its copy would not open, its worker would not load): the
- * page loads again, once, from what is kept; a second failure within a minute says so with a Reload, never a
- * "Connecting…" that waits for good.
+ * page loads again, once, from what is kept, when its own address answers (`bootReload`; not asked where the screens
+ * come with the app, which loads again all the same); a second failure within a minute, or nothing there to load it
+ * from, says so with a Reload, never a "Connecting…" that waits for good.
  */
-const BOOT_RELOADED = "pill.boot-reload";
+const bootAgain = bootReload({
+  bundled: () => screensComeWithApp(),
+  store: () => sessionStorage,
+  address: ownHealthz,
+  failed: sayBootFailed,
+});
 function bootFailed(e: unknown): void {
   console.error("Pill could not start", e);
-  let last = 0;
-  try {
-    last = Number(sessionStorage.getItem(BOOT_RELOADED) ?? 0);
-    if (Date.now() - last >= 60_000) {
-      sessionStorage.setItem(BOOT_RELOADED, String(Date.now()));
-      location.reload();
-      return;
-    }
-  } catch {
-    /* no session storage: said below, with no reload in a loop */
-  }
+  void bootAgain();
+}
+
+/**
+ * "Pill couldn't start", with a Reload, in place of the boot loader. Pressed, the page's own address is asked first, as
+ * above: with nothing there, this stays, and it is asked again at the next press.
+ */
+function sayBootFailed(): void {
   const root = document.getElementById("root");
   if (!root) return;
   const boot = document.createElement("div");
   boot.className = "boot now failed";
   boot.setAttribute("role", "alert");
   const again = Object.assign(document.createElement("button"), { type: "button", textContent: bootWord("reload") });
-  again.addEventListener("click", () => location.reload());
+  let asking = false;
+  again.addEventListener("click", async () => {
+    if (asking) return;
+    asking = true;
+    if (screensComeWithApp() || (await answers())) location.reload();
+    asking = false;
+  });
   boot.append(Object.assign(document.createElement("b"), { textContent: bootWord("failed") }), again);
   root.replaceChildren(boot);
 }

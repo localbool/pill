@@ -917,22 +917,22 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   /** Whether a row is drawn now: not folded away with its group, nor behind its "Show more". */
   const drawnNow = (id: string) => shownNotices().includes(id) || openGroups().some((g) => g.asks.slice(0, foldOf(g.asks.length, shownWhole(where, g.k), SHOWN, LEAST).shown).some((a) => str(a.id) === id));
   const isNotice = (id: string) => notices().some((n) => str(n.id) === id);
+  // The keyboard put on the list a frame on, as it is drawn by then. A busy machine's frame comes late, over half a
+  // second at times: with an ask or a notice opened meanwhile the keyboard is that one's (its title, its Snooze menu, a
+  // field being written in), and never taken back to the list.
+  const focusList = (to: () => HTMLElement | null | undefined, sight = false) =>
+    void requestAnimationFrame(() => {
+      if (openBeside()) return;
+      const el = to();
+      if (sight) el?.scrollIntoView({ block: "nearest" });
+      el?.focus({ preventScroll: true });
+    });
   const reveal = (aid: string) => {
-    if (isNotice(aid)) {
-      return void requestAnimationFrame(() => {
-        const b = face(aid);
-        b?.scrollIntoView({ block: "nearest" });
-        b?.focus({ preventScroll: true });
-      });
-    }
+    if (isNotice(aid)) return focusList(() => face(aid), true);
     const g = groups().find((x) => x.asks.some((a) => str(a.id) === aid));
     if (g && g.asks.findIndex((a) => str(a.id) === aid) >= SHOWN) showWhole(where, g.k);
     if (g && isFolded(where, g.k, false)) setFold(where, g.k, false);
-    requestAnimationFrame(() => {
-      const b = rowButton(aid);
-      b?.scrollIntoView({ block: "nearest" });
-      b?.focus({ preventScroll: true });
-    });
+    focusList(() => rowButton(aid), true);
   };
   // Back from an ask: the keyboard (focus alone, no cursor drawn) on its row, or, if it has left the list (answered,
   // withdrawn), on the row nearest where it stood, else on the list's heading, never nowhere. Taken once: the row is
@@ -945,7 +945,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     const now = untrack(order);
     const near = afresh ? null : now.includes(back) ? back : nearestIn(back, now);
     if (near) reveal(near);
-    else requestAnimationFrame(() => document.querySelector<HTMLElement>(".main.akn h1")?.focus({ preventScroll: true }));
+    else focusList(() => document.querySelector<HTMLElement>(".main.akn h1"));
   };
   // What is open beside the list has its row in sight: an answer, J or K moves on to one further down. Closed, the
   // keyboard goes back to its row (a notice dismissed there: the next one's, else the one before, else the group's
@@ -956,7 +956,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     const i = stood.indexOf(id);
     const near = [id, ...stood.slice(i + 1), ...stood.slice(0, Math.max(i, 0)).reverse()];
     // Two frames on, its row has left the list if it was dismissed.
-    requestAnimationFrame(() => requestAnimationFrame(() => (near.map(face).find(Boolean) ?? noticesHead())?.focus({ preventScroll: true })));
+    requestAnimationFrame(() => focusList(() => near.map(face).find(Boolean) ?? noticesHead()));
   };
   /** The one open beside the list whose row was last brought into sight. */
   let inSight: string | null = null;

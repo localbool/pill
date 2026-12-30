@@ -30,10 +30,11 @@ test("a View is named in a message only where the hub both takes a reference to 
   try {
     assert.equal(said(null), false, "before the first welcome");
     assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill"), "view_ref"]), true, "a Redpill hub");
-    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref"]), false, "a Stable hub takes one and offers none");
-    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a Redpill hub from before a View could be named");
+    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref"]), true, "a Stable hub");
+    assert.equal(said([...WIRE, ...saidAt("Stable").filter((f) => f !== "feat:view_references"), "view_ref"]), false, "told to leave it out: it takes one and offers none");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a hub from before a View could be named");
     assert.equal(said([...WIRE, "feat:view_references"]), false, "offered by name, on a hub that takes none");
-    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref", "feat:view_references"]), true, "told to by name");
+    assert.equal(said([...WIRE, "view_ref", "feat:view_references"]), true, "told to offer it alone");
   } finally {
     globalThis.__features.status = null;
   }
@@ -64,12 +65,12 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "deliverables_full_list", stage: "Stable" },
     { id: "pill_link_cards", stage: "Redpill" },
     { id: "views_ux_v2", stage: "Stable" },
-    { id: "terminal", stage: "Redpill" },
+    { id: "terminal", stage: "Stable" },
     { id: "vault_sync_ui", stage: "Stable" },
     { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Stable" },
     { id: "agent_vault_writes", stage: "Stable" },
-    { id: "vault_login_anywhere", stage: "Redpill" },
+    { id: "vault_login_anywhere", stage: "Stable" },
     { id: "disk_retention_ui", stage: "Stable" },
     { id: "spotlight_exclusions_ui", stage: "Stable" },
     { id: "token_efficiency_settings_ui", stage: "Stable" },
@@ -82,9 +83,9 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "integration_profile_import", stage: "Stable" },
     { id: "integration_vdirsyncer", stage: "Stable" },
     { id: "media_renders", stage: "Stable" },
-    { id: "outward_email_cal_drafts", stage: "Redpill" },
+    { id: "outward_email_cal_drafts", stage: "Stable" },
     { id: "integration_subscriptions", stage: "Stable" },
-    { id: "integration_mcp_triggers", stage: "Redpill" },
+    { id: "integration_mcp_triggers", stage: "Stable" },
     { id: "synced_snippets", stage: "Stable" },
     { id: "synced_drafts", stage: "Stable" },
     { id: "composer_superpowers", stage: "Stable" },
@@ -107,13 +108,13 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "discussions_answers_only", stage: "Stable" },
     { id: "docx_track_changes_ui", stage: "Stable" },
     { id: "sidebar_view_badges", stage: "Stable" },
-    { id: "integration_remote_browser_calls", stage: "Redpill" },
-    { id: "device_last_active", stage: "Redpill" },
+    { id: "integration_remote_browser_calls", stage: "Stable" },
+    { id: "device_last_active", stage: "Stable" },
     { id: "cross_project_settings_propose", stage: "Stable" },
     { id: "i18n_chinese", stage: "Redpill" },
-    { id: "view_references", stage: "Redpill" },
-    { id: "antigravity_verification", stage: "Redpill" },
-    { id: "asks_notices_ux_v2", stage: "Redpill" },
+    { id: "view_references", stage: "Stable" },
+    { id: "antigravity_verification", stage: "Stable" },
+    { id: "asks_notices_ux_v2", stage: "Stable" },
     { id: "vault_card_save", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.

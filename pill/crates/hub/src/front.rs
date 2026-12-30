@@ -564,6 +564,8 @@ pub struct HubIds {
     /// `runner_lag_ms` and `runner_rev_lag`, and a stalled one fails it.
     /// None (a front with no runner beside it): `disabled`.
     pub runner_health: Option<Arc<crate::runner::health::RunnerHealth>>,
+    /// What answers `/session/…` ([`crate::device_auth`]), where there is one.
+    pub device_auth: Option<Arc<crate::device_auth::DeviceAuth>>,
 }
 
 impl HubIds {
@@ -1089,6 +1091,19 @@ impl Front {
             }
             return Ok(());
         }
+        // A browser's session: only this hub's own page is answered, and
+        // nothing here says another origin may read it.
+        if path.starts_with(crate::device_auth::PATH_PREFIX) {
+            if let Some(auth) = &self.ids.device_auth {
+                if let Some(answer) = auth.answer(head).await {
+                    let mut headers = vec![("cache-control", "no-store"), ("referrer-policy", "no-referrer")];
+                    if let Some(cookie) = &answer.cookie {
+                        headers.push(("set-cookie", cookie.as_str()));
+                    }
+                    return write_response(stream, answer.status, "application/json", &headers, answer.body.to_string().as_bytes(), head_only, keep_alive).await;
+                }
+            }
+        }
         let public = PUBLIC_JSON.contains(&path);
         // A browser's preflight before it reads `/pill.json` (or
         // `/healthz`, `/whats-new.json`) from another origin. A plain `fetch` sends
@@ -1503,6 +1518,41 @@ mod tests {
         format!("{method} {path} HTTP/1.1\r\nhost: hub\r\norigin: https://app.pill.link\r\n\r\n")
     }
 
+    /// SEC-5C: a browser's session, as the front says it. Its cookie is set
+    /// for the hub's own page, and no other origin is told it may read any of
+    /// it, nor, by a preflight, that it may ask.
+    #[tokio::test]
+    async fn a_browsers_session_is_the_hubs_own_pages_alone_and_no_other_may_read_it() {
+        let w = crate::device_auth::WorldForTests::new("front").await;
+        let ids = HubIds { device_auth: Some(w.auth.clone()), ..HubIds::default() };
+        let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+        let ask = |method: &str, what: &str, origin: &str, more: &str| format!("{method} /session/{what} HTTP/1.1\r\nhost: localhost:7420\r\norigin: {origin}\r\nx-pill-bind: {}\r\n{more}content-length: 0\r\n\r\n", "ab".repeat(32));
+        let here = "http://localhost:7420";
+        let (head, body) = asked(&front, &ask("POST", "start", here, "x-pill-token: the-browsers-token\r\n")).await;
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert!(has(&head, "cache-control: no-store") && has(&head, "referrer-policy: no-referrer"), "{head}");
+        assert!(!head.contains("access-control-"), "{head}");
+        let cookie = head.lines().find_map(|line| line.strip_prefix("set-cookie: ")).expect("its cookie").to_owned();
+        assert!(cookie.ends_with("path=/session; httponly; samesite=strict"), "{cookie}");
+        assert!(body.contains("\"token\":\"pat_") && !body.contains(cookie.split(['=', ';']).nth(1).unwrap()), "the cookie is said in no body");
+
+        let cookie = format!("cookie: {}\r\n", cookie.split(';').next().unwrap());
+        let (head, _) = asked(&front, &ask("POST", "token", here, &cookie)).await;
+        assert!(head.starts_with("http/1.1 200 ") && !head.contains("set-cookie") && !head.contains("access-control-"), "{head}");
+        let (head, body) = asked(&front, &ask("POST", "token", here, "")).await;
+        assert!(head.starts_with("http/1.1 401 ") && body.contains("\"session\":\"gone\""), "{head} {body}");
+        // Another port's page, though the browser sends it the cookie too, and its preflight.
+        let there = "http://localhost:3000";
+        let (head, _) = asked(&front, &ask("POST", "token", there, &cookie)).await;
+        assert!(head.starts_with("http/1.1 403 ") && !head.contains("access-control-") && !head.contains("set-cookie"), "{head}");
+        let (head, _) = asked(&front, &ask("OPTIONS", "token", there, "access-control-request-method: POST\r\naccess-control-request-headers: x-pill-bind\r\n")).await;
+        assert!(head.starts_with("http/1.1 405 ") && !head.contains("access-control-"), "{head}");
+        // A hub that offers none of it.
+        let bare = Front { app: None, version: "0.0.0".into(), fleet: None, ids: HubIds::default(), streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+        let (head, _) = asked(&bare, &ask("POST", "token", here, &cookie)).await;
+        assert!(head.starts_with("http/1.1 405 "), "{head}");
+    }
+
     /// Bridge 2: a hosted MCP server's sign-in coming back is put beside its
     /// flow once, with a page that says nothing it was sent and is never
     /// cached nor sent on as a referrer; any other return is a 400 with a
@@ -1587,7 +1637,7 @@ mod tests {
 
     #[tokio::test]
     async fn pill_json_says_which_hub_this_is_by_its_public_keys_alone() {
-        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None };
+        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None, device_auth: None };
         let relay_on = ids.relay_on.clone();
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let (head, body) = asked(&front, &get("GET", "/pill.json")).await;

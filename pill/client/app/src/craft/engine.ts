@@ -237,8 +237,59 @@ export function reprint(): void {
 }
 /** What was drawn on is let go of, once nothing on the page draws: a few MB at a phone's size. The next draw makes its own. */
 export function shrink(): void {
+  // it would wait for what is under way, and the page with it: once that is done, unless more is drawn meanwhile
+  if (!done()) return void (smaller = turn);
   if (held) held.cv.width = held.cv.height = 16;
 }
+
+/** A drawing the graphics chip has not done this long after it was asked for (ms) is far too late: in time, it is a few. */
+const LATE_MS = 100;
+/** The drawing being waited for: its fence, when it was asked for, and which it was (`turn`). One at a time. */
+let under: { gl: WebGL2RenderingContext; s: WebGLSync; from: number; turn: number } | null = null;
+/** Whether the last one waited for was done in time; null before there is one. */
+let quick: boolean | null = null;
+/** The drawing after which the canvas is to be let go of (`shrink`). */
+let smaller = 0;
+/** From here on what has been drawn so far is waited for, if nothing is already. */
+function follow(gl: WebGL2RenderingContext): void {
+  if (under) return;
+  const s = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!s) return;
+  gl.flush();
+  const it = (under = { gl, s, from: performance.now(), turn });
+  // told by a timer, not by whoever asks next: at rest nobody may, for minutes
+  const look = () => {
+    if (under !== it) return;
+    done();
+    if (under === it) return (quick = false), void setTimeout(look, LATE_MS);
+    // (Another may be waited for by now: this one is done all the same.) Done by the first look, it was in time, unless
+    // the page was held up until now: that may have been its doing, and says nothing.
+    if (performance.now() - it.from < 2 * LATE_MS) quick = true;
+  };
+  setTimeout(look, LATE_MS);
+}
+/** Whether all that was drawn is done. Asking waits for nothing. */
+function done(): boolean {
+  if (!under) return true;
+  const { gl, s, from, turn: was } = under;
+  const lost = gl.isContextLost();
+  if (!lost && gl.getSyncParameter(s, gl.SYNC_STATUS) !== gl.SIGNALED) return false;
+  gl.deleteSync(s);
+  under = null;
+  if (performance.now() - from <= LATE_MS) quick = true;
+  // more was drawn after it
+  if (!lost && turn !== was) follow(gl);
+  else if (smaller === turn) shrink();
+  return !under;
+}
+/**
+ * The graphics chip has not caught up with what was drawn. Whatever is asked of it now waits its turn, and the page may
+ * be held up with it, for as long as that takes (a canvas made larger waits for all of it: tens of seconds, where a
+ * Chrome draws in software). Until it is known to be quick, one drawing under way is enough to say so.
+ */
+export const behind = (): boolean => !done() && (!quick || performance.now() - under!.from > LATE_MS);
+/** Drawing may hold the page up here: it is behind, or the last drawing it was asked for came far too late. */
+export const lags = (): boolean => behind() || quick === false;
 
 const f = {
   pos: new Float32Array(MAX_CAPS * 3),
@@ -411,6 +462,7 @@ export function draw(to: HTMLCanvasElement, s: Scene, look: Look, spp: number, b
   }
   c2.clearRect(0, from, w, rows);
   c2.drawImage(cv as CanvasImageSource, x, cv.height - h + y0, bw, bh, x, y0, bw, bh);
+  follow(gl);
   return true;
 }
 /** Where a point of the world is drawn on a stage `w` by `h`, and how many of its pixels one unit is there. */

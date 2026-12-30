@@ -593,6 +593,13 @@ impl Engine {
         self.runtime.core().doc_host.open_local(chat).unwrap().doc().queue_command(&entry).unwrap();
     }
 
+    /// Puts the message `id` in `chat`'s transcript as the engine left it: it
+    /// died once it had written it, before its run said anything.
+    #[cfg(test)]
+    pub(crate) fn leave_message(&self, chat: &str, id: &str, text: &str) {
+        self.runtime.core().doc_host.open_local(chat).unwrap().write_user_message(id, text, crate::node::now_ms()).unwrap();
+    }
+
     /// [`Self::chat_row`] as the disk has it: what a crash now leaves.
     #[cfg(test)]
     pub(crate) fn saved_chat_row(&self, chat: &str) -> Option<zeron_proto::Chat> {

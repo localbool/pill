@@ -807,20 +807,19 @@ async fn told_of_drafts(h: &Hubbed) -> bool {
     notes.contains("outward_draft")
 }
 
-/// A Stable hub does all of it as before NI-W5: it sends no draft (the yes
-/// kept), holds no direct send of a CLI's nor of a hosted server's, says
-/// nothing of drafts to an agent, and lets the thread that sent say how it
-/// went. A Redpill hub, by its build or the switch, and one told to by name,
-/// hold every one.
+/// A hub told to leave drafts out does all of it as before NI-W5: it sends no
+/// draft (the yes kept), holds no direct send of a CLI's nor of a hosted
+/// server's, says nothing of drafts to an agent, and lets the thread that sent
+/// say how it went. Any other, a Stable one told nothing too, holds every one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stable_hub_holds_no_send_for_a_draft_and_a_redpill_one_does() {
+async fn a_hub_told_to_leave_drafts_out_holds_no_send_and_any_other_does() {
     type Tell = fn(&mut Config);
     let hubs: [(&str, Tell, bool); 5] = [
-        ("ni-w5-stable", |config| config.app_version = "1.0.0".into(), false),
+        ("ni-w5-stable-out", |config| (config.app_version, config.features_override) = ("1.0.0".into(), Some(format!("-{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))), false),
         ("ni-w5-left-out", |config| (config.redpill_enabled, config.features_override) = (true, Some(format!("-{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))), false),
         ("ni-w5-redpill", |config| config.app_version = "0.1.1-redpill.50".into(), true),
-        ("ni-w5-switch", |config| config.redpill_enabled = true, true),
-        ("ni-w5-named", |config| (config.app_version, config.features_override) = ("1.0.0".into(), Some(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE.into())), true),
+        ("ni-w5-stable", |config| config.app_version = "1.0.0".into(), true),
+        ("ni-w5-named", |config| (config.app_version, config.features_override) = ("1.0.0".into(), Some(format!("none,{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))), true),
     ];
     for (name, told, offers) in hubs {
         let h = start_hub_as(name, told).await;
@@ -876,13 +875,14 @@ async fn restarted(h: Hubbed, told: impl FnOnce(&mut Config)) -> Hubbed {
     Hubbed { hub, clock, owner, project, lead, thread, other, target, _scratch }
 }
 
-/// Drafts approved on a Stable hub, where the thread sends them itself and
-/// no yes is marked used, then the same record on a Redpill one: what was
-/// settled is never sent again, by name or not, through a hosted server or
-/// Email; and what was left open never takes the place of another send.
+/// Drafts approved on a hub that offers none, where the thread sends them
+/// itself and no yes is marked used, then the same record on one that does:
+/// what was settled is never sent again, by name or not, through a hosted
+/// server or Email; and what was left open never takes the place of another
+/// send.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_yes_from_before_the_hub_sent_drafts_never_goes_out_a_second_time() {
-    let h = start_hub_as("ni-w5-upgrade", |config| config.app_version = "1.0.0".into()).await;
+    let h = start_hub_as("ni-w5-upgrade", |config| config.features_override = Some(format!("-{OUTWARD_EMAIL_CAL_DRAFTS_FEATURE}"))).await;
     assert!(!h.hub.way.offers_feature(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
     let mut drafts = Vec::new();
     for integration in ["google-workspace", "fastmail", "emails"] {
@@ -898,7 +898,7 @@ async fn a_yes_from_before_the_hub_sent_drafts_never_goes_out_a_second_time() {
         }
     }
 
-    let h = restarted(h, |config| config.app_version = "0.1.1-redpill.50".into()).await;
+    let h = restarted(h, |config| config.app_version = "1.0.0".into()).await;
     assert!(h.hub.way.offers_feature(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE));
     let list = json!({ "type": "array", "items": { "type": "string" } });
     let schema = json!({ "type": "object", "properties": { "to": list, "cc": list, "subject": { "type": "string" }, "body": { "type": "string" } } });
@@ -1066,6 +1066,69 @@ async fn a_thread_settles_a_draft_only_its_own_tools_send() {
         let refused = settle(ask.clone()).await;
         assert!(matches!(refused, Err(Rejected::NotAllowed { .. })), "{integration}: {refused:?}");
         assert_eq!(h.action(&ask).await.status, OutwardActionStatus::Open, "{integration}");
+    }
+}
+
+/// An ask of the thread's that cannot be read keeps it from saying how its own
+/// tools' draft went only where that ask may be the draft's: it names the draft's
+/// action, and none that can be read is stamped with it. One the hub sends is the
+/// hub's to settle however its ask writes the action, and beside whatever cannot
+/// be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn who_settles_a_draft_is_known_beside_asks_that_cannot_be_read() {
+    let h = start_hub("ni-w5-thread-settles-unread").await;
+    let draft = async |integration: &str, subject: &str| {
+        let ask = h.raise(email(json!({ "integration_id": integration, "subject": subject }))).await;
+        h.yes(&ask).await;
+        ask
+    };
+    let unread = draft("resend", "Unread").await;
+    let (beside, named, renamed) = (draft("resend", "Beside").await, draft("resend", "Named").await, draft("resend", "Named again").await);
+    let (escaped, gated) = (draft("emails", "Escaped").await, draft("emails", "Gated").await);
+    let actions = [h.action(&unread).await, h.action(&beside).await, h.action(&named).await, h.action(&renamed).await, h.action(&escaped).await, h.action(&gated).await];
+    let [own, beside, named, renamed, by_escape, gated] = actions;
+
+    let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    // No ask's title is a number.
+    assert_eq!(db.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", [unread.as_str()]).unwrap(), 1);
+    assert_eq!(db.execute("UPDATE r_ask SET body = replace(body, '\"oac_', '\"\\u006fac_') WHERE id = ?1", [escaped.as_str()]).unwrap(), 1);
+    let settled = async |action: &OutwardAction| {
+        let settled = h.send(h.agent(), "outward.record", json!({ "id": action.id, "status": "resolved", "summary": "Sent" })).await;
+        let id = action.id.clone();
+        (settled, h.hub.record.read(move |store| store.find::<OutwardAction>(id.as_str())).await.unwrap().unwrap())
+    };
+
+    let (told, after) = settled(&beside).await;
+    told.expect("its own tools sent it");
+    assert_eq!((after.status, after.summary.as_str()), (OutwardActionStatus::Resolved, "Sent"));
+    for (action, why) in [(&by_escape, "escaped"), (&gated, "beside an ask that cannot be read")] {
+        let (told, after) = settled(action).await;
+        assert!(matches!(told, Err(Rejected::NotAllowed { .. })), "{why}: {told:?}");
+        assert_eq!(after, *action, "{why}");
+    }
+
+    // The one that cannot be read names another draft's action too now, however it
+    // writes it: that draft's own ask can be read, and says whose it is to settle.
+    let name = "UPDATE r_ask SET body = json_set(body, '$.note', ?2) WHERE id = ?1";
+    let escape = "UPDATE r_ask SET body = replace(body, '\"' || ?2, '\"\\u006f' || substr(?2, 2)) WHERE id = ?1";
+    for (action, writes) in [(&named, &[name][..]), (&renamed, &[name, escape][..])] {
+        for sql in writes {
+            assert_eq!(db.execute(sql, [unread.as_str(), action.id.as_str()]).unwrap(), 1);
+        }
+        let (told, after) = settled(action).await;
+        told.expect("its own tools sent it, as its own ask says");
+        assert_eq!((after.status, after.summary.as_str()), (OutwardActionStatus::Resolved, "Sent"));
+    }
+
+    // The action of its own draft no ask that can be read is stamped with.
+    for escaped in [false, true] {
+        if escaped {
+            assert_eq!(db.execute(escape, [unread.as_str(), own.id.as_str()]).unwrap(), 1);
+        }
+        let (told, after) = settled(&own).await;
+        assert!(told.is_err(), "it may be the hub's to send, escaped {escaped}: {told:?}");
+        assert_eq!(after, own);
     }
 }
 

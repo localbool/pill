@@ -29,15 +29,16 @@ use std::time::Duration;
 use common::*;
 use pill_hub::{Config, Hub, SystemClock};
 use pill_plugin::manifest::Package;
-use pill_proto::command::{ChannelReceived, ThreadText};
+use pill_proto::command::{ChannelReceived, ModelStateSet, ThreadText};
 use pill_proto::transcript::MessageFrom;
 use pill_proto::wire::{Applied, HubFrame, NodeFrame, ReadAttachment, StartTurn, Steer, ToolCallFrame, ToolResult, TurnMark, TurnOutcome};
-use pill_proto::{Actor, AttachmentMeta, ChannelAddress, Command, Envelope, PluginSource, ThreadId};
+use pill_proto::{Actor, AttachmentMeta, ChannelAddress, Command, Envelope, ModelState, PluginSource, ThreadId};
 use serde_json::{json, Value};
 
 const SECRET: &str = "a-webhook-secret";
 const LINE: &str = "My chat";
 const PATH: &str = "/hooks/My%20chat";
+const MODEL: &str = "a-model";
 const PLUGIN: &str = "dev.user.custom-chat";
 const KEY: &str = "the-key-this-node-was-given";
 const QUICK: Duration = Duration::from_secs(30);
@@ -178,6 +179,29 @@ impl Line {
         self.hub.record.apply(Envelope::new(key.as_str(), Actor::Hub, Command::HubChannelReceived(came))).await.unwrap_or_else(|why| panic!("{id} was refused: {why:?}"));
     }
 
+    /// The owner's assistant runs on a model no account of the hub's serves,
+    /// so its state is what the test says alone ([`Line::model_is`]).
+    async fn on_a_model(&mut self) {
+        self.client.done("model.add", json!({ "name": MODEL, "names": { "harnesses": [{ "harness": "a-harness", "name": MODEL }] } }));
+        self.model_is(ModelState::Up).await;
+        self.client.done("thread.handoff", json!({ "thread": self.home, "model": MODEL, "harness": "a-harness" }));
+    }
+
+    /// The model's state, as the hub finds it. A turn held after a limit is
+    /// not run again while its model is limited, however long its own wait
+    /// ([`held_by_its_model`]) is over, and is once the model is up: so what
+    /// a test sends in between always finds the turn held.
+    async fn model_is(&mut self, state: ModelState) {
+        self.said += 1;
+        let set = Command::HubModelState(ModelStateSet { model: MODEL.into(), state });
+        self.hub.record.apply(Envelope::new(format!("model-{}", self.said), Actor::Hub, set)).await.unwrap_or_else(|why| panic!("the model's state was refused: {why:?}"));
+    }
+
+    /// Its model is at a limit that outlasts any test.
+    async fn model_limited(&mut self) {
+        self.model_is(ModelState::Limited { until: Some(now_ms() + 3_600_000) }).await;
+    }
+
     /// The hub stops and starts again on the same data, and the node with
     /// `live` turns comes back to it.
     async fn restart(self, live: &[ThreadId]) -> Line {
@@ -200,6 +224,13 @@ impl Line {
         let node = Some(welcome(&hub, &node_id, live, &["durable_steer"]).await);
         Line { scratch, config, hub, client, node, node_id, owner, home, data, said }
     }
+}
+
+/// A held turn's own wait is short: how long it is held is its model's
+/// state alone ([`Line::model_is`]).
+fn held_by_its_model(config: &mut Config) {
+    config.retry_ms = 300;
+    config.retry_least_ms = 300;
 }
 
 async fn welcome(hub: &Hub, node_id: &str, live: Option<&[ThreadId]>, features: &[&str]) -> StandIn {
@@ -552,19 +583,13 @@ async fn a_contacts_answer_on_the_owners_assistant_never_takes_his_turns_channel
 /// it, with where it came from and its photo.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_owner_line_steer_held_by_a_limit_runs_right_after_the_turn_run_again() {
-    let mut line = Line::open(
-        "steer-held",
-        |config| {
-            config.retry_ms = 3_000;
-            config.retry_least_ms = 3_000;
-        },
-        &["durable_steer"],
-    )
-    .await;
+    let mut line = Line::open("steer-held", held_by_its_model, &["durable_steer"]).await;
     let home = line.home.clone();
+    line.on_a_model().await;
     line.says("@owner", "m1", "Plan my day", Vec::new()).await;
     let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
     begun(line.node(), &home, &first, 1).await;
+    line.model_limited().await;
     let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 2, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 2)).await;
@@ -577,6 +602,7 @@ async fn an_owner_line_steer_held_by_a_limit_runs_right_after_the_turn_run_again
     // Then something he writes in the app, queued.
     line.client.done("thread.send", json!({ "thread": home, "text": "From the app" }));
 
+    line.model_is(ModelState::Up).await;
     let again = turn_for(line.node(), Some(&home), "the turn, run again").await;
     assert!(again.message.text.contains("Plan my day") && !again.message.text.contains("dentist"), "run again with his own message: {}", again.message.text);
     // His own words run again, so they still say his line.
@@ -811,14 +837,14 @@ async fn a_contacts_turn_run_again_after_writing_says_no_line_and_her_next_messa
     let mut line = Line::open(
         "steer-held-contact-read",
         |config| {
-            config.retry_ms = 3_000;
-            config.retry_least_ms = 3_000;
+            held_by_its_model(config);
             config.retry_text = "Carry on, capacity is back.".into();
         },
         &["durable_steer"],
     )
     .await;
     let home = line.home.clone();
+    line.on_a_model().await;
     line.client.done("thread.send", json!({ "thread": home, "text": "Find a time with Dana" }));
     let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
     assert_eq!((first.message.via.as_deref(), first.message.in_app), (None, true), "typed in the app");
@@ -837,6 +863,7 @@ async fn a_contacts_turn_run_again_after_writing_says_no_line_and_her_next_messa
     writes_to_dana(&mut line, &home, 2).await;
     line.node().send(&NodeFrame::Entry(text_piece(&home, 4, 4, false, "Checking the calendar"))).await;
     line.node().until("the words, acknowledged", |frame| acked(frame, &home, 4)).await;
+    line.model_limited().await;
     let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 5, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 5)).await;
@@ -846,6 +873,7 @@ async fn a_contacts_turn_run_again_after_writing_says_no_line_and_her_next_messa
     line.says("@dana", "d2", "Or Friday", Vec::new()).await;
     no_steer(line.node(), &home, Duration::from_millis(500)).await;
 
+    line.model_is(ModelState::Up).await;
     let again = turn_for(line.node(), Some(&home), "the turn, run again").await;
     assert!(again.message.text.starts_with("Carry on, capacity is back.") && !again.message.text.contains("Or Friday"), "the hub's words alone: {}", again.message.text);
     assert_eq!((again.message.via.as_deref(), again.message.in_app), (None, false), "the hub's words say no line");
@@ -1000,20 +1028,14 @@ fn staged_ids(turn: &StartTurn) -> Vec<String> {
 /// its node, never the words alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_file_steer_held_by_a_limit_goes_with_the_turn_run_again() {
-    let mut line = Line::open(
-        "steer-held-file",
-        |config| {
-            config.retry_ms = 3_000;
-            config.retry_least_ms = 3_000;
-        },
-        &["durable_steer"],
-    )
-    .await;
+    let mut line = Line::open("steer-held-file", held_by_its_model, &["durable_steer"]).await;
     let home = line.home.clone();
+    line.on_a_model().await;
     let file = uploaded(&mut line.client);
     line.says("@owner", "m1", "Plan my day", Vec::new()).await;
     let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
     begun(line.node(), &home, &first, 1).await;
+    line.model_limited().await;
     let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 2, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 2)).await;
@@ -1024,6 +1046,7 @@ async fn a_members_file_steer_held_by_a_limit_goes_with_the_turn_run_again() {
     line.client.done("thread.send_attached", json!({ "thread": home, "text": format!("And this [[pill:att:{file}:shot.png]]"), "steer": true }));
     no_steer(line.node(), &home, Duration::from_millis(500)).await;
 
+    line.model_is(ModelState::Up).await;
     let again = turn_for(line.node(), Some(&home), "the turn, run again").await;
     // Its harness never read his message: run again with it, and with his
     // words and file.

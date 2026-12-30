@@ -1814,7 +1814,7 @@ export function Composer(props: {
     insertRef: (kind, id, title) => void (!editing() && field?.insertChip(refChip(kind, id, title ?? id))),
     openModelPicker: () => {
       // Only a picker drawn now: one gone with the composer's row (a thread whose roles are still read) opens nothing.
-      if (!openPicker || !box?.querySelector(".comp-r")) return false;
+      if (!openPicker || !box?.querySelector(".comp-r")?.getClientRects().length) return false;
       pickerBySlash = true;
       if (openPicker()) return true;
       pickerBySlash = false;
@@ -3945,11 +3945,14 @@ export function Composer(props: {
                 reachingIncomplete={threadReach().incomplete}
                 where={where()}
                 opener={(open) => (openPicker = open)}
-                // Opened by `/model`: once it closes, the words have the focus again, the caret where it was.
-                onClose={() => {
-                  if (!pickerBySlash) return;
+                // With its chip stepped out of a narrow row: over the whole shape, what is queued and attached with it.
+                stand={() => [...(box?.parentElement?.children ?? [])].find((el): el is HTMLElement => el.matches(".qs,.brc,.acs,.cmp-up,.cmp-ed,form") && el.getClientRects().length > 0)}
+                // Opened by `/model`: once it closes, the words have the focus again, the caret where it was. So they do when
+                // its chip stepped out under it, never the microphone beside it: not where that brings a keyboard up.
+                onClose={(away) => {
+                  const words = pickerBySlash || (away && !touchOnly());
                   pickerBySlash = false;
-                  requestAnimationFrame(() => field?.focus(true));
+                  if (words) requestAnimationFrame(() => field?.focus(true));
                 }}
               />
               <Show when={dictated() && !voiceOn() && !browsingNow()}>

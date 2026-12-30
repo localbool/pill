@@ -543,7 +543,7 @@ test("redline decisions: Decide writes the disposition; a moved clause offers on
   await flush(20);
   h.pick("cl_03");
   h.menuPick = "accepted";
-  h.act("Decide \u25be");
+  h.act("Decide");
   await flush(20);
   let w = h.patches().at(-1);
   assert.equal(w.input.id, "cl_03");
@@ -552,12 +552,19 @@ test("redline decisions: Decide writes the disposition; a moved clause offers on
   h.pick("cl_09");
   const acts = h.doc.querySelectorAll(".u-insp-acts")[0];
   assert.deepEqual(acts.elements.map((b) => b.textContent.trim()), ["Discuss", "Match"]);
-  assert.equal(h.btn("Decide \u25be"), null, "no Decide anywhere for an unmatched clause");
+  assert.equal(h.btn("Decide"), null, "no Decide anywhere for an unmatched clause");
   h.act("Match");
   await flush(20);
   w = h.patches().at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(w.input.cells)), { missing: false, matched: "Sch. 3 \u00b62" });
-  assert.ok(h.btn("Decide \u25be"), "Decide once matched");
+  assert.ok(h.btn("Decide"), "Decide once matched");
+});
+
+test("redline decisions: Decide's chevron is drawn, never typed", () => {
+  const html = read("redline_decisions", "index.html");
+  assert.doesNotMatch(html, /\\u25be|\u25be/i);
+  assert.equal(html.match(/button\("Decide", "quiet rd-car", /g)?.length, 2, "the inspector's and the phone's foot");
+  assert.match(html, /\.rd-car::after \{ content: ""; [^}]*border: solid currentColor;/);
 });
 
 test("invariant 9: a passing tasks failure keeps the live tasks drawn and is retried after 1 s; a reset, unbound slot clears them", async () => {
@@ -656,7 +663,7 @@ test("a preview's edits stay with the member, apart from the live View's History
   await flush(20);
   h.pick("cl_03");
   h.menuPick = "rejected";
-  h.act("Decide \u25be");
+  h.act("Decide");
   await flush(20);
   assert.deepEqual(Object.keys(h.stored), ["legal_redline_decisions_v1_preview@member"]);
   assert.ok(h.stored["legal_redline_decisions_v1_preview@member"].length <= 48 * 1024);

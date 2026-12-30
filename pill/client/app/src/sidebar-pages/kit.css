@@ -35,7 +35,7 @@
 }
 html[data-mode="light"] {
   --u-ground: #F4F4F1; --u-panel: #E7E7E2; --u-step: #DCDCD6; --u-rule: #D6D6D0;
-  --u-text: #121311; --u-text-2: #5A5C54; --u-fault: #B81528; --u-ok: #22894B;
+  --u-text: #121311; --u-text-2: #5A5C54; --u-fault: #B81528; --u-ok: #1A6B3A;
   --u-focus: #121311; --u-select: rgba(18, 19, 17, 0.18);
   --_ctl: var(--u-ground); --_lit: color-mix(in srgb, var(--u-text) 4%, var(--u-step)); --_cut: var(--u-step); --_cut-hov: 9%;
   --_over: var(--u-step); --_over-fault: var(--u-fault);

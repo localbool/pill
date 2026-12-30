@@ -87,16 +87,19 @@ mkdist "$tmp/routed" "$BOOT" '<link rel="manifest" href="/site.webmanifest">'
 printf '{"name":"Pill"}\n' >"$tmp/routed/site.webmanifest"
 # A lazy screen chunk, met as the built app meets one: Vite's preload wrapper
 # (a failed import dispatched as a cancelable vite:preloadError, rethrown
-# unless cancelled), main.tsx's handler (the page reloaded once, silently;
-# another within a minute left alone) and App.tsx's preload loop (every
-# failure swallowed).
+# unless cancelled), main.tsx's handler (never cancelled; the page's own
+# /healthz asked, and the page reloaded once, silently, if it answers; another
+# within a minute left alone) and App.tsx's preload loop (every failure
+# swallowed). Unlike main.tsx's, it reloads for a chunk that threw too, so the
+# gate has a silent reload to catch.
 LAZY='const preload = (load) => load().catch((err) => {
   const e = new Event("vite:preloadError", { cancelable: true }); e.payload = err; dispatchEvent(e);
   if (!e.defaultPrevented) throw err;
 });
-addEventListener("vite:preloadError", (e) => {
+addEventListener("vite:preloadError", async () => {
   if (Date.now() - Number(sessionStorage.getItem("pill.chunk-reload") ?? 0) < 60000) return;
-  sessionStorage.setItem("pill.chunk-reload", String(Date.now())); e.preventDefault(); location.reload();
+  if (!(await fetch("/healthz", { cache: "no-store" }).then((r) => r.ok, () => false))) return;
+  sessionStorage.setItem("pill.chunk-reload", String(Date.now())); location.reload();
 });
 await preload(() => import("/assets/Board-Abc123.js")).catch(() => undefined);'
 mkdist "$tmp/lazy" "$BOOT

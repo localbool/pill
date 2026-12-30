@@ -67,7 +67,8 @@
 //! - **Blocked value prefixes** ([`check_blocked_arg_prefixes`]): a caller's
 //!   word, or a value inside it, may not start with one the manifest names
 //!   (SeqKit's `|` and `http://`), for a program that reads a file name as
-//!   a command or an address wherever it opens one.
+//!   a command or an address wherever it opens one. A level may have more
+//!   (`runtime.tier_blocked_arg_prefixes`).
 //! - **Blocked substrings** ([`check_blocked_arg_substrings`]): a caller's
 //!   word may not hold one the manifest names anywhere (Stripe's `${`), for
 //!   a program that expands a value mid-word.
@@ -75,6 +76,13 @@
 //!   a value a caller passes to a flag the manifest names may not end in its
 //!   suffix (Pandoc's `-t ./wlua`, a custom Lua writer without the dot), for
 //!   a program that picks what to run from how a flag's value ends.
+//! - **Blocked flag value substrings** ([`check_blocked_flag_value_substrings`]):
+//!   a value a caller passes to a flag the manifest names may not hold one of
+//!   its substrings (a `/` in the Azure CLI's `ad user show --id`), for a
+//!   program that writes the value into an address as typed.
+//! - **Flag value hosts** ([`check_flag_value_hosts`]): an address a caller
+//!   passes to a flag the manifest names is at one of its hosts (`keyvault
+//!   secret show --id`), for a program that sends the sign-in there.
 //! - **Dotted flags** ([`check_blocked_dotted_flags`]): with
 //!   `runtime.block_dotted_flags`, no caller word may be a dotted flag
 //!   (`--sandbox.x=1`, `-s.x`, `-sandbox.x`), which a CLI whose parser
@@ -89,6 +97,13 @@
 //!   folds names, and `--L` is `-L`. One shared rule
 //!   ([`pill_proto::integrations_exec::normalized_blocked_flag`]) held by
 //!   the runner, the hub and the node alike, proxied runs included.
+//! - **Older `argparse` clusters** ([`check_blocked_flags`]): with
+//!   `runtime.argparse_clusters`, a one-letter blocked flag is matched in a
+//!   caller's single-dash word after `=` too (`-m=b` passes `-b`), as
+//!   CPython before 3.11.9 and 3.12.0 to 3.12.2 `argparse` reads a flag
+//!   that takes no value. One shared rule
+//!   ([`pill_proto::integrations_exec::argparse_blocked_flag`]) held by the
+//!   runner, the hub and the node alike, proxied runs included.
 //! - **Setup steps are the host's own** ([`exec_setup_step`]): the words a
 //!   manifest declares for the owner's setup on the hosting machine
 //!   (`extension_pair`'s `pair_args`, `pair_replace_args`, `revoke_args`,
@@ -148,7 +163,10 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use pill_proto::integrations_exec::{blocked_arg_prefix, blocked_arg_substring, blocked_flag_value_suffix, dotted_flag, interpreter_family, is_flag_word, passes_flag, passes_normalized_flag, starts_with_flag};
+use pill_proto::integrations_exec::{
+    blocked_arg_prefix, blocked_arg_substring, blocked_flag_value_substring, blocked_flag_value_suffix, dotted_flag, flag_value_off_hosts, interpreter_family, is_flag_word, passes_argparse_cluster_flag, passes_flag, passes_normalized_flag, starts_with_flag,
+    BlockedFlagValueSubstringRule, FlagValueHostRule,
+};
 
 use crate::installer::check_component;
 use crate::integration::{check_env_override, env_name, is_dangerous_env, is_interpreter, is_shell, pins_script, program_base, reverse_dns, BlockedFlag, CapabilityTier, IntegrationManifest, ProfileIsolationStrategy, RuntimeMode};
@@ -194,7 +212,10 @@ pub enum RunnerError {
     /// real subcommand (the refusal says to put flags after it).
     Blocked { prefix: Vec<String>, leading_flag: bool },
     /// The caller's arguments pass a flag the manifest blocks.
-    BlockedFlag { subcommand: Option<Vec<String>>, flag: String },
+    /// `argparse_tail`: passed only in a single-dash word's tail after `=`
+    /// (`runtime.argparse_clusters`), so it is said with how to pass a
+    /// value instead ([`pill_proto::integrations_exec::argparse_blocked_flag_reason`]).
+    BlockedFlag { subcommand: Option<Vec<String>>, flag: String, argparse_tail: bool },
     /// A caller's word, or a value inside it, starts with a prefix the
     /// manifest blocks (`runtime.blocked_arg_prefixes`). The word itself is
     /// never kept: it may be a command line.
@@ -209,6 +230,14 @@ pub enum RunnerError {
     /// The rule's delimiters and whether the value was attached to a short
     /// flag in its word are, so it is said as the hub and the node say it.
     BlockedFlagValueSuffix { flag: String, suffix: String, strip_after: Vec<String>, attached_short: bool },
+    /// A value the caller passes to a flag (or, for a rule that names none,
+    /// any word) holds a substring the manifest blocks for it
+    /// (`runtime.blocked_flag_value_substrings`). The value is never kept.
+    BlockedFlagValueSubstring { rule: BlockedFlagValueSubstringRule, substring: String },
+    /// An address the caller passes to a flag is at none of the hosts the
+    /// manifest names for it (`runtime.flag_value_hosts`). The value is never
+    /// kept: an address may hold a key.
+    FlagValueOffHosts { rule: FlagValueHostRule },
     /// A caller's word is a dotted flag (`--sandbox.x=1`) and the manifest
     /// refuses them (`runtime.block_dotted_flags`). The word itself is
     /// never kept: its value may be a secret.
@@ -237,14 +266,20 @@ impl fmt::Display for RunnerError {
         match self {
             Self::InvalidProfile(why) => write!(f, "invalid profile: {why}"),
             Self::Blocked { prefix, leading_flag } => f.write_str(&pill_proto::integrations_exec::blocked_subcommand_reason(prefix, "this integration", *leading_flag)),
-            Self::BlockedFlag { subcommand: None, flag } => write!(f, "the flag `{flag}` is blocked for this integration"),
-            Self::BlockedFlag { subcommand: Some(prefix), flag } => write!(f, "the flag `{flag}` is blocked for `{}` in this integration", prefix.join(" ")),
+            Self::BlockedFlag { subcommand, flag, argparse_tail: true } => {
+                let rule = pill_proto::integrations_exec::BlockedFlagRule { subcommand: subcommand.clone(), flag: flag.clone() };
+                f.write_str(&pill_proto::integrations_exec::argparse_blocked_flag_reason(&rule, "this integration"))
+            }
+            Self::BlockedFlag { subcommand: None, flag, .. } => write!(f, "the flag `{flag}` is blocked for this integration"),
+            Self::BlockedFlag { subcommand: Some(prefix), flag, .. } => write!(f, "the flag `{flag}` is blocked for `{}` in this integration", prefix.join(" ")),
             Self::BlockedArgPrefix { prefix } => f.write_str(&pill_proto::integrations_exec::blocked_arg_prefix_reason(prefix, "This integration")),
             Self::BlockedArgSubstring { substring } => f.write_str(&pill_proto::integrations_exec::blocked_arg_substring_reason(substring, "This integration")),
             Self::BlockedFlagValueSuffix { flag, suffix, strip_after, attached_short } => {
                 let rule = pill_proto::integrations_exec::BlockedFlagValueSuffixRule { flag: flag.clone(), suffix: suffix.clone(), strip_after: strip_after.clone() };
                 f.write_str(&pill_proto::integrations_exec::blocked_flag_value_suffix_reason(&rule, *attached_short, "This integration"))
             }
+            Self::BlockedFlagValueSubstring { rule, substring } => f.write_str(&pill_proto::integrations_exec::blocked_flag_value_substring_reason(rule, substring, "This integration")),
+            Self::FlagValueOffHosts { rule } => f.write_str(&pill_proto::integrations_exec::flag_value_off_hosts_reason(rule, "This integration")),
             Self::BlockedDottedFlag => f.write_str(&pill_proto::integrations_exec::dotted_flag_reason("This integration")),
             Self::ShellRefused(program) => write!(f, "{program:?} is a shell or launcher: integrations run their own program, argv only"),
             Self::InterpreterRefused(program) => write!(f, "{program:?} is an interpreter and the manifest pins no script for it"),
@@ -656,6 +691,45 @@ pub fn blocked_flag_in<'a>(blocked: &'a [BlockedFlag], fixed: &[String], manifes
     })
 }
 
+/// The first of `blocked` a caller's single-dash word in `fixed ++
+/// manifest_args ++ caller` passes in its tail after `=`, as CPython before
+/// 3.11.9 and 3.12.0 to 3.12.2 `argparse` reads it
+/// ([`pill_proto::integrations_exec::passes_argparse_cluster_flag`], the
+/// hub's and the node's own rule: `-m=b` passes `-b`), scoped to a
+/// subcommand exactly as [`blocked_flag_in`] scopes it. For
+/// `runtime.argparse_clusters`. Only the caller's words are read; `--`
+/// hides nothing.
+pub fn argparse_blocked_flag_in<'a>(blocked: &'a [BlockedFlag], fixed: &[String], manifest_args: &[String], caller: &[String]) -> Option<&'a BlockedFlag> {
+    if blocked.is_empty() {
+        return None;
+    }
+    let flags: Vec<&str> = caller.iter().map(String::as_str).filter(|token| is_flag_word(token)).collect();
+    if flags.is_empty() {
+        return None;
+    }
+    blocked.iter().find(|entry| {
+        let scoped = match &entry.subcommand {
+            None => true,
+            Some(prefix) => pill_proto::integrations_exec::matches_subcommand_prefix(prefix, fixed, manifest_args, caller),
+        };
+        scoped && flags.iter().any(|token| passes_argparse_cluster_flag(token, &entry.flag))
+    })
+}
+
+/// [`blocked_flag_in`], and with `runtime.argparse_clusters`
+/// [`argparse_blocked_flag_in`] after it: what a caller's flag words pass
+/// by a blocked flag's own name, as the manifest says its CLI reads them,
+/// and whether only the latter found it (said with how to pass a value).
+fn exact_blocked_flag_in<'a>(manifest: &IntegrationManifest, blocked: &'a [BlockedFlag], fixed: &[String], manifest_args: &[String], caller: &[String]) -> Option<(&'a BlockedFlag, bool)> {
+    if let Some(entry) = blocked_flag_in(blocked, fixed, manifest_args, caller) {
+        return Some((entry, false));
+    }
+    if manifest.runtime.argparse_clusters() {
+        return argparse_blocked_flag_in(blocked, fixed, manifest_args, caller).map(|entry| (entry, true));
+    }
+    None
+}
+
 /// The first of `blocked` that `argv` (caller words only) passes, if any.
 pub fn blocked_flag<'a>(blocked: &'a [BlockedFlag], argv: &[String]) -> Option<&'a BlockedFlag> {
     blocked_flag_in(blocked, &[], &[], argv)
@@ -679,7 +753,11 @@ pub fn blocked_flag<'a>(blocked: &'a [BlockedFlag], argv: &[String]) -> Option<&
 /// longer flags by their whole name before `=`, any ASCII case, or by that
 /// name cut at its first line terminator (`--sandbox\u{2028}x`, which a
 /// `yargs` CLI reads as `--sandbox`; a multi-line value such as
-/// `--body=a\nb` is never read).
+/// `--body=a\nb` is never read). With `runtime.argparse_clusters`, a
+/// one-letter flag is also found in a single-dash word's tail after `=`
+/// (`-m=b` passes `-b`, `-m=ox` passes `-o`), as CPython before 3.11.9
+/// and 3.12.0 to 3.12.2 `argparse` reads a flag that takes no value
+/// ([`argparse_blocked_flag_in`]).
 ///
 /// `--` hides no flag: every caller word starting with `-` (other than
 /// `-` and `--` themselves) is read as a flag, before or after a `--`. A
@@ -726,14 +804,14 @@ fn blocked_flags_where(manifest: &IntegrationManifest, argv: &[String], keep: im
     let args = &manifest.runtime.args;
     let pinned = pinned_len(is_interpreter(manifest.runtime.command()), args);
     let rules: Vec<BlockedFlag> = manifest.caller_blocked_flags().into_iter().filter(|entry| keep(entry)).collect();
-    match blocked_flag_in(&rules, &args[..pinned], &args[pinned..], argv) {
-        Some(entry) => Err(blocked_flag_error(entry)),
+    match exact_blocked_flag_in(manifest, &rules, &args[..pinned], &args[pinned..], argv) {
+        Some((entry, argparse_tail)) => Err(blocked_flag_error(entry, argparse_tail)),
         None => Ok(()),
     }
 }
 
-fn blocked_flag_error(entry: &BlockedFlag) -> RunnerError {
-    RunnerError::BlockedFlag { subcommand: entry.subcommand.clone(), flag: entry.flag.clone() }
+fn blocked_flag_error(entry: &BlockedFlag, argparse_tail: bool) -> RunnerError {
+    RunnerError::BlockedFlag { subcommand: entry.subcommand.clone(), flag: entry.flag.clone(), argparse_tail }
 }
 
 /// Refuses `argv` (the caller's arguments, after `runtime.args`) when one
@@ -760,8 +838,22 @@ fn blocked_flag_error(entry: &BlockedFlag) -> RunnerError {
 ///
 /// Not seen: a file name the program reads out of a file's contents
 /// (SeqKit's `--infile-list`). Block such a flag with `blocked_flags`.
+///
+/// Levels: only the prefixes that hold at every level, as for
+/// [`check_blocked_flags`]. A level's own (`tier_blocked_arg_prefixes`) are
+/// [`check_blocked_arg_prefixes_for_tier`]'s.
 pub fn check_blocked_arg_prefixes(manifest: &IntegrationManifest, argv: &[String]) -> Result<(), RunnerError> {
-    match blocked_arg_prefix(&manifest.runtime.blocked_arg_prefixes, argv) {
+    arg_prefixes_pass(&manifest.runtime.blocked_arg_prefixes, argv)
+}
+
+/// [`check_blocked_arg_prefixes`] for a caller at `tier`: the prefixes of
+/// every level and those `tier_blocked_arg_prefixes` names for it.
+pub fn check_blocked_arg_prefixes_for_tier(manifest: &IntegrationManifest, tier: CapabilityTier, argv: &[String]) -> Result<(), RunnerError> {
+    arg_prefixes_pass(&manifest.runtime.arg_prefixes_blocked_at(Some(tier)), argv)
+}
+
+fn arg_prefixes_pass(prefixes: &[String], argv: &[String]) -> Result<(), RunnerError> {
+    match blocked_arg_prefix(prefixes, argv) {
         Some((prefix, _)) => Err(RunnerError::BlockedArgPrefix { prefix: prefix.clone() }),
         None => Ok(()),
     }
@@ -804,6 +896,51 @@ pub fn check_blocked_flag_value_suffixes(manifest: &IntegrationManifest, argv: &
     let rules: Vec<_> = manifest.runtime.blocked_flag_value_suffixes.iter().map(crate::integration::BlockedFlagValueSuffix::rule).collect();
     match blocked_flag_value_suffix(&rules, argv) {
         Some(hit) => Err(RunnerError::BlockedFlagValueSuffix { flag: hit.rule.flag.clone(), suffix: hit.rule.suffix.clone(), strip_after: hit.rule.strip_after.clone(), attached_short: hit.attached_short }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `argv` (the caller's arguments, after `runtime.args`) when a
+/// value it passes to a flag in the manifest's
+/// `blocked_flag_value_substrings` holds one of that entry's substrings, any
+/// ASCII case; for an entry with no `flag`, when any word does.
+///
+/// For a program that writes a flag's value into an address as typed: the
+/// Azure CLI's `ad user show --id ../applications/<id>` reads another object
+/// ([`pill_proto::integrations_exec::blocked_flag_value_substring`], the
+/// hub's and the node's own rule, says how a value is found). `tier` is the
+/// caller's level: an entry holds at its own and below, and with none known
+/// every entry holds.
+pub fn check_blocked_flag_value_substrings(manifest: &IntegrationManifest, tier: Option<CapabilityTier>, argv: &[String]) -> Result<(), RunnerError> {
+    let args = &manifest.runtime.args;
+    let pinned = pinned_len(is_interpreter(manifest.runtime.command()), args);
+    flag_values_hold_nothing_blocked(manifest, tier, &args[..pinned], &args[pinned..], argv)
+}
+
+fn flag_values_hold_nothing_blocked(manifest: &IntegrationManifest, tier: Option<CapabilityTier>, fixed: &[String], after: &[String], argv: &[String]) -> Result<(), RunnerError> {
+    match blocked_flag_value_substring(&manifest.runtime.flag_value_substrings_blocked_at(tier), fixed, after, argv) {
+        Some((rule, substring)) => Err(RunnerError::BlockedFlagValueSubstring { rule: rule.clone(), substring: substring.to_owned() }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `argv` (the caller's arguments, after `runtime.args`) when it
+/// passes a flag in the manifest's `flag_value_hosts` a value that is no
+/// address at one of that entry's hosts.
+///
+/// For a program that sends the sign-in to the address a flag names (the
+/// Azure CLI's `keyvault secret show --id`). One rule with the hub and the
+/// node ([`pill_proto::integrations_exec::flag_value_off_hosts`]); `tier` as
+/// for [`check_blocked_flag_value_substrings`].
+pub fn check_flag_value_hosts(manifest: &IntegrationManifest, tier: Option<CapabilityTier>, argv: &[String]) -> Result<(), RunnerError> {
+    let args = &manifest.runtime.args;
+    let pinned = pinned_len(is_interpreter(manifest.runtime.command()), args);
+    flag_values_on_their_hosts(manifest, tier, &args[..pinned], &args[pinned..], argv)
+}
+
+fn flag_values_on_their_hosts(manifest: &IntegrationManifest, tier: Option<CapabilityTier>, fixed: &[String], after: &[String], argv: &[String]) -> Result<(), RunnerError> {
+    match flag_value_off_hosts(&manifest.runtime.flag_value_hosts_at(tier), fixed, after, argv) {
+        Some(rule) => Err(RunnerError::FlagValueOffHosts { rule: rule.clone() }),
         None => Ok(()),
     }
 }
@@ -901,7 +1038,7 @@ pub fn check_blocked_flag_spellings(manifest: &IntegrationManifest, argv: &[Stri
     let pinned = pinned_len(is_interpreter(manifest.runtime.command()), args);
     let rules: Vec<BlockedFlag> = manifest.caller_blocked_flags().into_iter().filter(|entry| entry.tier.is_none()).collect();
     match normalized_blocked_flag_in(&rules, &args[..pinned], &args[pinned..], argv) {
-        Some(entry) => Err(blocked_flag_error(entry)),
+        Some(entry) => Err(blocked_flag_error(entry, false)),
         None => Ok(()),
     }
 }
@@ -1504,17 +1641,19 @@ async fn exec_checked(request: ExecRequest<'_>, caller: Caller) -> Result<ExecOu
         if let Some(prefix) = blocked_prefix_in(&manifest.runtime.blocked_subcommands, &fixed, &args[pinned..], request.argv) {
             return Err(RunnerError::Blocked { prefix: prefix.clone(), leading_flag: starts_with_flag(request.argv) });
         }
-        if let Some(entry) = blocked_flag_in(&caller_blocked, &fixed, &args[pinned..], request.argv) {
-            return Err(blocked_flag_error(entry));
+        if let Some((entry, argparse_tail)) = exact_blocked_flag_in(manifest, &caller_blocked, &fixed, &args[pinned..], request.argv) {
+            return Err(blocked_flag_error(entry, argparse_tail));
         }
         if manifest.runtime.normalize_blocked_flags() {
             if let Some(entry) = normalized_blocked_flag_in(&caller_blocked, &fixed, &args[pinned..], request.argv) {
-                return Err(blocked_flag_error(entry));
+                return Err(blocked_flag_error(entry, false));
             }
         }
-        check_blocked_arg_prefixes(manifest, request.argv)?;
+        arg_prefixes_pass(&manifest.runtime.arg_prefixes_blocked_at(None), request.argv)?;
         check_blocked_arg_substrings(manifest, request.argv)?;
         check_blocked_flag_value_suffixes(manifest, request.argv)?;
+        flag_values_hold_nothing_blocked(manifest, None, &fixed, &args[pinned..], request.argv)?;
+        flag_values_on_their_hosts(manifest, None, &fixed, &args[pinned..], request.argv)?;
         check_blocked_dotted_flags(manifest, request.argv)?;
     }
     let secret_values: Vec<&String> = request.secrets.values().filter(|value| value.len() >= MIN_SECRET_LEN).collect();
@@ -1594,17 +1733,19 @@ async fn exec_checked(request: ExecRequest<'_>, caller: Caller) -> Result<ExecOu
         if let Some(prefix) = blocked_prefix_in(&manifest.runtime.blocked_subcommands, &fixed, rest, request.argv) {
             return Err(RunnerError::Blocked { prefix: prefix.clone(), leading_flag: starts_with_flag(request.argv) });
         }
-        if let Some(entry) = blocked_flag_in(&caller_blocked, &fixed, rest, request.argv) {
-            return Err(blocked_flag_error(entry));
+        if let Some((entry, argparse_tail)) = exact_blocked_flag_in(manifest, &caller_blocked, &fixed, rest, request.argv) {
+            return Err(blocked_flag_error(entry, argparse_tail));
         }
         if manifest.runtime.normalize_blocked_flags() {
             if let Some(entry) = normalized_blocked_flag_in(&caller_blocked, &fixed, rest, request.argv) {
-                return Err(blocked_flag_error(entry));
+                return Err(blocked_flag_error(entry, false));
             }
         }
-        check_blocked_arg_prefixes(manifest, request.argv)?;
+        arg_prefixes_pass(&manifest.runtime.arg_prefixes_blocked_at(None), request.argv)?;
         check_blocked_arg_substrings(manifest, request.argv)?;
         check_blocked_flag_value_suffixes(manifest, request.argv)?;
+        flag_values_hold_nothing_blocked(manifest, None, &fixed, rest, request.argv)?;
+        flag_values_on_their_hosts(manifest, None, &fixed, rest, request.argv)?;
         check_blocked_dotted_flags(manifest, request.argv)?;
     }
     let program_dirs = program_dirs(program, &real);

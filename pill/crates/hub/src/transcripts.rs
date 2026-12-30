@@ -249,10 +249,11 @@ pub struct ThreadView {
     /// restarts. Kept on disk.
     pub handoff_swept: u64,
     /// Where its last turn was handed and taken: a machine, or a cloud
-    /// sandbox's link. The harness session there is the one that holds its
-    /// conversation, so a turn placed anywhere else is handed it whole
-    /// (Thread Mobility). Kept on disk; a row from before it reads as its
-    /// node ([`ThreadView::prev_host`]).
+    /// sandbox's link; or the link of the thread it helps, whose agent was
+    /// given leave to run it there since (`Runner::note_begun_on_link`). The
+    /// harness session there is the one that holds its conversation, so a turn
+    /// placed anywhere else is handed it whole (Thread Mobility). Kept on disk;
+    /// a row from before it reads as its node ([`ThreadView::prev_host`]).
     pub last_host: Option<Host>,
     /// The fresh session (or fresh start in place of a rotation) its last
     /// such frame was sent, as the hub kept it in memory
@@ -275,8 +276,9 @@ pub struct ThreadView {
     pub sent_to_vm: Option<Box<NodeId>>,
 }
 
-/// Where a thread's turn ran: on a machine, or in a cloud sandbox of its
-/// own, over that sandbox's link (a new sandbox has a new link).
+/// Where a thread's turn ran: on a machine, or in a cloud sandbox, its own or
+/// the one of the thread it helps, over that sandbox's link (a new sandbox has
+/// a new link).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Host {
     Node(NodeId),
@@ -596,6 +598,13 @@ impl ThreadView {
     /// Whether `id` (a node or a sandbox link) is what runs the thread.
     pub fn held_by(&self, id: &NodeId) -> bool {
         self.node.as_ref() == Some(id) || self.link.as_ref() == Some(id)
+    }
+
+    /// Whether it moved off its cloud sandbox: a machine holds it, or it last
+    /// ran on one and is on no sandbox's link. Its sandbox may be up still, for
+    /// a helper, a terminal or a transfer: that sandbox's link is not its.
+    pub fn moved_off_sandbox(&self) -> bool {
+        self.node.is_some() || (self.link.is_none() && matches!(self.last_host, Some(Host::Node(_))))
     }
 
     /// Where its last turn ran, as far as the hub knows: what it noted
@@ -2285,16 +2294,23 @@ fn scrub_input(input: &mut serde_json::Value, run: bool) -> bool {
 
 /// A call's own arguments without their words: the ids at their top kept
 /// ([`ACTION_IDS_KEPT`]); through a `tool_run` (`run`), the tool it ran
-/// (`name`, [`kept_run_name`]) too, and its run's arguments (under any of
+/// (`name`, or `tool` where that names it, [`pill_proto::tool_run::name_key_in`];
+/// [`kept_run_name`]) too, and its run's arguments (under any of
 /// [`pill_proto::tool_run::RUN_ARGS_KEYS`]) scrubbed so in turn, a `tool_run` again where it names one.
 /// Whether it changed.
 fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -> bool {
-    let ran = map.get("name").and_then(serde_json::Value::as_str).filter(|_| run).and_then(kept_run_name);
+    let named = pill_proto::tool_run::name_key_in(map);
+    let ran = map.get(named).and_then(serde_json::Value::as_str).filter(|_| run).and_then(kept_run_name);
     let inner_run = ran.as_deref() == Some(pill_proto::tool_run::TOOL_RUN);
     let mut changed = false;
     for (key, value) in map.iter_mut() {
-        if run && key == "name" && value.is_string() {
+        if run && key == named && value.is_string() {
             changed |= keep_name(value, ran.clone());
+            continue;
+        }
+        // A blank `name` beside the `tool` that names it says nothing, and
+        // stays so: scrubbed, it would be read as the name.
+        if run && key == "name" && value.is_string() {
             continue;
         }
         if ACTION_IDS_KEPT.contains(&key.as_str()) && value.is_string() {
@@ -3597,6 +3613,9 @@ impl Transcripts {
 
     /// Looks at a piece from `node` and says what becomes of it. A piece
     /// that is [`Taken::Next`] must then be handed to [`Transcripts::write`].
+    ///
+    /// The record is not asked where the thread lives: what a machine sends is
+    /// taken by [`Transcripts::take_claiming`], never this.
     pub fn take(&self, node: &NodeId, piece: &EntryFrame) -> Taken {
         self.take_from(node, piece, false)
     }
@@ -3607,6 +3626,10 @@ impl Transcripts {
     /// a piece of a thread the hub does not know, or that the link does not
     /// run, is [`Taken::Foreign`], with nothing kept of it. A node's piece
     /// of a thread whose transcript was dropped is [`Taken::Gone`].
+    ///
+    /// Lets `node` claim a thread noted nowhere, whatever the record says of
+    /// it: what a machine sends is taken by [`Transcripts::take_claiming`],
+    /// never this.
     pub fn take_from(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool) -> Taken {
         self.take_claiming(node, piece, sandbox_link, true)
     }
@@ -3615,7 +3638,8 @@ impl Transcripts {
     /// machine of a thread noted nowhere (`may_claim`: the record has it live
     /// on no other). Where it may not, its piece of one is
     /// [`Taken::Foreign`], as is one of a thread no piece may claim
-    /// ([`Transcripts::claimable`]).
+    /// ([`Transcripts::claimable`]). Of a thread the hub holds nothing of,
+    /// nothing is kept then either: its row is read as the record has it.
     pub fn take_claiming(&self, node: &NodeId, piece: &EntryFrame, sandbox_link: bool, may_claim: bool) -> Taken {
         let reclaims = self.reclaims();
         let counts = &self.inner.shared.counts;
@@ -3635,6 +3659,19 @@ impl Transcripts {
                 }
             }
         } else {
+            // Before anything is noted of it: an empty view would be laid over
+            // its row ([`ThreadView::laid_over`]), and hide where it lives.
+            if !threads.contains_key(&piece.thread) {
+                if !may_claim {
+                    counts.foreign.fetch_add(1, Ordering::Relaxed);
+                    return Taken::Foreign;
+                }
+                // Pieces are numbered from 1: this one claims nothing.
+                if piece.seq == 0 {
+                    counts.repeats.fetch_add(1, Ordering::Relaxed);
+                    return Taken::Repeat { have: 0 };
+                }
+            }
             let mem = threads.entry(piece.thread.clone()).or_default();
             // The sandbox link that runs it: taken as its own, never made
             // its node.
@@ -3925,6 +3962,42 @@ impl Transcripts {
         if self.inner.tx.send(Write::Meta { thread: thread.clone(), change, done: Some(done) }).is_ok() {
             let _ = wait.await;
         }
+    }
+
+    /// Notes `link` as what runs `thread`, as its sandbox is reached, unless
+    /// the thread moved off that sandbox ([`ThreadView::moved_off_sandbox`])
+    /// or another sandbox's link runs it, as a helper's its parent's does: one
+    /// that is to run there again is noted on it as its turn is placed.
+    /// `gone`: the link of a sandbox let go for good, which it may be on still
+    /// and `link` takes the place of. Looked at and noted under one hold of
+    /// `threads`, so a machine or a link it is placed on meanwhile is never
+    /// left with this one beside it, or in its place. Whether it was noted.
+    pub fn link_unless_moved_off(&self, thread: &ThreadId, link: &NodeId, gone: Option<&NodeId>) -> bool {
+        let mut threads = self.inner.shared.threads();
+        let elsewhere = |view: &ThreadView| view.moved_off_sandbox() || view.link.as_ref().is_some_and(|on| on != link && Some(on) != gone);
+        if self.inner.shared.is_forgotten(thread) || threads.get(thread).is_some_and(|mem| elsewhere(&mem.view)) {
+            return false;
+        }
+        Self::apply(&mut threads.entry(thread.clone()).or_default().view, &Meta::Link(Some(link.clone())));
+        true
+    }
+
+    /// Notes `link` as what runs `thread`, whose turn was handed over it as
+    /// `sent` ([`ThreadView::sent`]) before the hub restarted, wherever it
+    /// last ran: only while no machine holds it and nothing else was handed
+    /// since, looked at and noted as [`Transcripts::link_unless_moved_off`]
+    /// does. Never for a `sent` that names no turn. Whether it was noted.
+    pub fn link_as_handed(&self, thread: &ThreadId, link: &NodeId, sent: &str) -> bool {
+        if sent.is_empty() {
+            return false;
+        }
+        let mut threads = self.inner.shared.threads();
+        if self.inner.shared.is_forgotten(thread) {
+            return false;
+        }
+        let Some(mem) = threads.get_mut(thread).filter(|mem| mem.view.node.is_none() && mem.view.sent == sent) else { return false };
+        Self::apply(&mut mem.view, &Meta::Link(Some(link.clone())));
+        true
     }
 
     /// Applies `change` to what is held in memory of `thread`, checked
@@ -11861,6 +11934,54 @@ mod tests {
         assert_eq!(Host::from_text(""), None);
     }
 
+    /// A thread that last ran on a machine is noted on its sandbox's link for
+    /// a turn handed there alone: never while a machine holds it, nor once
+    /// another turn was handed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_link_is_noted_for_a_turn_handed_over_it_never_beside_a_machine() {
+        let dir = scratch("link-as-handed");
+        let mut ids = IdGen::new();
+        let (a, link): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let (thread, unknown): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &a);
+        store.set(&thread, Meta::Node(a.clone()));
+        store.set(&thread, Meta::LastHost(Host::Node(a.clone())));
+        store.set(&thread, Meta::Sent("m-1".into()));
+        let noted = || store.view(&thread).unwrap().link;
+        assert!(!store.link_as_handed(&thread, &link, "m-1") && !store.link_unless_moved_off(&thread, &link, None));
+        assert_eq!(noted(), None, "the machine's");
+        store.set(&thread, Meta::NoNode);
+        assert!(!store.link_as_handed(&thread, &link, "m-0") && !store.link_unless_moved_off(&thread, &link, None));
+        assert_eq!(noted(), None, "another turn's");
+        assert!(store.link_as_handed(&thread, &link, "m-1"));
+        assert_eq!(noted(), Some(link.clone()));
+        assert!(!store.link_as_handed(&unknown, &link, "m-1"));
+        assert!(store.view(&unknown).is_none(), "nothing is kept of one the hub knows nothing of");
+        store.set(&thread, Meta::Link(None));
+        store.set(&thread, Meta::Sent(String::new()));
+        assert!(!store.link_as_handed(&thread, &link, ""));
+        assert_eq!(noted(), None, "nothing was handed");
+    }
+
+    /// A sandbox reached never takes a thread another sandbox's link runs,
+    /// but one is made in place of one let go for good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_link_is_noted_in_place_of_one_gone_for_good_never_of_anothers() {
+        let dir = scratch("link-in-place");
+        let mut ids = IdGen::new();
+        let (a, parents, own, other): (NodeId, NodeId, NodeId, NodeId) = (ids.id(1), ids.id(1), ids.id(1), ids.id(1));
+        let thread: ThreadId = ids.id(1);
+        let (store, _out, _marks) = store(&dir, &a);
+        let noted = || store.view(&thread).unwrap().link;
+        assert!(store.link_unless_moved_off(&thread, &parents, None), "on none yet");
+        assert!(store.link_unless_moved_off(&thread, &parents, None), "its own again");
+        assert!(!store.link_unless_moved_off(&thread, &own, None));
+        assert!(!store.link_unless_moved_off(&thread, &own, Some(&other)), "placed on another since that one was found gone");
+        assert_eq!(noted(), Some(parents.clone()));
+        assert!(store.link_unless_moved_off(&thread, &own, Some(&parents)));
+        assert_eq!(noted(), Some(own));
+    }
+
     /// A piece still being written as its thread leaves the machine never
     /// puts the thread back there, in memory or on disk, whether it is
     /// written before the hub notes it gone or after; nor does a piece claim
@@ -11892,7 +12013,9 @@ mod tests {
             for seq in [1, 2] {
                 assert_eq!(store.take_claiming(&a, &text(&elsewhere, seq, seq, false, "mine"), false, false), Taken::Foreign);
             }
-            assert_eq!(store.view(&elsewhere).and_then(|view| view.node), None);
+            assert!(store.view(&elsewhere).is_none(), "nothing is kept of it, so its row is read as the record has it");
+            assert_eq!(store.take_claiming(&a, &text(&elsewhere, 0, 0, false, "mine"), false, true), Taken::Repeat { have: 0 });
+            assert!(store.view(&elsewhere).is_none(), "nor of a piece numbered before the first");
             let first = text(&elsewhere, 1, 1, false, "mine");
             assert_eq!(store.take_claiming(&a, &first, false, true), Taken::Next, "one that may is made its machine");
             assert_eq!(store.view(&elsewhere).unwrap().node, Some(a.clone()));
@@ -17921,6 +18044,12 @@ mod tests {
                 (j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": text } }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": kept } })),
                 (j!({ "name": "tool_run", "input": j!({ "name": "integration_exec", "args": text }).to_string() }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "args": kept } })),
                 (j!({ "name": "integration_exec", "input": "{\"integration\": zephyrine" }), j!({ "name": "integration_exec", "input": r })),
+                // Its tool named by `tool` (Hill-Climb Wave 11B), a blank
+                // `name` beside it let be, at either level; beside a `name`,
+                // `tool` is words as any other field's.
+                (j!({ "tool": "integration_exec", "args": text }), j!({ "tool": "integration_exec", "args": kept })),
+                (j!({ "name": " ", "tool": "tool_run", "args": { "tool": "integration_exec", "args": text } }), j!({ "name": " ", "tool": "tool_run", "args": { "tool": "integration_exec", "args": kept } })),
+                (j!({ "name": "integration_exec", "tool": "zephyrine", "args": text }), j!({ "name": "integration_exec", "tool": r, "args": kept })),
             ] {
                 assert_eq!(scrubbed(j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": sent }), "integration_exec"), j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": wanted }));
             }

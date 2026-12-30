@@ -3207,8 +3207,8 @@ impl Worker {
     // ------------------------------------------------ integration triggers
 
     /// What each live integration trigger's place may do with its profile
-    /// now, read at once; none when the record could not be read (then
-    /// nothing changes this time).
+    /// now, read at once ([`trigger_uses_of`]); none when the record could
+    /// not be read (then nothing changes this time).
     async fn trigger_uses(&self, routines: &[pill_proto::Routine], rows: &Rows) -> Option<HashMap<RoutineId, Option<crate::integrations::RoutineUse>>> {
         let asked: Vec<(RoutineId, Scope, String, String)> = routines
             .iter()
@@ -3219,17 +3219,7 @@ impl Worker {
             return Some(HashMap::new());
         }
         let now = self.clock.now();
-        let read = self
-            .record
-            .read(move |store| {
-                let mut out = HashMap::new();
-                for (id, scope, integration, profile) in asked {
-                    out.insert(id, crate::integrations::routine_use(store, &scope, &integration, &profile, None, now)?);
-                }
-                Ok(out)
-            })
-            .await;
-        match read {
+        match self.record.read(move |store| trigger_uses_of(store, asked, now)).await {
             Ok(uses) => Some(uses),
             Err(err) => {
                 eprintln!("pill-hub: routines: integration triggers' access could not be read: {err}");
@@ -3336,12 +3326,7 @@ impl Worker {
         let (scope, now) = (routine.scope.clone(), self.clock.now());
         let (integration, profile) = (poll.integration_id.clone(), poll.profile_id.clone());
         let at = pill_proto::EffectiveRuntime::Node { node: gate_node.clone() };
-        let read = self.record.read(move |store| {
-            let Some(used) = crate::integrations::routine_use(store, &scope, &integration, &profile, Some(&at), now)? else { return Ok(None) };
-            let connection = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
-            let planned = crate::integrations::Planned::of(used.profile.as_ref(), connection.as_ref());
-            Ok(Some((used, planned)))
-        });
+        let read = self.record.read(move |store| poll_use(store, &scope, &integration, &profile, &at, now));
         let (used, planned) = match read.await {
             Ok(Some(found)) => found,
             Ok(None) => {
@@ -3758,6 +3743,38 @@ fn sync_digest(watches: &[RoutineWatchSpec]) -> String {
         hasher.update([1]);
     }
     hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the place of each routine `asked` (its scope, integration and
+/// profile) may do with that profile now. One whose integration's own rows do
+/// not read is given nothing, said in the hub's log: its trigger waits, as one
+/// not given does, and no other routine's does for it. Any other error is the
+/// whole's.
+fn trigger_uses_of(store: &pill_record::SqliteStore, asked: Vec<(RoutineId, Scope, String, String)>, now: Millis) -> Result<HashMap<RoutineId, Option<crate::integrations::RoutineUse>>, pill_record::StoreError> {
+    let mut out = HashMap::new();
+    for (id, scope, integration, profile) in asked {
+        let used = match crate::integrations::routine_use(store, &scope, &integration, &profile, None, now) {
+            Ok(used) => used,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: routines: {id}'s integration trigger does not run, as what the record holds of {integration} could not be read: {err}");
+                None
+            }
+            Err(err) => return Err(err),
+        };
+        out.insert(id, used);
+    }
+    Ok(out)
+}
+
+/// What a gate's integration call runs as, made from `at`, and what that is
+/// planned under: none where the routine's place is not given it. Read from
+/// that integration's rows alone: another's that does not read is no error,
+/// and its own is.
+fn poll_use(store: &pill_record::SqliteStore, scope: &Scope, integration: &str, profile: &str, at: &pill_proto::EffectiveRuntime, now: Millis) -> Result<Option<(crate::integrations::RoutineUse, crate::integrations::Planned)>, pill_record::StoreError> {
+    let Some(used) = crate::integrations::routine_use(store, scope, integration, profile, Some(at), now)? else { return Ok(None) };
+    let connection = store.integration_connection_of(integration)?;
+    let planned = crate::integrations::Planned::of(used.profile.as_ref(), connection.as_ref());
+    Ok(Some((used, planned)))
 }
 
 #[cfg(test)]
@@ -5134,5 +5151,53 @@ mod tests {
         assert_eq!(said(&frame(false, Some("its script cannot run here"), "")), (Some("its script cannot run here".into()), false, None), "never said twice");
         assert_eq!(said(&frame(false, None, "Killed\n")), (Some("Killed".into()), false, None), "a real signal keeps what it printed");
         assert_eq!(said(&frame(false, Some("  \n "), "Segmentation fault\n")), (Some("Segmentation fault".into()), false, None), "an empty error is no error");
+    }
+
+    /// Each routine's integration trigger is given what its place may use past
+    /// another's whose integration does not read: that one alone is given
+    /// nothing. A gate's call is planned past another integration's connection
+    /// too. A store that does not answer gives none of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routines_trigger_and_its_gates_call_are_read_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("trigger-uses-past", &["github", "wacli"]).await;
+        let mut made: HashMap<&str, RoutineId> = HashMap::new();
+        for (integration, trigger) in [("github", "prs.opened"), ("wacli", "messages.new")] {
+            let routine = serde_json::json!({
+                "scope": { "kind": "project", "project": w.project },
+                "name": integration,
+                "when": { "kind": "integration_trigger", "integration_id": integration, "profile_id": "work", "trigger_id": trigger },
+                "does": { "kind": "turn", "text": "Look." },
+            });
+            made.insert(integration, w.owner(&format!("routine-{integration}"), "routine.create", routine).await.parse().unwrap());
+        }
+        let hub = &w.hub;
+        let worker = Worker::new(hub.record.clone(), hub.nodes.clone(), hub.keys.clone(), hub.way.clock.clone(), hub.record.revision());
+        let (routines, rows) = worker.rows().await.unwrap();
+        // The profile each is given, by its integration.
+        let given = async || {
+            let uses = worker.trigger_uses(&routines, &rows).await?;
+            assert_eq!(uses.len(), 2, "each is answered for");
+            Some(["github", "wacli"].map(|of| uses[&made[of]].as_ref().map(|used| used.profile.as_ref().unwrap().slug.clone())))
+        };
+        let work = || Some("work".to_owned());
+        assert_eq!(given().await, Some([work(), work()]), "the premise");
+        let polls = async || {
+            let (scope, at) = (Scope::Project { project: w.project.clone() }, pill_proto::EffectiveRuntime::Node { node: w.node.clone() });
+            let now = hub.way.clock.now();
+            hub.record.read(move |store| Ok(poll_use(store, &scope, "github", "work", &at, now)?.map(|(used, planned)| planned == crate::integrations::Planned::Profile(used.profile.unwrap().id)))).await
+        };
+        assert_eq!(polls().await.unwrap(), Some(true), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
+            let (uses, poll) = w.spoiled(table, "wacli", async { (given().await, polls().await) }).await;
+            assert_eq!((uses, poll.unwrap()), (Some([work(), None]), Some(true)), "WhatsApp's {table}");
+            let (uses, poll) = w.spoiled(table, "github", async { (given().await, polls().await) }).await;
+            assert_eq!(uses, Some([None, work()]), "GitHub's {table}");
+            assert!(poll.is_err(), "its own {table}");
+            let (uses, poll) = w.without(table, async { (given().await, polls().await) }).await;
+            assert!(uses.is_none() && poll.is_err(), "no {table}: {uses:?}");
+            assert_eq!(given().await, Some([work(), work()]), "{table}: read again");
+        }
+        w.end().await;
     }
 }

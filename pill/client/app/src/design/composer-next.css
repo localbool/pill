@@ -107,8 +107,8 @@
 /* Dictation takes the row of controls over, never the words: what was typed stays in view above the wave. */
 .bd form.comp.comp-rec>.comp-w{pointer-events:none}
 .bd form.comp.comp-rec>.comp-bar>.vcb{flex:1 1 auto;min-width:0}
-.bd .app.phn .comp>.comp-t>.vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}
-@media (pointer:coarse) and (min-height:501px){.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}}
+.bd .app.phn .comp>.comp-t>.vcb>.ib.tn.vcb-done{--u-clear:4px;border:4px solid transparent;background-clip:padding-box}
+@media (pointer:coarse) and (min-height:501px){.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done{--u-clear:4px;border:4px solid transparent;background-clip:padding-box}}
 
 /* ------------------------------------------------------------ C2: what goes with the words is part of the same shape */
 /* The queue, a brief, an edit's line, a message still sending and the comments and references: the composer's own top,
@@ -197,19 +197,31 @@
 @media (pointer:coarse){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{width:auto;padding-inline:10px 14px;border-inline:0;border-radius:18px/22px}}
 /* As far from Queue, and from the row's end, as each button with a clear edge of its own is. */
 @media (pointer:coarse) and (min-height:501px){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{margin-inline:4px}}
-/* Under a finger the @ button steps out for Queue and Steer. A phone's Steer is its word, as Queue beside it is, with no
-   arrow; and where it runs waits while there are words to steer or queue (the model stays: one picked for the next turn
-   is what Queue sends to). Where a model's chip shares a row too narrow for both, Steer is its arrow. */
-.bd form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.tools>.comp-at{display:none}
+/* While a turn runs, Stop is never under a chip: what stands beside it says what gives way, and the pane says how much
+   room there is, never the window (shell/viewport.ts `PANE_TOKENS`). */
+.bd form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])),:has(>.comp-bar>.sendc>.snd:not(.snd-w)))>.comp-bar>.tools>.comp-at,
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp.comp-run:has(>.comp-bar>.comp-r>.u-mp-place>.u-mp-place-b)>.comp-bar>.tools>.comp-at{display:none}
+/* A narrow pane's Steer is its word, as Queue beside it is, with no arrow. Narrower, beside a model's chip, its arrow; with
+   that chip gone too (under 360), its word again. */
 .bd .phn form.comp>.comp-bar>.sendc>.ib.tn.snd-st{width:auto;margin-inline:4px;padding-inline:14px;border-inline:0;border-radius:18px/22px}
-.bd .phn form.comp>.comp-bar>.sendc>.snd-st>.ic{display:none}
-@media (max-width:389px){
-  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{position:relative;width:44px;margin-inline:0;padding:0;border-inline:4px solid transparent;border-radius:999px}
-  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.ic{display:block}
-  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-}
-.bd .phn form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.comp-r>.u-mp-place{display:none}
-@media (max-width:359px){.bd .phn form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.comp-r{display:none}}
+.bd .app.r27>.th[data-pw~="le499.98"]>.cmp>form.comp>.comp-bar>.sendc>.ib.tn.snd-st{padding-inline:14px}
+.bd .phn form.comp>.comp-bar>.sendc>.snd-st>.ic,.bd .app.r27>.th[data-pw~="le499.98"]>.cmp>form.comp>.comp-bar>.sendc>.snd-st>.ic{display:none}
+.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{position:relative;width:32px;margin-inline:0;padding:0;border-radius:999px}
+.bd .app.r27.phn>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{width:44px;border-inline:4px solid transparent}
+@media (pointer:coarse){.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{width:44px;border-inline:4px solid transparent}}
+.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.ic{display:block}
+.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+/* Where it runs waits while there are words or a reference to send: on a phone, beside a model in a pane as narrow as
+   one, and alone in a narrower one. The model stays: one picked for the next turn is what Queue sends to. Beside Send it
+   waits on the narrowest, and a little before that with its count. At the least there are the buttons alone. The chips step
+   out, never the row they are in: an open picker is drawn there too, and stands on the composer (kit/ModelPicker.tsx
+   `useStand`). */
+.bd .phn form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>.u-mp-place,
+.bd .app.r27>.th[data-pw~="le479.98"]>.cmp>form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>.u-mp-chip~.u-mp-place,
+.bd .app.r27>.th[data-pw~="le389.98"]>.cmp>form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>.u-mp-place,
+.bd .app.r27>.th[data-pw~="le389.98"]>.cmp>form.comp.comp-run:has(>.comp-bar>.sendc>.snd:not(.snd-w))>.comp-bar>.comp-r>.u-mp-place:has(>.u-mp-place-b),
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp.comp-run:has(>.comp-bar>.sendc>.snd:not(.snd-w))>.comp-bar>.comp-r>.u-mp-place,
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>:is(.u-mp-chip,.vcd-pill,.exl-chip){display:none}
 
 /* ------------------------------------------------------------ C6: editing a queued message says so */
 .bd .app.r27 .cmp-editing>.qs{display:none}
@@ -305,12 +317,11 @@
 /* ------------------------------------------------------------ Windows' High Contrast */
 /* It draws a clear border in the control's own ink: the 4px one a finger's targets keep stood as a thick ring. Opted out, it
    stays clear (tablet-touch.css), and the fill is told by an edge inside it. What there is to do now (Send with words to
-   send, Stop with none, a recording's Done) is the system's selection, by its fill alone; one that cannot be pressed
-   (Stop, stopping) keeps its edge, in grey. Queue, Save and an edit's Cancel are the app's buttons, told so already
-   (forms.css). */
+   send, Stop with none) is the system's selection, by its fill alone; one that cannot be pressed (Stop, stopping) keeps
+   its edge, in grey. A recording's Done says its own, wherever it stands (dictation-wave.css). Queue, Save and an edit's
+   Cancel are the app's buttons, told so already (forms.css). */
 @media (forced-colors:active){
-  .bd form.comp>.comp-bar>.sendc>.ib.tn,.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done,.bd .app.r27 .cmp>.acs:not(.sent)>.ach:not(.is-editing){--step:ButtonFace;--control:ButtonFace;--text:ButtonText;--text-2:ButtonText;--button:Highlight;--on-button:HighlightText;--u-button:Highlight;--u-on-button:HighlightText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
-  .bd form.comp:has(.rte:not([data-empty]))>.comp-bar>.sendc>.ib.tn.snd:not(:disabled),.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.ib.tn.stp:not(:disabled),.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done:not(:disabled){box-shadow:none}
-  .bd .app form.comp.comp>.comp-bar.comp-bar>.sendc>.ib.tn:disabled,.bd .app .comp.comp>.comp-t>.vcb.vcb>.ib.tn.vcb-done:disabled{--text:GrayText;--button:ButtonFace;--on-button:GrayText;--u-button:ButtonFace;--u-on-button:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
-  .bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done[data-swipe="armed"]{--vcb-tone:ButtonFace;--u-text-2:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .bd form.comp>.comp-bar>.sendc>.ib.tn,.bd .app.r27 .cmp>.acs:not(.sent)>.ach:not(.is-editing){--step:ButtonFace;--control:ButtonFace;--text:ButtonText;--text-2:ButtonText;--button:Highlight;--on-button:HighlightText;--u-button:Highlight;--u-on-button:HighlightText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .bd form.comp:has(.rte:not([data-empty]))>.comp-bar>.sendc>.ib.tn.snd:not(:disabled),.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.ib.tn.stp:not(:disabled){box-shadow:none}
+  .bd .app form.comp.comp>.comp-bar.comp-bar>.sendc>.ib.tn:disabled{--text:GrayText;--button:ButtonFace;--on-button:GrayText;--u-button:ButtonFace;--u-on-button:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
 }

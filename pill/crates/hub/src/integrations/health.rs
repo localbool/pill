@@ -70,7 +70,7 @@ use pill_proto::assistant::{A2aKind, A2aParty, A2aSend};
 use pill_proto::ask::{AnswerValue, Ask, AskState, PartSpec};
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, McpProbe};
 use pill_proto::{
-    Command, Compartment, Connection, ConnectionBackend, ConnectionId, ConnectionState, HubState, IntegrationAccessPolicy, IntegrationCheckedAt, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileChecked,
+    Command, Compartment, Connection, ConnectionBackend, ConnectionId, ConnectionState, HubState, IntegrationCheckedAt, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileChecked,
     IntegrationProfileId, IntegrationProfileRow, Millis, ProfileAuthState, Project, ProjectState, Reach, RuleId, ThreadReach, Workspace, WORKSPACE_KEY,
 };
 use pill_record::{RecordStore, SqliteStore, StoreError};
@@ -821,6 +821,9 @@ async fn remote_check_within(way: &WayIn, entry: &Entry, row: &IntegrationProfil
     let Some(endpoint) = endpoints.into_iter().next() else { return Found::Unknown("it names no server".into()) };
     let Some(mcp) = way.mcp.get() else { return Found::Unknown("the hub is still starting".into()) };
     let keyed = auth.api_key.is_some();
+    // The check is a Read-only call whatever the profile's level: held to
+    // the Read-only ceiling, as the member's own test is.
+    let (read_only_tools, tier_tools) = crate::mcp_proxy::tier_lists(entry, pill_proto::CapabilityTier::ReadOnly);
     let plan = crate::mcp_proxy::RemotePlan {
         integration: entry.id.clone(),
         server_name: endpoint.name,
@@ -830,6 +833,8 @@ async fn remote_check_within(way: &WayIn, entry: &Entry, row: &IntegrationProfil
         tier: row.capability_tier,
         auth,
         tool_most: usize::MAX,
+        read_only_tools,
+        tier_tools,
     };
     // The member looks whether it is back: its token endpoint is asked, though
     // it is left alone for a while by everyone else.
@@ -1083,8 +1088,8 @@ pub fn profile_scope(store: &SqliteStore, row: &IntegrationProfileRow) -> Result
     if let Some(reach) = row.git_config.as_ref().and_then(|git| git.legacy_reach.as_ref()) {
         return reach_scope(store, reach);
     }
-    for policy in store.all::<IntegrationAccessPolicy>()? {
-        if policy.integration_id != row.integration_id || !(policy.all_profiles || policy.profiles.iter().any(|grant| grant.profile == row.id)) {
+    for policy in store.integration_policies_of(&row.integration_id)? {
+        if !(policy.all_profiles || policy.profiles.iter().any(|grant| grant.profile == row.id)) {
             continue;
         }
         match &policy.place {
@@ -2556,6 +2561,20 @@ mod tests {
         }
         w.checked(&home, Found::Ok).await;
         (home, client)
+    }
+
+    /// What a sign-in reaches is said past another integration's policy that
+    /// does not read; its own that does not is an error, never nothing given.
+    #[test]
+    fn what_a_profile_reaches_is_said_past_another_integrations_policy() {
+        use super::super::tests::Unread;
+        let w = Unread::new("health-scope-past", &["github", "docker"]);
+        let row = w.profiles("github").remove(0);
+        let scope = || profile_scope(&w.store, &row);
+        assert_eq!(scope().unwrap(), ["Ops"], "the premise");
+        w.spoiled(Unread::POLICIES, "docker", || assert_eq!(scope().unwrap(), ["Ops"], "another's"));
+        w.spoiled(Unread::POLICIES, "github", || assert!(scope().is_err(), "its own"));
+        w.refused_without(Unread::POLICIES, scope);
     }
 
     /// Scenario 1: a sign-in found ended by a check is told to the owner's

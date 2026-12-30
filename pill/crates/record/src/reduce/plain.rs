@@ -1252,9 +1252,13 @@ fn before(ctx: &Ctx, command: &Command) -> R<String> {
 }
 
 /// The sandbox provider an ask may describe to who raises it: any to the
-/// member (no `sight`), and to a thread one its work reaches. One it does
-/// not reach reads as one not there.
+/// member (no `sight`), and to a thread one its work reaches; none to a
+/// contact's conversation, as [`sandbox_provider_name`] names it none. One it
+/// is not told of reads as one not there.
 fn sandbox_provider_seen(ctx: &Ctx, provider: &SandboxProviderId, sight: Option<&Sight>) -> R<Option<SandboxProvider>> {
+    if sight.is_some_and(|mine| mine.contact) {
+        return Ok(None);
+    }
     let found = ctx.get::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| &p.id == provider));
     Ok(found.filter(|row| sight.is_none_or(|sight| pill_proto::targets::provider_covers(Some(&sight.reaching), row))))
 }
@@ -3387,6 +3391,10 @@ mod tests {
                     for by in [&asker.actor, &member, &Actor::Hub] {
                         ctx.actor = by.clone();
                         assert_eq!(said(ctx, Some(&sight))?, words(one, two), "{who}, sent by {by:?}");
+                        // An ask describes one only where it names it.
+                        for (provider, name) in [(&shared, one), (&theirs, two)] {
+                            assert_eq!(sandbox_provider_seen(ctx, provider, Some(&sight))?.is_some(), name != "a provider", "{who}, sent by {by:?}: {provider}");
+                        }
                     }
                 }
                 let nobody = Actor::Thread { thread: ThreadId::parse("thr_01JD0000000000000000000099").unwrap() };

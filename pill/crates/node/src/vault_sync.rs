@@ -210,6 +210,7 @@ pub async fn push(mut order: VaultSyncPush, registry: &ProviderRegistry) -> Vaul
         item: std::mem::take(&mut order.item),
         base_revision: order.base_revision.take(),
         changed: std::mem::take(&mut order.changed).into_iter().filter(|field| *field != pill_proto::vault::ItemField::Unknown).collect(),
+        urls_given: order.urls_given.take(),
         secrets,
         settings: std::mem::take(&mut order.settings),
     };
@@ -333,12 +334,14 @@ mod tests {
             item: item("e1", "Bank", password, &[]),
             base_revision: Some(base.into()),
             changed: vec![pill_proto::vault::ItemField::Password],
+            urls_given: Some(["0123456789abcdef".to_owned()].into()),
             salt: "abcd".into(),
             credential: None,
             settings: Default::default(),
         };
         let pushed = push(push_order(&base, "new-one"), &registry).await;
         assert!(matches!(pushed.result, Some(PushResult::Applied { .. })), "{pushed:?}");
+        assert_eq!(adapter.vault.lock().unwrap().push_urls_given, [push_order(&base, "").urls_given.clone()], "told as the order says");
         let stale = push(push_order(&base, "another"), &registry).await;
         match stale.result {
             Some(PushResult::Conflict { upstream }) => assert_eq!(upstream.password, "new-one"),
@@ -380,6 +383,7 @@ mod tests {
             item: item("", "Bank", PASSWORD, &[]),
             base_revision: None,
             changed: vec![pill_proto::vault::ItemField::Password],
+            urls_given: None,
             salt: "abcd".into(),
             credential: None,
             settings: Default::default(),
@@ -431,7 +435,7 @@ mod tests {
     async fn a_refusals_fixed_detail_is_said_and_its_words_never_are() {
         let (adapter, registry) = memory();
         adapter.vault.lock().unwrap().fail_with = Some(SyncError::Invalid("op_edit_unsafe_passkeys".into()));
-        let push_order = VaultSyncPush { id: "w1".into(), source: "vs_a".into(), provider: VaultProvider::KeePassXc, op: WritebackOp::Upsert, item: item("e1", "Bank", PASSWORD, &[]), base_revision: Some("r1".into()), changed: vec![pill_proto::vault::ItemField::Password], salt: "ab".into(), credential: None, settings: Default::default() };
+        let push_order = VaultSyncPush { id: "w1".into(), source: "vs_a".into(), provider: VaultProvider::KeePassXc, op: WritebackOp::Upsert, item: item("e1", "Bank", PASSWORD, &[]), base_revision: Some("r1".into()), changed: vec![pill_proto::vault::ItemField::Password], urls_given: None, salt: "ab".into(), credential: None, settings: Default::default() };
         let pushed = push(push_order, &registry).await;
         assert_eq!((pushed.ok, pushed.error.as_deref(), pushed.detail.as_deref()), (false, Some("invalid"), Some("op_edit_unsafe_passkeys")));
         adapter.vault.lock().unwrap().fail_with = Some(SyncError::Invalid("service_device_unsupported_on_macos".into()));

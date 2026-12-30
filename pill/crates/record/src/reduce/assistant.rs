@@ -5503,6 +5503,97 @@ enum Step {
     Parent(ThreadId),
 }
 
+/// What of a thread's own row tells whose it is, as [`Owners::step`] reads
+/// it: kept beside it, and changed with it.
+#[derive(serde::Deserialize)]
+struct ThreadTells {
+    #[serde(default)]
+    assistant: Option<AssistantSession>,
+    origin: ThreadOrigin,
+    #[serde(default)]
+    project: Option<ProjectId>,
+    #[serde(default)]
+    follows_assistant: Option<bool>,
+    #[serde(default)]
+    parent: Option<ThreadParent>,
+}
+
+impl ThreadTells {
+    /// The first of them [`Owners::step`] stops at, and what it says.
+    fn first(&self) -> (u8, Option<&str>, Option<&str>) {
+        let parent = self.parent.as_ref().map(|p| p.thread.as_str());
+        match (&self.assistant, &self.origin) {
+            (Some(tag), _) if tag.contact_tier == Tier::Owner => (0, None, None),
+            (Some(tag), _) => (1, Some(tag.contact_id.as_str()), None),
+            (None, ThreadOrigin::Channel { contact, .. }) => (1, Some(contact.as_str()), None),
+            _ if self.project.is_some() => (2, None, None),
+            _ if self.follows_assistant.is_some() => (3, None, None),
+            (None, ThreadOrigin::Routine { routine, .. }) => (4, Some(routine.as_str()), parent),
+            _ => (5, None, parent),
+        }
+    }
+}
+
+/// What of a routine's row tells whose its runs are ([`Owners::routine`]).
+#[derive(PartialEq, serde::Deserialize)]
+struct RoutineTells {
+    #[serde(default)]
+    assistant: Option<RoutineOwner>,
+    #[serde(default)]
+    proposed_in: Option<ThreadId>,
+}
+
+/// What of the workspace's row does: which thread is the owner's
+/// assistant's now.
+#[derive(PartialEq, serde::Deserialize)]
+struct WorkspaceTells {
+    #[serde(default)]
+    assistant_thread: Option<ThreadId>,
+}
+
+/// Whether writing `body` as the row `key` of `kind` tells whose a thread
+/// is otherwise than the row the record holds: the threads whose own row,
+/// or place as the owner's assistant thread, says it otherwise (a
+/// routine's: its key, which is no thread's). None: it tells the same, or
+/// is of a kind that tells nothing ([`Owners::whose`]). Every way a row is
+/// written goes through here (`Ctx::put`), so no command has to know that
+/// what it changes is one of these.
+///
+/// A row that did not read before is taken to have said otherwise.
+pub(crate) fn told_otherwise(conn: &rusqlite::Connection, kind: RowKind, key: &str, body: &str) -> R<Vec<String>> {
+    let sql = match kind {
+        RowKind::Thread => "SELECT body FROM r_thread WHERE id = ?1",
+        RowKind::Routine => "SELECT body FROM r_routine WHERE id = ?1",
+        RowKind::Workspace => "SELECT body FROM r_workspace WHERE id = ?1",
+        _ => return Ok(Vec::new()),
+    };
+    use rusqlite::OptionalExtension;
+    let was: Option<String> = conn.prepare_cached(sql)?.query_row([key], |row| row.get(0)).optional()?;
+    let Some(was) = was else { return Ok(Vec::new()) };
+    let same = match kind {
+        RowKind::Thread => {
+            let now: ThreadTells = serde_json::from_str(body)?;
+            serde_json::from_str::<ThreadTells>(&was).is_ok_and(|was| was.first() == now.first())
+        }
+        RowKind::Routine => {
+            let now: RoutineTells = serde_json::from_str(body)?;
+            serde_json::from_str::<RoutineTells>(&was).is_ok_and(|was| was == now)
+        }
+        _ => {
+            let now: WorkspaceTells = serde_json::from_str(body)?;
+            let was = serde_json::from_str::<WorkspaceTells>(&was).ok();
+            if was.as_ref() != Some(&now) {
+                let threads = [was.and_then(|w| w.assistant_thread), now.assistant_thread];
+                // The workspace's own key where it names neither.
+                let named: Vec<String> = threads.into_iter().flatten().map(|t| t.to_string()).collect();
+                return Ok(if named.is_empty() { vec![key.to_owned()] } else { named });
+            }
+            true
+        }
+    };
+    Ok(if same { Vec::new() } else { vec![key.to_owned()] })
+}
+
 /// What tells whose a thread is, read once: the owner's assistant thread
 /// now, and (for a scan of every thread) the threads its parents are read
 /// from first. A parent (or proposing thread) the scan does not hold is

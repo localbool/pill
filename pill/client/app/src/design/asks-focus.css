@@ -503,7 +503,12 @@
    cut at either side, never past the bar. 22px corners stay a full pill at one line and hold a wrapped label's. */
 .bd .akb-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;min-width:0;max-width:100%;margin:0}
 .bd .akb-acts>.btn{box-sizing:border-box;flex:0 1 auto;min-width:var(--u-tap);max-width:100%;height:auto;min-height:var(--u-tap);padding:6px 14px;border-radius:22px;line-height:1.35;text-align:center;white-space:normal;text-wrap:balance;overflow-wrap:anywhere;overflow:visible}
-.bd .akb-acts>.ask-err{flex-basis:100%;margin:0;text-align:center}
+/* Why an answer was not taken: its mark and its words on the bar's middle, as its buttons are, and over them, an ask's as
+   an access request's: the bar grows upward, so the button just pressed stays where it is. Words of more than one line
+   keep their own start edge, the mark on the first. */
+.bd :is(.akb,.akb-acts)>.ask-err{flex-basis:100%;justify-content:center;min-width:0;margin:0}
+.bd :is(.akb,.akb-acts)>.ask-err>span{min-width:0;overflow-wrap:anywhere}
+.bd .akb-acts>.ask-err{order:-1}
 /* Several questions' answers read back on one line of chips, whatever their number or length: the docked bar never grows
    over the questions it answers. A line that fits stands in the middle (auto margins, which are 0 once it overflows,
    so its first chip is always reached); a longer one scrolls sideways, and fades over 24px at an edge it can

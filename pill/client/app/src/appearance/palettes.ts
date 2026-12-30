@@ -3,7 +3,7 @@
 // hex is the wiki's, checked pair by pair (`appearance-palettes.test.mjs` runs its gates over this table): change one
 // there first. Pill Default is what `design/unified.css` says, to the letter: with it nothing is written over the page.
 
-import { autoFix, clampSurface, contrast, isHex, lineTint, mix, oklch, onFill, readable, resolveAccent } from "./color";
+import { autoFix, clampSurface, contrast, fixEither, isHex, lineTint, luminance, mix, oklch, onFill, readable, resolveAccent, toneOf } from "./color";
 import type { AccentFill, AnsiHues, AppearancePrefs, CustomTheme, CustomThemePalette, Hex, Palette, PaletteMode, Shade, SyntaxStyle } from "./types";
 import "../i18n/catalogs/en/fleet";
 import { t } from "../i18n/t";
@@ -37,7 +37,7 @@ const TABLE: readonly Preset[] = [
       ground: "#F4F4F1", panel: "#E7E7E2", float: "#DEDED9", line: "#D6D6D0", text: "#121311", text_muted: "#5A5C54", fault: "#C0182A", shade: "#121311", switch_mix: 20,
       key: "#33352F", string: "#285E37", number: "#2B5986", name: "#185D58", added: "#1A6B3A", deleted: "#B42D4B", modified: "#2B5986", renamed: "#7A6512",
       tint_added: null, tint_deleted: null,
-      ansi: null,
+      ansi: { red: "#C0182A", green: "#1A6B3A", yellow: "#7A6512", blue: "#1D5FC2", magenta: "#8E3AB8", cyan: "#0C6F78" },
     },
   },
   {
@@ -217,7 +217,7 @@ const TABLE: readonly Preset[] = [
       ground: "#FFFFFF", panel: "#F1F1EE", float: "#E7E7E2", line: "#DEDED9", text: "#121311", text_muted: "#5A5C54", fault: "#C0182A", shade: "#000000", switch_mix: 20,
       key: "#33352F", string: "#285E37", number: "#2B5986", name: "#185D58", added: "#1A6B3A", deleted: "#B42D4B", modified: "#2B5986", renamed: "#7A6512",
       tint_added: "#D0E5D5", tint_deleted: "#F5D8DA",
-      ansi: null,
+      ansi: { red: "#C0182A", green: "#1A6B3A", yellow: "#7A6512", blue: "#1D5FC2", magenta: "#8E3AB8", cyan: "#0C6F78" },
     },
   },
   {
@@ -281,14 +281,15 @@ export const ACCENTS: readonly Accent[] = [
 export function accentOn(accent: string | null | undefined, p: PaletteMode, shade: Shade): AccentFill | null {
   if (!accent) return null;
   const named = ACCENTS.find((a) => a.id === accent);
+  const tone = toneOf(p.ground, shade);
   const surfaces = [p.ground, p.panel, p.float];
   if (named) {
-    const { fill, on } = named[shade];
+    const { fill, on } = named[tone];
     // Every named fill clears 3:1 on the curated palettes; a member's own surfaces may stand anywhere.
     if (surfaces.every((s) => contrast(fill, s) >= 3)) return { fill, on, moved: false };
-    return resolveAccent(fill, shade, surfaces);
+    return resolveAccent(fill, tone, surfaces);
   }
-  return isHex(accent) ? resolveAccent(accent.toUpperCase(), shade, surfaces) : null;
+  return isHex(accent) ? resolveAccent(accent.toUpperCase(), tone, surfaces) : null;
 }
 
 // ------------------------------------------------------------------------------------------- a member's own theme
@@ -300,7 +301,7 @@ const hueIn = (c: Hex, from: number, to: number): boolean => {
 
 /** The Terminal's six hues of a theme that names none: its change colors, and its two code colors where they are the hue. */
 export function ansiOf(p: Pick<PaletteMode, "panel" | "key" | "name" | "added" | "deleted" | "modified" | "renamed">, shade: Shade): AnsiHues {
-  const read = (c: Hex): Hex => autoFix(c, shade, [[p.panel, 4.5]]) ?? c;
+  const read = (c: Hex): Hex => fixEither(c, toneOf(p.panel, shade), [[p.panel, 4.5]]) ?? c;
   return {
     red: read(p.deleted),
     green: read(p.added),
@@ -314,11 +315,11 @@ export function ansiOf(p: Pick<PaletteMode, "panel" | "key" | "name" | "added" |
 const up = (c: Hex | undefined): Hex | undefined => (isHex(c) ? c.toUpperCase() : undefined);
 
 /**
- * A step from `from` as Pill Default's own: lighter on Dark, deeper on Light, by at least `least` in contrast. What a
- * theme leaves out (`float`, `line`) is worked out from the surface under it.
+ * A step from `from` as Pill Default's own: lighter where `from` is dark, deeper where it is light, by at least `least` in
+ * contrast. What a theme leaves out (`float`, `line`) is worked out from the surface under it.
  */
 function stepFrom(from: Hex, shade: Shade, least: number): Hex {
-  const toward = shade === "dark" ? "#FFFFFF" : "#000000";
+  const toward = toneOf(from, shade) === "dark" ? "#FFFFFF" : "#000000";
   for (let i = 1; i <= 60; i++) {
     const x = mix(from, toward, i / 100);
     if (contrast(x, from) >= least) return x;
@@ -330,23 +331,25 @@ function stepFrom(from: Hex, shade: Shade, least: number): Hex {
  * One mode of a member's theme made whole. What it says is drawn as said, with one guard: `text` under 3:1 on the ground
  * or the panel is moved as it is drawn, lighter or deeper, until it reads on both (`readable`), so a theme can never
  * lock anyone out (what is kept is not changed). What it leaves out comes from the preset it was started from when that
- * still stands on its surfaces, else from its own colors.
+ * still stands on its surfaces, else from its own colors. That goes by the ground's own tone, never the mode's name: a
+ * dark ground in Light takes the preset's Dark colors, a Dark menu's steps and a shadow that is dark.
  */
 export function wholeCustom(c: CustomThemePalette, shade: Shade, base: Palette = PILL): PaletteMode {
-  const b = base[shade];
-  const ground = up(c.ground) ?? b.ground;
-  const panel = up(c.panel) ?? b.panel;
-  const control = up(c.control) ?? b.control;
+  const ground = up(c.ground) ?? base[shade].ground;
+  const panel = up(c.panel) ?? base[shade].panel;
+  const control = up(c.control) ?? base[shade].control;
+  const tone = toneOf(ground, shade);
+  const b = base[tone];
   // As a preset's, the float is the control's tone; where that is all but the page's or the panel's own, so a menu in it
   // would not be seen, a step past the panel.
   const float = up(c.float) ?? ([ground, panel].every((s) => contrast(control, s) >= 1.05) ? control : stepFrom(panel, shade, 1.08));
   const surfaces: Hex[] = [ground, panel, control, float];
-  const text = readable(up(c.text) ?? b.text, shade, [ground, panel], 3);
+  const text = readable(up(c.text) ?? b.text, tone, [ground, panel], 3);
   const muted = up(c.text_muted) ?? b.text_muted;
   const s = c.syntax ?? {};
   // A color the theme does not say: the preset's, moved until it reads here.
-  const code = (own: Hex | undefined, from: Hex): Hex => up(own) ?? autoFix(from, shade, [[panel, 4.5]]) ?? text;
-  const change = (own: Hex | undefined, from: Hex): Hex => up(own) ?? autoFix(from, shade, [[panel, 4.5], [ground, 4.5]]) ?? text;
+  const code = (own: Hex | undefined, from: Hex): Hex => up(own) ?? fixEither(from, tone, [[panel, 4.5]]) ?? text;
+  const change = (own: Hex | undefined, from: Hex): Hex => up(own) ?? fixEither(from, tone, [[panel, 4.5], [ground, 4.5]]) ?? text;
   const added = change(s.added, b.added);
   const deleted = change(s.deleted, b.deleted);
   const button = up(c.button) ?? text;
@@ -356,14 +359,16 @@ export function wholeCustom(c: CustomThemePalette, shade: Shade, base: Palette =
     control,
     control_g: panel,
     float,
-    float_step: shade === "dark" ? panel : ground,
-    line: up(c.line) ?? (shade === "dark" ? float : stepFrom(panel, shade, 1.17)),
+    // The menu's cursor: over a dark panel on a light page it is still the panel, as the page would glare in the menu.
+    float_step: tone === "dark" || toneOf(float, shade) === "dark" ? panel : ground,
+    line: up(c.line) ?? (tone === "dark" ? float : stepFrom(panel, shade, 1.17)),
     text,
     text_muted: muted,
     button,
     on_button: up(c.on_button) ?? (up(c.button) || contrast(ground, button) < 4.5 ? onFill(button) : ground),
-    fault: up(c.fault) ?? autoFix(b.fault, shade, surfaces.map((x) => [x, 4.5] as const)) ?? text,
-    shade: shade === "dark" ? mix(ground, "#000000", 0.6) : mix(text, "#000000", 0.6),
+    fault: up(c.fault) ?? fixEither(b.fault, tone, surfaces.map((x) => [x, 4.5] as const)) ?? text,
+    // What dims and what falls as a shadow is always dark: from the darker of the page and its text.
+    shade: mix(luminance(ground) <= luminance(text) ? ground : text, "#000000", 0.6),
     switch_mix: b.switch_mix,
     key: code(s.key, b.key),
     string: code(s.string, b.string),
@@ -443,26 +448,28 @@ export function contrastRows(p: PaletteMode, need = 4.5): ContrastRow[] {
  * A theme's mode with every pair readable (Fix all, and an import's adjusted colors): its surfaces held to where text can
  * read, then the changed lines' grounds, then every color that is written on them, each moved in lightness alone. Never
  * fails: text on a held surface always has a color that reads. A theme that reads as it is comes back as it is, so what
- * was fixed once is never moved again. `base` is the theme's own (`baseOf`), as the page works out from it what the theme
- * does not say.
+ * was fixed once is never moved again. It goes by the ground's own tone, as `wholeCustom` does: a dark ground in Light is
+ * held dark, never turned over. `base` is the theme's own (`baseOf`), as the page works out from it what the theme does
+ * not say.
  */
 export function autoFixContrast(c: CustomThemePalette, shade: Shade, base: Palette): CustomThemePalette {
   const need = 4.5;
   const whole = (x: CustomThemePalette): PaletteMode => wholeCustom(x, shade, base);
   const from = whole(c);
   if (contrastRows({ ...from, text: up(c.text) ?? from.text }).every((r) => r.least >= need)) return c;
-  const ground = clampSurface(from.ground, shade);
-  const panel = clampSurface(from.panel, shade);
-  const control = clampSurface(from.control, shade);
-  const float = clampSurface(from.float, shade);
+  const tone = toneOf(from.ground, shade);
+  const ground = clampSurface(from.ground, tone);
+  const panel = clampSurface(from.panel, tone);
+  const control = clampSurface(from.control, tone);
+  const float = clampSurface(from.float, tone);
   const surfaces = [ground, panel, control, float];
-  const end = shade === "dark" ? "#FFFFFF" : "#000000";
-  const to = (color: Hex, on: readonly Hex[]): Hex => autoFix(color, shade, on.map((bg) => [bg, need] as const)) ?? end;
+  const end = tone === "dark" ? "#FFFFFF" : "#000000";
+  const to = (color: Hex, on: readonly Hex[]): Hex => autoFix(color, tone, on.map((bg) => [bg, need] as const)) ?? end;
   const s = c.syntax ?? {};
   const change = (own: Hex | undefined, worked: Hex): Hex => to(up(own) ?? worked, [panel, ground]);
   const added = change(s.added, from.added);
   const deleted = change(s.deleted, from.deleted);
-  const tints = [lineTint(panel, added, shade), lineTint(panel, deleted, shade)];
+  const tints = [lineTint(panel, added, tone), lineTint(panel, deleted, tone)];
   const words = [...surfaces, ...tints];
   const code = (own: Hex | undefined, worked: Hex): Hex => to(up(own) ?? worked, [panel, ...tints]);
   const text = to(up(c.text) ?? from.text, words);

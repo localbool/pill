@@ -2265,3 +2265,257 @@ fn a_live_run_that_ends_in_test_never_counts_as_one_since() {
     let row = routine(&w, &id);
     assert_eq!((row.state, row.since_on), (RoutineState::Off, 0));
 }
+
+// ------------------------------- a pinned machine or place taken away
+
+/// What a machine, a place or a provider is called once it is taken away from
+/// the work it served: what no thread of that work may be told.
+const TAKEN: &str = "SECRET vault";
+
+/// A project with its Hive, a machine it may run on and that machine's place,
+/// a sandbox provider, and another open project and a sealed one to keep any
+/// of them for.
+struct Pinned {
+    w: World,
+    ops: ProjectId,
+    hive: ThreadId,
+    studio: NodeId,
+    place: PlaceId,
+    lab: SandboxProviderId,
+    other: ProjectId,
+    vault: ProjectId,
+}
+
+fn pinned() -> Pinned {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let (other, vault) = (w.project("Books"), w.project("Vault"));
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Client A".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: vault.clone(), compartment: Some(sealed) }));
+    let studio = pair(&mut w, "Studio", "a1");
+    let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).expect("a paired machine has a place").id;
+    said_by(&mut w, "sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": "/opt/lab", "name": "Lab", "fields": {} }));
+    let lab = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+    Pinned { w, ops, hive, studio, place, lab, other, vault }
+}
+
+fn said_by(w: &mut World, name: &str, args: serde_json::Value) {
+    w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap());
+}
+
+impl Pinned {
+    /// A routine whose `slot` is put on Studio, its place or the provider.
+    fn routine(&mut self, slot: &str) -> RoutineId {
+        let (node, place) = (RoutineRunsOn::Node { node: self.studio.clone() }, RoutineRunsOn::Place { place: self.place.clone() });
+        let on = |runs_on: RoutineRunsOn| RoutineDoes::Script { script: inline("make backup"), runs_on, timeout_ms: None, env_keys: vec![], env_secrets: Default::default(), on_error: None };
+        let mut a = create(in_project(&self.ops), "Backup", hourly(), turn("Back it up."), None);
+        match slot {
+            "script" => a.does = on(node),
+            "script at a place" => a.does = on(place),
+            "gate" => a.gate = Some(gate_on(node)),
+            "gate at a place" => a.gate = Some(gate_on(place)),
+            "watcher" => a.when = watch_on(node),
+            "watcher at a place" => a.when = watch_on(place),
+            "threads on it" => a.settings.target = Some(pill_proto::targets::ExecTarget::Node { node: self.studio.clone() }),
+            "threads in its VM" => a.settings.target = Some(pill_proto::targets::ExecTarget::Vm { node: self.studio.clone() }),
+            "threads at its place" => a.settings.place = Some(self.place.clone()),
+            "threads at the provider" => a.settings.target = Some(pill_proto::targets::ExecTarget::Sandbox { provider: self.lab.clone() }),
+            other => panic!("{other}"),
+        }
+        made(&self.w.ok(self.w.member(), Command::RoutineCreate(a)))
+    }
+
+    /// Studio, its place and the provider renamed [`TAKEN`], then kept for the
+    /// sealed project or the other open one, or Studio revoked or become a
+    /// provider's sandbox.
+    fn taken(&mut self, since: &str) {
+        let (studio, place, lab) = (self.studio.clone(), self.place.clone(), self.lab.clone());
+        said_by(&mut self.w, "node.rename", serde_json::json!({ "node": studio, "name": TAKEN }));
+        said_by(&mut self.w, "place.update", serde_json::json!({ "place": place, "name": TAKEN }));
+        said_by(&mut self.w, "sandbox_provider.update", serde_json::json!({ "provider": lab, "name": TAKEN }));
+        let keeper = match since {
+            "sealed" => self.vault.clone(),
+            "kept for others" => self.other.clone(),
+            "revoked" => return said_by(&mut self.w, "node.revoke", serde_json::json!({ "node": studio })),
+            "a sandbox" => {
+                let report = NodeReported { node: studio, os: "Ubuntu 24.04".into(), sandbox: Some(lab), capacity: None, threads_dir: None, home: None };
+                self.w.hub(Command::HubNodeReported(report)).unwrap();
+                return;
+            }
+            other => panic!("{other}"),
+        };
+        let reach = Reach { projects: ProjectReach::Only { projects: vec![keeper] }, ..Reach::nowhere() };
+        for target in [ReachTarget::Place { place }, ReachTarget::SandboxProvider { provider: lab }] {
+            self.w.ok(self.w.member(), Command::ReachSet(ReachSet { target, reach: Some(reach.clone()), force: true, inherit: false }));
+        }
+    }
+
+    /// Nothing a thread of the project reads of its routines says what was
+    /// taken away: their rows, runs, asks and notices, its threads and what
+    /// they are told, and `events`.
+    fn unnamed(&self, events: &[Event], at: &str) {
+        let store = &self.w.store;
+        let threads: Vec<Thread> = store.all::<Thread>().unwrap();
+        for (what, said) in [
+            ("routines", serde_json::to_string(&store.all::<Routine>().unwrap()).unwrap()),
+            ("runs", serde_json::to_string(&store.all::<Run>().unwrap()).unwrap()),
+            ("asks", serde_json::to_string(&store.all::<Ask>().unwrap()).unwrap()),
+            ("notices", serde_json::to_string(&store.all::<Notice>().unwrap()).unwrap()),
+            ("threads", serde_json::to_string(&threads).unwrap()),
+            ("events", serde_json::to_string(events).unwrap()),
+        ] {
+            assert!(!said.contains(TAKEN), "{at}: its {what} name it: {said}");
+        }
+    }
+}
+
+/// A run that cannot start where it is pinned fails at dispatch, and its log
+/// says so by no name: its script or gate on a machine or at a place, and its
+/// threads on a machine, in the Isolated VM on it, at a place or at a sandbox
+/// provider, each kept since for a sealed project or another open one,
+/// revoked, or a provider's sandbox now. Set off by the clock, the member or
+/// its Hive alike, and so in the ask that its failures raise. The member is
+/// told which it is on turning it on.
+#[test]
+fn a_run_refused_where_it_is_pinned_names_it_nowhere_a_thread_reads() {
+    let machine = ["sealed", "kept for others", "revoked", "a sandbox"].as_slice();
+    // A provider's sandbox keeps no place (`pairing::switch_off_places`).
+    let place = ["sealed", "kept for others", "revoked"].as_slice();
+    let reach = ["sealed", "kept for others"].as_slice();
+    let slots = [
+        ("script", machine),
+        ("gate", machine),
+        ("threads on it", machine),
+        ("threads in its VM", machine),
+        ("script at a place", place),
+        ("gate at a place", place),
+        ("threads at its place", reach),
+        ("threads at the provider", reach),
+    ];
+    for (slot, taken) in slots {
+        for since in taken {
+            for by in ["the clock", "the member", "its Hive"] {
+                let at = format!("its {slot}, {since}, by {by}");
+                let mut p = pinned();
+                let id = p.routine(slot);
+                p.taken(since);
+                let mut events = Vec::new();
+                for _ in 0..ROUTINE_FAILURES_ASK {
+                    p.w.pass(HOUR);
+                    let who = match by {
+                        "the clock" => {
+                            events.extend(p.w.tick());
+                            continue;
+                        }
+                        "the member" => p.w.member(),
+                        _ => World::agent(&p.hive),
+                    };
+                    let ran = p.w.ok(who, Command::RoutineRunNow(OnRoutine { routine: id.clone() }));
+                    assert!(matches!(ran.output, Output::Created { .. }), "{at}: {:?}", ran.output);
+                    events.extend(ran.events);
+                }
+                let run = last_run(&p.w, &id);
+                assert_eq!(run.result, Some(RunResult::Failed), "{at}: {run:?}");
+                let Some(RoutineRunOutcome::Error { stage: RoutineErrorStage::Dispatch, message }) = &run.outcome else { panic!("{at}: {run:?}") };
+                assert_eq!(run.error.as_ref(), Some(message), "{at}");
+                assert!(!message.contains(p.studio.as_str()) && !message.contains(p.lab.as_str()), "{at}: {message}");
+                let program = slot.split(' ').next().filter(|what| *what != "threads");
+                if let Some(what) = program {
+                    assert_eq!(message, &format!("its {what} may no longer run there: what it is pinned to is not there, or does not serve this routine's work"), "{at}");
+                }
+                assert_eq!(routine(&p.w, &id).state, RoutineState::Off, "{at}: off after so many failures");
+                assert!(!p.w.store.all::<Ask>().unwrap().is_empty(), "{at}: and asked about");
+                p.unnamed(&events, &at);
+                // A place is the member's to turn it on at though its machine
+                // went, as before: its own reach still serves the work.
+                if program.is_some() && !(slot.ends_with("place") && *since == "revoked") {
+                    let why = p.w.refused(p.w.member(), Command::RoutineTurnOn(OnRoutine { routine: id })).to_string();
+                    assert!(why.contains(TAKEN), "{at}: the member is not told: {why}");
+                }
+            }
+        }
+    }
+}
+
+/// What the hub says of a program that waited on its machine, or watched on
+/// it, is kept as said while the machine serves the routine's work, and by no
+/// name once it does not: the hub's words then name it. A script's own words,
+/// from a run it did have, are kept.
+#[test]
+fn what_the_hub_says_of_a_program_names_no_machine_taken_away() {
+    const PINNED_NOWHERE: &str = "what it is pinned to is not there, or does not serve this routine's work";
+    for since in [None, Some("sealed"), Some("kept for others"), Some("revoked"), Some("a sandbox")] {
+        // The hub's words, as `pill_hub::routines::place` has them.
+        let named = if since.is_some() { format!("{TAKEN} does not serve this routine's work") } else { "Studio is not connected".to_owned() };
+        let expected = |else_said: &str, said: &str| if since.is_some() { format!("{else_said}: {PINNED_NOWHERE}") } else { said.to_owned() };
+        for pinned_to in ["gate", "script", "watcher", "gate at a place", "script at a place", "watcher at a place"] {
+            let slot = pinned_to.split(' ').next().unwrap();
+            // A provider's sandbox keeps no place.
+            if pinned_to != slot && since == Some("a sandbox") {
+                continue;
+            }
+            let at = format!("its {pinned_to}, {since:?}");
+            let mut p = pinned();
+            let id = p.routine(pinned_to);
+            if slot != "watcher" {
+                p.w.pass(HOUR);
+                p.w.tick();
+                assert!(routine(&p.w, &id).running.is_some_and(|open| open.stage.is_some()), "{at}: the premise: it waits on the hub");
+            }
+            if let Some(since) = since {
+                p.taken(since);
+            }
+            let mut events = Vec::new();
+            match slot {
+                "gate" => {
+                    let said = format!("its gate may not run there: {named}");
+                    events.extend(gate_says(&mut p.w, &id, GateEvaluation::Error { message: said.clone() }).events);
+                    assert_eq!(last_run(&p.w, &id).error, Some(expected("its gate may no longer run there", &said)), "{at}");
+                }
+                "script" => {
+                    let said = format!("its script may not run there: {named}");
+                    events.extend(script_says(&mut p.w, &id, None, None, Some(&said)).events);
+                    assert_eq!(last_run(&p.w, &id).error, Some(expected("its script may no longer run there", &said)), "{at}");
+                }
+                _ => {
+                    let status = |p: &Pinned| routine(&p.w, &id).watch.unwrap().status;
+                    let refused = p.w.hub(Command::HubRoutineTriggerEvent(RoutineTriggerEvent {
+                        routine: id.clone(),
+                        event: "watch.line".into(),
+                        payload: Some("ERROR".into()),
+                        cause: None,
+                        origin_is_routine: false,
+                        channel: None,
+                        labels: Vec::new(),
+                        state: None,
+                        actor_kind: None,
+                    }));
+                    match since {
+                        Some(_) => assert_eq!(refused.unwrap_err(), Rejected::Conflict { reason: format!("its watcher no longer runs where it may: {PINNED_NOWHERE}") }, "{at}"),
+                        None => assert!(refused.is_ok(), "{at}: {refused:?}"),
+                    }
+                    events.extend(watch_says(&mut p.w, &id, RoutineWatchReport::Waiting { node: Some(p.studio.clone()), reason: named.clone() }).events);
+                    let RoutineWatchStatus::Waiting { reason, .. } = status(&p) else { panic!("{at}: {:?}", status(&p)) };
+                    assert_eq!(reason, expected("its watcher can never run where it is pinned", &named), "{at}");
+                    let said = format!("its watcher can never run where it is pinned: {named}");
+                    events.extend(watch_says(&mut p.w, &id, RoutineWatchReport::Failed { node: p.studio.clone(), error: said.clone(), parked: true }).events);
+                    let RoutineWatchStatus::Crashed { last_error, .. } = status(&p) else { panic!("{at}: {:?}", status(&p)) };
+                    assert_eq!(last_error, expected("its watcher can never run where it is pinned", &said), "{at}");
+                    assert!(!p.w.store.all::<Ask>().unwrap().is_empty(), "{at}: asked about");
+                }
+            }
+            p.unnamed(&events, &at);
+        }
+        // A script that ran says its own.
+        let mut p = pinned();
+        let id = p.routine("script");
+        p.w.pass(HOUR);
+        p.w.tick();
+        if let Some(since) = since {
+            p.taken(since);
+        }
+        script_says(&mut p.w, &id, Some(2), None, Some("no space left"));
+        assert_eq!(last_run(&p.w, &id).error.as_deref(), Some("its script exited with code 2: no space left"), "{since:?}");
+    }
+}

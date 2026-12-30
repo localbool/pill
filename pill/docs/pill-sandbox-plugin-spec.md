@@ -62,6 +62,11 @@ paired yet, the command line adds one too:
 }
 ```
 
+`name` (here and in `pill-plugin.json`) is plain text on one line: no
+control character, line or paragraph separator, or invisible format character,
+and at least one character that shows (joiners and variation selectors are
+fine inside a name, never the whole of it).
+
 Declare only what the provider really reports. pill shows nothing for a
 field set to false: no empty columns and no placeholders.
 
@@ -1008,6 +1013,8 @@ added. It checks that:
 4. Errors are JSON on stdout, never a bare stack trace.
 5. No secret value appears in stdout or stderr, including from `describe`,
    even though it is given none.
+6. `name`, as `describe` gives it, is one a provider may have: plain text on
+   one line, with at least one character that shows.
 
 It gives the plugin its secret as the hub does: `PILL_SANDBOX_CREDENTIAL`
 from the shell when set, else made from the variables the plugin declares

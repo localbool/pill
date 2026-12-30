@@ -68,7 +68,7 @@ const REVOKED: &str = "the machine set there is revoked";
 /// names, so no work is told of one, as `remote::told_of` has it. For what is
 /// said on the hub's behalf, which may itself be told of any
 /// (`remote::told_of`): a start it refuses is told to the project's Hive and
-/// kept on the task.
+/// kept on the task; one a routine's run refuses, on the run.
 fn untold(ctx: &Ctx, target: &ExecTarget, work: &Reaching) -> R<Option<&'static str>> {
     let Some(node) = target.node() else { return Ok(None) };
     let Some(row) = ctx.get::<Node>(node.as_str())? else { return Ok(None) };
@@ -83,25 +83,132 @@ fn untold(ctx: &Ctx, target: &ExecTarget, work: &Reaching) -> R<Option<&'static 
     Ok((!reaches(false) && !(target.isolated() && reaches(true))).then_some(NONE_REACHED))
 }
 
+/// Said in place of a sandbox provider, by whoever is told why work cannot
+/// run where it is set to, when that work may not be told of the provider:
+/// the same of one that is not there, so neither is told from the other.
+const NO_PROVIDER_REACHED: &str = "no such sandbox provider reaches this work: add one, or set who may use it, in Places first";
+
+/// Whether what is refused is kept where any thread of the work reads it: a
+/// start of the hub's (told to the project's Hive, kept on the task), and a
+/// routine's run (kept on the run).
+fn kept_for_work(ctx: &Ctx) -> bool {
+    matches!(ctx.actor, Actor::Hub | Actor::Routine { .. })
+}
+
+/// The first sandbox provider `target` names that is not there or does not
+/// cover `reader`'s work (none: a reader told of no provider), in the order
+/// it names them. The two are never told apart, so nor is what comes after.
+fn provider_unseen<'t>(ctx: &Ctx, target: &'t ExecTarget, reader: Option<&Reaching>) -> R<Option<&'t SandboxProviderId>> {
+    let named = match target {
+        ExecTarget::Sandbox { provider } => std::slice::from_ref(provider),
+        ExecTarget::SandboxChain { providers } => providers.as_slice(),
+        _ => return Ok(None),
+    };
+    let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+    let seen = |id: &SandboxProviderId| reader.is_some_and(|mine| ws.sandbox_providers.iter().any(|p| &p.id == id && pill_proto::targets::provider_covers(Some(mine), p)));
+    Ok(named.iter().find(|id| !seen(id)))
+}
+
+/// Whose work `thread` is told of sandbox providers by
+/// (`plain::sandbox_provider_name`): its own; none for a contact's
+/// conversation, or a thread that is gone.
+fn told_providers_by(ctx: &Ctx, thread: &ThreadId) -> R<Option<Reaching>> {
+    ctx.get::<Thread>(thread.as_str())?.filter(|row| !row.contact_conversation()).map(|row| reach::reaching(ctx, &row)).transpose()
+}
+
+/// What [`Places::check_classified`] says of a provider that is not there.
+fn no_such_provider(target: &ExecTarget, id: &SandboxProviderId) -> String {
+    match target {
+        ExecTarget::SandboxChain { .. } => format!("no such sandbox provider `{id}`: add it in Places first"),
+        _ => "no such sandbox provider: add it in Places first".to_owned(),
+    }
+}
+
+/// What is said in place of the sandbox provider `target` names, where whoever
+/// reads the refusal is not told of it (`plain::sandbox_provider_name`). To a
+/// thread, its command applied as the member too, one that does not cover its
+/// work reads as one that is not there, in the words
+/// [`Places::check_classified`] has for that; of what the hub or a routine's
+/// run starts ([`kept_for_work`]), read by every thread of the `work` whoever
+/// set it off, one that does not cover that work. Asked before the target is
+/// checked, so that one a thread is not told of is refused though it covers
+/// the work it is named for. None: each may be told, or none is named.
+fn provider_untold(ctx: &Ctx, target: &ExecTarget, work: Option<&Reaching>) -> R<Option<String>> {
+    if kept_for_work(ctx) {
+        // Checked for the whole workspace, which every provider serves.
+        let Some(work) = work else { return Ok(None) };
+        return Ok(provider_unseen(ctx, target, Some(work))?.map(|_| NO_PROVIDER_REACHED.to_owned()));
+    }
+    let Some(thread) = super::routine::answered_thread(ctx) else { return Ok(None) };
+    let mine = told_providers_by(ctx, thread)?;
+    Ok(provider_unseen(ctx, target, mine.as_ref())?.map(|id| no_such_provider(target, id)))
+}
+
+/// Why a target the member may name was refused (`why`), as whoever reads it
+/// is told: the owner's assistant thread, whose answer named it as the member
+/// ([`Ctx::read_by`]), by no machine nor provider that thread is not told of.
+/// The target is weighed as the member's all the same.
+fn as_read(ctx: &Ctx, target: &ExecTarget, why: String) -> R<String> {
+    let Some(thread) = &ctx.read_by else { return Ok(why) };
+    let mine = told_providers_by(ctx, thread)?;
+    if let Some(id) = provider_unseen(ctx, target, mine.as_ref())? {
+        return Ok(no_such_provider(target, id));
+    }
+    if target.node().is_none() {
+        return Ok(why);
+    }
+    Ok(match mine {
+        Some(mine) => untold(ctx, target, &mine)?.map_or(why, str::to_owned),
+        None => NONE_REACHED.to_owned(),
+    })
+}
+
+/// What is kept in place of why `thread`'s turn failed, where every thread of
+/// its work reads it (a routine's run): the hub's own words name the machine
+/// or the sandbox provider it would have run at, which the work may not be
+/// told of (narrowed since, revoked, gone). Of where it is set to run,
+/// whoever set it (itself, its role, its project, the workspace), and of the
+/// machine it lives on. None: the work is told of each.
+pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>> {
+    let work = reach::reaching(ctx, thread)?;
+    if let Some(target) = placed_target(ctx, thread)? {
+        if let Some(why) = untold(ctx, &target, &work)? {
+            return Ok(Some(why));
+        }
+        if provider_unseen(ctx, &target, Some(&work))?.is_some() {
+            return Ok(Some(NO_PROVIDER_REACHED));
+        }
+    }
+    let Some(node) = &thread.node else { return Ok(None) };
+    match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
+        // The sandbox it lives in is its own to be told of, its provider not.
+        Some(provider) => Ok(provider_unseen(ctx, &ExecTarget::Sandbox { provider }, Some(&work))?.map(|_| NO_PROVIDER_REACHED)),
+        None => untold(ctx, &ExecTarget::Node { node: node.clone() }, &work),
+    }
+}
+
 /// Checks a target for work (`reaching`), or for the whole workspace.
 /// A machine the calling thread's work does not reach reads as one that is
-/// not there, before anything else is said of it; of what the hub starts,
-/// the work's own reach decides what is said ([`untold`]).
+/// not there, before anything else is said of it, and so does a sandbox
+/// provider ([`provider_untold`]); of what the hub or a routine's run
+/// starts, the work's own reach decides what is said ([`untold`]).
 fn check(ctx: &Ctx, target: &ExecTarget, reaching: Option<&Reaching>) -> R<()> {
     if let Some(node) = target.node() {
         if !super::remote::told_of(ctx, target)? {
             return no(Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) });
         }
     }
-    if let (Actor::Hub, Some(work)) = (&ctx.actor, reaching) {
+    if let (true, Some(work)) = (kept_for_work(ctx), reaching) {
         if let Some(why) = untold(ctx, target, work)? {
             return invalid(why);
         }
     }
-    let held = held(ctx)?;
-    match held.places().check(target, reaching) {
+    if let Some(why) = provider_untold(ctx, target, reaching)? {
+        return invalid(why);
+    }
+    match held(ctx)?.places().check(target, reaching) {
         Ok(()) => Ok(()),
-        Err(why) => invalid(why),
+        Err(why) => invalid(as_read(ctx, target, why)?),
     }
 }
 
@@ -446,18 +553,26 @@ pub(crate) fn check_for_thread(ctx: &Ctx, target: &ExecTarget, thread: &Thread) 
 /// Why `target` cannot be named for `thread` ([`check_for_thread`]), if it
 /// cannot: for a refusal that says where the target is set. Names no
 /// machine the calling thread's work does not reach, nor, for a start of
-/// the hub's, one `thread`'s own does not.
+/// the hub's or a routine's run's, one `thread`'s own does not; and no
+/// sandbox provider whoever reads it is not told of ([`provider_untold`]),
+/// which is refused before it is weighed, as such a machine is.
 pub(crate) fn refusal_for_thread(ctx: &Ctx, target: &ExecTarget, thread: &Thread) -> R<Option<String>> {
     if !super::remote::told_of(ctx, target)? {
         return Ok(Some(NONE_REACHED.to_owned()));
     }
     let reaching = reach::reaching(ctx, thread)?;
-    if matches!(ctx.actor, Actor::Hub) {
+    if kept_for_work(ctx) {
         if let Some(why) = untold(ctx, target, &reaching)? {
             return Ok(Some(why.to_owned()));
         }
     }
-    Ok(held(ctx)?.places().check(target, Some(&reaching)).err())
+    if let Some(why) = provider_untold(ctx, target, Some(&reaching))? {
+        return Ok(Some(why));
+    }
+    match held(ctx)?.places().check(target, Some(&reaching)) {
+        Ok(()) => Ok(None),
+        Err(why) => as_read(ctx, target, why).map(Some),
+    }
 }
 
 /// Where a thread lives, when what it inherits may leave it there
@@ -767,9 +882,10 @@ pub(crate) fn moved_target_reaches(ctx: &Ctx, project: Option<&ProjectId>, targe
 /// unavailable for now) and a node offline or paused let the worker start
 /// and wait at placement until it can run, so the hub never turns the
 /// task's `auto_dispatch` off for it. None: nothing inherited, or one it
-/// may start at. A machine the project's work (or the calling thread's) may
-/// not be told of is not named, whoever asks: the words are kept on the task
-/// and told to the project's Hive ([`untold`]).
+/// may start at. A machine or a sandbox provider the project's work (or the
+/// calling thread's) may not be told of is not named, nor its id said,
+/// whoever asks: the words are kept on the task and told to the project's
+/// Hive ([`untold`], [`provider_unseen`]).
 pub(crate) fn inherited_refusal(ctx: &Ctx, project: &ProjectId, role: &Role) -> R<Option<String>> {
     let role_target = role_target(ctx, Some(&role.id))?;
     let project_target = ctx.get::<Project>(project.as_str())?.and_then(|p| p.target);
@@ -785,13 +901,22 @@ pub(crate) fn inherited_refusal(ctx: &Ctx, project: &ProjectId, role: &Role) -> 
     let work = reach::of_work(ctx, Some(project))?;
     let refused = held(ctx)?.places().check_classified(target, Some(&work)).err().filter(|refused| refused.lasting);
     let Some(refused) = refused else { return Ok(None) };
-    let mut unnamed = untold(ctx, target, &work)?;
-    if let (None, Actor::Thread { thread }) = (unnamed, &ctx.actor) {
+    let reader = super::routine::reading_thread(ctx);
+    let mut unnamed = untold(ctx, target, &work)?.map(|why| ("a machine", why));
+    if let (None, Some(thread)) = (unnamed, reader) {
         let by: Thread = ctx.need(thread.as_str())?;
-        unnamed = untold(ctx, target, &reach::reaching(ctx, &by)?)?;
+        unnamed = untold(ctx, target, &reach::reaching(ctx, &by)?)?.map(|why| ("a machine", why));
+    }
+    if unnamed.is_none() {
+        let unseen = provider_unseen(ctx, target, Some(&work))?.is_some()
+            || match reader {
+                Some(thread) => provider_unseen(ctx, target, told_providers_by(ctx, thread)?.as_ref())?.is_some(),
+                None => false,
+            };
+        unnamed = unseen.then_some(("a sandbox provider", NO_PROVIDER_REACHED));
     }
     let (target, why) = match unnamed {
-        Some(why) => ("a machine".to_owned(), why.to_owned()),
+        Some((what, why)) => (what.to_owned(), why.to_owned()),
         None => (target.to_string(), refused.reason),
     };
     Ok(Some(format!("it would run at {target}, set as {at}, where it cannot run now: {why}. Change or clear that target, or name one for the task, then start it again")))

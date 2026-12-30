@@ -269,11 +269,21 @@
 .job-sheet .js-kv>div{display:contents}
 .job-sheet .js-kv dt{color:var(--text-2);font:var(--t-ui)}
 .job-sheet .js-kv dd{margin:0;min-width:0;color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
+/* Two wells of one kind on the sheet: what ran and what it said, the same tone and the same round corners. */
+.job-sheet .u-code{background:var(--ground)}
+.job-sheet .jo{border-radius:var(--u-r-panel);overflow:hidden}
 /* The output's foot in the sheet: why it ended wraps under its state, whole, never cut mid-word or pushed past the
    sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. */
-.job-sheet .jos{flex-wrap:wrap;align-items:baseline;row-gap:2px;min-width:0}
+.job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
 .job-sheet .jos>.q.one{flex:1 1 12rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
 .job-sheet .jos>.joa{margin-inline-start:auto}
+/* The foot's words are level with the copy button's middle, whatever its size: an empty line of words stands in for its baseline. */
+.job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}
+.job-sheet .jst{align-items:baseline}
+.job-sheet .jst>.run{align-self:center}
+/* a reason that wraps keeps room under it */
+.job-sheet .jop+.jos>.q.one{padding-block-end:7px}
+.job-sheet .jo>.jos:first-child{padding-block:8px}
 
 /* ================= .mvt-sheet: "Move to" (named apart from the app's spinner class, `.mv`) ================= */
 /* The list is the window's one scroller: the title, the field and a refusal stay in sight. */
@@ -407,7 +417,7 @@
 /* Under a finger, in a pane with no gutter: 36px drawn in its 44, clear of the line under it, its drawn edge on the
    composer's. In the gutter it is one size, the turn running or ended (thread-reading.css). */
 @media (pointer:coarse){
-  .th>.desk:not([data-wide])>.desk-band>.desk-dn{box-sizing:border-box;margin-inline-end:-4px;border:4px solid transparent;background-clip:padding-box}
+  .th>.desk:not([data-wide])>.desk-band>.desk-dn{--u-clear:4px;box-sizing:border-box;margin-inline-end:-4px;border:4px solid transparent;background-clip:padding-box}
   .th>.desk:not([data-wide])>.desk-band.over:not([data-says])>.desk-dn::after{inset:-4px}
 }
 /* A band with words on it (what works, what failed) keeps its ground, and the thread fades into it (canvas.css). */
@@ -416,3 +426,8 @@
    SC 2.4.11). A scroll padding sizes no box, so neither of the thread's follows sees a resize. */
 .th .msgs.msgs-over{scroll-padding-bottom:44px}
 .th .msgs.msgs-over.msgs-over-up{scroll-padding-bottom:50px}
+
+@media (forced-colors:active){
+  .desk-band>.desk-dn{forced-color-adjust:none;background-color:ButtonFace!important;color:ButtonText!important;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .desk-band>.desk-dn:focus-visible{outline-offset:calc(2px - var(--u-clear,0px))}
+}

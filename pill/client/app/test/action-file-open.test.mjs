@@ -239,6 +239,19 @@ test("Pill's files_read_from_node, alone and through tool_run, with the machine 
   assert.equal(F.fileTargetOfInput({ kind: "mcp", server: "pill", tool: "deliverable_register", input: { path: "/srv/a.png" } }), null);
 });
 
+test("a tool_run names its tool by tool where its name is left out or blank", () => {
+  const args = { node: "hub", path: "/kept/a.pdf" };
+  const ran = (input) => F.fileTargetOfInput({ kind: "mcp", server: "pill", tool: "tool_run", input: { args, ...input } });
+  const read = "files_read_from_node";
+  for (const named of [{ tool: read }, { tool: ` mcp__pill__${read} ` }, { name: null, tool: read }, { name: "", tool: read }, { name: " \n", tool: read }, { name: read, tool: "files_find" }, { name: read, tool: " " }]) {
+    assert.deepEqual(ran(named), { path: "/kept/a.pdf", node: "hub" }, JSON.stringify(named));
+  }
+  // A name that says something wins, one of another kind is never passed over, and a blank or other tool names no read.
+  for (const named of [{ name: "files_find", tool: read }, { name: 7, tool: read }, { name: {}, tool: read }, { tool: "files_find" }, { tool: " " }, { tool: 7 }, {}]) {
+    assert.equal(ran(named), null, JSON.stringify(named));
+  }
+});
+
 test("Antigravity's and other harnesses' own fields", () => {
   assert.deepEqual(F.fileTargetOfInput({ kind: "unknown", name: "view_file", input: { AbsolutePath: "/repo/src/thread/Thread.tsx", StartLine: 1, EndLine: 200 } }), { path: "/repo/src/thread/Thread.tsx" });
   assert.deepEqual(F.fileTargetOfInput({ kind: "unknown", name: "replace_file_content", input: { TargetFile: "/repo/a.css", Instruction: "tidy" } }), { path: "/repo/a.css" });

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
+use pill_hub::nodes::{HARNESS_MODELS_KEPT_MS, HARNESS_MODELS_SETTLE_MS};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::wire::{DiscoveredHarnessModel, HarnessModelsFrame, NodeFrame, HARNESS_MODELS_FEATURE, HARNESS_SIGN_IN_FEATURE};
 use pill_proto::{Model, ModelState};
@@ -70,6 +71,7 @@ async fn a_moment() {
 
 struct Hubbed {
     hub: Hub,
+    clock: Arc<ManualClock>,
     _member: Client,
     address: String,
     _scratch: Scratch,
@@ -83,7 +85,7 @@ async fn start(name: &str, nodes: &[&str]) -> Hubbed {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-    let hub = Hub::start(config, clock).await.unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
     for id in nodes {
         member.done("node.pair", json!({ "id": id, "name": format!("Machine {id}"), "public_key": pill_hub::keys::digest(&format!("key-of-{id}")) }));
@@ -91,7 +93,7 @@ async fn start(name: &str, nodes: &[&str]) -> Hubbed {
     member.harness("muse");
     member.harness("opencode");
     let address = format!("ws://{}", hub.node_address());
-    Hubbed { hub, _member: member, address, _scratch: scratch }
+    Hubbed { hub, clock, _member: member, address, _scratch: scratch }
 }
 
 async fn welcomed(h: &Hubbed, node: &str) -> StandIn {
@@ -208,4 +210,144 @@ async fn a_node_in_a_sandbox_lists_nothing() {
     assert_eq!(names(&h.hub).await, ["muse-wonder-1.0"]);
     sandboxed.close().await;
     laptop.close().await;
+}
+
+/// A machine that went away, or that says no more of its harness, is held to
+/// its last list for a week: a machine that still lists its own keeps its
+/// models past it, and once none lists any the harness has none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_a_week_old_counts_no_more() {
+    let h = start("harness-models-stale", &[LAPTOP, DESK]).await;
+    h.hub.nodes.set_harness_models_settle(0);
+    let mut laptop = welcomed(&h, LAPTOP).await;
+    let mut desk = welcomed(&h, DESK).await;
+    laptop.send(&list(&["muse-wonder-1.0", "muse-ember-1.1"])).await;
+    desk.send(&list(&["muse-wonder-1.0", "muse-spark-1.3"])).await;
+    until_models(&h.hub, &["muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0"]).await;
+    desk.close().await;
+    h.clock.advance(HARNESS_MODELS_KEPT_MS - 1);
+    h.hub.nodes.sweep_harness_models();
+    a_moment().await;
+    assert_eq!(names(&h.hub).await, ["muse-ember-1.1", "muse-spark-1.3", "muse-wonder-1.0"], "not a week yet");
+    // The laptop lists its own again; the desk, away, does not.
+    laptop.send(&list(&["muse-wonder-1.0", "muse-ember-1.1"])).await;
+    a_moment().await;
+    h.clock.advance(1);
+    h.hub.nodes.sweep_harness_models();
+    until_models(&h.hub, &["muse-ember-1.1", "muse-wonder-1.0"]).await;
+    // The laptop stays connected, but its Muse lists nothing more.
+    h.clock.advance(HARNESS_MODELS_KEPT_MS);
+    h.hub.nodes.sweep_harness_models();
+    until_models(&h.hub, &[]).await;
+    // Signed in again: back at once.
+    laptop.send(&list(&["muse-wonder-1.0"])).await;
+    until_models(&h.hub, &["muse-wonder-1.0"]).await;
+    laptop.close().await;
+}
+
+/// A machine whose access is taken away lists nothing more, at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_machines_list_goes_with_it() {
+    let mut h = start("harness-models-revoked", &[LAPTOP, DESK]).await;
+    h.hub.nodes.set_harness_models_settle(0);
+    let mut laptop = welcomed(&h, LAPTOP).await;
+    let mut desk = welcomed(&h, DESK).await;
+    laptop.send(&list(&["muse-wonder-1.0"])).await;
+    desk.send(&list(&["muse-wonder-1.0", "muse-spark-1.3"])).await;
+    until_models(&h.hub, &["muse-spark-1.3", "muse-wonder-1.0"]).await;
+    h._member.done("node.revoke", json!({ "node": DESK }));
+    until_models(&h.hub, &["muse-wonder-1.0"]).await;
+    laptop.close().await;
+}
+
+/// The only machine that lists a harness's models has its access taken away:
+/// they go at once, not a week later, and another that lists some brings
+/// them back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_only_listing_machine_revoked_takes_its_models_at_once() {
+    let mut h = start("harness-models-revoked-last", &[LAPTOP, DESK]).await;
+    h.hub.nodes.set_harness_models_settle(0);
+    let mut laptop = welcomed(&h, LAPTOP).await;
+    let mut desk = welcomed(&h, DESK).await;
+    desk.send(&list(&["muse-wonder-1.0", "muse-spark-1.3"])).await;
+    until_models(&h.hub, &["muse-spark-1.3", "muse-wonder-1.0"]).await;
+    h._member.done("node.revoke", json!({ "node": DESK }));
+    until_models(&h.hub, &[]).await;
+    laptop.send(&list(&["muse-wonder-1.0"])).await;
+    until_models(&h.hub, &["muse-wonder-1.0"]).await;
+    laptop.close().await;
+}
+
+/// Machines revoked while the hub still settles: nothing is removed until it
+/// has, and then what only they listed goes with no other list to prompt it,
+/// one harness another machine still lists and one none does alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_revoked_while_the_hub_settles_takes_its_models_once_it_has() {
+    let mut h = start("harness-models-revoked-settling", &[LAPTOP, DESK]).await;
+    h._member.harness("codex");
+    let mut laptop = welcomed(&h, LAPTOP).await;
+    let mut desk = welcomed(&h, DESK).await;
+    laptop.send(&list(&["muse-wonder-1.0"])).await;
+    desk.send(&list(&["muse-wonder-1.0", "muse-spark-1.3"])).await;
+    desk.send(&frame("codex", vec![listed("gpt-desk")])).await;
+    let all = ["gpt-desk", "muse-spark-1.3", "muse-wonder-1.0"];
+    until_models(&h.hub, &all).await;
+    h._member.done("node.revoke", json!({ "node": DESK }));
+    a_moment().await;
+    assert_eq!(names(&h.hub).await, all, "other machines may be on their way back");
+    h.clock.advance(HARNESS_MODELS_SETTLE_MS);
+    h.hub.nodes.sweep_harness_models();
+    until_models(&h.hub, &["muse-wonder-1.0"]).await;
+    laptop.close().await;
+}
+
+/// A hub that stopped before its file said a machine lost its access finds
+/// that machine's lists there as it starts: let go of, in the file too, and
+/// never the workspace's again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_revoked_machines_list_left_in_the_file_is_let_go_of_as_the_hub_starts() {
+    let mut h = start("harness-models-revoked-file", &[LAPTOP, DESK]).await;
+    h.hub.nodes.set_harness_models_settle(0);
+    let mut laptop = welcomed(&h, LAPTOP).await;
+    let mut desk = welcomed(&h, DESK).await;
+    laptop.send(&list(&["muse-wonder-1.0"])).await;
+    desk.send(&list(&["muse-wonder-1.0", "muse-spark-1.3"])).await;
+    until_models(&h.hub, &["muse-spark-1.3", "muse-wonder-1.0"]).await;
+    let data = h._scratch.dir.join("hub");
+    let file = data.join("harness-models.json");
+    let kept = || std::fs::read_to_string(&file).unwrap_or_default();
+    let until_kept = |desk: bool| {
+        let kept = &kept;
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !kept().contains(LAPTOP) || kept().contains(DESK) != desk {
+                assert!(tokio::time::Instant::now() < deadline, "the file stayed {}", kept());
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    };
+    until_kept(true).await;
+    let before = kept();
+    h._member.done("node.revoke", json!({ "node": DESK }));
+    until_models(&h.hub, &["muse-wonder-1.0"]).await;
+    until_kept(false).await;
+    laptop.close().await;
+    let Hubbed { hub, clock, _member: member, _scratch: scratch, .. } = h;
+    drop(member);
+    hub.stop().await;
+
+    std::fs::write(&file, before).unwrap();
+    let hub = Hub::start(Config::at(&data), clock).await.unwrap();
+    hub.nodes.set_harness_models_settle(0);
+    until_kept(false).await;
+    a_moment().await;
+    assert_eq!(names(&hub).await, ["muse-wonder-1.0"]);
+    // The laptop's own list again: the desk's is no part of it.
+    let address = format!("ws://{}", hub.node_address());
+    let Greeted::Welcomed(mut laptop, _) = StandIn::hello_full(&address, LAPTOP, &format!("key-of-{LAPTOP}"), None, false, &["durable_steer", HARNESS_MODELS_FEATURE]).await else { panic!("not welcomed") };
+    laptop.send(&list(&["muse-wonder-1.0", "muse-ember-1.1"])).await;
+    until_models(&hub, &["muse-ember-1.1", "muse-wonder-1.0"]).await;
+    laptop.close().await;
+    hub.stop().await;
+    drop(scratch);
 }

@@ -280,6 +280,35 @@ fn the_validator_refuses_each_bad_file_for_its_own_reason() {
         assert_eq!(said, Ok(()), "{flag}");
     }
     assert!(!verdict(|m| bind(m, "--config-dir")).err().unwrap_or_default().contains("profiles.secret_config_file"));
+    // A short one after `=` too where older `argparse` reads it there, as
+    // the node holds it (`runtime.argparse_clusters`); left off, a value.
+    let clusters = |m: &mut Value| {
+        short(m);
+        m["runtime"]["argparse_clusters"] = json!(true);
+    };
+    assert_eq!(verdict(clusters), Ok(()), "Contabo's own words pass it nowhere");
+    refused(
+        |m| {
+            clusters(m);
+            m["runtime"]["args"] = json!(["-v=c"]);
+        },
+        "flag -c is passed by runtime.args too",
+    );
+    refused(
+        |m| {
+            clusters(m);
+            m["auth"]["test_args"] = json!(["get", "instances", "-v=xc"]);
+        },
+        "flag -c is passed by auth.test_args too",
+    );
+    assert_eq!(
+        verdict(|m| {
+            short(m);
+            m["runtime"]["args"] = json!(["-v=c"]);
+        }),
+        Ok(()),
+        "left off: a value"
+    );
     // Step 4 (Minor 2): a level's own pins, which the hub puts before a
     // caller's words.
     let pin = |m: &mut Value, word: &str| m["runtime"]["tier_runtime"] = json!({ "standard": { "args": [word] } });

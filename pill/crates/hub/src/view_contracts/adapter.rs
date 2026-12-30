@@ -549,6 +549,20 @@ fn remote_ready(entry: &Entry, adapter: &ContractAdapterSpec, profile: Option<&I
     })
 }
 
+/// What the record holds of one integration.
+struct Held {
+    connection: IntegrationConnectionRow,
+    profiles: Vec<IntegrationProfileRow>,
+    policies: Vec<IntegrationAccessPolicy>,
+}
+
+/// What the record holds of `integration`, read alone; none where it is not
+/// connected.
+fn held_of(store: &pill_record::SqliteStore, integration: &str) -> Result<Option<Held>, pill_record::StoreError> {
+    let Some(connection) = store.integration_connection_of(integration)? else { return Ok(None) };
+    Ok(Some(Held { connection, profiles: store.integration_profiles_of(integration)?, policies: store.integration_policies_of(integration)? }))
+}
+
 /// Every integration of `catalog` whose adapter provides `spec`'s contract,
 /// as this View's place may use it now: the profiles it may fill the slot
 /// from, and the integrations it could connect (none connected yet).
@@ -567,14 +581,14 @@ fn remote_ready(entry: &Entry, adapter: &ContractAdapterSpec, profile: Option<&I
 /// nowhere a place names: the hub calls it, so it serves a View only where
 /// its place's grant is not held to named machines, sandboxes or VMs
 /// ([`RuntimeScope::All`]), and only signed in (`tokens`).
+///
+/// Each is read alone ([`held_of`]): one whose own rows do not read is
+/// neither a source nor one to connect, said in the hub's log, and keeps no
+/// other from being. Any other error is the whole's.
 #[allow(clippy::too_many_arguments)]
 pub fn options_in(store: &pill_record::SqliteStore, catalog: &Catalog, project: Option<&ProjectId>, spec: &ContractSpec, slot_mode: ViewContractMode, now: pill_proto::Millis, tokens: Option<&RemoteMcpTokenStore>) -> Result<(Vec<IntegrationOption>, Vec<Connectable>), pill_record::StoreError> {
     let (mut options, mut connectable) = (Vec::new(), Vec::new());
     let Some(work) = view_work(store, project)? else { return Ok((options, connectable)) };
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    let profiles = store.all::<IntegrationProfileRow>()?;
-    let policies = store.all::<IntegrationAccessPolicy>()?;
-    let view = IntegrationAccessView { connections: &connections, profiles: &profiles, policies: &policies, thread_grants: &[] };
     let place = match project {
         Some(project) => IntegrationPlace::Project { project: project.clone() },
         None => IntegrationPlace::Home,
@@ -582,22 +596,30 @@ pub fn options_in(store: &pill_record::SqliteStore, catalog: &Catalog, project: 
     for entry in catalog.iter() {
         let Some(adapter) = entry.manifest.adapters.get(spec.contract) else { continue };
         let mode = entry.manifest.runtime.mode;
-        let Some(connection) = connections.iter().find(|c| c.integration_id == entry.id) else {
-            // Never connected: the Data sources sheet offers to connect it,
-            // unless it is held back (its Connect is refused).
-            if !crate::integrations::is_hidden_built_in(&entry.id) {
-                connectable.push(Connectable { integration: entry.id.clone(), label: entry.manifest.display().to_owned() });
+        let Held { connection, profiles, policies } = match held_of(store, &entry.id) {
+            Ok(Some(held)) => held,
+            Ok(None) => {
+                // Never connected: the Data sources sheet offers to connect
+                // it, unless it is held back (its Connect is refused).
+                if !crate::integrations::is_hidden_built_in(&entry.id) {
+                    connectable.push(Connectable { integration: entry.id.clone(), label: entry.manifest.display().to_owned() });
+                }
+                continue;
             }
-            continue;
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: {} fills no View's slot, as what the record holds of it could not be read: {err}", entry.name());
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         // Connected, switched off by the owner: neither a source nor one to
         // connect again (connecting would not turn it back on).
         if !connection.enabled {
             continue;
         }
-        let proxy_allowed = crate::integrations::reach_allowed(entry, Some(connection));
-        let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|p| p.integration_id == entry.id).collect();
-        let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.into_iter().map(Some).collect() };
+        let view = IntegrationAccessView { connections: std::slice::from_ref(&connection), profiles: &profiles, policies: &policies, thread_grants: &[] };
+        let proxy_allowed = crate::integrations::reach_allowed(entry, Some(&connection));
+        let candidates: Vec<Option<&IntegrationProfileRow>> = if profiles.is_empty() { vec![None] } else { profiles.iter().map(Some).collect() };
         for profile in candidates {
             let (host, access, host_os) = match mode {
                 RuntimeMode::RemoteMcp => {
@@ -608,7 +630,7 @@ pub fn options_in(store: &pill_record::SqliteStore, catalog: &Catalog, project: 
                     }
                     // A View's call runs at no machine, sandbox or VM its
                     // place could name: a grant held to some is none here.
-                    if policies.iter().any(|p| p.place == place && p.integration_id == entry.id && !matches!(p.runtime, RuntimeScope::All)) {
+                    if policies.iter().any(|p| p.place == place && !matches!(p.runtime, RuntimeScope::All)) {
                         continue;
                     }
                     if !remote_ready(entry, adapter, profile, tokens) {
@@ -946,5 +968,35 @@ mod tests {
         assert_eq!(project_write(spec, &projection, &out, "I_2", &after), Err(ViewContractErrorCode::UnknownOutcome), "another row's answer is never taken for this one");
         let empty = ContractResultProjection::default();
         assert_eq!(project_write(spec, &empty, &AdapterOutput::Text("Updated ENG-1".into()), "ENG-1", &after).unwrap(), (after.clone(), None));
+    }
+
+    /// A View's slot is offered each integration that provides its contract
+    /// past the rows of any other that do not read, one that provides it or
+    /// not. One whose own do not is neither offered nor said to be one to
+    /// connect. A store that does not answer is an error, never no sources.
+    #[test]
+    fn a_slot_is_offered_its_sources_past_an_integration_whose_rows_do_not_read() {
+        use crate::integrations::tests::Unread;
+        const SOURCES: [&str; 2] = ["github", "tracker"];
+        let w = Unread::new("view-options-past", &["github", "tracker", "docker"]);
+        // Two more that provide what GitHub does, one never connected.
+        let github = crate::integrations::catalog().get("github").unwrap();
+        let docker = crate::integrations::catalog().get("docker").unwrap();
+        let catalog = Catalog::of([github.clone(), docker.clone(), Entry { id: "tracker".into(), ..github.clone() }, Entry { id: "spare".into(), ..github.clone() }]);
+        let spec = pill_proto::view_contracts::contract_spec("work.items@1").unwrap();
+        assert!(!docker.manifest.adapters.contains_key(spec.contract), "the premise: Docker provides none");
+        let offered = || {
+            options_in(&w.store, &catalog, Some(&w.project), spec, ViewContractMode::ReadOnly, Unread::NOW, None)
+                .map(|(options, connectable)| (options.into_iter().map(|o| o.entry.id).collect::<Vec<_>>(), connectable.into_iter().map(|c| c.integration).collect::<Vec<_>>()))
+        };
+        let but = |one: &str| (SOURCES.into_iter().filter(|of| *of != one).map(str::to_owned).collect::<Vec<_>>(), vec!["spare".to_owned()]);
+        assert_eq!(offered().unwrap(), but("none"), "the premise");
+        for table in [Unread::POLICIES, Unread::PROFILES, Unread::CONNECTIONS] {
+            for integration in ["github", "tracker", "docker"] {
+                w.spoiled(table, integration, || assert_eq!(offered().unwrap(), but(integration), "{integration}'s {table}"));
+            }
+            assert_eq!(offered().unwrap(), but("none"), "{table}: read again");
+            w.refused_without(table, offered);
+        }
     }
 }

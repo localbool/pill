@@ -44,6 +44,7 @@ export const SECURE = [
   "state",
   "er",
   "gantt",
+  "journey",
   "themeCSS",
   "themeVariables",
   "fontFamily",
@@ -60,7 +61,8 @@ export const DIAGRAM_MOST = 50_000;
 
 /**
  * The most lines between nodes a diagram may have: one with more is not drawn. It is Mermaid 12's own number, which that
- * held flowcharts alone to; Mermaid 13 holds a class diagram's relationships and a sequence's messages to it too.
+ * held flowcharts alone to; Mermaid 13 holds nearly every kind that joins one thing to another to it (a class,
+ * sequence, state, entity, requirement, C4, block, architecture, Sankey, Cynefin or event model diagram too).
  */
 export const EDGES_MOST = 500;
 
@@ -323,38 +325,77 @@ export function cleanSvg(root: Element, reduced: boolean): void {
 
 // ------------------------------------------------------------------ its name
 
+/** The line of `source` from `at` with no indent, and where the next starts. */
+function lineAt(source: string, at: number): { line: string; next: number } {
+  const nl = source.indexOf("\n", at);
+  const end = nl < 0 ? source.length : nl;
+  return { line: source.slice(at, end).replace(/^[ \t]+/, ""), next: end + 1 };
+}
+
 /**
- * What a diagram says it is, for whoever cannot see it: its `accTitle`, else its kind (the first word after any front
- * matter and `%%` lines). Read a line at a time, each line once: no pattern runs over the whole diagram.
+ * Where a diagram goes on after front matter whose opening `---`, with `indent` before it, ends just before `at`: past
+ * the first `---` as far in as it, else the first with no indent, as Mermaid reads it. One further in is its words.
  */
-export function diagramTitle(source: string): string {
-  let kind = "";
-  let inFront = false;
-  for (let at = 0; at <= source.length; ) {
+function afterFront(source: string, at: number, indent: string): number {
+  let loose = source.length;
+  while (at < source.length) {
     const nl = source.indexOf("\n", at);
     const end = nl < 0 ? source.length : nl;
-    const line = source.slice(at, end).replace(/^[ \t]+/, "");
+    const line = source.slice(at, end).trimEnd();
     at = end + 1;
-    if (line.startsWith("accTitle")) {
-      const rest = line.slice(8).replace(/^[ \t]+/, "");
-      const title = rest.startsWith(":") ? rest.slice(1).trim() : "";
-      if (title) return title.slice(0, 200);
+    if (line === `${indent}---`) return at;
+    if (line === "---" && loose === source.length) loose = at;
+  }
+  return loose;
+}
+
+/**
+ * What kind a diagram is: its first word after any front matter, `%%{…}%%` settings (on one line or many, or many on
+ * one line), `%%` lines and blank ones, lowercased, with no `-beta` or colon after it. Settings never closed are a `%%`
+ * line. "" for one with no words. Read once from its start, never back.
+ */
+export function diagramKind(source: string): string {
+  const space = /\s*/y;
+  let closes = true;
+  // Past a byte order mark, which is no indent.
+  for (let at = source.startsWith("\ufeff") ? 1 : 0; at < source.length; ) {
+    space.lastIndex = at;
+    const blank = space.exec(source)![0];
+    at += blank.length;
+    if (closes && source.startsWith("%%{", at)) {
+      const end = source.indexOf("}%%", at + 3);
+      closes = end >= 0;
+      if (closes) {
+        at = end + 3;
+        continue;
+      }
     }
-    if (kind) continue;
-    const bare = line.trim();
-    // Before its first word: front matter (`---` to `---`), `%%` lines and blank ones, in any order.
-    if (inFront) {
-      if (bare === "---") inFront = false;
-      continue;
+    const nl = source.indexOf("\n", at);
+    const next = nl < 0 ? source.length : nl + 1;
+    if (source.startsWith("%%", at)) at = next;
+    else if (source.startsWith("---", at) && !source.slice(at + 3, next).trim()) at = afterFront(source, next, blank.slice(blank.lastIndexOf("\n") + 1));
+    else {
+      // Its first word: up to the first space, `;`, quote or comment, found once (never split into every word).
+      const rest = source.slice(at);
+      const cut = rest.search(/[\s;"]|%%/);
+      return (cut < 0 ? rest : rest.slice(0, cut)).toLowerCase().replace(/:$/, "").replace(/-beta$/, "");
     }
-    if (bare === "---") {
-      inFront = true;
-      continue;
-    }
-    if (!bare || bare.startsWith("%%")) continue;
-    // Its first word: up to the first space, tab or `;`, found once (never split into every word of a long line).
-    const cut = bare.search(/[ \t;]/);
-    kind = (cut < 0 ? bare : bare.slice(0, cut)).toLowerCase();
+  }
+  return "";
+}
+
+/**
+ * What a diagram says it is, for whoever cannot see it: its `accTitle`, else its kind. Read a line at a time, each line
+ * once: no pattern runs over the whole diagram.
+ */
+export function diagramTitle(source: string): string {
+  for (let at = 0; at <= source.length; ) {
+    const { line, next } = lineAt(source, at);
+    at = next;
+    if (!line.startsWith("accTitle")) continue;
+    const rest = line.slice(8).replace(/^[ \t]+/, "");
+    const title = rest.startsWith(":") ? rest.slice(1).trim() : "";
+    if (title) return title.slice(0, 200);
   }
   const KINDS: Record<string, string> = {
     graph: t("wiki.dia.flowchart"),
@@ -370,6 +411,16 @@ export function diagramTitle(source: string): string {
     gitgraph: t("wiki.dia.git"),
     mindmap: t("wiki.dia.mind"),
     timeline: t("wiki.dia.timeline"),
+    radar: t("wiki.dia.radar"),
+    kanban: t("wiki.dia.kanban"),
+    treeview: t("wiki.dia.treeview"),
+    packet: t("wiki.dia.packet"),
+    venn: t("wiki.dia.venn"),
+    eventmodeling: t("wiki.dia.eventmodeling"),
+    cynefin: t("wiki.dia.cynefin"),
+    treemap: t("wiki.dia.treemap"),
+    xychart: t("wiki.dia.xychart"),
   };
-  return KINDS[kind] ?? t("wiki.dia.name");
+  const kind = diagramKind(source);
+  return Object.hasOwn(KINDS, kind) ? KINDS[kind]! : t("wiki.dia.name");
 }

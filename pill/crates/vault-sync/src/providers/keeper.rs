@@ -562,6 +562,7 @@ mod tests {
                     item: ExternalItem::new(id, "GitHub").with(|i| i.password = PASSWORD.into()),
                     base_revision: Some("h1:abc".into()),
                     changed: pill_proto::vault::ItemField::ALL.into_iter().collect(),
+                    urls_given: None,
                     secrets: secrets(&config_b64()),
                     settings: Default::default(),
                 };
@@ -572,7 +573,7 @@ mod tests {
         // The registry refuses it too, from the capabilities alone.
         let mut registry = ProviderRegistry::empty();
         registry.register(Box::new(adapter));
-        let req = PushRequest { source_id: "vs_k".into(), op: WritebackOp::Upsert, item: ExternalItem::new("REC_1", "x"), base_revision: None, changed: Default::default(), secrets: secrets(&config_b64()), settings: Default::default() };
+        let req = PushRequest { source_id: "vs_k".into(), op: WritebackOp::Upsert, item: ExternalItem::new("REC_1", "x"), base_revision: None, changed: Default::default(), urls_given: None, secrets: secrets(&config_b64()), settings: Default::default() };
         assert_eq!(registry.push(crate::SyncLocality::Hub, VaultProvider::Keeper, &req).await, Err(SyncError::ReadOnly));
         assert!(mock.runs().is_empty());
     }

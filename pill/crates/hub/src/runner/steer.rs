@@ -2062,7 +2062,7 @@ impl Runner {
     ///
     /// A compaction of the hub's own it comes back without is no turn of the
     /// record's, standalone or with one waiting behind it: let go of on its
-    /// own, first ([`Runner::compaction_lost`]), never cut as one. The turn
+    /// own, first ([`Runner::compaction_lost_or_unread`]), never cut as one. The turn
     /// waiting runs its message with the reconcile that follows.
     pub(super) async fn settle(&mut self, node: &NodeId, conn: u64, live: &[ThreadId], open: &HashMap<ThreadId, u64>) {
         for (thread, view) in self.transcripts.threads_on(node) {
@@ -2071,7 +2071,7 @@ impl Runner {
             // way behind it, as a turn's ([`cut_on_settle`]).
             let begun_since = view.turn_open && !was_open(&view, open.get(&thread).copied());
             if !live.contains(&thread) && !handed_here && !begun_since {
-                Box::pin(self.compaction_lost(node, &thread, &view)).await;
+                Box::pin(self.compaction_lost_or_unread(node, &thread, &view)).await;
             }
         }
         // Taken up again in Ranked Outcomes order, spread apart, so a node

@@ -7,6 +7,7 @@ import { wordsBy } from "./kit/wordsBy";
 import { getPlatform, isConnectOnly } from "./platform";
 import { type Mode, type Theme, resolveMode, shownThemeFor } from "./themeChoice";
 import { syncDesktopWindowTheme } from "./shell/popoutDesktop";
+import { groundTone } from "./appearance/groundTone";
 
 export type { Mode, Theme };
 
@@ -124,6 +125,8 @@ export const onBeforeMode = (f: () => void): void => void (beforeMode = f);
  * follows it live only while nothing fixed stands at the window's top: the body is not (`design/app.css`).
  */
 export function syncThemeColor(m: Mode, doc: Document = document): void {
+  // The ground's own tone, for what is drawn in one of two inks: the wordmark (design/sidebar-ux.css).
+  doc.documentElement.dataset.ground = groundTone(m, groundOf(m));
   if (typeof doc.querySelectorAll !== "function") return;
   const ground = groundOf(m);
   const metas = [...doc.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];

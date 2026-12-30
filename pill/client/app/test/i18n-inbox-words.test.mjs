@@ -5,8 +5,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadMany } from "./ts.mjs";
 
-const [Current, Said, Toast, Refusal, Words, Ago, Facts, Row, Logic, InApp, Setup, Simplified, Traditional] = await loadMany(
-  ["i18n/current", "asks/saidWith", "asks/askToast", "asks/refusal", "wiki/words", "hive/agoSaid", "asks/factWords", "asks/rowAnswer", "assistant/logic", "chat/inApp", "assistant/setup/setupWords", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"],
+const [Current, Said, Toast, Refusal, Words, Ago, Facts, Row, Logic, InApp, Setup, Diagram, Simplified, Traditional] = await loadMany(
+  ["i18n/current", "asks/saidWith", "asks/askToast", "asks/refusal", "wiki/words", "hive/agoSaid", "asks/factWords", "asks/rowAnswer", "assistant/logic", "chat/inApp", "assistant/setup/setupWords", "wiki/diagram", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"],
   // The Chinese is a chunk of the build's; here it is the catalogs themselves.
   { "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__words[locale]?.[namespace];" },
 );
@@ -83,4 +83,21 @@ test("a move is refused by what is wrong with it, not by its English", () => {
   assert.equal(Words.moveFault("a", "x".repeat(400), pages).kind, "too_far");
   assert.equal(Words.moveFault("a", "z", pages), null);
   assert.equal(Words.pickProblem("a", "b", "c", pages).off, true);
+});
+
+test("a diagram with no title of its own is called by its kind in every language, and one not known a diagram", () => {
+  const called = (source) => each(() => Diagram.diagramTitle(`${source}\n  x`));
+  for (const [source, said] of Object.entries({
+    "radar-beta": ["Radar chart", "雷达图", "雷達圖"],
+    kanban: ["Kanban board", "看板", "看板"],
+    "treeView-beta": ["Tree view", "树形图", "樹狀圖"],
+    "packet-beta": ["Packet diagram", "数据包结构图", "封包結構圖"],
+    "venn-beta": ["Venn diagram", "韦恩图", "文氏圖"],
+    eventmodeling: ["Event model", "事件模型", "事件模型"],
+    "cynefin-beta": ["Cynefin diagram", "Cynefin 框架图", "Cynefin 框架圖"],
+    "treemap-beta": ["Treemap", "矩形树图", "矩形樹狀圖"],
+    "xychart-beta": ["XY chart", "XY 图表", "XY 圖表"],
+    timeline: ["Timeline", "时间线", "時間軸"],
+  })) assert.deepEqual(called(source), said, source);
+  for (const source of ["whatever", "constructor"]) assert.deepEqual(called(source), ["Diagram", "图表", "圖表"], source);
 });

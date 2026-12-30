@@ -902,7 +902,7 @@ fn a_harnesss_own_row_lets_go_of_an_accounts_levels() {
     let model = "muse-spark-1.3";
     let muse = |efforts: &[&str]| {
         let listed = pill_proto::wire::DiscoveredHarnessModel { id: model.into(), efforts: strings(efforts), ..Default::default() };
-        Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false })
+        Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false, none_listed: false })
     };
     for harness_next in [true, false] {
         let mut w = World::new();
@@ -1268,7 +1268,7 @@ fn a_live_harness_row_is_not_touched_by_an_account_that_never_served_it() {
     let mut w = World::new();
     w.harness("muse");
     let listed = pill_proto::wire::DiscoveredHarnessModel { id: model.into(), efforts: strings(&["low", "high"]), ..Default::default() };
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false })).unwrap();
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false, none_listed: false })).unwrap();
     api_provider(&mut w, "Zen", "other");
     let same = vec![found("other", &[]), found(model, &["low", "high"])];
     listed_by(&mut w, "Zen", same.clone());
@@ -1460,7 +1460,7 @@ fn opencode_on(w: &mut World, mode: AuthMode) {
 /// Muse Code listing `model` from a node's machine.
 fn muse_lists(w: &mut World, model: &str, efforts: &[&str]) {
     let listed = pill_proto::wire::DiscoveredHarnessModel { id: model.into(), efforts: strings(efforts), speeds: strings(&["standard"]), ..Default::default() };
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false })).unwrap();
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed], keep_unlisted: false, none_listed: false })).unwrap();
 }
 
 const CODEXS: (&[&str], &[&str]) = (&["low", "persistent"], &["standard", "fast"]);
@@ -1850,7 +1850,7 @@ fn an_account_switched_on_again_keeps_what_it_once_named() {
 fn speeds_from_a_harness_never_hold_pill_routers_efforts() {
     let machine = |w: &mut World| {
         let listed = pill_proto::wire::DiscoveredHarnessModel { id: TERRA.into(), efforts: strings(&["medium", "persistent"]), speeds: strings(&["standard", "fast"]), ..Default::default() };
-        w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed], keep_unlisted: false })).unwrap();
+        w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed], keep_unlisted: false, none_listed: false })).unwrap();
     };
     let mut w = world();
     codex_sign_in(&mut w);
@@ -1915,7 +1915,7 @@ fn a_harness_removed_holds_no_levels_any_more() {
     w.harness("opencode");
     model_with(&mut w, filled, &[]);
     let listed = |id: &str| pill_proto::wire::DiscoveredHarnessModel { id: id.into(), efforts: strings(&["low", "high"]), speeds: strings(&["standard"]), ..Default::default() };
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed(filled), listed(renamed)], keep_unlisted: false })).unwrap();
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "muse".into(), models: vec![listed(filled), listed(renamed)], keep_unlisted: false, none_listed: false })).unwrap();
     w.ok(w.member(), Command::ModelUpdate(serde_json::from_value(serde_json::json!({ "model": renamed, "names": { "harnesses": [], "providers": [] } })).unwrap()));
     for model in [filled, renamed] {
         let row = model_row(&w, model);
