@@ -502,10 +502,17 @@ type OnHeap<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Sen
 /// writer (`store_write_wait`), never applied then ([`crate::record::begin_call`]):
 /// each does nothing outside the record before the writer takes it, but
 /// checks and reads, or begins its call itself first where it does (an
-/// ask's files kept, `keep_ask_media`; a deliverable's first revision,
-/// `first_revisions_before`). Every other command is begun as it is sent
-/// ([`WayIn::send`]), and is let finish once sent. A command is added here
-/// only once its way in is checked for such work.
+/// ask's files kept, `keep_ask_media`; a message's, `promote_files`; a
+/// deliverable's first revision, `first_revisions_before`). Every other
+/// command is begun as it is sent ([`WayIn::send`]), and is let finish once
+/// sent. A command is added here only once its way in is checked for such
+/// work.
+///
+/// The name sent is what is looked up here, not what the command becomes on
+/// its way in: a `thread.send` or a `thread.steer` whose words name a file is
+/// made a `thread.send_attached` (`carry_named_files`), so that one's whole
+/// way in ([`WayIn::fill_stored`]'s look-up of its kept files above all) runs
+/// before the call is begun, whichever of the three was sent.
 pub(crate) const CANCELLABLE_QUEUED: &[&str] = &[
     "job.start",
     // The hub's board keeps claims and rate in memory alone (`crate::board::send`).
@@ -557,9 +564,12 @@ pub(crate) const CANCELLABLE_QUEUED: &[&str] = &[
     "ask.withdraw",
     // Never `thread.fork`: its conversation is copied first (`fork_first`).
     "thread.create",
-    // The files its words name where its thread runs, kept once begun
-    // (`promote_files`).
+    // The files any of these names where its thread runs, kept once begun
+    // (`promote_files`); those the hub keeps already only looked up
+    // (`fill_stored`).
     "thread.send",
+    "thread.steer",
+    "thread.send_attached",
     "thread.ask_peer",
     "thread.answer_peer",
     "thread.register",
@@ -585,6 +595,9 @@ pub(crate) const CANCELLABLE_QUEUED: &[&str] = &[
     "deliverable.pin",
     "deliverable.note_add",
     "deliverable.note_update",
+    // Its files are read, and it goes out, only once the record took it
+    // (`send_beside`).
+    "channel.send",
 ];
 
 /// `Places::before`, on the heap: a large future, awaited only for a
@@ -6150,6 +6163,12 @@ impl WayIn {
     /// the sender put in `stored` is replaced. One the hub does not keep,
     /// or the sender may not send (a thread of work sends the owner's
     /// files alone), is refused, the same way either way.
+    ///
+    /// Reached before the call is begun ([`crate::record::begin_call`]) for a
+    /// `thread.send_attached`, sent as one or made of a `thread.send` or a
+    /// `thread.steer` (`carry_named_files`), all of which stay cancellable
+    /// while they wait for the writer ([`CANCELLABLE_QUEUED`]): it only checks
+    /// and reads. Anything it is ever made to write begins the call first.
     async fn fill_stored(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
         if matches!(command, Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) | Command::AskWithdraw(_)) {
             return self.fill_answer_files(actor, command).await;
@@ -14789,7 +14808,7 @@ mod cancellable_queued {
             assert!(!crate::integrations::UNRECORDED_COMMANDS.contains(name), "`{name}` is the hub's own step, never the record's");
             assert!(!pill_proto::INTEGRATION_SETUP_ASKED.contains(name), "`{name}` is a setup step");
         }
-        for never in ["thread.fork", "page.create", "page.add_version", "attachment.upload", "account.add", "account.finish_sign_in", "skill.create", "mcp_server.add", "wiki.asset_upload", "deliverable.commit_revision", "thread.send_attached"] {
+        for never in ["thread.fork", "page.create", "page.add_version", "attachment.upload", "account.add", "account.finish_sign_in", "skill.create", "mcp_server.add", "wiki.asset_upload", "deliverable.commit_revision"] {
             assert!(pill_proto::COMMAND_NAMES.contains(&never), "`{never}` is no command");
             assert!(!CANCELLABLE_QUEUED.contains(&never), "`{never}` does work outside the record before it, and is begun as sent");
         }

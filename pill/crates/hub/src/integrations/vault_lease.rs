@@ -2467,6 +2467,68 @@ mod tests {
         w.end();
     }
 
+    /// `#92197` Minor 1: a node's `job_start` naming a lease has begun by the
+    /// time the lease is held for it, so its node giving up on it while it
+    /// waits for the record's writer lets it finish, never leaving the lease
+    /// held for a job that is never started. A node's call, not one on the
+    /// hub's socket: only that is kept in flight, to be given up on.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_nodes_job_start_is_begun_before_its_lease_is_held() {
+        use pill_proto::transcript::EntryBody;
+        use pill_proto::wire::{CancelToolCall, EntryFrame, ToolCallFrame};
+        async fn until(what: &str, holds: impl Fn() -> bool) {
+            for _ in 0..400 {
+                if holds() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("never: {what}");
+        }
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("begun-held", &thread, &["app-key-value-0"]).await;
+        w.provider().await;
+        w.asks_first().await;
+        // Its thread runs on a node, whose call this is.
+        let node = NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let piece = EntryFrame { thread: thread.clone(), seq: 1, at: 1, block: 1, open: false, entry: Some(EntryBody::Text { text: "hi".into() }), detail: None, turn: None, ask: None, retract: false };
+        let _ = w.hub.transcripts.take(&node, &piece);
+        assert_eq!(w.hub.transcripts.view(&thread).and_then(|view| view.runner()).as_ref(), Some(&node), "the premise");
+
+        // The record's writer held, its readers free.
+        let (inside, entered) = tokio::sync::oneshot::channel::<()>();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let record = w.hub.record.clone();
+        let holding = tokio::spawn(async move {
+            let hold = move |_: &_| {
+                let _ = inside.send(());
+                let _ = gate.recv_timeout(Duration::from_secs(30));
+                Ok(())
+            };
+            record.maintain(hold).await
+        });
+        entered.await.expect("the writer held");
+        // One that keeps its sandbox: asked of the member, its lease held.
+        let arguments = json!({ "thread": thread, "command": "env", "sandbox": { "upload": false, "keep": true }, "secret_leases": [{ "ask": w.leases[0].ask, "lease_id": w.leases[0].lease_id, "target_host": "api.example.com" }] });
+        w.hub.tools.call(node.clone(), ToolCallFrame { call: "c1".into(), thread: thread.clone(), tool: "job_start".into(), arguments, at: w.clock.now() });
+        until("its lease held", || w.holds()).await;
+        assert_eq!(w.hub.tools.started_for_tests(&thread, "c1"), Some(true), "begun before its lease was held");
+        until("it waits for the writer", || w.hub.tools.in_flight_times_for_tests(&thread, "c1").is_some_and(|times| times.phase == crate::record::CallPhase::StoreWriteWait)).await;
+
+        // Its node gives it up: let finish, its lease the job's it asks for.
+        w.hub.tools.cancel(&node, &CancelToolCall { call: "c1".into(), thread: thread.clone() });
+        assert_eq!(w.hub.tools.started_for_tests(&thread, "c1"), Some(true), "still in flight");
+        release.send(()).unwrap();
+        holding.await.unwrap().unwrap();
+        until("it is done", || w.hub.tools.in_flight_for_tests() == 0).await;
+        let by = crate::tools::command_id(&thread, "c1", "job.start", None);
+        assert!(w.way.record.read(move |store| store.recorded(&by)).await.unwrap(), "the record took it");
+        assert!(w.holds(), "held for the job it asks for");
+        assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)]);
+        w.end();
+    }
+
     /// `#55933` Minor 5: the lease of a job the member says no to, or whose
     /// ask is withdrawn, is let go at once, for another job to name.
     #[cfg(unix)]

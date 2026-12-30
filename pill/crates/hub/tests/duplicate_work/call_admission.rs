@@ -20,7 +20,7 @@ use pill_record::RecordStore;
 use serde_json::{json, Value};
 
 struct World {
-    _scratch: Scratch,
+    scratch: Scratch,
     hub: Hub,
     member: Client,
     node: StandIn,
@@ -28,6 +28,11 @@ struct World {
 }
 
 async fn start(name: &str) -> World {
+    start_with(name, |_| {}).await
+}
+
+/// [`start`], its hub's settings changed by `tune` first.
+async fn start_with(name: &str, tune: impl FnOnce(&mut Config)) -> World {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -35,6 +40,7 @@ async fn start(name: &str) -> World {
     let mut config = Config::at(&data);
     config.tick_ms = 50;
     config.tool_surface = ToolSurfaces::default();
+    tune(&mut config);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let hub = Hub::start(config, clock).await.unwrap();
     let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
@@ -44,7 +50,7 @@ async fn start(name: &str) -> World {
     member.done("node.pair", json!({ "id": node_id, "name": "the machine", "public_key": pill_hub::keys::digest(key) }));
     let (project, _) = member.project_with("Work", json!({ "harness": "a-harness" }));
     let node = StandIn::welcomed_asking(&format!("ws://{}", hub.node_address()), node_id.as_str(), key, &["a-harness"]).await;
-    World { _scratch: scratch, hub, member, node, project }
+    World { scratch, hub, member, node, project }
 }
 
 /// A thread in the project's workhorse role, its turn under way.
@@ -70,7 +76,19 @@ async fn worker_in(w: &mut World, title: &str, folder: Option<&str>) -> ThreadId
         pill_proto::Output::Created { row } => row.id,
         other => panic!("{other:?}"),
     };
-    let id = thread_id(&thread);
+    begin(w, &thread).await
+}
+
+/// A thread at Home, in no project, working in `folder`, its turn under way:
+/// one that may steer any thread of work, and write to the member on a line.
+async fn at_home(w: &mut World, title: &str, folder: &str) -> ThreadId {
+    let thread = w.member.created("thread.create", json!({ "title": title, "harness": "a-harness", "folder": folder }));
+    begin(w, &thread).await
+}
+
+/// Sends `thread` its first message, and has the node take its turn.
+async fn begin(w: &mut World, thread: &str) -> ThreadId {
+    let id = thread_id(thread);
     w.member.done("thread.send", json!({ "thread": thread, "text": "Begin" }));
     let turn = w
         .node
@@ -1145,7 +1163,325 @@ async fn a_message_or_an_ask_that_keeps_a_file_is_let_finish_with_it() {
     let asks = w.hub.record.read(|store| store.all::<pill_proto::Ask>()).await.unwrap();
     let ask = asks.iter().find(|ask| ask.title == "Ask with a wiki picture").expect("the ask, raised");
     let row = serde_json::to_string(ask).unwrap();
-    assert!(kept_now.iter().any(|id| row.contains(id.as_str())), "the ask names the picture kept for it: {row}");
+    let (of_ask, of_message): (Vec<String>, Vec<String>) = kept_now.iter().cloned().partition(|id| row.contains(id.as_str()));
+    assert_eq!(of_ask.len(), 1, "the ask names the picture kept for it: {row}");
+    // And the message, once, carries the other: the file kept for it.
+    let told = told_to(&w, &to).await;
+    let carrying: Vec<&Vec<String>> = told.iter().filter(|(text, _)| text.contains("it is")).map(|(_, files)| files).collect();
+    assert_eq!(carrying, vec![&of_message], "the message carries the file kept for it: {told:?}");
+    assert!(!told.iter().any(|(text, _)| text.contains("words alone")), "a message given up in the writer's queue was sent: {told:?}");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// What `thread` was told since its turn began, by a message that waits for
+/// it or a steer into its turn: the words, and the kept files each carries.
+async fn told_to(w: &World, thread: &ThreadId) -> Vec<(String, Vec<String>)> {
+    let id = thread.clone();
+    let (queued, steered) = w
+        .hub
+        .record
+        .read(move |store| {
+            let queued = store.find::<pill_proto::Thread>(id.as_str())?.map(|row| row.queued).unwrap_or_default();
+            let row = pill_proto::RowRef::new(pill_proto::RowKind::Thread, id.to_string());
+            Ok((queued, store.events_of_kinds(&row, &[pill_proto::EventKind::ThreadSteered])?))
+        })
+        .await
+        .unwrap();
+    let waiting = queued.into_iter().map(|message| (message.text, message.attachments.iter().map(|file| file.id.to_string()).collect()));
+    let into_turn = steered.into_iter().map(|event| {
+        let files = event.detail["attachments"].as_array().map(|files| files.iter().filter_map(|file| file["id"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        (event.detail["text"].as_str().unwrap_or_default().to_owned(), files)
+    });
+    waiting.chain(into_turn).collect()
+}
+
+/// Waits until `thread`'s `call` stands in the record writer's queue, and
+/// says whether it has begun there.
+fn begun_in_the_writers_queue(w: &World, thread: &ThreadId, call: &str) -> bool {
+    wait("the command, waiting for the writer", Duration::from_secs(10), || {
+        w.hub.tools.in_flight_times_for_tests(thread, call).filter(|times| times.phase == pill_hub::record::CallPhase::StoreWriteWait).map(|_| ())
+    });
+    w.hub.tools.started_for_tests(thread, call).expect("in flight")
+}
+
+/// The node gives up on `calls` (each with its tool), all waiting for the
+/// writer and not begun: each is stopped there, and logged so.
+async fn given_up(w: &mut World, thread: &ThreadId, calls: &[(&str, &str)]) {
+    for (call, _) in calls {
+        w.node.send(&NodeFrame::CancelToolCall(pill_proto::wire::CancelToolCall { call: (*call).into(), thread: thread.clone() })).await;
+    }
+    wait("each stopped and let go", Duration::from_secs(10), || (w.hub.tools.in_flight_for_tests() == 0 && w.hub.tools.active_calls() == 0).then_some(()));
+    let log = w.hub.tools.call_log_for_tests();
+    for (call, tool) in calls {
+        let said = format!("call {call} is no longer waited for by its node: not started yet, it is stopped and never done (tool={tool} phase=store_write_wait");
+        assert!(log.iter().any(|line| line.contains(&said)), "{said}: {log:?}");
+    }
+}
+
+/// Once the writer came past them, `calls` were never done: none is in the
+/// record, none is answered, and no file is read for one.
+async fn never_done(w: &mut World, thread: &ThreadId, calls: &[(&str, &str)]) {
+    w.hub.record.maintain(|_| Ok(())).await.expect("every command before it is done");
+    for (call, tool) in calls {
+        let id = pill_hub::tools::command_id(thread, call, tool, None);
+        assert!(!w.hub.record.read(move |store| store.recorded(&id)).await.unwrap(), "{call}: given up in the writer's queue, the record took it");
+    }
+    let quiet_until = Instant::now() + Duration::from_secs(1);
+    loop {
+        let left = quiet_until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        match w.node.next(left).await {
+            Ok(HubFrame::ToolResult(result)) if calls.iter().any(|(call, _)| result.call == *call) => panic!("a command given up in the writer's queue was answered: {result:?}"),
+            Ok(HubFrame::ReadFile(order)) => panic!("a file was read for a command given up: {order:?}"),
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// Answers the next file the hub reads on the node with the picture.
+async fn gives_the_picture(w: &mut World) {
+    let order = w
+        .node
+        .until("a message's file, read on the machine", |frame| match frame {
+            HubFrame::ReadFile(order) => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+    let piece = pill_proto::wire::FilePiece {
+        id: order.id.clone(),
+        path: order.path.clone(),
+        size: PIXEL.len() as u64,
+        base64: Some(pill_hub::pictures::base64_encode(PIXEL)),
+        length: PIXEL.len() as u64,
+        ..Default::default()
+    };
+    w.node.send(&NodeFrame::FilePiece(piece)).await;
+}
+
+/// A steer, and a message with files (`thread_send_attached`, or a
+/// `thread_send` or `thread_steer` made one by a file its words name), given
+/// up in the writer's queue are never sent, whether or not they name a file
+/// the hub keeps already: looking one up is no work of its own, so nothing
+/// is kept or let go for them. Asked for again, each is sent once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_or_an_attached_message_given_up_in_the_writers_queue_is_never_sent() {
+    let mut w = start("busy-cancel-steer").await;
+    let to = worker(&mut w, "Receiver").await;
+    let thread = at_home(&mut w, "Sender", "/work/brand").await;
+    // A file the hub keeps: carried by a message before.
+    w.node.send(&frame("f0", &thread, "thread_send_attached", json!({ "thread": to, "text": "the hero", "files": [{ "path": "/work/brand/shots/hero.png" }] }))).await;
+    gives_the_picture(&mut w).await;
+    let first = answers(&mut w, &["f0"]).await.remove("f0").unwrap();
+    assert_eq!(first.error, None, "{first:?}");
+    let kept = kept_ids(&w);
+    let [file] = kept.as_slice() else { panic!("one file kept: {kept:?}") };
+    let told_before = told_to(&w, &to).await;
+
+    let sends = |round: &str| {
+        let named = format!("[[pill:att:{file}:hero.png]]");
+        [
+            (format!("{round}-steer"), "thread_steer", json!({ "thread": to, "text": "steered words" }), "steered words", false),
+            (format!("{round}-words"), "thread_send_attached", json!({ "thread": to, "text": "attached words" }), "attached words", false),
+            (format!("{round}-listed"), "thread_send_attached", json!({ "thread": to, "text": "a listed file", "attachments": [file] }), "a listed file", true),
+            (format!("{round}-into"), "thread_send_attached", json!({ "thread": to, "text": "a file into the turn", "attachments": [file], "steer": true }), "a file into the turn", true),
+            (format!("{round}-sent"), "thread_send", json!({ "thread": to, "text": format!("sent naming {named}") }), "sent naming", true),
+            (format!("{round}-steered"), "thread_steer", json!({ "thread": to, "text": format!("steered naming {named}") }), "steered naming", true),
+        ]
+    };
+
+    // The writer held, its readers free: each is checked, its file looked
+    // up, and waits in the writer's queue, not begun.
+    let held = hold_writer(&w).await;
+    let round = sends("g");
+    let calls: Vec<(&str, &str)> = round.iter().map(|(call, tool, ..)| (call.as_str(), *tool)).collect();
+    for (call, tool, arguments, ..) in &round {
+        w.node.send(&frame(call, &thread, tool, arguments.clone())).await;
+    }
+    for (call, _) in &calls {
+        assert!(!begun_in_the_writers_queue(&w, &thread, call), "{call}: waiting for the writer, it has not begun");
+    }
+    given_up(&mut w, &thread, &calls).await;
+    held.release().await;
+    never_done(&mut w, &thread, &calls).await;
+    assert_eq!(told_to(&w, &to).await, told_before, "nothing given up was sent");
+    assert_eq!(kept_ids(&w), kept, "nothing kept, and nothing let go");
+
+    // Asked for again: each sent once, with its file.
+    for (call, tool, arguments, ..) in sends("a") {
+        call_ok(&mut w, &call, &thread, tool, arguments).await;
+    }
+    let told = told_to(&w, &to).await;
+    assert_eq!(told.len(), told_before.len() + round.len(), "{told:?}");
+    for (call, _, _, words, carries) in &round {
+        let files: Vec<&Vec<String>> = told.iter().filter(|(text, _)| text.contains(words)).map(|(_, files)| files).collect();
+        let expected = if *carries { vec![file.clone()] } else { Vec::new() };
+        assert_eq!(files, vec![&expected], "{call}: sent once: {told:?}");
+    }
+    assert_eq!(kept_ids(&w), kept, "the file kept already is the one each carries");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// [`call`], which must be done.
+async fn call_ok(w: &mut World, id: &str, thread: &ThreadId, tool: &str, arguments: Value) -> Value {
+    call(w, id, thread, tool, arguments).await.unwrap_or_else(|why| panic!("{id}: {why}"))
+}
+
+/// A steer and a `thread_send_attached` naming a file by its path are begun
+/// before the hub keeps it: waiting for the writer, a cancel from their node
+/// lets them finish, and each message carries the file kept for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_or_an_attached_message_that_keeps_a_file_is_let_finish_with_it() {
+    let mut w = start("busy-cancel-steer-kept").await;
+    let to = worker(&mut w, "Receiver").await;
+    let thread = at_home(&mut w, "Sender", "/work/brand").await;
+    assert_eq!(kept_ids(&w), Vec::<String>::new());
+
+    let held = hold_writer(&w).await;
+    let calls = [
+        ("k1", "thread_send_attached", json!({ "thread": to, "text": "attached by its path", "files": [{ "path": "/work/brand/shots/hero.png" }] }), "attached by its path"),
+        ("k2", "thread_steer", json!({ "thread": to, "text": "steered by its path [[pill:file::/work/brand/shots/hero.png]]" }), "steered by its path"),
+    ];
+    for (id, tool, arguments, _) in &calls {
+        w.node.send(&frame(id, &thread, tool, arguments.clone())).await;
+        gives_the_picture(&mut w).await;
+        assert!(begun_in_the_writers_queue(&w, &thread, id), "{id}: its file kept: begun");
+    }
+    let kept = kept_ids(&w);
+    assert_eq!(kept.len(), 2, "each kept before the writer took it: {kept:?}");
+    for (id, ..) in &calls {
+        w.node.send(&NodeFrame::CancelToolCall(pill_proto::wire::CancelToolCall { call: (*id).into(), thread: thread.clone() })).await;
+    }
+    wait("each let finish", Duration::from_secs(10), || {
+        let log = w.hub.tools.call_log_for_tests();
+        calls.iter().all(|(id, ..)| log.iter().any(|line| line.contains(&format!("call {id} is no longer waited for by its node: a command, it is let finish")))).then_some(())
+    });
+    held.release().await;
+    let got = answers(&mut w, &["k1", "k2"]).await;
+    for (id, ..) in &calls {
+        assert_eq!(got[*id].error, None, "{id}");
+    }
+
+    let told = told_to(&w, &to).await;
+    let mut carried: Vec<String> = Vec::new();
+    for (id, _, _, words) in &calls {
+        let files: Vec<&Vec<String>> = told.iter().filter(|(text, _)| text.contains(words)).map(|(_, files)| files).collect();
+        let [files] = files.as_slice() else { panic!("{id}: sent once: {told:?}") };
+        assert_eq!(files.len(), 1, "{id}: carries its file: {told:?}");
+        carried.extend(files.iter().cloned());
+    }
+    carried.sort();
+    assert_eq!((&carried, &kept_ids(&w)), (&kept, &kept), "every file kept is one a message carries: no orphan");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+const LINE: &str = "Line";
+
+/// The member's assistant line on the hub, running: the webhook fixture
+/// (`crates/plugin/tests/fixtures/webhook-channel`), copied, each send it is
+/// asked for written down in `sent.jsonl` in its data folder. It needs
+/// `node`, as the plugin crate's tests do.
+fn a_line(w: &mut World) {
+    use std::io::{Read, Write};
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/tests/fixtures/webhook-channel");
+    let dir = w.scratch.dir.join("example-channel");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(from.join("icon.svg"), dir.join("icon.svg")).unwrap();
+    let main = std::fs::read_to_string(from.join("main.mjs")).unwrap();
+    let target = "    const target = conversation?.kind === \"group\" ? conversation.key : to.address;";
+    let import = "import { createWriteStream,";
+    assert!(main.contains(target) && main.contains(import), "the fixture's send was found");
+    let main = main
+        .replacen(import, "import { appendFileSync, createWriteStream,", 1)
+        .replacen(target, &format!("    appendFileSync(`${{config.data_dir}}/sent.jsonl`, JSON.stringify({{ to, parts }}) + \"\\n\");\n{target}"), 1);
+    std::fs::write(dir.join("main.mjs"), main).unwrap();
+    let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(from.join("pill-plugin.json")).unwrap()).unwrap();
+    for field in manifest["auth"].as_array_mut().unwrap() {
+        if field["kind"] == "webhook_secret" {
+            field["verify"] = json!({ "header": "x-secret", "scheme": "equals" });
+        }
+    }
+    std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
+    let package = pill_plugin::manifest::Package::open(&dir).unwrap();
+    let install = pill_hub::channels::install_of(&package, pill_proto::PluginSource::File { path: dir.display().to_string() }).unwrap();
+    w.member.get("secret", json!({ "name": "example/token", "value": "a-token" }));
+    w.member.get("secret", json!({ "name": "example/webhook", "value": "a-webhook-secret" }));
+    w.member.done("plugin.install", serde_json::to_value(&install).unwrap());
+    w.member.done(
+        "channel.add",
+        json!({
+            "name": LINE,
+            "plugin": install.id,
+            "assistant": true,
+            "member_address": { "kind": "username", "address": "@owner" },
+            "secrets": [{ "name": "token", "secret_ref": "example/token" }, { "name": "webhook", "secret_ref": "example/webhook" }]
+        }),
+    );
+    let hooks = wait("the webhook listener", SOON, || std::fs::read_to_string(w.hub.config.data.join(pill_hub::HOOKS_ADDRESS_FILE)).ok());
+    wait("the line, running", SOON, || {
+        let mut stream = std::net::TcpStream::connect(&hooks).ok()?;
+        let request = format!("POST /hooks/{LINE} HTTP/1.1\r\nHost: {hooks}\r\nx-secret: not-it\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
+        stream.write_all(request.as_bytes()).ok()?;
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer.contains(" 401 ").then_some(())
+    });
+}
+
+/// The words that went out on [`a_line`], in order, and to whom.
+fn went_out(w: &World) -> Vec<(String, String)> {
+    let folders = std::fs::read_dir(w.hub.config.data.join("channels")).into_iter().flatten().flatten();
+    let mut out = Vec::new();
+    for lines in folders.filter_map(|folder| std::fs::read_to_string(folder.path().join("sent.jsonl")).ok()) {
+        for sent in lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()) {
+            for part in sent["parts"].as_array().unwrap().iter().filter(|part| part["kind"] == "text") {
+                out.push((sent["to"]["address"].as_str().unwrap().to_owned(), part["text"].as_str().unwrap().to_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// A message on a channel given up in the writer's queue never goes out,
+/// nor is a file it names read or kept: it goes only once the record took
+/// it. Asked for again, it goes out once, whatever is given up or told again
+/// after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_channel_message_given_up_in_the_writers_queue_never_goes_out() {
+    let mut w = start_with("busy-cancel-channel", |config| {
+        config.hooks = Some("127.0.0.1:0".into());
+        config.hooks_url = Some("https://hub.example".into());
+    })
+    .await;
+    a_line(&mut w);
+    let thread = at_home(&mut w, "Messages", "/work/brand").await;
+    let before = kept_ids(&w);
+    let words = json!({ "channel": LINE, "to": "member", "messages": ["The banners are up"] });
+
+    let held = hold_writer(&w).await;
+    let calls = [("c1", "channel_send"), ("c2", "channel_send")];
+    w.node.send(&frame("c1", &thread, "channel_send", words.clone())).await;
+    w.node.send(&frame("c2", &thread, "channel_send", json!({ "channel": LINE, "to": "member", "messages": ["The hero"], "attachments": ["/work/brand/shots/hero.png"] }))).await;
+    for (call, _) in &calls {
+        assert!(!begun_in_the_writers_queue(&w, &thread, call), "{call}: waiting for the writer, it has not begun");
+    }
+    given_up(&mut w, &thread, &calls).await;
+    held.release().await;
+    never_done(&mut w, &thread, &calls).await;
+    assert!(went_out(&w).is_empty(), "given up, and it went out: {:?}", went_out(&w));
+    assert_eq!(kept_ids(&w), before, "no file kept for one given up");
+
+    // Asked for again: it goes out once, the same call told again too.
+    let sent = call_ok(&mut w, "c3", &thread, "channel_send", words.clone()).await;
+    assert_eq!(sent["output"]["kind"], "channel_sent", "{sent}");
+    let again = call_ok(&mut w, "c3", &thread, "channel_send", words).await;
+    assert_eq!(again, sent);
+    assert_eq!(went_out(&w), [("@owner".to_owned(), "The banners are up".to_owned())], "it went out once");
     w.node.close().await;
     w.hub.stop().await;
 }

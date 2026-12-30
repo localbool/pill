@@ -2765,7 +2765,9 @@ impl Hub {
             // two. At most a quarter of the budget, so the rest is left for
             // what is written below.
             let _settled = pill_router_settled(&self.keys, PILL_ROUTER_CHANGE_SETTLES.min(within / 4)).await;
-            // Through the record's writer: every command before this is committed.
+            // Through the record's writer: every command before this is
+            // committed, but for one its node gave up before the writer took
+            // it, which is skipped (`Record::barrier`).
             self.record.barrier().await;
         })
         .await
@@ -2861,8 +2863,10 @@ impl Hub {
         // A change of pill-router runs in a task of its own, which none of
         // the above ends: waited for, and none begun after it.
         let _settled = pill_router_settled(&self.keys, PILL_ROUTER_CHANGE_SETTLES).await;
-        // What an aborted task handed the record's writer is in its queue
-        // all the same: committed before this returns.
+        // What a task aborted above handed the record's writer is in its
+        // queue all the same: committed before this returns. Only a command
+        // its node gave up before the writer took it is skipped, never
+        // applied (`Record::barrier`).
         self.record.barrier().await;
         if let Some(gateway) = &self.gateway {
             gateway.stop().await;
