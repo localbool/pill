@@ -40,49 +40,81 @@ if (window.parent === window) {
   });
 }
 
-/** From where to where a thing is drawn: a figure by what it holds, as its own box may be its column's. */
+/** From where to where a thing is drawn: a figure by what it holds, as its own box (which ends at `own`) may be its column's. */
 const span = (e: Element) => {
   const r = e.getBoundingClientRect();
   const held = e instanceof PillFigure && e.firstElementChild;
-  return { l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom };
+  return { l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom, own: r.right };
+};
+/** What `make` says of a thing, asked of each once. */
+const once = <T>(make: (e: Element) => T) => {
+  const had = new Map<Element, T>();
+  return (e: Element): T => {
+    if (!had.has(e)) had.set(e, make(e));
+    return had.get(e)!;
+  };
 };
 /**
  * Sizes each figure to what holds it (`--fit`) where that is less than its page's width: another beside it, a column of
  * its own. Each is first as large as it would be alone; those on a line that runs past what holds it, or over one
  * another, are then made smaller together, by how wide they are drawn and not by what was reckoned, and looked at again.
  *
- * Before that all are tried at their least, once: what runs over even then (a number in a ring, one drawn up over a
- * gauge, a banner out to the page's edges) is as its page means it, no size of theirs mends it, and it is let be. Nor is
- * a box that scrolls sideways asked, or anything round it: what is in it may be as wide as it likes.
+ * Before that those are tried at their least, once: what runs over even then (a number in a ring, one drawn up over a
+ * gauge, a banner out to the page's edges) is as its page means it, no size of theirs mends it, and it is let be. The
+ * page keeps its height meanwhile, and a box in it its place: one scrolled to its foot would be drawn back, and stay so.
  */
 const fit = () => {
   const all = [...document.querySelectorAll<PillFigure>("pill-figure")];
-  const size = (to: string) => all.forEach((f) => f.style.setProperty("--fit", to));
+  const size = (of: Iterable<PillFigure>, to: string) => {
+    for (const f of of) f.style.setProperty("--fit", to);
+  };
   // By a figure and what holds it: how far its line runs past the sides, and over itself; and which of them are let be.
   const first = new Map<string, number>();
   const letBe = new Set<string>();
-  size("");
+  size(all, "");
+  const { body } = document;
+  const place = (e: Element) => ({ left: e.scrollLeft, top: e.scrollTop, behavior: "instant" as const });
+  const places = new Map([[body as Element, place(body)]]);
+  // What is asked of the room it has, from a thing outward: to the box it scrolls in; and nothing in one that scrolls
+  // sideways, as what is in that may be as wide as it likes. One that says how tall it is at most, or is fuller, scrolls down.
+  const holders = once((a): Element[] | null => {
+    if (a === root) return [];
+    const own = getComputedStyle(a);
+    if (a !== body && /auto|scroll/.test(own.overflowX)) {
+      places.set(a, place(a));
+      return a.scrollHeight > a.clientHeight || own.maxHeight !== "none" ? [] : null;
+    }
+    const out = holders(a.parentElement!);
+    return out && !/^(inline|contents)$/.test(own.display) ? [a, ...out] : out;
+  });
+  const tall = root.style.minHeight;
   for (let turn = 0; turn < 8; turn++) {
     const less = new Map<PillFigure, number>();
     const by = (f: PillFigure, part: number) => less.set(f, Math.min(less.get(f) ?? 1, Math.max(0, part)));
+    // Each thing is measured once a turn, however many figures stand in it.
+    const drawn = once(span);
+    const room = once((a) => {
+      const own = getComputedStyle(a);
+      const box = a.getBoundingClientRect();
+      return {
+        l: box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft),
+        r: box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight),
+        held: [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(drawn).sort((x, y) => x.l - y.l),
+      };
+    });
     all.forEach((f, n) => {
-      const at = span(f);
+      const at = drawn(f);
       const mid = (at.t + at.b) / 2;
-      const beside = (s: { l: number; r: number; t: number; b: number }) => s.r > s.l && s.t < mid && s.b > mid;
+      const beside = (s: typeof at) => s.r > s.l && s.t < mid && s.b > mid;
       if (!beside(at)) return;
       // Wider than its own box, which is its column's where it stands in a grid.
-      const past = at.r - f.getBoundingClientRect().right;
+      const past = at.r - at.own;
       if (past > 0.5) by(f, 1 - (past + 0.5) / (at.r - at.l));
-      let up = 0;
-      for (let a = f.parentElement; a && a !== root; a = a.parentElement) {
-        const own = getComputedStyle(a);
-        up++;
-        if (/^(inline|contents)$/.test(own.display)) continue;
-        if (a !== document.body && /auto|scroll/.test(own.overflowX)) break;
-        const box = a.getBoundingClientRect();
-        const line = [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(span).filter(beside).sort((x, y) => x.l - y.l);
+      holders(f.parentElement!)?.forEach((a, up) => {
+        const { l, r, held } = room(a);
+        const line = held.filter(beside);
         // Past its near side and its far side; and over the one before.
-        const sides = Math.max(0, box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - Math.min(...line.map((s) => s.l))) + Math.max(0, Math.max(...line.map((s) => s.r)) - (box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight)));
+        const sides = Math.max(0, l - Math.min(...line.map((s) => s.l))) + Math.max(0, Math.max(...line.map((s) => s.r)) - r);
         const laps = line.reduce((sum, s, i) => sum + (i ? Math.max(0, line[i - 1]!.r - s.l) : 0), 0);
         let over = 0;
         [sides, laps].forEach((far, i) => {
@@ -93,18 +125,21 @@ const fit = () => {
           if (!letBe.has(which)) over += far;
         });
         if (over > 0.5) {
-          const those = all.filter((o) => a!.contains(o) && beside(span(o)));
-          const part = 1 - (over + 0.5) / those.reduce((wide, o) => wide + span(o).r - span(o).l, 0);
+          const those = all.filter((o) => beside(drawn(o)) && holders(o.parentElement!)?.includes(a));
+          const part = 1 - (over + 0.5) / those.reduce((wide, o) => wide + drawn(o).r - drawn(o).l, 0);
           for (const o of those) by(o, part);
         }
-        // Nothing of it is seen past a box that cuts it off.
-        if (/hidden|clip/.test(own.overflowX)) break;
-      }
+      });
     });
-    if (turn === 1) size("");
-    else if (!less.size) return;
-    else if (!turn) size("0px");
-    else for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
+    if (turn === 1) {
+      size(all, "");
+      root.style.minHeight = tall;
+      places.forEach((at, e) => e.scrollTo(at));
+    } else if (!less.size) return;
+    else if (!turn) {
+      root.style.minHeight = `${root.scrollHeight}px`;
+      size(less.keys(), "0px");
+    } else for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
   }
 };
 // Once a frame for all of them: what a page said of its figures, then their room. By a timer where no frame comes: one

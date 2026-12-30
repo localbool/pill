@@ -7,8 +7,9 @@
 // not only what is said: the ground behind the words, by its pixels. Then that
 // the page's own sheet wins on what it wrote itself and takes nothing from what
 // the kit draws; that figures side by side on a phone neither overlap nor leave
-// the page, and keep their size where no smaller one would help; and that a
-// hand on a chart reads its values.
+// the page, and keep their size where no smaller one would help; that a figure
+// changed moves nothing the reader has scrolled; and that a hand on a chart reads
+// its values.
 //   node card-kit-frame-check.mjs <pill folder>
 // With CARDS_SHOTS=<folder>, pictures go there. Exits 1 on any failure.
 import { readFileSync } from "node:fs";
@@ -87,13 +88,18 @@ const PAIRS = {
   "right to left": `<html dir="rtl"><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body></html>`,
   "a banner out to the page's edges": `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "a banner as wide as the page's window": `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "two cards in a row, each cutting off what is past it": `<body class="stack"><div style="display:flex;gap:12px">${[A, B].map((f) => `<div style="flex:none;overflow:hidden;padding:12px;border-radius:16px;background:var(--raised)">${f}</div>`).join("")}</div></body>`,
+  "a box that scrolls down": `<body class="stack"><div style="max-height:200px;overflow-y:auto"><div class="row"><div>${A}</div><div>${B}</div></div><div style="height:600px"></div></div></body>`,
+  "a page where everything takes its time to change": `<style>*{transition:all .2s}</style><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body>`,
   "a box that cuts off what is past it": `<body class="stack"><div style="overflow:hidden;border-radius:16px"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
 };
 // What runs past its room or over another whatever its figures' size, as its page means it to: they keep the size they have
 // alone. `[the size, the page]`.
 const MID = `<pill-figure class="mid" currency="AED" value="1240"></pill-figure>`;
 const ring = (at) => `<svg viewBox="0 0 120 120" width="120" height="120" style="${at}"><circle cx="60" cy="60" r="54" fill="none" stroke="var(--blue)" stroke-width="10"></circle></svg>`;
-const tiles = (figure, wide) => `<body class="stack"><div style="display:flex;gap:12px;overflow-x:auto">${[1, 2, 3, 4].map(() => `<div style="flex:none;${wide}padding:12px;border-radius:16px;background:var(--raised)">${figure}<p class="soft">a month</p></div>`).join("")}</div></body>`;
+const tile = (figure, wide = "") => `<div style="flex:none;${wide}padding:12px;border-radius:16px;background:var(--raised)">${figure}<p class="soft">a month</p></div>`;
+const tiles = (figure, wide) => `<body class="stack"><div style="display:flex;gap:12px;overflow-x:auto">${tile(figure, wide).repeat(4)}</div></body>`;
+const wrapped = (inner) => `<body class="stack"><div style="overflow-x:auto"><div style="display:flex;gap:12px">${inner}</div></div></body>`;
 const KEPT = {
   "a number in a ring, in one cell of a grid": [24, `<body class="stack"><div style="display:grid;place-items:center">${ring("grid-area:1/1")}<div style="grid-area:1/1">${MID}</div></div></body>`],
   "a figure itself in that cell, at its end": [24, `<body class="stack"><div style="display:grid;place-items:center end">${ring("grid-area:1/1")}${MID.replace("class", 'style="grid-area:1/1" class')}</div></body>`],
@@ -101,10 +107,25 @@ const KEPT = {
   "a row of tiles that scrolls sideways": [24, tiles(MID, "width:140px;")],
   "a row of tiles that scrolls sideways, each as wide as its words": [24, tiles(MID, "")],
   "a row of large tiles that scrolls sideways": [46, tiles(A, "")],
+  "six tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(6))],
+  "three tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(3))],
+  "three large tiles in a row, in a box that scrolls sideways": [46, wrapped(tile(A).repeat(3))],
+  "three figures alone in a row, in a box that scrolls sideways": [46, wrapped(A.repeat(3))],
   "a wide table in a box that scrolls": [24, `<body class="stack"><div style="overflow-x:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "one in a banner out to the page's edges": [46, `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
   "one in a banner as wide as the page's window": [46, `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
   "a number in a ring, placed over it": [24, `<body class="stack"><div style="position:relative;width:120px;height:120px">${ring("display:block")}<div style="position:absolute;inset:0;display:grid;place-items:center">${MID}</div></div></body>`],
+};
+// What a reader has scrolled, beside a pair whose sizes are found again as one of them changes: `s` is what is scrolled.
+// The browser is told not to keep a page's place by itself (`overflow-anchor`): WebKit to 26 does not, and one that does
+// hides a page drawn back.
+const PAIR = `<div class="row"><div>${A}</div><div>${B}</div></div>`;
+const FOOT = `<div style="height:900px"></div><input type="range" id="r">`;
+const STAYS = {
+  "a page at its foot": `<html id="s"><body class="stack">${PAIR}${FOOT}</body></html>`,
+  "a page at its foot, tiles in it": `<html id="s"><body class="stack">${PAIR}<div style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div>${FOOT}</body></html>`,
+  "a row of tiles at its end": `<body class="stack">${PAIR}<div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div><input type="range" id="r"></body>`,
+  "a box at its foot, the pair in it": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto">${PAIR}${FOOT}</div></body>`,
 };
 
 let failed = 0;
@@ -183,6 +204,21 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       frame = await put(page, html, { width: 390 });
       const sizes = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
       check(sizes.length > 0 && sizes.every((s) => s === size), `${what}: ${size}px, as alone (${sizes})`);
+    }
+    for (const [what, html] of Object.entries(STAYS)) {
+      frame = await put(page, `<style>*{overflow-anchor:none}</style>${html}`, { width: 390 });
+      const at = () => frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft, s.scrollTop, document.getElementById("r").getBoundingClientRect().top].map(Math.round); });
+      await frame.evaluate(() => document.getElementById("s").scrollTo({ left: 9999, top: 9999, behavior: "instant" }));
+      await sleep(200);
+      const was = await at();
+      const moved = [];
+      for (const value of [446500, 447200, 451900]) {
+        await frame.evaluate((v) => (document.querySelector("pill-figure").value = v), value);
+        await sleep(500);
+        moved.push(await at());
+      }
+      const small = await frame.evaluate(() => parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize));
+      check(was[0] + was[1] > 100 && small < 46 && moved.every((m) => m.join() === was.join()), `${what} stays where it is as a figure changes (${was}; ${moved.join(" / ")})`);
     }
     // Four in columns too narrow for them at any size: as small as they go, not drawn over one another.
     frame = await put(page, `<body><div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px">${`<div>${A}</div>`.repeat(4)}</div></body>`, { width: 300 });
