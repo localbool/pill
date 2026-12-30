@@ -3459,6 +3459,12 @@ async fn start(node: &Arc<Node>, order: StartTurn, enqueued: Option<u64>) -> any
     started
 }
 
+/// [`start`], for the tests of what is held as a thread moves.
+#[cfg(test)]
+pub(crate) async fn start_for_test(node: &Arc<Node>, order: StartTurn) -> anyhow::Result<bool> {
+    start(node, order, None).await
+}
+
 /// A message whose turn is to run anew (the first time, or again), on its way
 /// to the engine: its row says a turn of it is still to end. Its start failed
 /// before the engine was given it, nothing of it runs ([`start`]). Undone by
@@ -3679,7 +3685,14 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // older hub.
     if harness_changed {
         let from_slot = pill_proto::wire::foreground_slot(&held.harness);
+        // What is held for the thread stays where it is as it moves to another
+        // chat, from before the turn in the chat it leaves is stopped.
+        let mut moving = None;
         if drain {
+            // Let go only once the thread has moved, below: a message released
+            // in between would run in the chat it leaves. Nothing is awaited
+            // until then.
+            moving = Some(threads::moving(node, &row.thread).await);
             // Left draining (NH-3): its process goes on in its own chat, its
             // wake turns cut off, the tool key it holds no longer the
             // thread's (its calls refused), watched until its work ends.
@@ -3722,10 +3735,15 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             None => (held.chat.clone(), 0),
         };
         if chat != held.chat {
-            node.store().set_thread_chat_at(&row.thread, &chat, rechat_seq)?;
+            // A slot taken up again: what ran in the chat it leaves is ended by
+            // now, which a release may have waited on.
+            let moving = match moving {
+                Some(moving) => moving,
+                None => threads::moving(node, &row.thread).await,
+            };
+            node.engine.set_skip_history_replay(&chat, order.slot_id.is_some());
+            moving.to(&held.chat, &chat, rechat_seq, drain)?;
             row.chat = chat;
-            node.engine.set_skip_history_replay(&row.chat, order.slot_id.is_some());
-            threads::note(node, &row.thread, threads::Note::Rechat { from: held.chat.clone(), to: row.chat.clone(), drains: drain });
         }
         if let Some((slot, _)) = &promoted {
             node.engine.set_draining(&slot.chat_id, false);
