@@ -2146,14 +2146,33 @@ fn opencode_config(have: &BTreeMap<String, String>) -> Option<(&String, &String)
     have.iter().find(|(key, _)| key.strip_prefix("file.").is_some_and(|file| file.trim() == path))
 }
 
+/// The `opencode.jsonc` that `have`, an OpenCode row, writes in the shared home
+/// for both its modes, with its key: the one the node reads for what it denies
+/// before a run through the gateway (its `shared_jsonc`). None: the row writes
+/// none, or one for a mode alone, as the file its home's `OPENCODE_CONFIG` names
+/// ([`opencode_config`]) and one its account has its own of are.
+fn opencode_jsonc(have: &BTreeMap<String, String>) -> Option<(&String, &String)> {
+    let path = |key: &str| key.strip_prefix("file.").map(|file| file.trim().to_owned());
+    let (key, body) = have.iter().rfind(|(key, _)| path(key).as_deref() == Some(OPENCODE_JSONC))?;
+    let config = opencode_config(have).is_some_and(|(config, _)| path(config).as_deref() == Some(OPENCODE_JSONC));
+    let account = have.get("account").and_then(|own| serde_json::from_str::<pill_proto::wire::AccountSettings>(own).ok());
+    let accounts = account.is_some_and(|own| own.files.iter().any(|file| Some(file.path.as_str()) == key.strip_prefix("file.")));
+    (!config && !accounts).then_some((key, body))
+}
+
 /// Why `command`, a `harness.set` or `harness.add` of OpenCode over `row`, its
 /// row now, is refused: it would leave the runs through the gateway a settings
-/// file ([`opencode_config`]) that is not one JSON object, on which the node
-/// starts none of them. Said as it is saved, not when a run fails.
+/// file ([`opencode_config`]) that is not one JSON object, or an
+/// `opencode.jsonc` ([`opencode_jsonc`]) that is none once its comments and
+/// trailing commas are gone, on which the node starts none of them. Said as it
+/// is saved, not when a run fails.
 ///
-/// None: any other command, a save that leaves that file as it was (one already
-/// wrong keeps nobody from changing the rest), one that takes it out, and
-/// whatever its account's own file holds, which the node leaves to OpenCode.
+/// None: any other command, a save that leaves those files as they were (one
+/// already wrong keeps nobody from changing the rest), one that takes them out,
+/// and whatever its account's own file holds, which the node leaves to OpenCode.
+/// Where its account has no file of its own in a file's place, its runs on the
+/// account read the gateway's: an edit of that one is held to this even where
+/// nothing ever runs through the gateway.
 pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harness>) -> Option<String> {
     use pill_proto::Command;
     let (name, given) = match command {
@@ -2171,30 +2190,36 @@ pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harne
     if matches!(command, Command::HarnessSet(_)) {
         have.retain(|_, value| !value.is_empty());
     }
-    let now = opencode_config(&have)?;
-    if opencode_config(&had) == Some(now) {
+    let named = |key: &str| key.strip_prefix("file.").unwrap_or(key).trim().to_owned();
+    if let Some((key, body)) = opencode_config(&have).filter(|now| opencode_config(&had) != Some(*now)) {
+        if let Some(why) = json_object_unread(body) {
+            return Some(format!("OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas", named(key)));
+        }
+    }
+    let (key, body) = opencode_jsonc(&have).filter(|now| opencode_jsonc(&had) != Some(*now))?;
+    if pill_proto::jsonc::object(&filled_blank(body)).is_some() {
         return None;
     }
-    let (key, body) = now;
-    let why = json_object_unread(body)?;
-    Some(format!(
-        "OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas",
-        key.strip_prefix("file.").unwrap_or(key).trim()
-    ))
+    Some(format!("OpenCode's settings file `{}` is not a JSON object. Its runs through Pill's gateway start only on one, though comments and trailing commas are fine in it", named(key)))
 }
 
 /// Why `body`, a settings file as a harness's row holds it, is no JSON object
 /// once a node has filled it in, in words that quote none of it (it may hold a
 /// key). None: it is one.
 fn json_object_unread(body: &str) -> Option<String> {
-    let filled = match body.strip_prefix(pill_proto::wire::VERBATIM) {
-        Some(as_it_is) => as_it_is.to_owned(),
-        None => with_places_blank(body),
-    };
-    match serde_json::from_str::<serde_json::Value>(&filled) {
+    match serde_json::from_str::<serde_json::Value>(&filled_blank(body)) {
         Ok(serde_json::Value::Object(_)) => None,
         Ok(_) => Some("is not a JSON object".to_owned()),
         Err(err) => Some(format!("is not JSON ({err})")),
+    }
+}
+
+/// `body`, a settings file as a harness's row holds it, as a node writes it,
+/// with nothing in the places it fills in ([`with_places_blank`]).
+fn filled_blank(body: &str) -> String {
+    match body.strip_prefix(pill_proto::wire::VERBATIM) {
+        Some(as_it_is) => as_it_is.to_owned(),
+        None => with_places_blank(body),
     }
 }
 
@@ -2561,6 +2586,9 @@ const MUSE_SETTINGS: &str = "file.{home}/xdg/config/muse/settings.json";
 /// installer, which installs 1.x and refuses a 2.x `--version`.
 /// OpenCode's config, written into its home on each node.
 const OPENCODE_CONFIG: &str = "file.{home}/xdg/config/opencode/opencode.json";
+/// Where OpenCode's other config is, beside it, as a row names a file: none is
+/// shipped, and a member may add one.
+const OPENCODE_JSONC: &str = "{home}/xdg/config/opencode/opencode.jsonc";
 /// The providers OpenCode's config has shipped with since the first:
 /// `pill-chat`, OpenAI's chat completions through the gateway.
 const OPENCODE_LATER_PROVIDERS: &[&str] = &["pill-chat"];
@@ -4373,6 +4401,69 @@ mod upgrade_tests {
         ] {
             assert_eq!(opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)), None, "{body}");
         }
+    }
+
+    /// A save that would leave OpenCode an `opencode.jsonc` its runs through the
+    /// gateway cannot start on is refused, by the node's own reading of it:
+    /// comments and trailing commas are fine, and so is nothing at all. One that
+    /// is not read for them, or was so already, is saved as before.
+    #[test]
+    fn a_save_of_an_opencode_jsonc_the_gateway_cannot_run_on_is_refused() {
+        use pill_proto::{command::{HarnessAdd, HarnessSet}, Command};
+        const JSONC: &str = "file.{home}/xdg/config/opencode/opencode.jsonc";
+        let now = shipped(include_str!("../../../harnesses/opencode.json"));
+        let with = |more: &[(&str, &str)]| {
+            let mut settings = now.clone();
+            settings.extend(more.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
+            settings
+        };
+        let row = |settings: &BTreeMap<String, String>| -> Harness {
+            serde_json::from_value(serde_json::json!({ "name": "opencode", "state": "added", "version": "latest", "settings": settings, "rev": 1, "created_rev": 1 })).unwrap()
+        };
+        let set = |settings: &[(&str, &str)]| Command::HarnessSet(HarnessSet {
+            harness: "opencode".into(),
+            settings: settings.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
+        });
+        let add = |settings: BTreeMap<String, String>| Command::HarnessAdd(HarnessAdd { name: "opencode".into(), icon: None, version: LATEST.into(), from: String::new(), settings, available: false });
+        let have = row(&now);
+        // Its home naming it as the file its runs read their settings from.
+        let mut home: serde_json::Value = serde_json::from_str(&now["home"]).unwrap();
+        home["env"]["OPENCODE_CONFIG"] = JSONC.strip_prefix("file.").unwrap().into();
+        let home = home.to_string();
+        // Its account having its own of it, beside what it has shipped.
+        let mut account: serde_json::Value = serde_json::from_str(&now["account"]).unwrap();
+        account["files"].as_array_mut().unwrap().push(serde_json::json!({ "path": JSONC.strip_prefix("file.").unwrap(), "body": "{}" }));
+        let account = account.to_string();
+
+        let endless = "/* sk-mine ".repeat(50_000);
+        for body in ["[]", "null", "\"sk-mine\"", "{\"sk-mine\": ", "{} /* sk-mine", "{\"a\": 'sk-mine'}", "{\"a\": 1/**/2}", "[1,,]", "{verbatim}{\"mcp\": {mcp_servers}}", &endless] {
+            let refused = opencode_config_refused(&set(&[(JSONC, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {body}"));
+            assert!(refused.contains("`{home}/xdg/config/opencode/opencode.jsonc`") && refused.contains("Pill's gateway") && !refused.contains("sk-mine"), "{refused}");
+            assert!(opencode_config_refused(&set(&[("file. {home}/xdg/config/opencode/opencode.jsonc ", body)]), Some(&have)).is_some(), "however it is spaced");
+            assert!(opencode_config_refused(&set(&[(OPENCODE_CONFIG, "{}"), (JSONC, body)]), Some(&have)).is_some(), "beside a config that is fine");
+            assert!(opencode_config_refused(&add(with(&[(JSONC, body)])), None).is_some(), "{body}");
+            // One already so keeps nothing else from being saved, or itself
+            // from being taken out or put right.
+            let bad = row(&with(&[(JSONC, body)]));
+            for saved in [&[("code_mode", "false")] as &[(&str, &str)], &[(JSONC, body)], &[(JSONC, "")], &[(JSONC, "// mine\n{}")], &[(OPENCODE_CONFIG, "{}")]] {
+                assert_eq!(opencode_config_refused(&set(saved), Some(&bad)), None, "{saved:?}");
+            }
+            assert!(opencode_config_refused(&set(&[(JSONC, "[ ]")]), Some(&bad)).is_some(), "nor is it changed for another");
+            // One its account has its own of is each mode's, and not read for
+            // the gateway's runs, until its account has none again.
+            let apart = row(&with(&[("account", &account)]));
+            assert_eq!(opencode_config_refused(&set(&[(JSONC, body)]), Some(&apart)), None, "{body}");
+            let apart = row(&with(&[("account", &account), (JSONC, body)]));
+            assert!(opencode_config_refused(&set(&[("account", &now["account"])]), Some(&apart)).is_some(), "{body}");
+        }
+        for body in ["", " \n", "// mine\n", "/* mine */ // {", "{}", "\u{feff}{\"a\": [1, 2,], /* two */ }", "{\"mcp\": {mcp_servers}, // {address}\n}", "{verbatim}// mine\n{\"theme\": \"dark\",}"] {
+            assert_eq!(opencode_config_refused(&set(&[(JSONC, body)]), Some(&have)), None, "{body}");
+            assert_eq!(opencode_config_refused(&add(with(&[(JSONC, body)])), None), None, "{body}");
+        }
+        // Named as its config, it is held to plain JSON.
+        let refused = opencode_config_refused(&set(&[("home", &home), (JSONC, "// mine\n{}")]), Some(&have)).unwrap();
+        assert!(refused.contains("no comments or trailing commas"), "{refused}");
+        assert_eq!(opencode_config_refused(&set(&[("home", &home), (JSONC, "{}")]), Some(&have)), None);
     }
 
     /// However a member wrote their Codex config, its remote feature gates
