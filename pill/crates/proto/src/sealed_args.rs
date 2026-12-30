@@ -3739,12 +3739,32 @@ mod tests {
         assert!(taken.values.is_empty() && taken.full, "nothing is copied that does not fit");
     }
 
+    /// This thread's CPU time so far.
+    #[cfg(unix)]
+    fn thread_cpu() -> std::time::Duration {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: a valid timespec for the call to fill.
+        let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        assert_eq!(ok, 0, "the thread's CPU clock: {}", std::io::Error::last_os_error());
+        std::time::Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+    }
+
+    /// Elsewhere, the time since the first call: the wall clock.
+    #[cfg(not(unix))]
+    fn thread_cpu() -> std::time::Duration {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        ORIGIN.get_or_init(std::time::Instant::now).elapsed()
+    }
+
     /// However a text is made, it is read in no more than some times its
     /// length, and what is kept of it is bounded: a few KB took 43 s and
     /// gigabytes where each argument read all that came after it again.
+    ///
+    /// Held to this thread's CPU time, not the wall clock: a busy machine
+    /// queueing the thread took one past its seconds with nothing read twice.
     #[test]
     fn no_text_takes_long_or_much_to_read() {
-        let started = std::time::Instant::now();
+        let started = thread_cpu();
         for (part, seals) in [
             (" value: |", true),
             ("value: |\n", true),
@@ -3800,7 +3820,7 @@ mod tests {
         ] {
             for bytes in [40 * 1024, 80 * 1024] {
                 let text = format!("secret_store {}", part.repeat(bytes / part.len()));
-                let one = std::time::Instant::now();
+                let one = thread_cpu();
                 let mut taken = Taken::default();
                 let any = taken.note_written(&text);
                 assert!(taken.values.len() + taken.quoted.len() <= MOST_KEPT && taken.held <= MOST_BYTES, "{part:?}");
@@ -3810,27 +3830,32 @@ mod tests {
                 let mut reader = Reader { taken: &mut Taken::default(), left: 0, deep: 0, unclosed: Vec::new() };
                 assert!(reader.scan(&text) && reader.taken.full && reader.taken.values.is_empty(), "with nothing left to look by, sealed and not read");
                 // Some milliseconds; a slow machine's build is given many more.
-                assert!(one.elapsed() < std::time::Duration::from_secs(2), "{part:?} {bytes}: {:?}", one.elapsed());
+                let took = thread_cpu().saturating_sub(one);
+                assert!(took < std::time::Duration::from_secs(2), "{part:?} {bytes}: {took:?} of CPU time");
             }
             let text = format!("secret_store {}", part.repeat(20 * 1024 / part.len()));
             let mut call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": text, "description": "Keep it" } });
-            let one = std::time::Instant::now();
+            let one = thread_cpu();
             let gave = seal_spawn(&mut call);
             seal_message(&mut text.clone(), &gave);
             seal_line(&mut text.clone(), Some(&mut "Keep it".to_owned()));
-            assert!(one.elapsed() < std::time::Duration::from_secs(4), "{part:?}: {:?}", one.elapsed());
+            let took = thread_cpu().saturating_sub(one);
+            assert!(took < std::time::Duration::from_secs(4), "{part:?}: {took:?} of CPU time");
         }
         // Many values, and many strings to take them out of, some of them JSON.
         for (size, held, strings) in [(4, "[]", 4_000), (4, "plain words, and no value of its own", 4_000), (480, "[]", 1_000), (480, "plain words, and no value of its own", 4_000)] {
             let values: String = (0..500).map(|n| format!("key:{n:04}{}\n", "x1".repeat((size - 4) / 2))).collect();
             let mut call = json!({ "kind": "unknown", "name": "Agent: Keep it", "input": { "prompt": format!("secret_store\n{values}"), "context": vec![held; strings], "task": format!("It is 0007{}", "x1".repeat((size - 4) / 2)) } });
-            let one = std::time::Instant::now();
+            let one = thread_cpu();
             let gave = seal_spawn(&mut call).unwrap();
             assert!(gave.0.values.len() >= 500 && !gave.0.full, "the premise: {}", gave.0.values.len());
             assert!(!call["input"]["task"].as_str().unwrap().contains("0007") && call["input"]["context"][0] == held);
-            assert!(one.elapsed() < std::time::Duration::from_secs(4), "{size} {held}: {:?}", one.elapsed());
+            let took = thread_cpu().saturating_sub(one);
+            assert!(took < std::time::Duration::from_secs(4), "{size} {held}: {took:?} of CPU time");
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+        let took = thread_cpu().saturating_sub(started);
+        eprintln!("no_text_takes_long_or_much_to_read: {took:?} of CPU time");
+        assert!(took < std::time::Duration::from_secs(60), "{took:?} of CPU time");
     }
 
     /// What a spawn gave is taken out of its own prompt, its task and what the

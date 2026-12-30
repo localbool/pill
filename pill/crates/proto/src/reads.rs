@@ -3182,13 +3182,13 @@ pub struct JobOutputArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "JobOutputFrom")]
     pub from: Option<JobOutputFrom>,
-    /// Keep only lines matching this text (`regex` for a regular expression).
+    /// Keep only lines matching this text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grep: Option<String>,
     /// `grep` is a regular expression.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub regex: bool,
-    /// Whether `grep` matches case. Left out: smart-case (sensitive only if `grep` holds an uppercase letter).
+    /// `grep` matches case. Left out: only if it holds an uppercase letter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_sensitive: Option<bool>,
 }

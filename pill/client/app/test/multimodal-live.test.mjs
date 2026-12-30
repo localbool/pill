@@ -213,6 +213,32 @@ test("a model's capabilities changed in place: only what was changed is sent, th
     await app.until(`${cap("PDF")}?.getAttribute('aria-checked') === 'true'`, 10_000);
   }));
 
+test("a model's editor open on its provider's page stays, with what was changed in it, as another account is added", live, (t) =>
+  onHub(t, ON, {}, async (app) => {
+    await openProvider(app);
+    const pdf = `[...(${row(PLAIN)}?.querySelectorAll('.acx-edit .acx-cap') ?? [])].find((c) => c.querySelector('.kl').textContent.trim() === 'PDF')?.querySelector('[role=switch]')`;
+    await app.run(`(${row(PLAIN)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
+    await app.until(`!!${pdf}`, 10_000);
+    await app.run(`(${pdf}.click(), true)`);
+    await app.until(`${pdf}?.getAttribute('aria-checked') === 'true'`, 5_000);
+    // Watched, not only looked at after: a page put away and drawn again would be back by then, its editor shut.
+    await app.run(`(() => {
+      const list = document.querySelector('.us-page .acx-models');
+      window.__gone = 0;
+      new MutationObserver(() => { if (!list.isConnected) window.__gone++; }).observe(document.body, { subtree: true, childList: true });
+      return true;
+    })()`);
+    // An account new to the page comes to its list by name first, its row after. API providers: a harness has one sign-in.
+    for (const name of ["Work API", "Home API"]) {
+      const a = await app.run(`__pill.the().send("api_provider.add", ${J({ name, preset: "anthropic", wire: "anthropic", models: { [MODEL]: "" }, harnesses: ["claude-code"], verify: false, key: `demo-${name.slice(0, 4).toLowerCase()}` })}).answer`);
+      assert.equal(a?.ok, true, J(a));
+      await settled(() => rows(app.hub, "account").some((r) => r.name === name), `${name} added`);
+      await sleep(700);
+    }
+    assert.equal(await app.run("window.__gone"), 0, "the page was never drawn again");
+    assert.equal(await app.run(`${pdf}?.getAttribute('aria-checked') ?? 'no editor'`), "true", "the editor is as it was left");
+  }));
+
 test("a page left open follows its hub, with no reload: an open editor, its button, the tags and the chips' words go and come back, and a restart that changes nothing never takes the words off", live, (t) =>
   onHub(t, ON, { restartable: true }, async (app, thread) => {
     await app.run("(window.__samePage = true)");
@@ -235,11 +261,11 @@ test("a page left open follows its hub, with no reload: an open editor, its butt
     };
     await app.restartHub(undefined, ON);
     await back(true);
-    await shut("a page drawn again");
+    await shut("a reconnect the page is told of");
 
-    // A reconnect drew the models again there, as the page was told it was catching up. Just back from the background it
-    // is not told (`RESUME_QUIET_MS`, held open here for as long as a restart takes): the same models stay drawn all the
-    // while, and only the editor's own word can keep it closed.
+    // The page was told there that it was catching up. Just back from the background it is not (`RESUME_QUIET_MS`, held
+    // open here for as long as a restart takes). The same models stay drawn all the while either way, and only the
+    // editor's own word can keep it closed.
     const quietly = async (env) => {
       await app.run("(__pill.the().quietUntil = Date.now() + 60_000, true)");
       await app.restartHub(undefined, env);
@@ -251,7 +277,7 @@ test("a page left open follows its hub, with no reload: an open editor, its butt
     await quietly(OFF);
     await app.until(`!document.querySelector('.us-page .acx-edit') && ${EDITS} === 0`, 10_000);
     await quietly(ON);
-    await shut("a page never drawn again");
+    await shut("a reconnect the page is not told of");
     assert.equal(await app.run("document.querySelector('.us-page .acx-models').__kept === true"), true, "the same models drawn all the while");
     await app.run("(__pill.the().quietUntil = -Infinity, true)");
     await app.restartHub(undefined, OFF);
