@@ -3092,10 +3092,12 @@ mod tests {
             r#"pill.open({ kind: "url", id: here }); window.open("https://example.com");"#,
             r#"xhr.open("GET", there); pill.open({ kind: "url", id: "https://example.com" });"#,
             r#"pill.open(fetch("https://example.com"));"#,
-            r#"img.src = "https:" + "//example.com/a.png";"#,
         ] {
             assert_eq!(rules(&page(js)), vec!["external-url"], "{js}");
         }
+        // The scheme it is joined from and the address after it: each is told.
+        let joined = r#"img.src = "https:" + "//example.com/a.png";"#;
+        assert_eq!(rules(&page(joined)), vec!["external-url"; 2], "{joined}");
     }
 
     #[test]
