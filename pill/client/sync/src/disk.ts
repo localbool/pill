@@ -278,6 +278,8 @@ export interface First {
    * from did not say so. Left out: kept by a client from before it, whose copy may hold every job and thread ever made.
    */
   wsJobsBounded?: boolean;
+  /** The copy was taken from a hub whose working set holds every task stuck or on a member (`OVERVIEW2_FEATURE`). */
+  wsFlagged?: boolean;
   /** How many jobs the last whole catch-up of a working set sent, and how many the copy held when last saved. */
   wsSeedJobs?: number;
   jobsKept?: number;
@@ -314,6 +316,7 @@ export interface Delta {
   /** Null: no longer known (a whole catch-up began), taken off the device. */
   wsSeedThreads?: number | null;
   wsJobsBounded?: boolean;
+  wsFlagged?: boolean;
   wsSeedJobs?: number | null;
   jobsKept?: number;
   /** Null: not known (a hub that does not say them), taken off the device. */
@@ -947,7 +950,7 @@ export class IdbDisk implements Disk {
       const meta = tx.objectStore("meta");
       // Only the `FIRST` kinds' deltas, by key range: the other kinds' are the second read's, and read only there.
       const bases: Bases = new Map();
-      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsSeedJobs, jobsKept, otherItemCounts, outbox, anyDelta, ...read] = (await readAll(tx, [
+      const [baseKeys, chunkedKept, fullHave, member, tails, slim, route, workingSet, partialKept, wsHave, wsSeedThreads, wsJobsBounded, wsFlagged, wsSeedJobs, jobsKept, otherItemCounts, outbox, anyDelta, ...read] = (await readAll(tx, [
         watch.done(base.getAllKeys()),
         watch.done(meta.get(CHUNKED_HAVE)),
         watch.done(meta.get("have")),
@@ -960,6 +963,7 @@ export class IdbDisk implements Disk {
         watch.done(meta.get("wsHave")),
         watch.done(meta.get("wsSeedThreads")),
         watch.done(meta.get("wsJobsBounded")),
+        watch.done(meta.get("wsFlagged")),
         watch.done(meta.get("wsSeedJobs")),
         watch.done(meta.get("jobsKept")),
         watch.done(meta.get("otherItemCounts")),
@@ -967,7 +971,7 @@ export class IdbDisk implements Disk {
         watch.done(deltaStore.getAllKeys(null, 1)),
         ...FIRST.flatMap((kind) => [watch.done(deltaStore.getAllKeys(range(kind))), watch.done(deltaStore.getAll(range(kind)))]),
         ...FIRST.map((kind) => readBases(base, baseRange(kind), bases, watch.progress)),
-      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, number | undefined, number | undefined, Record<string, number> | undefined, Waiting[], string[], ...unknown[]];
+      ])) as [string[], HaveSaved | undefined, HaveSaved | undefined, string | undefined, Record<string, number> | undefined, string[] | undefined, LastRoute | undefined, boolean | undefined, boolean | undefined, HaveSaved | undefined, number | undefined, boolean | undefined, boolean | undefined, number | undefined, number | undefined, Record<string, number> | undefined, Waiting[], string[], ...unknown[]];
       const chunkedHave = chunkedKept && vouched(chunkedKept, baseKeys);
       const stale = chunksStale(chunkedHave, fullHave, wsHave);
       // A working set's revisions are kept apart (`wsHave`): a client from before working sets finds none, and takes
@@ -999,6 +1003,7 @@ export class IdbDisk implements Disk {
         ...(typeof wsSeedThreads === "number" ? { wsSeedThreads } : {}),
         // What an older client wrote over is not what these say.
         ...(typeof wsJobsBounded === "boolean" && !stale ? { wsJobsBounded } : {}),
+        ...(typeof wsFlagged === "boolean" && !stale ? { wsFlagged } : {}),
         ...(typeof wsSeedJobs === "number" && !stale ? { wsSeedJobs } : {}),
         ...(typeof jobsKept === "number" && !stale ? { jobsKept } : {}),
         ...(otherItemCounts && typeof otherItemCounts === "object" && !stale ? { otherItemCounts } : {}),
@@ -1163,8 +1168,8 @@ export class IdbDisk implements Disk {
     if (delta.tails) meta.put(delta.tails, "tails");
     if (delta.slim) meta.put(delta.slim, "slim");
     // What was said of the copy an older client has since written over is not of that client's.
-    if (stale) for (const name of ["wsJobsBounded", "wsSeedJobs", "jobsKept", "otherItemCounts"]) meta.delete(name);
-    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsSeedJobs", "jobsKept", "otherItemCounts"] as const) {
+    if (stale) for (const name of ["wsJobsBounded", "wsFlagged", "wsSeedJobs", "jobsKept", "otherItemCounts"]) meta.delete(name);
+    for (const name of ["workingSet", "partial", "wsSeedThreads", "wsJobsBounded", "wsFlagged", "wsSeedJobs", "jobsKept", "otherItemCounts"] as const) {
       if (delta[name] === null) meta.delete(name);
       else if (delta[name] !== undefined) meta.put(delta[name], name);
     }

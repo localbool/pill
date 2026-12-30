@@ -36,6 +36,12 @@ import { BOUNDS, Threads, liveLast } from "./threads.js";
 import type { Bounds, Run } from "./threads.js";
 
 /**
+ * The feature a hub offers a project's redesigned Overview with. Its working set also holds every open task stuck or on a
+ * member, whatever place is on screen: that page counts them from the rows held. A copy kept from before lacks some.
+ */
+export const OVERVIEW2_FEATURE = "feat:project_overview_v2";
+
+/**
  * The browser's lock manager (`navigator.locks`), or one like it. Every tab
  * opens the same device database; the tab holding the lock writes it.
  */
@@ -670,6 +676,12 @@ export class Engine {
    * from before may hold every job and thread ever made, so it is let go once, at the first such welcome (`welcome`).
    */
   private wsJobsBounded = false;
+  /**
+   * The copy was taken from a hub whose working set holds every task stuck or on a member, wherever it was opened
+   * (`OVERVIEW2_FEATURE`; kept on the device). One kept from before lacks those it never held, and a catch-up says only
+   * what changed since: it is let go once, at the first such welcome.
+   */
+  private wsFlagged = false;
   /** How many jobs the last whole catch-up of a working set sent, as `wsSeedThreads`. */
   private wsSeedJobs: number | null | undefined = undefined;
   /** The catch-up going sends the open collection (jobs in it) whole: begun, and all here only at its end. */
@@ -1193,6 +1205,7 @@ export class Engine {
         this.partial = saved.partial === true;
         this.wsSeedThreads = saved.wsSeedThreads;
         this.wsJobsBounded = saved.wsJobsBounded === true;
+        this.wsFlagged = saved.wsFlagged === true;
         this.wsSeedJobs = saved.wsSeedJobs;
         if (saysCounts(saved.otherItemCounts)) this.hubOtherItemCounts = otherCountsOf(saved.otherItemCounts);
         // The rest not read: the collections it is in are at nothing, so any hub sends them whole, and the save after
@@ -1969,6 +1982,17 @@ export class Engine {
               this.line.restart("the hub bounds a working set's jobs: the copy is taken afresh");
               return;
             }
+          }
+          // The same, once, of one kept from before a working set held every task stuck or on a member: a project's page
+          // would count too few. From a hub that does not offer that page it may lack them again.
+          const flagged = workingSet && (frame.features ?? []).includes(OVERVIEW2_FEATURE);
+          const lacks = flagged && !this.wsFlagged && this.partial && this.copy.have.open > 0;
+          this.wsFlagged = flagged;
+          if (lacks) {
+            this.letGo(true);
+            this.workingSetActive = true;
+            this.line.restart("the hub's working set holds what is stuck or on a member: the copy is taken afresh");
+            return;
           }
           this.workingSetActive = workingSet;
           if (workingSet && !this.partial) {
@@ -5164,6 +5188,7 @@ export class Engine {
     if (this.wsSeedThreads !== undefined) delta.wsSeedThreads = this.wsSeedThreads;
     // Not said before a hub was heard: a copy kept from before stays known as one.
     if (this.wsJobsBounded || this.features) delta.wsJobsBounded = this.wsJobsBounded;
+    if (this.wsFlagged || this.features) delta.wsFlagged = this.wsFlagged;
     if (this.wsSeedJobs !== undefined) delta.wsSeedJobs = this.wsSeedJobs;
     if (!this.unread.has("open")) delta.jobsKept = this.copy.kind("job").size;
     // As the hub said them: what a waiting command moves is worked out again from the outbox.

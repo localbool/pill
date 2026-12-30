@@ -2717,7 +2717,7 @@ function ProjectHead(props: { project: Row }): JSX.Element {
           <a
             href={hashOf(home())}
             draggable="false"
-            data-tip={t("common.overview")}
+            data-tip={atHome() ? undefined : t("common.overview")}
             aria-current={atHome() ? "page" : undefined}
             onClick={(e: MouseEvent) => {
               if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

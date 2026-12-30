@@ -90,6 +90,11 @@
     margin-inline: -15px;
   }
 }
+/* A window as narrow as a phone gives it a finger's 44px under a mouse too. */
+.bd .app:is(.phn, .phw) .led-h > .inf.pri-i {
+  margin-block: -15px;
+  margin-inline: -15px;
+}
 
 /* ---------- the list ---------- */
 /* The rows' band stands 8px out of the page's column on both sides, so what is in it stands on the column's own edges. */
@@ -156,13 +161,6 @@
   position: absolute;
   inset: 0;
   border-radius: var(--u-r-panel);
-}
-.led .led-go:focus-visible {
-  outline: 0;
-}
-.led-go:focus-visible::after {
-  outline: 2px solid var(--u-text);
-  outline-offset: -2px;
 }
 /* Each its own run: right to left, how many parts there are stands after the name, clear of it. */
 .led-go,
@@ -283,6 +281,36 @@
   user-select: none;
 }
 
+/* ---------- the row the keyboard is on, or whose Move menu is open ---------- */
+/* No rings in the app (design/no-focus-outline.css): a step in tone says it, on what is pressed. High Contrast, which paints
+   the tones one colour, has the ring there. */
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"]) {
+  background: var(--u-control-g);
+}
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"])::before,
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"]) + .led-r::before {
+  opacity: 0;
+}
+.led-r:has(> .led-t > .led-go:focus-visible, > .led-grip[aria-expanded="true"]) .gl-d {
+  background: color-mix(in srgb, var(--u-text) 12%, transparent);
+}
+.led .led-c:focus-visible {
+  background: var(--u-control);
+  color: var(--u-text);
+}
+.led .led-grip:is(:focus-visible, [aria-expanded="true"]) {
+  color: var(--u-text);
+}
+@media (pointer: fine) {
+  .led .led-grip:is(:focus-visible, [aria-expanded="true"]) {
+    background: var(--u-control);
+  }
+}
+.led :is(.led-fold, .led-more):focus-visible {
+  background: var(--u-control-g);
+  color: var(--u-text);
+}
+
 /* WebKit drags a row as a whole, and a finger's hold drags it rather than opening the link's preview: the sidebar's own
    three rules for its rows (shell/sidebar-reorder.css says why each). */
 .led-r[draggable="true"] {
@@ -385,13 +413,12 @@
 }
 .led .led-fold {
   display: grid;
-  grid-template-columns: var(--_lead) max-content max-content;
-  column-gap: 12px;
+  grid-template-columns: max-content max-content 16px;
+  column-gap: 8px;
   align-items: center;
   height: var(--u-tap);
-  margin-inline: -8px;
-  padding: 0 16px 0 8px;
-  padding-inline: 8px 16px;
+  margin-inline: var(--_lead) 0;
+  padding: 0 12px;
   border: 0;
   border-radius: var(--u-r-pill);
   background: none;
@@ -447,7 +474,8 @@
     transition: none;
   }
 }
-/* Windows' High Contrast drops every fill: the meter keeps its share, and a row held an edge of its own. */
+/* Windows' High Contrast drops every fill: the meter keeps its share, and a row held, or being moved from its menu, an edge
+   of its own. */
 @media (forced-colors: active) {
   .led-r .gl-d {
     outline: 1px solid CanvasText;
@@ -456,7 +484,8 @@
     background: CanvasText;
     forced-color-adjust: none;
   }
-  .led-r.lift {
+  .led-r.lift,
+  .led-r:has(> .led-grip[aria-expanded="true"]) {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

@@ -73,6 +73,17 @@ test("a count is kept current: closed is one fewer, made since or moved in one m
   assert.deepEqual(at(late), { a: 11 }, "made after the count was taken, held before it came");
 });
 
+test("a list is to be read again when a row of it came or went: what is seen here may be half of what happened", () => {
+  const held = (o) => new Map(Object.entries(o).map(([list, tasks]) => [list, new Map(Object.entries(tasks))]));
+  const start = held({ a: { 1: 5, 2: 6 }, b: { 3: 7 } });
+  const counts = new Map([["a", F.counted(100, 50, start.get("a"))], ["b", F.counted(20, 50, start.get("b"))]]);
+  assert.deepEqual(F.changed(counts, start), []);
+  assert.deepEqual(F.changed(counts, held({ a: { 2: 6 }, b: { 3: 7 } })), [{ list: "a", came: null }], "one left");
+  assert.deepEqual(F.changed(counts, held({ a: { 1: 5, 2: 6, 9: 12 }, b: { 3: 7 } })), [{ list: "a", came: "9" }], "one came, which: a page of the list may have brought it");
+  assert.deepEqual(F.changed(counts, held({ a: { 1: 5 }, b: { 2: 6, 3: 7 } })), [{ list: "a", came: null }, { list: "b", came: "2" }], "moved: both");
+  assert.deepEqual(F.changed(counts, held({ a: { 1: 5, 2: 6 }, b: { 3: 7 }, c: { 4: 8 } })), [], "one not counted yet");
+});
+
 test("lists are read in order, four at a time; one that fails is tried again after the rest", async () => {
   const lists = Array.from({ length: 11 }, (_, i) => `o${i}`);
   const began = [];

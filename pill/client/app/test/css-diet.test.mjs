@@ -406,7 +406,7 @@ test("the screens off the first screen's path are chunks of their own, preloaded
   assert.match(later, /loading = undefined;\s*throw e;/, "a chunk that failed is asked for again");
   // Fetched after the first screen (`shell/ahead.ts`, ahead.test.mjs), started once by the app as it settles; never as
   // the app's module runs, which held the first screen back (170 ms of every measured launch).
-  assert.match(app, /const rest = ahead\(\{\s*soon: SOON,/);
+  assert.match(app, /const rest = ahead\(\{\s*soon: \(\) => SOON\.filter\(/);
   assert.match(app, /onSettled\(\(\) => \{\s*if \(frame\) watchPane\(frame\);\s*rest\.start\(\);/);
   assert.equal(app.match(/\brest\.start\(\)/g).length, 1);
   // A chunk that fails while preloading is met as any other: no listener of its own swallows main.tsx's

@@ -12,7 +12,7 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, createMenuController } from "@ui-sdk/solid/menu";
-import { dragProps } from "../attach/drag";
+import { dragProps, pointerRefDrag } from "../attach/drag";
 import { CopyIdButton } from "../CopyId";
 import "../i18n/catalogs/en/home";
 import "../i18n/catalogs/en/outcomes";
@@ -32,6 +32,7 @@ import type { Move } from "./order";
 import { OutcomeFigures } from "./OutcomeFigures";
 import { PriorityInfo } from "./Priority";
 import type { Figures } from "./useFigures";
+import { notTheRow } from "./useOutcomeOrder";
 import type { OutcomeOrder } from "./useOutcomeOrder";
 import "./ledger.css";
 
@@ -124,13 +125,17 @@ export function OutcomeLedger(props: LedgerProps): JSX.Element {
   // arrow keys, and the press a drag starts with.
   const menu = createMenuController<string>();
   onAddressChange(() => void menu.close());
+  /** The row it is open for: filled while it is, as nothing else says which outcome is moved. */
+  const [moving, setMoving] = createSignal<string | null>(null, { ownedWrite: true });
   let shut = 0;
   const openMove = (e: MouseEvent, id: string) => {
     // The press that closed it was on this same handle: it stays closed.
     if (e.timeStamp - shut < 300 && menu.getPayload() === id) return;
     const from = e.currentTarget as HTMLElement;
+    setMoving(id);
     void menu.open({ payload: id, anchor: from }).then(() => {
       shut = performance.now();
+      setMoving((at) => (at === id ? null : at));
     });
   };
 
@@ -155,7 +160,11 @@ export function OutcomeLedger(props: LedgerProps): JSX.Element {
     </span>
   );
   const partsWord = (id: string) => (
-    <Show when={parts().get(id)}>{(n) => <span class="led-p num">{t(n() === 1 ? "outcomes.ledger.parts.one" : "outcomes.ledger.parts.many", { n: n() })}</span>}</Show>
+    <Show when={parts().get(id)}>{(n) => (
+      <span class="led-p num">
+        <bdi>{t(n() === 1 ? "outcomes.ledger.parts.one" : "outcomes.ledger.parts.many", { n: n() })}</bdi>
+      </span>
+    )}</Show>
   );
   const copy = (id: string, o: () => Row) => <CopyIdButton id={id} kind="outcome" class="ib led-c" small tabindex={tab(id)} label={t("project.copyIdFor", { title: str(o().title) })} />;
   const refOf = (o: () => Row) => () => ({ kind: "outcome" as const, id: str(o().id), title: str(o().title) });
@@ -216,6 +225,7 @@ export function OutcomeLedger(props: LedgerProps): JSX.Element {
                           tabindex={tab(id)}
                           aria-label={t("outcomes.ledger.grip", { rank: i() + 1, title: str(o().title) })}
                           aria-haspopup="menu"
+                          aria-expanded={moving() === id ? "true" : "false"}
                           aria-keyshortcuts="ArrowUp ArrowDown Home End"
                           data-tip={t("outcomes.ledger.move")}
                           onClick={(e) => openMove(e, id)}
@@ -237,7 +247,13 @@ export function OutcomeLedger(props: LedgerProps): JSX.Element {
                 {(o) => {
                   const id = untrack(() => str(o().id));
                   return (
-                    <li class="led-r" data-row-id={id} {...dragProps(refOf(o))}>
+                    <li
+                      class="led-r"
+                      data-row-id={id}
+                      // A finger's drag is the pointer's, as a ranked row's; a phone has nowhere to drop it.
+                      ref={(li: HTMLElement) => pointerRefDrag(li, { ref: () => (phone() ? null : refOf(o)()), off: notTheRow })}
+                      {...dragProps(refOf(o))}
+                    >
                       <span class="led-n">{t("common.later")}</span>
                       {name(id, o, partsWord(id))}
                       {copy(id, o)}
@@ -271,9 +287,9 @@ export function OutcomeLedger(props: LedgerProps): JSX.Element {
                     setShowSettled(v);
                   }}
                 >
-                  <Ic i="i-chev" class="ic s" />
                   <span>{t("common.settled")}</span>
                   <span class="led-fold-n num">{settled().length}</span>
+                  <Ic i="i-chev" class="ic s" />
                 </button>
               </h3>
               <Show when={settledOpen()}>

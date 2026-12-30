@@ -6,7 +6,7 @@
 // A chunk of its own, and the first screen of a page opened at a project: it draws no file, so it waits for none of what
 // draws one (`kit/later.tsx`, `alone`).
 
-import { Show, createMemo, createSignal, untrack } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import type { Ranked } from "../glance/Glance";
@@ -37,17 +37,26 @@ function Off(props: { project: Row }): JSX.Element {
   const stopped = () => props.project.state === "stopped";
   const settings = useSettings();
   const may = () => settings()?.some((s) => s.scope === "project" && s.name === (stopped() ? "Stop" : "Pause")) === true;
+  // One press, one answer: the hub refuses a second, and a toast would say it failed after it had not.
+  const [busy, setBusy] = createSignal(false, { ownedWrite: true });
+  // Apart from the signal, which a second press in the same moment would read as it was.
+  let asked = false;
+  const ask = (now: boolean) => void setBusy((asked = now));
+  createEffect(() => props.project.state, () => ask(false));
   const on = () => {
+    if (asked) return;
+    ask(true);
     const project = str(props.project.id);
-    if (stopped()) sendSaid("project.start", { project }, t("outcomes.now.notStarted"));
-    else sendSaid("project.resume", { project }, t("outcomes.couldnt.resume"));
+    const sent = stopped() ? sendSaid("project.start", { project }, t("outcomes.now.notStarted")) : sendSaid("project.resume", { project }, t("outcomes.couldnt.resume"));
+    // Taken, it stays so until the project's row says it.
+    sent.answer.then((a) => void (a.ok || ask(false)), () => ask(false));
   };
   return (
     <div class="po-off" role="status">
       <Ic i={stopped() ? "i-stop" : "i-pause"} class="ic" />
       <span>{stopped() ? t("outcomes.now.stopped") : t("common.paused")}</span>
       <Show when={may()}>
-        <Btn onClick={on}>{stopped() ? t("common.start") : t("outcomes.resume")}</Btn>
+        <Btn onClick={on} disabled={busy()}>{stopped() ? t("common.start") : t("outcomes.resume")}</Btn>
       </Show>
     </div>
   );
@@ -92,6 +101,8 @@ export function ProjectOverview(props: { project: string }): JSX.Element {
   // In a pop-out as narrow as a phone its bar stands as a root's: its line only with something under it.
   const pop = isPopoutWindow();
   const [scrolled, setScrolled] = createSignal(false);
+  // Beside a sidebar what is under the bar fades out, once there is any.
+  const [under, setUnder] = createSignal(false);
   const heading = (cls: Record<string, boolean>) => (
     <h1 class={{ tt: true, ...cls, "u-trail-fixed": crumbed(), "pj-ov": crumbed() }} id="pj-t">
       {title()}
@@ -116,7 +127,7 @@ export function ProjectOverview(props: { project: string }): JSX.Element {
         </div>
       </Show>
       <SyncOfflineBar />
-      <div class="gl pj-gl" ref={(el: HTMLElement) => (kept(el), (body = el))}>
+      <div class="gl pj-gl" ref={(el: HTMLElement) => (kept(el), (body = el))} data-under={under() ? "1" : undefined} onScroll={(e) => setUnder(e.currentTarget.scrollTop > 2)}>
         <Show when={project()?.state === "paused" || project()?.state === "stopped" ? project() : null}>{(p) => <Off project={p()} />}</Show>
         <NowBand project={props.project} back={cameBack} rankOf={rankOf} />
         <OutcomeLedger project={props.project} all={all} loaded={loaded} open={open} later={later} order={order} figures={figures} back={back} />

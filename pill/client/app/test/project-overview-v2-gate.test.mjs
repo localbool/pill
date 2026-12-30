@@ -42,15 +42,19 @@ const both = (run) => {
 test("off until the hub says it; its last word stands until it speaks again", () => {
   assert.equal(offered.overviewOffered(), false);
   both((on) => assert.equal(offered.overviewOffered(), on));
+  offered.overviewOf("wss://one/");
   offered.keepOverview(true);
-  assert.deepEqual([offered.overviewOffered(), store.get("pill.overview2")], [true, "on"], "kept");
+  assert.deepEqual([offered.overviewOffered(), store.get("pill.overview2:wss://one/")], [true, "on"], "kept");
+  offered.overviewOf("wss://two/");
+  assert.equal(offered.overviewOffered(), false, "of that hub alone: another has said nothing");
+  offered.overviewOf("wss://one/");
   offered.keepOverview(null);
   assert.equal(offered.overviewOffered(), true, "none said yet: the last one");
   offered.overviewSaidBy(() => false);
   assert.equal(offered.overviewOffered(), false, "the hub's word wins");
   offered.keepOverview(false);
   offered.overviewSaidBy(() => null);
-  assert.deepEqual([offered.overviewOffered(), store.get("pill.overview2")], [false, "off"]);
+  assert.deepEqual([offered.overviewOffered(), store.get("pill.overview2:wss://one/")], [false, "off"]);
 });
 
 test("beside a sidebar an outcome stands under its project on both; a task under its outcome", () => {
@@ -105,7 +109,8 @@ test("the page: the redesigned one where it is offered, fetched before the first
   assert.match(app, /<Show when=\{overviewOffered\(\)\} fallback=\{<Project id=\{id\} \/>\}>\s*<ProjectOverview project=\{id\} \/>\s*<\/Show>/);
   assert.match(app, /createEffect\(overviewSaid, keepOverview\);/);
   assert.match(app, /if \(project && \(screen\.kind === "overview" \|\| \(screen\.kind === "none" && \(!untrack\(phone\) \|\| isPopoutWindow\(\)\)\)\) && untrack\(overviewOffered\)\) parts\.push\(ProjectOverview\);/);
-  assert.match(source("main.tsx"), /const first = firstScreen\(place\(\)\);/);
+  assert.match(source("main.tsx"), /overviewOf\(hub\.cacheName\);[^]*const first = firstScreen\(place\(\)\);/, "told which hub it is before it asks what that hub said");
+  assert.match(app, /soon: \(\) => SOON\.filter\(\(part\) => part !== ProjectOverview \|\| untrack\(overviewOffered\)\)/, "not fetched ahead where it is not offered");
   // It waits for its own chunk alone: it draws no file, and as the first screen it would wait for what draws one.
   assert.match(app, /const ProjectOverview = later\(\(\) => import\("\.\/project\/ProjectOverview"\), "ProjectOverview", undefined, true, true\);/);
   assert.match(source("kit/later.tsx"), /Promise\.all\(alone \? \[load\(\)\] : \[load\(\), adaptersReady\(\), lateSheets\(\)\]\)/);

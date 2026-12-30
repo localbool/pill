@@ -105,6 +105,13 @@ async function overComposer() {
     await app.run(`(document.querySelector('.led li.lift')?.dispatchEvent(new DragEvent('dragend', { bubbles: true })), true)`);
   };
 }
+/** The keyboard on #3's name. */
+async function keyboard() {
+  await list();
+  await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+  await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+  await app.run(`(document.querySelector(${J(LI(3))} + ' .led-go').focus({ focusVisible: true }), true)`);
+}
 /** The menu that is up: a popover's, or a phone's sheet. */
 const MENU = `[...document.querySelectorAll('.u-menu')].find((m) => m.matches(':popover-open') || (m.classList.contains('u-menu-sheet') && m.getClientRects().length > 0))`;
 const click = (sel) => app.run(`(document.querySelector(${J(sel)}).click(), true)`);
@@ -131,6 +138,10 @@ const SCENES = [
   { id: "V10", name: "none-waiting", frames: BIG, at: at(""), before: async () => void (waiting ??= await world.raise()), go: async () => (await list(), await wait(900), await Promise.all(waiting.map((ask) => cmd(app.hub, "ask.withdraw", { ask }))), (waiting = null), app.until(`!!document.querySelector('.nb-none')`, 10_000)) },
   { id: "V11", name: "hovered", frames: ["desktop"], at: at(""), go: async () => (await list(), mouse("mouseMoved", await point(LI(5), 0.5))) },
   { id: "V11c", name: "over-composer", frames: ["desktop"], at: at(""), go: overComposer },
+  // Scrolled, with Settled in view: what is under the bar fades out.
+  { id: "V3s", name: "scrolled", frames: ["desktop"], at: at(""), go: async () => (await list(), app.run(`(() => { const b = document.querySelector('.po > .pj-gl'); b.scrollTop = b.scrollHeight; b.scrollTop -= 14; return true; })()`)) },
+  { id: "K1", name: "keyboard", frames: ["desktop"], at: at(""), go: keyboard },
+  { id: "K1c", name: "keyboard-high-contrast", frames: ["desktop"], modes: ["dark"], forced: true, at: at(""), go: keyboard },
   { id: "S1", name: "sidebar", both: true, at: () => "", go: column },
   { id: "S1h", name: "sidebar-name-hovered", frames: ["desktop"], at: () => "/wiki", go: async () => (await column(), mouse("mouseMoved", await point(".pjn > a", 0.5))) },
   { id: "S1r", name: "sidebar-name-at-rest", both: true, frames: ["desktop", "tablet"], at: () => "/wiki", go: column },

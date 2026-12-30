@@ -202,7 +202,7 @@ export const outcomes: Translated<typeof en> = {
   "ledger.toBottom": "移到最後",
   "now.label": "現在",
   "now.you": "等你",
-  "now.working": "工作中",
+  "now.working": "工作",
   "now.noneWaiting": "沒有等你回覆的",
   "now.noneWorking": "現在沒有在工作的",
   "now.noNotices": "沒有通知",

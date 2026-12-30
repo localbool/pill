@@ -852,7 +852,7 @@ const AUDIT_EXPR = `(() => {
               if (e.matches('.ab-insp')) return getComputedStyle(e).position === 'absolute';
               if (e.matches('.rdk-in')) return getComputedStyle(e).position === 'absolute' && !!other.closest('.msgs');
               if (e.matches('.desk-band.over')) return getComputedStyle(e).position === 'absolute';
-              if (e.matches('.main.s10e > .pgh')) return getComputedStyle(e).position === 'sticky' && !!other.closest('.main') && e.parentElement.contains(other);
+              if (e.matches('.main.s10e > .pgh')) return getComputedStyle(e).position === 'sticky' && e.parentElement.scrollTop > 0 && !!other.closest('.main') && e.parentElement.contains(other);
               if (e.matches(':is(.akb, .akn-foot, .um-secret-bar, .ofl-acts, .us-page > .u-bar)')) return getComputedStyle(e).position === 'sticky';
               return false;
             } catch { return false; }

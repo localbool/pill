@@ -157,14 +157,17 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .uw-attach .popt:has(> input:focus-visible),
   html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .us-table tr:has(.us-table-b:focus-visible),
+  .led-r:has(>.led-t>.led-go:focus-visible),
   .u-dock-new:focus-visible>i,
   .u-cr-a:focus-visible>.u-cr-g,
   .bd .app.r27>.sb-pull:focus-visible>.sb-grip{outline:2px solid CanvasText !important}
+  .led-r:has(>.led-t>.led-go:focus-visible){outline-offset:-2px}
   .u-dock-new:focus-visible>i,
   .u-cr-a:focus-visible>.u-cr-g{outline-offset:2px}
   .u-cr-a:focus-visible>.u-cr-g{border-radius:var(--u-r-pill,999px)}
   .uw-attach .popt>input:focus-visible,
   .us-table-b.us-table-b:focus-visible,
+  .led-t>.led-go:focus-visible,
   .u-dock-b.u-dock-new:focus-visible,
   .u-cr-a:focus-visible,
   .bd .app.r27>.sb-pull:focus-visible{outline:none !important}

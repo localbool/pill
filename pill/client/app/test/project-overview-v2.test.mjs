@@ -6,7 +6,8 @@
 //   band: what it opens on, its switch, an ask answered once, the rank of what a thread works on.
 //   order: the mouse (the browser's own drag), a finger on the handle and one held on the name, the keys and the Move menu,
 //          each kept on the hub; what is called off or refused puts nothing in order; over the composer it is a reference.
-//   counts: opened from Home on a device that holds only some of the tasks, none drawn before it is exact.
+//   counts: opened from Home on a device that holds only some of the tasks, none drawn before it is exact. A new device's,
+//           and what changes that it never held: project-overview-v2-counts.test.mjs.
 //   around: Back finds the place and the row, the sidebar's own order and folds are untouched, nothing runs sideways;
 //          paused and stopped; and on a hub that does not offer it all is as it was.
 //
@@ -15,72 +16,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
-import { media } from "./high-contrast-forced-colors-shots.mjs";
+import { drag, finger, frame, mouse, point, press, settle, sleep, touch } from "./outcome-ledger-hands.mjs";
 import { cmd, outcomesWorld, rows } from "./outcome-ledger-world.mjs";
 
 process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "project_overview_v2" });
 const J = JSON.stringify;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const step = (what) => console.log(`step: ${what}`);
-const settle = async (ok, ms = 10_000) => {
-  for (let i = 0; i < ms / 100 && !(await ok()); i++) await sleep(100);
-  return ok();
-};
-
 const LI = (id) => `.led li[data-row-id="${id}"]`;
 const GRIP = (id) => `${LI(id)} .led-grip`;
 const RANKED = `[...document.querySelectorAll('.led li[data-ranked]')].map((li) => li.dataset.rowId)`;
 const READY = (n) => `document.querySelectorAll('.led li[data-ranked]').length === ${n}`;
 const WATCH = `(() => { const p = __pill.the(); if (p.__sent) return p.__sent.length = 0, true; const send = p.send.bind(p); p.__sent = []; p.send = (name, args, opts) => (name.startsWith('outcome.') && p.__sent.push([name, args]), send(name, args, opts)); return true; })()`;
 const SENT = `__pill.the().__sent.length`;
-/** The middle of an element, or a part of the way across it (`fx`), as it stands. */
-const point = (app, sel, fx = 0.5) => app.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return { x: r.left + r.width * ${fx}, y: r.top + r.height / 2 }; })()`);
-
-const mouse = (app, type, p, extra = {}) => app.send("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, ...extra });
-const touch = (app, type, p) => app.send("Input.dispatchTouchEvent", { type, touchPoints: p ? [{ x: p.x, y: p.y, id: 1 }] : [] });
-const KEYS = { ArrowUp: 38, ArrowDown: 40, Home: 36, End: 35, Escape: 27, Enter: 13 };
-const press = async (app, k) => {
-  for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: KEYS[k], ...(k === "Enter" && type === "keyDown" ? { text: "\r" } : {}) });
-  await sleep(40);
-};
-/** A finger down at `from`, held `hold`, then over `to` in steps; `end` lifts it there, `cancel` takes it away. */
-async function finger(app, from, to, { hold = 0, steps = 12, end = "touchEnd" } = {}) {
-  await touch(app, "touchStart", from);
-  if (hold) await sleep(hold), await app.run(`new Promise((r) => setTimeout(r, 0))`);
-  for (let i = 1; i <= steps; i++) {
-    await touch(app, "touchMove", { x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps });
-    await sleep(16);
-  }
-  if (end) await touch(app, end, null), await sleep(120);
-}
-/** The browser's own drag, on a mouse's press at `from`, over each of `path`, and let go at the last (or called off). */
-async function drag(app, from, path, { drop = true } = {}) {
-  const data = { items: [{ mimeType: "text/plain", data: "x" }], files: [], dragOperationsMask: 19 };
-  await app.send("Input.setInterceptDrags", { enabled: true });
-  try {
-    await mouse(app, "mouseMoved", from);
-    await mouse(app, "mousePressed", from, { button: "left", buttons: 1, clickCount: 1 });
-    for (let i = 1; i <= 6; i++) await mouse(app, "mouseMoved", { x: from.x + 3 * i, y: from.y + i }, { button: "left", buttons: 1 }), await sleep(16);
-    await app.until(`document.documentElement.dataset.dragging === 'ref'`, 3_000);
-    await app.send("Input.dispatchDragEvent", { type: "dragEnter", ...path[0], data });
-    for (const p of path) await app.send("Input.dispatchDragEvent", { type: "dragOver", ...p, data }), await sleep(30);
-    const last = path[path.length - 1];
-    await app.send("Input.dispatchDragEvent", { type: drop ? "drop" : "dragCancel", ...last, data }).catch(() => {});
-    await mouse(app, "mouseReleased", last, { button: "left", buttons: 0, clickCount: 1 });
-  } finally {
-    await app.send("Input.setInterceptDrags", { enabled: false });
-    await app.run(`(document.documentElement.dataset.dragging && document.querySelector('.led li.lift')?.dispatchEvent(new DragEvent('dragend', { bubbles: true })), true)`);
-  }
-  await sleep(120);
-}
-async function frame(app, { width, height, finger: f }) {
-  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: width <= 600 });
-  await app.send("Emulation.setTouchEmulationEnabled", { enabled: f, ...(f ? { maxTouchPoints: 5 } : {}) });
-  await app.send("Emulation.setEmulatedMedia", { features: media({ finger: f, mode: "ink" }) });
-  // A touch screen's scrollbar takes no room.
-  await app.send("Emulation.setScrollbarsHidden", { hidden: f });
-}
-
 test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
@@ -107,7 +54,7 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
     step("start: a page opened at the project draws no other page first, and the outcomes lead it");
     await go({ kind: "none" });
     await app.until(READY(n), 20_000);
-    assert.equal(await app.run(`localStorage.getItem('pill.overview2')`), "on");
+    assert.deepEqual(await app.run(`Object.keys(localStorage).filter((k) => k.startsWith('pill.overview2')).map((k) => [k.length > 'pill.overview2:'.length, localStorage.getItem(k)])`), [[true, "on"]], "kept by the hub's name");
     const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__old1 = 0; new MutationObserver(() => { if (document.querySelector('.pjo:not(.po)')) window.__old1++; }).observe(document, { childList: true, subtree: true });` });
     await reopen();
     await app.until(`${READY(n)} && document.querySelectorAll('.nb .gl-r').length === 3`, 20_000);
@@ -163,7 +110,7 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
     await show(2);
     await app.until(`document.querySelectorAll('.nb .gl-r').length === 3 && !document.querySelector('.nb .gl-n')`, 5_000);
     tops.push(await app.run(firstAt));
-    assert.ok(Math.max(...tops) - Math.min(...tops) <= 96, `the outcomes start where they did: ${tops}`);
+    assert.ok(Math.max(...tops) - Math.min(...tops) <= 1, `the outcomes start where they did: ${tops}`);
     await show(0);
     await app.until(`document.querySelectorAll('.nb .gl-do').length === 3`, 5_000);
 
@@ -223,7 +170,7 @@ test("a project's redesigned Overview", { timeout: 1_500_000 }, async (t) => {
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.col .row.nvw .one')].map((e) => e.textContent.trim())`), ["Inbox", "Routines", "Wiki", "Roles"], "no row of its own in the sidebar");
     assert.equal(await app.run(`!!document.querySelector('.col .ord, .col .hgr, .col .hh[data-half=outcomes]')`), false, "none listed in the sidebar, and no grip there");
 
-    step("a task closed while the page is open is one fewer, with nothing read again");
+    step("a task closed while the page is open is one fewer");
     const gone = owed.find((i) => i.outcome === ids[1] && !i.claim && !i.stuck);
     const total = () => app.run(`document.querySelector(${J(LI(ids[1]))}).querySelector('.gl-of').textContent.trim()`);
     const had = Number(/of (\d+)/.exec(await total())[1]);

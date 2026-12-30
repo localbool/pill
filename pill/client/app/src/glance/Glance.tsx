@@ -303,13 +303,15 @@ function NoticeLine(props: { notice: Row; project: string; everywhere: boolean }
   );
 }
 
-/** What was told and asks nothing, newest first: the Inbox's notices, and the project each is of. */
-export function useTold(props: { project: string | null }): { told: Accessor<Row[]>; projectOf: (notice: Row) => string } {
+/** What was told and asks nothing, newest first: the Inbox's notices, and the project each is of. `listed`: with those dismissed
+    here and held back for an Undo, as the hub counts them until it hears of it. */
+export function useTold(props: { project: string | null }): { told: Accessor<Row[]>; listed: Accessor<Row[]>; projectOf: (notice: Row) => string } {
   const rows = useRows("notice", () => ({ kind: "notice", order: [{ field: "at", desc: true }] }));
   // Each notice's project as the Inbox files it: the one it names, else its thread's (`noticeProject.ts`).
   const { projectOf } = useNoticeProject(rows);
-  const told = createMemo(() => rows().filter((n) => listedNotice(n) && !heldNotices().has(str(n.id)) && (!props.project || projectOf(n) === props.project)));
-  return { told, projectOf };
+  const listed = createMemo(() => rows().filter((n) => listedNotice(n) && (!props.project || projectOf(n) === props.project)));
+  const told = createMemo(() => listed().filter((n) => !heldNotices().has(str(n.id))));
+  return { told, listed, projectOf };
 }
 
 /** Notices as rows. */

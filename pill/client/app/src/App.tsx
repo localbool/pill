@@ -187,8 +187,9 @@ const LATER = [NeedsYou, InboxHistory, AskView, Outcome, Board, Files, TerminalS
  * nothing waits for idle: what a screen's module gives them (`__pillAskView`…) follows the first screen in a moment.
  */
 const rest = ahead({
-  soon: SOON,
-  // The Terminal's, with xterm.js in it, only where it can be opened: opened elsewhere later, it loads then.
+  soon: () => SOON.filter((part) => part !== ProjectOverview || untrack(overviewOffered)),
+  // A project's Overview (above) only where the hub offers it, and the Terminal's, with xterm.js in it, only where it can
+  // be opened: opened elsewhere later, each loads then.
   later: () => LATER.filter((screen) => screen !== TerminalScreen || terminalOffered()),
   test: !!(globalThis as { __PILL_TEST__?: boolean }).__PILL_TEST__,
   settled: () => !!untrack(status)?.caughtUp,

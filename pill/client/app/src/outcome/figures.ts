@@ -1,8 +1,9 @@
 // How the open tasks of a project's outcomes stand, each with its parts' at any depth, and how many are open in all. Pure:
-// `useFigures.ts` reads the rows and asks the hub.
+// `useFigures.ts` reads the rows, `useCounts.ts` asks the hub.
 //
-// A device may hold only some of a project's open tasks (a working set), but always every one an agent works on. So how
-// many are active is right at once, and how many are open is not known until the hub has said it: a page of an outcome's
+// A device may hold only some of a project's open tasks (a working set), but always every one an agent works on, every one
+// stuck and every one on a member (the hub's `working_set_items`). So how many are active, stuck or on the member is right at
+// once, and how many are open is not known until the hub has said it: a page of an outcome's
 // tasks says how many match in all, however short the page. Until every one of an outcome's lists has said so its open
 // count is null, and none is drawn: a number that is only what the device happens to hold is never shown as the count.
 
@@ -123,6 +124,20 @@ export function follow(counts: ReadonlyMap<string, Count>, held: Held): Readonly
     (out ??= new Map(counts)).set(list, { total: Math.max(known.size, c.total - gone.length + more), rev: c.rev, known });
   }
   return out ?? counts;
+}
+
+/**
+ * What came to or left the counted lists since (`came`: the row that did; null, one that left): each a list to be read
+ * again. A row seen here may be half of what happened: one closed and opened again, or moved from a list it was not held in.
+ */
+export function changed(counts: ReadonlyMap<string, Count>, held: Held): Array<{ list: string; came: string | null }> {
+  const out: Array<{ list: string; came: string | null }> = [];
+  for (const [list, c] of counts) {
+    const now = held.get(list);
+    if ([...c.known].some((i) => !now?.has(i))) out.push({ list, came: null });
+    for (const i of now?.keys() ?? []) if (!c.known.has(i)) out.push({ list, came: i });
+  }
+  return out;
 }
 
 const NONE: Tally = { open: 0, active: 0, you: 0, stuck: 0 };

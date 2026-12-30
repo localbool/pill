@@ -100,7 +100,7 @@ export interface OrderFrame {
 }
 
 /** Never a drag from something of the row's own (Copy ID): its name and its handle are the row. */
-const notTheRow = (e: Event): boolean => onAction(e.target) && !(e.target as Element).closest(".led-go, .led-grip");
+export const notTheRow = (e: Event): boolean => onAction(e.target) && !(e.target as Element).closest(".led-go, .led-grip");
 
 export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, frame: OrderFrame): OutcomeOrder {
   const [lifted, setLifted] = createSignal<string | null>(null, { ownedWrite: true });
@@ -202,6 +202,10 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     over(id, e.clientY);
   };
+  // A row slid under the pointer is entered before anything is over it: not taken here, a drop at that moment is refused.
+  const dragEnter = (e: DragEvent) => {
+    if (frame.area()?.contains(e.target as Node) && ours(e)) e.preventDefault();
+  };
   const dropped = (e: DragEvent) => {
     if (!frame.area()?.contains(e.target as Node)) return;
     const id = ours(e);
@@ -210,15 +214,44 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
     e.stopPropagation();
     drop(id);
   };
+  /** The browser's own drag is under way, heard on the window. */
+  let hearing = false;
+  const hear = () => {
+    hearing = true;
+    window.addEventListener("dragenter", dragEnter, true);
+    window.addEventListener("dragover", dragOver, true);
+    window.addEventListener("drop", dropped, true);
+  };
   const stopHearing = () => {
+    hearing = false;
+    window.removeEventListener("dragenter", dragEnter, true);
     window.removeEventListener("dragover", dragOver, true);
     window.removeEventListener("drop", dropped, true);
   };
   onCleanup(stopHearing);
+  const endDrag = () => {
+    stopHearing();
+    delete document.documentElement.dataset.dragging;
+    clearOwnDrag();
+  };
+  // The outcome held was closed, or put off, by someone else: its row is gone, and with it the `dragend` that would end this.
+  createEffect(
+    () => {
+      const id = lifted();
+      return id !== null && !saved().some((o) => idOf(o) === id);
+    },
+    (gone) => {
+      if (!gone) return;
+      setPreview(null);
+      setLifted(null);
+      if (hearing) endDrag();
+    },
+  );
 
   const pointerOrder = (id: string): PointerReorder | null => {
     if (saved().length < 2) return null;
     const move = (x: number, y: number): boolean => {
+      if (lifted() !== id) return false;
       if (!inArea(x, y)) return show(id, null), false;
       over(id, y);
       return true;
@@ -277,13 +310,10 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
           if (e.dataTransfer) e.dataTransfer.effectAllowed = "all";
           document.documentElement.dataset.dragging = "ref";
           setLifted(r.id);
-          window.addEventListener("dragover", dragOver, true);
-          window.addEventListener("drop", dropped, true);
+          hear();
         },
         onDragEnd: () => {
-          stopHearing();
-          delete document.documentElement.dataset.dragging;
-          clearOwnDrag();
+          endDrag();
           const id = lifted();
           if (id) letGo(id);
         },

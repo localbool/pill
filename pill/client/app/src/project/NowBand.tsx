@@ -12,9 +12,10 @@ import type { Ranked } from "../glance/Glance";
 import "../i18n/catalogs/en/home";
 import "../i18n/catalogs/en/outcomes";
 import { t } from "../i18n/t";
+import { useCounts } from "../outcome/useCounts";
 import { go, phone } from "../route";
-import { status } from "../sync";
-import { Ic } from "../ui";
+import { status, the, workingSetActive } from "../sync";
+import { Ic, str } from "../ui";
 import { nowShown, opensOn } from "./nowLists";
 import type { Now, NowCounts } from "./nowLists";
 
@@ -24,6 +25,8 @@ const chosen = new Map<string, Now>();
 const SETTLE_MS = 500;
 /** How long after a finger's press the band keeps its height, for the press after it. */
 const PRESS_MS = 1_200;
+/** The one list of the band's that the hub counts. */
+const NOTICES = "notices";
 
 const WORDS = {
   waiting: { name: "home.glance.waitingOnYou", short: "outcomes.now.you", none: "outcomes.now.noneWaiting", all: "common.inbox" },
@@ -35,8 +38,24 @@ const WORDS = {
 export function NowBand(props: { project: string; back: boolean; rankOf: (thread: Row) => Ranked | null }): JSX.Element {
   const asks = useAsksHere(props);
   const working = useAtWork(props);
-  const { told, projectOf } = useTold(props);
-  const counts = createMemo<NowCounts>(() => ({ waiting: asks().length, working: working().length, notices: told().length }));
+  const { told, listed, projectOf } = useTold(props);
+  const most = () => (phone() ? 2 : 3);
+  // Every ask and every thread at work is held here; of the notices only the newest of every project's, so how many there
+  // are is the hub's to say. The page that says it brings the ones drawn.
+  const saidOf = useCounts(
+    () => [NOTICES],
+    createMemo(() => new Map([[NOTICES, new Map(listed().map((n) => [str(n.id), Number(n.created_rev ?? 0)]))]])),
+    () => the().noticesPage({ project: untrack(() => props.project), limit: most() }),
+  );
+  /** How many notices there are, or null until it is known: what the device happens to hold is never drawn as the count. */
+  const notices = createMemo<number | null>(() => {
+    if (!workingSetActive()) return told().length;
+    const said = saidOf().get(NOTICES)?.total;
+    return said === undefined ? null : Math.max(told().length, said - (listed().length - told().length));
+  });
+  const counts = createMemo<NowCounts>(() => ({ waiting: asks().length, working: working().length, notices: notices() ?? told().length }));
+  /** A list's count as it is drawn. */
+  const count = (k: Now) => (k === "notices" ? notices() : counts()[k]);
 
   // The pointer over the band, or a finger just off it: its height is kept, so a second press never lands on an outcome that
   // slid up.
@@ -75,7 +94,6 @@ export function NowBand(props: { project: string; back: boolean; rankOf: (thread
     setPicked(v);
   };
 
-  const most = () => (phone() ? 2 : 3);
   const seeAll = (of: Now) => go({ project: props.project, screen: { kind: of === "working" ? "queue" : "needs" } });
   const all = (of: Now, cls: string) => (
     <button type="button" class={`lk gl-more ${cls}`} onClick={() => seeAll(of)}>
@@ -87,7 +105,9 @@ export function NowBand(props: { project: string; back: boolean; rankOf: (thread
     <>
       <span class="nb-w">{t(WORDS[k].name)}</span>
       <span class="nb-s">{t(WORDS[k].short)}</span>
-      <b class={{ num: true, yours: k === "waiting" }}>{counts()[k]}</b>
+      <Show when={count(k) !== null}>
+        <b class={{ num: true, yours: k === "waiting" && counts().waiting > 0 }}>{count(k)}</b>
+      </Show>
     </>
   );
   return (
@@ -111,7 +131,7 @@ export function NowBand(props: { project: string; back: boolean; rankOf: (thread
               <SegmentedControl class="u-seg nb-seg" aria-label={t("outcomes.now.label")} value={k()} onValueChange={(v: string | null) => v && pick(v as Now)}>
                 <For each={shown()}>
                   {(s) => (
-                    <SegmentedControlItem value={s} aria-label={t("common.kit.pair", { what: t(WORDS[s].name), value: String(counts()[s]) })}>
+                    <SegmentedControlItem value={s} aria-label={count(s) === null ? t(WORDS[s].name) : t("common.kit.pair", { what: t(WORDS[s].name), value: String(count(s)) })}>
                       {label(s)}
                     </SegmentedControlItem>
                   )}

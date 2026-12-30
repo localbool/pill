@@ -14,6 +14,12 @@
   gap: 20px;
 }
 
+/* What runs under the bar fades out, as what runs under the composer does (glance.css), never a title cut in half. */
+.bd .app.r27:not(.phn) > .main.dk.s10e.pjo.po > .pj-gl[data-under] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
 /* ---------- paused or stopped ---------- */
 .po-off {
   display: flex;
@@ -69,6 +75,12 @@
 }
 .app .nb .nb-end {
   display: none;
+}
+/* Every list's rows are one height, whatever a row has to say, so the outcomes under the band stand still as it changes
+   list. */
+.nb .gl-l > .gl-r,
+.nb .gl-l > .gl-r > .gl-o {
+  min-height: max(52px, var(--u-row-2));
 }
 .nb-none {
   display: flex;

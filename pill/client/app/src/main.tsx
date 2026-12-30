@@ -124,6 +124,7 @@ import { activeLocale, localeSettled, offerUnpaired, startLocale } from "./i18n/
 import { t } from "./i18n/t";
 import { render } from "@solidjs/web";
 import { App, firstScreen, frameReady, screensReady } from "./App";
+import { overviewOf } from "./project/overviewOffered";
 import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
@@ -526,9 +527,11 @@ function upgraded(c: Config): HubConfig {
 }
 
 async function begin(c: Config, mode: "ink" | "paper") {
+  const hub = upgraded(c);
+  overviewOf(hub.cacheName);
   // The screen this page was opened at, where it is a chunk of its own: asked for beside the line, and waited for with it.
   const first = firstScreen(place());
-  await start(upgraded(c), place().project);
+  await start(hub, place().project);
   // The member's Appearance choices, followed and sent on this line from here on.
   joinAppearance();
   // And their language: what this device last spoke is in, or is waited for a moment, before the app is drawn in it.
