@@ -1643,6 +1643,34 @@ refuses, is different: the app writes no file, leaves one that is there already,
 opens at its sign-in page. The hub keeps running for your other devices. Unlock the store and open Pill
 again.
 
+**A browser's sign-in.** A browser has no such store, and keeps its device token in the page's storage,
+which any script running in the page could read and send elsewhere. Where the hub offers
+`web_token_hardening` (off for now, on with `PILL_HUB_FEATURES=web_token_hardening`), it holds one or both of
+these instead, and the token leaves the page's storage once they were tried:
+
+- **A session, on a page the hub itself serves.** The hub sets a cookie no script can read (`HttpOnly`,
+  `SameSite=Strict`, and over https `Secure` with the `__Host-` prefix). A browser sends a cookie to every
+  port of a host, so on `localhost` any other server you run there is sent it too. So the cookie is only half:
+  the page keeps the other half, and neither opens anything alone. For each line the page trades both, at
+  `POST /session/token`, for an access token good for one hello within a minute. The hub answers `/session/`
+  only to a page of the very address and port asked. A cookie is replaced after 30 days of use, and ends after
+  400 days without any.
+- **A key, wherever the page is served over https or on this computer** (`app.pill.link` and the relay
+  included). The browser makes an ECDSA P-256 key it will not hand out, and signs a new challenge from the hub
+  for each line. The signature names the hub and the device, so it is no use for another. The hub keeps the
+  public half.
+
+`keys.db` holds only a digest of each session and the public keys. Every use is checked against the device's
+own row, so revoking a device ends all of it at once, as does signing out. Three limits:
+
+- A script running in the page can still use your sign-in while the page is open. What it can't do is take the
+  session or the key away with it.
+- Until this is on for everyone, the browser also keeps the device token encrypted under a second key it won't
+  hand out, to sign in to a hub that was rolled back to an earlier version. A script in the page could have the
+  browser decrypt it. It goes when that fallback does.
+- Over plain http to another machine a browser offers neither `Secure` cookies nor keys. The session is all
+  there is, and anyone on that network path can read it, as they can the rest of the line.
+
 ## The Vault password
 
 The master key lets the hub open every secret by itself. A Vault password takes that away for the
