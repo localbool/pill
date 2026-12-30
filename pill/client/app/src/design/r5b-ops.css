@@ -172,6 +172,9 @@ html[data-u-at="phone"] .sbx-aside>.sbx-part~.sbx-part{font:var(--u-t-small)}
 html[data-u-at="phone"] .sbx-line:has(>.sbx-chips){flex-direction:column;align-items:flex-start}
 .u-chip.sbx-chip{gap:6px;color:var(--u-text);font-variant-numeric:tabular-nums}
 .sbx-chip>.sbx-chip-k{color:var(--u-text-2)}
+/* A chip that is its label alone says it in the text's own tone. */
+.sbx-chip>.sbx-chip-k:last-child{color:inherit}
+.sbx-line.sbx-sup{column-gap:8px}
 /* ---------- Providers in order (settings/SandboxOrder.tsx) ----------
    A grip before each row, beside its press and never inside it: the grip alone takes a touch (`touch-action`), so the
    page scrolls under a finger anywhere else. The names stand past one leading column (`--sbx-col`), as Machines' do past

@@ -1144,7 +1144,7 @@ export interface LiveScreenHeldFrame {
 }
 export type LiveScreenHeld = Omit<LiveScreenHeldFrame, "t" | "ended">;
 /** What a metered integration session is (`pill_proto::integration_sessions::IntegrationSessionKind`); open, for a newer one's. */
-export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
+export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock" | "sandbox_desktop" | "sandbox_android";
 export type IntegrationSessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
 export type IntegrationSessionStopReason =
   | "manual" | "idle_ttl" | "hard_ttl" | "thread_settled" | "thread_archived" | "thread_crashed" | "provider_closed" | "hub_recovery";
@@ -1154,6 +1154,10 @@ export interface IntegrationSessionRow {
   project_id?: string | null; node_id?: string | null; provider_session_id: string; label: string; live_url?: string | null;
   state: IntegrationSessionState; stop_reason?: IntegrationSessionStopReason | null; error?: string | null; started_at: Millis;
   last_activity_at: Millis; idle_ttl_ms: number; expires_at?: Millis | null; stopped_at?: Millis | null; frame_count: number;
+  /** A cloud sandbox's screen alone: what it runs, how it is watched, its size, and who drives it. */
+  sandbox_os?: "linux" | "macos" | "windows" | "android" | null; live_stream_mode?: "vnc" | "iframe" | "frames" | null;
+  width?: number | null; height?: number | null; controller?: "agent" | "human" | null; agent_paused?: boolean | null;
+  sandbox_provider?: string | null; sandbox_made?: boolean | null;
   created_rev: Rev; rev: Rev;
 }
 /**

@@ -1281,6 +1281,42 @@ const step = () => {
 step(); setInterval(step, 1200);
 document.getElementById("go").addEventListener("click", () => { document.getElementById("hero").textContent = document.getElementById("q").value || "Gear for every run"; });
 </script></body></html>`;
+/** The stand-in of a cloud sandbox's own viewer (`/__demo/live-desktop?os=windows|macos|linux|android&w=1280&h=800[&drive=1]`):
+ * a made-up desktop (or a phone's screen) of that size, fitted whole on a clear page, the agent's pointer moving on it
+ * while it is watched and the person's own once it may be driven (`drive=1`). It says nothing to the page that frames it,
+ * as the real one says nothing: the app hears its `load` alone. */
+const LIVE_DESKTOP_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Desktop</title><style>
+html,body{margin:0;height:100%;overflow:hidden;background:none;color:#15181f;font:16px/1.4 system-ui,-apple-system,sans-serif}
+.scr{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;background:linear-gradient(135deg,var(--a),var(--b))}
+.top{height:30px;background:rgba(255,255,255,.78)}
+.win{position:absolute;left:10%;top:9%;width:80%;height:76%;border-radius:10px;background:#fff;overflow:hidden}
+.win header{height:38px;padding:0 18px;background:#e8ecf3;font:500 15px/38px system-ui,sans-serif}
+.win input{display:block;width:calc(100% - 48px);height:42px;margin:20px 24px;padding:0 20px;box-sizing:border-box;border:0;border-radius:21px;background:#eef0f4;font:17px system-ui,sans-serif}
+.row{display:flex;justify-content:space-between;height:48px;margin:0 24px 6px;padding:0 20px;border-radius:10px;font:600 16px/48px system-ui,sans-serif}.row.on{background:#e3ebff}
+.bar{position:absolute;left:0;right:0;bottom:0;height:48px;background:#e4eaf4}
+.cur{position:absolute;width:22px;height:22px;pointer-events:none;transition:transform 900ms cubic-bezier(.4,0,.2,1)}
+</style></head><body><div class="scr" id="scr"><div class="top"></div><div class="win"><header>Ledger</header><input id="q" placeholder="Search" aria-label="Search">
+${["1042", "1043", "1044", "1045", "1046"].map((n) => `<div class="row"><span>Invoice ${n}</span><span>$640.00</span></div>`).join("")}</div><div class="bar"></div>
+<svg class="cur" id="cur" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2l16 10-7 1.5L9 21z" fill="#fff" stroke="#15181f" stroke-width="1.5"/></svg></div><script>
+const q = new URLSearchParams(location.search);
+const w = Number(q.get("w")) || 1280, h = Number(q.get("h")) || 800, os = q.get("os");
+const scr = document.getElementById("scr"), cur = document.getElementById("cur");
+const tone = { windows: ["#1f4e8c", "#6fa8dc"], macos: ["#40356f", "#c98a9b"], linux: ["#2b3440", "#4f6272"], android: ["#dfe8dd", "#f4f6f3"] }[os] || ["#1f4e8c", "#6fa8dc"];
+scr.style.cssText = "width:" + w + "px;height:" + h + "px;--a:" + tone[0] + ";--b:" + tone[1];
+const fit = () => { const s = Math.min(innerWidth / w, innerHeight / h); scr.style.transform = "translate(" + (innerWidth - w * s) / 2 + "px," + (innerHeight - h * s) / 2 + "px) scale(" + s + ")"; };
+addEventListener("resize", fit); fit();
+const drive = q.get("drive") === "1";
+document.documentElement.dataset.mode = drive ? "takeover" : "watch";
+const rows = [...document.querySelectorAll(".row")];
+let i = 0;
+const step = () => {
+  if (drive) { cur.style.display = "none"; return; }
+  rows.forEach((r, k) => r.classList.toggle("on", k === i % rows.length));
+  cur.style.transform = "translate(" + w * 0.5 + "px," + (h * 0.09 + 130 + (i % rows.length) * 54) + "px)";
+  i++;
+};
+step(); setInterval(step, 1200);
+</script></body></html>`;
 /** The stand-in Run Cloud viewer (`/__demo/live-device?platform=ios|android[&device=ipad]&embed=1`): a phone's screen of
  * 390x844 (or an iPad's of 820x1180), fitted whole and centred as Run Cloud's embedded viewer letterboxes its stream, a
  * tap ripple moving on it. It speaks the viewer's `postMessage` to the page that frames it, at that page's origin alone:
@@ -1486,6 +1522,12 @@ const server = createServer(async (req, res) => {
   if (path === "/__demo/live-device" && req.method === "GET") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     return res.end(LIVE_DEVICE_PAGE);
+  }
+  // A cloud sandbox's screen as a test harness frames it (`GET /__demo/live-desktop?os=…`): a stand-in for its provider's
+  // own viewer, served on this origin.
+  if (path === "/__demo/live-desktop" && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    return res.end(LIVE_DESKTOP_PAGE);
   }
   if (path === "/__demo/usage-tick" && req.method === "POST") {
     await usageTick();

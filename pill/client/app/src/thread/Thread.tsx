@@ -6302,6 +6302,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             coarse={coarse()}
             phone={phone()}
             underCua={slotShown()}
+            working={running()}
             shotsOpen={stripPanel() ? shotsOf() : null}
             onShots={openShots}
           />
