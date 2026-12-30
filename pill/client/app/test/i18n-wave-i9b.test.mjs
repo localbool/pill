@@ -32,8 +32,12 @@ test("a mid-dot is drawn as the language's own comma, and read as English's", as
   // One the app has words for: they are found as they were, and what it quotes has the same mark.
   assert.deepEqual(await each(() => A.saidStep("Searched the web for 天气 · 北京", "done", { toolId: "web_search" })), ["Searched the web for 天气, 北京", "已在网上搜索“天气，北京”", "已在網路上搜尋「天气，北京」"]);
   // A file's one word is one word: a comma never makes two of them one.
-  assert.equal(await inLocale("zh-CN", () => A.saidStep("Read a.ts · b.ts")), "Read a.ts，b.ts");
-  assert.deepEqual(await each(() => A.saidLabel(line("Checked · "))), ["Checked,", "Checked，", "Checked，"]);
+  assert.equal(await inLocale("zh-CN", () => A.saidStep("Read a.ts · b.ts")), "Read a.ts, b.ts");
+  assert.deepEqual(await each(() => A.saidLabel(line("Checked · "))), ["Checked,", "Checked,", "Checked,"]);
+  // A line with no Chinese in it, the agent's own sentence, has the comma it is written with.
+  const own = "The hub answers, now checking the logs";
+  assert.deepEqual(await each(() => A.saidLabel(line("The hub answers · now checking the logs"))), [own, own, own]);
+  assert.deepEqual(await each(() => A.saidStep("The hub answers · now checking the logs", "done")), [own, own, own]);
   // A comma the agent wrote is its own, and so is a line the node narrated.
   for (const l of ZH) assert.equal(await inLocale(l, () => A.saidLabel(line("Checked the logs, then the disk"))), "Checked the logs, then the disk");
   for (const l of ZH) assert.equal(await inLocale(l, () => A.saidLabel(line(" kept as is ", { category: "run", toolId: "exec" }))), " kept as is ");
@@ -51,7 +55,11 @@ test("the Desk's line has the language's own comma between, and none at either e
   const tool = (text) => D.deskStatus("tool", turn({ kind: "action", state: "running", text }));
   const thought = (text) => D.deskStatus("thinking", turn({ kind: "thought", text }));
   assert.deepEqual(await each(() => tool("读取知识库 · 账单导出")), ["读取知识库, 账单导出", "读取知识库，账单导出", "读取知识库，账单导出"]);
-  assert.deepEqual(await each(() => thought("Reading \u2014 then writing")), ["Reading, then writing", "Reading，then writing", "Reading，then writing"]);
+  assert.deepEqual(await each(() => thought("Reading \u2014 then writing")), ["Reading, then writing", "Reading, then writing", "Reading, then writing"]);
+  const own = "The hub answers, now I'll check the logs";
+  assert.deepEqual(await each(() => thought("The hub answers \u2014 now I'll check the logs")), [own, own, own], "English has its own comma, whatever the app speaks");
+  assert.deepEqual(await each(() => tool("The hub answers \u00b7 now I'll check the logs")), [own, own, own]);
+  assert.deepEqual(await each(() => thought("先看 logs \u2014 then fix")), ["先看 logs, then fix", "先看 logs，then fix", "先看 logs，then fix"]);
   assert.deepEqual(await each(() => thought("· 先看日志 ·")), ["先看日志", "先看日志", "先看日志"]);
   assert.deepEqual(await each(() => thought("，先看日志， ")), ["先看日志", "先看日志", "先看日志"]);
   // Chinese writes a dash as two: one comma, not two.
@@ -88,4 +96,31 @@ test("providers' reasons are said all in Chinese or all as the hub wrote them, w
     assert.equal(R.reasonSaid("Lab: Lab is paused by its operator (quota; back at 5); Cloud: Cloud is offline"), "Lab：Lab 已被运营方暂停；Cloud：Cloud 已离线");
   });
   assert.equal(R.reasonSaid(nested), nested);
+});
+
+test("a list whose first reason and last both end in a bracket is never read as the first alone", async () => {
+  const R = await load("settings/targetReason.ts");
+  // The first part reads on its own (`… (quota (org 1)`), what is left of it does not: the whole list stands as it is.
+  const paused = "Lab: Lab is paused by its operator (quota (org 1); retry later)";
+  const lasts = [
+    "Cloud: Cloud is paused by its operator (quota)",
+    "E2B: pill-sandbox-e2b is not installed on the hub's machine (it is not on the hub's PATH)",
+    "Cloud: its plugin cannot be run on the hub's machine (/opt/cloud)",
+  ];
+  for (const last of lasts) for (const words of [`${paused}; ${last}`, `Home: Home is offline; ${paused}; ${last}`]) assert.deepEqual(await each(() => R.reasonSaid(words)), [words, words, words]);
+  // Each on its own, and beside one that reads whole, is said as before.
+  await inLocale("zh-CN", () => {
+    assert.equal(R.reasonSaid(`Lab: Lab is paused by its operator (quota (org 1)); ${lasts[1]}`), "Lab：Lab 已被运营方暂停；E2B：中枢所在机器未安装 pill-sandbox-e2b");
+    assert.equal(R.reasonSaid(`Lab: Lab is paused by its operator (quota (org 1)); ${lasts[2]}`), "Lab：Lab 已被运营方暂停；Cloud：无法运行其沙箱插件");
+    assert.equal(R.reasonSaid("Lab is paused by its operator (quota (org 1); retry later)"), "Lab 已被运营方暂停");
+  });
+});
+
+test("an integration's line with space or a new line at its end is said, or shown as it is, and never throws", async () => {
+  const A = await load("thread/actionLanguage.ts");
+  const said = (text) => A.saidLabel({ kind: "action", text, state: "done", category: "integration", toolId: "integration_exec" });
+  assert.deepEqual(await each(() => said("Searched GitHub")), ["Searched GitHub", "已在 GitHub 上搜索", "已在 GitHub 上搜尋"]);
+  for (const end of [" ", "\n", " \n"]) assert.deepEqual((await each(() => said(`Searched GitHub${end}`))).slice(1), ["已在 GitHub 上搜索", "已在 GitHub 上搜尋"], JSON.stringify(end));
+  // A verb alone, and words on two lines, are no line of the node's.
+  for (const text of ["Searched ", "Searched  ", "Searched \n", "Searched GitHub\nand more", "Searched on "]) assert.deepEqual(await each(() => said(text)), [text, text, text], JSON.stringify(text));
 });

@@ -8,8 +8,11 @@ import { localeNow } from "../i18n/current";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/settingsInline";
 
-/** A name, never past the `; ` that parts one provider's reason from the next's, and the shortest that reads: an operator's own words may hold the same ones again. */
-const reason = (words: string): RegExp => new RegExp(`^${words.replace("NAME", "((?:(?!; ).)+?)")}$`, "s");
+/**
+ * A name, never past the `; ` that parts one provider's reason from the next's nor the `: ` after a provider's own name, so
+ * no list is read as one reason; and the shortest that reads: an operator's own words may hold the same ones again.
+ */
+const reason = (words: string): RegExp => new RegExp(`^${words.replace("NAME", "((?:(?!; |: ).)+?)")}$`, "s");
 const REASONS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
   [reason("the hub is paused"), () => t("settingsInline.target.hubPaused")],
   [reason("this thread runs on NAME and stays there"), (m) => t("settingsInline.target.stays", { name: m[1]! })],
