@@ -5764,7 +5764,7 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
     })
     .await??;
     if remove {
-        let _ = node.shared.vm.let_out(order.thread.as_str());
+        node.shared.vm.removed(order.thread.as_str());
     }
     if swept.is_some() {
         crate::retention::defer_owed_images(node, &order.thread);
@@ -10638,6 +10638,67 @@ mod tests {
             assert!(folder.exists() && meta.exists(), "it went, or was taken for gone, with the disk away");
             vm.remove_leftovers();
             assert!(!folder.exists() && !meta.exists(), "remove: {remove}");
+            node.engine.shutdown().await;
+        }
+    }
+
+    /// An isolated thread removed while its VM's disk is away leaves its worktree to the
+    /// sweep, which cannot tell yet whether a VM writes there. Once the disk is back it goes,
+    /// work not committed and all, though the node was started again meanwhile, with the disk
+    /// back or before that was; and another thread's VM holds its own back still.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_thread_removed_while_its_vms_disk_is_away_leaves_no_worktree() {
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Restarted {
+            Never,
+            WhileAway,
+            OnceBack,
+        }
+        for restarted in [Restarted::Never, Restarted::WhileAway, Restarted::OnceBack] {
+            let place = crate::node::test_node::Place::new("removed-away");
+            let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+            std::fs::create_dir(&disk).unwrap();
+            std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+            let mut at = Reopening::on(place.work(), place.data());
+            let repo = at.repo.clone();
+            let [(row, tree), (other, other_tree)] = [at.thread(&repo, "").await, at.thread(&repo, "").await];
+            for (row, tree, id) in [(&row, &tree, "vm-1"), (&other, &other_tree, "vm-2")] {
+                std::fs::write(tree.join("page.ts"), "not committed\n").unwrap();
+                place.vm_left_for(&row.thread, id);
+            }
+            let node = place.node().await;
+            assert_eq!(node.shared.vm.id_for(row.thread.as_str()).as_deref(), Some("vm-1"), "the premise");
+            let sweep = async |node: &Arc<Node>| {
+                let host = crate::retention::NodeHost(node.clone());
+                tokio::task::spawn_blocking(move || crate::retention::sweep(&host, &crate::retention::Config::default(), std::time::SystemTime::now()).worktrees).await.unwrap()
+            };
+            std::fs::rename(&disk, &away).unwrap();
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: true }).await.unwrap();
+            assert!(node.store().thread(&row.thread).unwrap().is_none());
+            assert_eq!(node.store().deferred_worktree_removals().unwrap(), std::slice::from_ref(&row.thread));
+            assert_eq!(sweep(&node).await, 0, "a VM may write in it");
+            assert!(tree.join("page.ts").is_file(), "it went with the disk away");
+
+            let again = async |node: Arc<Node>| {
+                node.engine.shutdown().await;
+                drop(node);
+                place.node().await
+            };
+            let node = if restarted == Restarted::WhileAway { again(node).await } else { node };
+            std::fs::rename(&away, &disk).unwrap();
+            let node = if restarted == Restarted::OnceBack { again(node).await } else { node };
+            // (As the node does each minute.)
+            node.shared.vm.remove_leftovers();
+            assert_eq!(sweep(&node).await, 1, "{restarted:?}");
+            assert!(tree.symlink_metadata().is_err() && other_tree.join("page.ts").is_file(), "{restarted:?}");
+            assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
+            let kept = crate::vm::isolated_keys_at(&place.data()).unwrap();
+            assert_eq!(kept, std::collections::HashSet::from([other.thread.as_str().to_owned()]), "{restarted:?}");
+            assert!(!crate::vm::image::instances_dir(&place.data()).join("vm-1").exists());
             node.engine.shutdown().await;
         }
     }
