@@ -6158,7 +6158,7 @@ mod tests {
         assert_eq!(said(2), (json!("normal"), Value::Null, Value::Null));
         let digest = s.digest_summary();
         assert_eq!(digest.providers.iter().map(|p| (p.pinned_only, p.pinned_remaining_s, p.quiet())).collect::<Vec<_>>(), [(true, Some(27 * 60 + 1), false), (true, None, false), (false, None, true)]);
-        assert_eq!(digest.tight_line(), "Sandbox queue: total 0/16 (0 queued, longest wait 0s) — A 0/1 (0 queued) pinned-only (28m left), B 0/1 (0 queued) pinned-only, +1 quiet");
+        assert_eq!(digest.tight_line(), "Sandbox queue: total 0/16 (0 queued, longest wait 0s) — +1 quiet, A 0/1 (0 queued) pinned-only (28m left), B 0/1 (0 queued) pinned-only");
         clock.set(T0 + 28 * 60_000);
         assert_eq!(said(0), (json!("normal"), Value::Null, Value::Null), "its time is up, the record told or not");
         assert!(!s.digest_summary().providers[0].pinned_only);
