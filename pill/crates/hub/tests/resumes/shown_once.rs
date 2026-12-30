@@ -146,6 +146,12 @@ impl Shown {
         serde_json::from_str(&kept).unwrap_or(Value::Null)
     }
 
+    /// No message is kept for the thread's turn on disk, once what the hub
+    /// changed is written there (soon after it holds, never at once).
+    fn keeps_no_message(&self, what: &str) {
+        wait(&format!("no message kept on disk: {what}"), QUICK, || (self.kept("in_flight").is_null() && self.kept("retry")["unread"].is_null()).then_some(()));
+    }
+
     /// The turn's message, as a node writes it above the turn's start.
     async fn opens(&mut self, turn: &StartTurn) {
         if !turn.message.silent {
@@ -503,7 +509,7 @@ async fn a_message_answered_by_a_run_whose_end_was_missed_is_never_run_again() {
             let carries_on = |turn: &StartTurn| turn.message.text.contains("Carry on") && !turn.message.text.contains("Count the links");
             let next = s.turn().await;
             assert!(carries_on(&next), "{what}: {:?}", next.message.text);
-            assert!(s.kept("in_flight").is_null() && s.kept("retry")["unread"].is_null(), "{what}: {} {}", s.kept("in_flight"), s.kept("retry"));
+            s.keeps_no_message(&what);
             // The carry-on fails unread, its end missed as well.
             s.misses(&scratch, &next, None, failed(LIMIT), restart).await;
             s.comes_back().await;
@@ -546,7 +552,7 @@ async fn a_message_put_back_is_never_run_twice_though_its_turns_end_was_refused(
     wait("the turn's end refused", QUICK, || s.hub.log_text().contains("the record refused its turn's end").then_some(()));
     let row = s.row();
     assert_eq!((row["state"].as_str(), waiting(&row)), (Some("running"), vec!["Count the links"]), "put back, its turn not over: {row}");
-    assert!(s.kept("in_flight").is_null() && s.kept("retry")["unread"].is_null(), "waiting in its queue, it is kept nowhere else");
+    s.keeps_no_message("waiting in its queue, it is kept nowhere else");
     // The sweep settles that end once more: the turn goes on without the
     // message, which waits still.
     let next = s.turn().await;
