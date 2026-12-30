@@ -451,10 +451,22 @@ impl Drop for InFlight {
     }
 }
 
-/// How many orders are taken and not answered: an update's drain waits for
-/// them as it waits for jobs ([`crate::update::drain_counting`]).
+/// How many orders are taken and not answered.
 pub fn running_count() -> usize {
     IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// What an update's drain waits for here, as it waits for jobs
+/// ([`crate::update::drain_counting`]): the orders taken and not answered, and
+/// the large outputs of runs that ended, kept in `data` for the hub to read
+/// ([`output_spool`]), which a restart would lose.
+pub fn unfinished_count(data: &Path) -> usize {
+    // Looked at on both sides of the outputs: a run's is kept before the run
+    // is counted no more, and one read to its end goes while that read is
+    // counted, so neither is missed between the two.
+    let before = running_count();
+    let unread = output_spool::unread_count(data);
+    before.max(running_count()).saturating_add(unread)
 }
 
 /// What an order is refused with while the node stops for `why`, before
@@ -473,16 +485,25 @@ pub fn restarting_refusal(version: &str) -> String {
 /// once the order is counted ([`InFlight`]): a drain that ends either sees it
 /// counted, or has closed the way in before this looks. The update is asked
 /// first: it lets go of its drain only once the node is `closing`, so an order
-/// that finds no drain any more finds the node closing.
-fn arrival_refusal(node: &Node) -> Option<String> {
-    crate::update::integration_refusal().or_else(|| node.closing.load(Ordering::SeqCst).then(|| stopping_refusal(&node.stop_why())))
+/// that finds no drain any more finds the node closing. One that only ends a
+/// run already made ([`ends_a_run`]) is taken for as long as the node drains.
+fn arrival_refusal(node: &Node, op: &IntegrationOp) -> Option<String> {
+    let updating = if ends_a_run(op) { crate::update::swap_refusal() } else { crate::update::integration_refusal() };
+    updating.or_else(|| node.closing.load(Ordering::SeqCst).then(|| stopping_refusal(&node.stop_why())))
+}
+
+/// Whether an order begins nothing: it reads or lets go of the output of a run
+/// that ended, which the drain itself waits for ([`unfinished_count`]), or
+/// lets go of files staged for one.
+fn ends_a_run(op: &IntegrationOp) -> bool {
+    matches!(op, IntegrationOp::ReadOutputPiece { .. } | IntegrationOp::ReleaseInputSpool { .. })
 }
 
 /// Run an order off the line, and send its answer. One that comes as the
 /// node restarts or stops is refused at once, never begun and cut.
 pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
     let in_flight = InFlight::enter();
-    if let Some(reason) = arrival_refusal(node) {
+    if let Some(reason) = arrival_refusal(node, &order.op) {
         tracing::info!(order = %order.id, "an integration order came as the node restarts or stops: refused, never run");
         node.link.send(NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason } }));
         return;
@@ -10759,10 +10780,12 @@ mod tests {
         }
         assert!(output_spool::keep(&data, b"x").unwrap_err().contains("already keeps 16 large outputs"));
         assert_eq!(count(), output_spool::OUTPUT_SPOOLS_MOST);
+        assert_eq!(output_spool::unread_count(&data), output_spool::OUTPUT_SPOOLS_MOST);
         let old = std::time::SystemTime::now() - output_spool::OUTPUT_SPOOL_TTL - Duration::from_secs(5);
         for entry in std::fs::read_dir(&outputs).unwrap() {
             std::fs::File::options().write(true).open(entry.unwrap().path()).unwrap().set_modified(old).unwrap();
         }
+        assert_eq!(output_spool::unread_count(&data), 0, "past their time, they hold up no update");
         let first = output_spool::keep(&data, b"x").unwrap();
         assert_eq!(count(), 1, "those past their time went");
         // Bytes: a sparse file as large as all of them may be, less two.
@@ -20851,6 +20874,90 @@ mod arrival_tests {
             drop(draining);
         }
         assert_eq!(running_count(), 0);
+    }
+
+    /// The next answer, once every order taken is answered.
+    async fn answer(node: &Arc<Node>, order: IntegrationOrder) -> IntegrationResult {
+        take(node, order);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while running_count() > 0 {
+            assert!(std::time::Instant::now() < until, "never answered");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut said = answers(node);
+        assert_eq!(said.len(), 1, "{said:?}");
+        said.remove(0).result
+    }
+
+    /// A run's large output holds an update's drain until the hub has read it
+    /// to its end, its reads taken all the while though nothing new is; they
+    /// too are refused once the binary is being swapped, or the node stops.
+    #[tokio::test]
+    async fn a_drain_waits_for_a_large_output_to_be_read_and_takes_its_reads_until_the_swap() {
+        let _one = one_drain().lock().await;
+        let place = Place::new("integration-unread");
+        let node = place.node().await;
+        let data = node.shared.config.data.clone();
+        assert_eq!(unfinished_count(&data), 0);
+        let spool = output_spool::keep(&data, b"0123456789").unwrap();
+        let read = |offset: u64, release: bool| IntegrationOrder { id: "read".into(), op: IntegrationOp::ReadOutputPiece { token: spool.token.clone(), offset, length: 5, release } };
+        let release_input = || IntegrationOrder { id: "release".into(), op: IntegrationOp::ReleaseInputSpool { token: "a".repeat(32) } };
+
+        let draining = drain_for_test("0.2.0");
+        let drain = {
+            let node = node.clone();
+            tokio::spawn(async move { crate::update::drain_counting(&node, Duration::from_secs(60), &|_| {}).await })
+        };
+        let look = || tokio::time::sleep(Duration::from_millis(600));
+        look().await;
+        assert!(!drain.is_finished(), "a restart now would lose it");
+        assert_eq!(refused_at_once(&node, "new"), restarting_refusal("0.2.0"));
+        assert!(matches!(answer(&node, read(0, false)).await, IntegrationResult::OutputPiece { offset: 0, size: 10, .. }));
+        assert!(matches!(answer(&node, release_input()).await, IntegrationResult::InputReleased));
+        look().await;
+        assert!(!drain.is_finished(), "only part of it is read");
+        assert!(matches!(answer(&node, read(5, true)).await, IntegrationResult::OutputPiece { offset: 5, size: 10, .. }));
+        tokio::time::timeout(Duration::from_secs(20), drain).await.expect("nothing holds it any more").unwrap();
+
+        draining.swapping();
+        for order in [read(0, false), release_input()] {
+            let IntegrationResult::Refused { reason } = answer(&node, order).await else { panic!("taken as the node swaps") };
+            assert_eq!(reason, restarting_refusal("0.2.0"));
+        }
+        drop(draining);
+        node.closing.store(true, Ordering::SeqCst);
+        for order in [read(0, false), release_input()] {
+            let IntegrationResult::Refused { reason } = answer(&node, order).await else { panic!("taken as the node stops") };
+            assert_eq!(reason, stopping_refusal(&node.stop_why()));
+        }
+    }
+
+    /// From a run's start until its output is read to its end, however the
+    /// count falls between the run's answer and its reads, it is never none.
+    #[test]
+    fn a_runs_output_is_never_missed_between_the_run_and_its_reads() {
+        use std::sync::atomic::AtomicBool;
+        let data = std::env::temp_dir().join(format!("pill-integration-unread-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        for round in 0..100 {
+            let done = AtomicBool::new(false);
+            let run = InFlight::enter();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let spool = output_spool::keep(&data, b"x").unwrap();
+                    drop(run);
+                    let read = InFlight::enter();
+                    output_spool::piece(&data, &spool.token, 0, 1, true).unwrap();
+                    done.store(true, Ordering::SeqCst);
+                    drop(read);
+                });
+                while unfinished_count(&data) > 0 {
+                    std::hint::spin_loop();
+                }
+                assert!(done.load(Ordering::SeqCst), "round {round}: a drain would have ended with its output unread");
+            });
+        }
+        let _ = std::fs::remove_dir_all(data);
     }
 
     /// An order whose task is dropped or panics is counted no more.

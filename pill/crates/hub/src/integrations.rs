@@ -59,7 +59,7 @@ use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, Integrat
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
     arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, allowed_above_reason, blocked_flag, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, flag_value_off_hosts, flag_value_off_hosts_reason, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, argparse_tail_reason, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
-    IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
+    IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, refused_for_restart, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_flag_override_argparse, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
     TelegramAuthRun, TELEGRAM_API_HASH_ENV, TELEGRAM_API_ID_ENV, TELEGRAM_SESSION_STRING_ENV,
@@ -3649,7 +3649,7 @@ impl KeptOutput<'_> {
             let last = offset + want == size;
             let encoded = match self.piece(offset, want, last).await? {
                 IntegrationResult::OutputPiece { offset: at, size: whole, base64 } if at == offset && whole == size => base64,
-                IntegrationResult::Refused { reason } => return Err(reason),
+                IntegrationResult::Refused { reason } => return Err(piece_unread(reason)),
                 _ => return Err("the machine gave back something else than the rest of its output".into()),
             };
             // Held to its size before it is decoded.
@@ -3686,11 +3686,11 @@ impl KeptOutput<'_> {
     async fn piece(&self, offset: u64, length: u64, last: bool) -> Result<IntegrationResult, String> {
         let op = IntegrationOp::ReadOutputPiece { token: self.spool.token.clone(), offset, length, release: last };
         if last {
-            return self.files.integration(self.host, op, PIECE_WAIT).await;
+            return self.files.integration(self.host, op, PIECE_WAIT).await.map_err(piece_unread);
         }
         match self.files.integration_read(self.host, op.clone(), PIECE_WAIT).await {
             Err(err) if err.is_transport() => {}
-            answered => return answered.map_err(|err| err.into_message()),
+            answered => return answered.map_err(|err| piece_unread(err.into_message())),
         }
         let back = async {
             while self.files.integration_ready(self.host, &op).is_err() {
@@ -3698,7 +3698,7 @@ impl KeptOutput<'_> {
             }
         };
         let _ = tokio::time::timeout(PIECE_RECONNECT_WAIT, back).await;
-        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| err.into_message())
+        self.files.integration_read(self.host, op, PIECE_WAIT).await.map_err(|err| piece_unread(err.into_message()))
     }
 
     /// Has the machine let go of it now, best effort: it does by itself in a
@@ -3710,6 +3710,16 @@ impl KeptOutput<'_> {
         }
     }
 }
+
+/// Why a piece of a run's output could not be read. A machine that restarts
+/// or stops says of the order it refuses that it never ran, which is so of the
+/// read alone: beside a run that took effect, it would have it run again.
+fn piece_unread(why: String) -> String {
+    if refused_for_restart(&why) { OUTPUT_LOST_TO_RESTART.to_owned() } else { why }
+}
+
+/// Said of an output its machine's restart or stop took with it.
+const OUTPUT_LOST_TO_RESTART: &str = "its machine restarted or stopped before the rest of its output could be read. The command itself did run: check what it did before running it again";
 
 /// What is said of a run whose `output_file` could not be written: that it
 /// ran, and how it ended, so a step not safe to repeat is not run again
@@ -4230,7 +4240,12 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     let planned = profile.as_ref().map_or_else(|| Planned::Connection(connection_id.clone()), |row| Planned::Profile(row.id.clone()));
     let result = match files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + grace).await {
         Ok(result) => result,
-        Err(why) if why.not_sent() => return Err(preflight::refused_unsent(&mut preflight, why.into_message())),
+        Err(why) if why.not_sent() => {
+            let why = preflight::refused_unsent(&mut preflight, why.into_message());
+            // The hub's own send, its yes spent, is told it never ran: an
+            // error alone is a lost answer there (`outward_email_cal::send_via`).
+            return if claimed { Ok(json!({ (outward_email_cal::NOT_SENT): why })) } else { Err(why) };
+        }
         Err(why) => return Err(why.into_message()),
     };
     // Answered: its machine took what was staged as it read the order.

@@ -3449,7 +3449,11 @@ impl Files {
                         break;
                     }
                 }
-                Ok(None) => return Err(MACHINE_WENT_AWAY.into()),
+                // Let go as its machine restarted: no search there to stop.
+                Ok(None) => {
+                    waiting.ended();
+                    return Err(MACHINE_WENT_AWAY.into());
+                }
                 // Stopped on the machine as the wait is let go (`Searching`).
                 Err(_) => {
                     timed_out = true;
@@ -5386,6 +5390,8 @@ impl Files {
             (Ok(NodeFrame::IntegrationAnswer(answer)), _) => Ok(answer.result),
             (Ok(_), _) => Err(IntegrationCallError::Other("the machine answered something else".into()).into()),
             (Err(AskEnded::HeldBack), HubFrame::Integration(order)) => Err(Unanswered::HeldBack(Box::new(order.op))),
+            // Never queued: its connection ended first.
+            (Err(ended @ AskEnded::NotSent), _) => Err(IntegrationCallError::NotSent { why: ended.said().into(), transport: true }.into()),
             (Err(ended), _) => Err(IntegrationCallError::Transport(ended.said().into()).into()),
         }
     }
@@ -7479,7 +7485,8 @@ pub(crate) enum IntegrationCallError {
     /// It never ran. The hub never sent it: what it was planned for is gone,
     /// or what a removed profile left there could not be wiped first
     /// (`transport`: for that wipe's machine was away, went away or did not
-    /// answer). Or its machine, stopping or restarting, refused it before
+    /// answer), or its machine's connection ended as it was queued
+    /// (`transport`). Or its machine, stopping or restarting, refused it before
     /// anything of it ran (`transport`).
     NotSent { why: String, transport: bool },
     /// Anything else: a machine from before, a refusal, an unexpected
@@ -11292,6 +11299,28 @@ mod agent_reads_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A search its machine's restart cut hears so at once, and nothing is
+    /// sent to stop it there: the process that ran it is gone.
+    #[tokio::test]
+    async fn a_search_cut_by_a_restart_is_not_stopped_on_the_machine() {
+        let (mut w, dir) = three("search-restart");
+        let studio = w.ids[0].clone();
+        w.files.note_features(&studio, &[FILES_AGENT_READS_FEATURE.to_owned()], false);
+        let record = crate::record::Record::stopped();
+        let files = w.files.clone();
+        let asked = files.agent_read(&record, None, &pill_proto::Actor::Hub, "files.grep", serde_json::json!({ "node": "studio", "path": "/srv", "query": "x" }));
+        let sent = &mut w.sent[0];
+        let restarts = async {
+            let HubFrame::SearchFiles(_) = next_order(sent).await else { panic!("not a search") };
+            files.node_restarted(&studio, 2);
+        };
+        let (got, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(asked, restarts) }).await.expect("heard at once");
+        assert_eq!(got.unwrap_err(), super::MACHINE_WENT_AWAY);
+        assert!(files.searching.lock().unwrap().is_empty(), "nothing left waiting");
+        assert!(w.sent[0].try_recv().is_err(), "nothing more went to the machine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A place named reads on the node it names, else the paired machine
     /// named like it; one away is said to be away, never read on another
     /// machine connected (RF-1 M9).
@@ -11737,11 +11766,14 @@ mod node_restarted_tests {
 
     impl Rig {
         fn new(name: &str) -> Rig {
+            Rig::with(name, Outbox::default())
+        }
+
+        fn with(name: &str, outbox: Outbox) -> Rig {
             let dir = std::env::temp_dir().join(format!("pill-files-restarted-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let keys = Keys::open_with_key(&dir.join("keys.db"), &dir.join("local.key"), Kek::random().unwrap()).unwrap();
-            let outbox = Outbox::default();
             let files = Files::new(outbox.clone(), Arc::new(keys));
             let node: NodeId = pill_proto::IdGen::new().id(1);
             files.note_agent_managed(&node, None);
@@ -11816,6 +11848,20 @@ mod node_restarted_tests {
             rig.answers(id);
             assert!(matches!(ended(asked).await, Ok(NodeFrame::FilePiece(_))), "{id}");
         }
+        assert!(rig.files.waiting().is_empty());
+    }
+
+    /// An integration's call whose machine's connection ends as it is queued
+    /// was never sent: said as one that never ran, for want of its machine.
+    #[tokio::test]
+    async fn an_integrations_call_that_was_never_queued_never_ran() {
+        let rig = Rig::with("unqueued", Outbox::with_bound(1));
+        rig.files.note_features(&rig.node, &[INTEGRATION_EXEC_FEATURE.to_owned()], false);
+        let _sent = rig.dials(1);
+        // Its queue is full: the next frame has the connection cut, unsent.
+        assert!(rig.outbox.send(&rig.node, &HubFrame::ReadFile(ReadFile::default())));
+        let err = rig.files.integration_checked(&rig.node, IntegrationOp::HostCheck { host_proof: None }, Duration::from_secs(60)).await.unwrap_err();
+        assert_eq!(err, IntegrationCallError::NotSent { why: MACHINE_WENT_AWAY.into(), transport: true });
         assert!(rig.files.waiting().is_empty());
     }
 

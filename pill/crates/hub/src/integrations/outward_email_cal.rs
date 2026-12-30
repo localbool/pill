@@ -761,6 +761,12 @@ fn one_line(text: &str, most: usize) -> String {
 /// all the same, so it is never said not to have.
 const UNCONFIRMED: &str = "unconfirmed: ";
 
+/// The key a dispatch answers under, with why, once the yes is spent and the
+/// run is known never to have begun ([`super::exec_claiming`]): its machine
+/// refused it as it restarted or stopped, or it was never sent there. Never
+/// weighed as a refusal's words are, and never said to be unconfirmed.
+pub const NOT_SENT: &str = "not_sent";
+
 /// How a cancelled outward action's summary starts: Inbox's card reads
 /// which it was from it (`client/app/src/asks/outwardDraft.ts`).
 const NOT_SENT: &str = "Not sent";
@@ -1296,6 +1302,8 @@ where
         return ran.and_then(|_| Err("the send did not reach the provider".to_owned())).map_err(|why| format!("{why} (nothing was sent; the member's yes is still good)"));
     }
     let outcome = match &ran {
+        // Known never to have begun, whatever its words.
+        Ok(answer) if answer.get(NOT_SENT).is_some() => Err(one_line(answer[NOT_SENT].as_str().unwrap_or("it never reached the machine"), 240)),
         // The machine refused the run: said not sent, unless its words say
         // the program had started (it ran out of time, or its end was lost).
         Ok(answer) if answer.get("refused").is_some() => {

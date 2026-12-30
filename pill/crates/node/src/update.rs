@@ -27,7 +27,8 @@
 //!    still running then are cut by the node's ordinary stop and resumed
 //!    by the hub's orders as after any restart. New integration calls are
 //!    taken until no turn or job is left, then refused
-//!    ([`integration_refusal`]).
+//!    ([`integration_refusal`]), but for reads of a large output an ended
+//!    call left here, waited for too ([`swap_refusal`]).
 //! 3. **swapping**: once the update commits to its swap, the manifest is
 //!    taken into the trust state (a failure to save it reports `failed`
 //!    and swaps nothing), so an update called off before then never raises
@@ -2299,7 +2300,7 @@ impl Draining {
     }
 
     /// The wait is over: the binary is swapped next.
-    fn swapping(&self) {
+    pub(crate) fn swapping(&self) {
         if let Some(drain) = drain_now().as_mut() {
             drain.until = None;
             drain.refuse_integrations = true;
@@ -2487,6 +2488,15 @@ pub fn integration_refusal() -> Option<String> {
     let drain = drain_now();
     let drain = drain.as_ref()?;
     (drain.refuse_integrations || drain.until.is_none()).then(|| crate::integrations::restarting_refusal(&drain.version))
+}
+
+/// Why even an order that only ends a run already made is refused now for the
+/// update under way, if it is (`integrations::ends_a_run`): once the binary is
+/// being swapped, until the restart. The drain waits for what it reads.
+pub fn swap_refusal() -> Option<String> {
+    let drain = drain_now();
+    let drain = drain.as_ref()?;
+    drain.until.is_none().then(|| crate::integrations::restarting_refusal(&drain.version))
 }
 
 /// Has the drain under way, if any, refuse integration orders or take them.
@@ -2755,12 +2765,13 @@ pub async fn drain(node: &Arc<Node>, bound: Duration) {
 /// still work ([`Node::active_work_count`]: a turn running, or background
 /// agents of a harness's own; never commands left running alone), the
 /// jobs running here ([`crate::jobs::running_count`]: a remote command a
-/// thread elsewhere waits on) and the integration calls not answered yet
-/// ([`crate::integrations::running_count`]). The first count at once, then a changed one
+/// thread elsewhere waits on) and the integration calls not answered yet, or
+/// whose large output is not read yet
+/// ([`crate::integrations::unfinished_count`]). The first count at once, then a changed one
 /// at most every [`TURNS_EVERY`] (never the zero it ends on, which the next
 /// state says).
 pub async fn drain_counting(node: &Arc<Node>, bound: Duration, turns: &(dyn Fn(usize) + Sync)) {
-    drain_counting_with(|| node.active_work_count(), crate::jobs::running_count, crate::integrations::running_count, bound, turns).await;
+    drain_counting_with(|| node.active_work_count(), crate::jobs::running_count, || crate::integrations::unfinished_count(&node.shared.config.data), bound, turns).await;
 }
 
 /// [`drain_counting`], the work counted by `active_work` (threads),

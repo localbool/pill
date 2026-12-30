@@ -2852,8 +2852,10 @@ where
                     // drains: a job stopped lets the update go sooner.
                     Ok(HubFrame::RunJob(order)) => {
                         // How the drain stands is told from memory alone:
-                        // the threads' states as last said, never the store.
-                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count(), crate::integrations::running_count()).unwrap_or_default();
+                        // the threads' states as last said, never the store
+                        // (but for the few large outputs kept, looked at in
+                        // their folder).
+                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count(), crate::integrations::unfinished_count(&node.shared.config.data)).unwrap_or_default();
                         let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why(), drain);
                         take_run_job(&node.link, order, refused, |order| crate::jobs::run(&node, order));
                     }
