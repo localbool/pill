@@ -5078,6 +5078,57 @@ impl SqliteStore {
         })
     }
 
+    /// A project's check-in ledger alone, as its digest tells it
+    /// (`project.check_in_state` with `section` `ledger`): the holds on
+    /// items and the asks waited on that the project's work sees and, for a
+    /// caller, those it sees too (`sees`: none for the member), an expired
+    /// hold at 0 check-ins left, a `release_item` not seen left out, the
+    /// commitments and efficiency marks whole. Reads by key alone.
+    pub fn check_in_ledger_filtered(&self, project: &ProjectId, now: Millis, sees: Option<&dyn Fn(&ThreadId) -> bool>) -> Result<CheckInLedger, StoreError> {
+        self.reading(now, |ctx| crate::check_in::ledger_alone(ctx, &ctx.need(project.as_str())?, sees))
+    }
+
+    /// A project's items needing recovery alone, as its digest names them
+    /// (`section` `needs_recovery`), and how many there are in all: the
+    /// same sight, holds, asks and placing threads weighed, nothing else of
+    /// the digest read.
+    pub fn check_in_needs_recovery_filtered(&self, project: &ProjectId, now: Millis, sees: Option<&dyn Fn(&ThreadId) -> bool>) -> Result<(Vec<crate::check_in::RecoveryItem>, usize), StoreError> {
+        self.reading(now, |ctx| crate::check_in::needs_recovery_alone(ctx, &ctx.need(project.as_str())?, sees))
+    }
+
+    /// A project's stalled claims and stuck items alone, as its digest
+    /// names them (`section` `stalled`), why a claim's thread failed said
+    /// as the caller is told it (`why`: none for the member).
+    pub fn check_in_stalled_filtered(
+        &self,
+        project: &ProjectId,
+        now: Millis,
+        sees: Option<&dyn Fn(&ThreadId) -> bool>,
+        why: Option<crate::check_in::WhyTold<'_>>,
+    ) -> Result<crate::check_in::StalledSection, StoreError> {
+        self.reading(now, |ctx| crate::check_in::stalled_alone(ctx, &ctx.need(project.as_str())?, sees, why))
+    }
+
+    /// A project's role rooms, free slots and lanes alone, as its digest
+    /// says them (`section` `roles`).
+    pub fn check_in_roles_filtered(&self, project: &ProjectId, now: Millis, sees: Option<&dyn Fn(&ThreadId) -> bool>) -> Result<crate::check_in::RolesSection, StoreError> {
+        self.reading(now, |ctx| crate::check_in::roles_alone(ctx, &ctx.need(project.as_str())?, sees))
+    }
+
+    /// A page of a project's ready items alone, as its digest pages them by
+    /// `asked` (`section` `ready`; `check_in::ReadyFilter`): the first 24
+    /// when `asked` sets no paging field.
+    pub fn check_in_ready_filtered(
+        &self,
+        project: &ProjectId,
+        now: Millis,
+        sees: Option<&dyn Fn(&ThreadId) -> bool>,
+        asked: &pill_proto::reads::CheckInStateArgs,
+    ) -> Result<crate::check_in::ReadySection, StoreError> {
+        let filter = crate::check_in::ReadyFilter::from(asked);
+        self.reading(now, |ctx| crate::check_in::ready_alone(ctx, &ctx.need(project.as_str())?, sees, &filter))
+    }
+
     /// Tests only: a project's check-in digest as it stands now, its
     /// delta since `since` (none: no delta), as
     /// [`SqliteStore::check_in_digest`] reads it for its last periodic

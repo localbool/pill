@@ -2562,6 +2562,10 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     // Held to the projects the caller may see, never past a sealed
     // compartment either way.
     let project = sight.project_or_own(asked.project.clone())?;
+    // One section alone: nothing else of the state is read.
+    if let Some(section) = asked.section {
+        return Box::pin(answer_check_in_section(record, with.now, sight, project, section, asked)).await;
+    }
     let sandbox_queue = match way.and_then(|w| w.files.get()).and_then(|f| f.jobs()).cloned() {
         Some(jobs) => jobs.sandbox_queue_digest().await,
         None => None,
@@ -2680,6 +2684,63 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
         Some(_) => capped_check_in_state(state, THREAD_PAGE_CAP, Some(&refit)),
         None => state,
     })
+}
+
+/// One section of `project.check_in_state`, read alone (`section`), for
+/// [`answer_project_check_in_state`]: the project, already held to those the
+/// caller may see, and that section's fields as the whole digest says them,
+/// under the same sight (its asks, holds, items and what is under way, and
+/// why a claim's thread failed: the comments there), whichever thread or
+/// member reads it. Never held to [`THREAD_PAGE_CAP`]: this is what a state
+/// cut to it is read on with. Each section is bounded by the record's own
+/// caps: the ledger's rows as it keeps them, 15 items to recover, 25 claims
+/// and 10 stuck items, a page of at most 50 ready items (`role`,
+/// `actionable_only`, `ready_limit` and `ready_offset` page that section
+/// alone and mean nothing to another), the project's roles and lanes.
+async fn answer_check_in_section(
+    record: &Record,
+    now: pill_proto::Millis,
+    sight: Box<Sight>,
+    project: ProjectId,
+    section: pill_proto::reads::CheckInStateSection,
+    asked: pill_proto::reads::CheckInStateArgs,
+) -> Result<Value, String> {
+    use pill_proto::reads::CheckInStateSection as Section;
+    fn said<T: serde::Serialize>(section: &T) -> Result<Value, StoreError> {
+        Ok(serde_json::to_value(section)?)
+    }
+    let of = project.clone();
+    let read = move |store: &SqliteStore| -> Result<Value, StoreError> {
+        let sees = |thread: &ThreadId| sight.sees_thread_id(thread) || matches!(sight.swept_project(store, thread), Ok(Some(_)));
+        let caller = sight.thread.is_some();
+        let sees = caller.then_some(&sees as &dyn Fn(&ThreadId) -> bool);
+        match section {
+            Section::Ledger => Ok(json!({ "ledger": store.check_in_ledger_filtered(&of, now, sees)? })),
+            Section::NeedsRecovery => {
+                let (items, count) = store.check_in_needs_recovery_filtered(&of, now, sees)?;
+                Ok(json!({ "needs_recovery_count": count, "needs_recovery": items }))
+            }
+            Section::Stalled => {
+                let about = std::cell::RefCell::new(None);
+                let why = |wrong: pill_record::WentWrong<'_>| why_told(store, &sight, &about, wrong);
+                said(&store.check_in_stalled_filtered(&of, now, sees, caller.then_some(&why as pill_record::WhyTold<'_>))?)
+            }
+            Section::Ready => said(&store.check_in_ready_filtered(&of, now, sees, &asked)?),
+            Section::Roles => said(&store.check_in_roles_filtered(&of, now, sees)?),
+        }
+    };
+    let told = match section {
+        // The project, the few asks and items its ledger names and what
+        // sees them, each by key: a short read, never behind the long ones.
+        Section::Ledger => record.read_fast(read).await,
+        Section::NeedsRecovery => record.read_bulk("project_check_in_state.needs_recovery", read).await,
+        Section::Stalled => record.read_bulk("project_check_in_state.stalled", read).await,
+        Section::Ready => record.read_bulk("project_check_in_state.ready", read).await,
+        Section::Roles => record.read_bulk("project_check_in_state.roles", read).await,
+    };
+    let mut told = told.map_err(store_err)?;
+    told["project"] = json!(project);
+    Ok(told)
 }
 
 /// Why something a check-in digest names went wrong, as the caller is told
@@ -8666,7 +8727,8 @@ const CHECK_IN_PROVIDERS: &str = "sandbox_queue.providers";
 ///    longest list.
 ///
 /// `more` counts what each list left off (`digest_markdown_bytes`: the
-/// Markdown's bytes left off); a partial ledger list says so in `note`.
+/// Markdown's bytes left off); a partial ledger list says so in `note`,
+/// which names the `section` that reads a list left off whole.
 pub(crate) fn capped_check_in_state(mut answer: Value, cap: usize, refit: Option<&dyn Fn(usize) -> String>) -> Value {
     use crate::projection::json_bytes;
     if json_bytes(&answer) <= cap {
@@ -8771,24 +8833,36 @@ fn drop_markdown(answer: &mut Value, more: &mut serde_json::Map<String, Value>, 
     }
 }
 
+/// The digest's lists a `section` of `project.check_in_state` reads alone.
+const CHECK_IN_SECTION_LISTS: &[&str] = &["digest.needs_recovery", "digest.stalled", "digest.stuck", "digest.ready", "digest.roles"];
+
 /// `answer` as it is sent: with `more` and its `note` when anything was
 /// left off. A partial ledger list says it must not be written back whole:
 /// `project_set_check_in_ledger` replaces the commitments and asks it is
-/// given, and an empty `efficiency_marks` clears every active mark. With
-/// `zeros`, the digest's zero counts and empty lists were left out
-/// ([`drop_zeros`]): said, so none is read as unknown.
+/// given, and an empty `efficiency_marks` clears every active mark. It says
+/// too which `section` reads a list left off whole: `ledger` for any of the
+/// ledger's (holds are only ever written one by one, so one left off is no
+/// such warning), and each of [`CHECK_IN_SECTION_LISTS`]. With `zeros`, the
+/// digest's zero counts and empty lists were left out ([`drop_zeros`]):
+/// said, so none is read as unknown, nor the ledger and scorecards, whose
+/// copies in the digest went first, as empty.
 fn told(answer: &Value, more: &serde_json::Map<String, Value>, cap: usize, zeros: bool) -> Value {
     let mut out = answer.clone();
     if more.is_empty() {
         if zeros {
-            out["note"] = json!(format!("cut to fit {cap} B: in `digest`, a `*_count` left out is 0 and a list left out is empty"));
+            out["note"] = json!(format!("cut to fit {cap} B: `ledger` and `scorecards` are at the top level, not empty; anything else left out of `digest` is 0 (a `*_count`) or an empty list"));
         }
         return out;
     }
     let mut note = format!("cut to fit {cap} B: `more` counts what each list left off (`digest_markdown` says the digest's rows; `*_count` are whole{})", if zeros { ", 0 if left out" } else { "" });
     let partial: Vec<&str> = ["ledger.commitments", "ledger.pending_asks", CHECK_IN_MARKS].into_iter().filter(|list| more.contains_key(*list)).collect();
     if !partial.is_empty() {
-        note.push_str(&format!(". {} here are partial: never write them back whole", partial.join(" and ")));
+        note.push_str(&format!(". {} here are partial: never write them back whole; call with section: \"ledger\" for the full ledger", partial.join(" and ")));
+    } else if more.contains_key("ledger.holds") {
+        note.push_str(". ledger.holds is partial; call with section: \"ledger\" for the full ledger");
+    }
+    if CHECK_IN_SECTION_LISTS.iter().any(|list| more.contains_key(*list)) {
+        note.push_str("; use section (ledger|needs_recovery|stalled|ready|roles) for full lists");
     }
     out["more"] = Value::Object(more.clone());
     out["note"] = json!(note);
@@ -18888,7 +18962,10 @@ mod check_in_state_cap {
         over["digest_markdown"] = json!("x".repeat(THREAD_PAGE_CAP + 300 - json_bytes(&bare)));
         let capped = capped_check_in_state(over.clone(), THREAD_PAGE_CAP, None);
         assert!(capped.get("more").is_none(), "no row was left off: {capped}");
-        assert_eq!(capped["note"], "cut to fit 3800 B: in `digest`, a `*_count` left out is 0 and a list left out is empty");
+        assert_eq!(capped["note"], "cut to fit 3800 B: `ledger` and `scorecards` are at the top level, not empty; anything else left out of `digest` is 0 (a `*_count`) or an empty list");
+        // As it says: neither is in the digest, both are beside it, whole.
+        assert!(capped["digest"].get("ledger").is_none() && capped["digest"].get("scorecards").is_none(), "{capped}");
+        assert!(rows(&capped, "/ledger/holds") == 1 && rows(&capped, "/scorecards") == 1, "{capped}");
         assert_eq!(capped["digest"], json!({ "ready": over["digest"]["ready"], "ready_count": 1, "stale": over["digest"]["stale"], "stale_count": 1, "free_slots": 3, "delta": { "since_rev": 0, "unblocked": ["An item"], "unblocked_count": 1, "failed_turns": 0 } }));
         assert_eq!((&capped["digest_markdown"], &capped["ledger"]), (&over["digest_markdown"], &over["ledger"]));
         // Rows go too: `more` counts only those, never an empty list.
@@ -19023,6 +19100,83 @@ mod check_in_state_cap {
             assert!(kept > 0, "the ledger keeps rows: {capped}");
             let counts = ["needs_recovery_count", "stalled_count", "asks_to_refresh_count", "due_count"].map(|key| capped["digest"][key].as_u64());
             assert_eq!(counts, [Some(1), Some(1), Some(1), Some(5)], "{capped}");
+        }
+    }
+
+    /// A state cut to the cap says which `section` reads on: `ledger` for a
+    /// partial ledger, beside the warning never to write a list back whole
+    /// where one that is replaced whole is cut (holds alone are not); and
+    /// the sections, where one of their lists was left off. Within the cap,
+    /// its note counted.
+    #[test]
+    fn a_cut_state_says_which_section_reads_the_rest() {
+        const WHOLE: &str = "never write them back whole; call with section: \"ledger\" for the full ledger";
+        const HOLDS: &str = ". ledger.holds is partial; call with section: \"ledger\" for the full ledger";
+        const LISTS: &str = "; use section (ledger|needs_recovery|stalled|ready|roles) for full lists";
+        let note_of = |more: &[&str]| {
+            let more: serde_json::Map<String, Value> = more.iter().map(|list| ((*list).to_owned(), json!(2))).collect();
+            told(&json!({}), &more, THREAD_PAGE_CAP, false)["note"].as_str().unwrap().to_owned()
+        };
+        for list in ["ledger.commitments", "ledger.pending_asks", CHECK_IN_MARKS] {
+            for more in [vec![list], vec![list, "ledger.holds"]] {
+                let note = note_of(&more);
+                assert!(note.contains(&format!(". {list} here are partial: {WHOLE}")) && !note.contains(HOLDS) && !note.contains(LISTS), "{more:?}: {note}");
+            }
+        }
+        let note = note_of(&["ledger.holds"]);
+        assert!(note.ends_with(HOLDS) && !note.contains("never write them back"), "{note}");
+        for list in CHECK_IN_SECTION_LISTS {
+            let note = note_of(&[*list]);
+            assert!(note.ends_with(LISTS) && !note.contains("partial"), "{list}: {note}");
+        }
+        let both = note_of(&["ledger.holds", "digest.needs_recovery"]);
+        assert!(both.contains(HOLDS) && both.ends_with(LISTS), "{both}");
+        for more in [&["digest.due"][..], &["scorecards", "sandbox_queue.providers"]] {
+            assert!(!note_of(more).contains("section"), "no section reads {more:?}");
+        }
+
+        // A full ledger, and an item to recover, on a state past the cap:
+        // `answered` holds each to it.
+        let digest = digest(12, 16).with_named_rows(vec![(item(95), "Rebuild the order book snapshot".into())], Vec::new(), Vec::new(), Vec::new());
+        let (whole, capped) = answered(&digest, (0..3).map(provider).collect());
+        assert_eq!(rows(&whole, "/digest/needs_recovery"), 1);
+        assert_eq!((rows(&capped, "/digest/needs_recovery"), &capped["more"]["digest.needs_recovery"]), (0, &json!(1)), "{capped}");
+        assert!(capped["more"]["ledger.commitments"].as_u64() > Some(0), "{capped}");
+        let note = capped["note"].as_str().unwrap();
+        assert!(note.contains(WHOLE) && note.ends_with(LISTS), "{note}");
+    }
+
+    /// The Roles line of a capped answer's Markdown.
+    fn roles_line(capped: &Value) -> String {
+        let said = capped["digest_markdown"].as_str().unwrap_or_else(|| panic!("the Markdown is kept: {capped}"));
+        said.lines().find(|line| line.starts_with("  Roles: ")).unwrap_or_else(|| panic!("no Roles line: {said}")).to_owned()
+    }
+
+    /// Among long board posts, outcomes, playbooks and scorecards, a state
+    /// held to the cap still says every role's free slots, and still names
+    /// what to act on: the roles' room is cut after those lines are.
+    #[test]
+    fn each_roles_room_is_kept_before_what_only_informs() {
+        let words = "the review waits on the sandbox run and the merge train lane before it can move again";
+        let mut digest = digest(1, 2);
+        digest.roles = eight_roles();
+        digest.free_slots = 88;
+        let digest = digest.with_named_rows(
+            vec![(item(95), "Rebuild the order book snapshot".into())],
+            (0..5).map(|n| (format!("dev/area-{n}"), format!("post {n}: {words}"))).collect(),
+            (0..6).map(|n| (format!("out_01M9X{n:021}").parse().unwrap(), format!("Outcome {n}: {words}"))).collect(),
+            (0..8).map(|n| (format!("playbook-{n}"), (0..5).map(|step| format!("step {step} of the flow")).collect())).collect(),
+        );
+        let (_, capped) = answered(&digest, (0..8).map(provider).collect());
+        let roles = roles_line(&capped);
+        for role in eight_roles() {
+            assert!(roles.contains(&role.name) && !roles.contains(" more"), "{}'s room is said: {roles}", role.name);
+        }
+        assert_eq!(roles.matches("11 free").count(), 8, "{roles}");
+        assert!(roles.ends_with(". Free slots: 88"), "{roles}");
+        let said = capped["digest_markdown"].as_str().unwrap();
+        for id in [item(0), item(95)] {
+            assert!(said.contains(id.as_str()), "{id} by id: {said}");
         }
     }
 

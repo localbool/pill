@@ -1859,22 +1859,46 @@ pub struct OnProjectRead {
     pub project: Option<ProjectId>,
 }
 
-/// `project.check_in_state`: a project, and which of its ready items to page.
+// One part of a check-in state, read alone and whole: no page cap and no
+// `digest_markdown`. `ledger`: the holds, commitments, asks waited on and
+// efficiency marks. `needs_recovery`: items whose claim lapsed or was taken
+// back. `stalled`: stalled and failed claims, and stuck items. `ready`: the
+// ready items, paged. `roles`: each role's room, and the lanes. Said with no
+// doc comment, as [`ReadView`]: the words say it and the tool's description
+// says the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckInStateSection {
+    Ledger,
+    NeedsRecovery,
+    Stalled,
+    Ready,
+    Roles,
+}
+
+/// `project.check_in_state`: a project, which of its ready items to page,
+/// and the one section to read alone, if any.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckInStateArgs {
     /// Left out by a thread in a project: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
-    /// Only ready items held for this role (id or name).
+    // Left out: the whole state, held to a page for a thread. No doc
+    // comment here or on `ready_offset`: a check-in's opening is given this
+    // schema whole, and has no room for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CheckInStateSection")]
+    pub section: Option<CheckInStateSection>,
+    /// Ready items of this role (id or name).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// Only ready items nothing holds back; ones Hive noted are left out.
+    /// Ready items nothing holds back, not even a note.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub actionable_only: bool,
-    /// Ready items per page (at most 50; default 24).
+    /// At most 50; default 24.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_limit: Option<u32>,
-    /// Ready items to skip.
+    // Ready items to skip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_offset: Option<u32>,
 }
@@ -2918,7 +2942,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "project.check_in_state",
-            description: "Read a project's check-in state as its Hive's next check-in sees it: the digest (role room, board queues, changes since the last check-in, stalled claims, open asks, stale and ready items), the ledger of holds, commitments and asks waited on, the last scorecards, and the live sandbox job queue. Its own project's when none is named.",
+            description: "Read a project's check-in state as its Hive's next check-in sees it: the digest (role room, stalled claims, items to recover, ready items, asks), the ledger, scorecards and sandbox queue, cut to fit a page. `section` reads one part alone, whole. Its own project's when none is named.",
             args: schema_of::<CheckInStateArgs>(),
         },
         ReadSpec {
@@ -3500,6 +3524,38 @@ mod tests {
         let mut expected = vec!["board.list_channels", "board.read", "board.search", "board.tasks", "board.leases", "board.schedules", "board.watches", "board.stats", "board.grants_explain", "files.list_on_node", "files.read_from_node", "files.grep", "files.volumes", "files.find", "files.recent", "files.reveal", "render.image", "attachment.picture", "attachment.file", "git.detect", "git.verify", "memory.detect", "memory.import_sessions", "wiki.index", "wiki.read", "wiki.search", "wiki.history", "outward.list", "sidebar_page.guide", "sidebar_page.list", "sidebar_page.read", "sidebar_page.diagnostics", "sidebar_page.store_get", "sidebar_page.dataset_get", "sidebar_page.call", "sidebar_page.action_preflight", "sidebar_page.action_run", "sidebar_page.contract_store_list", "sidebar_page.contract_store_upsert", "deliverables.list", "deliverables.get", "deliverables.revisions", "deliverables.notes", "deliverables.pins", "wiki.asset_list", "wiki.asset_read", "skill.get_file", "node.detect_local_skills", "accounts.list", "hub.reset_plan", "places.list", "places.targets", "agent_node.list", "sandboxes.list", "sandbox.preview", "sandbox.preview_revoke", "sandbox.destroy", "files.download_link", "hub.move_preflight", "fleet.status", "fleet.check", "threads.index", "threads.search", "recall.search", "recall.read", "assistant.lines.list", "assistant.policy.get", "assistant.contacts.list", "assistant.contact.get", "assistant.contact.thread", "assistant.requests.list", "assistant.request.attachment", "assistant.routines.list", "assistant.a2a.capabilities", "assistant.a2a.list", "assistant.subscriptions.list", "assistant.audit.list", "assistant.note.list", "recall.ask", "providers.list", "models.search", "dictation.status", "dictation.vocab", "project.check_in_state", "channel.location", "integration.catalog", "integration.profile_secrets_status", "release.whats_new", "pill_router.probe", "thread.member_messages"];
         expected.extend(PARITY_READS);
         assert_eq!(read_names(), expected);
+    }
+
+    /// A check-in state's `section` is optional: arguments written before
+    /// there was one read as they did and are written back the same, and a
+    /// word that names none is refused.
+    #[test]
+    fn a_check_in_states_section_is_optional_and_one_of_five_words() {
+        use serde_json::{from_value, json, to_value};
+        let plain: CheckInStateArgs = from_value(json!({})).unwrap();
+        assert_eq!(plain, CheckInStateArgs::default());
+        assert_eq!(plain.section, None);
+        let before = json!({ "role": "workhorse", "actionable_only": true, "ready_limit": 50, "ready_offset": 3 });
+        let read: CheckInStateArgs = from_value(before.clone()).unwrap();
+        assert_eq!(read.section, None);
+        assert_eq!(to_value(&read).unwrap(), before, "written back with no `section`");
+        for (word, section) in [
+            ("ledger", CheckInStateSection::Ledger),
+            ("needs_recovery", CheckInStateSection::NeedsRecovery),
+            ("stalled", CheckInStateSection::Stalled),
+            ("ready", CheckInStateSection::Ready),
+            ("roles", CheckInStateSection::Roles),
+        ] {
+            let asked = json!({ "section": word });
+            let read: CheckInStateArgs = from_value(asked.clone()).unwrap();
+            assert_eq!(read.section, Some(section), "{word}");
+            assert_eq!(to_value(&read).unwrap(), asked, "{word}");
+        }
+        assert_eq!(from_value::<CheckInStateArgs>(json!({ "section": null })).unwrap().section, None);
+        assert!(from_value::<CheckInStateArgs>(json!({ "section": "scorecards" })).is_err());
+        let schema = schema_of::<CheckInStateArgs>();
+        assert!(schema.get("required").is_none(), "nothing is required: {schema}");
+        assert!(schema["properties"]["section"].is_object(), "{schema}");
     }
 
     /// The composer's past messages are a read since TP-2: a lazy tool that
