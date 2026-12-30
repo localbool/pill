@@ -1200,21 +1200,41 @@ fn github_api(args: &[String]) -> Said {
     const TAKES: &[&str] = &[
         "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input", "-q", "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache",
     ];
-    let given = |flags: &[&str]| args.iter().enumerate().find_map(|(at, arg)| {
-        flags.iter().find_map(|flag| if arg == flag { args.get(at + 1).map(String::as_str) } else { arg.strip_prefix(flag)?.strip_prefix('=') })
-    });
-    let sends = ["-f", "--raw-field", "-F", "--field", "--input"].iter().any(|flag| given(&[flag]).is_some());
+    // What each of `flags` was given: after it, after its `=`, or, one of a
+    // letter, written on to it (`-XDELETE`, `-iXDELETE`).
+    let all = |flags: &'static [&'static str]| {
+        args.iter().enumerate().flat_map(move |(at, arg)| {
+            flags.iter().filter_map(move |flag| {
+                if flag.starts_with("--") {
+                    return if arg == flag { args.get(at + 1).map(String::as_str) } else { arg.strip_prefix(flag)?.strip_prefix('=') };
+                }
+                let letters = arg.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?.trim_start_matches('i');
+                let rest = letters.strip_prefix(&flag[1..])?;
+                if rest.is_empty() { args.get(at + 1).map(String::as_str) } else { Some(rest.strip_prefix('=').unwrap_or(rest)) }
+            })
+        })
+    };
+    const FIELDS: &[&str] = &["-f", "--raw-field", "-F", "--field"];
+    let from_file = all(&["--input"]).next().is_some();
     // As `gh` picks it: a call given fields is a POST unless it says.
-    let method = given(&["-X", "--method"]).map_or_else(|| (if sends { "POST" } else { "GET" }).to_owned(), str::to_ascii_uppercase);
+    let method = all(&["-X", "--method"]).last().map_or_else(|| (if from_file || all(FIELDS).next().is_some() { "POST" } else { "GET" }).to_owned(), str::to_ascii_uppercase);
     let address = positionals(args, TAKES).first().copied().unwrap_or_default();
     let path = address.split(['?', '#']).next().unwrap_or_default().trim_start_matches("https://api.github.com").trim_matches('/');
     let parts: Vec<&str> = path.split('/').collect();
     // Past whose repository it is of: `repos/{owner}/{repo}/pulls/7/files`.
     let of = if parts.first() == Some(&"repos") { parts.get(3..).unwrap_or_default() } else { &parts[..] };
     let reads = method == "GET" || method == "HEAD";
+    let unsaid = ("Calling GitHub", "Called GitHub");
     let (active, done) = match (reads, of) {
-        // A query reads whatever its method; only a mutation changes.
-        (_, ["graphql"]) if !args.iter().any(|arg| arg.contains("mutation")) => ("Reading from GitHub", "Read from GitHub"),
+        // A query reads whatever its method, and a mutation changes: one kept
+        // in a file, or known to the shell alone, may be either.
+        (_, ["graphql"]) => match all(FIELDS).find_map(|field| field.strip_prefix("query=")).map(str::trim_start).filter(|_| !from_file) {
+            Some(query) if query.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "mutation") => ("Sending a change to GitHub", "Sent a change to GitHub"),
+            Some(query) if ["{", "query", "fragment", "subscription"].iter().any(|start| query.starts_with(start)) && !query.contains("$(") => ("Reading from GitHub", "Read from GitHub"),
+            _ => unsaid,
+        },
+        // So may a method only the shell knows (`-X "$METHOD"`).
+        _ if !matches!(method.as_str(), "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE") => unsaid,
         (true, ["pulls"]) => ("Checking pull requests", "Checked pull requests"),
         (true, ["pulls", _]) => ("Checking a pull request", "Checked a pull request"),
         (true, ["pulls", _, "files" | "commits"]) => ("Reading a pull request diff", "Read a pull request diff"),
@@ -4778,6 +4798,31 @@ mod tests {
             for given in ["northwind", "maya", "771", "4182", "rounding", "dinner"] {
                 assert!(!says_phrase(&said.done, given), "{line}: {:?} says {given}", said.done);
             }
+        }
+    }
+
+    /// What `gh api` changed is never said to be read, however its method is
+    /// written; and where the call does not say which it did, nor do its words.
+    #[test]
+    fn a_github_api_call_never_says_a_change_was_a_read() {
+        let api = |args: &[&str]| {
+            let args: Vec<&str> = std::iter::once("api").chain(args.iter().copied()).collect();
+            pair(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "github", "args": args } })).1
+        };
+        let at = "repos/northwind/core/git/refs/heads/x";
+        for delete in [&["-XDELETE", at][..], &["-X=DELETE", at], &[at, "-X", "delete"], &["-iXDELETE", at], &["--method=DELETE", at], &[at, "--method", "DELETE"], &["-XGET", at, "-XDELETE"]] {
+            assert_eq!(api(delete), "Deleted from GitHub", "{delete:?}");
+        }
+        assert_eq!(api(&["-XPOST", "repos/northwind/core/pulls"]), "Opened a pull request");
+        assert_eq!(api(&["-XPUT", "repos/northwind/core/pulls/771/merge"]), "Merged a pull request");
+        for change in [&["-XPATCH", "repos/northwind/core/pulls/771"][..], &["-XPOST", "repos/northwind/core/labels"], &["repos/northwind/core/labels", "-fname=x"], &["repos/northwind/core/labels", "--input", "x.json"], &["graphql", "-f", "query=mutation { x }"], &["graphql", "-fquery=mutation($id: ID!) { x }"], &["graphql", "--raw-field=query=fragment F on X { id } mutation { x }"]] {
+            assert_eq!(api(change), "Sent a change to GitHub", "{change:?}");
+        }
+        for unsaid in [&["graphql", "-F", "query=@m.graphql"][..], &["graphql", "-Fquery=@m.graphql"], &["graphql", "--field", "query=@-"], &["graphql", "--input", "m.json"], &["graphql"], &["graphql", "-f", "query=$QUERY"], &["graphql", "-f", "query=$(cat m.graphql)"], &["-X", "$METHOD", at], &["-X", "", at]] {
+            assert_eq!(api(unsaid), "Called GitHub", "{unsaid:?}");
+        }
+        for read in [&["graphql", "-f", "query={ viewer { login } }"][..], &["graphql", "-f", "query=query { __schema { mutationType { name } } }"], &["graphql", "-F", "n=5", "-f", "query=query($n: Int!) { x }"], &["user"], &["-XGET", "user", "-f", "per_page=5"]] {
+            assert_eq!(api(read), "Read from GitHub", "{read:?}");
         }
     }
 

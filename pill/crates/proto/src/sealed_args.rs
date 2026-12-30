@@ -1199,6 +1199,10 @@ struct Taken {
     /// A script that names the tool was among it: what it printed or gave
     /// back may be the value.
     scripted: bool,
+    /// A call that keeps a secret was among it. Its folded line, and a line
+    /// beside it in its script, says no hint of what it was given or gave
+    /// back: the node leaves it out of such a call too (its `entries.rs`).
+    kept: bool,
     /// What is read is what a subagent is asked: words, under any name but a
     /// script's or a call's arguments'. Those that write a call out are found
     /// as a prompt's are ([`Taken::seal_prompts`]).
@@ -1836,6 +1840,7 @@ impl Taken {
             held.zeroize();
         }
         self.scripted |= other.scripted;
+        self.kept |= other.kept;
         self.full |= other.full;
     }
 
@@ -2308,9 +2313,16 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
             }
         }
     }
+    if taken.scripted || taken.kept {
+        any |= each_hint(piece, |hint| hint.take().is_some());
+    }
     let scrubber = taken.scrubber();
     if !scrubber.is_empty() {
         scrub_piece(piece, &scrubber);
+    }
+    // A value too short for that, in what is left of a folded line's hint.
+    if !taken.is_empty() {
+        any |= each_hint(piece, |hint| unsaid(hint, |text| taken.says_short(text)));
     }
     // A value too short for that, where a subagent is told or shown.
     if !taken.is_empty() {
@@ -2319,6 +2331,30 @@ pub fn seal_piece(piece: &mut EntryFrame) -> bool {
         }
         let prompts = piece.detail.iter_mut().flat_map(|detail| &mut detail.subagent_trace).filter(|item| item.kind == SubagentTraceKind::Prompt);
         prompts.filter_map(|item| item.text.as_mut()).for_each(|text| taken.seal_short(text));
+    }
+    any
+}
+
+/// `on` each hint a piece's folded lines say: its own, and its steps'.
+/// Whether it changed any.
+fn each_hint(piece: &mut EntryFrame, mut on: impl FnMut(&mut Option<ActionRowHint>) -> bool) -> bool {
+    let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { return false };
+    std::iter::once(row_hint).chain(inner_calls.iter_mut().map(|step| &mut step.row_hint)).fold(false, |any, hint| on(hint) | any)
+}
+
+/// A hint without each word of it that `says` a value: one with a value in it
+/// is no name, so it goes whole. Whether any went.
+fn unsaid(hint: &mut Option<ActionRowHint>, says: impl Fn(&str) -> bool) -> bool {
+    let Some(said) = hint else { return false };
+    let mut any = false;
+    for text in [&mut said.target, &mut said.unit] {
+        if text.as_deref().is_some_and(&says) {
+            text.take().iter_mut().for_each(Zeroize::zeroize);
+            any = true;
+        }
+    }
+    if said.is_empty() {
+        *hint = None;
     }
     any
 }
@@ -2370,6 +2406,7 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
     if spawn {
         (keeps, tool) = (false, "agent".to_owned());
     }
+    taken.kept |= keeps;
     for output in [detail.output.as_mut(), shown].into_iter().flatten() {
         any |= seal_return(&tool, keeps, failed, output);
         its.seal_short(output);
@@ -2383,6 +2420,7 @@ fn seal_detail(detail: &mut ActionDetail, entry: Option<&mut EntryBody>, taken: 
             keeps = its.seal_input(&step.tool_id, input);
             if keeps {
                 its.clean(input);
+                its.kept = true;
                 any = true;
             }
         }
@@ -2661,22 +2699,16 @@ fn scrub_piece(piece: &mut EntryFrame, scrubber: &Scrubber<'_>) {
         of.last.iter_mut().for_each(scrub);
         of.children.iter_mut().for_each(|child| run(child, scrub));
     }
-    // A folded line's target with a value in it is no name: it goes whole.
-    let unsaid = |hint: &mut Option<ActionRowHint>| {
-        if let Some(said) = hint {
-            for text in [&mut said.target, &mut said.unit] {
-                if text.as_ref().is_some_and(|was| { let mut now = was.clone(); scrub(&mut now); now != *was }) {
-                    text.take().iter_mut().for_each(Zeroize::zeroize);
-                }
-            }
-            if said.is_empty() {
-                *hint = None;
-            }
-        }
-    };
-    if let Some(EntryBody::Action { label, output, subagent, inner_calls, row_hint, .. }) = &mut piece.entry {
-        unsaid(row_hint);
-        inner_calls.iter_mut().for_each(|step| unsaid(&mut step.row_hint));
+    each_hint(piece, |hint| {
+        unsaid(hint, |was| {
+            let mut now = was.to_owned();
+            scrub(&mut now);
+            let says = now != was;
+            now.zeroize();
+            says
+        })
+    });
+    if let Some(EntryBody::Action { label, output, subagent, inner_calls, .. }) = &mut piece.entry {
         scrub(label);
         output.iter_mut().for_each(scrub);
         subagent.iter_mut().for_each(|of| run(of, &scrub));
@@ -2790,25 +2822,60 @@ mod tests {
         assert_eq!(piece.detail.unwrap().output.as_deref(), Some(SEALED));
     }
 
-    /// A folded line's hint that says a value kept elsewhere in its piece
-    /// loses that word whole, its own and a step's; one that does not is as
-    /// it was.
+    /// A folded line says no hint where its call, or any its script made,
+    /// keeps a secret, as it says no picture: its own and each step's, with
+    /// its detail or (as a piece sent again may be) with none.
     #[test]
-    fn a_row_hint_never_says_a_kept_value() {
-        let hinted = |target: &str| {
-            let call = CodeModeCallDetail { tool_id: "secret_store".into(), input: Some(json!({ "name": "acme", "kind": "api_key", "value": KEY })), ..Default::default() };
-            let mut piece = action("Ran code", ActionDetail { tool: "codemode".into(), code_mode_calls: vec![call], ..Default::default() });
+    fn a_call_that_keeps_a_secret_says_no_row_hint() {
+        let hint = |target: &str| Some(ActionRowHint { target: Some(target.into()), count: Some(3), unit: Some("zone".into()), ..Default::default() });
+        let step = |tool: &str| CodeModeStepSummary { tool_id: tool.into(), row_hint: hint("staging"), ..Default::default() };
+        let hinted = |detail: Option<ActionDetail>, steps: Vec<CodeModeStepSummary>| {
+            let mut piece = action("Ran code", ActionDetail::default());
+            piece.detail = detail;
             let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
-            *row_hint = Some(ActionRowHint { target: Some(target.into()), ..Default::default() });
-            *inner_calls = vec![CodeModeStepSummary { tool_id: "integration_exec".into(), row_hint: Some(ActionRowHint { target: Some(target.into()), count: Some(3), unit: Some("zone".into()), ..Default::default() }), ..Default::default() }];
-            assert!(seal_piece(&mut piece));
+            (*row_hint, *inner_calls) = (hint("staging"), steps);
+            let any = seal_piece(&mut piece);
             let Some(EntryBody::Action { row_hint, inner_calls, .. }) = piece.entry else { unreachable!() };
-            (row_hint, inner_calls[0].row_hint.clone().unwrap())
+            (any, row_hint.is_some(), inner_calls.iter().filter(|step| step.row_hint.is_some()).count())
         };
-        let (own, step) = hinted(KEY);
-        assert_eq!((own, step.target, step.count), (None, None, Some(3)));
-        let (own, step) = hinted("staging");
-        assert_eq!((own.unwrap().target.as_deref(), step.target.as_deref()), (Some("staging"), Some("staging")));
+        let keeping = json!({ "name": "acme", "kind": "api_key", "value": KEY });
+        let call = CodeModeCallDetail { tool_id: "secret_store".into(), input: Some(keeping.clone()), ..Default::default() };
+        // By its steps' names alone, its detail not there.
+        assert_eq!(hinted(None, vec![step("integration_exec"), step("secret_store")]), (true, false, 0));
+        // By a step's call, its summaries naming no such tool.
+        assert_eq!(hinted(Some(ActionDetail { tool: "codemode".into(), code_mode_calls: vec![call], ..Default::default() }), vec![step("integration_exec")]), (true, false, 0));
+        // The call itself.
+        assert_eq!(hinted(Some(ActionDetail { tool: "secret_store".into(), input: Some(keeping), ..Default::default() }), Vec::new()), (true, false, 0));
+        // One that keeps none says what it said.
+        let plain = ActionDetail { tool: "integration_exec".into(), input: Some(json!({ "integration": "cloudflare", "args": ["zones", "list"] })), ..Default::default() };
+        assert_eq!(hinted(Some(plain), vec![step("integration_exec")]), (false, true, 1));
+    }
+
+    /// A value taken from elsewhere in a piece is in no hint of it, however
+    /// short: the word that says it goes whole, and one that does not stays.
+    #[test]
+    fn a_row_hint_says_no_value_long_or_short() {
+        for value in [KEY, "4182", "k9!"] {
+            let mut taken = Taken::default();
+            taken.keep(value);
+            let scrubber = taken.scrubber();
+            let hint = |target: String| Some(ActionRowHint { target: Some(target), count: Some(3), unit: Some("zone".into()), ..Default::default() });
+            let mut piece = action("Listed zones", ActionDetail::default());
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
+            *row_hint = hint(format!("desk {value}"));
+            *inner_calls = [format!("a-{value}"), "staging".to_owned()].map(|target| CodeModeStepSummary { tool_id: "integration_exec".into(), row_hint: hint(target), ..Default::default() }).into();
+            if !scrubber.is_empty() {
+                scrub_piece(&mut piece, &scrubber);
+            }
+            each_hint(&mut piece, |hint| unsaid(hint, |text| taken.says_short(text)));
+            let said = serde_json::to_string(&piece).unwrap();
+            assert!(!said.contains(value), "{said}");
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &piece.entry else { unreachable!() };
+            assert_eq!(row_hint.as_ref().unwrap().count, Some(3), "how many is no value");
+            assert_eq!(inner_calls[1].row_hint.as_ref().unwrap().target.as_deref(), Some("staging"));
+        }
+        let mut hint = Some(ActionRowHint { target: Some("4182".into()), ..Default::default() });
+        assert!(unsaid(&mut hint, |text| text.contains("4182")) && hint.is_none(), "nothing left of it");
     }
 
     /// A script that names the tool is sealed whole, with what it gave back

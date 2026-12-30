@@ -7653,7 +7653,18 @@ mod tests {
         merge.journal(5, &json!({ "type": "toolCall", "id": "c", "call": { "kind": "exec", "command": "cargo test" } }), 5, &who);
         merge.journal(6, &json!({ "type": "toolResult", "id": "c", "isError": false, "output": "x", "exitCode": 101 }), 6, &who);
         assert_eq!(hints_of(merge.take().unwrap().pieces.last().unwrap()).0, Some(json!({ "count": 101, "unit": "exit" })));
-        merge.journal(7, &json!({ "type": "toolCall", "id": "d", "call": { "kind": "editFile", "path": "a.rs", "old_string": "a\nb", "new_string": "a\nc\nd" } }), 7, &who);
+        // A program of an integration's ended badly, by Pill's tool and typed
+        // in a shell: neither call failed, and each line says its exit.
+        let said = json!({ "exit_code": 1, "stdout": "", "stderr": "HTTP 404", "truncated": false }).to_string();
+        for (seq, call, returned) in [
+            (11, list, json!({ "type": "toolResult", "id": "r", "isError": false, "output": said })),
+            (13, json!({ "kind": "exec", "command": "gh pr list --repo northwind/trading-core" }), json!({ "type": "toolResult", "id": "r", "isError": false, "output": "HTTP 404", "exitCode": 1 })),
+        ] {
+            merge.journal(seq, &json!({ "type": "toolCall", "id": "r", "call": call }), seq as Millis, &who);
+            merge.journal(seq + 1, &returned, seq as Millis + 1, &who);
+            assert_eq!(hints_of(merge.take().unwrap().pieces.last().unwrap()).0, Some(json!({ "target": "trading-core", "count": 1, "unit": "exit" })));
+        }
+        merge.journal(17, &json!({ "type": "toolCall", "id": "d", "call": { "kind": "editFile", "path": "a.rs", "old_string": "a\nb", "new_string": "a\nc\nd" } }), 17, &who);
         assert_eq!(hints_of(merge.take().unwrap().pieces.last().unwrap()).0, Some(json!({ "added": 2, "removed": 1 })));
     }
 

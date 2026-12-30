@@ -44,6 +44,12 @@ pub enum Tally {
     Post,
     /// A command's exit code, where it is not 0.
     Exit,
+    /// An integration's program run, by Pill's tool or typed in a shell: its
+    /// exit code where that is not 0, else what it printed, counted as `of`.
+    Run {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        of: Option<Box<Tally>>,
+    },
 }
 
 /// What a call says of itself before it returns, and how its answer is
@@ -63,6 +69,11 @@ impl Plan {
         Plan { tally: Some(tally), ..self }
     }
 
+    /// The same of a program that says how it ended ([`Tally::Run`]).
+    fn run(self) -> Self {
+        Plan { tally: Some(Tally::Run { of: self.tally.map(Box::new) }), ..self }
+    }
+
     /// The hint while the call runs: None where it says nothing yet.
     pub fn said(&self) -> Option<ActionRowHint> {
         Some(self.hint.clone()).filter(|hint| !hint.is_empty())
@@ -77,18 +88,38 @@ pub fn settled(hint: Option<&ActionRowHint>, tally: Option<&Tally>, output: Opti
     let output = if output.len() <= ANSWER_BYTES { output } else { "" };
     let unboxed = tally.and_then(|_| unboxed(output));
     let read = unboxed.as_deref().unwrap_or(output);
-    let counted = tally.and_then(|tally| match tally {
-        Tally::Records { unit } => records(read).map(|count| (count, unit.as_str())),
-        Tally::Matches => matches(read).map(|count| (count, "match")),
-        Tally::Pages => pages(read).map(|count| (count, "result")),
-        Tally::Post => post_number(read).map(|number| (number, "post")),
-        Tally::Exit => exit_code.and_then(|code| u64::try_from(code).ok()).map(|code| (code, "exit")),
-    });
+    let counted = tally.and_then(|tally| count_of(tally, read, exit_code));
     if let Some((count, unit)) = counted.filter(|(count, _)| *count > 0) {
         hint.count = Some(count);
         hint.unit = Some(unit.to_owned());
     }
     Some(hint).filter(|hint| !hint.is_empty())
+}
+
+/// What came back, and one of what: a list's records, or the number a unit of
+/// its own says (`post`, `exit`).
+fn count_of<'a>(tally: &'a Tally, read: &str, exit_code: Option<i32>) -> Option<(u64, &'a str)> {
+    match tally {
+        Tally::Records { unit } => records(read).map(|count| (count, unit.as_str())),
+        Tally::Matches => matches(read).map(|count| (count, "match")),
+        Tally::Pages => pages(read).map(|count| (count, "result")),
+        Tally::Post => post_number(read).map(|number| (number, "post")),
+        Tally::Exit => exit_code.and_then(|code| u64::try_from(code).ok()).map(|code| (code, "exit")),
+        Tally::Run { of } => {
+            let ran = Ran::read(read);
+            let code = ran.as_ref().map_or(exit_code.map(i64::from), |ran| ran.exit_code);
+            if let Some(code) = code.filter(|code| *code != 0) {
+                return u64::try_from(code).ok().map(|code| (code, "exit"));
+            }
+            // One that was stopped, or whose output was cut, printed less
+            // than all it had to say.
+            if ran.as_ref().is_some_and(|ran| ran.truncated || ran.exit_code.is_none()) {
+                return None;
+            }
+            let printed = ran.as_ref().map_or(read, |ran| &ran.stdout);
+            count_of(of.as_deref()?, unboxed(printed).as_deref().unwrap_or(printed), None)
+        }
+    }
 }
 
 /// What `call` (the engine's, `{"kind": …}`) says on its folded line.
@@ -131,7 +162,7 @@ fn tool(name: &str, args: &Value) -> Plan {
         "integration_exec" => {
             let argv: Vec<String> = args.get("args").and_then(Value::as_array).into_iter().flatten().map(|word| word.as_str().unwrap_or_default().to_owned()).collect();
             let id = crate::action_label::integration_id(word("integration")).unwrap_or_default();
-            if argv.is_empty() { Plan::default() } else { command_line(&id, &argv) }
+            if argv.is_empty() { Plan::default() } else { command_line(&id, &argv).run() }
         }
         "channel_send" => {
             let to = [word("to"), word("channel")].into_iter().find(|to| !to.is_empty()).unwrap_or_default();
@@ -145,10 +176,16 @@ fn tool(name: &str, args: &Value) -> Plan {
             }
             Plan::target(Some(word("node").to_owned()).filter(|node| is_sayable(node)))
         }
-        _ if name.contains("web_search") || name.contains("websearch") || name == "perplexity_search" => Plan::default().counted(Tally::Pages),
-        _ if matches!(name, "search" | "grep" | "Grep") && !(word("pattern").is_empty() && word("query").is_empty()) => Plan::default().counted(Tally::Matches),
+        _ if searches_the_web(name) && !word("query").is_empty() => Plan::default().counted(Tally::Pages),
+        _ if ["search", "grep"].iter().any(|search| name.eq_ignore_ascii_case(search)) && !(word("pattern").is_empty() && word("query").is_empty()) => Plan::default().counted(Tally::Matches),
         _ => Plan::default().counted(Tally::Records { unit: unit_of(&[name.to_owned()]) }),
     }
+}
+
+/// Whether a tool searches the web, by its name.
+fn searches_the_web(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("web_search") || name.contains("websearch") || name == "perplexity_search"
 }
 
 /// Tools that run a shell, by the names harnesses with no kind of their own
@@ -167,21 +204,27 @@ fn shell(command: &str, integration: Option<&str>) -> Plan {
         named.or_else(|| integration.filter(|id| *id == program).map(str::to_owned))
     });
     match (known, words) {
-        (Some(id), Some(words)) => command_line(&id, &words[1..]),
+        (Some(id), Some(words)) => command_line(&id, &words[1..]).run(),
         _ if command.trim().is_empty() => Plan::default(),
         _ => Plan::default().counted(Tally::Exit),
     }
 }
 
 /// A command as its words, or None where the shell does more than run one
-/// program (a pipe, a list, a substitution, a redirect).
+/// program (a pipe, a list, a second line, a substitution, a redirect), or
+/// where what it was given is known to the shell alone (`"$REPO"`).
 fn plain_words(command: &str) -> Option<Vec<String>> {
     let (mut out, mut word) = (Vec::new(), String::new());
     let (mut on, mut quote) = (false, None);
-    let mut chars = command.chars().peekable();
+    let mut chars = command.trim().chars().peekable();
     while let Some(c) = chars.next() {
+        // A line carried on over its end, but inside single quotes.
+        if c == '\\' && quote != Some('\'') && chars.next_if_eq(&'\n').is_some() {
+            continue;
+        }
         match quote {
             Some(open) if c == open => quote = None,
+            Some('"') if matches!(c, '$' | '`') => return None,
             Some('"') if c == '\\' && chars.peek().is_some_and(|next| matches!(next, '"' | '\\' | '$' | '`')) => word.extend(chars.next()),
             Some(_) => word.push(c),
             None => match c {
@@ -190,6 +233,8 @@ fn plain_words(command: &str) -> Option<Vec<String>> {
                     word.extend(chars.next());
                     on = true;
                 }
+                '\n' => return None,
+                '#' if !on => return None,
                 c if c.is_whitespace() => {
                     if std::mem::take(&mut on) {
                         out.push(std::mem::take(&mut word));
@@ -223,10 +268,11 @@ const SWITCHES: &[&str] = &["draft", "web", "all", "recursive", "force", "yes", 
 
 impl Line {
     fn read(integration: &str, argv: &[String]) -> Line {
-        let flag = |word: &str| {
+        let dashed = |word: &str| {
             let name = word.strip_prefix("--").or_else(|| word.strip_prefix('-'))?;
             name.starts_with(|c: char| c.is_ascii_alphabetic()).then(|| name.to_owned())
         };
+        let flag = |word: &str| dashed(word).filter(|name| name.split('=').next().is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))));
         let mut line = Line { words: Vec::new(), flags: Vec::new() };
         let mut argv = argv.iter().peekable();
         while let Some(word) = argv.next() {
@@ -239,7 +285,7 @@ impl Line {
                 continue;
             }
             let name = long_name(integration, &name).to_owned();
-            let value = if SWITCHES.contains(&name.as_str()) { None } else { argv.next_if(|next| flag(next).is_none()).cloned() };
+            let value = if SWITCHES.contains(&name.as_str()) { None } else { argv.next_if(|next| dashed(next).is_none()).cloned() };
             line.flags.push((name, value));
         }
         line
@@ -274,8 +320,9 @@ fn long_name<'a>(integration: &str, flag: &'a str) -> &'a str {
 }
 
 /// Flags that name a place of the member's own a call was about, in the
-/// order they are looked for.
-const SCOPES: &[&str] = &["zone", "repo", "project", "app", "cluster", "namespace", "profile", "region", "environment", "env"];
+/// order they are looked for. Never `env`: several programs are given a
+/// secret by it (`--env KEY=value`).
+const SCOPES: &[&str] = &["zone", "repo", "project", "app", "cluster", "namespace", "profile", "region", "environment"];
 
 /// An integration's command line.
 fn command_line(integration: &str, argv: &[String]) -> Plan {
@@ -320,7 +367,9 @@ fn person(said: &str) -> Option<String> {
 }
 
 /// Whether a name may stand on a folded line: short, and no address, phone
-/// number, id, hash, ARN, key or path. A doubt is a no: the drawer says it.
+/// number, id, hash, ARN, key, path, or `KEY=value`. A doubt is a no: the
+/// drawer says it. The client decides the same (`isSayable`), and the two are
+/// held to one table (`refused` and `sayable`, `row_hint_cases.json`).
 fn is_sayable(name: &str) -> bool {
     let long_run = name.split(|c: char| !c.is_ascii_digit()).any(|run| run.len() >= 5);
     // `+1 (415) 555-0132`, `415.555.0132`: a number however it is spaced.
@@ -328,13 +377,16 @@ fn is_sayable(name: &str) -> bool {
     let number = digits >= 7 && !name.chars().any(char::is_alphabetic);
     // What reads as hex alone and holds a digit is a hash, cut short or not.
     let hash = name.len() >= 7 && digits > 0 && name.chars().all(|c| c.is_ascii_hexdigit());
+    // `10.0.1.42`, `10.0.0.0/8`, `fe80::1`.
+    let part = |part: &str| (1..=3).contains(&part.len()) && part.bytes().all(|c| c.is_ascii_digit());
+    let ip = name.contains("::") || name.split(|c: char| !c.is_ascii_digit() && c != '.').any(|run| run.split('.').count() == 4 && run.split('.').all(part));
     // A character that is drawn as none, or turns the line round it.
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
     !name.trim().is_empty()
         && name.chars().count() <= TARGET_CHARS
-        && !name.contains('@')
+        && !name.contains(['@', '='])
         && !name.to_ascii_lowercase().starts_with("arn:")
-        && !(long_run || number || hash)
+        && !(long_run || number || hash || ip)
         && !name.chars().any(hidden)
         && !name.split_whitespace().any(|word| is_raw_id(word) || is_token(word) || is_value(word))
 }
@@ -413,10 +465,58 @@ fn unboxed(text: &str) -> Option<String> {
     said.map(|said| said.join("\n"))
 }
 
-/// Whether an answer says it was cut short: none of its counts would be so.
+/// What an integration's program printed and how it ended, out of the answer
+/// Pill's tool gives (`integration_exec`, the hub's `integrations.rs`):
+/// `{"exit_code", "stdout", "stderr", "truncated", …}`, or, where its output
+/// went to a file, that file's path in place of `stdout`.
+struct Ran {
+    /// None: it was stopped before it ended.
+    exit_code: Option<i64>,
+    stdout: String,
+    truncated: bool,
+}
+
+impl Ran {
+    /// None for an answer that is none of these: a shell's own.
+    fn read(text: &str) -> Option<Ran> {
+        let said = text.trim();
+        if !said.starts_with('{') || !said.contains("\"exit_code\"") {
+            return None;
+        }
+        let Ok(mut json) = serde_json::from_str::<Value>(said) else { return Ran::cut(said) };
+        let exit_code = json.get("exit_code")?.as_i64();
+        let truncated = json.get("truncated").and_then(Value::as_bool).unwrap_or_default();
+        let stdout = match json.get_mut("stdout").map(Value::take) {
+            Some(Value::String(stdout)) => stdout,
+            _ => json.get("output_file").filter(|path| path.is_string()).map(|_| String::new())?,
+        };
+        Some(Ran { exit_code, stdout, truncated })
+    }
+
+    /// One an adapter cut inside itself: the hub writes its keys in order, so
+    /// how it ended is there still. A key inside a text it holds has its
+    /// quotes escaped, so none is found there.
+    fn cut(said: &str) -> Option<Ran> {
+        let (before, after) = said.split_once("\"exit_code\":")?;
+        let (code, _) = after.split_once(',').filter(|_| before.ends_with(['{', ',']))?;
+        let exit_code = if code == "null" { None } else { Some(code.parse().ok()?) };
+        Some(Ran { exit_code, stdout: String::new(), truncated: true })
+    }
+}
+
+/// How an adapter ends an answer it cut (Pi's, Muse's and ACP's).
+const CUT_MARK: &str = "\u{2026} [truncated]";
+
+/// Whether an answer was cut short: it says so, or it is as long as the most
+/// an adapter keeps of one, whose end it keeps with no word of the rest
+/// ([`zeron_proto::command_output_cap`]). None of its counts would be so.
 fn is_cut(text: &str) -> bool {
+    // A character that did not fit leaves it up to three bytes short.
+    if (zeron_proto::COMMAND_OUTPUT_CAP - 3..=zeron_proto::COMMAND_OUTPUT_CAP).contains(&text.len()) {
+        return true;
+    }
     let text = text.trim_end();
-    if text.ends_with('\u{2026}') {
+    if text.ends_with('\u{2026}') || text.ends_with(CUT_MARK) {
         return true;
     }
     let lower = text.to_ascii_lowercase();
@@ -424,24 +524,74 @@ fn is_cut(text: &str) -> bool {
 }
 
 /// How many records an answer holds: a JSON list of them (itself, or the one
-/// list in its envelope), tab separated rows, or a program's own table
-/// ([`columns`]). None for anything else.
+/// list in its envelope), tab separated rows, a record a line, a program's own
+/// table ([`columns`]) or comma separated rows ([`comma_rows`]). None for
+/// anything else.
 fn records(text: &str) -> Option<u64> {
     let said = text.trim();
-    if said.starts_with(['[', '{']) {
-        let json: Value = serde_json::from_str(said).ok()?;
+    if said.starts_with(['[', '{'])
+        && let Ok(json) = serde_json::from_str::<Value>(said)
+    {
         return list_in(&json, 0).map(|list| list as u64);
     }
-    if is_cut(said) {
+    if is_cut(text) {
         return None;
     }
-    let rows: Vec<usize> = said.lines().filter(|line| !line.trim().is_empty()).map(|line| line.split('\t').count()).collect();
-    let tabs = *rows.first()?;
-    if tabs >= 2 && rows.iter().all(|row| *row == tabs) {
-        return Some(rows.len() as u64);
+    let lines: Vec<&str> = said.lines().filter(|line| !line.trim().is_empty()).collect();
+    let tabs = |line: &&str| line.split('\t').count();
+    let first = tabs(lines.first()?);
+    if first >= 2 && lines.iter().all(|line| tabs(line) == first) {
+        return Some(lines.len() as u64);
     }
-    columns(said)
+    let record = |line: &&str| line.trim_start().starts_with('{') && serde_json::from_str::<Map<String, Value>>(line).is_ok();
+    if lines.len() >= 2 && lines.iter().all(record) {
+        return Some(lines.len() as u64);
+    }
+    columns(said).or_else(|| comma_rows(said))
 }
+
+/// How many comma separated rows stand under a line of names, as many values
+/// in each. Prose with commas in it is none: a space follows them.
+fn comma_rows(text: &str) -> Option<u64> {
+    let said = text.replace('\r', "");
+    let (mut head, mut row, mut rows) = (None::<Vec<String>>, Vec::new(), 0);
+    let (mut cell, mut quoted, mut was) = (String::new(), false, false);
+    let mut chars = said.trim().chars().chain(['\n']).peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.next_if_eq(&'"').is_some() => cell.push('"'),
+            '"' if quoted => quoted = false,
+            _ if quoted => cell.push(c),
+            '"' if cell.is_empty() && !was => (quoted, was) = (true, true),
+            ',' | '\n' => {
+                if !was && cell.starts_with(char::is_whitespace) {
+                    return None;
+                }
+                was = false;
+                row.push(std::mem::take(&mut cell));
+                if c == '\n' {
+                    let row = std::mem::take(&mut row);
+                    match &head {
+                        None => head = Some(row),
+                        Some(head) if head.len() == row.len() => rows += 1,
+                        Some(_) => return None,
+                    }
+                }
+            }
+            _ if was => return None,
+            _ => cell.push(c),
+        }
+    }
+    let head = head?;
+    let named = |name: &String| {
+        name.len() <= 41 && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ' ' | '.' | '#' | '%' | '(' | ')' | '/' | '-'))
+    };
+    let apart = head.iter().collect::<std::collections::HashSet<_>>().len() == head.len();
+    (!quoted && head.len() >= 2 && rows > 0 && apart && head.iter().all(named)).then_some(rows)
+}
+
+/// The most columns a table set by spaces is read with.
+const COLUMNS_READ: usize = 64;
 
 /// How many rows a table set by spaces holds: a line of names in capitals,
 /// two spaces or more between them, each row's values under them
@@ -457,7 +607,10 @@ fn columns(text: &str) -> Option<u64> {
     // Where each name after the first starts.
     let starts: Vec<usize> = (2..head.len()).filter(|&at| head[at] != ' ' && head[at - 1] == ' ' && head[at - 2] == ' ').collect();
     let apart = |row: &Vec<char>| starts.iter().all(|&at| row.len() < at || row[at - 1] == ' ');
-    (!starts.is_empty() && rows.iter().all(apart)).then_some(rows.len() as u64)
+    // Each name once: said twice, which is whose cannot be told.
+    let ends = starts.iter().copied().chain([head.len()]);
+    let names: std::collections::HashSet<String> = std::iter::once(0).chain(starts.iter().copied()).zip(ends).map(|(from, to)| head[from..to].iter().collect::<String>().trim().to_owned()).collect();
+    ((1..COLUMNS_READ).contains(&starts.len()) && names.len() == starts.len() + 1 && rows.iter().all(apart)).then_some(rows.len() as u64)
 }
 
 /// The keys an envelope holds its one list or its answer under.
@@ -489,7 +642,7 @@ fn matches(text: &str) -> Option<u64> {
         !path.is_empty() && !path.starts_with(char::is_whitespace) && digits > 0 && rest[digits..].starts_with([':', '-'])
     };
     let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
-    (!lines.is_empty() && lines.iter().all(|line| one(line))).then_some(lines.len() as u64)
+    (!is_cut(text) && !lines.is_empty() && lines.iter().all(|line| one(line))).then_some(lines.len() as u64)
 }
 
 /// How many pages with an `https` address a search of the web found.
@@ -501,6 +654,9 @@ fn pages(text: &str) -> Option<u64> {
         let list = json.as_array().or_else(|| ENVELOPES.iter().find_map(|key| json.get(*key)?.as_array()))?;
         let found = list.iter().filter(|page| ["url", "link"].iter().find_map(|key| page.get(*key)?.as_str()).is_some_and(https)).count();
         return Some(found as u64);
+    }
+    if is_cut(text) {
+        return None;
     }
     // Exa's: a `Title:` line begins each page, its `URL:` on a line under it.
     let mut found = 0;
@@ -516,11 +672,13 @@ fn pages(text: &str) -> Option<u64> {
     Some(found)
 }
 
-/// The number a board post was given, out of the hub's answer.
+/// The number a board post was given, out of the hub's answer
+/// (`{"output": {"kind": "board", "board": {"seq": …}}}`).
 fn post_number(text: &str) -> Option<u64> {
     let json: Value = serde_json::from_str(text.trim()).ok()?;
-    let row = json.get("output").filter(|output| output.is_object()).unwrap_or(&json);
-    row.get("seq").or_else(|| row.get("row")?.get("seq"))?.as_u64()
+    let inside = |json: &Value, key: &str| json.get(key).filter(|inner| inner.is_object()).cloned();
+    let output = inside(&json, "output").unwrap_or(json);
+    inside(&output, "board").unwrap_or(output).get("seq")?.as_u64()
 }
 
 #[cfg(test)]
@@ -535,15 +693,26 @@ mod tests {
         settled(plan.said().as_ref(), plan.tally.as_ref(), Some(output), exit_code)
     }
 
-    fn exec_of(integration: &str, args: &[&str], output: &str) -> Option<ActionRowHint> {
-        hint(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": integration, "args": args } }), Some(integration), output, None)
+    /// The same of an integration's program that printed `stdout`, in the
+    /// answer the hub gives of it.
+    fn exec_of(integration: &str, args: &[&str], stdout: &str) -> Option<ActionRowHint> {
+        let output = json!({ "duration_ms": 412, "exit_code": 0, "integration": integration, "profile": null, "stderr": "", "stdout": stdout, "truncated": false }).to_string();
+        hint(json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": integration, "args": args } }), Some(integration), &output, None)
+    }
+
+    fn table() -> Value {
+        serde_json::from_str(include_str!("row_hint_cases.json")).unwrap()
+    }
+
+    fn names(key: &str) -> Vec<String> {
+        serde_json::from_value(table()[key].take()).unwrap()
     }
 
     /// Every case of the table the client is held to as well.
     #[test]
     fn the_shared_cases_read_as_the_client_reads_them() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!("row_hint_cases.json")).unwrap();
-        assert!(cases.len() >= 30, "{}", cases.len());
+        let cases: Vec<Value> = serde_json::from_value(table()["cases"].take()).unwrap();
+        assert!(cases.len() >= 70, "{}", cases.len());
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let exit = case.get("exit_code").and_then(Value::as_i64).map(|code| code as i32);
@@ -557,11 +726,7 @@ mod tests {
     /// member's own.
     #[test]
     fn a_target_is_never_a_number_an_address_or_an_id() {
-        for given in [
-            "maya@northwind.example", "+14155550132", "+1 (415) 555-0132", "415.555.0132", "111122223333", "9c1185a5c5e9fc54612808977ee8f548", "4f2a91c", "0c97e4ab",
-            "3f9a1c5e-7b2d-8046-9c11-85a5c5e9fc54", "arn:aws:iam::111122223333:role/x", "prj_01M97EWDP5QCEZDEZM20FGYDE0", "sk-live-Zq81kfPw03", "AIDAEXAMPLE7QX2", "/Users/maya/x", "a\u{202e}b", "",
-            "a name a good deal longer than any place is called",
-        ] {
+        for given in &names("refused") {
             assert!(!is_sayable(given), "{given:?}");
             for args in [["zones", "list", "--project", given], ["x", "y", "--profile", given]] {
                 assert_eq!(exec_of("aws", &args, ""), None, "{given:?}");
@@ -570,10 +735,10 @@ mod tests {
             assert_eq!(person(&format!("<{given}>")), None, "{given:?}");
             assert_eq!(hint(json!({ "kind": "mcp", "server": "pill", "tool": "channel_send", "input": { "to": given, "text": "hi" } }), None, "", None), None, "{given:?}");
         }
-        for given in ["staging", "northwind.example", "eu-central-1", "trading-core", "acme-prod-2", "Müller Bau"] {
-            assert!(is_sayable(given), "{given:?}");
+        for given in names("sayable") {
+            assert!(is_sayable(&given), "{given:?}");
         }
-        for flag in ["--to", "--name", "--token", "--query", "--user", "--id", "-n", "--title"] {
+        for flag in ["--to", "--name", "--token", "--query", "--user", "--id", "-n", "--title", "--env"] {
             assert_eq!(exec_of("aws", &["x", "y", flag, "someone"], ""), None, "{flag}");
         }
         // Whom, by name alone: never the address beside it.
@@ -605,17 +770,34 @@ mod tests {
         let about = Some(ActionRowHint { target: Some("trading-core".into()), ..ActionRowHint::default() });
         let long = format!("[{}]", vec!["{\"number\":1,\"title\":\"x\"}"; 60_000].join(","));
         assert!(long.len() > ANSWER_BYTES);
-        for output in ["", "[]", "no pull requests match", "[{\"number\":1},{\"num", "1\ta\n2\tb\n\u{2026}", "1\ta\n[12 lines truncated]\tb", long.as_str()] {
+        for output in ["", "[]", "no pull requests match", "[{\"number\":1},{\"num", "1\ta\n2\tb\n\u{2026}", "1\ta\n[12 lines truncated]\tb", "1\ta\n2\tb\n\u{2026} [truncated]", long.as_str()] {
             assert_eq!(exec_of("github", &list, output), about, "{:.40}", output);
         }
         assert_eq!(plan(&json!({}), None), Plan::default());
         assert_eq!(plan(&json!({ "kind": "mcp", "server": "x" }), None).said(), None);
     }
 
+    /// An adapter that keeps only the end of a long answer (Codex's) says no
+    /// word of it: one as long as the most it keeps is counted by nobody.
+    #[test]
+    fn an_answer_as_long_as_the_most_kept_of_one_says_no_count() {
+        let most = zeron_proto::COMMAND_OUTPUT_CAP;
+        let row = "7\tSettle partial fills\n";
+        let whole = row.repeat(most / row.len() + 40);
+        let listed = |output: &str| hint(json!({ "kind": "exec", "command": "gh pr list" }), Some("github"), output, None).and_then(|hint| hint.count);
+        let kept = zeron_proto::command_output_cap(&whole).unwrap();
+        assert_eq!((kept.len(), listed(&kept)), (most, None));
+        assert_eq!(listed(&kept[3..]), None, "started past a character that did not fit");
+        assert!(listed(&row.repeat(100)) == Some(100) && listed(&whole) == Some(whole.lines().count() as u64), "one shorter, or longer, is whole");
+        let found = "a.rs:7:x\n".repeat(most / 9 + 1);
+        assert_eq!(matches(&found[found.len() - most..]), None);
+        assert_eq!(matches("a.rs:7:x\na.rs:8:x"), Some(2));
+    }
+
     /// Kept from a call to its return as it is written, over a restart.
     #[test]
     fn a_tally_reads_as_it_was_written() {
-        for tally in [Tally::Records { unit: "zone".into() }, Tally::Matches, Tally::Pages, Tally::Post, Tally::Exit] {
+        for tally in [Tally::Records { unit: "zone".into() }, Tally::Matches, Tally::Pages, Tally::Post, Tally::Exit, Tally::Run { of: None }, Tally::Run { of: Some(Box::new(Tally::Records { unit: "pr".into() })) }] {
             let written = serde_json::to_value(&tally).unwrap();
             assert_eq!(serde_json::from_value::<Tally>(written).unwrap(), tally);
         }
