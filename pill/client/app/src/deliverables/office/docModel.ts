@@ -33,11 +33,19 @@ export interface EngineRunStyle {
   shd?: string;
 }
 
+/** A run's tracked change as the engine says it: its revision's own id and author; `mv`, one end of a move. */
+export interface EngineChange {
+  k: "ins" | "del";
+  id?: string;
+  author?: string;
+  mv?: boolean;
+}
+
 export interface EngineRun {
   t: string;
   text?: string;
   s?: EngineRunStyle;
-  tc?: { k: "ins" | "del" };
+  tc?: EngineChange;
   /** A link's target (`w:hyperlink`): outside, or `lk` a bookmark in the file. */
   href?: string;
   lk?: string;
@@ -174,12 +182,12 @@ export function runCss(s: EngineRunStyle | undefined): string {
 }
 
 /**
- * A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). `ins`: put
- * in as a tracked change, as its own run says; the words round it do not tell.
+ * A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). `tc`: the
+ * tracked change its own run is in; the words round it do not tell.
  */
 export interface DrawnSymbol {
   char: string | null;
-  ins?: true;
+  tc?: EngineChange;
 }
 
 /** A run drawn. One that is a symbol (`sym`) has no text: the words' offsets, copies and Find never meet it. */
@@ -190,15 +198,60 @@ export interface DrawnRun {
 }
 
 /**
- * The runs drawn: text runs and symbols, a tracked deletion left out (it is not the document's text). A symbol takes its
- * run's look but not its font, a symbol font or one the page may not have: the stylesheet gives it the one that draws it.
+ * A run that is a symbol, as drawn; null for any other. It takes its run's look but not its font, a symbol font or one
+ * the page may not have: the stylesheet gives it the one that draws it.
  */
+const drawnSymbol = (r: EngineRun): DrawnRun | null =>
+  r.t === "ref" && r.sym ? { text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char), ...(r.tc ? { tc: r.tc } : {}) } } : null;
+
+/** The runs drawn: text runs and symbols, a tracked deletion left out (it is not the document's text). */
 export function shownRuns(b: EngineDocBlock | null | undefined): DrawnRun[] {
   return (b?.runs ?? []).flatMap((r): DrawnRun[] => {
     if (r.tc?.k === "del") return [];
-    if (r.t === "ref" && r.sym) return [{ text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char), ...(r.tc?.k === "ins" ? { ins: true as const } : {}) } }];
+    const symbol = drawnSymbol(r);
+    if (symbol) return [symbol];
     return r.t === "text" && r.text ? [{ text: r.text, css: runCss(r.s) }] : [];
   });
+}
+
+/** Words and symbols one tracked change struck, side by side. */
+export interface StruckRuns {
+  /** Where they stood in the paragraph's text (UTF-16), and how many of the symbols kept there are before them. */
+  at: number;
+  after: number;
+  tc: EngineChange;
+  runs: DrawnRun[];
+}
+
+/**
+ * What a paragraph's runs say of its changes that its text does not: what was struck, in order, and the symbols kept,
+ * each by where it stands. Nothing where the runs do not read as `text` (an edit is ahead of the engine).
+ */
+export function trackedRuns(b: EngineDocBlock | null | undefined, text: string): { struck: StruckRuns[]; symbols: { at: number; tc?: EngineChange }[] } {
+  const struck: StruckRuns[] = [];
+  const symbols: { at: number; tc?: EngineChange }[] = [];
+  let said = "";
+  let after = 0;
+  /** The stretch the last run was struck in: a run that is kept ends it. */
+  let open: StruckRuns | null = null;
+  for (const r of b?.runs ?? []) {
+    const run = drawnSymbol(r) ?? (r.t === "text" && r.text ? { text: r.text, css: runCss(r.s) } : null);
+    if (!run) continue;
+    if (r.tc?.k === "del") {
+      if (!open || open.tc.id !== r.tc.id || open.tc.author !== r.tc.author || !open.tc.mv !== !r.tc.mv) struck.push((open = { at: said.length, after, tc: r.tc, runs: [] }));
+      open.runs.push(run);
+      continue;
+    }
+    open = null;
+    if (run.sym) {
+      symbols.push({ at: said.length, ...(r.tc ? { tc: r.tc } : {}) });
+      after++;
+    } else {
+      said += run.text;
+      after = 0;
+    }
+  }
+  return said === text ? { struck, symbols } : { struck: [], symbols: [] };
 }
 
 /** Whether a paragraph holds a symbol that is the document's (one struck is not): with no words it is still not empty. */

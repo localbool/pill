@@ -3213,7 +3213,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
   );
   /** A piece of a paragraph or a cell with what stands on it: `words` draws its own text, as it is drawn with no change. */
   const marked = (r: RedlinePiece, words: () => JSX.Element) => {
-    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.text} />;
+    if (r.struck) return <del class={{ "dlv-rl-del": true, "is-move": r.struck.what === "move-from", "is-on": markOn(r.struck) }} data-rev={r.struck.key} data-author={String(r.struck.colour)} style={r.css || undefined} data-words={r.struck.parts ? undefined : r.struck.text}><For each={r.struck.parts}>{(p) => (p.sym ? symbol(p.sym, p.css) : <span data-words={p.text} />)}</For></del>;
     // Comments that overlap: the one that starts last is on top, and is the one a press takes.
     const on = r.comments[r.comments.length - 1];
     const by = () => threads().find((t) => t.root.id === on)?.root.author;
@@ -4012,7 +4012,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const aside = () => setAside(engine(), look().dir === "rtl");
     return (
       <div
-        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()), "is-rl-gone": struckWhole() && markup() === "clean", "is-rl-folded": struckWhole() && markup() === "simple", "is-rl-mark": markup() === "all" && !b.text && !redline()?.marks.length && !!(redline()?.added || redline()?.struck) }]}
+        class={["dlv-para", { [`is-h${level}`]: level > 0, "is-kept": kept(), "is-current": current() === b.block_index && editable() && picSel()?.block !== b.block_index, "is-editing": isEditing(), "is-list": !!engine()?.lst, "has-long-marker": !!marker()?.long, "is-set-end": aside() === "end", "is-set-center": aside() === "center", "is-rule": isRule(b, engine()) && !inline(), "is-rl-gone": struckWhole() && markup() === "clean", "is-rl-folded": struckWhole() && markup() === "simple", "is-rl-mark": markup() === "all" && !b.text && !redline()?.marks.length && !!(redline()?.added || redline()?.struck) }]}
         data-block={String(b.block_index)}
         dir={look().dir}
         role={level ? "heading" : undefined}

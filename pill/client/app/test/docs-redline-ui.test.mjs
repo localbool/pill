@@ -744,7 +744,7 @@ describe("only where the hub offers it", () => {
 
   test("words struck are never text of the page: no offset, copy, Find or note counts them", () => {
     const editor = code("deliverables/office/DocumentEditor.tsx");
-    assert.match(editor, /if \(r\.struck\) return <del [^\n]*data-words=\{r\.struck\.text\} \/>;/);
+    assert.match(editor, /if \(r\.struck\) return <del [^\n]*data-words=\{r\.struck\.parts \? undefined : r\.struck\.text\}>/);
     assert.match(read("deliverables/office/css/redline.css"), /\.dlv-rl-del::before\{content:attr\(data-words\);white-space:pre-wrap\}/);
   });
 

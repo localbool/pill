@@ -24,7 +24,12 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 .dlv-office-doc .dlv-rl-ins{color:var(--rl-ink);text-decoration:underline solid var(--rl-ink) 1.5px;text-underline-offset:2px}
 .dlv-office-doc .dlv-rl-del{color:var(--rl-struck);text-decoration:line-through solid var(--rl-ink) 1.5px}
 /* Words struck are no text of the page: drawn from their attribute, so no offset, copy, Find or note ever counts them. */
-.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
+.dlv-rl-del>[data-words]::before,.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
+/* A symbol no table knows is a capsule, which no line of the words' runs through or under: it has one of its own, where theirs is. */
+.dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del) .dlv-doc-sym.is-unknown{white-space:nowrap}
+.dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del) .dlv-doc-sym.is-unknown::after{content:"";display:inline-block;inline-size:1.05em;block-size:1.5px;margin-inline-start:-1.05em;vertical-align:-3.5px;background:var(--rl-ink)}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym.is-unknown::after{vertical-align:calc(.31em - .75px)}
+@media (forced-colors:active){.dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{background:CanvasText}}
 .dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del).is-move{text-decoration-style:double;text-decoration-thickness:1px}
 .dlv-office-doc .dlv-rl-del.is-move{color:var(--rl-ink)}
 /* Words struck and the words put in for them never touch: a hair of paper between the two, no character of the page. It is
