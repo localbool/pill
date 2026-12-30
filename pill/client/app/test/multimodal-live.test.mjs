@@ -10,6 +10,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { openApp } from "./browser.mjs";
 import { rows } from "./deliverables-seed.mjs";
 import { mediaRouter } from "./media-router.mjs";
@@ -239,6 +240,51 @@ test("a model's editor open on its provider's page stays, with what was changed 
     assert.equal(await app.run(`${pdf}?.getAttribute('aria-checked') ?? 'no editor'`), "true", "the editor is as it was left");
   }));
 
+test("a provider just added says so until its row is in, never put away as its name comes first", live, async (t) => {
+  // It lists a model for any key, so the hub takes the one typed.
+  const provider = createServer((_req, res) => (res.writeHead(200, { "content-type": "application/json" }), res.end(J({ object: "list", data: [{ id: "lab-model-7", object: "model" }] }))));
+  await new Promise((r) => provider.listen(0, "127.0.0.1", r));
+  t.after(() => provider.close());
+  const NAME = "Lab box";
+  await onHub(t, ON, {}, async (app) => {
+    // What the copy says of it is held back and let through a step at a time: its name in the list, then its row. Each
+    // hook that reads the accounts watches for itself, so the last word to every one of them is kept, and all are told.
+    await app.run(`(() => {
+      const p = __pill.the(), g = (window.__gate = { name: new Map(), row: new Map(), open: {} });
+      const through = (step, fn) => (...a) => (g.open[step] ? fn(...a) : void g[step].set(fn, a));
+      const until = (step, fn, stop) => () => (g[step].delete(fn), stop());
+      const its = (spec) => spec.kind === 'account';
+      const { list, watchList, row, watchRow } = p;
+      p.list = (spec) => { const ks = list.call(p, spec); return its(spec) && !g.open.name ? ks?.filter((k) => k !== ${J(NAME)}) : ks; };
+      p.watchList = (spec, fn) => { const held = through('name', fn); return its(spec) ? until('name', fn, watchList.call(p, spec, (ks, ...a) => (ks.includes(${J(NAME)}) ? held : fn)(ks, ...a))) : watchList.call(p, spec, fn); };
+      const mine = (kind, key) => kind === 'account' && key === ${J(NAME)};
+      p.row = (kind, key) => (mine(kind, key) && !g.open.row ? undefined : row.call(p, kind, key));
+      p.watchRow = (kind, key, fn) => (mine(kind, key) ? until('row', fn, watchRow.call(p, kind, key, through('row', fn))) : watchRow.call(p, kind, key, fn));
+      g.let = (step) => { g.open[step] = true; for (const [fn, a] of [...g[step]]) fn(...a); g[step].clear(); return true; };
+      return true;
+    })()`);
+    await to(app, "#/settings/models/provider/add");
+    const custom = "[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Custom')";
+    await app.until(`!!${custom}`, 20_000);
+    await app.run(`(${custom}.click(), true)`);
+    const form = "document.querySelector('.us-page form[aria-label=\"Add Custom\"]')";
+    await app.until(`!!${form}`, 10_000);
+    for (const [label, words] of [["Name", NAME], ["Base URL", `http://127.0.0.1:${provider.address().port}`], ["API key", "demo-lab"]]) {
+      await app.run(`(() => { const i = [...${form}.querySelectorAll('.stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === ${J(label)}).querySelector('input'); i.focus(); i.value = ${J(words)}; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    }
+    await app.run(`([...${form}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Add').click(), true)`);
+    const adding = "[...document.querySelectorAll('.us-page p.us-none[role=status]')].find((p) => p.textContent.trim() === 'Adding provider')";
+    await app.until(`location.hash === '#/settings/models/provider/Lab%20box' && !!${adding} && window.__gate.name.size > 0`, 40_000);
+    await app.run(`(${adding}.__kept = true)`);
+    await app.run("window.__gate.let('name')");
+    await app.until("window.__gate.row.size > 0", 10_000);
+    await sleep(300);
+    assert.equal(await app.run(`${adding}?.__kept === true`), true, "the same words, its name in and its row still on its way");
+    await app.run("window.__gate.let('row')");
+    await app.until(`!${adding} && document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(NAME)} && !!document.querySelector('.us-page .acx-models')`, 10_000).catch(async () => assert.fail(`its page is not drawn once its row is in: ${await app.run("document.querySelector('.us-page')?.textContent.slice(0, 400) ?? 'no page'")}`));
+  });
+});
+
 test("a page left open follows its hub, with no reload: an open editor, its button, the tags and the chips' words go and come back, and a restart that changes nothing never takes the words off", live, (t) =>
   onHub(t, ON, { restartable: true }, async (app, thread) => {
     await app.run("(window.__samePage = true)");
@@ -246,6 +292,9 @@ test("a page left open follows its hub, with no reload: an open editor, its butt
     await openProvider(app);
     await app.run(`(${row(MODEL)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
     await app.until(`!!${row(MODEL)}.querySelector('.acx-edit')`, 10_000);
+    // Marked before the first restart: the same models stay drawn through every reconnect below, told of or not.
+    await app.run("(document.querySelector('.us-page .acx-models').__kept = true)");
+    const kept = async (what) => assert.equal(await app.run("document.querySelector('.us-page .acx-models')?.__kept === true"), true, `the same models drawn all the while: ${what}`);
     await app.restartHub(undefined, OFF);
     await back(false);
     await app.until(`!!${row(MODEL)} && !document.querySelector('.us-page .acx-edit') && ${EDITS} === 0`, 10_000);
@@ -262,6 +311,7 @@ test("a page left open follows its hub, with no reload: an open editor, its butt
     await app.restartHub(undefined, ON);
     await back(true);
     await shut("a reconnect the page is told of");
+    await kept("a reconnect the page is told of");
 
     // The page was told there that it was catching up. Just back from the background it is not (`RESUME_QUIET_MS`, held
     // open here for as long as a restart takes). The same models stay drawn all the while either way, and only the
@@ -273,12 +323,11 @@ test("a page left open follows its hub, with no reload: an open editor, its butt
     };
     await app.run(`(${row(MODEL)}.querySelector('[aria-label^="Capabilities of"]').click(), true)`);
     await app.until(`!!${row(MODEL)}.querySelector('.acx-edit')`, 10_000);
-    await app.run("(document.querySelector('.us-page .acx-models').__kept = true)");
     await quietly(OFF);
     await app.until(`!document.querySelector('.us-page .acx-edit') && ${EDITS} === 0`, 10_000);
     await quietly(ON);
     await shut("a reconnect the page is not told of");
-    assert.equal(await app.run("document.querySelector('.us-page .acx-models').__kept === true"), true, "the same models drawn all the while");
+    await kept("a reconnect the page is not told of");
     await app.run("(__pill.the().quietUntil = -Infinity, true)");
     await app.restartHub(undefined, OFF);
     await back(false);

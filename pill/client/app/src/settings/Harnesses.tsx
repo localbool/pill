@@ -1579,10 +1579,10 @@ function ProviderOrAccount(props: { name: string; d: ReturnType<typeof useModels
   const isAccount = () => !!acct() && !isApiProvider(acct()!);
   const adding = () => arrivingOf().has(props.name);
   const arriving = () => !acct() && (adding() || !!links()[props.name]);
-  // Drawn once, it stays while its row is here. The accounts are not all in for a moment whenever one is added anywhere
-  // (its name comes before its row) and through a reconnect's catch-up: a page put away then and drawn again would lose
-  // what is open on it, such as a model's capabilities half changed.
-  const ready = createMemo<boolean>((was) => props.d.loaded() || (was === true && !!acct()));
+  // Drawn once, it stays while its row is here, or on its way. The accounts are not all in for a moment whenever one is
+  // added anywhere (its name comes before its row) and through a reconnect's catch-up: a page put away then and drawn
+  // again would lose what is open on it, such as a model's capabilities half changed, and one just added would blink.
+  const ready = createMemo<boolean>((was) => props.d.loaded() || (was === true && (!!acct() || arriving())));
   return (
     <Show when={ready()}>
       <Show
