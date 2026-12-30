@@ -2017,10 +2017,12 @@ fn project_reads(store: &pill_record::SqliteStore, actor: &Actor, filter: &Recal
 
 /// The words of a search as the Board's and the Wiki's indexes take them:
 /// words only, never a mark that reads as a query's syntax. A place in a
-/// file (`store.rs:3237`) stays one word, so the Board's search finds a
-/// range that starts there (`store.rs:3237-3286`), where a bare `3237` is
-/// matched whole; any other `:` parts words (`12:30`, `status:ready`). The
-/// Wiki's search parts it there itself.
+/// file (`store.rs:3237`) stays one word, so the Board's search knows the
+/// number for a line and finds a range that starts there
+/// (`store.rs:3237-3286`), where a bare `3237` is matched whole; any other
+/// `:` parts words (`12:30`, `status:ready`). A host's port reads as a line
+/// too, which costs its search nothing: the Board's looks for both words
+/// anywhere, and the Wiki's parts them itself.
 fn index_words(words: &str) -> String {
     let file = |word: &str| word.contains(['.', '/']) && word.chars().any(char::is_alphabetic);
     let lines = |word: &str| word.starts_with(|c: char| c.is_ascii_digit()) && word.chars().all(|c| c.is_ascii_digit() || c == '-');
@@ -7805,6 +7807,8 @@ mod tests {
         }
         assert_eq!(index_words("store.rs:3237:let x, store.rs: 3237"), "store.rs:3237 let x store.rs 3237");
         assert_eq!(index_words("12:30 status:ready pr:467 wiki::prefixes https://boat.dev"), "12 30 status ready pr 467 wiki prefixes https boat.dev");
+        assert_eq!(index_words("https://boat.dev:8080/health"), "https boat.dev 8080/health");
+        assert_eq!(index_words("https://boat.dev:8080"), "https boat.dev:8080", "a port, as a line");
         let source = board_source(&"prj_01JD0000000000000000000001".parse().unwrap(), "Pill [core]", "waves/active", 442);
         assert_eq!(source.label, "[Board: waves/active #442 | Project: Pill (core)]");
         assert_eq!(wiki_source(&"prj_01JD0000000000000000000001".parse().unwrap(), "Pill", "rules").label, "[Wiki: rules | Project: Pill]");

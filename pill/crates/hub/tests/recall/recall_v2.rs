@@ -1967,13 +1967,19 @@ async fn a_line_reference_a_chinese_word_and_a_symbol_find_their_board_posts() {
     let worker = member.created("thread.create", json!({ "title": "Worker", "project": pill }));
     board_post(&hub, "range", &worker, "reviews", "The guard is at store.rs:3237-3286.").await;
     board_post(&hub, "apart", &worker, "reviews", "store.rs grew to 32370 lines").await;
+    board_post(&hub, "list", &worker, "reviews", "Also store.rs:3200,3237").await;
+    board_post(&hub, "said", &worker, "reviews", "See store.rs line 3237").await;
+    board_post(&hub, "port", &worker, "reviews", "It runs on boat.dev:8080").await;
     board_post(&hub, "plan", &worker, "reviews", "部署计划 is ready").await;
 
     let me = Actor::Member { member: owner.clone() };
     for (query, board) in [
-        ("store.rs:3237", vec!["The guard is at store.rs:3237-3286."]),
+        ("store.rs:3237", vec!["See store.rs line 3237", "Also store.rs:3200,3237", "The guard is at store.rs:3237-3286."]),
         ("guard (`store.rs:3237`):", vec!["The guard is at store.rs:3237-3286."]),
-        ("store.rs 3237", vec![]),
+        ("store.rs:3237-3286", vec!["The guard is at store.rs:3237-3286."]),
+        ("store.rs:323", vec![]),
+        ("store.rs 3237", vec!["See store.rs line 3237", "Also store.rs:3200,3237"]),
+        ("boat.dev:8080", vec!["It runs on boat.dev:8080"]),
         ("部署", vec!["部署计划 is ready"]),
         ("部署 Ⓐ", vec!["部署计划 is ready"]),
     ] {

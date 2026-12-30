@@ -5627,20 +5627,36 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
 /// `1.0.3-redpill.2` and `2026-12-28T16:00:00Z` ([`crate::wiki::prefixes`]
 /// goes by a word's last part instead, for an index that splits there). At
 /// any other mark it splits a word: one around the word (`(a)`, `467,`) is
-/// dropped, and one inside it (`store.rs:3237`) makes a phrase, whose `*`
-/// is its last part's alone, so that part must be long enough. A word of
-/// nothing the index keeps (`Ⓐ`) is left out: wanted, it would match nothing.
+/// dropped, and one inside it (`a,b`) makes a phrase, whose `*` is its last
+/// part's alone, so that part must be long enough. A word of nothing the
+/// index keeps (`Ⓐ`) is left out: wanted, it would match nothing.
+///
+/// A place in a file (`store.rs:3237`) is no phrase but both its words,
+/// wherever the message says them (`store.rs:3200,3237`, `store.rs line
+/// 3237`): the line whole, or as the start of a range (`3237-3286`), never
+/// of a longer number. A line that reads as a year (`2026`) starts a range
+/// only right after its file, or any date in the message would do.
 fn board_prefix_query(words: &str) -> Option<String> {
     let splits = |c: char| !(crate::wiki::in_word(c) || matches!(c, '_' | '-' | '.' | '/' | '='));
     let starts = |word: &str| {
         let last = word.rsplit(splits).next().unwrap_or(word);
         crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
+    let term = |w: &str| if starts(w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") };
+    let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
     let terms: Vec<String> = words
         .split_whitespace()
         .map(|w| w.replace('"', "").trim_matches(splits).to_lowercase())
         .filter(|w| w.chars().any(crate::wiki::in_word))
-        .map(|w| if starts(&w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") })
+        .map(|w| match w.rsplit_once(':') {
+            Some((file, line)) if number(line) => {
+                let year = line.len() == 4 && line.starts_with("20");
+                let range = if year { w.as_str() } else { line };
+                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*)", term(file))
+            }
+            Some((file, lines)) if lines.split('-').all(number) => format!("{} AND {}", term(file), term(lines)),
+            _ => term(&w),
+        })
         .collect();
     (!terms.is_empty()).then(|| terms.join(" AND "))
 }
@@ -6017,7 +6033,7 @@ mod recall_scale_tests {
             let lower = whole.to_lowercase();
             assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
         }
-        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "store.rs:3237", "部署", "배포"] {
+        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "部署", "배포"] {
             assert_eq!(query(start), Some(format!("\"{start}\"*")));
         }
         // A mark the index drops never lengthens a word, or parts it from
@@ -6026,7 +6042,13 @@ mod recall_scale_tests {
         assert_eq!(query("467,"), query("467"));
         assert_eq!(query("`Queued`,"), query("queued"));
         assert_eq!(query("a,b"), Some("(\"a,b\" OR \"a,b.\")".into()));
-        assert_eq!(query("store.rs:3"), Some("(\"store.rs:3\" OR \"store.rs:3.\")".into()));
+        // A place in a file is its file and its line, whole or a range's
+        // start; a year's range only right after the file.
+        for line in ["3", "32", "202", "3237"] {
+            assert_eq!(query(&format!("store.rs:{line}")), Some(format!("\"store.rs\"* AND (\"{line}\" OR \"{line}.\" OR \"{line}-\"*)")));
+        }
+        assert_eq!(query("store.rs:2026"), Some("\"store.rs\"* AND (\"2026\" OR \"2026.\" OR \"store.rs:2026-\"*)".into()));
+        assert_eq!(query("(store.rs:3237-3286),"), Some("\"store.rs\"* AND \"3237-3286\"*".into()));
         assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
         // A symbol Rust counts as a letter and the index drops.
         assert_eq!(query("11Ⓐ"), query("11"));
@@ -6064,6 +6086,23 @@ mod recall_scale_tests {
         }
         say("部署计划 is ready, 11 of 110");
         for (words, seqs) in [("部署", vec![9]), ("部署 Ⓐ", vec![9]), ("计划", vec![]), ("部", vec![]), ("11Ⓐ", vec![9])] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+        say("Guards: store.rs:3200,3237"); // 10
+        say("store.rs line 3237."); // 11
+        say("store.rs:10-20, 3237-3286"); // 12
+        say("store.rs:32370 and 13237"); // 13
+        say("store.rs:32-40, changed 2026-12-28"); // 14
+        say("store.rs:2026-2030"); // 15
+        say("3237-3286 of another file"); // 16
+        for (words, seqs) in [
+            ("store.rs:3237", vec![12, 11, 10, 7]),
+            ("store.rs:3237-3286", vec![12, 7]),
+            ("store.rs:323", vec![]),
+            ("store.rs:32", vec![14]),
+            ("store.rs:2026", vec![15]),
+            ("store.rs:202", vec![]),
+        ] {
             assert_eq!(found(words), seqs, "{words}");
         }
     }
