@@ -2077,7 +2077,7 @@ mod tests {
         s.link.online.lock().unwrap().insert(s.node.clone());
         s.actions.node_up(s.node.clone());
         // Its dataset is put before its flight is let go of.
-        until(|| async { dataset(&s).await.last_good.as_ref() != Some(&good) && s.actions.pending() == (0, 0) }).await;
+        until_with(|| async { (dataset(&s).await.last_good, s.actions.pending()) }, |(last_good, pending)| last_good.as_ref() != Some(&good) && *pending == (0, 0)).await;
         let after = dataset(&s).await;
         assert_ne!(after.last_good.as_ref(), Some(&good), "refreshed once its node was back");
         assert_eq!((after.waiting, after.state), (None, SidebarPageDatasetState::Fresh));
@@ -2295,7 +2295,7 @@ mod tests {
         assert!(leader.await.unwrap_err().is_cancelled());
         drop(held);
         // The flight still lands and lets its key go.
-        until(|| async { s.actions.pending() == (0, 0) }).await;
+        until_with(|| async { s.actions.pending() }, |pending| *pending == (0, 0)).await;
         assert_eq!(s.actions.pending(), (0, 0), "the key is let go");
         // The same key runs again.
         s.actions.run(&s.page, "prs", json!({}), Asker::Member(s.owner.clone()), &Shown::Unsaid).await.unwrap();
@@ -2405,7 +2405,7 @@ mod tests {
     async fn a_scheduled_action_keeps_its_dataset_warm_on_the_tick() {
         let s = setup("schedule", |a| a.schedule_ms = Some(60_000)).await;
         s.actions.tick().await;
-        until(|| async { s.link.calls() == 1 && dataset(&s).await.state == SidebarPageDatasetState::Fresh }).await;
+        until_with(|| async { (s.link.calls(), dataset(&s).await.state) }, |seen| *seen == (1, SidebarPageDatasetState::Fresh)).await;
         assert_eq!(s.link.calls(), 1, "its first refresh");
         // Not again before its time.
         s.actions.tick().await;
@@ -2414,7 +2414,7 @@ mod tests {
         // Its time came.
         s.clock.advance(61_000);
         s.actions.tick().await;
-        until(|| async { s.link.calls() == 2 }).await;
+        until_with(|| async { s.link.calls() }, |calls| *calls == 2).await;
         assert_eq!(s.link.calls(), 2);
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -2598,7 +2598,7 @@ mod tests {
             let (actions, page, owner) = (s.actions.clone(), s.page.clone(), owner.clone());
             async move { actions.run(&page, "prs", json!({}), owner, &Shown::Unsaid).await }
         });
-        until(|| async { s.link.calls() == 1 }).await;
+        until_with(|| async { s.link.calls() }, |calls| *calls == 1).await;
         assert_eq!(s.link.calls(), 1, "the premise: it went before the move");
         s.record.freeze(true).await;
         drop(held);
@@ -2739,6 +2739,24 @@ mod tests {
         }
     }
 
+    /// [`until`], for a wait on what `look` reads: one whose reading is never
+    /// `done` with fails the test saying what it last read, too.
+    #[track_caller]
+    fn until_with<S: std::fmt::Debug, F: std::future::Future<Output = S>>(mut look: impl FnMut() -> F, done: impl Fn(&S) -> bool) -> impl std::future::Future<Output = ()> {
+        let asked_at = std::panic::Location::caller();
+        async move {
+            let until = std::time::Instant::now() + LONGEST_WAIT;
+            loop {
+                let seen = look().await;
+                if done(&seen) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < until, "never came true within {LONGEST_WAIT:?}: the wait at {asked_at}, which last saw {seen:?}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_publish_checks_a_project_secret_as_its_projects_never_homes() {
         let s = setup("project-secret", |a| a.secret_refs = [("TOK".to_owned(), "launch-token".to_owned())].into()).await;
@@ -2835,7 +2853,7 @@ mod tests {
             }
             s.link.online.lock().unwrap().insert(s.node.clone());
             s.actions.node_up(s.node.clone());
-            until(|| async { dataset(&s).await.waiting.is_none() }).await;
+            until_with(|| async { dataset(&s).await.waiting }, Option::is_none).await;
             let after = dataset(&s).await;
             assert_eq!(after.waiting, None, "{case:?}: no `Will refresh when … is back` left behind");
             assert_eq!(after.refreshing_since, None, "{case:?}");
@@ -2859,10 +2877,10 @@ mod tests {
             let (actions, page, owner) = (s.actions.clone(), s.page.clone(), owner.clone());
             flights.push(tokio::spawn(async move { actions.run(&page, "prs", json!({ "n": n }), owner, &Shown::Unsaid).await }));
         }
-        until(|| async { s.actions.pending().0 == FLIGHTS_MOST }).await;
+        until_with(|| async { s.actions.pending() }, |pending| pending.0 == FLIGHTS_MOST).await;
         assert_eq!(s.actions.pending(), (FLIGHTS_MOST, 1));
         s.actions.node_up(s.node.clone());
-        until(|| async { s.actions.pending().1 == 1 }).await;
+        until_with(|| async { s.actions.pending() }, |pending| pending.1 == 1).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         // Busy is no refusal: it waits again, never dropped. (Its dataset
         // reads under way meanwhile: the other flights of its action mark
@@ -2876,7 +2894,7 @@ mod tests {
         // The next tick sends it, its machine being back: once, and it lands.
         s.actions.tick().await;
         let ran = || s.link.sent.lock().unwrap().iter().filter(|run| run.stdin == "{}").count();
-        until(|| async { ran() == 1 && s.actions.pending() == (0, 0) }).await;
+        until_with(|| async { (ran(), s.actions.pending()) }, |seen| *seen == (1, (0, 0))).await;
         assert_eq!(ran(), 1, "it ran once");
         assert_eq!(s.actions.pending(), (0, 0));
         assert_eq!(dataset(&s).await.waiting, None);
@@ -3269,7 +3287,7 @@ mod tests {
             s.link.online.lock().unwrap().insert(link.clone());
             actions.node_up(link.clone());
             actions.node_up(s.node.clone());
-            until(|| async { dataset(&s).await.waiting.is_none() && actions.pending() == (0, 0) }).await;
+            until_with(|| async { (dataset(&s).await.waiting, actions.pending()) }, |seen| *seen == (None, (0, 0))).await;
             assert_eq!((dataset(&s).await.waiting, actions.pending()), (None, (0, 0)), "moved {moved}, {then:?}");
             let sent: Vec<NodeId> = s.link.sent.lock().unwrap().iter().map(|order| order.target_node.clone()).collect();
             // Unmoved, it goes as it always did.
@@ -3344,7 +3362,7 @@ mod tests {
                 assert_eq!(actions.pending(), (0, 1), "{case}: it waits");
                 s.link.online.lock().unwrap().insert(s.node.clone());
                 actions.node_up(s.node.clone());
-                until(|| async { dataset(&s).await.waiting.is_none() && actions.pending() == (0, 0) }).await;
+                until_with(|| async { (dataset(&s).await.waiting, actions.pending()) }, |seen| *seen == (None, (0, 0))).await;
                 assert_eq!((dataset(&s).await.waiting, actions.pending()), (None, (0, 0)), "{case}");
                 assert_eq!(s.link.calls(), usize::from(owner_too || since == Since::Nothing), "{case}");
                 let noted: Vec<_> = {
@@ -3524,21 +3542,18 @@ mod tests {
     async fn a_schedules_run_is_noted_again_when_its_closure_changes_and_a_gone_views_keys_go() {
         use pill_proto::EventKind;
         let s = setup("schedule-renote", |a| a.schedule_ms = Some(60_000)).await;
-        let puts = |n: usize| {
-            let s = &s;
-            move || async move { events(s, EventKind::SidebarPageDatasetPut).await >= n }
-        };
+        let puts = || events(&s, EventKind::SidebarPageDatasetPut);
         s.actions.tick().await;
-        until(puts(1)).await;
+        until_with(puts, |put| *put >= 1).await;
         s.clock.advance(61_000);
         s.actions.tick().await;
-        until(puts(2)).await;
+        until_with(puts, |put| *put >= 2).await;
         assert_eq!(events(&s, EventKind::SidebarPageActionRan).await, 1);
         // The owner publishes it changed: a new closure, approved by them.
         republish_as(&s, Actor::Member { member: s.owner.clone() }, |a| a.timeout_ms = Some(31_000)).await;
         s.clock.advance(61_000);
         s.actions.tick().await;
-        until(puts(3)).await;
+        until_with(puts, |put| *put >= 3).await;
         assert_eq!(events(&s, EventKind::SidebarPageActionRan).await, 2, "a new closure is noted at once");
         {
             let state = s.actions.state();
@@ -3584,20 +3599,17 @@ mod tests {
     async fn a_frequent_schedule_is_noted_quietly_and_a_members_run_always() {
         use pill_proto::EventKind;
         let s = setup("schedule-quiet", |a| a.schedule_ms = Some(60_000)).await;
-        let puts = |n: usize| {
-            let s = &s;
-            move || async move { events(s, EventKind::SidebarPageDatasetPut).await >= n }
-        };
+        let puts = || events(&s, EventKind::SidebarPageDatasetPut);
         // Its first run: marked under way (nothing to serve yet), and noted.
         s.actions.tick().await;
-        until(puts(1)).await;
+        until_with(puts, |put| *put >= 1).await;
         assert_eq!(events(&s, EventKind::SidebarPageActionRan).await, 1);
         assert_eq!(events(&s, EventKind::SidebarPageRefresh).await, 1);
         // Each minute after: filled again, but neither marked nor noted.
         for n in 2..=4 {
             s.clock.advance(61_000);
             s.actions.tick().await;
-            until(puts(n)).await;
+            until_with(puts, |put| *put >= n).await;
             assert_eq!(events(&s, EventKind::SidebarPageDatasetPut).await, n);
         }
         assert_eq!(s.link.calls(), 4);
@@ -3610,13 +3622,13 @@ mod tests {
         // An hour on, the schedule's run is noted again.
         s.clock.advance(SCHEDULED_NOTE_EVERY);
         s.actions.tick().await;
-        until(puts(6)).await;
+        until_with(puts, |put| *put >= 6).await;
         assert_eq!(events(&s, EventKind::SidebarPageActionRan).await, 3);
         // A failure is kept as any: in the dataset and the diagnostics.
         s.link.answers(PageActionResult { ok: false, exit_code: Some(2), ..ok_with("") });
         s.clock.advance(61_000);
         s.actions.tick().await;
-        until(puts(7)).await;
+        until_with(puts, |put| *put >= 7).await;
         assert_eq!(dataset(&s).await.state, SidebarPageDatasetState::Failed);
         let page = s.page.clone();
         let diagnostics = s.record.read(move |store| Ok(store.sidebar_page_diagnostics(&Actor::Hub, &page, 0))).await.unwrap().unwrap();

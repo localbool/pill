@@ -11817,6 +11817,7 @@ esac
     /// let go of just after its end is recorded (`sandbox_job_ended_as`), so
     /// `World::ended` may return while they are still held. Gives what it
     /// last read: empty, or what was never let go of.
+    #[cfg(target_os = "linux")]
     async fn emptied<T>(read: impl Fn() -> Vec<T>) -> Vec<T> {
         let until = std::time::Instant::now() + LONGEST_WAIT;
         loop {
@@ -12606,15 +12607,15 @@ esac
         std::fs::write(&gate, "").unwrap();
         let job = w.sandbox_job(&format!("echo up; {}", held_while(&gate)), json!({ "upload": false, "keep": true })).await;
         jobs.start(job.clone()).await;
-        let mut row = w.row(&job).await;
-        for _ in 0..400 {
-            if row.sandbox_id.is_some() && row.state == JobState::Running {
-                break;
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        let (row, kept) = loop {
+            let row = w.row(&job).await;
+            if let (Some(kept), JobState::Running) = (row.sandbox_id.clone(), row.state) {
+                break (row, kept);
             }
+            assert!(std::time::Instant::now() < until, "the record never said which sandbox it keeps while it runs: {row:?}");
             tokio::time::sleep(Duration::from_millis(25)).await;
-            row = w.row(&job).await;
-        }
-        let kept = row.sandbox_id.clone().expect("the record says which sandbox it keeps while it runs");
+        };
         let provider = row.placement.as_ref().unwrap().provider.to_string();
         let ledger = crate::sandboxes::Ledger::new(w.dir.join("data/sandbox-jobs.json"));
         // Noted from its making, before the record heard of it.
@@ -12628,10 +12629,13 @@ esac
         // The hub stops, and starts again.
         jobs.crash();
         let again = w.sandboxed_again(&machine).await;
-        for _ in 0..400 {
-            if lines(&plugin.join("destroyed")).contains(&"sbx-unsaid".to_owned()) && ledger.all().len() == 1 {
+        let until = std::time::Instant::now() + LONGEST_WAIT;
+        loop {
+            let (destroyed, noted) = (lines(&plugin.join("destroyed")), ledger.all());
+            if destroyed.contains(&"sbx-unsaid".to_owned()) && noted.len() == 1 {
                 break;
             }
+            assert!(std::time::Instant::now() < until, "the one the record never heard of was never destroyed and let go of: destroyed {destroyed:?}, noted {noted:?}");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
