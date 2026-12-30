@@ -408,10 +408,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
     stable("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
-    // Its tools and its takeover are the hub's now, and offered only where
-    // this is said; the app draws none of it yet. It moves on once a
-    // sandbox's screen can be watched and taken over from the app.
-    hidden("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
+    // Its tools and its takeover are the hub's, and offered only where this is
+    // said, as is what the app draws of them: a screen in its thread, watched
+    // and taken over, and Windows, allowed in Settings. Unsaid, a session's row
+    // draws nothing.
+    redpill("sandbox_screens", "A cloud sandbox's screen, Linux, Windows, macOS or Android: driven by an agent, watched live and taken over"),
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
@@ -618,6 +619,20 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
+        }
+    }
+
+    /// A sandbox's screen, until it has been lived with on Redpill: a public
+    /// build offers neither its tools nor what the app draws of it.
+    #[test]
+    fn a_sandboxs_screen_is_offered_by_a_redpill_build_and_no_public_one() {
+        let id = crate::sandbox_jobs::SANDBOX_SCREENS_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-sandbox_screens")));
+        for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(id)), "{public}");
         }
     }
 
