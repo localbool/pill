@@ -725,6 +725,31 @@ async fn vnc_goes_over_an_end_to_end_stream_by_its_first_message() {
     w.hub.stop().await;
 }
 
+/// A provider that carries no more screens (its HTTP 429) is told apart from
+/// one that failed, by a close a page can read: its viewer goes to pictures
+/// at once and does not try again. Any other refusal stays what it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vnc_a_provider_has_no_more_of_is_said_to_be_so() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut w = world("screens-vnc-full").await;
+    let (id, _) = w.screen(json!({})).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    w.told("vnc-url", &format!("ws://{}/vnc", listener.local_addr().unwrap()));
+    tokio::spawn(async move {
+        for status in ["429 Too Many Requests", "503 Service Unavailable"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = [0u8; 4096];
+            let _ = stream.read(&mut head).await;
+            stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        }
+    });
+    let mut full = w.vnc_with(&id).await.expect("opened, to say why");
+    assert_eq!(next(&mut full).await, Err(Some(pill_hub::screen_vnc::CLOSED_FULL)));
+    assert_eq!(w.vnc_with(&id).await.err(), Some(502));
+    assert_eq!(w.session(&id).await.state, IntegrationSessionState::Active, "the screen goes on");
+    w.hub.stop().await;
+}
+
 /// Who is let in: a ticket, once, of that very screen, while it runs and is
 /// shown by VNC. Each refusal is its own status, and the provider is dialled
 /// for none.

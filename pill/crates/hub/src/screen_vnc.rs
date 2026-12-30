@@ -96,6 +96,11 @@ const PART_MOST: usize = 64 << 10;
 /// try again); access changed.
 pub const CLOSED_ENDED: u16 = 4410;
 pub const CLOSED_LOST: u16 = 4502;
+/// It never opened: the provider carries as many as the account may have
+/// (its HTTP 429). Trying again at once does not help; its pictures go on.
+/// Said by a close everywhere, a plain WebSocket's too, as a page is told no
+/// status of one that was not opened.
+pub const CLOSED_FULL: u16 = 4429;
 pub const CLOSED_ACCESS: u16 = 4403;
 
 /// What an end-to-end stream's first message asked, and whom to tell once its
@@ -103,6 +108,29 @@ pub const CLOSED_ACCESS: u16 = 4403;
 pub struct LineAsked {
     pub(crate) hello: SessionVncHello,
     pub(crate) let_in: oneshot::Sender<()>,
+}
+
+/// The status of a provider that carries no more ([`CLOSED_FULL`]).
+const FULL: u16 = 429;
+
+/// Why a provider's end was not opened, for the hub's log, and whether it is
+/// that it carries no more.
+#[derive(Debug, PartialEq)]
+struct NotDialled {
+    full: bool,
+    why: String,
+}
+
+impl From<String> for NotDialled {
+    fn from(why: String) -> NotDialled {
+        NotDialled { full: false, why }
+    }
+}
+
+impl From<&str> for NotDialled {
+    fn from(why: &str) -> NotDialled {
+        why.to_owned().into()
+    }
 }
 
 /// Why one is not opened: an HTTP status, and a word on it.
@@ -248,8 +276,11 @@ impl Vnc {
             let key = head.header("sec-websocket-key").filter(|_| head.method == "GET" && head.is_upgrade() && head.header("sec-websocket-version") == Some("13"));
             let key = key.ok_or(refuse(426, "a screen's VNC is a WebSocket"))?.to_owned();
             // Known by its ticket: never put out for one that is not.
-            let opened = self.open(&session, ticket_in(&head).unwrap_or_default(), || place.is_none_or(crate::knocks::Place::let_in)).await?;
-            Ok((key, opened))
+            match self.open(&session, ticket_in(&head).unwrap_or_default(), || place.is_none_or(crate::knocks::Place::let_in)).await {
+                Ok(opened) => Ok((key, Ok(opened))),
+                Err((FULL, why)) => Ok((key, Err(why))),
+                Err(refused) => Err(refused),
+            }
         };
         let (key, opened) = match opened.await {
             Ok(opened) => opened,
@@ -260,13 +291,22 @@ impl Vnc {
             return;
         }
         let config = WebSocketConfig { max_message_size: Some(FROM_PERSON_MOST), max_frame_size: Some(FROM_PERSON_MOST), ..Default::default() };
-        let (to_person, from_person) = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await.split();
+        let mut person = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(why) => {
+                let full = CloseFrame { code: CloseCode::from(CLOSED_FULL), reason: why.into() };
+                let _ = tokio::time::timeout(CLOSE_WITHIN, person.close(Some(full))).await;
+                return;
+            }
+        };
+        let (to_person, from_person) = person.split();
         relay(to_person, from_person, Some(SILENT_MOST), opened).await;
     }
 
     /// Carries a screen's VNC on an end-to-end stream's line in memory, as its
     /// first message asked. Refused, the line is closed with 4000 and the
-    /// status it would have had on a WebSocket of its own (4403, 4409).
+    /// status it would have had on a WebSocket of its own (4403, 4409, 4429).
     pub async fn serve_line(self: Arc<Self>, line: DirectLine, asked: LineAsked, held: Option<Box<dyn pill_sync::Held>>) {
         let LineAsked { hello, let_in } = asked;
         let (say, hear) = line.split();
@@ -329,9 +369,9 @@ impl Vnc {
             };
             let screen = tokio::select! {
                 () = seat.over() => return Err(refuse(409, "that screen is no longer running")),
-                dialled = dialled => dialled.map_err(|why| {
+                dialled = dialled => dialled.map_err(|NotDialled { full, why }| {
                     eprintln!("pill-hub: a screen's VNC was not opened: {}", pill_proto::session_error(&why));
-                    refuse(502, "the provider did not open the screen's VNC")
+                    if full { refuse(FULL, "the provider carries no more screens now") } else { refuse(502, "the provider did not open the screen's VNC") }
                 })?,
             };
             Ok((seat, screen, room))
@@ -356,7 +396,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Line for T {}
 /// `loopback`: this machine too, tests alone). `at` is wiped as this ends;
 /// the handshake's own copy of the key is let go of with its request, and no
 /// error holds a word of either.
-async fn dial(at: ScreenVnc, loopback: bool) -> Result<Upstream, String> {
+async fn dial(at: ScreenVnc, loopback: bool) -> Result<Upstream, NotDialled> {
     let uri: hyper::Uri = at.url.parse().map_err(|_| "the provider's address of the screen's VNC cannot be read".to_owned())?;
     let secure = uri.scheme_str() == Some("wss");
     let host = uri.host().ok_or("the provider's address of the screen's VNC names no host")?.trim_start_matches('[').trim_end_matches(']').to_owned();
@@ -404,8 +444,11 @@ async fn dial(at: ScreenVnc, loopback: bool) -> Result<Upstream, String> {
         Ok((socket, _)) => Ok(socket),
         // Its status alone: never a body or a header, which may say back
         // what it was sent.
-        Err(tokio_tungstenite::tungstenite::Error::Http(answer)) => Err(format!("{host} refused the screen's VNC (HTTP {})", answer.status().as_u16())),
-        Err(_) => Err(format!("{host} did not open the screen's VNC")),
+        Err(tokio_tungstenite::tungstenite::Error::Http(answer)) => {
+            let status = answer.status().as_u16();
+            Err(NotDialled { full: status == FULL, why: format!("{host} refused the screen's VNC (HTTP {status})") })
+        }
+        Err(_) => Err(format!("{host} did not open the screen's VNC").into()),
     }
 }
 
