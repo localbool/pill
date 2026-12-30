@@ -119,6 +119,13 @@ test("lint: every stock View needs kit 2 and passes under either kit", () => {
   }
 });
 
+test("lint: the page the guide starts an agent from passes, and needs kit 3", () => {
+  const hub = readFileSync(resolve(HERE, "../../../crates/hub/src/sidebar_pages.rs"), "utf8");
+  const html = /pub const GUIDE_SKELETON: &str = r#"([^]*?)"#;/.exec(hub)[1];
+  assert.deepEqual(lintPage(html), []);
+  assert.equal(kitNeeded(html), 3);
+});
+
 test("lint: undeclared-port holds a literal slot to a slot's syntax, and to the declared slots when given", () => {
   const ports = (html, declaredSlots) => lintPage(html, declaredSlots ? { declaredSlots } : {}).filter((x) => x.rule === "undeclared-port").map((x) => x.excerpt);
   const page = (call) => `<main class="u-page"><h2>A</h2></main><script>pill.ready(); ${call}</script>`;

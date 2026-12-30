@@ -3205,6 +3205,14 @@ mod tests {
         }
     }
 
+    /// The Pull requests View, whole, as its own test in the app lints it
+    /// (`pull-requests-view.test.mjs`).
+    #[test]
+    fn sidebar_page_pull_requests_view_passes() {
+        let linted = check_with_slots(include_str!("../../../client/app/demo/views/pull-requests/index.html"), None, 3);
+        assert_eq!(linted, Linted::default());
+    }
+
     /// The fixtures the app's linter reads too
     /// (`client/app/test/fixtures/sidebar-pages-lint.json`): the same rule
     /// ids in the same order, each Kit 2 case found under its rule at
