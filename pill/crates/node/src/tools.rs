@@ -1573,8 +1573,9 @@ pub(crate) enum CallKind {
 /// `files_save_from_node`, `wiki_asset_save`) writes a file there: told it
 /// may have landed. So does a file sent to a machine
 /// (`files_send_to_node`). `deliverable_commit` is the hub's own tool, no command
-/// of the record's: a retry may make a second deliverable.
-const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit"];
+/// of the record's: a retry may make a second deliverable. Nor is
+/// `media_render_update`, which may register a render's output.
+const MAY_RUN: &[&str] = &["consult_model", "render_image", "branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "deliverable_save", "attachment_save", "files_save_from_node", "wiki_asset_save", SEND_TO_NODE, "deliverable_commit", "media_render_update"];
 
 /// The record's reads and commands by the tool names the hub offers them
 /// under (`board.read` as `board_read`): reads that write anything
@@ -2092,6 +2093,9 @@ fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: Call
         ("deliverable_commit", CallKind::MayRun) => format!(
             "the hub did not answer within {seconds} seconds {stalled}: the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate"
         ),
+        ("media_render_update", CallKind::MayRun) => {
+            format!("the hub did not answer within {seconds} seconds {stalled}: the update may still have been made and its output registered. Check with `media_render_status` before retrying")
+        }
         // Through `tool_run` the hub reads a key only inside `args`.
         (_, CallKind::Command) if attempt.via_tool_run => format!(
             "the hub did not answer within {seconds} seconds {stalled}: the change may still be made. Check before retrying (a new idempotency_key will not deduplicate against this unkeyed attempt; pass the same idempotency_key inside `args` from the first attempt when retries must be once-only)"
@@ -3198,6 +3202,8 @@ mod tests {
             ("ask_update", json!({ "ask": "ask_1", "reason": "r", "blocks": [media("sha256:00")], "replace_parts": [] }), false),
             ("deliverable_commit_revision", json!({}), true),
             ("deliverable_patch", json!({ "deliverable": "del_1" }), true),
+            ("media_render_update", json!({ "render": "rnd_1", "state": "succeeded", "output_file_path": "/w/clips.zip" }), true),
+            ("media_render_update", json!({ "render": "rnd_1", "state": "running", "output_file_path": null }), false),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "file", "path": "icon.svg" } }), true),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": "{\"kind\":\"file\",\"path\":\"icon.svg\"}" }), true),
             ("sidebar_page_update_meta", json!({ "page": "pag_1", "custom_icon": { "kind": "brand", "brand": "x" } }), false),
@@ -3248,12 +3254,12 @@ mod tests {
 
     /// A late upload that went out is told where to look for what it made,
     /// on every surface; one that never left is safe to retry, and a keyed
-    /// command safe to retry with its key. `deliverable_commit` takes no
-    /// key: one given promises nothing.
+    /// command safe to retry with its key. `deliverable_commit` and
+    /// `media_render_update` take no key: one given promises nothing.
     #[test]
     fn a_late_upload_from_the_folder_says_where_to_look_for_it() {
         let spec = |name: &str| ToolSpec { name: name.into(), ..ToolSpec::default() };
-        let full = ["wiki_asset_upload", "deliverable_register", "deliverable_commit", "deliverable_commit_revision", TOOL_RUN].map(spec);
+        let full = ["wiki_asset_upload", "deliverable_register", "deliverable_commit", "deliverable_commit_revision", "media_render_update", TOOL_RUN].map(spec);
         let tiered = [spec(TOOL_RUN)];
         let head = "the hub did not answer within 630 seconds (phase=hub_unresponsive, node_waiting=1): ";
         for (tool, kind, hint) in [
@@ -3265,6 +3271,7 @@ mod tests {
                 CallKind::MayRun,
                 "the commit may still have succeeded. Check with `deliverables_list` (with `include_working_assets` for a working asset) (or `deliverables_revisions` for an existing deliverable) before retrying to avoid creating a duplicate",
             ),
+            ("media_render_update", CallKind::MayRun, "the update may still have been made and its output registered. Check with `media_render_status` before retrying"),
         ] {
             let through = json!({ "name": tool, "args": {} });
             for tools in [&full[..], &tiered[..]] {

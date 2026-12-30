@@ -17,9 +17,10 @@ use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::integrations_exec::{
     IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
-use pill_proto::wire::{FilePiece, HubFrame, NodeFrame};
+use pill_proto::wire::{FilePiece, HubFrame, NodeFrame, ReadFile};
 use pill_proto::{Actor, Applied, Deliverable, DeliverableId, DeliverableRole, IdGen, MemberId, Output, Thread, ThreadId};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 struct World {
     _scratch: Scratch,
@@ -65,6 +66,28 @@ impl World {
         self.hub.record.read(move |store| store.find::<Deliverable>(id.as_str())).await.unwrap().expect("the deliverable")
     }
 
+    /// The deliverable's head streamed to the member's app, whole: the file
+    /// the hub kept for it (of a world that hears clients, [`heard`]).
+    async fn streamed(&self, id: &DeliverableId) -> Vec<u8> {
+        let mut app = Client::connect(&self.hub.config.socket, json!({ "kind": "member", "member": self.member_id(), "key": self.hub.keys.local_key() }));
+        let ticket = app.get("read", json!({ "name": "files.stream_ticket", "args": { "target": { "kind": "deliverable_revision", "deliverable": id } } }));
+        let mut stream = tokio::net::TcpStream::connect(self.hub.clients.as_ref().unwrap().address()).await.unwrap();
+        stream.write_all(format!("GET {} HTTP/1.1\r\nhost: hub\r\nconnection: close\r\n\r\n", ticket["url_path"].as_str().unwrap()).as_bytes()).await.unwrap();
+        let mut all = Vec::new();
+        tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut all)).await.expect("streamed in time").unwrap();
+        let end = all.windows(4).position(|w| w == b"\r\n\r\n").expect("a head");
+        let head = String::from_utf8_lossy(&all[..end]).into_owned();
+        assert_eq!(head.split(' ').nth(1), Some("200"), "{head}");
+        all.split_off(end + 4)
+    }
+
+    fn member_id(&self) -> MemberId {
+        match &self.member {
+            Actor::Member { member } => member.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn listed(&self, actor: &Actor, args: Value) -> Vec<String> {
         let actor = actor.clone();
         let read = self.hub.record.read(move |store| Ok(store.deliverables_read(&actor, "deliverables.list", args).unwrap())).await.unwrap();
@@ -104,6 +127,11 @@ impl World {
 /// A hub told nothing, which offers renders as every one does.
 async fn world(name: &str) -> World {
     world_as(name, |_| {}).await
+}
+
+/// A hub that hears clients, so what it kept can be streamed back.
+async fn heard(name: &str) -> World {
+    world_as(name, |config| config.clients = Some("127.0.0.1:0".into())).await
 }
 
 /// A hub told what `told` says over the defaults, which are a Stable hub's.
@@ -863,34 +891,46 @@ fn rendered(from: u64, to: u64) -> Vec<u8> {
     (from..to).map(|n| ((n as u32).wrapping_mul(2_654_435_761) >> 13) as u8).collect()
 }
 
+/// What a node answers `order` with for a file of `size` ([`rendered`]).
+fn piece_of(order: &ReadFile, size: Option<u64>) -> NodeFrame {
+    let mut piece = FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, ..FilePiece::default() };
+    match size {
+        Some(size) => {
+            let to = (order.offset + order.length.unwrap_or(MIB)).min(size);
+            let bytes = rendered(order.offset.min(to), to);
+            (piece.size, piece.length) = (size, bytes.len() as u64);
+            piece.base64 = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+        }
+        None => piece.error = Some("no such file".into()),
+    }
+    NodeFrame::FilePiece(piece)
+}
+
 /// A thread that works in `/w` on a machine which reads out `files` there
 /// (each a path and its size, [`rendered`]), a piece at a time as a node
 /// does, and has no other.
 async fn on_a_machine_with(w: &mut World, files: &'static [(&'static str, u64)]) -> ThreadId {
+    on_a_machine(w, |mut suite| async move {
+        while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
+            let HubFrame::ReadFile(order) = frame else { continue };
+            let size = files.iter().find(|(path, _)| *path == order.path).map(|(_, size)| *size);
+            suite.send(&piece_of(&order, size)).await;
+        }
+    })
+    .await
+}
+
+/// A thread that works in `/w` on a machine which `serve` answers for.
+async fn on_a_machine<F: std::future::Future<Output = ()> + Send + 'static>(w: &mut World, serve: impl FnOnce(StandIn) -> F) -> ThreadId {
     let member = w.member.clone();
     let (id, key): (pill_proto::NodeId, _) = (IdGen::new().id(9), "the-key-of-the-suite");
     w.done(&member, "node.pair", json!({ "id": id, "name": "the suite", "public_key": pill_hub::keys::digest(key) })).await;
-    let mut suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), key, None, false, &["durable_steer"]).await {
+    let suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), key, None, false, &["durable_steer"]).await {
         Greeted::Welcomed(stand, _) => stand,
         Greeted::Refused(why) => panic!("not welcomed: {why}"),
     };
     said_connected(&w.hub, &id).await;
-    tokio::spawn(async move {
-        while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
-            let HubFrame::ReadFile(order) = frame else { continue };
-            let mut piece = FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, ..FilePiece::default() };
-            match files.iter().find(|(path, _)| *path == order.path) {
-                Some((_, size)) => {
-                    let to = (order.offset + order.length.unwrap_or(MIB)).min(*size);
-                    let bytes = rendered(order.offset.min(to), to);
-                    (piece.size, piece.length) = (*size, bytes.len() as u64);
-                    piece.base64 = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
-                }
-                None => piece.error = Some("no such file".into()),
-            }
-            suite.send(&NodeFrame::FilePiece(piece)).await;
-        }
-    });
+    tokio::spawn(serve(suite));
     let places: Vec<pill_proto::Place> = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
     let place = places.into_iter().find(|place| place.node.as_ref() == Some(&id)).expect("the suite's place").id;
     let project = w.studio.clone();
@@ -916,7 +956,7 @@ async fn batch_of_clips(w: &mut World, thread: &ThreadId) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn media_render_registers_an_output_file_up_to_64_mib() {
     const { assert!(pill_hub::deliverables::COMMIT_BYTES_MOST as u64 == 64 * MIB) };
-    let mut w = world("niw7-large-output").await;
+    let mut w = heard("niw7-large-output").await;
     let thread = on_a_machine_with(&mut w, &[("/w/clips.zip", 18 * MIB + 7), ("/w/clip-2.mp4", MIB + 1), ("/w/huge.zip", 64 * MIB + 1)]).await;
 
     let id = batch_of_clips(&mut w, &thread).await;
@@ -929,6 +969,7 @@ async fn media_render_registers_an_output_file_up_to_64_mib() {
     let revision = w.hub.record.read(move |store| store.find::<pill_proto::DeliverableRevision>(head.as_str())).await.unwrap().expect("the revision");
     let clips = rendered(0, 18 * MIB + 7);
     assert_eq!((revision.sha256, revision.byte_size), (pill_proto::sha256_hex(&clips), clips.len() as u64), "to the byte");
+    assert!(w.streamed(&bundle).await == clips, "and the file kept for it is those bytes, every piece in its place");
 
     // Another of the batch, as the tool says to.
     let clip = json!({ "name": "Clip 2.mp4", "media_type": "video/mp4", "file_path": "/w/clip-2.mp4", "render_job_id": id, "summary": "Clip 2 of 4" });
@@ -962,5 +1003,107 @@ async fn media_render_an_output_registered_on_a_later_try_clears_why_it_was_not(
     for render in [&done["render"], &card] {
         assert_eq!(render["state"], "succeeded", "{render}");
         assert!(render["deliverable_id"].is_string() && render.get("error").is_none(), "{render}");
+    }
+
+    // What the thread says of the batch itself, told with the try that
+    // registers, stays beside its output.
+    let id = batch_of_clips(&mut w, &thread).await;
+    let refused = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/missing.zip" })).await.unwrap();
+    assert!(refused["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ")), "{refused}");
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/clips.zip", "error": "clip 3 failed" })).await.unwrap();
+    let card = render_read(&w, &id).await;
+    for render in [&done["render"], &card] {
+        assert!(render["deliverable_id"].is_string() && render["error"] == "clip 3 failed", "{render}");
+    }
+}
+
+/// A try whose file was registered and whose first revision was refused,
+/// then another with a different file: the second is a deliverable of its
+/// own holding its own bytes, never the first's file under its hash.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_another_file_after_a_refused_commit_is_kept_as_its_own() {
+    let mut w = heard("niw7-output-other-file").await;
+    let thread = on_a_machine_with(&mut w, &[("/w/first.zip", MIB + 3), ("/w/second.zip", MIB + 9)]).await;
+    let id = batch_of_clips(&mut w, &thread).await;
+    let (first, second) = (rendered(0, MIB + 3), rendered(0, MIB + 9));
+
+    // The first try as it was left: its file registered, under the id that
+    // try has (and the render's own, all it once had), then archived, so its
+    // revision is refused.
+    let member = w.member.clone();
+    let stores = pill_hub::attachments::Stores::under(&w.hub.config.data);
+    let kept = pill_hub::attachments::keep_upload(&stores, &first, Some("Clips.zip"), Some("application/zip"), 1_900_000_000_000).unwrap().id;
+    let args = json!({ "project": w.studio, "name": "Clips.zip", "media_type": "application/zip", "source": { "kind": "artifact", "attachment": kept }, "render_job_id": id });
+    let mut left: Option<DeliverableId> = None;
+    for call in [format!("render-{id}"), format!("render-{id}-{}", pill_proto::sha256_hex(&first))] {
+        let made = Box::pin(w.hub.way.send(member.clone(), Some(format!("deliverable-register:{thread}:{call}")), "deliverable.register", args.clone(), Vec::new())).await.unwrap();
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = made.output else { panic!("{made:?}") };
+        assert!(left.as_ref().is_none_or(|left| *left == deliverable), "one deliverable, whichever id finds it");
+        left = Some(deliverable);
+    }
+    let left = left.unwrap();
+    w.done(&member, "deliverable.archive", json!({ "deliverable": left })).await;
+
+    // The same file again is that same try: its registration found, its
+    // revision refused.
+    let refused = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/first.zip" })).await.unwrap();
+    assert!(refused["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ") && why.contains("archived")), "{refused}");
+    assert!(refused["render"].get("deliverable_id").is_none(), "{refused}");
+
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/second.zip" })).await.unwrap();
+    assert!(done["render"].get("error").is_none(), "{done}");
+    let made: DeliverableId = serde_json::from_value(done["render"]["deliverable_id"].clone()).unwrap_or_else(|_| panic!("registered: {done}"));
+    assert_ne!(made, left, "a deliverable of its own");
+    assert!(w.streamed(&made).await == second, "the second file's bytes, not the first's");
+    let (left, made) = (w.deliverable(&left).await, w.deliverable(&made).await);
+    assert_ne!(made.source, left.source, "a kept file of its own");
+    assert_eq!((left.revision_count, made.revision_count, made.render_job_id.as_deref()), (0, 1, Some(id.as_str())));
+}
+
+/// A few commits at once read a file whole; one more asks its machine for
+/// nothing until one of them is done, and then every one lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_commits_of_files_are_read_a_few_at_a_time() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const MOST: usize = pill_hub::deliverables::COMMIT_FILES_MOST;
+    let mut w = world("niw7-commit-files").await;
+    let open = Arc::new(AtomicBool::new(false));
+    let (told, mut asked) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Answers nothing until `open`, and says what it was asked for.
+    let gate = open.clone();
+    let thread = on_a_machine(&mut w, |mut suite| async move {
+        let mut held = Vec::new();
+        while !told.is_closed() {
+            if let Ok(HubFrame::ReadFile(order)) = suite.next(Duration::from_millis(50)).await {
+                let _ = told.send(order.path.clone());
+                held.push(order);
+            }
+            if gate.load(Ordering::SeqCst) {
+                for order in held.drain(..) {
+                    suite.send(&piece_of(&order, Some(1_000))).await;
+                }
+            }
+        }
+    })
+    .await;
+
+    let commits: Vec<_> = (0..MOST + 2)
+        .map(|n| {
+            let (tools, thread) = (w.hub.tools.clone(), thread.clone());
+            let args = json!({ "name": format!("Clip {n}.mp4"), "media_type": "video/mp4", "file_path": format!("/w/clip-{n}.mp4"), "summary": "A clip" });
+            tokio::spawn(async move { Box::pin(tools.call_as_thread(&thread, &format!("commit-{n}"), "deliverable_commit", args)).await })
+        })
+        .collect();
+    let mut reading = std::collections::BTreeSet::new();
+    while reading.len() < MOST {
+        reading.insert(tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("a commit reads its file").unwrap());
+    }
+    let more = tokio::time::timeout(Duration::from_millis(750), asked.recv()).await;
+    assert!(more.is_err(), "one more is read while {MOST} are: {more:?} beside {reading:?}");
+
+    open.store(true, Ordering::SeqCst);
+    for commit in commits {
+        let (answer, error) = tokio::time::timeout(Duration::from_secs(30), commit).await.expect("every commit is let in").unwrap();
+        assert!(error.is_none() && answer.contains("\"committed\""), "{error:?} {answer}");
     }
 }

@@ -160,6 +160,12 @@ pub const ANSWER_BYTES_MOST: usize = 32 * 1024;
 /// ([`crate::tools::MAX_TOOL_RESULT_FRAME_BYTES`]) for the rest of the
 /// answer. A larger one is told of without its bytes (`image_omitted`).
 pub const INLINE_IMAGE_BYTES_MOST: usize = (crate::tools::MAX_TOOL_RESULT_FRAME_BYTES - 256 * 1024) / 4 * 3;
+/// The most commits at once that hold a file read from its `file_path`
+/// whole in the hub's memory (up to [`COMMIT_BYTES_MOST`] each), from
+/// before it is read until its commit is done: one more waits, reading
+/// nothing. Permits of their own, so commits and saves
+/// ([`crate::file_save::WHOLE_SAVES_MOST`]) never wait on each other.
+pub const COMMIT_FILES_MOST: usize = 4;
 /// The field of an answer a picture's bytes go in, as every picture tool's
 /// (`crate::tools::IMAGE_RESULT_TOOLS`): held to no text's or answer's size.
 const PICTURE_FIELD: &str = "bytes_b64";
@@ -2697,7 +2703,8 @@ pub fn line_diff(before: &str, after: &str, most: usize) -> Value {
 /// ([`tokio::task::spawn_blocking`]), at most [`HEAVY_MOST`] at once, so a
 /// large package never holds up the runtime the record and nodes answer on;
 /// and the permits for saves that hold a file whole
-/// ([`crate::file_save::WholeSaves`]).
+/// ([`crate::file_save::WholeSaves`]), with as many again of their own for
+/// commits that do ([`COMMIT_FILES_MOST`]).
 pub struct Deliverables {
     bytes: RwLock<Arc<dyn DeliverableByteSource>>,
     leases: RwLock<Arc<dyn ActiveEditLeaseLookup>>,
@@ -2708,6 +2715,9 @@ pub struct Deliverables {
     /// [`crate::file_save::WHOLE_SAVES_MOST`] at once, each up to
     /// [`BYTES_MOST`].
     whole_saves: crate::file_save::WholeSaves,
+    /// `deliverable_commit`s (and renders' outputs) holding the file they
+    /// read whole: at most [`COMMIT_FILES_MOST`] at once.
+    commit_files: crate::file_save::WholeSaves,
     /// Deliverables given a committed revision, checked against the wiki's
     /// watched paths ([`crate::stale_work::WatchPathTrigger`]); shared with
     /// the hub's file saves (`Files::share_watch_paths`).
@@ -2785,6 +2795,7 @@ impl Deliverables {
             leases: RwLock::new(leases),
             heavy: Arc::new(tokio::sync::Semaphore::new(HEAVY_MOST)),
             whole_saves: crate::file_save::WholeSaves::new(crate::file_save::WHOLE_SAVES_MOST),
+            commit_files: crate::file_save::WholeSaves::new(COMMIT_FILES_MOST),
             watch_paths: crate::stale_work::WatchPathTrigger::new(),
         })
     }
@@ -2848,7 +2859,7 @@ impl Deliverables {
                 Err(err) => Err(err),
             },
             COMMIT => match parse::<CommitArgs>(tool, args) {
-                Ok(asked) => Box::pin(self.commit(way, thread, call, asked)).await,
+                Ok(asked) => Box::pin(self.commit(way, thread, call, false, asked)).await,
                 Err(err) => Err(err),
             },
             SAVE => match parse::<SaveArgs>(tool, args) {
@@ -2869,9 +2880,14 @@ impl Deliverables {
     /// A media render's output committed as a new deliverable of `thread`
     /// (NI-W7), as `deliverable_commit` with `args` would: held to what the
     /// thread may register, read and write. The answer, or why not.
+    ///
+    /// `call` names the render, told again with each try: a try is the same
+    /// one only with the same bytes. Another file, told after a first one
+    /// was registered and its revision refused, is a deliverable of its own,
+    /// never the first's file under the second's hash.
     pub async fn commit_render_output(&self, way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
         let asked = parse::<CommitArgs>(COMMIT, args).map_err(|err| err.to_json().to_string())?;
-        Box::pin(self.commit(way, thread, call, asked)).await.map_err(|err| err.to_json().to_string())
+        Box::pin(self.commit(way, thread, call, true, asked)).await.map_err(|err| err.to_json().to_string())
     }
 
     /// The deliverable, read as the thread: one it may not see is not
@@ -3940,7 +3956,9 @@ impl Deliverables {
     /// `deliverable_commit`: a revision committed (or proposed) from the
     /// bytes the thread sends or names, to a deliverable it may see and
     /// write, or to a new one it registers as a kept file of its project.
-    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, mut asked: CommitArgs) -> Result<Value, ToolError> {
+    /// `by_content`: a new one's `call` is told again with other bytes
+    /// ([`Self::commit_render_output`]), so its commands' ids say which.
+    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, mut asked: CommitArgs) -> Result<Value, ToolError> {
         let record = &way.record;
         // A thread that only reads commits nothing, nor does a contact's.
         if thread_only_reads(record, thread).await? {
@@ -4030,17 +4048,21 @@ impl Deliverables {
                 CommitTarget::Existing { deliverable: Box::new(deliverable), parents }
             }
         };
-        let bytes = match content {
-            CommitContent::Text(text) => commit_text(text)?,
-            CommitContent::Base64(base64) => commit_base64(&base64)?,
-            CommitContent::File(path) => commit_file(way, thread, &path).await?,
+        // Its permit is held until the commit is done, however it ends.
+        let (bytes, _held) = match content {
+            CommitContent::Text(text) => (commit_text(text)?, None),
+            CommitContent::Base64(base64) => (commit_base64(&base64)?, None),
+            CommitContent::File(path) => {
+                let held = self.commit_files.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
+                (commit_file(way, thread, &path).await?, Some(held))
+            }
         };
         // A revision holds at least one byte, whatever it lands on.
         if bytes.is_empty() {
             return Err(ToolError::new("invalid_arguments", "the content is empty: a revision holds at least one byte"));
         }
         match target {
-            CommitTarget::New { name, media_type, project, outcome, role } => Box::pin(self.commit_new(way, thread, call, name, media_type, project, outcome, role, state, summary, bytes)).await,
+            CommitTarget::New { name, media_type, project, outcome, role } => Box::pin(self.commit_new(way, thread, call, by_content, name, media_type, project, outcome, role, state, summary, bytes)).await,
             CommitTarget::Existing { deliverable, parents } => Box::pin(self.commit_to(way, thread, call, *deliverable, state, parents, summary, bytes)).await,
         }
     }
@@ -4053,11 +4075,12 @@ impl Deliverables {
     /// the kept bytes go; a first revision refused leaves the deliverable
     /// registered, with none yet, and says so.
     #[allow(clippy::too_many_arguments)]
-    async fn commit_new(&self, way: &WayIn, thread: &ThreadId, call: &str, name: String, media_type: String, project: Option<pill_proto::ProjectId>, outcome: Option<pill_proto::OutcomeId>, role: NewRole, state: RevisionState, summary: String, bytes: Vec<u8>) -> Result<Value, ToolError> {
+    async fn commit_new(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, name: String, media_type: String, project: Option<pill_proto::ProjectId>, outcome: Option<pill_proto::OutcomeId>, role: NewRole, state: RevisionState, summary: String, bytes: Vec<u8>) -> Result<Value, ToolError> {
         let actor = Actor::Thread { thread: thread.clone() };
         // Kept in no project yet: carried into the one the record places
         // it in, never one the thread only named.
         let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let call: Cow<'_, str> = if by_content { format!("{call}-{sha256}").into() } else { call.into() };
         let kept = keep_new_owned(way, bytes, &name, &media_type, None).await.map_err(bytes_error)?;
         let mut args = json!({ "name": name, "media_type": media_type, "source": { "kind": "artifact", "attachment": kept } });
         if let Some(project) = &project {
@@ -4075,7 +4098,7 @@ impl Deliverables {
         if let Some(render) = &role.render_job_id {
             args["render_job_id"] = json!(render);
         }
-        let register_id = command_id(thread, call, "register");
+        let register_id = command_id(thread, &call, "register");
         let registered = match Box::pin(way.send(actor.clone(), Some(register_id.clone()), "deliverable.register", args, Vec::new())).await {
             Ok(applied) => applied.output,
             // The call sent again: the deliverable it registered the first
@@ -4120,7 +4143,7 @@ impl Deliverables {
             "summary": summary,
             "external_version": sha256,
         });
-        let commit_id = command_id(thread, call, "commit");
+        let commit_id = command_id(thread, &call, "commit");
         let output = match Box::pin(way.send(actor, Some(commit_id.clone()), "deliverable.commit_revision", args, Vec::new())).await {
             Ok(applied) => applied.output,
             Err(refused) => match replayed(&way.record, &refused, &commit_id).await {
@@ -6653,6 +6676,27 @@ mod tests {
         for (bytes, encoding) in marked.into_iter().zip(["utf-16le", "utf-16be"]) {
             assert_eq!(engine.read_text(bytes.to_vec()).await.unwrap(), Some(("hi".to_owned(), encoding)));
         }
+    }
+
+    /// Commits that read a file whole have a few permits of their own: one
+    /// more waits until one is given back, and neither they nor saves ever
+    /// wait on the other's.
+    #[tokio::test]
+    async fn commits_of_a_file_wait_for_a_permit_of_their_own() {
+        use futures_util::FutureExt;
+        let engine = Deliverables::new(MemoryByteSource::new(), MemoryLeases::new());
+        let mut commits = Vec::new();
+        for n in 0..COMMIT_FILES_MOST {
+            commits.push(engine.commit_files.permit().now_or_never().unwrap_or_else(|| panic!("commit {n} waits")).unwrap());
+        }
+        let mut one_more = Box::pin(engine.commit_files.permit());
+        assert!((&mut one_more).now_or_never().is_none(), "one more is let in");
+        let mut saves = Vec::new();
+        for n in 0..crate::file_save::WHOLE_SAVES_MOST {
+            saves.push(engine.whole_save().now_or_never().unwrap_or_else(|| panic!("save {n} waits on commits")).unwrap());
+        }
+        commits.pop();
+        assert!(one_more.now_or_never().is_some(), "let in once one is given back, every save's held");
     }
 
     #[test]

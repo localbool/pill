@@ -909,8 +909,10 @@ async fn register_output(way: &WayIn, job: &MediaRenderJob, mut commit: Value) -
     }
     commit["render_job_id"] = json!(job.id);
     let Some(deliverables) = way.deliverables.get().cloned() else {
-        return note_error(way, job, "Output not registered · hub starting");
+        return note_error(way, job, &format!("{NOT_REGISTERED} · hub starting"));
     };
+    // One id for the render: `commit_render_output` adds what the file
+    // holds, so another file told of later is never taken for this one.
     let call = format!("render-{}", job.id);
     match deliverables.commit_render_output(way, &thread, &call, commit).await {
         Ok(answer) => {
@@ -919,19 +921,43 @@ async fn register_output(way: &WayIn, job: &MediaRenderJob, mut commit: Value) -
             let now = way.clock.now();
             way.media_renders
                 .change(&job.id, |job| {
-                    job.deliverable_id = id.clone();
-                    // Registered now: why an earlier try was not is over.
-                    job.error = None;
-                    if name.is_some() {
-                        job.deliverable_name = name.clone();
-                    }
-                    job.updated_at = now;
+                    registered(job, id.clone(), name.clone(), now);
                     Ok(())
                 })
                 .unwrap_or_else(|_| job.clone())
         }
-        Err(why) => note_error(way, job, &format!("Output not registered · {}", short_why(&why))),
+        Err(why) => note_error(way, job, &format!("{NOT_REGISTERED} · {}", short_why(&why))),
     }
+}
+
+/// How why a render's output was not registered starts, on its card: the
+/// hub's own words, told from an error its thread gave.
+const NOT_REGISTERED: &str = "Output not registered";
+
+/// `job`'s output registered as `id`. Why an earlier try was not is over;
+/// an error its thread gave (a batch's "clip 3 failed") stays. One another
+/// try registered meanwhile keeps the deliverable it has.
+fn registered(job: &mut MediaRenderJob, id: Option<DeliverableId>, name: Option<String>, now: i64) {
+    if job.error.as_deref().is_some_and(|error| error.starts_with(NOT_REGISTERED)) {
+        job.error = None;
+    }
+    if job.deliverable_id.is_none() {
+        job.deliverable_id = id;
+        if name.is_some() {
+            job.deliverable_name = name;
+        }
+    }
+    job.updated_at = now;
+}
+
+/// Why `job`'s output was not registered, unless another try (a quicker
+/// one, told later) registered it meanwhile.
+fn not_registered(job: &mut MediaRenderJob, error: &str, now: i64) {
+    if job.deliverable_id.is_some() {
+        return;
+    }
+    job.error = Some(mr::render_error(error));
+    job.updated_at = now;
 }
 
 fn short_why(why: &str) -> String {
@@ -943,8 +969,7 @@ fn note_error(way: &WayIn, job: &MediaRenderJob, error: &str) -> MediaRenderJob 
     let now = way.clock.now();
     way.media_renders
         .change(&job.id, |job| {
-            job.error = Some(mr::render_error(error));
-            job.updated_at = now;
+            not_registered(job, error, now);
             Ok(())
         })
         .unwrap_or_else(|_| job.clone())
@@ -1318,7 +1343,7 @@ async fn run(way: Arc<WayIn>, job: MediaRenderJob, plan: RunPlan, cancel: Arc<to
         // never guessed from what the program printed.
         match plan.output_file_path.clone() {
             Some(path) => job = Box::pin(register_output(&way, &job, json!({ "summary": format!("Rendered: {}", job.label), "file_path": path }))).await,
-            None => job = note_error(&way, &job, "Output not registered · no output file named"),
+            None => job = note_error(&way, &job, &format!("{NOT_REGISTERED} · no output file named")),
         }
     }
     let text = match printed.filter(|_| job.state == MediaRenderState::Succeeded) {
@@ -1846,6 +1871,35 @@ mod tests {
             (j.provider, j.operation) = (MediaProvider::Elevenlabs, operation.to_owned());
             assert_eq!((default_media_type(j.provider, &j.operation), default_name(&j).as_str()), (media_type, name), "{operation}");
         }
+    }
+
+    /// Registered, a render says no more why an earlier try was not, and
+    /// still says what its thread told of it.
+    #[test]
+    fn media_render_registered_clears_only_why_it_was_not() {
+        let id: DeliverableId = "del_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+        for (before, after) in [(None, None), (Some("Output not registered · hub starting"), None), (Some("clip 3 failed"), Some("clip 3 failed"))] {
+            let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
+            j.error = before.map(str::to_owned);
+            registered(&mut j, Some(id.clone()), Some("Clips.zip".into()), 7);
+            assert_eq!((j.error.as_deref(), j.deliverable_id.as_ref(), j.deliverable_name.as_deref(), j.updated_at), (after, Some(&id), Some("Clips.zip"), 7), "{before:?}");
+        }
+    }
+
+    /// Two tries at once: the one that registers stands, whatever a slower
+    /// one comes to after it.
+    #[test]
+    fn media_render_a_slower_try_never_unsays_a_registered_output() {
+        let (first, late): (DeliverableId, DeliverableId) = ("del_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(), "del_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap());
+        let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
+        not_registered(&mut j, "Output not registered · no such file", 2);
+        assert_eq!((j.error.as_deref(), j.updated_at), (Some("Output not registered · no such file"), 2));
+        registered(&mut j, Some(first.clone()), Some("Clips.zip".into()), 3);
+        let done = j.clone();
+        not_registered(&mut j, "Output not registered · timed out", 4);
+        assert_eq!(j, done, "a slower try that failed changes nothing");
+        registered(&mut j, Some(late), Some("Other.zip".into()), 5);
+        assert_eq!((j.deliverable_id.as_ref(), j.deliverable_name.as_deref(), j.error.as_deref()), (Some(&first), Some("Clips.zip"), None), "nor does one that registered another file");
     }
 
     #[test]
