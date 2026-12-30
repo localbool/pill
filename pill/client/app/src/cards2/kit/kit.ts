@@ -86,8 +86,9 @@ const sideways = once((a) => {
   if (!same) {
     const was = a.getAttribute("style");
     alone = loose(a as HTMLElement);
+    // Written first, even if there was none: Chromium and WebKit leave an empty one of what script alone has set.
+    a.setAttribute("style", was ?? "");
     if (was === null) a.removeAttribute("style");
-    else a.setAttribute("style", was);
   }
   return alone;
 });
