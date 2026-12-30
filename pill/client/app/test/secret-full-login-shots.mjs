@@ -27,8 +27,8 @@ const LANGS = flag("langs", "en,zh-CN,zh-TW").split(",");
 const HTML = { en: "en", "zh-CN": "zh-Hans", "zh-TW": "zh-Hant" };
 const SAID = {
   en: "SUPPLIER_LOGIN already has 32 websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.",
-  "zh-CN": "SUPPLIER_LOGIN已有 32 个网站，达到单个登录项的上限。请将网站留空，或在设置的保险库中移除一个。",
-  "zh-TW": "SUPPLIER_LOGIN已有 32 個網站，達到單一登入資訊的上限。請將網站留空，或在設定的保險庫中移除一個。",
+  "zh-CN": "SUPPLIER_LOGIN 已有 32 个网站，达到单个登录项的上限。请将网站留空，或在设置的保险库中移除一个。",
+  "zh-TW": "SUPPLIER_LOGIN 已有 32 個網站，達到單一登入資訊的上限。請將網站留空，或在設定的保險庫中移除一個。",
 };
 const FINGER = ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"];
 const NEW = { username: "billing@example.com", password: "a-new-login-0123", url: "https://one-more.example.com" };

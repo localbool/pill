@@ -43,8 +43,8 @@ test("what acts on a refusal by its words does so in every language", () => {
   const full = "a login keeps at most 32 urls, and this one has them already: leave its website blank";
   assert.deepEqual(each(() => Refusal.secretRefusal(full, null, { name: "BANK", who: "Hive", exists: true }).words), [
     "BANK already has 32 websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.",
-    "BANK已有 32 个网站，达到单个登录项的上限。请将网站留空，或在设置的保险库中移除一个。",
-    "BANK已有 32 個網站，達到單一登入資訊的上限。請將網站留空，或在設定的保險庫中移除一個。",
+    "BANK 已有 32 个网站，达到单个登录项的上限。请将网站留空，或在设置的保险库中移除一个。",
+    "BANK 已有 32 個網站，達到單一登入資訊的上限。請將網站留空，或在設定的保險庫中移除一個。",
   ]);
 });
 
