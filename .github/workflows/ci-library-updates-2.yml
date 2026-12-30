@@ -1,0 +1,56 @@
+name: library-updates-2
+on:
+  push:
+    branches: [ci-library-updates-2]
+permissions:
+  contents: read
+concurrency: { group: ci-library-updates-2, cancel-in-progress: true }
+env:
+  RUSTUP_TOOLCHAIN: "1.101.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  BEFORE: 422078ab
+jobs:
+  locks:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 10 }
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - name: Cargo takes all four lock files as they are
+        run: |
+          for d in . pill pill/crates/node pill/desktop; do (cd $d && cargo fetch --locked >/dev/null && echo "accepted $d"); done
+          git diff --exit-code && echo "unchanged"
+      - name: The desktop app compiles
+        run: |
+          bash pill/scripts/ci/apt-install.sh libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev build-essential pkg-config
+          cd pill/desktop && grep -n externalBin -A12 tauri.conf.json || true
+          mkdir -p binaries; for b in $(grep -oE '"binaries/[a-z0-9-]+"' tauri.conf.json tauri.*.json | cut -d'"' -f2 | sort -u); do printf '#!/bin/sh\n' > $b-x86_64-unknown-linux-gnu; chmod +x $b-x86_64-unknown-linux-gnu; done
+          for r in $(python3 -c "import json; r=json.load(open('tauri.conf.json'))['bundle'].get('resources',{}); print(' '.join(r if isinstance(r,list) else r.keys()))") resources/plugins; do case $r in *[*]*) mkdir -p "$(dirname "$r")" ;; *) [ -e $r ] || mkdir -p $r ;; esac; done
+          touch resources/plugins/keep; find resources -maxdepth 2
+          mkdir -p ../client/app/dist && echo '<!doctype html>' > ../client/app/dist/index.html
+          cargo test --locked --no-run && cargo test --locked
+  web-module:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 10 }
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - name: Built as root, from the old lock file, then from the new one
+        working-directory: pill
+        run: |
+          sudo git config --system --add safe.directory '*'
+          sudo -H env PATH="$PATH" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME=/root/.cargo RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN CARGO_INCREMENTAL=0 O=$RUNNER_TEMP/out BEFORE=$BEFORE bash -euo pipefail -c '
+            python3 -m venv /root/v && . /root/v/bin/activate
+            keep() { mkdir -p $O/$1; cp -r client/app/src/deliverables/office/wasm crates/office-wasm/symbols $O/$1/; }
+            keep committed; cp Cargo.lock /root/new.lock; git show $BEFORE:pill/Cargo.lock > Cargo.lock
+            bash crates/office-wasm/scripts/sync-client-wasm.sh; keep before
+            cp /root/new.lock Cargo.lock; bash crates/office-wasm/scripts/sync-client-wasm.sh; keep after
+            cd $O; for d in committed before after; do echo "== $d"; (cd $d && sha256sum wasm/* symbols/*); done
+            diff -r committed before && echo "SAME AS COMMITTED"; chmod -R a+rX $O'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: web-module-root, path: "${{ runner.temp }}/out", retention-days: 1 }
