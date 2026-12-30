@@ -366,7 +366,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // thread's tool names it, only where this is said
     // (`ui_prefs::I18N_CHINESE_FEATURE`). `/pill.json` says it too, so a
     // screen not paired yet speaks its device's language (`front::HubIds`).
-    redpill("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
+    stable("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
     // The hub takes a reference to one whatever is said here
     // (`client::VIEW_REF_FEATURE`); one from before refuses the message, so
     // the app offers a View only where both are said.
@@ -600,6 +600,7 @@ mod tests {
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
             crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls", "vault_ask_replace_unlock", "views_kit_3",
+            crate::ui_prefs::I18N_CHINESE_FEATURE,
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -659,23 +660,6 @@ mod tests {
             let says = |told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:vault_sync_dashlane");
             assert!(!says(None) && !says(Some("redpill")) && !says(Some("vault_sync_ui")), "{channel:?}");
             assert!(says(Some("vault_sync_ui,vault_sync_dashlane")), "{channel:?}");
-        }
-    }
-
-    /// Approved for Redpill by the owner, and lived with there first: a public
-    /// build speaks English alone unless told to by name or with the track.
-    #[test]
-    fn chinese_is_offered_by_a_redpill_build_and_no_public_one() {
-        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == crate::ui_prefs::I18N_CHINESE_FEATURE).expect("in the table");
-        assert_eq!(at.stage, FeatureStage::Redpill);
-        let offers = |version: &str, told| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.iter().any(|said| said == "feat:i18n_chinese");
-        for redpill in ["1.0.2-redpill.2", "1.0.3-redpill.1"] {
-            assert!(offers(redpill, None) && offers(redpill, Some("redpill")), "{redpill}");
-            assert!(!offers(redpill, Some("-i18n_chinese")) && !offers(redpill, Some("stable")), "{redpill}, told not to");
-        }
-        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && !offers(public, Some("stable")) && !offers(public, Some("all,-i18n_chinese")), "{public}");
-            assert!(offers(public, Some("i18n_chinese")) && offers(public, Some("feat:i18n_chinese")) && offers(public, Some("redpill")), "{public}, told to");
         }
     }
 
