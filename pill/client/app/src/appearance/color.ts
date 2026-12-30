@@ -103,7 +103,7 @@ const INK: Readonly<Record<Shade, Hex>> = { dark: "#F4F4F1", light: "#121311" };
  * Which of Dark and Light a ground itself is, whatever its mode is called: a member's own theme may have a dark ground for
  * its Light. The mode where its own ink has 3:1 on `ground`, else the other. The web app's one measure of it: the page's
  * colors, the root's `data-ground` (`groundTone.ts`) and the system's words over the page (`theme.ts`) all go by this. The
- * Android shell has its own (`PillNativePlugin.kt`), by pure white and black.
+ * Android shell has a copy (`barIconsDark` in `PillNativePlugin.kt`), by the same two inks and 3:1: change both together.
  */
 export const toneOf = (ground: Hex, shade: Shade): Shade => (contrast(INK[shade], ground) >= 3 ? shade : other(shade));
 

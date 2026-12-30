@@ -74,6 +74,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -146,16 +147,25 @@ private fun luminance(color: Int): Double {
     return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
 }
 
-/**
- * Whether the bars' icons are the dark ones over `ground`: the theme's own (dark on Light, white on Dark), unless they
- * would not read there (under 3:1, as `theme.ts`'s `wordsMode`): a member's own theme can be dark for Light. The page
- * says the readable mode itself, except on System, where it says the phone's scheme. iOS must leave the bar to that
- * scheme then, as pinning it would hide it from the page; these icons are apart from the web view's.
- */
-internal fun barIconsDark(light: Boolean, ground: Int): Boolean {
-    val l = luminance(ground) + 0.05
-    return if (light) l / 0.05 >= 3.0 else 1.05 / l < 3.0
+/** WCAG's contrast ratio of two opaque colors. */
+private fun contrast(a: Int, b: Int): Double {
+    val (x, y) = luminance(a) to luminance(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
 }
+
+/** Each theme's own ink, Light's and Dark's, as `appearance/color.ts`'s `INK`: the two are kept the same. */
+private const val INK_ON_LIGHT = 0xFF121311.toInt()
+private const val INK_ON_DARK = 0xFFF4F4F1.toInt()
+
+/**
+ * Whether the bars' icons are the dark ones over `ground`: the theme's own (dark on Light, white on Dark), unless its ink
+ * would not read there (under 3:1, the measure of the page's `toneOf` in `appearance/color.ts`, so the bars and the page
+ * agree on every ground): a member's own theme can be dark for Light. The page says the readable mode itself, except on
+ * System, where it says the phone's scheme. iOS must leave the bar to that scheme then, as pinning it would hide it from
+ * the page; these icons are apart from the web view's.
+ */
+internal fun barIconsDark(light: Boolean, ground: Int): Boolean =
+    if (light) contrast(INK_ON_LIGHT, ground) >= 3.0 else contrast(INK_ON_DARK, ground) < 3.0
 
 /**
  * The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme, on the

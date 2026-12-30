@@ -115,6 +115,35 @@ class AppearanceAndKeyboardTest {
         assertFalse(barIconsDark(false, middle))
     }
 
+    /** As `appearance-inverted-tone.test.mjs` holds the page's `toneOf` to: the bars turn on the same grey the page does. */
+    @Test
+    fun atTheEdgeTheBarsTurnWhereThePageDoes() {
+        fun grey(v: Int) = 0xFF000000.toInt() or (v shl 16) or (v shl 8) or v
+        // Black still has 3:1 on the first seven and white on the others; Pill's own inks do not.
+        for (v in 0x5A..0x60) assertFalse("Light on ${v.toString(16)}", barIconsDark(true, grey(v)))
+        for (v in 0x8E..0x94) assertTrue("Dark on ${v.toString(16)}", barIconsDark(false, grey(v)))
+        // Every grey: one turn for each theme, at 61 for Light and at 8E for Dark.
+        for (v in 0..255) {
+            assertEquals("Light on ${v.toString(16)}", v >= 0x61, barIconsDark(true, grey(v)))
+            assertEquals("Dark on ${v.toString(16)}", v >= 0x8E, barIconsDark(false, grey(v)))
+        }
+    }
+
+    /** The grounds in `appearance/palettes.ts`. */
+    @Test
+    fun everyPresetKeepsItsThemesOwnIcons() {
+        val darks = listOf(
+            "#121311", "#1E1E2E", "#1A1B26", "#282828", "#2E3440", "#191724", "#282A36", "#002B36",
+            "#0D1117", "#282C34", "#000000",
+        )
+        val lights = listOf(
+            "#F4F4F1", "#EFF1F5", "#E1E2E7", "#FBF1C7", "#ECEFF4", "#FAF4ED", "#FFFBEB", "#FDF6E3",
+            "#FFFFFF", "#FAFAFA",
+        )
+        for (ground in darks) assertFalse(ground, barIconsDark(false, parseHexColor(ground)!!))
+        for (ground in lights) assertTrue(ground, barIconsDark(true, parseHexColor(ground)!!))
+    }
+
     @Test
     fun onSystemTheBarsIconsReadOnAThemeDarkForLightOrLightForDark() {
         val swapped: Pair<String?, String?> = "#F4F4F1" to "#121311"
