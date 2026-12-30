@@ -17,6 +17,8 @@
 //      app's message and its `target` the bridge's port: the bridge reads `data` with the getter it took before the
 //      page ran and does Pick's DOM work in a later task, so Pick and the vouch still work, no trap is ever handed the
 //      port, and a later wipe still ends the view.
+//   5. the app's own going (a reload, a navigation that never comes, its `pagehide` and `pageshow`) never ends an
+//      html-view, and one that navigates itself is still ended, in that moment and after it.
 //
 // Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
 // (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sandbox-frames-browser.test.mjs`; with
@@ -169,6 +171,10 @@ before(async () => {
     if (url.pathname === "/sandbox/frame.html") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SANDBOX_FRAME_CSP, "cache-control": "no-store" }).end(FRAME_HTML);
     if (url.pathname === "/host.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(HOST_JS);
     if (url.pathname === "/bundle.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(code);
+    // Never commits: the app hears `beforeunload` and stays.
+    if (url.pathname === "/none") return res.writeHead(204).end();
+    // Answers too late to load: only the view's own `leave` can end it.
+    if (url.pathname === "/hang") return void setTimeout(() => res.end("late"), 8000);
     if (url.pathname === "/away.html") {
       hits.away++;
       return res.writeHead(200, { "content-type": "text/html" }).end(EVIL_HTML);
@@ -413,4 +419,91 @@ test("4. html-view: nothing of the page's (a MessageEvent `data` getter, an elem
   assert.ok(s.loads <= 3, "never a fourth load");
   assert.deepEqual(s.said.filter((m) => m.event === "stolen"), [], "nothing stolen to the end");
   assert.ok(s.foreign <= 3, "on the window, at most away.html's own three");
+});
+
+test("5. html-view: the app's own reload, a navigation of its that never comes and its pagehide/pageshow never end one; a view that navigates itself is still ended", async () => {
+  const own = await browser.newPage();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const settled = 1300; // past UNLOAD_SETTLE_MS (viz/view.ts)
+  try {
+    const ready = () => until(() => own.evaluate(() => window.hostReady === true).catch(() => false), 10000, "the host page");
+    const at = (name) => own.evaluate((n) => window.stateOf(n), name);
+    // Why each ended, kept where a reload of the app does not take it.
+    const mount = async (name) => {
+      await own.evaluate((n) => {
+        window.mountView(n, `<p>v</p><script>pill.send("ran", 1);</script>`, {
+          onEnd: (d) => {
+            localStorage.setItem("ends", JSON.stringify([...JSON.parse(localStorage.getItem("ends") ?? "[]"), d]));
+            window.mounts[n].rec.ends.push(d);
+            window.mounts[n].f.remove();
+          },
+        });
+      }, name);
+      await until(async () => (await at(name)).loads === 2 && (await at(name)).said.length === 1, 9000, `${name} to run`);
+    };
+    const inView = async (name, fn, arg) => (await (await own.$(`iframe[title="${name}"]`)).contentFrame()).evaluate(fn, arg);
+    const leaves = (name) => inView(name, (to) => void setTimeout(() => (location.href = to), 0), `${base}/hang`);
+    const ended = async (name) => {
+      await until(async () => (await at(name)).ends.length > 0, 4000, `${name} to be ended`);
+      const s = await at(name);
+      assert.deepEqual([s.ends, s.loads, s.framed], [["the page left for another document"], 2, false], name);
+    };
+    const stays = async (name, what) => {
+      const s = await at(name);
+      assert.deepEqual([s.ends, s.framed], [[], true], `${name}: ${what}`);
+    };
+    const appGoesNowhere = async () => {
+      await own.evaluate(() => new Promise((r) => (addEventListener("beforeunload", () => r(), { once: true }), setTimeout(() => (location.href = "/none"), 0))));
+      await sleep(200);
+    };
+    await own.goto(`${base}/`);
+    await ready();
+    for (let i = 0; i < 5; i++) {
+      await mount("v");
+      await own.reload();
+      await ready();
+      assert.equal(await own.evaluate(() => localStorage.getItem("ends")), null, `reload ${i}: no view ended as the app went`);
+    }
+
+    await mount("after");
+    await mount("during");
+    await appGoesNowhere();
+    await stays("after", "a navigation of the app's that never came");
+    await stays("during", "a navigation of the app's that never came");
+    await leaves("during");
+    await ended("during");
+    await sleep(settled);
+    await stays("after", "past the wait");
+    await leaves("after");
+    await ended("after");
+
+    await mount("back");
+    const app = (type) => own.evaluate((t) => void dispatchEvent(new PageTransitionEvent(t, { persisted: true })), type);
+    const goes = () => inView("back", () => void dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await app("pagehide");
+    await goes();
+    await sleep(100);
+    await app("pageshow");
+    await sleep(settled);
+    await app("pagehide");
+    await app("pageshow");
+    await goes();
+    await sleep(settled);
+    await stays("back", "put away and back, its leave heard before or after pageshow");
+    await leaves("back");
+    await ended("back");
+
+    // Nothing left listening on the app's window once a view is done.
+    const left = await own.evaluate(() => {
+      const live = {};
+      const move = (by) => (type) => void (live[type] = (live[type] ?? 0) + by);
+      const link = window.b.linkView({ frame: document.createElement("iframe"), token: "x", ear: { addEventListener: move(1), removeEventListener: move(-1) }, onMessage() {}, onEnd() {} });
+      const on = { ...live };
+      link.stop();
+      return { on, off: live };
+    });
+    assert.deepEqual(left, { on: { beforeunload: 1, pagehide: 1, pageshow: 1, message: 1 }, off: { beforeunload: 0, pagehide: 0, pageshow: 0, message: 0 } });
+  } finally {
+    await own.close();
+  }
 });

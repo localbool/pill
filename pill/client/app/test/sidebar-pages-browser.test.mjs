@@ -46,6 +46,11 @@
 //  15. the app's page as the iPhone, iPad and Android apps load it, from files with no header: its own `<meta>` policy
 //      alone keeps a View's frame from asking another site for anything, however it leaves and with nothing ending the
 //      mount, where the same page without it does ask; and every site the app frames, and a `blob:` PDF, still load.
+//  15. the app's own going is no fault of a View's: a real reload tells none, and what the View's `localStorage` held
+//      unsent still reaches the member's store; nor is a navigation of the app's that never comes (cancelled at the
+//      "Leave site?" dialog, or answered 204), nor its `pagehide` and `pageshow` (the back/forward cache: a `leave` said
+//      going in is heard only once back). A View that navigates itself is still ended: at once in that very moment (each
+//      of the app's events excuses one `leave`, and the frame's own hearing of it has used it), and once it has passed.
 //
 // Part of `npm test`'s browser lane: Chromium, the headless Chrome `CHROME` names, driven by the app's playwright-core
 // (playwright-launch.mjs). Alone: `CHROME=<headless Chrome> node --test test/sidebar-pages-browser.test.mjs`; with
@@ -320,6 +325,8 @@ before(async () => {
       setTimeout(() => res.end("<!doctype html>late"), 8000);
       return;
     }
+    // A navigation that never commits: `beforeunload` is heard, and the page stays.
+    if (url.pathname === "/none") return res.writeHead(204).end();
     if (url.pathname === "/sent") {
       hits.sent++;
       return res.end("sent");
@@ -1276,4 +1283,170 @@ test("15. with no header, as the iOS and Android apps load it, the page's own po
     await own.close();
     site.close();
   }
+});
+// The app's window put through its own going, on a page of the test's own (a reload takes the page with it). What the
+// mount hears is kept in the app's `localStorage`, which outlives the page.
+const SETTLED = 1300; // past UNLOAD_SETTLE_MS (viz/view.ts)
+async function goingPage() {
+  const own = await browser.newPage();
+  const ready = () => until(() => own.evaluate(() => window.hostReady === true).catch(() => false), 10000, "the host page");
+  await own.goto(base);
+  await ready();
+  const mount = async (name) => {
+    await own.evaluate((n) => {
+      const kept = (key, v) => localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key) ?? "[]"), v]));
+      if (!window.goingHeard) addEventListener("beforeunload", () => (window.going = true), true);
+      window.goingHeard = true;
+      window.mountIt(n, "<main class=u-page>v</main><script>pill.ready();</script>", {
+        host: { store: { get: (key) => ({ key, value: null }), set: async (key, value) => (kept("wrote", { key, value, going: window.going === true }), { entry_rev: 1 }), delete: async () => ({ entry_rev: 1 }), subscribe: () => () => {} } },
+        onFault: (f) => (kept("faults", f), window.mounts[n].rec.faults.push(f)),
+      });
+    }, name);
+    await until(() => own.evaluate((n) => window.stateOf(n).ready && window.stateOf(n).loads === 2, name), 10000, `${name} to be ready`);
+  };
+  const kept = (key) => own.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? "[]"), key);
+  const at = (name) => own.evaluate((n) => window.stateOf(n), name);
+  const view = async (name) => (await own.$(`#${name} iframe`)).contentFrame();
+  // To a page that never answers in time: only the View's own `leave` can end it, never a third load.
+  const leaves = async (name) => (await view(name)).evaluate((to) => void setTimeout(() => (location.href = to), 0), `${base}/hang`);
+  const endedByLeave = async (name, what) => {
+    const s = await until(async () => ((await at(name)).faults.length ? at(name) : null), 4000, `${what}: the View to be ended`);
+    assert.deepEqual(s.faults, [{ kind: "navigation", detail: "the page left for another document" }], what);
+    assert.deepEqual([s.alive, s.framed, s.loads], [false, false, 2], `${what}: gone, before anything else loaded`);
+  };
+  return { own, ready, mount, kept, at, view, leaves, endedByLeave };
+}
+
+test("15a. the app's own reload is no fault of a View's, and what its localStorage held unsent is still kept", async () => {
+  const { own, ready, mount, kept, view } = await goingPage();
+  try {
+    // The bootstrap sends writes 250 ms after the first: the reload is asked for within that, and tried until one write
+    // was heard only because the frame flushed it as it went.
+    let flushed = 0;
+    for (let i = 0; i < 6; i++) {
+      await mount("v");
+      await (await view("v")).evaluate((v) => localStorage.setItem("draft", v), `words ${i}`);
+      await own.reload();
+      await ready();
+      assert.deepEqual(await kept("faults"), [], `reload ${i}: no fault told as the app went`);
+      const wrote = await kept("wrote");
+      if (wrote.some((w) => w.key === "__ls__:draft" && w.value === `words ${i}` && w.going)) flushed++;
+    }
+    console.log(`  6 reloads: faults=0 flushed as the app went=${flushed}`);
+    assert.ok(flushed > 0, `the frame's last writes reached the member's store: ${JSON.stringify(await kept("wrote"))}`);
+  } finally {
+    await own.close();
+  }
+});
+
+test("15b. the app's pagehide and pageshow (the back/forward cache) end no View, a leave heard after pageshow included; once back, a View that navigates is ended", async () => {
+  const { own, mount, at, view, leaves, endedByLeave } = await goingPage();
+  try {
+    await mount("v");
+    const app = (type) => own.evaluate((t) => void dispatchEvent(new PageTransitionEvent(t, { persisted: true })), type);
+    const frame = async () => (await view("v")).evaluate(() => void dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    // No `beforeunload` (iOS and iPadOS): heard before the app is back.
+    await app("pagehide");
+    await frame();
+    await sleep(100);
+    await app("pageshow");
+    await sleep(SETTLED);
+    // And only after it, as Chromium delivers it.
+    await app("pagehide");
+    await app("pageshow");
+    await frame();
+    await sleep(SETTLED);
+    const s = await at("v");
+    assert.deepEqual([s.faults, s.alive, s.framed], [[], true, true], "still there, nothing told");
+    await leaves("v");
+    await endedByLeave("v", "after pageshow");
+
+    // Back, with an excuse nothing used: taken back.
+    await mount("w");
+    await app("pagehide");
+    await app("pageshow");
+    await sleep(SETTLED);
+    await leaves("w");
+    await endedByLeave("w", "after an unused excuse");
+  } finally {
+    await own.close();
+  }
+});
+
+test("15c. an unload of the app's that never comes ends no View; one that navigates itself then is ended, at once in that moment too", async () => {
+  const { own, mount, at, leaves, endedByLeave } = await goingPage();
+  try {
+    // Cancelled at the browser's own dialog (which it shows only to a person who has pressed something).
+    await mount("asked");
+    await own.mouse.click(5, 5);
+    let dialogs = 0;
+    own.on("dialog", (d) => (dialogs++, void d.dismiss()));
+    await own.evaluate(() => {
+      window.ask = (e) => (e.preventDefault(), (e.returnValue = "x"));
+      addEventListener("beforeunload", window.ask);
+      setTimeout(() => (location.href = "/away.html"), 0);
+    });
+    await until(() => dialogs > 0, 5000, "the dialog");
+    await sleep(SETTLED);
+    await own.evaluate(() => removeEventListener("beforeunload", window.ask));
+    let s = await at("asked");
+    assert.deepEqual([dialogs, s.faults, s.alive, s.framed], [1, [], true, true], "cancelled: still there");
+    await leaves("asked");
+    await endedByLeave("asked", "after a cancelled unload");
+
+    // Answered 204: the app hears `beforeunload`, its frames too, and stays.
+    await mount("none");
+    await own.evaluate(() => {
+      window.going = false;
+      setTimeout(() => (location.href = "/none"), 0);
+    });
+    await until(() => own.evaluate(() => window.going), 5000, "the app's beforeunload");
+    await sleep(SETTLED);
+    s = await at("none");
+    assert.deepEqual([s.faults, s.alive, s.framed], [[], true, true], "a navigation that never came: still there");
+    await leaves("none");
+    await endedByLeave("none", "after a navigation that never came");
+
+    // In that very moment, its one excuse used by the frame's own hearing of the app's: ended at once all the same.
+    await mount("quick");
+    const t0 = await own.evaluate(async () => {
+      window.going = false;
+      const said = new Promise((r) => addEventListener("beforeunload", () => r(performance.now()), { once: true }));
+      setTimeout(() => (location.href = "/none"), 0);
+      return said;
+    });
+    await sleep(200);
+    assert.deepEqual((await at("quick")).faults, [], "the app's own going, excused");
+    await own.evaluate(() => {
+      const rec = window.mounts.quick.rec;
+      const push = rec.faults.push.bind(rec.faults);
+      rec.faults.push = (f) => ((rec.faultAt = performance.now()), push(f));
+    });
+    await leaves("quick");
+    await endedByLeave("quick", "while the app may still be going");
+    const took = (await at("quick")).faultAt - t0;
+    console.log(`  a View that navigates as the app may be going: ended ${Math.round(took)} ms after the app's beforeunload`);
+    assert.ok(took < 1000, `within the wait itself (${took} ms), never only after it`);
+  } finally {
+    await own.close();
+  }
+});
+
+test("15d. a mount hears the app's window going only while it lives: nothing is left listening after a reload of it or its end", async () => {
+  const counts = await page.evaluate(() => {
+    const live = {};
+    const move = (by) => (type, fn, opts) => {
+      live[type] = (live[type] ?? 0) + by;
+      return by > 0 ? window.addEventListener(type, fn, opts) : window.removeEventListener(type, fn, opts);
+    };
+    const now = () => ["beforeunload", "pagehide", "pageshow"].map((t) => live[t] ?? 0);
+    const m = window.sp.mountPage({ parent: document.body, html: "<p>v</p>", kitCss: "", theme: { mode: "dark", frame: "desk", pointer: "fine", safeB: 0, kb: 0 }, host: {} }, { doc: document, win: { addEventListener: move(1), removeEventListener: move(-1) } });
+    const out = { mounted: now() };
+    m.reload({ force: true });
+    out.reloaded = now();
+    m.destroy();
+    out.destroyed = now();
+    return out;
+  });
+  assert.deepEqual(counts, { mounted: [1, 1, 1], reloaded: [1, 1, 1], destroyed: [0, 0, 0] });
 });
