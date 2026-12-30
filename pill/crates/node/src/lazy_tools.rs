@@ -1173,10 +1173,11 @@ mod tests {
         ("thread_member_messages", 545, 545, 383),
     ];
 
-    /// `tools` with the check-in's own listed too, by name after the
-    /// meta-tools, as the hub lists them.
+    /// `tools` with the check-in's own listed too, each once, by name after
+    /// the meta-tools, as the hub lists them.
     fn with_check_in(mut tools: Vec<ToolSpec>) -> Vec<ToolSpec> {
-        tools.extend(LIVE_CHECK_IN_SIZES.iter().map(live));
+        let unlisted: Vec<ToolSpec> = LIVE_CHECK_IN_SIZES.iter().filter(|(name, ..)| !tools.iter().any(|tool| tool.name == *name)).map(live).collect();
+        tools.extend(unlisted);
         tools.sort_by_key(|tool| (!PI_HUB_META.contains(&tool.name.as_str()), tool.name.clone()));
         tools
     }
@@ -1260,7 +1261,7 @@ mod tests {
     fn a_tiered_opening_in_a_project_is_told_the_unranked_tools_that_fit() {
         // As the hub serves the two to a Hive, the larger of its listings.
         let with_cli = |mut tools: Vec<ToolSpec>| {
-            tools.extend([tool("integration_catalog", padded(88)), tool("integration_exec", padded(1_278))]);
+            tools.extend([tool("integration_catalog", padded(222)), tool("integration_exec", padded(1_144))]);
             tools.sort_by_key(|tool| (!PI_HUB_META.contains(&tool.name.as_str()), tool.name.clone()));
             tools
         };
@@ -1271,7 +1272,7 @@ mod tests {
             names.retain(|name| !name.starts_with("integration_"));
             assert_eq!(names, names_said(&before), "{tier:?}: none evicted, none else added");
             told(&after, &["integration_catalog", "integration_exec"]);
-            assert_eq!(schemas_said(&after), schemas_said(&before) + 88 + 1_278, "{tier:?}");
+            assert_eq!(schemas_said(&after), schemas_said(&before) + 222 + 1_144, "{tier:?}");
         }
         for (tier, tools) in [(Core::Home, live_tiered(Core::Home)), (Core::Home, live_full(Core::Home)), (Core::Hive, live_full(Core::Hive)), (Core::Worker, live_full(Core::Worker))] {
             let in_project = tier != Core::Home;
