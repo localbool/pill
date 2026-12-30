@@ -3082,9 +3082,8 @@ const domRect = (b) => new DomRect(b);
 test("what hangs from the zoomed grid's buttons hangs from where they are drawn, the window's foot minded; elsewhere from the button itself", () => {
   const code = strip(`${span("/** How far a cell's list hangs", "const VALIGNS = [")}\n${span("  const filterAnchor = ", "  const editFilter = ")}\nreturn { filterAnchor, listAnchor, listRoom, listCellWide };`);
   const box = (left, top, right, bottom) => ({ left, top, right, bottom, x: left, y: top, width: right - left, height: bottom - top });
-  // `cell`: a wide cell's box, its list opened. `pop`: whether the browser has popovers of its own, else the list is drawn in
-  // the body; `up`: whether it is drawn yet.
-  const at = (pct, own, drawn, { high = 104, innerHeight = 900, cell = null, pop = true, up = true, col = () => 7, others = {} } = {}) => {
+  // `cell`: a wide cell's box, its list opened. `up`: whether that is drawn yet.
+  const at = (pct, own, drawn, { high = 104, innerHeight = 900, cell = null, up = true, col = () => 7, others = {} } = {}) => {
     const z = pct / 100, asked = [];
     const tell = (b) => domRect(own ? over(b, z) : b);
     const button = (b) => ({ getBoundingClientRect: () => tell(b), closest: () => ({ getBoundingClientRect: () => tell(cell) }) });
@@ -3093,9 +3092,9 @@ test("what hangs from the zoomed grid's buttons hangs from where they are drawn,
       offsetWidth: Math.round(3000 / z),
       getBoundingClientRect: () => tell(box(0, 0, 3000, 3000)),
       parentElement: { getBoundingClientRect: () => box(300, 100, 1300, 800), clientLeft: 0, clientTop: 0, clientWidth: 1000, clientHeight: 700 },
-      querySelector: (s) => (asked.push(s), s === ".dlv-list-menu" ? (pop && up ? { offsetHeight: high } : null) : /^t(head th\.|body)/.test(s) ? null : button(others[/data-col="(\d+)"/.exec(s)?.[1]] ?? drawn)),
+      querySelector: (s) => (asked.push(s), s === ".dlv-list-menu" ? (up ? { offsetHeight: high } : null) : /^t(head th\.|body)/.test(s) ? null : button(others[/data-col="(\d+)"/.exec(s)?.[1]] ?? drawn)),
     };
-    const env = { grid, zoom: () => pct, filterPop: { getPayload: col }, boxScale, boxOf, clientBox, moveInto, clearRoom, untrack: (f) => f(), frozen: () => ({ rows: 0, cols: 0 }), listWide: () => !!cell, supportsTopLayer: () => pop, window: { innerHeight, innerWidth: 1440 } };
+    const env = { grid, zoom: () => pct, filterPop: { getPayload: col }, boxScale, boxOf, clientBox, moveInto, clearRoom, untrack: (f) => f(), frozen: () => ({ rows: 0, cols: 0 }), listWide: () => !!cell, window: { innerHeight, innerWidth: 1440 } };
     return { ...new Function(...Object.keys(env), code)(...Object.values(env)), asked, z };
   };
   const near = (a, b, what) => { for (const k of ["x", "y", "width", "height"]) assert.ok(Math.abs(a[k] - b[k]) < 1e-6, `${what}: ${k} ${a[k]}, not ${b[k]}`); };
@@ -3126,24 +3125,10 @@ test("what hangs from the zoomed grid's buttons hangs from where they are drawn,
   assert.match(src, /<PopoverContent [^\n]*dlv-filter-pop[^\n]* anchor=\{filterAnchor\(\)\}>/);
   assert.match(src, /<MenuContent class="pop upop dlv-menu dlv-list-menu"[^\n]* anchor=\{listAnchor\(\)\} style=\{listRoom\(\)\}[^\n]* onMouseDown=\{\(e: MouseEvent\) => e\.stopPropagation\(\)\}/, "and a press on a value never reaches the cell, whose pick closes the list");
 
-  // Both in the app's frame where there are no popovers (iOS 16), whose tones they wear, and in place everywhere else.
-  assert.match(src, /dlv-filter-pop[^\n]* container=\{apartIn\(\)\}/);
-  assert.match(src, /dlv-list-menu"[^\n]* container=\{apartIn\(\)\}/);
-  assert.match(src, /const apartIn = \(\) => \(supportsTopLayer\(\) \? undefined : \(grid\?\.closest<HTMLElement>\("\.app"\) \?\? undefined\)\);/);
-
-  // Apart (iOS 16): in the viewport's px, before it is drawn and after, whole; its room its placement's own.
-  for (const pct of [75, 100, 150]) {
-    for (const up of [false, true]) {
-      const g = at(pct, true, btn, { pop: false, up });
-      if (pct === 100) assert.equal(g.listAnchor(), undefined);
-      else near(g.listAnchor().getBoundingClientRect(), btn, `in the body at ${pct}%`);
-      assert.equal(g.listRoom(), undefined, `no room of the grid's px at ${pct}%`);
-    }
-    const low = box(761, 826, 791, 857.5);
-    if (pct !== 100) near(at(pct, true, low, { pop: false }).listAnchor().getBoundingClientRect(), low, `at the foot at ${pct}%: turned over by its placement`);
-    // Not drawn yet where the browser has popovers: the grid's px from the first.
-    if (pct !== 100) near(at(pct, true, btn, { up: false }).listAnchor().getBoundingClientRect(), { x: 930 / (pct / 100), y: 300 / (pct / 100), width: 0, height: 30 / (pct / 100) }, `about to be drawn at ${pct}%`);
-  }
+  // Both where they are written: every browser the app runs in draws a popover over all else.
+  assert.doesNotMatch(src, /supportsTopLayer|dlv-(?:filter-pop|list-menu)[^\n]* container=/);
+  // Not drawn yet: the grid's px from the first.
+  for (const pct of [75, 150]) near(at(pct, true, btn, { up: false }).listAnchor().getBoundingClientRect(), { x: 930 / (pct / 100), y: 300 / (pct / 100), width: 0, height: 30 / (pct / 100) }, `about to be drawn at ${pct}%`);
 
   // The filter's: the column it was handed to since, its button looked up each time.
   let col = 7;
@@ -3154,34 +3139,34 @@ test("what hangs from the zoomed grid's buttons hangs from where they are drawn,
   near(hung.getBoundingClientRect(), other, "the column pressed since");
 });
 
-test("a wide cell's list hangs from where the cell shows, inside the scroller and the window, at every zoom and however it is drawn", () => {
-  const code = strip(`${span("/** How far a cell's list hangs", "const VALIGNS = [")}\n${span("  const listApart = ", "  const editFilter = ")}\nreturn { listAnchor, listCellWide };`);
+test("a wide cell's list hangs from where the cell shows, inside the scroller and the window, at every zoom", () => {
+  const code = strip(`${span("/** How far a cell's list hangs", "const VALIGNS = [")}\n${span("  /** Whether the cell with the list is wider than the room", "  const editFilter = ")}\nreturn { listAnchor, listCellWide };`);
   const box = (left, right) => ({ left, top: 300, right, bottom: 330, width: right - left, height: 30 });
-  const anchor = (cell, { pct = 100, own = false, pop = true, port = [300, 1300], rtl = false, vw = 1440 } = {}) => {
+  const anchor = (cell, { pct = 100, own = false, port = [300, 1300], rtl = false, vw = 1440 } = {}) => {
     const z = pct / 100;
     const tell = (b) => domRect(own ? over(b, z) : b);
     const btn = { getBoundingClientRect: () => tell(rtl ? box(cell[0] + 1, cell[0] + 21) : box(cell[1] - 21, cell[1] - 1)), closest: () => ({ getBoundingClientRect: () => tell(box(...cell)) }) };
     const grid = {
       style: { zoom: pct === 100 ? "" : String(z) }, offsetWidth: Math.round(3000 / z), getBoundingClientRect: () => tell({ ...box(0, 3000) }),
       parentElement: { getBoundingClientRect: () => ({ left: port[0], top: 0, right: port[1], bottom: 800 }), clientLeft: 0, clientTop: 0, clientWidth: port[1] - port[0], clientHeight: 800 },
-      querySelector: (s) => (s === ".dlv-list-btn" ? btn : s === ".dlv-list-menu" ? (pop ? { offsetHeight: 104 } : null) : null),
+      querySelector: (s) => (s === ".dlv-list-btn" ? btn : s === ".dlv-list-menu" ? { offsetHeight: 104 } : null),
     };
     let wide = false;
-    const env = { grid, zoom: () => pct, boxScale, boxOf, clientBox, moveInto, clearRoom, untrack: (f) => f(), frozen: () => ({ rows: 0, cols: 0 }), listWide: () => wide, supportsTopLayer: () => pop, window: { innerWidth: vw, innerHeight: 900 } };
+    const env = { grid, zoom: () => pct, boxScale, boxOf, clientBox, moveInto, clearRoom, untrack: (f) => f(), frozen: () => ({ rows: 0, cols: 0 }), listWide: () => wide, window: { innerWidth: vw, innerHeight: 900 } };
     const api = new Function(...Object.keys(env), code)(...Object.values(env));
     wide = api.listCellWide();
     const b = api.listAnchor()?.getBoundingClientRect();
     // Back in the viewport's px, where it is told in the grid's.
-    const k = own && pop ? z : 1;
-    if (b) assert.deepEqual([b.y * k, (b.y + b.height) * k].map(Math.round), [300, 330], `beside its button, up and down, at ${pct}%, ${own}, ${pop}`);
+    const k = own ? z : 1;
+    if (b) assert.deepEqual([b.y * k, (b.y + b.height) * k].map(Math.round), [300, 330], `beside its button, up and down, at ${pct}%, ${own}`);
     return b && [b.x * k, (b.x + b.width) * k].map((v) => Math.round(v * 100) / 100);
   };
   for (const pct of [75, 100, 150]) {
-    for (const [own, pop] of pct === 100 ? [[false, true], [false, false]] : [[false, true], [true, true], [true, false]]) {
-      const say = (what) => `${what} at ${pct}%, ${own}, ${pop}`;
+    for (const own of pct === 100 ? [false] : [false, true]) {
+      const say = (what) => `${what} at ${pct}%, ${own}`;
       // Drawn in WebKit 18's zoomed grid it hangs from the button's end alone.
-      const end = (right, how) => { const b = anchor(...how); assert.equal(b[1], right, say(JSON.stringify(how[0]))); assert.equal(b[0], own && pop ? right : right - 20, say(JSON.stringify(how[0]))); };
-      const o = { pct, own, pop };
+      const end = (right, how) => { const b = anchor(...how); assert.equal(b[1], right, say(JSON.stringify(how[0]))); assert.equal(b[0], own ? right : right - 20, say(JSON.stringify(how[0]))); };
+      const o = { pct, own };
       end(1300, [[340, 1744], o]); // From its start, its button 443px past the scroller's edge.
       end(1300, [[-200, 1400], o]); // Neither end in sight.
       end(1269, [[-200, 1270], o]); // From its far end: the button itself.

@@ -2400,9 +2400,10 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         (Some(claim), _) => Some(claim.clone()),
     };
     // The project's Hive never hands on a claim out from under a thread at
-    // work on it, nor one its check-in does not govern (as `item.batch`'s
-    // reclaim refuses both): a claim it may take is one whose thread is
-    // idle, parked, archived or gone. The member's word stands over any.
+    // work on it or just started on it, nor one its check-in does not
+    // govern (as `item.batch`'s reclaim refuses both): a claim it may take
+    // is one whose thread is idle, parked, archived or gone. The member's
+    // word stands over any.
     if let (Some(claim), Actor::Thread { thread: by }) = (&other_claim, &ctx.actor) {
         if is_project_hive(ctx, &item, by)? {
             if let Some(holder) = ctx.get::<Thread>(claim.thread.as_str())? {
@@ -2423,6 +2424,9 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
                         holder.id,
                         work.words()
                     ));
+                }
+                if let Some(opening) = hub::opening_comes(ctx, &holder)? {
+                    return conflict(crate::check_in_ops::opening_comes_words(&holder.id, opening));
                 }
             }
         }
@@ -3731,7 +3735,18 @@ pub(crate) fn move_(ctx: &mut Ctx, a: &ItemMove) -> R<Output> {
     let owner_carried = super::git::owner_carried(ctx, &item)?;
     item.project = Some(project);
     item.outcome = outcome;
-    item.thread = None;
+    // One there is let go of, and so is one removed that work sees. One
+    // removed behind a wall, or held, is kept: it holds nothing of the item,
+    // its project's alone by then, but an ask raised while it was there stays
+    // out of the sight it kept it from (`setting::owner_since_removed`), and
+    // moving the item never lifts that.
+    let kept = match &item.thread {
+        Some(owner) => super::setting::removed_owner_keeps(ctx, owner, [from.0.as_ref(), item.project.as_ref()])?,
+        None => false,
+    };
+    if !kept {
+        item.thread = None;
+    }
     item.rank = match &a.rank {
         Some(rank) => rank.clone(),
         None => item_rank(ctx, &item)?,

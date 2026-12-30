@@ -598,8 +598,7 @@ test("lowering a hosted MCP server's level asks first, and its signed-out row sa
   const refusals = { plainWords: (r, f) => r || f };
   const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals });
   const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
-  const F = await load("settings/integrations/failureCopy");
-  const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals, "./AccessSheet": A, "./Detail": D, "./failureCopy": F });
+  const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals, "./AccessSheet": A, "./Detail": D, "./lastError": await load("settings/integrations/lastError") });
   const hosted = { auth: "remote_mcp_oauth", tier: "remote", setup: { flow: "remote_mcp_oauth" } };
   const byWay = { auth: "api_key_guided", tier: "remote", setup: { flow: "api_key_guided", providers: [{ id: "oauth", flow: "remote_mcp_oauth" }, { id: "key", flow: "api_key_guided" }] } };
   assert.equal(P.lowerSignsOut(hosted, {}), true);
@@ -2521,7 +2520,7 @@ test("caught on this device: a page the browser may have held back is waited on 
     const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge(), ua, active: false });
     sheet.act().on();
     await opened(sheet);
-    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.spoken.includes(TO_OPEN), sheet.watched().includes("blur")], ["Open the page again", true, false, false]);
+    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.spoken.includes(TO_OPEN), sheet.watched()], ["Open the page again", true, false, ["blur", "focus", "visibilitychange"]], "the help clock's own three, once each");
     sheet.alt().on();
   }
 });

@@ -1800,6 +1800,27 @@ fn agent_to_agent_goes_through_the_owners_assistant_which_decides() {
     s.w.ok(World::agent(&conversation(&s.w, &maya).id), send());
 }
 
+/// A spend asked for over agent-to-agent names its currency as any spend
+/// does: 3 to 5 letters, plain spaces round them aside, and no other mark, as
+/// it is said in the line that lands with the owner's assistant.
+#[test]
+fn an_agent_to_agent_spend_names_a_currency_as_any_spend_does() {
+    let mut s = setup();
+    s.w.ok(Actor::Hub, received("imessage", at("phone", OWNER_PHONE), "hi"));
+    let mine = s.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.unwrap();
+    let project = s.w.project("Ops");
+    let worker = s.w.thread(Some(&project), "deploy");
+    let send = |currency: &str| Command::AssistantA2aSend(A2aSend { id: None, to: None, on_behalf: None, kind: A2aKind::Spend, text: "Buy the tickets".into(), urgent: false, spend: Some(Spend { amount: 12_000, currency: currency.into(), vendor: None }) });
+    for (currency, said) in [("AED", "spend AED 120.00,"), ("usd", "spend usd 120.00,"), ("USDC", "spend USDC 120.00,"), (" JPY ", "spend JPY 12000,")] {
+        s.w.ok(World::agent(&worker), send(currency));
+        let landed = s.w.store.find::<Thread>(mine.as_str()).unwrap().unwrap().queued.last().unwrap().text.clone();
+        assert!(landed.contains(said), "{currency:?}: {landed}");
+    }
+    for bad in ["", "US", "DOLLARS", "U5D", "\u{20ac}", "USD\n", "\tUSD", "\u{a0}USD", "      USD      "] {
+        assert!(matches!(s.w.refused(World::agent(&worker), send(bad)), Rejected::Invalid { .. }), "{bad:?}");
+    }
+}
+
 /// `#6553` M8: a thread with any side in a sealed compartment says nothing
 /// outside it by agent-to-agent: one in a sealed project, a helper outside
 /// projects under a sealed root, one of an open project handed down from a

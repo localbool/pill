@@ -1,16 +1,22 @@
-/* Review queue (Wave N11; ReviewQueueBar.tsx, reviewQueue.ts): where the session stands on the open ask, in the row of
-   Back where the stepper stands otherwise, a 2px hairline under that row, the keys it takes on a desktop's wide pane,
+/* Review queue (Wave N11; ReviewQueueBar.tsx, reviewQueue.ts): the session's bar on the open ask, in the row the trail and
+   the stepper have otherwise, the keys it takes at that row's end on a desktop's wide pane (ask-expand.css lays them out),
    1 to 9 drawn on the options those keys pick, and the calm panel it leaves in the Inbox. The app's flat tokens alone:
    nothing new in colour. Moves by opacity and transform only, and not at all under reduced motion. */
 
-/* ---- The bar: after the trail (a desktop's row over the ask) or in the head's end (a phone's), never a row of its own ---- */
-.bd .main.akv[data-review-queue]>:is(.akv-nav,.pgh){position:relative}
+/* ---- The bar: the row over the ask (a desktop, an iPad) or the head's first row (a phone), with no trail in it ---- */
 .bd .rq-bar{display:flex;align-items:center;gap:8px;min-width:0}
-/* The trail ends in its own chevron, 8px of the row's own after it: 8 more before the queue's name. */
+/* (One ask expanded has its trail before this bar: it ends in its own chevron, 8px of the row's own after it, 8 more here.) */
 .bd .akv-nav>.u-cr~.rq-bar{margin-inline-start:8px}
-.bd .rq-name{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
-.bd .rq-pos{min-width:4ch;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap}
-.bd .rq-step{display:inline-flex;align-items:center;gap:2px}
+/* The queue's own: its buttons edge to edge, Close's glyph on the column's edge. */
+.bd .rq-bar:not(.akv-one){gap:0}
+.bd .rq-bar>.rq-exit{margin-inline-start:-8px}
+.bd .rq-bar>.rq-snz{margin-inline-start:4px}
+.bd .rq-name{margin-inline-start:8px;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap}
+/* It places its own screen reader's `Ask` and `of` (`.sr`), beside the count they are about (test/asks-sr-in-card.test.mjs). */
+.bd .rq-pos{position:relative;min-width:0;margin-inline-start:8px;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:start;white-space:nowrap}
+/* (It reads left to right by itself, so its own start is the left: in a row right to left its room is on the right.) */
+.bd .rq-pos:is([dir=rtl] *){margin-inline:0 8px}
+.bd .rq-step{display:inline-flex;flex:none;align-items:center;gap:0}
 .bd .rq-bar .ib{color:var(--u-text-2)}
 .bd .rq-bar .ib:hover:not(:disabled){color:var(--u-text)}
 .bd .rq-bar .ib:disabled{opacity:.4}
@@ -20,31 +26,29 @@
 /* A narrow pane: the name goes first, the counter and the controls stay. */
 @container akv-pane (max-width:592px){.bd .rq-name{display:none}}
 
-/* The hairline: 2px under the head row, in the gap before the ask, across the column. Its fill says how far along. */
-.bd .rq-track{position:absolute;inset-inline:0;bottom:-9px;height:2px;border-radius:1px;background:var(--u-rule);overflow:hidden;pointer-events:none}
-.bd .rq-fill{display:block;width:100%;height:100%;background:var(--u-text);transform-origin:left center;transition:transform 180ms ease-out}
-.bd .rq-fill:is([dir=rtl],[dir=rtl] *){transform-origin:right center}
-html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
-
-/* A finger: every control 44px square at least, the row 8px clear of the pane's edge. */
+/* A finger: every control 44px square at least. */
 @media (pointer:coarse),(any-hover:none){
   .bd .rq-bar :is(.ib,.btn){min-width:44px;min-height:44px}
   .bd .rq-bar .ib{width:44px;height:44px}
+  .bd .rq-bar>.rq-exit{margin-inline-start:-14px}
+  .bd .rq-bar>.rq-snz{margin-inline-start:0}
 }
-.bd .phn .rq-bar{gap:4px;margin-inline-end:8px}
 .bd .phn .rq-bar .ib{width:44px;height:44px;min-width:44px;min-height:44px}
+/* A phone: the bar has the head's first row, Snooze at its end, and the title the next one whole, its 44px press reaching
+   down into the room under the head: laid out as a trail over a title is (trail-heads.css, kit/crumbs.css), whose rules
+   need a trail. */
+html[data-u-at="phone"] .bd .app.r27.phn>.main.akv[data-review-queue]>.pgh{flex-wrap:wrap;row-gap:0;padding-block-start:0;padding-inline:var(--pgx,16px) 6px}
+.bd .phn .pgh>.rq-bar{flex:1 1 0;margin-inline:0}
+.bd .phn .pgh>.rq-bar>.rq-exit{margin-inline-start:-14px}
+.bd .phn .pgh>.rq-bar>.rq-snz{margin-inline-start:auto}
+html[data-u-at="phone"] .bd .app.r27.phn>.main.akv[data-review-queue]>.pgh>h1.akv-t{flex:1 0 calc(100% - 10px);margin-block:0 -10px;margin-inline:0 10px;padding-block:4px 0}
 
-/* ---- The keys it takes: a desktop's mouse and a column wider than 560px only (a 592px pane); never on a finger or a phone ---- */
+/* ---- The keys it takes: a desktop's mouse and a column wider than 560px only (a 592px pane), at the row's end
+   (ask-expand.css); never on a finger or a phone ---- */
 .bd .rq-kh{display:none}
-@media (hover:hover) and (pointer:fine){
-  @container akv-pane (min-width:593px){
-    .bd .main.akv[data-review-queue]>.rq-kh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;margin:0;color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
-  }
-}
 .bd .phn .rq-kh{display:none !important}
 .bd .rq-kh>span{display:inline-flex;align-items:center;gap:4px}
 .bd .rq-kh kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans)}
-.bd .app.r27:not(.phn)>.main.akv[data-ask]>.rq-kh{box-sizing:border-box;width:calc(100% - 32px);max-width:752px;margin-inline:auto}
 
 /* ---- 1 to 9 on the options the keys pick (the question marked `data-rq-opt-target`), as the keys hint does ---- */
 @media (hover:hover) and (pointer:fine){
@@ -95,6 +99,5 @@ html[data-u-at="phone"] .bd .rq-track{bottom:-8px}
 .bd .mbi .mbi-rq{min-height:44px}
 
 @media (prefers-reduced-motion:reduce){
-  .bd .rq-fill{transition:none}
   .bd .main.akv[data-review-queue]>.akv-a,.bd .rq-done{animation:none}
 }

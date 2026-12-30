@@ -985,9 +985,10 @@ impl Drop for Staging {
 
 /// The longest a plugin's id or a version's folder name ([`install_key`])
 /// may be, in bytes: the node's own rule for an install's folder
-/// (`install_component`), so a plan the hub makes is never one a node
-/// refuses. Archive entry names are not held to it ([`check_component`]).
-pub const INSTALL_COMPONENT_MAX_LEN: usize = 128;
+/// (`install_component`), kept once in `pill-proto`, so a plan the hub
+/// makes is never one a node refuses. Archive entry names are not held to
+/// it ([`check_component`]).
+pub use pill_proto::integrations_exec::INSTALL_COMPONENT_MAX_LEN;
 
 /// `<install_root>/<plugin_id>/<version>`: where one version of one
 /// integration is installed, whatever the strategy. Each part is one plain

@@ -6129,10 +6129,39 @@ pub fn latest_request(row: &Thread) -> Option<String> {
 /// [`DUPLICATE_PROMPT_MOST`] bytes: of messages a turn took together, their
 /// senders' words alone, the newest first ([`pill_record::senders_words`]).
 fn request_of(message: &pill_proto::QueuedMessage) -> Option<String> {
-    let said = pill_record::senders_words(message);
-    let words = said.into_iter().map(|words| pill_proto::attach::plain_words(pill_proto::attach::message_words(words))).collect::<Vec<_>>().join("\n\n");
+    request_of_words(&pill_record::senders_words(message))
+}
+
+/// [`request_of`], of its senders' words: each part's own signature read
+/// off ([`unsigned_request_words`]).
+fn request_of_words(said: &[&str]) -> Option<String> {
+    let words = said.iter().map(|words| pill_proto::attach::plain_words(&unsigned_request_words(pill_proto::attach::message_words(words)))).collect::<Vec<_>>().join("\n\n");
     let words = clip(&safe_text(&words), DUPLICATE_PROMPT_MOST);
     (!words.is_empty()).then_some(words)
+}
+
+/// A message's words ([`pill_proto::attach::message_words`]) as a request
+/// for duplicate work reads them: a dictated message's
+/// [`pill_proto::attach::DICTATION_SIGNATURE`] read off, at the end of the
+/// member's words or right before a brief or an ask's context, as
+/// [`pill_proto::attach::unsigned_member_words`] reads it. The signature is
+/// the same dozen words on every dictated request, so two unrelated short
+/// ones would share enough of them to read as one task (HM-10). Unlike a
+/// title, a brief's unseen context
+/// ([`pill_proto::attach::CONTEXT_MARK`]) stays: the files and ids it
+/// names are what pair two asks about one file (HM-15a).
+fn unsigned_request_words(words: &str) -> std::borrow::Cow<'_, str> {
+    use pill_proto::attach::{strip_dictation_signature, unsigned_before_appended, without_brief_context};
+    let head = without_brief_context(words);
+    let context = &words[head.len()..];
+    let unsigned = unsigned_before_appended(strip_dictation_signature(head));
+    if unsigned.len() == head.len() {
+        return words.into();
+    }
+    if unsigned.is_empty() {
+        return context.trim_start().into();
+    }
+    format!("{unsigned}{context}").into()
 }
 
 /// The items held now, by the thread holding each: the one claimed
@@ -7225,5 +7254,148 @@ mod watch_glob_tests {
         let checks = plan_checks(&store, &[wrote("graphics/github-social/README.md"), wrote("graphics/github-social-v2/README.md"), wrote("docs/old/a.md")]).unwrap();
         assert_eq!(checks, [WatchCheck { project, thread: Some(thread.clone()), paths: vec!["graphics/github-social/README.md".into()], pages: vec!["social".into()], committed: false }]);
         assert!(plan_checks(&store, &[wrote("graphics/github-social-v2/README.md"), wrote("docs/old/a.md")]).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod dictated_request_tests {
+    use super::*;
+    use pill_proto::attach::{CONTEXT_MARK, DICTATION_SIGNATURE};
+
+    const T0: Millis = 1_800_000_000_000;
+    const BRIEF: &str = "Brief: plugin, Linear\nConnect it.\nNow:\n- Status: draft";
+
+    fn thread(n: u32) -> ThreadId {
+        ThreadId::parse(&format!("thr_01JD00000000000000000000{n:02}")).unwrap()
+    }
+
+    /// A thread titled from its own request's opening words (as one
+    /// registered from its first message is): its title never keeps it
+    /// apart from another ([`titles_keep_apart`]).
+    fn asked(n: u32, title: &str, request: &str) -> ActiveWork {
+        ActiveWork {
+            thread_id: thread(n),
+            title: title.into(),
+            text: format!("{title}\n{request}"),
+            focus_paths: Vec::new(),
+            claimed: None,
+            scoped_item: None,
+            started_at: T0 + Millis::from(n),
+            activity: WorkActivity::Running,
+            ancestors: Vec::new(),
+            hidden_check_in: false,
+            memory_enabled: true,
+            read_only: false,
+            registered_no_paths: false,
+            role: None,
+            sibling_parent: None,
+            harness: None,
+            model: None,
+            effort: None,
+            explicit_title: false,
+        }
+    }
+
+    fn signed(words: &str) -> String {
+        format!("{words}\n\n{DICTATION_SIGNATURE}")
+    }
+
+    fn request_of_text(text: &str) -> Option<String> {
+        request_of_words(&[text])
+    }
+
+    fn words(request: &Option<String>) -> BTreeSet<String> {
+        request_words(request.as_deref().unwrap_or_default(), &BTreeSet::new())
+    }
+
+    /// A dictated request reads as the same request typed: its signature
+    /// read off at the end of the member's words, before a brief or an
+    /// ask's context, and with what is attached after it.
+    #[test]
+    fn a_dictated_requests_signature_is_read_off_wherever_the_composer_puts_it() {
+        let ask = "About the ask \u{201c}Ship it?\u{201d} (ask_01JD0000000000000000000001):\n- Ship it now?";
+        let attached = format!("\n\nAttached:\n- Payments (thread)\n\n```{}\n{{\"v\":1}}\n```", pill_proto::attach::ATTACHED_FENCE);
+        let cases = [
+            ("rename the billing tab".to_owned(), signed("rename the billing tab")),
+            (format!("hook up linear\n\n{BRIEF}"), format!("{}\n\n{BRIEF}", signed("hook up linear"))),
+            (format!("not yet, wait for QA\n\n{ask}"), format!("{}\n\n{ask}", signed("not yet, wait for QA"))),
+            (format!("rename the billing tab{attached}"), format!("{}{attached}", signed("rename the billing tab"))),
+        ];
+        for (typed, dictated) in cases {
+            let (typed, dictated) = (request_of_text(&typed), request_of_text(&dictated));
+            assert_eq!(dictated, typed, "a dictated request reads as typed");
+            assert!(!dictated.as_deref().unwrap_or_default().contains("speech-to-text"), "{dictated:?}");
+        }
+        assert_eq!(request_of_text("rename the billing tab").as_deref(), Some("rename the billing tab"));
+        // Only a signature: no request at all.
+        assert_eq!(request_of_text(DICTATION_SIGNATURE), None);
+        // Words that merely quote it, or run on after it, stay the member's.
+        let quoted = format!("why does it say {DICTATION_SIGNATURE} on my messages");
+        assert_eq!(request_of_text(&quoted), Some(safe_text(&quoted)));
+    }
+
+    /// A briefed dictated request keeps its brief's unseen context: the
+    /// files and ids it names pair two asks about one file (HM-15a); only
+    /// the signature goes.
+    #[test]
+    fn a_briefed_dictated_request_keeps_its_unseen_context() {
+        let context = "- Path: /Volumes/ExternalSSD/pill/launch-fix.md\n- Plugin spec: {\"id\":\"plg_01JD0000000000000000000001\"}";
+        let typed = format!("hook up linear\n\n{BRIEF}\n\n{CONTEXT_MARK}\n{context}");
+        let dictated = format!("{}\n\n{BRIEF}\n\n{CONTEXT_MARK}\n{context}", signed("hook up linear"));
+        let request = request_of_text(&dictated);
+        assert_eq!(request, request_of_text(&typed));
+        let request = request.unwrap();
+        assert!(request.contains("/Volumes/ExternalSSD/pill/launch-fix.md") && request.contains(CONTEXT_MARK), "{request}");
+        assert!(!request.contains("speech-to-text"), "{request}");
+        assert!(words(&Some(request)).contains("launch-fix.md"));
+        // A briefed request with no brief head (its context alone) is read the same way.
+        let bare = format!("{}\n\n{CONTEXT_MARK}\n{context}", signed("hook up linear"));
+        assert_eq!(request_of_text(&bare), request_of_text(&format!("hook up linear\n\n{CONTEXT_MARK}\n{context}")));
+        // Only a signature before the context: the context alone.
+        let only = format!("{DICTATION_SIGNATURE}\n\n{CONTEXT_MARK}\n{context}");
+        assert_eq!(request_of_text(&only), Some(safe_text(&format!("{CONTEXT_MARK}\n{context}"))));
+        // A context quoting the signature keeps it: it is the agent's, as sent.
+        let quoting = format!("{}\n\n{CONTEXT_MARK}\n{DICTATION_SIGNATURE}", signed("hook up linear"));
+        assert!(request_of_text(&quoting).unwrap().starts_with("hook up linear "));
+    }
+
+    /// Messages a turn took together: each part's signature goes, not only
+    /// the last one's.
+    #[test]
+    fn every_part_of_a_combined_request_is_read_unsigned() {
+        let (newer, older) = (signed("rename the billing tab"), signed("plan the team offsite"));
+        assert_eq!(request_of_words(&[&newer, &older]), request_of_words(&["rename the billing tab", "plan the team offsite"]));
+        assert_eq!(request_of_words(&[&newer, DICTATION_SIGNATURE]).as_deref(), Some("rename the billing tab"));
+    }
+
+    /// Two short unrelated dictated requests share the signature's dozen
+    /// words and nothing else: read raw they look like one task, read as
+    /// requests they are two (no HM-10 stand-down).
+    #[test]
+    fn two_short_unrelated_dictated_requests_are_never_the_same_request() {
+        let pairs = [
+            (("Rename the billing tab", "Rename the billing tab to Payments"), ("Plan the team offsite", "Plan the team offsite agenda for March")),
+            (("Book a dentist visit", "Book a dentist visit next Tuesday"), ("Draft the hiring post", "Draft the hiring post for a designer")),
+        ];
+        for ((lead_title, lead_ask), (their_title, their_ask)) in pairs {
+            let (lead, theirs) = (signed(lead_ask), signed(their_ask));
+            // The bug: the signature alone, read raw, made them one request.
+            let raw = duplicate_intent_match(&asked(1, lead_title, &safe_text(&lead)), &asked(2, their_title, &safe_text(&theirs)), &[], &BTreeSet::new());
+            assert!(matches!(raw, Some(DuplicateReason::SameRequest { .. })), "the signature alone reads as one task: {raw:?}");
+            let (lead, theirs) = (request_of_text(&lead).unwrap(), request_of_text(&theirs).unwrap());
+            assert_eq!(duplicate_intent_match(&asked(1, lead_title, &lead), &asked(2, their_title, &theirs), &[], &BTreeSet::new()), None, "{lead} / {theirs}");
+            assert!(words(&Some(lead)).is_disjoint(&words(&Some(theirs))));
+        }
+        // HiveBench S13's own pair (`pill/bench/hive/scenarios.mjs`): tagged, titled with labels, in its project.
+        let ignored = project_words("S13-unrelated-dictated-pair");
+        let (d1, d2) = (signed("HB-S13-D1: What is seventeen times three? Answer in digits."), signed("HB-S13-D2: Spell lantern backwards, letters only."));
+        let raw = duplicate_intent_match(&asked(1, "Errand 1", &safe_text(&d1)), &asked(2, "Chore 2", &safe_text(&d2)), &[], &ignored);
+        assert!(matches!(raw, Some(DuplicateReason::SameRequest { .. })), "S13 reads as one task with the signature: {raw:?}");
+        let (d1, d2) = (request_of_text(&d1).unwrap(), request_of_text(&d2).unwrap());
+        assert_eq!(duplicate_intent_match(&asked(1, "Errand 1", &d1), &asked(2, "Chore 2", &d2), &[], &ignored), None, "{d1} / {d2}");
+        // One task dictated twice is still the same request.
+        let (a, b) = (request_of_text(&signed("Rename the billing tab to Payments in settings")).unwrap(), request_of_text(&signed("Rename the billing tab to Payments everywhere in settings")).unwrap());
+        let same = duplicate_intent_match(&asked(1, "Billing rename", &a), &asked(2, "Payments rename", &b), &[], &BTreeSet::new());
+        assert!(matches!(same, Some(DuplicateReason::SameRequest { .. })), "{same:?}");
     }
 }

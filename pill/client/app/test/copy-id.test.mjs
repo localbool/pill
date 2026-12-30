@@ -351,7 +351,7 @@ test("threads: the header and its menu, a helper's card, a sidebar row (live, se
     // Let go: the card's time runs again and it goes by itself, as the test below expects of the next copy.
     await holdToasts(app, false);
 
-    // A compact job output (the Terminal's, a played code block's) is `.jo.cpt`: the toast's rules never reach it.
+    // A compact job output (a played code block's) is `.jo.cpt`: the toast's rules never reach it.
     const jo = await app.run(`(() => {
       const el = document.createElement('div'); el.className = 'jo cpt'; el.innerHTML = '<pre>output</pre>';
       document.querySelector('.th .msgs').append(el);

@@ -131,12 +131,10 @@ test("UX-16: the turns' scroller spans the pane (its bar on the pane's edge); th
   // What is in the pane stands in by the same amount; the scroller pads by it (one rail, no 8px of its own); positioned
   // layers don't. The header's title stands on the rail too (board9a's physical 8px left padding cancelled off the phone, in either direction).
   // Only the rows that stand in the column, by name (Review 1 P1-1): a sheet, its scrim and the selection's menu, drawn
-  // in place in the pane but fixed over the window, keep their own boxes; the Terminal keeps its 12px inside the column.
+  // in place in the pane but fixed over the window, keep their own boxes.
   assert.match(APP, /html \.bd \.app\.r27:not\(\.phn\)>\.th>:is\(\.tf-strip,\.tf-dock,\.sy-off:not\(\.sy-fix\),\.hv-chips,\.th-slot,\.tf-foot,\.desk,\.th-foot,\.cmp\)\{margin-inline:var\(--th-x\)\}/);
   assert.doesNotMatch(APP, /,\.comp\)\{margin-inline:var\(--th-x\)\}/, "no dead .comp: the composer's root is .cmp");
-  assert.match(APP, /html \.bd \.app\.r27:not\(\.phn\)>\.th>\.term\{margin-inline:calc\(var\(--th-x\) \+ 12px\)\}/);
   assert.doesNotMatch(APP, /\.th>:not\([^)]*\)\{margin-inline/);
-  assert.match(source("design/canvas.css"), /\.term\{[^}]*margin:0 12px 8px;/);
   assert.match(APP, /html \.bd \.app\.r27:not\(\.phn\)>\.th>:is\(\.msgs,\.home-msgs\)\{padding-inline:var\(--th-x\)\}/);
   // The header spans the whole pane (its hairline with it) on the 16px gutter, out of the column's list.
   assert.match(APP, /html \.bd \.app\.r27:not\(\.phn\)>\.th>\.thh\{margin-inline:0;padding-inline:var\(--th-g\)\}/);

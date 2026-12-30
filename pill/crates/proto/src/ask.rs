@@ -1472,6 +1472,13 @@ pub const SPEND_PROVIDER_FIELDS: &[&str] =
 /// said no here and the provider let the payment through all the same.
 pub const SPEND_NOT_CANCELLED: &str = "not_cancelled";
 
+/// How a spend part's step ends ([`SpendNextAction::resolution`]) when the
+/// member said no here and the request is not known to be cancelled: the
+/// provider has not said, or says that it still waits. A yes that was held keeps its own [`SpendNextAction::kind`]; a
+/// step with no reason of its own has this as its kind too. The part's status
+/// is `requires_action` only where the provider had let the payment through.
+pub const SPEND_CANCEL_UNCONFIRMED: &str = "cancel_unconfirmed";
+
 /// What an answer through a payment provider says it came through.
 pub const SPEND_PROVIDER_THROUGH: &str = "payment_provider";
 

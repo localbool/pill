@@ -378,8 +378,8 @@ export function wholeCustom(c: CustomThemePalette, shade: Shade, base: Palette =
     deleted,
     modified: change(s.modified, b.modified),
     renamed: change(s.renamed, b.renamed),
-    tint_added: lineTint(panel, added, shade),
-    tint_deleted: lineTint(panel, deleted, shade),
+    tint_added: lineTint(panel, added, tone),
+    tint_deleted: lineTint(panel, deleted, tone),
   };
   return { ...mode, ansi: ansiOf(mode, shade) };
 }

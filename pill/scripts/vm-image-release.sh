@@ -170,14 +170,16 @@ kernel_ok() { # dir arch
 }
 
 # GNU tar where there is one (tar on Linux; gtar beside macOS's bsdtar),
-# else tar.
+# else tar. --version is read whole, then matched: no early-closed pipe
+# under pipefail.
+is_gnu_tar() { [[ "$("$1" --version 2>/dev/null)" == *'GNU tar'* ]]; }
 tar_bin() {
-  if tar --version 2>/dev/null | grep -q 'GNU tar'; then echo tar
-  elif command -v gtar >/dev/null 2>&1 && gtar --version 2>/dev/null | grep -q 'GNU tar'; then echo gtar
+  if is_gnu_tar tar; then echo tar
+  elif is_gnu_tar gtar; then echo gtar
   else echo tar; fi
 }
 TAR="$(tar_bin)"
-gnu_tar() { "$TAR" --version 2>/dev/null | grep -q 'GNU tar'; }
+gnu_tar() { is_gnu_tar "$TAR"; }
 
 # A copy that keeps a sparse file sparse where cp can (GNU cp).
 copy_sparse() { cp --sparse=always "$1" "$2" 2>/dev/null || cp "$1" "$2"; }

@@ -28,6 +28,7 @@ use crate::ctx::{self, invalid, not_allowed, Ctx, Stop, R};
 use crate::hub::{self, Mark, WorkerStart};
 use crate::may;
 use crate::reduce::sight::Viewer;
+use crate::reduce::why_told;
 
 /// A micro check-in's digest's first line, whole: standing, never news to
 /// tell on ([`is_micro_digest`]).
@@ -881,7 +882,15 @@ fn worker_held_to_vm(ctx: &Ctx, item: &Item, role: Option<&RoleId>) -> R<()> {
     Ok(())
 }
 
-/// Takes one item's claim back from a thread that runs no turn now.
+/// Why a claim whose thread was just started on it is not taken, naming
+/// the `opening` that waits ([`hub::opening_comes`]): a reclaim and
+/// `item.hold` both say it.
+pub(crate) fn opening_comes_words(thread: &ThreadId, opening: &QueuedMessage) -> String {
+    format!("{thread} was just started on it and its first turn is about to run: let it run, or cancel its queued message `{}` first (`thread.queued_cancel`)", opening.id)
+}
+
+/// Takes one item's claim back from a thread that runs no turn now, nor
+/// was just started on it with its first turn still to come.
 ///
 /// For any caller but the member, a claim the project's check-in does not
 /// govern (its thread another project's work, across a sealed wall, one of
@@ -916,7 +925,11 @@ fn reclaim_one(ctx: &mut Ctx, project: &Project, caller: Option<&Thread>, item: 
             Some(work) => {
                 return Ok(refused(&id, "thread_busy", format!("{} {} now: let it finish, or stop it first", thread.id, work.words())));
             }
-            None => {}
+            None => {
+                if let Some(opening) = hub::opening_comes(ctx, &thread)? {
+                    return Ok(refused(&id, "thread_running", opening_comes_words(&thread.id, opening)));
+                }
+            }
         }
     }
     // Handed on to be started where it says: this caller's word now, held to
@@ -1346,8 +1359,11 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
     // (`hub::item_has_blocking_ask`).
     if let Some(turn) = failed_claim_due(ctx, policy, &claim, &thread)? {
         let failed_ms = ctx.now.saturating_sub(turn.at).max(0);
-        let reason = turn.reason.as_deref().map(|r| cut(r, FAILURE_CHARS)).filter(|r| !r.is_empty());
-        let why = format!("its thread failed {} ago{}", span(failed_ms), reason.as_ref().map_or_else(String::new, |r| format!(": {r}")));
+        // Why it failed is said to the project's Hive alone, as it may be
+        // told it (`why_told`). The item and its events are read by threads
+        // of other projects too: they say that it failed, and which turn.
+        let reason = why_told::last_turn(ctx, &why_told::Reader::check_in(ctx, &project.id), &thread).map(|r| cut(&r, FAILURE_CHARS)).filter(|r| !r.is_empty());
+        let why = format!("its thread failed {} ago", span(failed_ms));
         let title = item.title.clone();
         reclaim_claim(
             ctx,
@@ -1355,12 +1371,12 @@ fn sweep_one(ctx: &mut Ctx, project: &Project, mut item: Item) -> R<()> {
             &format!("reclaimed by the hub: {why}"),
             false,
             ClaimEndReason::TimedOut,
-            json!({ "failed_ms": failed_ms, "failure_reason": reason, "failed_turn": turn.turn }),
+            json!({ "failed_ms": failed_ms, "failed_turn": turn.turn }),
         )?;
         // Told to the project's check-in, never a worker of its own per
         // item: an outage takes back many at once, and they fold.
         let about = RowRef::new(RowKind::Project, project.id.to_string());
-        hub::tell_hive(ctx, &project.id, about, &format!("A dead claim was taken back: {} (`{}`): {why}", cut(&title, TITLE_CHARS), item.id))?;
+        hub::tell_hive(ctx, &project.id, about, &format!("A dead claim was taken back: {} (`{}`): {why}{}", cut(&title, TITLE_CHARS), item.id, reason.map_or_else(String::new, |r| format!(": {r}"))))?;
         return Ok(());
     }
     if waits_on_member(ctx, &project.id, &item)? {

@@ -17,7 +17,7 @@ use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::integrations_exec::{
     IntegrationAnswer, IntegrationOp, IntegrationResult, IntegrationRunOutput, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SANDBOX_FEATURE,
 };
-use pill_proto::wire::{HubFrame, NodeFrame};
+use pill_proto::wire::{FilePiece, HubFrame, NodeFrame};
 use pill_proto::{Actor, Applied, Deliverable, DeliverableId, DeliverableRole, IdGen, MemberId, Output, Thread, ThreadId};
 use serde_json::{json, Value};
 
@@ -853,5 +853,114 @@ async fn the_catalog_marks_metered_integrations_and_a_narrow_lookup_says_how_to_
             assert_eq!(one["media_render"], marker(provider), "{name}");
         }
         assert!(listed.iter().filter(|i| i.get("media_render").is_some()).all(|i| ["elevenlabs", "replicate", "blender", "runway"].contains(&i["id"].as_str().unwrap())), "{name}: no other is marked");
+    }
+}
+
+const MIB: u64 = 1 << 20;
+
+/// The bytes from `from` to `to` of a render's file, none like the next.
+fn rendered(from: u64, to: u64) -> Vec<u8> {
+    (from..to).map(|n| ((n as u32).wrapping_mul(2_654_435_761) >> 13) as u8).collect()
+}
+
+/// A thread that works in `/w` on a machine which reads out `files` there
+/// (each a path and its size, [`rendered`]), a piece at a time as a node
+/// does, and has no other.
+async fn on_a_machine_with(w: &mut World, files: &'static [(&'static str, u64)]) -> ThreadId {
+    let member = w.member.clone();
+    let (id, key): (pill_proto::NodeId, _) = (IdGen::new().id(9), "the-key-of-the-suite");
+    w.done(&member, "node.pair", json!({ "id": id, "name": "the suite", "public_key": pill_hub::keys::digest(key) })).await;
+    let mut suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), key, None, false, &["durable_steer"]).await {
+        Greeted::Welcomed(stand, _) => stand,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    said_connected(&w.hub, &id).await;
+    tokio::spawn(async move {
+        while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
+            let HubFrame::ReadFile(order) = frame else { continue };
+            let mut piece = FilePiece { id: order.id.clone(), path: order.path.clone(), offset: order.offset, ..FilePiece::default() };
+            match files.iter().find(|(path, _)| *path == order.path) {
+                Some((_, size)) => {
+                    let to = (order.offset + order.length.unwrap_or(MIB)).min(*size);
+                    let bytes = rendered(order.offset.min(to), to);
+                    (piece.size, piece.length) = (*size, bytes.len() as u64);
+                    piece.base64 = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+                }
+                None => piece.error = Some("no such file".into()),
+            }
+            suite.send(&NodeFrame::FilePiece(piece)).await;
+        }
+    });
+    let places: Vec<pill_proto::Place> = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
+    let place = places.into_iter().find(|place| place.node.as_ref() == Some(&id)).expect("the suite's place").id;
+    let project = w.studio.clone();
+    ThreadId::parse(&w.created("thread.create", json!({ "project": project, "title": "Cut the clips", "folder": "/w", "place": place })).await).unwrap()
+}
+
+/// A batch of clips its thread drives itself, queued.
+async fn batch_of_clips(w: &mut World, thread: &ThreadId) -> String {
+    let start = json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 3, "batch_count": 4, "label": "Four clips", "deliverable_name": "Clips.zip", "media_type": "application/zip" });
+    let started = w.call(thread, "media_render_start", start).await.unwrap();
+    let (id, state) = render_of(&started);
+    if state == "awaiting_approval" {
+        let member = w.member.clone();
+        w.done(&member, "media_render.approve", json!({ "render": id })).await;
+    }
+    id
+}
+
+/// An output past what one frame carries (over 16 MiB) is registered from
+/// its file, to the byte, and the batch's others beside it with
+/// `deliverable_commit`; one past the 64 MiB a commit takes is refused and
+/// says so, the render still succeeded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_registers_an_output_file_up_to_64_mib() {
+    const { assert!(pill_hub::deliverables::COMMIT_BYTES_MOST as u64 == 64 * MIB) };
+    let mut w = world("niw7-large-output").await;
+    let thread = on_a_machine_with(&mut w, &[("/w/clips.zip", 18 * MIB + 7), ("/w/clip-2.mp4", MIB + 1), ("/w/huge.zip", 64 * MIB + 1)]).await;
+
+    let id = batch_of_clips(&mut w, &thread).await;
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/clips.zip" })).await.unwrap();
+    assert!(done["render"].get("error").is_none(), "{done}");
+    let bundle: DeliverableId = serde_json::from_value(done["render"]["deliverable_id"].clone()).unwrap_or_else(|_| panic!("registered: {done}"));
+    let row = w.deliverable(&bundle).await;
+    assert_eq!((row.name.as_str(), row.render_job_id.as_deref()), ("Clips.zip", Some(id.as_str())));
+    let head = row.head_revision.expect("its first revision");
+    let revision = w.hub.record.read(move |store| store.find::<pill_proto::DeliverableRevision>(head.as_str())).await.unwrap().expect("the revision");
+    let clips = rendered(0, 18 * MIB + 7);
+    assert_eq!((revision.sha256, revision.byte_size), (pill_proto::sha256_hex(&clips), clips.len() as u64), "to the byte");
+
+    // Another of the batch, as the tool says to.
+    let clip = json!({ "name": "Clip 2.mp4", "media_type": "video/mp4", "file_path": "/w/clip-2.mp4", "render_job_id": id, "summary": "Clip 2 of 4" });
+    let clip = w.call(&thread, "deliverable_commit", clip).await.unwrap();
+    let clip: DeliverableId = serde_json::from_value(clip["deliverable"].clone()).unwrap();
+    assert_eq!(w.deliverable(&clip).await.render_job_id.as_deref(), Some(id.as_str()));
+
+    let id = batch_of_clips(&mut w, &thread).await;
+    let over = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/huge.zip" })).await.unwrap();
+    assert_eq!(render_of(&over).1, "succeeded", "{over}");
+    assert!(over["render"].get("deliverable_id").is_none(), "nothing kept: {over}");
+    let why = over["render"]["error"].as_str().unwrap_or_default();
+    assert!(why.starts_with("Output not registered · ") && why.contains("(64 MiB)"), "{over}");
+}
+
+/// A succeeded render whose output was not registered (past the cap, or not
+/// there) is told of again with one that is: registered, and no longer said
+/// not to be, on the thread's answer and the owner's card alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_an_output_registered_on_a_later_try_clears_why_it_was_not() {
+    let mut w = world("niw7-output-retry").await;
+    let thread = on_a_machine_with(&mut w, &[("/w/huge.zip", 64 * MIB + 1), ("/w/clips.zip", MIB + 7)]).await;
+    let id = batch_of_clips(&mut w, &thread).await;
+    for refused in ["/w/huge.zip", "/w/missing.zip"] {
+        let answer = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": refused })).await.unwrap();
+        assert!(answer["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ")), "{refused}: {answer}");
+        assert!(answer["render"].get("deliverable_id").is_none(), "{refused}: {answer}");
+    }
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/clips.zip" })).await.unwrap();
+    let card = render_read(&w, &id).await;
+    for render in [&done["render"], &card] {
+        assert_eq!(render["state"], "succeeded", "{render}");
+        assert!(render["deliverable_id"].is_string() && render.get("error").is_none(), "{render}");
     }
 }

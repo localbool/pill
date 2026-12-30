@@ -72,7 +72,11 @@ test("every kind of kit row takes it in focus, and only in focus: a list's, a ta
   assert.ok(lit.length >= 5, lit.join(" | "));
   const KIT3 = [".u-wrow:focus-visible", ".u-group-h:focus-visible > .u-group-t"];
   assert.deepEqual(lit.filter((s) => /^\.u-(?:wrow|group)/.test(s)).sort(), [...KIT3].sort());
-  for (const s of lit) if (!KIT3.includes(s)) assert.match(s, /^(?:\.u-row\b|\.u-table tbody tr\b|\.u-dgrid tbody tr\b|\.u-vt-row\b).*:focus-visible$/, s);
+  // An agent's card in Light has it for its buttons' own step, no row's tone: a red word on one there is a danger button's, lifted as far.
+  const CARD = 'html[data-mode="light"] .u-agent';
+  assert.deepEqual(RULES.filter(([s, body]) => s === CARD && /var\(--_lit\)/.test(body)).map(([, body]) => body), ["--u-step: var(--_lit);"]);
+  assert.equal(kitToken('html[data-mode="light"]', "--_fault-hov")[0], kitToken(":root", LIT)[0]);
+  for (const s of lit) if (!KIT3.includes(s) && s !== CARD) assert.match(s, /^(?:\.u-row\b|\.u-table tbody tr\b|\.u-dgrid tbody tr\b|\.u-vt-row\b).*:focus-visible$/, s);
   // The chip and a word read --u-fault where they stand, so the row's reaches them.
   assert.equal(RULES.filter(([s]) => s === '.u-chip[data-tone="fault"]').map(([, b]) => declOf(b, "color"))[0], "var(--u-fault)");
 });

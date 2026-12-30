@@ -450,7 +450,13 @@ async fn untold_silence(name: &str, how: Untold, restart: bool) {
         no_turn(&mut node).await;
     } else {
         let again = a_turn(&mut node).await;
-        assert!(carries_on_after_silence(&again), "{how:?} restart {restart}: {:?}", again.message.text);
+        if how == Untold::Unanswered {
+            // Its harness never read the message: run again with it, as when
+            // that end is told.
+            assert_eq!(again.message.text, "Build the release", "{how:?} restart {restart}");
+        } else {
+            assert!(carries_on_after_silence(&again), "{how:?} restart {restart}: {:?}", again.message.text);
+        }
         assert_eq!(client.thread(&thread).0["state"], "running", "{how:?} restart {restart}");
     }
 }
@@ -2728,7 +2734,7 @@ async fn asks_a_cut_turn_does_not_wait_on_stay_open_and_its_carry_on_is_plain() 
 }
 
 /// A blocking ask its agent raised in a turn a passing fault cuts is
-/// withdrawn, so the turn can run again, with why; the run again is told,
+/// withdrawn, so the turn can run again, saying so; the run again is told,
 /// by the ask's id and title, so it re-raises it if it still needs to. The
 /// hub's carry-on it still is: said as the provider's error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2761,8 +2767,7 @@ async fn a_blocking_ask_a_cut_withdraws_is_said_in_the_carry_on() {
     assert_eq!(again.message.from, MessageFrom::System { summary: Some("Thread was resumed after provider error".into()) });
     let row = client.ask_row(&blocking);
     assert_eq!(row["state"], "withdrawn", "{row}");
-    let note = row["withdrawn"]["note"].as_str().unwrap_or_default();
-    assert!(note.starts_with("the turn it was asked in was cut short (") && note.contains("passing error") && note.contains(INVALID), "{note}");
+    assert_eq!(row["withdrawn"]["note"], "the turn it was asked in was cut short", "that it was cut, never why: {row}");
 }
 
 /// A Hive thread's blocking ask about an item the hub would start, cut by a

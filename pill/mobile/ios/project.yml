@@ -102,7 +102,7 @@ targets:
       - path: ../PillWidgets/Fonts/InstrumentSans-Variable.ttf
         buildPhase: resources
       # The share sheet's views, for the Debug-only visual preview (`DebugSharePreview`, SceneDelegate.swift): each file
-      # compiles to nothing in the app's Release build (`#if DEBUG || PILL_SHARE_EXTENSION`). Their drawings and font are
+      # compiles to nothing in the app's Release build (`#if DEBUG || PILL_SHARE_EXTENSION`). Their drawings, capsules and font are
       # read from the extension the app embeds (`ShareBundle`), so the app bundles no second copy.
       - path: ../PillShareExtension/ShareSheetView.swift
       - path: ../PillShareExtension/ShareDesign.swift
@@ -152,8 +152,9 @@ targets:
         excludes:
           - "*.entitlements"
           - "*.js"
-      # `Assets.xcassets` (Glossy Buddy and the glyphs, `scripts/gen-share-assets.mjs`) and `Fonts/` (Instrument Sans,
-      # `UIAppFonts`) come in with the folder, as resources.
+      # `Assets.xcassets` (Glossy Buddy and the glyphs) and `Capsules/` (plain WebP files, which a catalog does not take),
+      # both from `scripts/gen-share-assets.mjs`, and `Fonts/` (Instrument Sans, `UIAppFonts`) come in with the folder, as
+      # resources.
       # Safari runs it when a page is shared to Pill (NSExtensionJavaScriptPreprocessingFile): a resource, not a source.
       - path: ../PillShareExtension/SharePreprocessing.js
         buildPhase: resources

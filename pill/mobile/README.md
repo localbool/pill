@@ -317,7 +317,7 @@ Both apps register one Capacitor plugin, `PillNative`, with the same methods; th
 | `getPendingShare` | `{}` | `{ share: { title?, text?, url?, destination?, batchId?, files?: [{ id, name, mime, size }] } \| null }` (the metadata taken once; `destination` `{ kind: "assistant" }` or `{ kind: "project", id, name? }`; staged files stay until `shareFileRelease`) |
 | `shareFileReadChunk` | `{ batchId, id, offset, length }` | `{ data: base64, eof: boolean, size: number }` (`batchId`/`id` lowercase UUIDs, never a path, else rejects `BAD_VALUE`; `length` 1 to 512 KiB; a file not staged rejects `NOT_FOUND`) |
 | `shareFileRelease` | `{ batchId }` | `{}` (deletes the staged batch; the web calls it in `finally`, whatever came of the reads) |
-| `syncShareTargets` | `{ assistantName?, projects: [{ id, name, glyph? }], clear?: boolean }` | `{}` (the places the share sheet and Shortcuts offer, kept as `share.targets`: safe ids, at most 200, names trimmed to 120, `glyph` kept only when it is one of the app's 22 project glyphs (else the sheet shows the project's letter); `clear` forgets them; iOS also refreshes the App Shortcuts' parameters) |
+| `syncShareTargets` | `{ assistantName?, projects: [{ id, name, glyph?, picture? }], pictures?: { [picture]: base64 }, clear?: boolean }` | `{}` (the places the share sheet and Shortcuts offer, kept as `share.targets`: safe ids, at most 200, names trimmed to 120, `glyph` kept only when it is one of the app's 22 project glyphs or eight capsules, `picture` only as `sha256:` and 64 hex digits (else the sheet shows the project's letter); `pictures`: the small pictures the page has not sent this session, at most 64 KiB each, on disk under `pill-share-icons/` while a project names them, never in the Keychain or vault; answered once they are there; an app from before them ignores both; `clear` forgets it all; iOS also refreshes the App Shortcuts' parameters) |
 | `getPendingIntent` | `{}` | `{ intent: { action: "ask" \| "dictate" \| "inbox", prompt?, destination? } \| null }` (a Shortcut's or a widget's Dictate request kept natively as `share.intent`, taken once, five minutes at most: iOS App Intents and the widget's `PillWidgetDictateIntent`, Android the widget's `WidgetDictateActivity`; a read that fails still deletes it; `destination` left out for a widget's Dictate with no project: Home's new thread) |
 | `keyboardInset` | `{}` | `{ height: number, bar?: boolean }` (CSS px the keyboard covers of the web view now: iOS and Android 11+ draw it over the web view, never resizing it; Android 8-10 resizes the window above the keys, so 0 there. `bar`, iOS only: `true` when what covers the foot is the keyboard's bottom accessory alone (an iPad's Shortcuts Bar, or a hardware keyboard's), not the full keyboard; Android leaves it out) |
 | `voiceRequestPermission` | `{}` | `{ state: "granted" \| "denied" \| "prompt" }` |
@@ -364,6 +364,12 @@ limits and `file_paths.xml` in step.
 - **Android share target** (`dev.pill.app.share.ShareTargetActivity`): `SEND` and `SEND_MULTIPLE` of `text/plain`,
   `image/*`, `application/pdf` and `audio/*`, the same picker as a bottom sheet; files staged under
   `cacheDir/pill-share-inbox/`, then `MainActivity` opened on `pill://share`.
+- **Project icons** in both sheets, as the app shows them: a picture (sent by the page as an 80 x 80 PNG with the places,
+  kept as `pill-share-icons/<64 hex>` in the App Group container, or `noBackupFilesDir` on Android, and gone on sign-out), a
+  capsule (`share_capsule_*`, the web app's art for a light page, in Dark too, copied by `scripts/gen-share-assets.mjs`) or a
+  tinted glyph; else the name's first letter. Debug builds show every kind at
+  `pill://debug-share-preview?theme=dark|light&state=several|fifty-all`, and one chosen at `fifty-chosen` (a picture),
+  `fifty-capsule` and `fifty-capsule-all` (a capsule, in the grid and the list).
 - Caps on both: 10 files, 50 MiB each, 100 MiB a share; batches left behind are swept after an hour.
 - **iOS App Intents** (`App/App/AppIntents/`): Ask Pill, Dictate to Pill and Open Inbox, with `PillAppShortcuts`
   phrases for Siri, Shortcuts and the Action Button. Each keeps its request as `share.intent` (never in a link) and

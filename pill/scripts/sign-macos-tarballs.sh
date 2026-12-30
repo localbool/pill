@@ -126,9 +126,11 @@ else
 fi
 unset notary_password
 
+# Read whole, then matched: no early-closed pipe under pipefail.
+is_gnu_tar() { [[ "$("$1" --version 2>/dev/null)" == *'GNU tar'* ]]; }
 tar=tar
-tar --version 2>/dev/null | grep -q 'GNU tar' || tar=gtar
-"$tar" --version 2>/dev/null | grep -q 'GNU tar' || refuse "GNU tar is needed (gtar on macOS: brew install gnu-tar)"
+is_gnu_tar tar || tar=gtar
+is_gnu_tar "$tar" || refuse "GNU tar is needed (gtar on macOS: brew install gnu-tar)"
 for tool in codesign lipo xcrun spctl ditto python3; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is needed"
 done

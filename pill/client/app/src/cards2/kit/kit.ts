@@ -1,69 +1,218 @@
-// Pill's card kit: what an agent's own mini-app page is given, so a page made of a few plain elements looks and moves as
-// Pill's own cards do. One script and one style sheet, both put into the page by the hub before the page's own words,
-// so it holds under the frame's policy as it is: `default-src 'none'`, inline script and style alone, nothing fetched.
+// Pill's card kit: what an agent's own mini-app page is given when it is made with `kit: 1`, so a page of a few plain
+// elements looks and moves as Pill's own cards do. One script and one style sheet, built into the hub
+// (`tools/gen-card-kit.mjs` writes both to `crates/hub/src/cards/kit`), which puts them after the page's policy and
+// bridge and before the page's own words. So it holds under the frame's policy as it is: `default-src 'none'`, inline
+// script and style alone, nothing fetched, nothing read from a string as code.
 //
-//   <pill-figure value="1240" currency="AED"></pill-figure>    a figure whose digits roll to the next (`.value = 1300`)
-//   <pill-chart></pill-chart>                                  `.series = [{ name, values, hue }]`, stacked areas or `kind="bars"`
-//   <pill-tabs options="5 years,10 years" value="0"></pill-tabs>   one of a few; says `change`
-//   button, input, select, table                               the page's own, dressed by the style sheet
+//   <pill-figure value="1240" currency="AED"></pill-figure>        a figure whose digits roll to the next (`.value = 1300`)
+//   <pill-chart></pill-chart>                                      `.series = [{ name, values, hue }]`, stacked areas; `.labels = [...]`
+//   <pill-tabs options="5 years,10 years" value="0"></pill-tabs>   one of a few, `.value` its place from 0; says `change`
+//   button, input, select, table                                   the page's own, dressed by the style sheet
 //
 // The geometry is the app's own (`../plot.ts`), never a second copy of it.
 
 import "number-flow";
 import type NumberFlow from "number-flow";
-import { decimalsFor, said, signOf } from "../num";
+import { HUGE, decimalsFor, digits, ems, said, signOf } from "../num";
 import { nearestAt, paths, scaleOf } from "../plot";
 
 const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+const HUES = ["blue", "teal", "violet", "lime", "pink", "green"];
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", words = ""): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (words) e.textContent = words;
   return e;
 };
+const numeric = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const signed = (v: number): string => `${v < 0 ? "\u2212" : ""}${digits(v, decimalsFor(v, [], null))}`;
+
+// The app reads right to left: its frame is named so (`chat/InAppCard.tsx`), as a page in it cannot ask. Said beside
+// `dir`, never as it: this runs before the page's own `<html>` is read, whose `dir` would then be dropped, and it wins.
+const root = document.documentElement;
+if (window.name === "pill-kit-rtl") root.dataset.rtl = "";
+// At its own link nothing is round it: the page is its own ground, and says its own name, as the app does over a card.
+if (window.parent === window) {
+  root.dataset.alone = "";
+  document.addEventListener("DOMContentLoaded", () => {
+    // What the hub calls a page whose name it keeps back (`http.rs`, LOCKED_TITLE) is no name.
+    if (document.title && document.title !== "Shared via Pill" && !document.querySelector("h1")) document.body.prepend(make("h1", "is-title", document.title));
+  });
+}
+
+/** From where to where a thing is drawn: a figure by what it holds, as its own box (which ends at `own`) may be its column's. */
+const span = (e: Element) => {
+  const r = e.getBoundingClientRect();
+  const held = e instanceof PillFigure && e.firstElementChild;
+  return { l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom, own: r.right };
+};
+/** What `make` says of a thing, asked of each once. */
+const once = <T>(make: (e: Element) => T) => {
+  const had = new Map<Element, T>();
+  return (e: Element): T => {
+    if (!had.has(e)) had.set(e, make(e));
+    return had.get(e)!;
+  };
+};
+/**
+ * Sizes each figure to what holds it (`--fit`) where that is less than its page's width: another beside it, a column of
+ * its own. Each is first as large as it would be alone; those on a line that runs past what holds it, or over one
+ * another, are then made smaller together, by how wide they are drawn and not by what was reckoned, and looked at again.
+ *
+ * Before that those are tried at their least, once: what runs over even then (a number in a ring, one drawn up over a
+ * gauge, a banner out to the page's edges) is as its page means it, no size of theirs mends it, and it is let be. The
+ * page keeps its height meanwhile, and a box in it its place: one scrolled to its foot would be drawn back, and stay so.
+ */
+const fit = () => {
+  const all = [...document.querySelectorAll<PillFigure>("pill-figure")];
+  const size = (of: Iterable<PillFigure>, to: string) => {
+    for (const f of of) f.style.setProperty("--fit", to);
+  };
+  // By a figure and what holds it: how far its line runs past the sides, and over itself; and which of them are let be.
+  const first = new Map<string, number>();
+  const letBe = new Set<string>();
+  size(all, "");
+  const { body } = document;
+  const place = (e: Element) => ({ left: e.scrollLeft, top: e.scrollTop, behavior: "instant" as const });
+  const places = new Map([[body as Element, place(body)]]);
+  // What is asked of the room it has, from a thing outward: to the box it scrolls in; and nothing in one that scrolls
+  // sideways, as what is in that may be as wide as it likes. One that says how tall it is at most, or is fuller, scrolls down.
+  const holders = once((a): Element[] | null => {
+    if (a === root) return [];
+    const own = getComputedStyle(a);
+    if (a !== body && /auto|scroll/.test(own.overflowX)) {
+      places.set(a, place(a));
+      return a.scrollHeight > a.clientHeight || own.maxHeight !== "none" ? [] : null;
+    }
+    const out = holders(a.parentElement!);
+    return out && !/^(inline|contents)$/.test(own.display) ? [a, ...out] : out;
+  });
+  const tall = root.style.minHeight;
+  for (let turn = 0; turn < 8; turn++) {
+    const less = new Map<PillFigure, number>();
+    const by = (f: PillFigure, part: number) => less.set(f, Math.min(less.get(f) ?? 1, Math.max(0, part)));
+    // Each thing is measured once a turn, however many figures stand in it.
+    const drawn = once(span);
+    const room = once((a) => {
+      const own = getComputedStyle(a);
+      const box = a.getBoundingClientRect();
+      return {
+        l: box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft),
+        r: box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight),
+        held: [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(drawn).sort((x, y) => x.l - y.l),
+      };
+    });
+    all.forEach((f, n) => {
+      const at = drawn(f);
+      const mid = (at.t + at.b) / 2;
+      const beside = (s: typeof at) => s.r > s.l && s.t < mid && s.b > mid;
+      if (!beside(at)) return;
+      // Wider than its own box, which is its column's where it stands in a grid.
+      const past = at.r - at.own;
+      if (past > 0.5) by(f, 1 - (past + 0.5) / (at.r - at.l));
+      holders(f.parentElement!)?.forEach((a, up) => {
+        const { l, r, held } = room(a);
+        const line = held.filter(beside);
+        // Past its near side and its far side; and over the one before.
+        const sides = Math.max(0, l - Math.min(...line.map((s) => s.l))) + Math.max(0, Math.max(...line.map((s) => s.r)) - r);
+        const laps = line.reduce((sum, s, i) => sum + (i ? Math.max(0, line[i - 1]!.r - s.l) : 0), 0);
+        let over = 0;
+        [sides, laps].forEach((far, i) => {
+          const which = `${n} ${up} ${i}`;
+          if (!turn) first.set(which, far);
+          // At their least: past a side by most of what it was, or still over one another at all.
+          if (turn === 1 && far > Math.max(0.5, i ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
+          if (!letBe.has(which)) over += far;
+        });
+        if (over > 0.5) {
+          const those = all.filter((o) => beside(drawn(o)) && holders(o.parentElement!)?.includes(a));
+          const part = 1 - (over + 0.5) / those.reduce((wide, o) => wide + drawn(o).r - drawn(o).l, 0);
+          for (const o of those) by(o, part);
+        }
+      });
+    });
+    if (turn === 1) {
+      size(all, "");
+      root.style.minHeight = tall;
+      places.forEach((at, e) => e.scrollTo(at));
+    } else if (!less.size) return;
+    else if (!turn) {
+      root.style.minHeight = `${root.scrollHeight}px`;
+      size(less.keys(), "0px");
+    } else for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
+  }
+};
+// Once a frame for all of them: what a page said of its figures, then their room. By a timer where no frame comes: one
+// scrolled out of view is drawn none, and is to have its figures' size, and so its height, before it is seen.
+const changed = new Set<PillFigure>();
+let waiting = false;
+const settle = () => {
+  if (!waiting) return;
+  waiting = false;
+  for (const one of changed) if (one.isConnected) one.put();
+  changed.clear();
+  fit();
+};
+const soon = (f?: PillFigure) => {
+  if (f) changed.add(f);
+  if (waiting) return;
+  waiting = true;
+  requestAnimationFrame(settle);
+  setTimeout(settle, 99);
+};
 
 class PillFigure extends HTMLElement {
   static observedAttributes = ["value", "currency", "unit", "decimals"];
   private flow: NumberFlow | null = null;
-  private wait = 0;
+  private signs: string | null = null;
   private last = 0;
   get value(): number {
-    return Number(this.getAttribute("value") ?? 0);
+    return numeric(this.getAttribute("value"));
   }
   set value(v: number) {
     this.setAttribute("value", String(v));
   }
   connectedCallback() {
     this.put();
+    soon();
+    if (this.parentElement) widths.observe(this.parentElement);
   }
   attributeChangedCallback() {
-    cancelAnimationFrame(this.wait);
-    this.wait = requestAnimationFrame(() => this.isConnected && this.put());
+    soon(this);
   }
-  private put() {
+  put() {
     const cur = this.getAttribute("currency") ?? "";
     const unit = this.getAttribute("unit") ?? "";
     const given = this.getAttribute("decimals");
     const n = { value: this.value, currency: cur, unit, decimals: decimalsFor(this.value, [], given === null ? null : Number(given), cur) };
-    if (!this.flow) {
-      const { code } = signOf(cur);
-      if (code) this.append(make("small", "code", code));
-      this.flow = document.createElement("number-flow");
-      this.append(this.flow);
-      if (unit) this.append(make("small", "unit", unit));
+    const { sign, code } = signOf(cur);
+    // Past what digits can show, a power of ten in words; made again for that, and for another currency or unit.
+    const huge = Math.abs(n.value) >= HUGE;
+    const signs = `${cur}\0${unit}\0${huge}`;
+    const lead = `${n.value < 0 ? "\u2212" : ""}${sign}`;
+    if (this.signs !== signs) {
+      this.signs = signs;
+      this.flow = huge ? null : document.createElement("number-flow");
+      this.replaceChildren(...(code ? [make("small", "code", code)] : []), this.flow ?? make("span"), ...(unit ? [make("small", unit === "%" ? "unit tight" : "unit", unit)] : []));
       this.setAttribute("role", "img");
     }
     this.setAttribute("aria-label", said(n));
+    const text = `${lead}${digits(n.value, n.decimals)}`;
+    const wide = ems({ code, text, unit });
+    this.style.setProperty("--big", wide.big.toFixed(2));
+    this.style.setProperty("--small", wide.small.toFixed(2));
     const f = this.flow;
+    if (!f) return void (this.querySelector("span")!.textContent = text);
     f.locales = "en-US";
     f.format = { minimumFractionDigits: n.decimals, maximumFractionDigits: n.decimals };
-    f.numberPrefix = signOf(cur).sign || undefined;
+    // The minus before the currency's sign, as money is written.
+    f.numberPrefix = lead || undefined;
     // A hand still moving (a range dragged) reads each figure as it is; a single change rolls.
     const now = performance.now();
     f.animated = now - this.last > 160;
     this.last = now;
     f.transformTiming = f.spinTiming = { duration: 360, easing: EASE };
-    f.update(n.value);
+    f.update(Math.abs(n.value));
   }
 }
 
@@ -77,50 +226,86 @@ class PillChart extends HTMLElement {
   private data: Series[] = [];
   private names: string[] = [];
   private at: number | null = null;
+  private heard = false;
   get series(): Series[] {
     return this.data;
   }
   set series(s: Series[]) {
-    this.data = s;
+    // As many points to each as the longest has, every one a number: a short one is nothing past its end.
+    const given = (Array.isArray(s) ? s : []).filter((one) => Array.isArray(one?.values) && one.values.length);
+    const n = Math.max(0, ...given.map((one) => one.values.length));
+    this.data = given.map((one) => ({ ...one, name: String(one.name ?? ""), values: Array.from({ length: n }, (_, i) => numeric(one.values[i])) }));
+    // A hand may be on it: on the last point, where the one it was on is gone.
+    if (this.at !== null) this.at = n ? Math.min(this.at, n - 1) : null;
     this.draw();
+  }
+  get labels(): string[] {
+    return this.names;
   }
   /** What stands under each point: a year, a day. */
   set labels(l: string[]) {
-    this.names = l;
+    this.names = (Array.isArray(l) ? l : []).map(String);
     this.draw();
   }
   connectedCallback() {
-    this.addEventListener("pointermove", (e) => {
-      const r = this.getBoundingClientRect();
-      const n = this.data[0]?.values.length ?? 0;
-      if (n) this.point(nearestAt((e.clientX - r.left) / r.width, n));
-    });
-    for (const t of ["pointerleave", "pointerup", "pointercancel"]) this.addEventListener(t, () => this.point(null));
+    if (!this.heard) {
+      this.heard = true;
+      for (const t of ["pointerdown", "pointermove"] as const)
+        this.addEventListener(t, (e) => {
+          const r = this.getBoundingClientRect();
+          const n = this.data[0]?.values.length ?? 0;
+          if (n && r.width) this.point(nearestAt((e.clientX - r.left) / r.width, n));
+        });
+      for (const t of ["pointerleave", "pointerup", "pointercancel"]) this.addEventListener(t, () => this.point(null));
+    }
     this.draw();
   }
   private point(i: number | null) {
     if (i === this.at) return;
     this.at = i;
-    this.style.setProperty("--x", String(i === null ? 1 : i / Math.max(1, (this.data[0]?.values.length ?? 2) - 1)));
-    this.toggleAttribute("data-on", i !== null);
+    this.told();
     this.dispatchEvent(new CustomEvent("point", { detail: i, bubbles: true }));
   }
+  private hue(s: Series, k: number): string {
+    return `var(--${HUES.includes(s.hue ?? "") ? s.hue : (HUES[k] ?? "quiet")})`;
+  }
+  /** The row under the plot: its first and last label; under a hand, that point's own, then what each series is there (past three of them, what they come to). */
+  private told() {
+    const i = this.at;
+    this.style.setProperty("--x", String(i === null ? 1 : i / Math.max(1, (this.data[0]?.values.length ?? 2) - 1)));
+    this.toggleAttribute("data-on", i !== null);
+    const end = make("span", "", i === null ? this.names[(this.data[0]?.values.length ?? 0) - 1] : "");
+    if (i !== null) {
+      if (this.data.length > 3) end.append(signed(this.data.reduce((sum, s) => sum + s.values[i]!, 0)));
+      else
+        this.data.forEach((s, k) => {
+          const key = make("i");
+          key.style.setProperty("--k", this.hue(s, k));
+          end.append(key, signed(s.values[i]!));
+        });
+    }
+    this.querySelector(".ends")?.replaceChildren(make("span", "", this.names[i ?? 0]), end);
+  }
   private draw() {
-    if (!this.isConnected || !this.data.length) return;
-    const h = Number(this.getAttribute("height") ?? 140);
+    if (!this.isConnected) return;
+    if (!this.data.length) return this.told(), this.replaceChildren();
+    const tall = numeric(this.getAttribute("height"));
+    const h = tall > 0 ? tall : 140;
     const n = this.data[0]!.values.length;
     // Stacked: each series stands on the ones before it, the first at the foot.
     const tops: number[][] = [];
     this.data.forEach((s, k) => tops.push(s.values.map((v, i) => v + (tops[k - 1]?.[i] ?? 0))));
-    const scale = scaleOf(tops.at(-1)!, [0], 0.06, 0);
+    const scale = scaleOf(tops.flat(), [0], 0.06, 0);
     let svg = this.querySelector("svg");
     if (!svg) {
       svg = document.createElementNS(NS, "svg");
       svg.setAttribute("preserveAspectRatio", "none");
       svg.setAttribute("aria-hidden", "true");
-      this.append(svg, make("i", "hair"));
-      this.append(make("div", "ends"));
+      this.append(svg, make("i", "hair"), make("div", "ends"));
+      this.setAttribute("role", "img");
     }
+    const last = (s: Series) => `${s.name} ${signed(s.values[n - 1]!)}`.trim();
+    if (!this.title) this.setAttribute("aria-label", this.data.map(last).join(", "));
     svg.setAttribute("viewBox", `0 0 1000 ${h}`);
     svg.style.height = `${h}px`;
     const want = this.data.length * 2;
@@ -132,65 +317,91 @@ class PillChart extends HTMLElement {
       .reverse()
       .forEach(({ s, k }, order) => {
         const d = paths(tops[k]!, scale, h);
-        const hue = `var(--${s.hue ?? ["blue", "teal", "violet", "lime", "pink", "green"][k] ?? "quiet"})`;
-        const [wash, edge] = [svg!.children[order * 2]!, svg!.children[order * 2 + 1]!];
-        wash.setAttribute("d", d.area);
-        wash.setAttribute("class", "wash");
-        wash.setAttribute("style", `--k:${hue}`);
-        edge.setAttribute("d", d.line);
-        edge.setAttribute("class", "edge");
-        edge.setAttribute("style", `--k:${hue}`);
+        const hue = this.hue(s, k);
+        [d.area, d.line].forEach((path, i) => {
+          const el = svg!.children[order * 2 + i] as SVGPathElement;
+          el.setAttribute("d", path);
+          el.setAttribute("class", i ? "edge" : "wash");
+          el.style.setProperty("--k", hue);
+        });
       });
-    const ends = this.querySelector(".ends")!;
-    ends.replaceChildren(make("span", "", this.names[0] ?? ""), make("span", "", this.names[n - 1] ?? ""));
-    if (this.at === null) this.style.setProperty("--x", "1");
+    this.told();
   }
 }
 
 class PillTabs extends HTMLElement {
+  static observedAttributes = ["value"];
+  private keys: HTMLButtonElement[] = [];
   get value(): number {
-    return Number(this.getAttribute("value") ?? 0);
+    return numeric(this.getAttribute("value"));
+  }
+  set value(v: number) {
+    this.pick(numeric(v), false);
   }
   connectedCallback() {
+    if (this.keys.length) return;
     const names = (this.getAttribute("options") ?? "").split(",").map((s) => s.trim());
     this.setAttribute("role", "radiogroup");
     this.style.setProperty("--n", String(names.length));
-    this.append(make("i", "thumb"));
-    names.forEach((name, i) => {
+    this.keys = names.map((name, i) => {
       const b = make("button", "", name);
       b.type = "button";
+      // Its own words' way: "5 years" is that on a page that reads right to left too.
+      b.dir = "auto";
       b.setAttribute("role", "radio");
       b.onclick = () => this.pick(i, true);
       b.onkeydown = (e) => {
-        const go = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        const side = getComputedStyle(this).direction === "rtl" ? -1 : 1;
+        const go = e.key === "ArrowRight" ? side : e.key === "ArrowLeft" ? -side : e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
         if (!go) return;
         e.preventDefault();
         const to = (i + go + names.length) % names.length;
         this.pick(to, true);
-        this.querySelectorAll("button")[to]!.focus();
+        this.keys[to]!.focus();
       };
-      this.append(b);
+      return b;
     });
+    this.replaceChildren(make("i", "thumb"), ...this.keys);
     this.pick(this.value, false);
   }
-  private pick(i: number, tell: boolean) {
+  attributeChangedCallback(_name: string, was: string | null, now: string | null) {
+    if (this.keys.length && was !== now) this.pick(this.value, false);
+  }
+  private pick(to: number, tell: boolean) {
+    const i = this.keys.length ? Math.max(0, Math.min(this.keys.length - 1, Math.round(to))) : to;
+    const was = this.value;
     this.setAttribute("value", String(i));
     this.style.setProperty("--i", String(i));
-    this.querySelectorAll("button").forEach((b, k) => {
+    this.keys.forEach((b, k) => {
       b.setAttribute("aria-checked", String(k === i));
       b.tabIndex = k === i ? 0 : -1;
     });
-    if (tell) this.dispatchEvent(new Event("change", { bubbles: true }));
+    if (tell && i !== was) this.dispatchEvent(new Event("change", { bubbles: true }));
   }
 }
 
-// A range's own fill, kept beside its thumb: the one thing the style sheet cannot know.
-const fill = (e: Event | { target: unknown }) => {
-  const r = e.target;
-  if (r instanceof HTMLInputElement && r.type === "range") r.style.setProperty("--f", String((Number(r.value) - Number(r.min || 0)) / (Number(r.max || 100) - Number(r.min || 0) || 1)));
+// A range's own fill, kept beside its thumb: the one thing the style sheet cannot know. As it moves; and after a press,
+// or as a range is put in the page, for the page may have set one itself.
+const fill = (r: HTMLInputElement) => {
+  const lo = numeric(r.min);
+  const hi = r.max === "" ? 100 : numeric(r.max);
+  r.style.setProperty("--f", String(hi > lo ? (Number(r.value) - lo) / (hi - lo) : 0));
 };
-document.addEventListener("input", fill, true);
-document.addEventListener("DOMContentLoaded", () => document.querySelectorAll("input[type=range]").forEach((target) => fill({ target })));
+let sweeping = 0;
+const sweep = () => {
+  sweeping ||= requestAnimationFrame(() => {
+    sweeping = 0;
+    document.querySelectorAll<HTMLInputElement>("input[type=range]").forEach(fill);
+  });
+};
+document.addEventListener("input", (e) => e.target instanceof HTMLInputElement && e.target.type === "range" && fill(e.target), true);
+for (const on of ["input", "change", "click", "reset", "DOMContentLoaded"]) document.addEventListener(on, sweep);
+new MutationObserver(sweep).observe(root, { childList: true, subtree: true });
+
+// What holds a figure became wider or narrower, the frame did, or the typeface came in.
+const widths = new ResizeObserver(() => soon());
+document.fonts.ready.then(() => soon());
+addEventListener("resize", () => soon());
 
 customElements.define("pill-figure", PillFigure);
 customElements.define("pill-chart", PillChart);

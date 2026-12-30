@@ -890,6 +890,21 @@ Each is under the **SIL Open Font License 1.1**, whose full text ships beside it
   renamed "Pill Instrument Companion" by
   `pill/client/app/tools/fonts/instrument-companion.py`, which makes the same
   file again from the same input.
+- The signs a View types where an icon would stand, for its words
+  (`InstrumentSans-view-signs.woff2`): `→ ← ↔ ↗` of Instrument Sans 1.000
+  (`ofl/instrumentsans/InstrumentSans[wdth,wght].ttf` of
+  [google/fonts](https://github.com/google/fonts)), Copyright 2022 The Instrument
+  Sans Project Authors, with six of Pill's own icons (`▾ ▴ ▸ ◂ ⋯ ⋮`), renamed
+  "Pill View Signs". The whole file, Pill's icons in it too, is under the SIL Open
+  Font License 1.1 (`OFL-InstrumentSans.txt`), which reserves no font name.
+- The same signs for a View's code (`JetBrainsMono-view-signs.woff2`):
+  `→ ← ↔ ↗` of JetBrains Mono (`ofl/jetbrainsmono/JetBrainsMono[wght].ttf` of
+  [google/fonts](https://github.com/google/fonts)), Copyright 2020 The JetBrains
+  Mono Project Authors, with the same six icons drawn one character wide, renamed
+  "Pill View Signs Mono". The whole file, Pill's icons in it too, is under the SIL
+  Open Font License 1.1 (`OFL-JetBrainsMono.txt`), which reserves no font name.
+  `pill/client/app/tools/fonts/instrument-view-signs.py` makes both files again
+  from the same inputs.
 - Atkinson Hyperlegible Next (`OFL-AtkinsonHyperlegibleNext.txt`), Copyright
   2020-2024 The Atkinson Hyperlegible Next Project Authors; the Latin file of
   `@fontsource-variable/atkinson-hyperlegible-next` 6.0.0, unchanged.
@@ -972,13 +987,52 @@ for:
   2015 The Mirza Project Authors, and the other fonts their licence files
   name (Arimo, and the Noto Sans fonts of other scripts their currency signs
   come from).
+- Noto Symbols CF Regular 1.00.1 (`OFL-NotoSymbolsCF.txt`), also what the
+  document view's Edit draws Word's symbols with: Copyright 2026 The Noto Symbols
+  CF Project Authors, Copyright 2022 The Noto Project Authors (Noto Sans Math,
+  Noto Sans Symbols, Noto Sans Symbols 2 and Noto Sans), Copyright 2022 Google
+  LLC.
 - The CF fonts are from [compatifont/compatifont](https://github.com/compatifont/compatifont)
   (`fonts/celeborn-cf/files`, `fonts/arimo-cf/files`, `fonts/tinos-cf/files`,
-  `fonts/intos-cf/files`, `fonts/intos-display-cf/files`), the files F-Office
-  names for Calibri, Arial, Times New Roman, Aptos and Aptos Display (Arimo CF
-  and Tinos CF from its release v0.3.1), and ship unmodified. Carlito, Caladea and
+  `fonts/intos-cf/files`, `fonts/intos-display-cf/files`,
+  `fonts/noto-symbols-cf/files`), the files F-Office names for Calibri, Arial,
+  Times New Roman, Aptos, Aptos Display and the symbol fonts (Arimo CF, Tinos CF
+  and Noto Symbols CF from its release v0.3.1), and ship unmodified. Carlito, Caladea and
   Liberation Mono ship as lossless WOFF2 repackagings of the published TTFs (no
   font data or names changed).
+
+## dingbat-to-unicode's symbol tables in the pill.dev web client
+
+The Unicode characters of the codes of Symbol, Webdings, Wingdings, Wingdings 2
+and Wingdings 3 in `pill/client/app/src/deliverables/office/symbolFonts.ts` are
+the table of [dingbat-to-unicode](https://github.com/mwilliamson/dingbat-to-unicode)
+1.0.2, with three of Symbol's codes changed (said in that file), under the
+BSD 2-Clause License:
+
+```text
+Copyright (c) 2021, Michael Williamson
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Darkline's PDF engine in `pill-pdf-wasm` (the pill.dev web client's PDF editor)
 
@@ -1160,7 +1214,9 @@ Copyright Mozilla Foundation and licensed under the Apache License, Version
 
 The pill.dev web client (`pill/client/app`) bundles three small libraries, unmodified
 and pinned exactly in `pill/client/app/package-lock.json`, to draw structured cards
-(`pill/client/app/src/cards2`):
+(`pill/client/app/src/cards2`). The same ones, but for d3-shape's rings, are in the card kit
+built into `pill-hub` (`pill/crates/hub/src/cards/kit/kit.js`), which goes into a
+mini-app's page made with it:
 
 - [d3-shape](https://github.com/d3/d3-shape) (`d3-shape` 3.2.1, ISC) and the
   [d3-path](https://github.com/d3/d3-path) it needs (`d3-path` 3.1.1, ISC), for the

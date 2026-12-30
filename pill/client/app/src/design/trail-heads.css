@@ -28,6 +28,14 @@ html[data-u-at="phone"] .pgh.wrh[data-trail="inline"] {
   --trail-gap: 10px;
 }
 
+/* A title that is the app's own word ("Overview", "Queue", "Other") stays whole on one line: a long name before it gives
+   way to the last pixel. On the class, not on `data-trail`: a trail may stand before a name somebody wrote, which wraps. */
+.bd .app.r27 > .main > :is(.mh, .pgh) > .u-trail-fixed,
+.bd .app.r27 > .main > .pgh > .u-trail-fixed > h1 {
+  min-width: max-content;
+  white-space: nowrap;
+}
+
 /* ── A thread's and a run's: a row over the title ──────────────────────────────────────────────────────────────────
    A finger's title keeps its 44px press, moved down: 4px over its first line and the rest under its last, so it never
    lies over a crumb. The quiet line stands right under the words, over what the press leaves there. */
@@ -91,30 +99,16 @@ html[data-u-at="phone"] .bd .app.r27 .thh[data-trail="stacked"] #th-run-title {
 }
 
 /* ── An ask's, a notice's, a request's ─────────────────────────────────────────────────────────────────────────────
-   On a desktop and an iPad the trail stands in the row over the title (`.akv-nav`), beside the stepper and the queue. On a
-   phone it is the bar's first row with the ask's tools, and the title has the next one whole, its 44px press reaching down
+   On a desktop and an iPad the trail stands in the row over the title (`.akv-nav`), before the stepper; a Quick review's
+   row has none (review-queue.css). On a phone it is the bar's first row with the ask's tools, and the title has the next one whole, its 44px press reaching down
    into the room under the bar. */
 .bd .akv-nav > .u-cr {
   flex: 0 1 auto;
 }
-/* An iPad's steps keep the row's start, where an answer's toast in the corner never covers them (test/toast-touch-browser):
-   the trail has the row under them, right over the title. */
-@media (pointer: coarse) {
-  html[data-u-at="desk"] .bd .akv-nav[data-steps] {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-  html[data-u-at="desk"] .bd .akv-nav[data-steps] > .u-cr {
-    order: 1;
-    flex: 1 0 100%;
-  }
-  html[data-u-at="desk"] .bd .akv-nav[data-steps] > .u-cr ~ .rq-bar {
-    margin-inline-start: 0;
-  }
-}
 html[data-u-at="phone"] .bd .app.r27.phn > .main > .pgh.u-trail-h[data-trail="stacked"] {
   padding-block-start: 0;
-  padding-inline-start: var(--pgx, 16px);
+  /* Both sides: the row's own 6px after its last control is a right padding, which right to left is its start. */
+  padding-inline: var(--pgx, 16px) 6px;
 }
 html[data-u-at="phone"] .bd .main > .pgh.u-trail-h[data-trail="stacked"] > .u-cr {
   margin-inline: 0;

@@ -95,6 +95,9 @@ export function secretRefusal(
   // A login over a locked login: refused the same until it is changed in Settings, and still there to pick.
   if (r.includes("locked by the vault password")) return { ...base, words: t("asks.no.nameLocked", { name }), keep: false };
   if (r.includes("could not be read")) return { ...base, words: t("asks.no.nameUnread", { name, who: ctx.who }), keep: false };
+  // A login with every website it can hold takes no other: the same answer is refused again until its website is blank.
+  const full = /at most (\d+) urls, and this one has them already/.exec(r);
+  if (full) return { ...base, words: t("asks.no.nameFull", { name, n: full[1]! }) };
   if (/at most \d+ kib/.test(r)) return { ...base, words: t("asks.secret.tooBig") };
   if (r.includes("messaging channel")) return { ...base, words: t("asks.no.chatApp", { who: ctx.who }), keep: false };
   if (r.includes("pasted by the member alone")) return { ...base, words: t("inbox.no.onlyYou"), keep: false };

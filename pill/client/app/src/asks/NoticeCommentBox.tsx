@@ -265,19 +265,24 @@ export function NoticeCommentBox(props: {
     return (
       <div class={{ "nc-line": true, "nc-box": true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined} data-written={c.draft().trim() ? "" : undefined} role="group" aria-label={t("asks.reply")} ref={(el) => (box = el)}>
         <div class="nc-row nc-l">
-          <textarea
-            class="nc-lt"
-            aria-label={replies()}
-            placeholder={replies()}
-            rows={1}
-            value={c.draft()}
-            ref={(el) => (field = el)}
-            onInput={(e) => {
-              c.setDraft(e.currentTarget.value);
-              voice.clearNotice();
-            }}
-            onKeyDown={onKey}
-          />
+          <span class="nc-f">
+            <textarea
+              class="nc-lt"
+              aria-label={replies()}
+              placeholder={replies()}
+              rows={1}
+              value={c.draft()}
+              ref={(el) => (field = el)}
+              onInput={(e) => {
+                c.setDraft(e.currentTarget.value);
+                voice.clearNotice();
+              }}
+              onKeyDown={onKey}
+            />
+            <span class="nc-ph" aria-hidden="true">
+              {replies()}
+            </span>
+          </span>
           {mic()}
           <Show when={c.draft().trim()}>
             <button type="button" class="ib nc-go" aria-label={t("asks.w.send")} title={t("asks.w.send")} onClick={() => submit()}>

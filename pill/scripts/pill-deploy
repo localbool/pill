@@ -833,12 +833,14 @@ reload() { # how service wait url sha12 hold
 # Runs each staged program once, in a mode that only answers, so one that
 # cannot start here (a library or a glibc it lacks) never goes live.
 smoke() { # dir
-  local f name want out rc
+  local f name want out rc libs
   for f in "$1"/*; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"
-    if command -v ldd >/dev/null 2>&1 && ldd "$f" 2>&1 | grep -q 'not found'; then
-      fail "$name cannot run here: $(ldd "$f" 2>&1 | grep 'not found' | head -n 3 | tr '\n' ' '); nothing changed"
+    # Read whole, then matched: no early-closed pipe under pipefail, which
+    # would read as no library missing.
+    if command -v ldd >/dev/null 2>&1 && libs="$(ldd "$f" 2>&1)" && grep -q 'not found' <<<"$libs"; then
+      fail "$name cannot run here: $(grep 'not found' <<<"$libs" | head -n 3 | tr '\n' ' '); nothing changed"
     fi
     case "$name" in
       pill) want=0; set -- --version ;;

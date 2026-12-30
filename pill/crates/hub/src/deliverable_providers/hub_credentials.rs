@@ -87,11 +87,11 @@ impl HubProviderCredentials {
         let found = way
             .record
             .read(move |store| {
-                let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == GOOGLE_WORKSPACE_INTEGRATION);
+                let connection = store.integration_connection_of(GOOGLE_WORKSPACE_INTEGRATION)?;
                 if !connection.is_some_and(|c| c.enabled) {
                     return Ok(Err(not_connected()));
                 }
-                let every: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == GOOGLE_WORKSPACE_INTEGRATION).collect();
+                let every = store.integration_profiles_of(GOOGLE_WORKSPACE_INTEGRATION)?;
                 let signed: Vec<&IntegrationProfileRow> = every.iter().filter(|p| p.auth_state == ProfileAuthState::Ok).collect();
                 let options: Vec<Option<&IntegrationProfileRow>> = if every.is_empty() { vec![None] } else { signed.into_iter().map(Some).collect() };
                 let mut usable = Vec::new();
@@ -265,7 +265,7 @@ impl ProviderCredentials for HubProviderCredentials {
             let named = account.map(str::to_owned);
             let profiles = way
                 .record
-                .read(move |store| Ok(store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == GOOGLE_WORKSPACE_INTEGRATION).collect::<Vec<_>>()))
+                .read(|store| store.integration_profiles_of(GOOGLE_WORKSPACE_INTEGRATION))
                 .await
                 .unwrap_or_default();
             let mut keys: Vec<String> = profiles
@@ -336,5 +336,36 @@ mod tests {
         assert!(token_of(&kept(Some("openid https://www.googleapis.com/auth/documents.readonly")), CapabilityTier::Standard, None).read_only, "no write scope granted");
         assert!(token_of(&kept(None), CapabilityTier::Standard, None).read_only, "no scope said: none taken as granted");
         assert!(!format!("{writes:?}").contains("ya29"));
+    }
+
+    /// Which Google accounts a caller may use, and which sign-ins are let go,
+    /// are read past another integration's connection or profile that does not
+    /// read; Google Workspace's own that does not is an error, and lets go of
+    /// no more than what is named without it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn google_accounts_are_read_past_another_integrations_rows() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        let w = UnreadHub::new("google-past", &[GOOGLE_WORKSPACE_INTEGRATION, "docker"]).await;
+        let way = &w.hub.way;
+        let profile = w.hub.record.read(|store| store.integration_profiles_of(GOOGLE_WORKSPACE_INTEGRATION)).await.unwrap().remove(0).id;
+        let usable = async |actor: Actor| HubProviderCredentials::usable(way, &ProviderCallCtx::of(&actor, None)).await.map(|found| found.into_iter().map(|u| u.slug.unwrap()).collect::<Vec<_>>());
+        let uses = async || (usable(Actor::Hub).await, usable(Actor::Thread { thread: w.thread.clone() }).await);
+        // Its sign-in kept, then let go: how many were.
+        let credentials = HubProviderCredentials::new(std::sync::Arc::downgrade(way));
+        let key = token_key(GOOGLE_WORKSPACE_INTEGRATION, Some(profile.as_str()));
+        let let_go = async || {
+            RemoteMcpTokenStore::new(way.keys.clone()).save(&key, &kept(None), 1).unwrap();
+            credentials.forget(google_workspace::ID, None).await
+        };
+        let work = || Ok(vec!["work".to_owned()]);
+        assert_eq!((uses().await, let_go().await), ((work(), work()), 1), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES] {
+            let said = w.spoiled(table, "docker", async { (uses().await, let_go().await) }).await;
+            assert_eq!(said, ((work(), work()), 1), "another's {table}");
+            let (hub, thread) = w.spoiled(table, GOOGLE_WORKSPACE_INTEGRATION, uses()).await;
+            assert!(matches!((&hub, &thread), (Err(ProviderError::Unavailable(_)), Err(ProviderError::Unavailable(_)))), "its own {table}: {hub:?} {thread:?}");
+        }
+        assert_eq!(w.spoiled(Unread::PROFILES, GOOGLE_WORKSPACE_INTEGRATION, let_go()).await, 0, "its own: the connection's sign-in alone, and none is kept");
+        w.end().await;
     }
 }

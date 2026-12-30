@@ -13,7 +13,9 @@
 
 use std::sync::Arc;
 
+use pill_hub::cards::app::KIT;
 use pill_hub::cards::blocks::{NOT_OFFERED, STAYS, STAYS_FOR_MEMBER};
+use pill_hub::cards::KIT_NOT_OFFERED;
 use pill_hub::config::ToolSurfaces;
 use pill_hub::ManualClock;
 use pill_proto::*;
@@ -62,7 +64,7 @@ async fn blocks_are_offered_only_where_the_hub_says_the_second_design() {
         let atlas = project(&s, "Atlas").await;
         let worker = thread(&s, Some(&atlas), "Worker").await;
         let schema = listed(&s, &worker).await;
-        for word in ["blocks", "metrics", "\"examples\"", "goal"] {
+        for word in ["blocks", "metrics", "\"examples\"", "goal", "\"kit\"", "<pill-chart>"] {
             assert_eq!(schema.contains(word), on, "{name}: `{word}` in {schema}");
         }
         let made = s.hub.tools.call_as_thread(&worker, &format!("made-{}", rand_id()), "card_create", lunch()).await;
@@ -249,4 +251,53 @@ async fn a_press_on_a_card_of_blocks_reaches_the_thread_it_is_drawn_in() {
     let bare = call(&s, &worker, "card_create", lunch()).await.unwrap();
     app_read(&s, &member, "cards.action", json!({ "card": bare["card"]["id"], "payload": { "action": "choose", "choice": "a" } })).await.unwrap();
     told_by_hub(&s, &worker, "Card actions").await;
+}
+
+/// Cards v2 V5: a mini-app is given Pill's card kit only when it is made or
+/// changed to have it, on a hub that offers it; every other page is as it
+/// was; and one that has it keeps it where it is no longer offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_has_the_kit_only_when_it_is_made_to_have_it() {
+    let loan = json!({ "title": "Loan", "html": "<pill-figure value=\"1240\" currency=\"AED\"></pill-figure>" });
+    let s = start("kit-offered", ON).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let read = async |id: &str| app_read(&s, &member, "cards.get", json!({ "card": id, "thread": worker })).await.unwrap()["content"].clone();
+    let id_of = |made: &Value| made["card"]["id"].as_str().unwrap().to_owned();
+
+    let bare = id_of(&call(&s, &worker, "card_create", loan.clone()).await.unwrap());
+    let plain = read(&bare).await;
+    assert!(!plain["page"].as_str().unwrap().contains("customElements") && plain.get("kit").is_none());
+    let dressed = id_of(&call(&s, &worker, "card_create", merge(loan.clone(), json!({ "kit": 1 }))).await.unwrap());
+    let got = read(&dressed).await;
+    assert_eq!(got["kit"], 1);
+    assert_eq!(got["page"].as_str().unwrap().replacen(KIT, "", 1), plain["page"].as_str().unwrap(), "the same page, and the kit");
+
+    // Refused: another kit, a card with no page; and nothing is made or changed.
+    let two = call(&s, &worker, "card_create", merge(loan.clone(), json!({ "kit": 2 }))).await.unwrap_err();
+    assert_eq!(two, "`kit` is 1, the one there is, not 2");
+    assert!(call(&s, &worker, "card_create", merge(loan.clone(), json!({ "kit": "1" }))).await.unwrap_err().contains("kit: invalid type"));
+    assert!(call(&s, &worker, "card_create", merge(lunch(), json!({ "kit": 1 }))).await.unwrap_err().contains("alone: leave it out"));
+    let poll = id_of(&call(&s, &worker, "card_create", lunch()).await.unwrap());
+    assert!(call(&s, &worker, "card_update", json!({ "card": poll, "kit": 1 })).await.unwrap_err().contains("alone: leave it out"));
+    assert_eq!(call(&s, &worker, "card_update", json!({ "card": bare, "kit": 0 })).await.unwrap_err(), "`kit` is 1, the one there is, not 0");
+    assert_eq!((kept_card(&s, &poll).version, kept_card(&s, &bare).version), (1, 1));
+
+    // Changed without a word of it, each is as it was; asked for, it is given.
+    for id in [&bare, &dressed] {
+        call(&s, &worker, "card_update", json!({ "card": id, "title": "Loan, again" })).await.unwrap();
+    }
+    assert_eq!((read(&bare).await["page"].clone(), read(&dressed).await["page"].clone()), (plain["page"].clone(), got["page"].clone()));
+    call(&s, &worker, "card_update", json!({ "card": bare, "kit": 1 })).await.unwrap();
+    assert_eq!(read(&bare).await["page"], got["page"]);
+
+    // Not offered: refused, with a page made without it as ever.
+    let off = start("kit-not-offered", "pill_link_cards").await;
+    let there = thread(&off, Some(&project(&off, "Atlas").await), "Worker").await;
+    assert_eq!(call(&off, &there, "card_create", merge(loan.clone(), json!({ "kit": 1 }))).await.unwrap_err(), KIT_NOT_OFFERED);
+    let made = id_of(&call(&off, &there, "card_create", loan).await.unwrap());
+    assert_eq!(call(&off, &there, "card_update", json!({ "card": made, "kit": 1 })).await.unwrap_err(), KIT_NOT_OFFERED);
+    let kept = serde_json::to_string(&kept_card(&off, &made).payload).unwrap();
+    assert!(!kept.contains("kit"), "{kept}");
 }

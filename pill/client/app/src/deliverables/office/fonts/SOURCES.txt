@@ -27,6 +27,10 @@ CelebornCF-Bold.ttf           as published                      sha256 f92c62235
                               (at commit 2694e8d106c7baee975e99317ab77151ca0cd057, Celeborn CF 6.27.1, the build
                               F-Office 0.14.0 names; v0.3.1 has the same files; OFL-CelebornCF.txt is that folder's
                               OFL.txt)
+NotoSymbolsCF-Regular.ttf     as published                      sha256 991574542352b074d60df6aa973468405bf3eeff50f5e1d779ed8bc2d16c176a
+                              https://github.com/compatifont/compatifont fonts/noto-symbols-cf/files          (OFL-NotoSymbolsCF.txt)
+                              (at commit 770afe0ccbc436c2af6a1e13d91567d171e12e06, tag v0.3.1, Noto Symbols CF 1.00.1, the
+                              build F-Office 0.14.0 names; OFL-NotoSymbolsCF.txt is that folder's OFL.txt)
 
 The .woff2 files are lossless repackagings of the TTFs above (no font data changed, names and outlines untouched):
 WOFF2 1.0, every table of the TTF kept byte for byte with the null transform (glyf and loca transform version 3, all
@@ -66,6 +70,14 @@ Celeborn CF maps no character it has no drawing for: it has no empty placeholder
 mapped, and F-Office says those itself ("font Celeborn CF is missing 1 glyph in Arabic"), which Pages keeps as
 a font gap.
 
+Noto Symbols CF (229 KB) stays TTF for the same reason. F-Office 0.14.0 tries it for Symbol, Webdings, Wingdings,
+Wingdings 2 and Wingdings 3, turns their codes into its characters itself and says "font Wingdings is drawn with Noto
+Symbols CF 1.00.1, which has its layout"; without it those fonts walked to Times New Roman or Cambria, whose faces have
+almost none of the characters, and were drawn as empty boxes. The font has every character those five fonts have
+(Wingdings 0xFF, the Windows logo, has none), but F-Office 0.14.0 does not turn two codes into theirs and draws a box
+for each: Symbol 0xA0 (the euro sign) and Wingdings 0x7F. Edit draws the symbols of Insert Symbol, those two among them,
+with the same file (css/document.css), by the table in symbolFonts.ts.
+
 Not in the pack, because F-Office 0.14.0 has no twin for them (checked in its registry and by laying documents out):
 - Calibri Light: its registry pairs Celeborn CF 6.27.1 with Calibri 6.27 only. With Celeborn CF added, Calibri is
   "drawn with Celeborn CF 6.27.1, which matches its metrics" but Calibri Light text is still not drawn by it; it walks
@@ -76,7 +88,7 @@ Not in the pack, because F-Office 0.14.0 has no twin for them (checked in its re
 Rechecked with F-Office 0.14.0 (2026-12-27): the same for Calibri Light (Caladea, with Celeborn CF added) and Consolas
 (Caladea). Compatifont v0.3.1 publishes a twin for neither (its one monospace family, Curunir CF, is Courier New's).
 
-No empty glyphs: none of the seven CF files maps a visible character to a glyph with no outline, which F-Office would
+No empty glyphs: none of the eight CF files maps a visible character to a glyph with no outline, which F-Office would
 draw as an empty space and say nothing of. Up to v0.3.0, Arimo CF and Tinos CF did, for 256 and 208 characters (U+066A
 ARABIC PERCENT SIGN among them, so the percent sign of "١٨٪" was an empty space): compatifont/compatifont#98, fixed in
 v0.3.1 (compatifont/compatifont#100), which draws them (from Noto, DejaVu Sans and the fonts' own letters) at the same

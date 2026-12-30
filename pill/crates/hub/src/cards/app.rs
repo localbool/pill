@@ -48,7 +48,7 @@
 
 use base64::Engine;
 use pill_proto::ask::{Ask, AskState, PartSpec};
-use pill_proto::cards::{Card, CardOgMode, CardPayload, CardSource, CardStatus, CardView, CardVisibility, PreviewKind, CARD_LIST_MOST};
+use pill_proto::cards::{Card, CardOgMode, CardPayload, CardSource, CardStatus, CardView, CardVisibility, PreviewKind, CARD_KIT, CARD_LIST_MOST};
 use pill_proto::{Actor, AskId, CardId, MemberId, Millis, ProjectId, Revision, ThreadId};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -103,6 +103,16 @@ if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded"
 /// prompt-injected) could fetch, beacon, load remote scripts and post forms
 /// anywhere there. As Views, html-view and Mermaid pages do.
 pub const PAGE_POLICY: &str = r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">"#;
+
+/// Pill's card kit, for a page made with `kit: 1`
+/// ([`CardPayload::has_kit`]) and no other: the sheet and the script that
+/// `client/app/tools/gen-card-kit.mjs` builds from the app's own sheets and
+/// `client/app/src/cards2/kit` (its `--check`, in the app's tests, holds
+/// them to those, to a size, and to holding nothing that would end their
+/// element). It fetches nothing and runs no string as code, so it holds
+/// under [`PAGE_POLICY`] as it is; and it goes after that and [`BRIDGE`],
+/// never before them.
+pub const KIT: &str = concat!("<style>", include_str!("kit/kit.css"), "</style><script>", include_str!("kit/kit.js"), "</script>");
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -699,14 +709,21 @@ pub fn content(cards: &Cards, card: &Card) -> Result<Value, String> {
             "data": data,
             "accent": accent,
         }),
-        CardPayload::InteractiveHtml { title, caption, subcaption, summary, .. } => json!({
-            "kind": "interactive_html",
-            "title": title,
-            "caption": caption,
-            "subcaption": subcaption,
-            "summary": summary,
-            "page": page_of(cards, card, "index")?,
-        }),
+        CardPayload::InteractiveHtml { title, caption, subcaption, summary, .. } => {
+            let mut out = json!({
+                "kind": "interactive_html",
+                "title": title,
+                "caption": caption,
+                "subcaption": subcaption,
+                "summary": summary,
+                "page": page_of(cards, card, "index")?,
+            });
+            // The app tells such a page which way it reads.
+            if card.payload.has_kit() {
+                out["kit"] = json!(CARD_KIT);
+            }
+            out
+        }
         CardPayload::Preview { preview, title, description, source, .. } => {
             let mut out = json!({ "kind": "preview", "preview": preview.as_str(), "title": title, "description": description });
             match (preview, source) {
@@ -755,7 +772,8 @@ fn media(cards: &Cards, card: &Card, out: &mut Value) -> Result<(), String> {
 /// other `assets/<path>` it names (in quotes or `url(...)`) a `data:` URL,
 /// all within [`PAGE_INLINE_MOST`]; and [`PAGE_POLICY`] then [`BRIDGE`] go
 /// first, so the policy holds where no header gives it (the mobile apps) and
-/// its actions reach the app.
+/// its actions reach the app. A page made with `kit: 1` has [`KIT`] after
+/// them.
 pub fn page_of(cards: &Cards, card: &Card, name: &str) -> Result<String, String> {
     let Some(file) = cards.store.file(&card.id, name)? else { return Err(page_gone(cards, card)?) };
     let html = String::from_utf8_lossy(&cards.store.read(&file)?).into_owned();
@@ -770,7 +788,7 @@ pub fn page_of(cards: &Cards, card: &Card, name: &str) -> Result<String, String>
         let bytes = cards.store.read(&f)?;
         files.push(PageAsset { path: path.to_owned(), mime: f.mime.split(';').next().unwrap_or("application/octet-stream").trim().to_ascii_lowercase(), bytes });
     }
-    Ok(assemble_page(&html, &files))
+    Ok(assemble_page(&html, &files, card.payload.has_kit()))
 }
 
 /// Why a card has no page to draw: it expired and its files were let go to
@@ -791,12 +809,12 @@ pub struct PageAsset {
     pub bytes: Vec<u8>,
 }
 
-/// [`page_of`]'s work on a page and its files.
-pub fn assemble_page(html: &str, files: &[PageAsset]) -> String {
+/// [`page_of`]'s work on a page and its files; `kit`: whether it has [`KIT`].
+pub fn assemble_page(html: &str, files: &[PageAsset], kit: bool) -> String {
     let text_of = |path: &str| files.iter().find(|f| f.path == path).map(|f| String::from_utf8_lossy(&f.bytes).into_owned());
     let html = inline_tags(html, &text_of);
     let urls: Vec<(String, String)> = files.iter().map(|f| (f.path.clone(), format!("data:{};base64,{}", f.mime, base64::engine::general_purpose::STANDARD.encode(&f.bytes)))).collect();
-    with_bridge(&inline_assets(&html, &urls))
+    with_bridge(&inline_assets(&html, &urls), kit)
 }
 
 /// The asset a URL names (`assets/x`, `./assets/x`), if it names one.
@@ -913,7 +931,8 @@ pub fn inline_assets(html: &str, assets: &[(String, String)]) -> String {
 /// The head every card page starts with, before a byte of the page itself.
 pub const PAGE_HEAD: &str = "<!doctype html>";
 
-/// `html` behind [`PAGE_HEAD`], [`PAGE_POLICY`] and [`BRIDGE`], put at its
+/// `html` behind [`PAGE_HEAD`], [`PAGE_POLICY`] and [`BRIDGE`], then
+/// [`KIT`] where it is to have the `kit`, put at its
 /// very start: nothing of the page is read to find a place (no comment,
 /// doctype or `<head>` parsing, so no tokenizer edge such as `<!-->`,
 /// `<!--->` or `--!>` can put markup before the policy). A leading byte order
@@ -922,8 +941,8 @@ pub const PAGE_HEAD: &str = "<!doctype html>";
 /// policy and the bridge and folds the page's own `<html>` in (its
 /// attributes kept), while its `<head>` tag, once the head is open, is
 /// dropped with its attributes.
-pub fn with_bridge(html: &str) -> String {
-    format!("{PAGE_HEAD}{PAGE_POLICY}{BRIDGE}{}", html.trim_start_matches('\u{feff}'))
+pub fn with_bridge(html: &str, kit: bool) -> String {
+    format!("{PAGE_HEAD}{PAGE_POLICY}{BRIDGE}{}{}", if kit { KIT } else { "" }, html.trim_start_matches('\u{feff}'))
 }
 
 /// Inline data as rows the app draws: `{columns, rows}` as given, an array
@@ -1027,10 +1046,11 @@ mod tests {
 
     #[test]
     fn the_bridge_goes_first_of_all() {
-        let page = with_bridge("<!doctype html><html><HEAD lang=en><title>t</title></HEAD><body></body></html>");
+        let page = with_bridge("<!doctype html><html><HEAD lang=en><title>t</title></HEAD><body></body></html>", false);
         assert!(page.starts_with(&format!("{PAGE_HEAD}{PAGE_POLICY}<script>(function(){{var P=window.parent")), "our head, the policy, then the bridge: {page}");
         assert!(page.ends_with("<!doctype html><html><HEAD lang=en><title>t</title></HEAD><body></body></html>"), "the page as it was: {page}");
-        assert_eq!(with_bridge("<p>hi</p>"), format!("{PAGE_HEAD}{PAGE_POLICY}{BRIDGE}<p>hi</p>"));
+        assert_eq!(with_bridge("<p>hi</p>", false), format!("{PAGE_HEAD}{PAGE_POLICY}{BRIDGE}<p>hi</p>"));
+        assert_eq!(with_bridge("\u{feff}<p>hi</p>", true), format!("{PAGE_HEAD}{PAGE_POLICY}{BRIDGE}{KIT}<p>hi</p>"));
         // It posts only to its parent, and only an action or a height.
         assert!(BRIDGE.contains("pillCard:\"action\"") && BRIDGE.contains("pillCard:\"size\""));
         // Its height is its body's, watched on the body: never the frame's own (which would only ever grow).

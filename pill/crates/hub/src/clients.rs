@@ -2324,17 +2324,15 @@ enum Over {
 /// Serves one client's line on the feed: the same for a socket the hub
 /// accepted and an end-to-end stream. `remote` is where it comes
 /// from, when the hub can tell (a stream through the relay has none: its
-/// pairing tries are counted together). `knock` is its place among those not
-/// known yet, and how long it may keep it ([`crate::knocks`]).
-fn serve_line(feed: Feed, lines: Lines, over: Over, remote: Option<SocketAddr>, knock: Option<(crate::knocks::Place, crate::knocks::Turn)>) {
+/// pairing tries are counted together). `held` is its place among those not
+/// known yet, and `turn` how long it may keep it ([`crate::knocks`]); an
+/// end-to-end stream straight to the hub has none, as [`crate::e2e`] ends its
+/// line then.
+fn serve_line(feed: Feed, lines: Lines, over: Over, remote: Option<SocketAddr>, held: Option<Box<dyn pill_sync::Held>>, turn: Option<crate::knocks::Turn>) {
     let line = lines.open();
     let closing = Closing { lines: lines.clone(), line };
     let serving = LINE.scope(line, async move {
         let _closing = closing;
-        let (held, turn) = match knock {
-            Some((place, turn)) => (Some(Box::new(place) as Box<dyn pill_sync::Held>), Some(turn)),
-            None => (None, None),
-        };
         let served = async move {
             match over {
                 Over::Socket(io) => feed.serve_held(io, held).await,
@@ -2491,14 +2489,13 @@ impl Clients {
                                 let _ = crate::front::take_head(&mut stream).await;
                                 return crate::front::respond(&mut stream, 403, "text/plain", &[], crate::origins::REFUSED.as_bytes(), false).await;
                             }
-                            let knock = Some((place, turn));
                             // A screen's end-to-end stream straight to the
                             // hub: the handshake first, then the feed.
                             if head.path == crate::e2e::PATH {
                                 return match direct {
                                     Some(direct) => {
                                         give_up_unacknowledged(&stream);
-                                        direct.serve(stream, move |line| serve_line(feed, lines, Over::Direct(line), Some(remote), knock)).await
+                                        direct.serve(stream, remote.ip(), (place, turn), move |line, held| serve_line(feed, lines, Over::Direct(line), Some(remote), Some(held), None)).await
                                     }
                                     None => {
                                         let mut stream = stream;
@@ -2507,7 +2504,7 @@ impl Clients {
                                     }
                                 };
                             }
-                            serve_line(feed, lines, Over::Socket(stream), Some(remote), knock);
+                            serve_line(feed, lines, Over::Socket(stream), Some(remote), Some(Box::new(place)), Some(turn));
                         });
                     }
                     Err(err) => {
@@ -2523,9 +2520,9 @@ impl Clients {
     /// Serves one more client whose messages come whole, over no socket the
     /// hub accepted: a screen's end-to-end stream through the relay
     /// (`crate::relay`). From its first message on, the feed takes it exactly
-    /// as it takes a socket.
-    pub fn serve_channel(&self, line: DirectLine, remote: Option<SocketAddr>) {
-        serve_line(self.feed.clone(), self.lines.clone(), Over::Direct(line), remote, None);
+    /// as it takes a socket. `held` is what it holds until the feed lets it in.
+    pub fn serve_channel(&self, line: DirectLine, remote: Option<SocketAddr>, held: Option<Box<dyn pill_sync::Held>>) {
+        serve_line(self.feed.clone(), self.lines.clone(), Over::Direct(line), remote, held, None);
     }
 
     /// Where clients dial in.

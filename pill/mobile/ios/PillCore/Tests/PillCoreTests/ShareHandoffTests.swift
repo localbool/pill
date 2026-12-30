@@ -495,3 +495,67 @@ final class PendingShareFilesTests: XCTestCase {
         XCTAssertEqual(ShareInbox.hostToken("https://www.example.com/a"), "example.com")
     }
 }
+
+final class ShareIconStoreTests: XCTestCase {
+    private var container: URL!
+    private var store: ShareIconStore!
+    private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])
+
+    override func setUpWithError() throws {
+        container = FileManager.default.temporaryDirectory.appendingPathComponent("pill-icons-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        store = ShareIconStore(container: container)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: container)
+    }
+
+    private func at(_ digit: String) -> String { "sha256:" + String(repeating: digit, count: 64) }
+
+    private func targets(_ pictures: String?...) -> ShareTargets {
+        ShareTargets(assistantName: nil, projects: pictures.enumerated().map { .init(id: "prj_\($0)", name: "P\($0)", picture: $1) }, updatedAt: 0)
+    }
+
+    private var kept: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: store.root.path)) ?? []).sorted() }
+
+    func testKeepsWhatThePlacesNameAndForgetsTheRest() throws {
+        store.sync([at("a"): png.base64EncodedString(), at("b"): png.base64EncodedString(), at("c"): png.base64EncodedString()], for: targets(at("a"), at("b"), nil))
+        XCTAssertEqual(store.root.lastPathComponent, "pill-share-icons")
+        XCTAssertEqual(kept, [String(repeating: "a", count: 64), String(repeating: "b", count: 64)], "one no project names is not kept")
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.url(for: at("a")))), png)
+        // Named still, sent no more: kept. Named no more: gone.
+        store.sync([:], for: targets(at("b")))
+        XCTAssertEqual(kept, [String(repeating: "b", count: 64)])
+        XCTAssertNil(store.url(for: at("a")))
+        store.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.root.path))
+        store.clear()
+    }
+
+    func testOnlyASmallPictureUnderAHashIsKept() {
+        for bad in ["sha256:" + String(repeating: "A", count: 64), "sha256:" + String(repeating: "a", count: 63), String(repeating: "a", count: 64), "sha256:../" + String(repeating: "a", count: 61), "sha256:" + String(repeating: "a", count: 64) + "\n", "sha512:" + String(repeating: "a", count: 64), ""] {
+            XCTAssertNil(ShareIconStore.name(of: bad), bad)
+            XCTAssertNil(store.url(for: bad))
+            XCTAssertNil(ShareTargets.Project(id: "prj_1", name: "One", picture: bad).picture)
+        }
+        let most = png + Data(count: ShareIconStore.maxBytes - png.count)
+        let words = Data("<svg xmlns='http://www.w3.org/2000/svg'/>".utf8)
+        store.sync([at("a"): (most + Data([0])).base64EncodedString(), at("b"): most.base64EncodedString(), at("c"): words.base64EncodedString(), at("d"): "", at("e"): "not base64!"], for: targets(at("a"), at("b"), at("c"), at("d"), at("e")))
+        XCTAssertEqual(kept, [String(repeating: "b", count: 64)])
+        for head in [[0xFF, 0xD8, 0xFF, 0xE0], Array("GIF89a".utf8), Array("GIF87a".utf8), Array("RIFF1234WEBP".utf8)] as [[UInt8]] { XCTAssertTrue(ShareIconStore.isRaster(Data(head))) }
+        for head in [[], [0x89], Array("RIFF1234WAVE".utf8), Array("GIF8".utf8)] as [[UInt8]] { XCTAssertFalse(ShareIconStore.isRaster(Data(head))) }
+    }
+
+    func testTargetsKeepAPicturesHashAndACapsulesName() throws {
+        XCTAssertEqual(ShareTargets.capsules.count, 8)
+        let targets = ShareTargets(assistantName: nil, projects: [.init(id: "prj_1", name: "One", picture: at("a")), .init(id: "prj_2", name: "Two", glyph: "capsule_moss"), .init(id: "prj_3", name: "Three", glyph: "capsule_rust")], updatedAt: 1)
+        XCTAssertEqual(targets.projects.map(\.glyph), [nil, "capsule_moss", nil])
+        let data = try JSONEncoder().encode(targets)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["projects"] as? [[String: String]], [["id": "prj_1", "name": "One", "picture": at("a")], ["id": "prj_2", "name": "Two", "glyph": "capsule_moss"], ["id": "prj_3", "name": "Three"]])
+        XCTAssertEqual(try JSONDecoder().decode(ShareTargets.self, from: data), targets)
+        let odd = Data(#"{"projects":[{"id":"prj_1","name":"One","picture":7},{"id":"prj_2","name":"Two","picture":"x"}]}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ShareTargets.self, from: odd).projects.map(\.picture), [nil, nil])
+    }
+}

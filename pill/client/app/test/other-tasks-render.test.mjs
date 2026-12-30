@@ -50,6 +50,7 @@ const STUBS = {
     export const shownScreen = () => globalThis.__other.place.screen;
     export const shownPreviousPlace = () => null;`,
   "shell/ScreenTrail": `export const ScreenTrail = () => null;`,
+  "shell/useTrail": `export const useTrail = () => ({ all: () => [], drawn: () => [] });`,
   "shell/viewport": `export const paneWidth = () => 0;`,
   "shell/popoutDesktop": `export const isPopoutWindow = () => false;`,
   "shell/listScroll": `export const keepListScroll = () => () => {};`,

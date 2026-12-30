@@ -101,6 +101,7 @@ test("an ask is let go of by the member's own command alone, for as long as it i
   assert.deepEqual(B.letGoBy("ask.answer_many", { answers: [{ ask: "a", part: "1" }, { ask: "a", part: "2" }, { ask: "b" }] }), ["a", "b"]);
   assert.deepEqual(B.letGoBy("ask.withdraw", { ask: "a", note: "" }), ["a"]);
   assert.deepEqual(B.letGoBy("vault.unlock_for_ask", { ask: "a", part: "1", password: "typed" }), ["a"], "answered with the Vault password");
+  assert.deepEqual(B.letGoBy("vault.replace_secret_for_ask", { ask: "a", part: "1", secret: "typed", password: "typed" }), ["a"], "a locked login replaced with it");
   assert.deepEqual(B.letGoBy("vault.settings_unlock", { password: "typed" }), [], "which answers no ask");
   assert.deepEqual(B.letGoBy("thread.snooze", { thread: "t", until: 9 }), ["t"]);
   assert.deepEqual(B.letGoBy("thread.snooze", { thread: "t", until: null }), [], "woken, nothing leaves");

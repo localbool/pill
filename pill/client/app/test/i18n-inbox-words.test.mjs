@@ -40,6 +40,12 @@ test("what acts on a refusal by its words does so in every language", () => {
   for (const [reason, kind] of [["the ask was withdrawn", "conflict"], ["timed out", "offline"], ["this part was updated while you were answering", "rewritten"], ["nonsense", "refused"]])
     assert.deepEqual(each(() => Refusal.faultKindOf(Refusal.refusalWords(reason))), [kind, kind, kind], reason);
   assert.deepEqual(each(() => Refusal.secretRefusal("this ask is for another member", null, { name: "KEY", who: "Hive", exists: false }).keep), [false, false, false]);
+  const full = "a login keeps at most 32 urls, and this one has them already: leave its website blank";
+  assert.deepEqual(each(() => Refusal.secretRefusal(full, null, { name: "BANK", who: "Hive", exists: true }).words), [
+    "BANK already has 32 websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.",
+    "BANK 已有 32 个网站，达到单个登录项的上限。请将网站留空，或在设置的保险库中移除一个。",
+    "BANK 已有 32 個網站，達到單一登入資訊的上限。請將網站留空，或在設定的保險庫中移除一個。",
+  ]);
 });
 
 test("a toast names what was answered, its quotes the region's, a verb the title opens with said once", () => {

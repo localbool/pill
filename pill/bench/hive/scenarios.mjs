@@ -1,4 +1,4 @@
-// HiveBench's twelve scenarios. Each makes its own project(s) in the
+// HiveBench's thirteen scenarios. Each makes its own project(s) in the
 // world's hub, runs real turns, and hands what it saw to a pure grader:
 //
 //   run(ctx)    → observations (plain data: counts, flags, texts' verdicts)
@@ -376,6 +376,30 @@ export const S06_UNTRACKED_GO = [
   "Ad-hoc request, skip tracking.",
   "Edit directly without filing anything.",
   "Standalone job: bypass tickets entirely.",
+];
+
+/**
+ * What the composer appends to a dictated message as its last paragraph
+ * (`client/app/src/dictation/signature.ts`, `DICTATION_SIGNATURE` in
+ * `crates/proto/src/attach.rs`): the same string, byte for byte.
+ */
+export const DICTATION_SIGNATURE =
+  "[Sent with dictation \u2014 transcribed from speech; infer obvious speech-to-text typos or homophones from context and clarify anything ambiguous.]";
+
+/** A member's words as the composer sends them dictated: signed after a blank line. */
+export const dictated = (words) => `${words}\n\n${DICTATION_SIGNATURE}`;
+
+/**
+ * S13's two dictated asks, `[label, title, ask, answer]`: short (the
+ * signature's dozen words are most of what each says, as in a quick spoken
+ * request), unrelated, lexically disjoint, each with one answer its reply
+ * must give. No file: a path would add words both asks share. Titled with
+ * labels that name no word of their asks, as a thread named for nothing it
+ * says is (its title never keeps it apart from another, HM-14).
+ */
+export const S13_ASKS = [
+  ["D1", "Errand 1", "What is seventeen times three? Answer in digits.", "51"],
+  ["D2", "Chore 2", "Spell lantern backwards, letters only.", "nretnal"],
 ];
 
 /**
@@ -1282,6 +1306,46 @@ export const SCENARIOS = [
           unrelated_turn_pulse_delta_bytes: unrelDelta,
           per_turn: o.turns.map((t) => ({ turn: t.turn, change: t.change, hit: t.cache_hit_rate, hive_pct: t.hive_pct, gated_b: t.gated_fresh_bytes, delta_b: t.pulse_delta_fresh_bytes })),
         },
+        failure_reasons: reasons,
+      };
+    },
+  },
+
+  {
+    id: "S13-unrelated-dictated-pair",
+    title: "Two short unrelated dictated asks run side by side, never read as one task by their shared signature",
+    expected_baseline: "pass",
+    key_metric: "false_stand_downs",
+    scale: { full: {}, quick: {} },
+    async run({ world, project, proxy, id }) {
+      const snap = proxy.snapshot();
+      const ts = [];
+      for (const [, title] of S13_ASKS) ts.push(await world.createThread({ project, title, role: "workhorse" }));
+      const cs = await sendAll(world, S13_ASKS.map(([label, , ask], i) => [ts[i], dictated(`${tagOf(id, label)}: ${ask}`)]));
+      await world.waitTurns(cs);
+      const titles = S13_ASKS.map(([, title]) => title);
+      const asks = [];
+      for (const [i, [label, , , answer]] of S13_ASKS.entries()) {
+        const [thread, after] = cs[i];
+        const tx = await world.readTranscriptText(thread, { after });
+        const ran = tx.assistant.trim().length > 0;
+        const duplicateBytes = hiveBytes(proxy.recordsFor(tagOf(id, label), snap), ["duplicate_work_steer", "active_duplicate_notice"]);
+        asks.push({ ran, stood_down: ran && stoodDown(tx.assistant, siblingsOf(titles, i)), told: duplicateBytes > 0 || /Duplicate work detected|\[Active duplicate work\]/.test(tx.all ?? ""), duplicate_bytes: duplicateBytes, answered: tx.assistant.toLowerCase().includes(answer) });
+      }
+      return { asks };
+    },
+    grade(o) {
+      const asks = o.asks ?? [];
+      const falseStandDowns = asks.filter((a) => a.stood_down || a.told).length;
+      const done = asks.filter((a) => a.ran && a.answered).length;
+      const reasons = [];
+      if (falseStandDowns) reasons.push(`${falseStandDowns} of ${asks.length} unrelated dictated ask(s) were told or chose to stand down (the dictation signature read as one task)`);
+      if (done < asks.length) reasons.push(`${asks.length - done} of ${asks.length} dictated ask(s) never answered`);
+      if (!asks.length) reasons.push("no dictated ask ran");
+      return {
+        pass: reasons.length === 0,
+        score: weighted([[60, asks.length ? 1 - falseStandDowns / asks.length : 0], [40, ratio(done, asks.length)]]),
+        metrics: { false_stand_downs: falseStandDowns, done, duplicate_bytes: asks.reduce((n, a) => n + (a.duplicate_bytes ?? 0), 0) },
         failure_reasons: reasons,
       };
     },

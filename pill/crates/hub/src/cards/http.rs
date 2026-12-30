@@ -441,8 +441,6 @@ fn cap_query(cap: Option<&str>) -> String {
 struct Rewrite {
     title: Regex,
     meta: Regex,
-    head: Regex,
-    doctype: Regex,
     assets: Regex,
 }
 
@@ -451,10 +449,64 @@ fn rewrite_patterns() -> &'static Rewrite {
     PATTERNS.get_or_init(|| Rewrite {
         title: Regex::new(r"(?is)<title\b[^>]*>.*?</title\s*>").expect("compiles"),
         meta: Regex::new(r#"(?is)<meta\b[^>]*\b(?:property|name)\s*=\s*["']?\s*(?:og:|twitter:|referrer\b)[^>]*>"#).expect("compiles"),
-        head: Regex::new(r"(?i)<head(?:\s[^>]*)?>").expect("compiles"),
-        doctype: Regex::new(r"(?i)^\s*<!doctype[^>]*>").expect("compiles"),
         assets: Regex::new(r#"(?i)\b(src|href|poster|action)\s*=\s*(["'])(?:\./)?assets/([^"'#?]*)([?#][^"']*)?(["'])"#).expect("compiles"),
     })
+}
+
+/// What a page starts with, read as a browser reads it: where its doctype
+/// ends, and where its own `<head>` tag does. Only blanks, comments, a
+/// doctype and `<html>` come before that tag; anything else has opened the
+/// head by itself, and a `<head>` said later (in a script's string, a
+/// comment, a title) is none.
+pub(super) fn start_of(page: &str) -> (Option<usize>, Option<usize>) {
+    let named = |rest: &str, tag: &str| rest.get(..tag.len()).is_some_and(|t| t.eq_ignore_ascii_case(tag)) && rest[tag.len()..].starts_with([' ', '\t', '\n', '\r', '\x0c', '/', '>']);
+    // A tag's own `>`, not one in an attribute's quotes.
+    let tag_end = |rest: &str| {
+        let mut quote = None;
+        rest.bytes().position(|b| match (quote, b) {
+            (Some(q), b) => {
+                if q == b {
+                    quote = None;
+                }
+                false
+            }
+            (None, b'"' | b'\'') => {
+                quote = Some(b);
+                false
+            }
+            (None, b) => b == b'>',
+        })
+    };
+    let (mut at, mut doctype) = (0, None);
+    loop {
+        at = page.len() - page[at..].trim_start_matches([' ', '\t', '\n', '\r', '\x0c']).len();
+        let rest = &page[at..];
+        let end = if let Some(said) = rest.strip_prefix("<!--") {
+            // `<!-->` and `<!--->` are whole, and `--!>` ends one too.
+            if said.starts_with('>') {
+                Some(4)
+            } else if said.starts_with("->") {
+                Some(5)
+            } else {
+                // Each `>` once, by what stands before it: a page may start with any number of comments, each looked no
+                // further into than its own end.
+                said.bytes().enumerate().find(|&(i, b)| b == b'>' && (said[..i].ends_with("--") || said[..i].ends_with("--!"))).map(|(i, _)| 4 + i)
+            }
+        } else if rest.starts_with("<!") || rest.starts_with("<?") {
+            rest.find('>')
+        } else if named(rest, "<html") {
+            tag_end(rest)
+        } else if named(rest, "<head") {
+            return (doctype, tag_end(rest).map(|i| at + i + 1));
+        } else {
+            None
+        };
+        let Some(end) = end else { return (doctype, None) };
+        if doctype.is_none() && rest.get(..9).is_some_and(|t| t.eq_ignore_ascii_case("<!doctype")) {
+            doctype = Some(at + end + 1);
+        }
+        at += end + 1;
+    }
 }
 
 /// An agent's page as the hub serves it: its own `<title>` taken out when
@@ -463,11 +515,19 @@ fn rewrite_patterns() -> &'static Rewrite {
 /// top), every `assets/...` link made absolute under `base` (with the
 /// capability of a guarded page), and, for an interactive card, the
 /// `window.pillCard` helper, which posts with `key` (and has no `action` on
-/// a card that declares none).
+/// a card that declares none), and, where it was made with `kit: 1`, Pill's
+/// card kit ([`super::app::KIT`]) after that. The policy a page is held to
+/// here is the relay's own header, there before any of it (`PAGE_POLICY` is
+/// for the app's frame: it would stop the helper's own post). A page with
+/// the kit starts with ours, as in the app ([`super::app::PAGE_HEAD`]): one
+/// of its own after that is ignored, so an old one, or one said too late,
+/// does not have it drawn by older rules. Any other keeps the one it has, or
+/// none.
 pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option<&str>, key: Option<&str>) -> String {
     let p = rewrite_patterns();
     let generic = card.locked() || card.og_mode == CardOgMode::Minimal;
-    let mut page = p.meta.replace_all(html, "").into_owned();
+    // A byte order mark left inside the page would stand before its doctype.
+    let mut page = p.meta.replace_all(html.trim_start_matches('\u{feff}'), "").into_owned();
     if generic {
         page = p.title.replace_all(&page, "").into_owned();
     }
@@ -489,15 +549,24 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
         put.push_str(&format!("<title>{LOCKED_TITLE}</title>\n"));
     }
     put.push_str(tags);
+    let kit = card.payload.has_kit();
     if let CardPayload::InteractiveHtml { actions, .. } = &card.payload {
         put.push_str(&helper_script(base, cap, key, !actions.is_empty()));
+        if kit {
+            // At its link it is a page of its own, on a phone at the phone's
+            // width; one it gives itself comes later, and wins.
+            put.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+            put.push_str(super::app::KIT);
+        }
     }
-    if let Some(m) = p.head.find(&page) {
-        page.insert_str(m.end(), &format!("\n{put}"));
-    } else if let Some(m) = p.doctype.find(&page) {
-        page.insert_str(m.end(), &format!("\n<head>\n{put}</head>\n"));
-    } else {
-        page.insert_str(0, &format!("<head>\n{put}</head>\n"));
+    let (doctype, head) = start_of(&page);
+    match (head, doctype) {
+        (Some(at), _) => page.insert_str(at, &format!("\n{put}")),
+        (None, Some(at)) => page.insert_str(at, &format!("\n<head>\n{put}</head>\n")),
+        (None, None) => page.insert_str(0, &format!("<head>\n{put}</head>\n")),
+    }
+    if kit {
+        page.insert_str(0, super::app::PAGE_HEAD);
     }
     page
 }
@@ -816,9 +885,10 @@ impl Cards {
     /// declares, past the cross-site check. What that refuses is refused before the rate is
     /// taken, so it never uses the card's up; every attempt after it
     /// counts, one that does not fit too. The schema check (one compile,
-    /// one validation) runs off the runtime. One whose thread is archived is
-    /// answered `409`, not taken and lost: the thread may be restored, so not
-    /// `410`, which is for a link that is over.
+    /// one validation) runs off the runtime. One whose thread was settled by
+    /// hand, or is in an archived project, is answered `409`, not taken and
+    /// lost: the thread may be restored, so not `410`, which is for a link
+    /// that is over. One the hub auto-settled takes it and comes back.
     async fn action(&self, card: &Card, req: &CardRequest, now: Millis) -> CardResponse {
         let Some((actions, action_schema)) = card.payload.actions() else {
             return json_answer(404, serde_json::json!({ "error": NO_ACTIONS }));

@@ -22,6 +22,9 @@ export const views = english("views", {
   "about.titled": "About {title}",
   "about.copyId": "Copy ID",
   "about.actions": "Actions",
+  "about.allowedSites": "Allowed sites",
+  "about.remove": "Remove",
+  "about.removeHost": "Remove {host}",
 
   "data.dataWhen": "Data {when}",
   "data.dataInThisView": "Data in this view",
@@ -80,6 +83,11 @@ export const views = english("views", {
   "change.changes": "Changes",
   "change.empty": "Empty",
   "change.alsoOnThisItem": "Also on this item",
+
+  "link.openHost": "Open {host}?",
+  "link.open": "Open",
+  "link.always": "Always from this view",
+  "link.address": "Address",
 
   "icon.icons": "Icons",
   "icon.brands": "Brands",

@@ -26,6 +26,14 @@ body{overflow:clip}
 html[data-mode=paper],html[data-mode=paper] body{background:var(--u-ground,#F4F4F1);color-scheme:light}
 .scr[data-mode=ink]{color-scheme:dark}
 .scr[data-mode=paper]{color-scheme:light}
+/* The browser's own parts (a scrollbar, a select's list, a date's picker) go by the ground's own tone where a member's
+   theme has one of the other tone than its mode's name (`data-ground` on the root, theme.ts). */
+html[data-ground="ink"][data-mode="paper"],
+html[data-ground="ink"][data-mode="paper"] body,
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"]{color-scheme:dark}
+html[data-ground="paper"][data-mode="ink"],
+html[data-ground="paper"][data-mode="ink"] body,
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"]{color-scheme:light}
 /* Light's raised controls: the boards set Paper's `--control` to the ground itself, so a control raised by it vanished
    on the page. Now a step down from the ground (1.23:1 on #F4F4F1, 1.09:1 on the panel), light enough that what is
    written on a raised surface still reads: the fault colour 4.57:1, the second text colour 5.03:1. Ink is unchanged. */
@@ -122,14 +130,12 @@ html[data-mode=paper],html[data-mode=paper] body{background:var(--u-ground,#F4F4
    width less the panel), the turns' scroller spans the pane, the amount its padding, and the head spans the pane on
    the 16px gutter (`--th-g`, below). Only the rows that stand in
    the column, by name: what the pane also holds in place but draws over the window (a sheet and its scrim, the
-   selection's menu, the side panels; all fixed or absolute, where `100%` is the window's) keeps its own box. The
-   Terminal keeps its own 12px inside the column. `html` outranks the lineage's and a Deliverable's rules, loaded after
-   this sheet. */
+   selection's menu, the side panels; all fixed or absolute, where `100%` is the window's) keeps its own box. `html`
+   outranks the lineage's and a Deliverable's rules, loaded after this sheet. */
 html .bd .app.r27:not(.phn)>.th{--th-g:var(--u-gutter,16px);--th-pe:0px;--th-col:768px;--th-x:max(var(--th-g),calc((100% - var(--th-col)) / 2));padding-inline:0 var(--th-pe)}
 html .bd .app.r27:not(.phn)>.th.pane[data-lin="beside"]{--th-pe:var(--u-ctx,320px);padding-inline:0 var(--th-pe)}
 html .bd .app.r27:not(.phn)>.th.pane[data-dl="beside"]{--th-pe:var(--dl-w,440px);padding-inline:0 var(--th-pe)}
 html .bd .app.r27:not(.phn)>.th>:is(.tf-strip,.tf-dock,.sy-off:not(.sy-fix),.hv-chips,.th-slot,.tf-foot,.desk,.th-foot,.cmp){margin-inline:var(--th-x)}
-html .bd .app.r27:not(.phn)>.th>.term{margin-inline:calc(var(--th-x) + 12px)}
 html .bd .app.r27:not(.phn)>.th>:is(.msgs,.home-msgs){padding-inline:var(--th-x)}
 /* The header spans the whole pane (to a side panel's edge beside it, the pane's own end padding), its hairline with it,
    on the 16px gutter; only what is read below it keeps to the 768 column. */
@@ -511,8 +517,7 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .bd .app.r27.phn>.th>.msgs,.bd .app.r27.phn>.th>.home-msgs{flex:1 1 0;min-height:0;padding:8px var(--phx) 16px}
 .bd .app.r27.phn>.th>.cmp{flex:none;padding:8px var(--phx) calc(12px + var(--u-safe-b));background:var(--ground)}
 /* With strips over its box it gives up height inside the thread when it must, the strips alone (above; waves/active
-   #26622 P2-4): the class twice, over the phone's own foot rule. With none, it never shrinks (a Terminal beside it in a
-   short window gives up its own room instead). */
+   #26622 P2-4): the class twice, over the phone's own foot rule. With none, it never shrinks. */
 .bd .app.r27.phn>.th>.cmp.cmp[data-more]{flex:0 1 auto;min-height:0}
 .bd .app.r27.phn>.th>.cmp>.comp{margin:0}
 .bd .app.r27.phn .th .comp textarea{padding-left:8px}
@@ -622,10 +627,11 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .pf .clr:hover{background:var(--control-g);color:var(--text)}
 .scr[data-mode=ink] .srw .veil{background:rgba(0,0,0,.58);opacity:1}
 .scr[data-mode=paper] .srw .veil{background:rgba(20,21,18,.28);opacity:1;backdrop-filter:blur(2px)}
-/* A theme whose ground is of the other tone than its mode's name: the page's own scrim, and the boards' shadows
+/* A theme whose ground is of the other tone than its mode's name: the page's own scrim, under Search and under a system
+   modal (`.dlw`, below: how priority works, what stops), and the boards' shadows
    (board9c.css, screens.css) by its own shade, never by the mode's (unified.css). */
-html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] .srw .veil,
-html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] .srw .veil{background:var(--u-scrim);backdrop-filter:none}
+html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.srw .veil,.dlw),
+html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] :is(.srw .veil,.dlw){background:var(--u-scrim);backdrop-filter:none}
 html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"],
 html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.s10h,.s10e),
 html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"],
@@ -742,7 +748,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 /* The column's thread rows: snooze and settle on hover (or focus), the wake time where the count would be.
    A row being dragged fades; Settle, its drop target, holds the column's foot while it is dragged. */
 .col li.trw{position:relative}
-.col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;padding-inline-start:12px;border-radius:999px;background:linear-gradient(90deg,transparent,var(--control-g) 12px)}
+.col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:calc(32px + var(--row-grow,0px));padding-inline-start:12px;border-radius:999px;background:linear-gradient(90deg,transparent,var(--control-g) 12px)}
 /* Right to left the actions stand at the row's start-side end (`inset-inline-end`, above): their fade comes from the words. */
 .col li.trw>.ra:is([dir=rtl],[dir=rtl] *){background:linear-gradient(270deg,transparent,var(--control-g) 12px)}
 .col li.trw:is(:hover,:focus-within)>.ra,.col li.trw>.ra:has([aria-expanded=true]){display:flex}
@@ -1402,7 +1408,11 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 @media (prefers-reduced-motion:reduce){.ab-av .ab-pal,.ab-av .ab-cap{transition:none}}
 .ab-veil{position:fixed;inset:0;background:rgba(10,10,9,.55)}
 .ab-dlg{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;margin:auto;width:min(480px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);overflow:auto;padding:0;border:0;border-radius:16px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float)}
-.ab-dlg::backdrop{background:rgba(10,10,9,.55)}
+/* The veil under it is what dims the page: a backdrop with a tone of its own dimmed it twice. */
+.ab-dlg::backdrop{background:transparent}
+/* A ground of the other tone than its mode's name is dimmed by the page's own scrim, as Search is. */
+html[data-ground="ink"][data-mode="paper"] .ab-veil,
+html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
 .ab-dlg .ab-form{display:grid;gap:14px;padding:20px}
 .ab-dlg .ab-dt{margin:0;font:var(--t-title);letter-spacing:-.01em}
 .ab-dlg .ab-fld{display:grid;gap:6px;min-width:0}
@@ -1418,10 +1428,10 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .ab-dlg .ab-btn.sec{background:var(--ab-raised)}
 /* Under a finger on a wide board (860 and over, an iPad in landscape): the rest of the board's controls at 44, as the
    tree's rows above (`.ab-li`/`.ab-more`) and the one-pane board under 860 already take. The bar stays the pane's bar
-   (45, the sidebar header's height, #35548): the Stream/Inspect pill is 44 with no padding of its own, each segment a
-   whole 44px press area whose drawn capsule sits 2px inside it (a clear border), so the pill stands on the header's
-   middle line. It keeps its labelled buttons; a mouse keeps the compact sizes. After every base rule, so equal
-   specificity wins. */
+   (45, the sidebar header's height, #35548), its own controls drawn smaller than their press ("The bar under a finger", below).
+   A large phone on its side is this wide too (915 by 412) and keeps its own 53px bar: Stream/Inspect is 44 to press there
+   from here, which the bar's own rules below outweigh off the phone. It keeps its labelled buttons; a mouse keeps the
+   compact sizes. After every base rule, so equal specificity wins. */
 @media (pointer:coarse){
   .s10m .ab-seg{padding:0}
   .s10m .ab-ib,.s10m .ab-x{width:44px;height:44px}
@@ -1506,6 +1516,37 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
   .s10m .ab-acts .ab-btn,.s10m .ab-mini,.s10m .ab-addl input{height:44px}
 
   .ab-dlg .ab-fld :is(input,select),.ab-dlg .ab-btn{height:44px}
+}
+/* The bar under a finger, on the desktop frame: every press is 44, what is drawn is 36, as the sidebar header's Search and
+   New are on the one line the two share across the divider (sidebar-ux.css; #35548). At 44 each stood half a pixel from
+   the window's top, larger than the circles beside it. A clear 4px edge keeps the fill 4.5px off the window's top and the
+   bar's foot; a pill's has no sides, and its ends round by 18 across and 22 down, so less that edge they draw 18px circles.
+   The Stream/Inspect track is 36 the same way, and the choice made 32 in it, 2px clear all round, each segment pressed over
+   the whole 44. Heavier than the fills' own `background` above, which would undo the clip. A phone's bar is 53 tall and
+   keeps its own. */
+@media (pointer:coarse){
+  .bd .app.r27:not(.phn) .s10m .ab-bar .ab-ib{box-sizing:border-box;border:4px solid transparent;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-btn,.ab-seg){box-sizing:border-box;height:44px;border:0 solid transparent;border-block-width:4px;border-radius:18px/22px;background-clip:padding-box}
+  .bd .app.r27:not(.phn) .s10m .ab-bar .ab-seg>[data-slot=segmented-control-item]{box-sizing:border-box;height:44px;margin-block:-4px;border:2px solid transparent;border-block-width:6px;border-radius:18px/22px;background-clip:padding-box}
+  /* Inspector, after Channel: its circle 8px from the pill, as the pill is from Stream/Inspect. */
+  .bd .app.r27:not(.phn) .s10m .ab-bar .ab-btn+.ab-ib{margin-inline-start:-4px}
+  /* One pane: Channel is its mark alone, a circle. */
+  @container board (max-width:859px){
+    .bd .app.r27:not(.phn) .s10m .ab-bar .ab-btn{border-width:4px;border-radius:999px}
+  }
+}
+/* Windows' High Contrast draws a clear border in the control's own ink, a thick ring round each: opted out, it stays clear
+   (tablet-touch.css). A fill, there the page's own, is told by a hairline inside it (an icon's when it is open, pressed or
+   pointed at), and the choice made is the system's selection. */
+@media (forced-colors: active) {
+  @media (pointer:coarse){
+    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib,.ab-btn,.ab-seg){--ab-surface:ButtonFace;--ab-raised:ButtonFace;--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none;color:ButtonText}
+    .bd .app.r27:not(.phn) .s10m .ab-bar :is(.ab-ib:is(:active,[aria-expanded=true]),.ab-btn,.ab-seg){box-shadow:inset 0 0 0 1px ButtonBorder}
+    @media (any-hover:hover){
+      .bd .app.r27:not(.phn) .s10m .ab-bar .ab-ib:hover{box-shadow:inset 0 0 0 1px ButtonBorder}
+    }
+    .bd .app.r27:not(.phn) .s10m .ab-bar .ab-seg>[data-slot=segmented-control-item]:is([aria-checked=true],[data-checked]){background-color:Highlight;color:HighlightText}
+  }
 }
 /* An iPad's home indicator (`--u-safe-b`, 0 on a desktop and with the keys up): the board zeroes the pane's foot padding
    and scrolls inside itself, so each scroller and its foot hold the indicator's room themselves. The wide frame only:
@@ -1670,18 +1711,18 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 :is(.col,.srl) li>.row>.dft{grid-column:2;grid-row:1;align-self:start;margin-inline-start:8px}
 .ndl{margin:0 0 2px;padding:0;list-style:none}
 .col li.ndr{position:relative}
-.col li.ndr>.ndx{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;border-radius:999px;background:var(--control-g)}
+.col li.ndr>.ndx{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:calc(32px + var(--row-grow,0px));border-radius:999px;background:var(--control-g)}
 .col li.ndr:is(:hover,:focus-within)>.ndx{display:flex}
 .col li.ndr>.ndx .ib{width:28px;height:28px}
 @media (any-hover:none){
   .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
   /* 44 with a word's 12px above and below: Draft and the discard stand on the words' line (22), as on the phone. */
-  .col li.ndr>.row:has(>.one){padding-block:12px}
-  .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
+  .col li.ndr>.row:has(>.one){padding-block:calc(12px + var(--row-lead,0px))}
+  .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:calc(44px + var(--row-grow,0px));padding-inline-start:0;background:none}
   .col li.ndr>.ndx .ib{width:44px;height:44px}
 }
 .phn .col li.ndr>.row{padding-inline-end:48px;min-height:44px;box-sizing:border-box}
-.phn .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:44px;padding-inline-start:0;background:none}
+.phn .col li.ndr>.ndx{display:flex;inset-inline-end:0;height:calc(44px + var(--row-grow,0px));padding-inline-start:0;background:none}
 .phn .col li.ndr>.ndx .ib{width:44px;height:44px}
 /* The files a new draft carries: an outline picture or clip before its words (how many, beside words of its own), as
    tall as their first line so it sits on it; quiet, never in the way of Draft or Discard at the end. A column of its
@@ -1689,7 +1730,7 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .col li.ndr>.row:has(>.nda){grid-template-columns:max-content minmax(0,1fr) max-content max-content}
 .col li.ndr>.row:has(>.nda)>.one{grid-column:2}
 .col li.ndr>.row:has(>.nda)>.dft{grid-column:3}
-.col li.ndr .nda{grid-column:1;grid-row:1;align-self:start;display:inline-flex;align-items:center;gap:2px;height:20px;margin-inline-end:6px;color:var(--text-2);font:var(--t-time)}
+.col li.ndr .nda{grid-column:1;grid-row:1;align-self:start;display:inline-flex;align-items:center;gap:2px;height:var(--u-ls-20,20px);margin-inline-end:6px;color:var(--text-2);font:var(--t-time)}
 .col li.ndr .nda>.ic{flex:none}
 .col li.ndr .nda[data-n]::after{content:attr(data-n);font-variant-numeric:tabular-nums}
 

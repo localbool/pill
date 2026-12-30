@@ -2714,7 +2714,7 @@ impl Runner {
         // there, its mark still to be taken: accounted for now, or that end
         // would be this turn's once handed. This one is looked at as just
         // started, whatever it was held back by.
-        let ahead = self.let_go_untold_ahead(&row, &view);
+        let ahead = self.let_go_untold_ahead(&row, &view).await;
         if ahead {
             view.told_seq = view.ended_seq;
         }
@@ -4926,6 +4926,7 @@ impl Runner {
         if message.id.starts_with(AGAIN) {
             if !self.in_flight.get(thread).is_some_and(|flight| flight.held && message.id.starts_with(&format!("{AGAIN}retry-"))) {
                 self.in_flight.remove(thread);
+                self.forget_in_flight(thread);
                 // A carry-on of the hub's own, in no queue: kept by its id
                 // and the piece it was handed after, so one that fails
                 // before its harness writes takes back what it was handed
@@ -4945,9 +4946,18 @@ impl Runner {
                 }
             }
         } else if self.in_flight.get(thread).is_none_or(|flight| flight.message.id != message.id || (flight.turn.is_some() && flight.turn != row.turn)) {
-            let requeues = self.requeue_tries.remove(&message.id).map_or(0, |(_, tries)| tries);
-            let since_seq = self.transcripts.view(thread).map_or(0, |view| view.last_seq);
-            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: message.clone().taken(), requeued: None, held: false, requeues, since_seq });
+            let tries = self.requeue_tries.remove(&message.id).map(|(_, tries)| tries);
+            let view = self.transcripts.view(thread);
+            // Sent again for the same turn by a hub started again since: its
+            // node may have written it already, so it is as it was kept when
+            // first handed, never as one handed only now.
+            let kept = view.as_ref().and_then(|view| view.in_flight.as_deref()).filter(|kept| kept.message.id == message.id && row.turn.as_ref().is_some_and(|turn| kept.turn == turn.as_str()));
+            let requeues = tries.or(kept.map(|kept| kept.requeues)).unwrap_or(0);
+            let since_seq = kept.map_or_else(|| view.as_ref().map_or(0, |view| view.last_seq), |kept| kept.since_seq);
+            let mut taken = message.clone().taken();
+            taken.in_transcript |= kept.is_some_and(|kept| kept.message.in_transcript);
+            self.in_flight.insert(thread.clone(), InFlight { turn: row.turn.clone(), message: taken, requeued: None, held: false, requeues, since_seq });
+            self.keep_in_flight(thread);
         }
         if !message.id.starts_with(AGAIN) {
             self.carry_on_flight.remove(thread);
@@ -5073,6 +5083,8 @@ impl Runner {
         }
         // Counted by this turn's frame: one made again (its line replaced
         // before its node took it) takes the place of what it counted before.
+        // Each turn made, one made again too, ages what was given up before
+        // it ([`inline::SessionInline::next_turn`]).
         let frame_id = turn_frame_id(thread, turn_key.as_deref(), &message.id);
         if let Some(held) = self.inline_spent.get_mut(thread) {
             let kept = self.kept.get(thread);
@@ -5090,8 +5102,9 @@ impl Runner {
                 // Each attachment routed by what this turn's model
                 // takes, decided again every turn: a model switched
                 // mid-thread is judged by its own input.
-                // A clip's or recording's smaller copy the hub made in
-                // the background since it was kept is read now.
+                // A clip's or recording's smaller copy, or a HEIC's
+                // preview, the hub made in the background since it was
+                // kept is read now.
                 let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                 let (notes, attachments, staged) = with_attachments_now(&message, &uploads, &input, &share, speaks.staged_by_path, &mut spent);
                 inline::sent(&mut self.inline_spent, thread, &frame_id, beside, spent, &staged);
@@ -5401,6 +5414,7 @@ impl Runner {
             self.carry_on_flight.remove(thread);
             self.busy.remove(thread);
             flight = self.in_flight.remove(thread);
+            self.forget_in_flight(thread);
             self.transcripts.set(thread, Meta::Sent(String::new()));
         }
         // Parked, or queued since for the turn its project's stop ended (a
@@ -6600,6 +6614,7 @@ impl Runner {
         // try, so it is put back (once), never lost with the carry-on.
         // What it carried (the message, and the answers and steers joined
         // into the run again) is what is put back.
+        self.forget_in_flight(thread);
         let held = self.in_flight.remove(thread).filter(|flight| flight.held && message.starts_with(AGAIN));
         let mut still_queued = true;
         // What the notice says of what it was to run: put back in its
@@ -6709,6 +6724,7 @@ impl Runner {
         self.context_rejections.forget(thread);
         self.dead_turns.forget(thread);
         self.in_flight.remove(thread);
+        self.forget_in_flight(thread);
         self.carry_on_flight.remove(thread);
         forget_requeue_tries(&mut self.requeue_tries, thread, !interrupt);
         // Nor does a run again's wait, nor the epoch it was bound to.
@@ -6903,12 +6919,12 @@ impl Runner {
         self.record.read_fast(move |store| store.find::<SessionSource>(&key)).await.ok().flatten()
     }
 
+    /// The node's past-session folders, by their key's range
+    /// ([`pill_record::SqliteStore::session_sources_of`]): never every
+    /// node's, read on each `NodeUp` and `NodeDown`.
     pub(super) async fn sources_on(&self, node: &NodeId) -> Vec<SessionSource> {
         let node = node.clone();
-        self.record
-            .read(move |store| Ok(store.all::<SessionSource>()?.into_iter().filter(|row| row.node == node).collect::<Vec<_>>()))
-            .await
-            .unwrap_or_default()
+        self.record.read(move |store| store.session_sources_of(&node)).await.unwrap_or_default()
     }
 
     /// A node that is back is told every folder it is to read: one it reads
@@ -7349,8 +7365,7 @@ impl Runner {
         // A refusal counts from the machine that runs the thread alone: the
         // frame goes under the same id to the next one, whose session may
         // hold them though the machine it left refuses it late.
-        let holds = self.transcripts.view(&thread).is_some_and(|view| view.held_by(node));
-        if (kind == "turn" || kind == "steer") && (applied.ok || holds) {
+        if (kind == "turn" || kind == "steer") && (applied.ok || self.transcripts.view(&thread).is_some_and(|view| view.held_by(node))) {
             if let Some(held) = self.inline_spent.get_mut(&thread) {
                 held.answered(&applied.id, applied.ok);
             }
@@ -7590,6 +7605,12 @@ impl Runner {
             // A steer or a stop the node could not carry out.
             "steer" => {
                 if let Some(sent) = self.steers.remove(&applied.id) {
+                    // Taken: one of the hub's own durable steers, which the
+                    // node may hand back should the turn never take it
+                    // ([`returned`]), is kept here with its words.
+                    if applied.ok {
+                        self.returnable.note_taken(node, &sent);
+                    }
                     // Its turn was gone: what it said is not lost, unless it
                     // was only for that turn; nor where it came from, who
                     // sent it, or its files.
@@ -8547,6 +8568,12 @@ impl Runner {
         self.transcripts.set(thread, Meta::Sent(sent_value(row.turn.as_ref(), &message)));
         self.compacting_let_go.remove(thread);
         self.compacting.insert(thread.clone(), Compacting { message: message.clone(), node: node.clone(), connection, turn: row.turn.clone(), after_seq, waiting, carried_ask });
+        // Its start may name the turn it goes ahead of, and come once that is
+        // given up and another runs: never said to be of the files sent for
+        // that turn before.
+        if let Some((turn, held)) = row.turn.as_ref().zip(self.inline_spent.get_mut(thread)) {
+            held.compacts_ahead(turn, after_seq);
+        }
         // What an earlier one carried off with its node is over.
         self.carried_away.remove(thread);
         // A standalone one meets a member's ask only once it completes

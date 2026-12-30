@@ -482,6 +482,7 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     }
     if new_version {
         page.version += 1;
+        page.author = Some(SidebarPageAuthor::next(page.author.as_ref(), &ctx.actor, page.version, None));
         page.kit_version = kit_of(a, (bundle == page.bundle_sha256).then_some(&before))?;
         page.bundle_sha256 = bundle.clone();
         page.actions = actions.clone();
@@ -870,6 +871,7 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         read_grants: Vec::new(),
         origin: None,
         contracts: Vec::new(),
+        author: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -974,6 +976,7 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         read_grants: Vec::new(),
         origin: None,
         contracts: Vec::new(),
+        author: None,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1042,6 +1045,7 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         read_grants: Vec::new(),
         origin,
         contracts,
+        author: Some(SidebarPageAuthor::next(None, &ctx.actor, 1, None)),
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
@@ -1233,6 +1237,7 @@ pub(crate) fn revert(ctx: &mut Ctx, a: &SidebarPageRevert) -> R<Output> {
         origin.state = if stock { SidebarPageOriginState::BuiltIn } else { SidebarPageOriginState::Forked };
     }
     page.version += 1;
+    page.author = Some(SidebarPageAuthor::next(page.author.as_ref(), &ctx.actor, page.version, Some(to)));
     page.bundle_sha256 = kept.bundle_sha256.clone();
     page.actions = kept.actions.clone();
     page.contracts = kept.contracts.clone();

@@ -9,7 +9,7 @@
 //!   its token;
 //! - a stream that proves nothing is closed after the hub's timeout, and
 //!   streams still proving themselves are capped, the rest turned away
-//!   before the upgrade;
+//!   before the upgrade, until those there have had their grace;
 //! - a welcomed screen's socket is probed while quiet (TCP keepalive), so
 //!   a screen gone without a word is found and its line ended, though the
 //!   hub never pings it itself.
@@ -152,6 +152,32 @@ async fn a_screen_reaches_the_hub_straight_end_to_end_only_with_its_key() {
     let other = pill_link_client::HubIdentity::generate().hub_key();
     let err = connect_device_url(&url, &other, options()).await.err().expect("another key never makes a stream");
     assert!(matches!(err, ClientError::Crypto(_)), "refused for its key, not for want of a slot or timeout: {err}");
+}
+
+/// With the hub's own 30 seconds, streams that say nothing and hold every slot
+/// keep nobody out for longer than their grace: a screen then signs in, though
+/// none of them left, and the one it took the slot of loses its socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_that_say_nothing_keep_no_screen_out_past_their_grace() {
+    let scratch = Scratch::new("e2e-silent");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_TAILSCALE_URL", "off"), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
+    let ws = client.get("row", json!({ "kind": "workspace", "id": WORKSPACE_KEY }))["row"].clone();
+    let key = HubKey::parse(ws["connection"]["relay"]["hub_key"].as_str().unwrap()).unwrap();
+    let token = a_device(&mut client, "Phone");
+    let url = format!("ws://{address}/e2e");
+
+    let mut silent = Vec::new();
+    for _ in 0..pill_hub::relay::UNAUTH_TUNNEL_LIMIT {
+        silent.push(connect_device_url(&url, &key, options()).await.expect("a slot each"));
+    }
+    tokio::time::sleep(pill_hub::knocks::GRACE + Duration::from_millis(200)).await;
+    let mut screen = connect_device_url(&url, &key, options()).await.expect("the oldest gave way");
+    say(&mut screen, json!({ "t": "hello", "token": token })).await;
+    next_of(&mut screen, "a welcome", |f| matches!(f, FeedFrame::Welcome(_)).then_some(())).await;
+    let gone = tokio::time::timeout(Duration::from_secs(5), silent[0].recv()).await.expect("its socket went, long before its 30 seconds");
+    assert!(!matches!(gone, Ok(Some(_))), "nothing but its end: {gone:?}");
 }
 
 /// On a line where both said `binary_bytes`, a file goes up as its own bytes

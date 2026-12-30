@@ -423,7 +423,7 @@ async fn a_slow_verdict_does_not_spare_a_turn_whose_nudge_is_held_behind_a_hung_
         HubFrame::Steer(steer) if steer.message.id.starts_with("nudge-") => Some(steer.message.id.clone()),
         _ => None,
     }).await;
-    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge], at: now_ms() })).await;
+    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge], at: now_ms(), returned: Vec::new() })).await;
     // Quiet again: the model is asked and says only slow. Nothing is stopped.
     node.send(&quiet(2)).await;
     wait("the stuck-or-slow question", QUICK, || chat.asked("stuck").into_iter().next());

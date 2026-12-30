@@ -271,11 +271,21 @@ export interface ContractCallOpts {
   expectedRev?: string;
 }
 
-/** A thing in Pill a Page opens in the app (a thread, an item, a wiki page...). */
+/**
+ * A thing in Pill a Page opens in the app (a thread, an item, a wiki page...); or, of kind `OPEN_URL`, a web page outside
+ * it, its `https://` address the `id` (bridge.ts `linkUrl`): only from the member's own press in the Page, on a hub that
+ * offers it, and asked about the first time for each site. That one answers whether it opened.
+ */
 export interface OpenTarget {
   kind: string;
   id: string;
 }
+
+/** The `kind` of a web page (`pill.open`), and the most characters its address holds, as given and as it is opened. */
+export const OPEN_URL = "url";
+export const OPEN_URL_MOST = 2000;
+/** How long after a press in the Page a web page may be opened for it (as long as a browser counts one as active). */
+export const PRESS_MS = 5000;
 
 /**
  * The app's side of the bridge. Every method runs with the viewing member's own authority; the runtime only checks
@@ -415,6 +425,8 @@ export type FrameMessage =
   | { t: "picked"; selector: string; quote?: string; html?: string; box?: Picked["box"]; viewport?: Picked["viewport"] }
   | { t: "ls"; ops: LsOp[] }
   | { t: "leave" }
+  /** The member pressed in the View (a pointer or a key, trusted by the browser): what one web page may be opened for. */
+  | { t: "press" }
   /** Only as the answer to the app's `vouch`: its document finished loading and was never reset. */
   | { t: "loaded" }
   /** Its document was reset (`document.open()`), told as it is seen or in answer to `vouch`. */

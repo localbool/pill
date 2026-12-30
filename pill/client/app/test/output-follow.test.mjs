@@ -1,4 +1,4 @@
-// A job's output (jobs/Output.tsx: the job sheet's "A command", the terminal's, a Play's) follows its end as it streams
+// A job's output (jobs/Output.tsx: the job sheet's "A command", a Play's) follows its end as it streams
 // (jobs/outputFollow.ts): put at its end the moment it is drawn, however much it already printed; kept there through
 // every piece, large or small, past the most it keeps; let go of by the reader's own scroll up at once, and then never
 // written to as pieces come; held again once the reader comes back down to its end, however slowly, even as a piece

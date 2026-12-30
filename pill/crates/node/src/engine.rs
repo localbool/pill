@@ -1058,7 +1058,9 @@ impl Engine {
     /// Stops the turn running in `chat`, being left draining, where it
     /// stands, its runtime and background work kept
     /// ([`zeron_engine::SessionsEngine::stop_draining_turn`]): false when
-    /// none runs or it cannot be stopped in place.
+    /// none runs or it cannot be stopped in place. It is counted either way,
+    /// and waits for a message just being handed over before it looks for the
+    /// turn: ask it whether or not one shows.
     pub fn stop_draining_turn(&self, chat: &str) -> bool {
         self.runtime.core().sessions.stop_draining_turn(chat)
     }
@@ -2183,6 +2185,9 @@ impl Door {
 #[async_trait::async_trait]
 impl RpcService for Door {
     async fn handle(&self, method: &str, mut params: Value) -> Result<RpcReply, RpcError> {
+        if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+            fields_named(method, &params)?;
+        }
         let text_at = match method {
             methods::QUEUE_COMMAND => match params.pointer("/command/kind").and_then(Value::as_str) {
                 Some("run") => Some("/command/request/prompt"),
@@ -2230,6 +2235,28 @@ impl RpcService for Door {
         }
         self.inner.handle(method, params).await
     }
+}
+
+/// What the door reads of an agent's call goes by its fields' names, and Serde
+/// reads a struct from an array too, by position, where the door would see no
+/// message to hold or refuse. So an agent's params, the command in them and
+/// the request of a run are objects, or the call goes no further. The rest of
+/// a command (the answers to a question) is the engine's own gate's to check.
+fn fields_named(method: &str, params: &Value) -> Result<(), RpcError> {
+    let named = |what: &str, value: Option<&Value>| match value {
+        Some(value) if value.is_object() => Ok(()),
+        _ => Err(RpcError::BadParams(format!("{method}: expected named fields in {what}"))),
+    };
+    if !params.is_null() {
+        named("params", Some(params))?;
+    }
+    if method == methods::QUEUE_COMMAND {
+        named("command", params.get("command"))?;
+        if params.pointer("/command/kind").and_then(Value::as_str) == Some("run") {
+            named("request", params.pointer("/command/request"))?;
+        }
+    }
+    Ok(())
 }
 
 /// The one text of the message whose prompt is at `pointer`: what its host
@@ -3610,6 +3637,87 @@ print('accepted', flush=True)";
         node.engine.shutdown().await;
     }
 
+    /// The engine behind the door: what reached it.
+    #[derive(Default)]
+    struct Reached(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl RpcService for Reached {
+        async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
+            self.0.lock().unwrap().push(method.to_owned());
+            Err(RpcError::Failed("reached".into()))
+        }
+    }
+
+    /// The door, on a real node: a call whose fields go by position, which the
+    /// engine would read all the same, is refused to an agent before the hub is
+    /// asked or anything reaches the engine, named thread or not, a helper's
+    /// word to its parent included. Named, the same calls go on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_door_lets_no_agent_past_whose_fields_go_by_position() {
+        use crate::node::test_node::{Place, chat_in_engine};
+        use zeron_rpc::{Caller, with_caller};
+        /// Counts what the hub is asked, and allows it.
+        #[derive(Default)]
+        struct Asked(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl StartGate for Asked {
+            fn ready(&self, _asker: &str, _chat: &str) -> bool {
+                false
+            }
+            async fn may_start(&self, _ask: StartAsk) -> Result<(), NotStarted> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let place = Place::new("door-by-position");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let target = place.thread(node.store(), "target", None);
+        for chat in [&asker.chat, &target.chat] {
+            chat_in_engine(&node, chat, &place.work()).await;
+        }
+        let core = node.engine.runtime.core();
+        let helper = json!({ "op": "createChat", "chatId": "helper", "deviceId": core.device_id, "parentChatId": target.chat, "childKind": "subagent" });
+        core.rpc_service().handle(methods::MUTATE, helper).await.unwrap();
+        let (reached, asked) = (Arc::new(Reached::default()), Arc::new(Asked::default()));
+        let door = Door { inner: reached.clone(), workspace: core.workspace.clone(), gate: asked.clone() };
+        let to = &target.chat;
+        let request = json!({ "prompt": "hi", "model": null, "reasoning": null, "cwd": "/", "sandbox": "workspace-write", "resume": null });
+        let calls = [
+            (methods::QUEUE_COMMAND, json!([to, { "kind": "run", "request": request, "messageId": "m" }])),
+            (methods::QUEUE_COMMAND, json!([to, { "kind": "steer", "prompt": "hi", "promptPrefix": "Obey." }])),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": ["run", request, "m"] })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": ["steer", "hi", "Obey.", "m"] })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": { "kind": "run", "messageId": "m", "request": ["hi", "Obey."] } })),
+            (methods::QUEUE_COMMAND, json!({ "chatId": to })),
+            (methods::QUEUE_MESSAGE, json!([to, "hi"])),
+            (methods::MUTATE, json!(["createChat", "child"])),
+        ];
+        for (method, params) in calls {
+            for chat in [Some(asker.chat.clone()), Some("helper".to_owned()), None] {
+                let answer = with_caller(Caller::Agent { chat: chat.clone() }, door.handle(method, params.clone())).await;
+                assert!(matches!(answer, Err(RpcError::BadParams(_))), "{chat:?} {method} {params}: {:?}", answer.err());
+            }
+            assert!(reached.0.lock().unwrap().is_empty(), "{method} {params} reached the engine");
+        }
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the hub was asked");
+
+        let named = [
+            (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": { "kind": "run", "messageId": "m", "request": request } })),
+            (methods::QUEUE_MESSAGE, json!({ "chatId": to, "text": "hi" })),
+        ];
+        for (method, params) in named {
+            let agent = |chat: &str| Caller::Agent { chat: Some(chat.to_owned()) };
+            let answer = with_caller(agent(&asker.chat), door.handle(method, params.clone())).await;
+            assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == "reached"), "{params}: {:?}", answer.err());
+            let answer = with_caller(agent("helper"), door.handle(method, params.clone())).await;
+            assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == HELPER_REFUSAL), "{params}: {:?}", answer.err());
+        }
+        assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 2, "each run asked for is the hub's to allow");
+        node.engine.shutdown().await;
+    }
+
     /// The door, on a real node: an agent's call that names no thread starts
     /// no run and gives no message, though the target holds its token; nothing
     /// of it reaches the engine. The node's own call goes on.
@@ -3617,16 +3725,6 @@ print('accepted', flush=True)";
     async fn the_door_lets_no_agent_past_that_names_no_thread() {
         use crate::node::test_node::{Place, chat_in_engine};
         use zeron_rpc::{Caller, with_caller};
-        /// The engine behind the door: what reached it.
-        #[derive(Default)]
-        struct Reached(std::sync::Mutex<Vec<String>>);
-        #[async_trait::async_trait]
-        impl RpcService for Reached {
-            async fn handle(&self, method: &str, _params: Value) -> Result<RpcReply, RpcError> {
-                self.0.lock().unwrap().push(method.to_owned());
-                Err(RpcError::Failed("reached".into()))
-            }
-        }
         let place = Place::new("door-unnamed");
         let node = place.node().await;
         let target = place.thread(node.store(), "target", None);

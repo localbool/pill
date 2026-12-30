@@ -190,14 +190,17 @@ export function rules(css) {
 }
 
 /**
- * The frame `:has()` rules kept, by sheet and selector, each with why: a View's page that ends in a filling split
- * (sidebar-pages/kit.css): its `html` is the View's own iframe's, never the app's document, so nothing the app appends
- * re-tests it (held below: the app never loads kit.css as a sheet). The app's own frame has none: once one was asked of
- * it, Blink asks it again at every change under it, though the rule holds no more (the phone's dock, a Terminal's rows).
+ * The frame `:has()` rules kept, by sheet and selector, each with why: a View's page that ends in a filling split on a
+ * desk, or shows a workbench's detail on a phone (sidebar-pages/kit.css). Either way its `html` is the View's own
+ * iframe's, never the app's document, so nothing the app appends re-tests it (held below: the app never loads kit.css as
+ * a sheet). The app's own frame has none: once one was asked of it, Blink asks it again at every change under it, though
+ * the rule holds no more (the phone's dock, a Terminal's rows).
  */
 const ALLOW = new Map([
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack]))", "a View's own iframe, not the app's document"],
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack])) body", "a View's own iframe, not the app's document"],
+  ['sidebar-pages/kit.css  html[data-frame="phone"]:has(.u-wb > .u-split[data-show="detail"])', "a View's own iframe, not the app's document"],
+  ['sidebar-pages/kit.css  html[data-frame="phone"]:has(.u-wb > .u-split[data-show="detail"]) body', "a View's own iframe, not the app's document"],
 ]);
 
 function scan() {
@@ -418,6 +421,14 @@ test("an outcome's open row (`data-cur`) is its button's aria-current, the same 
   assert.equal((oc.match(/aria-current=/g) ?? []).length, 1, "the row's button is the one aria-current here");
 });
 
+test("a View's menu sheet says it is in groups (`data-grouped`) exactly when it draws more than one .vw-ledger", () => {
+  // Was `[role="group"]:has(> .vw-ledger + .vw-ledger)`: one .vw-ledger a group, and nothing else in the box.
+  const host = src("views/HostOverlays.tsx");
+  assert.match(host, /const menuGroups = \(\) => groups\(menuOf\(\)\?\.lines \?\? \[\]\);/);
+  assert.match(host, /<div role="group" [^>]*?data-grouped=\{menuGroups\(\)\.length > 1 \? "" : undefined\}>\s*<For each=\{menuGroups\(\)\}>\s*\{\(items, n\) => \(\s*<ul class="u-list vw-ledger"[\s\S]*?<\/ul>\s*\)\}\s*<\/For>\s*<\/div>/);
+  assert.match(src("design/views.css"), /\n\.vw-ov-menu \[role="group"\]\[data-grouped\] \.vw-ledger > li \+ li \{\n {2}border-top: 0;\n\}/);
+});
+
 test("a sheet says it is filtered (`data-has-filter`) exactly when some header cell is `has-filter`", () => {
   const sheet = src("deliverables/office/SpreadsheetEditor.tsx");
   // Every column 0..cols-1 draws a header cell, `has-filter` when `filterable(c)`.
@@ -588,7 +599,7 @@ test("no :has() on a thread's pane, its list, its composer, a turn or a message'
       for (const c of compounds(sel)) if (holdsHas(c) && !c.startsWith(".th.fresh[data-calm]:") && parts(c).some((p) => THREAD_ANCHOR.test(p))) found.push([`${name}  ${sel.replace(/\s+/g, " ")}`, line]);
     }
   }
-  assert.deepEqual(found.filter(([k]) => !THREAD_ALLOW.has(k)), [], "say the state on the element (an attribute set where the part is drawn) or read a sibling (`.term~.cmp`)");
+  assert.deepEqual(found.filter(([k]) => !THREAD_ALLOW.has(k)), [], "say the state on the element (an attribute set where the part is drawn) or read a sibling (`.x~.cmp`)");
   assert.match(src("App.tsx"), /<section class="th pane fresh" ref=\{\(el: HTMLElement\) => seedPane\(el\)\} data-calm=/);
   assert.doesNotMatch(src("thread/Thread.tsx"), /data-calm/, "never a thread's");
 });
@@ -706,10 +717,10 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   assert.match(src("thread/BriefHeader.tsx"), /return \(\s*<section class="brc" /);
   assert.match(composer, /<AttachedChips draft=\{draftKey\(\)\} \/>/);
   assert.match(src("attach/Chips.tsx"), /<Show when=\{carriesChips\(props\.draft\)\}>\s*<ul class="acs" aria-label="Attached">/);
-  // The Terminal and the Desk stand before the composer in the pane, so `~` reads them.
+  // The Desk stands before the composer in the pane, so `~` reads it.
   const pane = thread.slice(thread.indexOf('"th pane"'));
   const at = (t) => (assert.ok(pane.includes(t), t), pane.indexOf(t));
-  assert.ok(at("<Terminal thread=") < at("<Desk\n") && at("<Desk\n") < at("<Composer\n"));
+  assert.ok(at("<Desk\n") < at("<Composer\n"));
   // `.th[data-desked]`: the Desk is drawn once the thread's row is there, always with the foot after it.
   assert.match(pane, /data-desked=\{row\(\) \? "" : undefined\}/);
   assert.match(pane, /<Show when=\{row\(\)\}>\s*<Desk\n/);

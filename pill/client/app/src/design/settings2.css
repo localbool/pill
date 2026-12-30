@@ -1,24 +1,10 @@
 /* Settings, reconciled (R2): a project's places and its roles on live stages; the modal
    window is retired (Settings 1, R12). Brand tokens only (board9c's --text, --panel, --control, --step, --line, --fault). */
 
-/* ---- the pane on the phone: the kit's page is the whole screen, its own gutters inside it (the phone's legacy .main
-   padding is a window's screens', and set a Settings page 16px in from each edge). */
-.bd .app.r27.phn > .main.us-main {
-  padding: 0;
-}
-
 /* ---- the page's column is the container every Settings part folds by (`@container sdb`: Places' nodes and devices as
    cards, the narrow forms' stacks). It was the retired window's body (app.css `.dlw .dc>.db`); without it no page
    folded and Places scrolled sideways on a phone. */
 .us-page>.u-body>.u-col{container:sdb/inline-size}
-
-/* ---- a find of "Search settings", marked a moment on its page (the window and its own search are retired) */
-[data-found]{border-radius:12px;background:color-mix(in srgb,var(--text) 8%,transparent);transition:background .6s cubic-bezier(.2,.7,.2,1)}
-@media (prefers-reduced-motion:reduce){[data-found]{transition:none}}
-
-/* ---- the one info tip (ui-sdk popover) */
-.tipp{z-index:30;width:max-content;max-width:min(300px,calc(100vw - 16px));max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:8px 12px;border:0;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:normal;text-wrap:pretty;box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tip is an overlay, shadowed as a menu's pop is */
-.tipp:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 
 /* ---- System */
 .thm{flex-wrap:wrap}
@@ -41,13 +27,6 @@
 .ppr .pmv .ib[disabled]{opacity:.35}
 @media (max-width:600px){.ppu>.ppr{grid-template-columns:minmax(0,1fr) auto;row-gap:4px}.ppr .ppb{grid-row:2;justify-self:start}.ppr .pmv{grid-row:1/3;grid-column:2}}
 
-/* ---- a brief that is not sent yet */
-.brc .brn{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--step);color:var(--text-2);font:var(--t-meta,var(--t-ui))}
-
-/* ---- before setup: the draft stays, and what to connect is said above it */
-.sub-setup{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 8px;padding:10px 12px;border-radius:12px;background:var(--control);color:var(--text)}
-.sub-setup>span{flex:1 1 200px;min-width:0}
-
 /* ---- Appearance: Dark, Light, System (a segmented control, as the boards draw one) */
 .thm[data-slot=segmented-control],.thm{display:inline-flex;flex:none;flex-wrap:wrap;max-width:100%;padding:2px;gap:2px;border-radius:999px;background:var(--step)}
 .thm>[data-slot=segmented-control-item]{display:grid;place-items:center;height:28px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;cursor:pointer}
@@ -55,8 +34,6 @@
 .thm>[data-slot=segmented-control-item]:is([data-checked],[aria-checked=true]){background:var(--surf);color:var(--text);font:var(--t-name)}
 .thm>[data-slot=segmented-control-item]:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .phw .thm>[data-slot=segmented-control-item],.phn .thm>[data-slot=segmented-control-item]{height:38px}
-.snd-start{height:32px;padding:0 16px}
-.phn .snd-start{height:44px}
 
 /* ---- pill-router (Settings, Harnesses): its card, connect test line, and a harness's models on it */
 .pr-card .pr-row .rl-desc{margin:0}
@@ -447,10 +424,6 @@ html[data-u-at="phone"] .us-rows:not(.us-checks):has(> li > .us-row > .us-row-e 
 }
 .us-rows > li.us-why > .why {
   margin: 0 0 8px;
-}
-/* A key shows as discs while it is not being typed (LText, key). */
-.us-secret:not(:focus):not(:placeholder-shown) {
-  -webkit-text-security: disc;
 }
 
 /* ── the help mark: drawn 24 across with a 16 icon; what takes the press is a control's whole measure ──────────── */
@@ -978,55 +951,12 @@ html[data-u-at="phone"] {
   margin: 0;
   font: inherit;
 }
-.us-side-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--u-row);
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--u-r-pill);
-  background: none;
-  color: var(--u-text);
-  font: var(--u-t-ui);
-  text-align: start;
-  cursor: pointer;
-}
-.us-side-row > span:first-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.us-side-row[aria-current="page"] {
-  background: var(--u-step);
-}
-.us-side-row:focus-visible {
-  outline: 2px solid var(--u-text);
-  outline-offset: -2px;
-}
-@media (hover: hover) {
-  .us-side-row:hover:not([aria-current="page"]) {
-    background: var(--u-hover);
-  }
-}
 /* What waits there: a count in the fault colour, as the phone's row says it (UX-14), small, tabular. */
 .us-side-n {
   flex: none;
   color: var(--u-fault);
   font: var(--u-t-small);
   font-variant-numeric: tabular-nums;
-}
-/* Windows' High Contrast drops the tone the page shown stands on: there it is the system's selection. */
-@media (forced-colors: active) {
-  .us-side-row[aria-current="page"] {
-    forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .us-side-row[aria-current="page"] .us-side-n {
-    color: HighlightText;
-  }
 }
 /* The phone's root: the field, then the sections. */
 .us-root .u-col > .u-search + * {
@@ -1374,7 +1304,7 @@ html[data-u-at="phone"] :is(.us-page,.pjp) :not(.u-toggle) > .u-switch::before{i
   :root :is(.us-page,.pjp,.rlp) :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place){box-sizing:border-box;height:44px;min-height:44px;min-width:56px;padding-inline:14px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 }
 html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn,.btn):not(.u-mp-chip,.u-mp-place){box-sizing:border-box;height:44px;min-height:44px;min-width:56px;padding-inline:14px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
-html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn{border-block-width:2px;border-radius:20px/22px}
+html[data-u-at="phone"] :is(.us-page,.pjp,.rlp) :is(.u-btn.wide,.us-acts>.u-btn,.um-int-intro-act>.u-btn,.us-danger>.u-btn,.u-sheet-f>.u-btn,.u-phone-foot>.u-btn).u-btn{border-block-width:2px;border-radius:20px/22px}
 /* Vault's action at a section's foot (Reset to source default, vault.css) is a row by its markup and such a button by its look. */
 html[data-u-at="phone"] .us-page .vt-sec[data-sec-action="head"]>.us-row.us-add{border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
 
@@ -1389,13 +1319,11 @@ html[data-u-at="phone"] .us-page .vt-sec[data-sec-action="head"]>.us-row.us-add{
    code face, `.fld.cd`). ───────── */
 :is(.us-page,.plc,.pjp,.rlp) .fld:not(.cd) input::placeholder{font:var(--u-t-ui,var(--t-ui))}
 @media (pointer:coarse){
-  :is(.us-page,.u-sheet,.pjp,.rlp) input.u-input:not(.us-step-n,.np-name,.lnnum>.u-input){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
   :is(.us-page,.plc,.pjp,.rlp) .fld:not(:has(textarea)){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
   /* No `.fld` holds both a textarea and an input, so its input needs no `:has()` left of it (one re-runs for every node
      a streaming reply appends: css-has-perf.test.mjs); `:not(textarea)` keeps the weight the `:not(:has(textarea))` had. */
   :is(.us-page,.plc,.pjp,.rlp) .fld > input:not(textarea){height:44px;margin-block:-4px}
 }
-html[data-u-at="phone"] :is(.us-page,.u-sheet,.pjp,.rlp) input.u-input:not(.us-step-n,.np-name,.lnnum>.u-input){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 html[data-u-at="phone"] :is(.us-page,.plc,.pjp,.rlp) .fld:not(:has(textarea)){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
 html[data-u-at="phone"] :is(.us-page,.plc,.pjp,.rlp) .fld > input:not(textarea){height:44px;margin-block:-4px}
 
@@ -1421,15 +1349,6 @@ html[data-u-at] :is(:is(.us-rows,.u-list)>li.us-more-r:not(.dcx-r),.us-row>.us-r
 
 /* A choice that cannot be changed now (Release track during an update, a choice that waits) dims as its pill did. */
 html[data-u-at="phone"] .us-row.us-pick:has(select:disabled) :is(.us-pick-v,.us-pick-c){opacity:var(--u-dim,.45)}
-
-/* The feet of a sheet and of a Settings confirm, drawn in the top layer outside the page: under a finger their buttons
-   paint 36 inside the 44 box that takes the tap, as the page's own buttons and the sheet's fields above them do
-   (#26945, Hive's ruling); on the phone, where they span the foot, 40, as the page's own full-width buttons do
-   (#19458, Hive's ruling; the phone's rule is heavier and comes after). */
-@media (pointer:coarse){
-  :root :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
-}
-html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:border-box;height:44px;min-height:44px;border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
 
 /* ── At once's stepper in a ledger row (Places, waves/active #20397) ────────────────────────────────────────────────
    ui-sdk's NumberInput (`.nst`, kept for its keys and its sends) drawn as the ledger's count (`LCount`, `.us-step`):

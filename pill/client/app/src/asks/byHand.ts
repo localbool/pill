@@ -15,6 +15,7 @@ export function letGoBy(name: string, a: Args): string[] {
     case "ask.answer":
     case "ask.withdraw":
     case "vault.unlock_for_ask":
+    case "vault.replace_secret_for_ask":
       return [str(a.ask)].filter(Boolean);
     case "ask.answer_many":
       return [...new Set((Array.isArray(a.answers) ? a.answers : []).map((x) => str((x as Args | null)?.ask)).filter(Boolean))];

@@ -1438,6 +1438,8 @@ impl Hub {
             kept,
             orders,
             steers,
+            returnable: Default::default(),
+            returns_refused: 0,
             turn_tags: HashMap::new(),
             turn_via: HashMap::new(),
             turn_default_reply: HashMap::new(),
@@ -1744,8 +1746,9 @@ impl Hub {
 
         // The pill.link relay's end, made before the feed so `/pill.json`
         // follows whether the owner keeps it on; it runs below. A screen
-        // proving itself has as long, and as few slots, straight to the hub
-        // (`/e2e`) as through the relay.
+        // proving itself has as long straight to the hub (`/e2e`) as through
+        // the relay, and there are as many slots there for those from
+        // elsewhere, and as many again for those from this machine.
         let unauth = config.relay_unauth_ms.map(Duration::from_millis).unwrap_or(relay::UNAUTH_TUNNEL_TIMEOUT).max(Duration::from_millis(1));
         let unauth_limit = relay::unauth_limit(config.relay_unauth_limit);
         let relaying = relay::Relay::new(places.relay_identity(), way.early_keys.clone(), unauth, unauth_limit);
@@ -2764,7 +2767,9 @@ impl Hub {
             // two. At most a quarter of the budget, so the rest is left for
             // what is written below.
             let _settled = pill_router_settled(&self.keys, PILL_ROUTER_CHANGE_SETTLES.min(within / 4)).await;
-            // Through the record's writer: every command before this is committed.
+            // Through the record's writer: every command before this is
+            // committed, but for one its node gave up before the writer took
+            // it, which is skipped (`Record::barrier`).
             self.record.barrier().await;
         })
         .await
@@ -2860,8 +2865,10 @@ impl Hub {
         // A change of pill-router runs in a task of its own, which none of
         // the above ends: waited for, and none begun after it.
         let _settled = pill_router_settled(&self.keys, PILL_ROUTER_CHANGE_SETTLES).await;
-        // What an aborted task handed the record's writer is in its queue
-        // all the same: committed before this returns.
+        // What a task aborted above handed the record's writer is in its
+        // queue all the same: committed before this returns. Only a command
+        // its node gave up before the writer took it is skipped, never
+        // applied (`Record::barrier`).
         self.record.barrier().await;
         if let Some(gateway) = &self.gateway {
             gateway.stop().await;

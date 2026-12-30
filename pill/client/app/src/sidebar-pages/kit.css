@@ -671,7 +671,7 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
   --u-tint-ok: #1E3626; --u-tint-warn: #343116; --u-tint-fault: #452929; --u-tint-info: #1E3244; --u-tint-merged: #352D44;
   --u-tint-added: #1E3626; --u-tint-deleted: #44292C;
   /* The kit's own: a bar's height, a two-line row's, how far a row's tone stands in from its pane, where its words start. */
-  --_bar: 44px; --_wrow: 44px; --_inset: 8px; --_lead-w: 16px; --_start: 24px;
+  --_bar: 44px; --_wrow: 44px; --_inset: 8px; --_lead-w: 16px; --_start: 12px;
   /* The inks on a row in focus (--_lit), as --_fault-lit: a quarter of the way to the text, to read there (4.5) in every
      theme (Nord Dark's red is the least, 4.52). */
   --_ok-lit: color-mix(in srgb, var(--u-ok) 76%, var(--u-text)); --_warn-lit: color-mix(in srgb, var(--u-warn) 76%, var(--u-text));
@@ -685,7 +685,7 @@ html[data-mode="light"] {
   --u-tint-added: #C6DBCB; --u-tint-deleted: #ECCFD1;
 }
 html[data-pointer="coarse"] { --_bar: 56px; --_wrow: 56px; }
-html[data-frame="phone"] { --_bar: 56px; --_wrow: 60px; --_lead-w: 18px; --_start: 12px; }
+html[data-frame="phone"] { --_bar: 56px; --_wrow: 60px; --_lead-w: 18px; }
 
 /* Words placed to the fraction of a pixel, so their gaps stay even at 12px where a system would round each letter. */
 html[data-kit="3"] { text-rendering: geometricPrecision; }
@@ -694,6 +694,12 @@ html[data-kit="3"] :is(button, input, select, textarea) { text-rendering: inheri
 /* Kit 3's green reads (4.5) where kit 1's and 2's does not: the same as --u-added, in every palette. The app pushes one
    --u-ok to every View, on the element itself, so only an important rule here is over it. */
 html[data-kit="3"] { --u-ok: var(--u-added) !important; }
+
+/* Kit 3's hairlines come from the theme's own rule, so High Contrast draws them as strongly as the app's (3:1 in Dark). */
+html[data-kit="3"] { --_hair: color-mix(in srgb, var(--u-rule) 70%, transparent); }
+
+/* A composer: its words sit on the panel itself, which is the one box there is, pointed at and in focus too. */
+html[data-kit="3"] .u-panel > textarea.u-input, html[data-kit="3"] .u-panel > textarea.u-input:is(:hover, :focus-visible) { padding: 0; border-color: transparent; border-radius: 0; background: transparent; resize: none; }
 
 /* Tones: `data-tone` names the meaning; the ink is its token. On an icon, a word, a number or a chip, and nowhere else. */
 [data-tone="ok"] { --_ink: var(--u-ok); --_tint: var(--u-tint-ok); }
@@ -733,17 +739,21 @@ html[data-kit="3"] pill-icon:is([name="chevron-right"], [name="chevron-left"], [
 .u-split-detail > .u-bar { padding-inline: 16px; }
 .u-bar > .u-grow { flex: 1 1 0; min-width: 0; }
 .u-bar > .u-ib:last-child, .u-bar > .u-acts > .u-ib:last-child { margin-inline-end: -4px; }
-.u-bar-t { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; color: var(--u-text); font: 600 var(--u-fs)/20px var(--u-sans); text-overflow: ellipsis; white-space: nowrap; }
+/* As wide as its words, so it is not cut while there is room, and a chip stands by it. The room left goes to the bar's
+   `.u-grow`, or with none, after the title. */
+.u-bar-t { flex: 0 1 auto; min-width: 0; margin: 0; margin-inline-end: auto; overflow: hidden; color: var(--u-text); font: 600 var(--u-fs)/20px var(--u-sans); text-overflow: ellipsis; white-space: nowrap; }
 .u-acts { display: flex; flex: none; align-items: center; gap: 6px; }
 .u-bar > .u-tabs { flex: 0 1 auto; min-width: 0; }
 .u-tabs > [role="tab"] { gap: 6px; }
 .u-bar-q { display: flex; flex: 1 1 0; align-items: center; min-width: 0; }
 .u-bar-q > .u-input { min-height: calc(var(--u-tap) - 2px); }
+html[data-pointer="coarse"] .u-bar-q > .u-input { min-height: var(--u-tap); }
 
 /* A grouped list: headings that fold, two-line rows. A tree: one Tab stop, the arrows walk it. */
 .u-group-h { position: sticky; top: 0; z-index: 1; padding: 4px var(--_inset); background: var(--_surf); outline: none; cursor: pointer; }
-.u-group-t { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px 0 10px; border-radius: var(--u-r-pill); background: var(--u-panel); color: var(--u-text); font-weight: 600; transition: background-color 0.12s ease-out; }
-.u-group-t > pill-icon { color: var(--u-text-2); transition: transform 0.12s ease-out; }
+.u-group-t { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 12px; padding-inline-start: var(--_start); border-radius: var(--u-r-pill); background: var(--u-panel); color: var(--u-text); font-weight: 600; transition: background-color 0.12s ease-out; }
+/* The chevron stands over the rows' icons and the label over their titles. */
+.u-group-t > pill-icon { margin-inline: calc((var(--_lead-w) - 14px) / 2); color: var(--u-text-2); transition: transform 0.12s ease-out; }
 .u-group-h[aria-expanded="false"] pill-icon { transform: rotate(-90deg); }
 .u-group-h[aria-expanded="false"] pill-icon:dir(rtl) { transform: rotate(90deg); }
 .u-group-n { color: var(--u-text-2); font: 500 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
@@ -816,6 +826,11 @@ html[data-pointer="coarse"] .u-lrow, html[data-frame="phone"] .u-lrow { min-heig
 .u-lrow:is(a, button):is(:hover, :focus-visible) { background: var(--u-panel); }
 .u-lrow > .u-clip { line-height: 20px; }
 .u-lrow[data-state="skipped"] > .u-clip, .u-lrow[data-state="cancelled"] > .u-clip { color: var(--u-text-2); }
+/* A phone gives a check's name a second line: most are longer than the one. */
+html[data-frame="phone"] .u-lrow { padding-block: 2px; }
+html[data-frame="phone"] .u-lrow > .u-clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+/* What the folded rows come to. */
+.u-lrow > .u-tally { color: var(--u-text); font-size: inherit; line-height: 20px; }
 .u-lrow-s { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .u-lrow[data-state="failed"] > .u-lrow-s { color: var(--u-fault); }
 .u-lrow-d { min-width: 6ch; color: var(--u-text-3); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; text-align: end; }
@@ -825,11 +840,13 @@ html[data-pointer="coarse"] .u-lrow, html[data-frame="phone"] .u-lrow { min-heig
 /* A timeline whose times are `ago`s: a narrow column of them. */
 .u-timeline[data-compact] .u-tl-ev { grid-template-columns: 4ch minmax(0, 1fr); }
 html[data-kit="3"] .u-tl-w pill-icon { margin-inline-end: 6px; vertical-align: -3px; }
-.u-isec > .u-timeline, .u-isec > div > .u-timeline { padding-top: 8px; }
+.u-isec .u-timeline { padding-top: 8px; }
 
 /* An agent at work on what is open: one panel, its state and time, its step, and two ways to it. */
 .u-agent { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 16px; background: var(--u-panel); }
 .u-agent { --_surf: var(--u-panel); --_up: var(--_ctl); }
+/* In Light a button here is a step further from the panel, as far as Dark has it. */
+html[data-mode="light"] .u-agent { --u-step: var(--_lit); }
 .u-agent-h { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; align-items: center; column-gap: 10px; }
 .u-agent-n { font-weight: 600; }
 .u-agent-c { color: var(--u-text-2); font: 400 12px/16px var(--u-mono); font-variant-numeric: tabular-nums; }
@@ -839,6 +856,8 @@ html[data-kit="3"] .u-tl-w pill-icon { margin-inline-end: 6px; vertical-align: -
 .u-agent-k dt { color: var(--u-text-2); }
 .u-agent-k dd { margin: 0; color: var(--u-text); font-variant-numeric: tabular-nums; }
 .u-agent-a { display: flex; flex-wrap: wrap; gap: 6px; padding-inline-start: calc(var(--_lead-w) + 10px); }
+/* Alone, with no icon over it to stand under. */
+.u-agent > .u-agent-a:first-child { padding-inline-start: 0; }
 
 /* A patch: each file under a heading that stays, its lines numbered; what was added and removed on its own ground. */
 .u-patch { display: flex; flex-direction: column; gap: 12px; min-width: 0; container: u-patch / inline-size; }
@@ -897,6 +916,9 @@ html[data-kit="3"] .u-diff-row:focus-visible .u-diff-g { color: var(--u-text); }
 .u-split[data-stack] > .u-split-list > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
 .u-split[data-stack] :is(.u-group-h, .u-file-h) { top: var(--_bar); }
 .u-split[data-stack] .u-wrow { scroll-margin-top: calc(var(--_bar) + 44px); }
+/* The list alone: the row last opened is not lit, there is nothing beside it that it says. */
+.u-split[data-stack] .u-wrow[aria-selected="true"]:not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .u-wrow[aria-selected="true"]:hover:not(:focus-visible) { background: var(--u-panel); }
 .u-split[data-stack] .u-file { scroll-margin-top: var(--_bar); }
 .u-split[data-stack] > .u-split-detail > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
 .u-wb > .u-split[data-stack][data-show="detail"] { row-gap: 0; }
@@ -906,12 +928,22 @@ html[data-kit="3"] .u-diff-row:focus-visible .u-diff-g { color: var(--u-text); }
 .u-split[data-stack] .u-bar-back { display: inline-grid; margin-inline-start: -8px; }
 /* A phone has room for what needs looking at, two counts of it; the list under it says the rest. */
 html[data-frame="phone"] .u-tally > :nth-child(n+4) { display: none; }
-html[data-frame="phone"] .u-bar-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 18px; white-space: normal; }
+/* A detail's title is said whole where it can be: two lines of its bar, three on one pane. */
+.u-split-detail > .u-bar:first-child > .u-bar-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 18px; white-space: normal; overflow-wrap: anywhere; }
+.u-split[data-stack] > .u-split-detail > .u-bar:first-child > .u-bar-t { -webkit-line-clamp: 3; line-clamp: 3; line-height: 17px; }
 html[data-frame="phone"] .u-wb .u-pane-body { padding-bottom: calc(16px + var(--u-safe-b)); }
 /* A phone's detail: its tabs in a bar of their own, its actions at the foot, over the keyboard and the safe area. */
 html[data-frame="phone"] .u-wb .u-bar[data-foot] { display: contents; }
 html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-tabs { order: 1; margin: 8px 16px 0; align-self: flex-start; }
 html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-grow { display: none; }
+/* Anything else in that bar (a chip) keeps its own size, under the tabs. */
+html[data-frame="phone"] .u-wb .u-bar[data-foot] > :not(.u-tabs, .u-grow, .u-acts) { order: 1; align-self: flex-start; max-width: calc(100% - 32px); margin: 8px 16px 0; }
+/* However little a detail says, its actions are at the screen's foot: the page is the frame's height, as a filling split's is
+   on a desk. */
+html[data-frame="phone"]:has(.u-wb > .u-split[data-show="detail"]), html[data-frame="phone"]:has(.u-wb > .u-split[data-show="detail"]) body { height: 100%; }
+html[data-frame="phone"] .u-page.u-wb:has(> .u-split[data-show="detail"]) { min-height: 100%; }
+html[data-frame="phone"] .u-wb > .u-split[data-show="detail"] { flex: 1 0 auto; grid-template-rows: auto 1fr; align-items: stretch; }
+html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-acts { margin-top: auto; }
 html[data-frame="phone"] .u-wb .u-split-detail > .u-pane-body { order: 2; }
 html[data-frame="phone"] .u-wb .u-bar[data-foot] > .u-acts { order: 3; position: sticky; bottom: 0; z-index: 2; padding: 8px 16px calc(8px + max(var(--u-safe-b), var(--u-kb))); border-top: 1px solid var(--_hair); background: var(--_surf); }
 html[data-frame="phone"] .u-wb .u-acts > * { flex: 1 1 0; }
@@ -923,6 +955,7 @@ html[data-frame="phone"] .u-wb .u-acts .u-split-btn > .u-btn:first-child { flex:
 /* High Contrast paints every tone one colour: what a tone said, an edge says (a changed line has its sign). */
 @media (forced-colors: active) {
   .u-wrow[aria-selected="true"] { padding-inline-start: calc(var(--_start) - 2px); border-inline-start: 2px solid Highlight; }
+  .u-split[data-stack] .u-wrow[aria-selected="true"] { padding-inline-start: var(--_start); border-inline-start: 0; }
   html[data-kit="3"] .u-chip[data-tint], .u-group-t, .u-agent, .u-file { border: 1px solid CanvasText; }
   html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen] { padding-inline: 2px; border: 1px solid CanvasText; }
   :is(.u-group-h, .u-wrow, .u-lrow, .u-file-h, .u-ib):focus-visible { outline: 2px solid CanvasText !important; outline-offset: -2px !important; }

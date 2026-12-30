@@ -13,9 +13,10 @@
 //! with `https://app.pill.link` as the app, and one hub's cards connected
 //! to each. With `PILL_CARDS_TLS_ORIGIN` (`https://localhost:<c>`, a TLS
 //! proxy of the caller's), a third relay whose cards origin that is, at
-//! `tls_backend` for the proxy to forward to. Puts four cards: a public
-//! structured one, a public interactive one, and a password-guarded one of
-//! each (password [`PASSWORD`]). Prints one line, `ready <json>` (the
+//! `tls_backend` for the proxy to forward to. Puts five cards: a public
+//! structured one, a public interactive one, a password-guarded one of
+//! each (password [`PASSWORD`]), and a public page made with Pill's card
+//! kit (`kit: 1`). Prints one line, `ready <json>` (the
 //! relays' card origins, the hub id, each card's token, the password), once
 //! the relays pass card requests on; then `action <token> <payload>` for each action the
 //! hub takes. Stops on Ctrl-C (`SIGINT`), at any point, removing its scratch
@@ -30,7 +31,7 @@ use pill_hub::cards::{secret, Cards};
 use pill_hub::clock::{Clock, SystemClock};
 use pill_link_client::{HubConnection, HubIdentity, HubOptions};
 use pill_link_server::{Config, Rate, RunningRelay};
-use pill_proto::cards::{Card, CardAsset, CardOgMode, CardPayload, CardTemplate, CardVisibility};
+use pill_proto::cards::{Card, CardAsset, CardOgMode, CardPayload, CardTemplate, CardVisibility, CARD_KIT};
 use pill_proto::{Actor, AttachmentId, CardId, ThreadId};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -45,6 +46,24 @@ const PASSWORD: &str = "opensesame1";
 const PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Poll</title>\
 <link rel=\"stylesheet\" href=\"assets/style.css\"></head><body><h1 id=\"title\">Poll</h1>\
 <img id=\"logo\" alt=\"\" src=\"assets/logo.svg\"><script src=\"assets/app.js\"></script></body></html>";
+
+/// A page an agent might write with Pill's card kit: its figure, tabs, chart
+/// and range, and a press sent as its action.
+const KIT_PAGE: &str = r##"<!doctype html><html><head><title>Savings plan</title></head><body class="stack">
+<div><pill-figure id="end" currency="AED" value="0"></pill-figure></div>
+<pill-chart id="c" height="132"></pill-chart>
+<div class="key"><span><i style="--k:var(--blue)"></i>Paid in</span><span><i style="--k:var(--teal)"></i>Growth</span></div>
+<pill-tabs id="y" options="5 years,10 years,20 years" value="1"></pill-tabs>
+<label><span class="row"><span class="soft">Each month</span><output id="mo"></output></span><input id="m" type="range" min="500" max="10000" step="250" value="3000"></label>
+<button id="go" class="primary" type="button">Start this plan</button>
+<script>
+var $=function(i){return document.getElementById(i)};
+function draw(){var years=[5,10,20][$('y').value],m=+$('m').value,paid=[],grown=[],names=[],v=0;
+for(var i=0;i<=years*12;i++){if(i)v=v*1.005+m;if(i%(years*2)===0){paid.push(i*m);grown.push(Math.max(0,v-i*m));names.push(String(2026+Math.floor(i/12)))}}
+$('c').series=[{name:'Paid in',values:paid},{name:'Growth',values:grown}];$('c').labels=names;$('end').value=Math.round(v);$('mo').textContent='AED '+m.toLocaleString('en-US')}
+document.addEventListener('input',draw);document.addEventListener('change',draw);draw();
+window.__choice='kit';$('go').onclick=function(){pillCard.action({action:'choose',choice:window.__choice})};
+</script></body></html>"##;
 
 const STYLE: &str = "#title{color:rgb(1, 2, 3)}";
 
@@ -114,7 +133,18 @@ fn interactive(title: &str) -> CardPayload {
         og_attachment: None,
         action_schema: Some(json!({ "type": "object", "required": ["choice"], "properties": { "action": { "const": "choose" }, "choice": { "type": "string" } }, "additionalProperties": false })),
         actions: vec!["choose".into()],
+        kit: None,
     }
+}
+
+/// The page made with the card kit.
+fn dressed(title: &str) -> CardPayload {
+    let mut page = interactive(title);
+    if let CardPayload::InteractiveHtml { assets, kit, .. } = &mut page {
+        assets.clear();
+        *kit = Some(CARD_KIT);
+    }
+    page
 }
 
 /// Puts `card`, with the interactive page and its files when it is one.
@@ -123,7 +153,9 @@ async fn put(cards: &Cards, mut card: Card, guarded: bool) -> Card {
         card.password_hash = Some(secret::hash_password(PASSWORD.to_owned()).await.expect("a password hash"));
         card.password_epoch = 1;
     }
-    let files = if matches!(card.payload, CardPayload::InteractiveHtml { .. }) {
+    let files = if card.payload.has_kit() {
+        vec![cards.store().keep("index", KIT_PAGE.as_bytes(), "text/html; charset=utf-8").expect("the page")]
+    } else if matches!(card.payload, CardPayload::InteractiveHtml { .. }) {
         let store = cards.store();
         vec![
             store.keep("index", PAGE.as_bytes(), "text/html; charset=utf-8").expect("the page"),
@@ -235,6 +267,7 @@ async fn serve(dir: &Path) {
     let public_interactive = put(&cards, card(2, interactive("Team poll")), false).await;
     let guarded_interactive = put(&cards, card(3, interactive("Guarded poll")), true).await;
     let guarded_structured = put(&cards, card(4, structured("Guarded weight")), true).await;
+    let public_kit = put(&cards, card(5, dressed("Savings plan")), false).await;
 
     let own = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let own_addr = own.local_addr().expect("an address");
@@ -283,11 +316,12 @@ async fn serve(dir: &Path) {
             "public_interactive": public_interactive.token,
             "guarded_interactive": guarded_interactive.token,
             "guarded_structured": guarded_structured.token,
+            "public_kit": public_kit.token,
         },
     });
     println!("ready {ready}");
 
-    let tokens: Vec<(CardId, String)> = [&public_structured, &public_interactive, &guarded_interactive, &guarded_structured].iter().map(|c| (c.id.clone(), c.token.clone())).collect();
+    let tokens: Vec<(CardId, String)> = [&public_structured, &public_interactive, &guarded_interactive, &guarded_structured, &public_kit].iter().map(|c| (c.id.clone(), c.token.clone())).collect();
     while let Some(action) = actions.recv().await {
         let token = tokens.iter().find(|(id, _)| *id == action.card).map_or("?", |(_, token)| token.as_str());
         println!("action {token} {}", action.payload);

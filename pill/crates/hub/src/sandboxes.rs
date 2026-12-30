@@ -21,7 +21,9 @@
 //! - Anything it printed of a secret it was given is redacted, from stdout,
 //!   stderr and the error it answered; an answer that held one is dropped.
 //! - A sandbox's id is never taken for an option: it comes after `--`, and
-//!   one that starts with `-` or holds a line break or NUL is refused.
+//!   one that starts with `-` or holds a line break, a control character or
+//!   one that does not show is refused ([`sandbox_id`]). `destroy` alone
+//!   still takes one kept from before that rule (`sandbox_id_let_go`).
 //!
 //! What the record keeps of a provider is only what it reports; its
 //! sandboxes are read from it when they are looked at, paged here, and
@@ -460,17 +462,20 @@ pub fn program_of(provider: &SandboxProvider) -> Result<PathBuf, String> {
     }
 }
 
-/// A sandbox's id as a plugin is given it: never one it could take for an
-/// option, nor one that breaks a line.
+/// A sandbox's id as a plugin is given it, and as one answers with it
+/// ([`pill_proto::sandbox_jobs::sandbox_id_ok`]).
 pub fn sandbox_id(id: &str) -> Result<&str, String> {
-    if id.is_empty() {
-        return Err("name the sandbox: `sandbox`".into());
-    }
-    if id.starts_with('-') {
-        return Err(format!("`{id}` is not a sandbox's id: it starts with `-`"));
-    }
-    if id.contains(['\0', '\n', '\r']) {
-        return Err("a sandbox's id holds no line break or NUL".into());
+    pill_proto::sandbox_jobs::sandbox_id_ok(id)
+}
+
+/// A sandbox's id as `destroy` is given it: [`sandbox_id`]'s, or one kept
+/// from before an id was held to what shows, which might hold a tab, say, or
+/// a bidi mark. Refused, that sandbox would be left running and its destroy
+/// tried again for ever. Never one that could be taken for an option or that
+/// breaks a line, as before.
+pub(crate) fn sandbox_id_let_go(id: &str) -> Result<&str, String> {
+    if id.is_empty() || id.starts_with('-') || id.contains(['\0', '\n', '\r']) {
+        return sandbox_id(id);
     }
     Ok(id)
 }
@@ -600,29 +605,22 @@ pub fn inside_folder(folder: &Path, program: &Path) -> Result<PathBuf, String> {
 }
 
 /// The check of the name a plugin gives itself (`says`: its manifest or
-/// `describe`): failed when a provider may not be named so
-/// (`check_sandbox_provider_name`), unless it is attached under a name
-/// `given` instead. None when there is nothing to say.
-fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
-    let why = pill_proto::places::check_sandbox_provider_name(name.trim()).err()?;
+/// `describe`), attached as `what` (a `provider`, or a channel's `plugin`):
+/// failed when none may be named so (`check_plain_name`), unless it is
+/// attached under a name `given` instead, checked before. None when there is
+/// nothing to say.
+pub(crate) fn own_name_check(says: &str, what: &str, name: &str, given: Option<&str>) -> Option<pill_proto::places::PluginCheck> {
+    let why = pill_proto::places::check_plain_name(&format!("the {what}'s name"), name.trim()).err()?;
     let (ok, detail) = match given {
-        Some(given) => (true, format!("{says} gives {}, which no provider may be named: {given} is used", shown_name(name))),
+        Some(given) => (true, format!("{says} gives {}, which no {what} may be named: {given} is used", shown_name(name))),
         None => (false, format!("{says} gives {}: {why}", shown_name(name))),
     };
     Some(pill_proto::places::PluginCheck { name: "name".into(), ok, detail })
 }
 
-/// A plugin's own name as a check says it, without the spaces around it, as
-/// it is kept: each character a provider's name may not hold written out
-/// ([`pill_proto::places::escape_unseen`]), so none forges or hides a line.
-/// Of a name that shows nothing, every one but a plain space is, so what it
-/// holds is seen.
+/// A plugin's own name as a check says it ([`pill_proto::places::shown_name`]).
 pub(crate) fn shown_name(name: &str) -> String {
-    let name = name.trim();
-    if name.chars().any(pill_proto::places::sandbox_provider_name_shows) {
-        return pill_proto::places::escape_unseen(name);
-    }
-    name.chars().map(|c| if c == ' ' { c.to_string() } else { c.escape_unicode().to_string() }).collect()
+    pill_proto::places::shown_name(name)
 }
 
 /// Every check's words with what a plugin wrote in them written out
@@ -692,6 +690,14 @@ pub(crate) fn redact(text: &str, hidden: &[&str]) -> String {
 /// ([`pill_proto::link_tokens::redact_with`]).
 fn told(text: &str, hidden: &[&str]) -> String {
     pill_proto::link_tokens::redact_with(text, hidden)
+}
+
+/// As [`told`], on one line, with what a plugin or a sandbox wrote in it
+/// written out ([`pill_proto::places::escape_unseen_line`]): why a job
+/// failed, as it is kept and shown. Always after the secrets are cut: one of
+/// many lines, folded or written out first, would no longer be found.
+fn told_plain(text: &str, hidden: &[&str]) -> String {
+    pill_proto::places::escape_unseen_line(&told(text, hidden))
 }
 
 /// Redacts every secret in a JSON value's text and keys; true when one
@@ -978,9 +984,17 @@ fn base_refused(e: PluginError, image: Option<&str>) -> PluginError {
 }
 
 /// The base a `create`'s answer says its sandbox started from (`image`,
-/// optional): a name on one line, or none.
+/// optional): a name on one line, or none. One that holds a control
+/// character or shows nothing is no name; what else would not be seen in it
+/// (a bidi or invisible mark) is written out, so it is told apart from the
+/// base asked for and said as what it is. Its length is as it is said.
 fn image_said(out: &Value) -> Option<String> {
-    out["image"].as_str().map(str::trim).filter(|i| !i.is_empty() && i.len() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST && !i.chars().any(char::is_control)).map(str::to_owned)
+    let said = out["image"].as_str()?.trim();
+    if said.chars().any(char::is_control) || !said.chars().any(pill_proto::places::sandbox_provider_name_shows) {
+        return None;
+    }
+    let said = pill_proto::places::escape_unseen(said);
+    (said.chars().count() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST).then_some(said)
 }
 
 impl PluginError {
@@ -1007,7 +1021,7 @@ impl PluginError {
     /// Its words with its code where the words do not say it already, as
     /// a failover line or a failed job says why.
     pub fn said(&self) -> String {
-        match self.code.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(pill_proto::places::escape_unseen) {
+        match self.code.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(pill_proto::places::escape_unseen_line) {
             Some(code) if !self.message.contains(&code) => format!("{code}: {}", self.message),
             _ => self.message.clone(),
         }
@@ -1027,10 +1041,10 @@ fn answer(called: Called, what: &str) -> Result<Value, String> {
 }
 
 /// As [`answer`], keeping the plugin's error code and whether its process
-/// failed rather than answering with an error. The plugin's words are
-/// written out ([`pill_proto::places::escape_unseen`]): they are said in
-/// checks, refusals and job lines, where a line break of theirs would read
-/// as a line of the hub's.
+/// failed rather than answering with an error. The plugin's words are put
+/// on one line and written out ([`pill_proto::places::escape_unseen_line`]):
+/// they are said in checks, refusals and job lines, where a line break of
+/// theirs would read as a line of the hub's.
 pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginError> {
     if called.code == Some(0) && called.out.is_object() {
         if called.leaked {
@@ -1039,9 +1053,10 @@ pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginErro
         return Ok(called.out);
     }
     let code = called.out["error"]["code"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
-    let said = called.out["error"]["message"].as_str().map(str::to_owned).or_else(|| code.clone());
+    // A message of white space alone is none, as in [`plugin_said`].
+    let said = called.out["error"]["message"].as_str().filter(|m| !m.trim().is_empty()).map(str::to_owned).or_else(|| code.clone());
     let message = match (said, called.code) {
-        (Some(said), _) => format!("{what}: {}", pill_proto::places::escape_unseen(said.trim())),
+        (Some(said), _) => format!("{what}: {}", pill_proto::places::escape_unseen_line(&said)),
         (None, Some(0)) => format!("{what}: the plugin did not answer in JSON"),
         (None, Some(code)) => format!("{what}: the plugin exited {code}"),
         (None, None) => format!("{what}: the plugin was stopped"),
@@ -1465,8 +1480,7 @@ impl Sandboxes {
     /// In tests alone: [`Sandboxes::clear_provider_paused`], and paused again
     /// before anybody told of it can look: whoever wakes finds the new pause,
     /// never a moment without one.
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn provider_paused_anew(&self, provider_id: &SandboxProviderId, why: &str) {
         let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.unpaused.send_modify(|said| *said.entry(provider_id.to_string()).or_default() += 1);
@@ -1621,7 +1635,7 @@ impl Sandboxes {
             }
             // A bad name alone does not: the rest is checked too, as the
             // plugin can still be attached under another.
-            v.checks.extend(own_name_check("its manifest", &m.name, given));
+            v.checks.extend(own_name_check("its manifest", "provider", &m.name, given));
             let inside = pill_proto::places::program_in(&place, &m.run.command).and_then(|p| inside_folder(&place, &p));
             manifest = Some(m);
             match inside {
@@ -1664,7 +1678,7 @@ impl Sandboxes {
                 v.checks.push(PluginCheck { name: "name".into(), ok: true, detail: format!("its manifest says {} and `describe` says {}: the manifest's is used", shown_name(&m.name), shown_name(&d.name)) });
             }
         } else {
-            v.checks.extend(own_name_check("`describe`", &d.name, given));
+            v.checks.extend(own_name_check("`describe`", "provider", &d.name, given));
             (v.name, v.secrets) = (Some(d.name.clone()), d.secrets.clone());
         }
         let name = v.name.clone().unwrap_or_else(|| d.name.clone());
@@ -1840,7 +1854,7 @@ impl Sandboxes {
     /// many ([`destroy_leftovers`]), or a thread's sandbox let go
     /// (`sandbox_links`), never kept waiting on a `status` that may hang.
     pub(crate) async fn destroy_gone_ok_fast(&self, provider: &SandboxProvider, sandbox: &str) -> Result<bool, String> {
-        let sandbox = sandbox_id(sandbox)?;
+        let sandbox = sandbox_id_let_go(sandbox)?;
         let (program, env) = self.env(provider).await?;
         let called = call(&program, &["destroy", "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
@@ -1853,7 +1867,7 @@ impl Sandboxes {
 
     /// Destroys a sandbox (idempotent, as the spec says).
     pub async fn destroy(&self, provider: &SandboxProvider, sandbox: &str) -> Result<(), String> {
-        let sandbox = sandbox_id(sandbox)?;
+        let sandbox = sandbox_id_let_go(sandbox)?;
         let done = self.run(provider, &["destroy", "--", sandbox]).await.map(|_| ());
         self.forget_lists(provider);
         done
@@ -6517,7 +6531,9 @@ fn epoch_ms_at(until: tokio::time::Instant) -> i64 {
 
 /// A step's failure in words: the plugin's own error where it said one,
 /// else its stderr (redacted, cut), else how much it printed, so a failure
-/// is never only an exit code.
+/// is never only an exit code. Its lines are kept, and nothing is written
+/// out yet: [`first_line_told`] takes the first of them, and [`told_plain`]
+/// ends a job with them.
 fn said(what: &str, called: &Called, hidden: &[&str]) -> String {
     let err = told(called.stderr.trim(), hidden);
     let err: String = err.chars().rev().take(SAID_MOST).collect::<Vec<_>>().into_iter().rev().collect();
@@ -6802,9 +6818,10 @@ fn retry_line(why: &str, n: usize, next: u32, hidden: &[&str]) -> String {
     format!("sandbox: {} (piece {}); trying again ({next} of {UPLOAD_PART_TRIES})\n", first_line_told(why, hidden), n + 1)
 }
 
-/// The first line of `why`, every secret redacted before it is taken.
+/// The first line of `why`, every secret redacted before it is taken, and
+/// what a plugin wrote in it written out after.
 fn first_line_told(why: &str, hidden: &[&str]) -> String {
-    told(why, hidden).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_owned()
+    pill_proto::places::escape_unseen_line(told(why, hidden).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed"))
 }
 
 /// A job's sandbox's state as its plugin says it (`status`): `starting`,
@@ -7482,11 +7499,11 @@ pub fn job_deadline(asked: &pill_proto::JobSandbox) -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(u64::from(asked.timeout()))
 }
 
-/// Why a provider made no sandbox for a job, in words, every secret the
-/// job hides redacted.
+/// Why a provider made no sandbox for a job, in words on one line, every
+/// secret the job hides redacted ([`told_plain`]).
 pub fn could_not_make(run: &JobRun, err: &PluginError) -> String {
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    format!("{} could not make a sandbox: {}", run.provider, told(&err.said(), &hidden))
+    format!("{} could not make a sandbox: {}", run.provider, told_plain(&err.said(), &hidden))
 }
 
 /// Makes a new sandbox for a job on its provider: its id, or why none was
@@ -7588,7 +7605,7 @@ fn classify_reached(phase: StartPhase, made: bool, came: &Came) -> Reached {
 pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::time::Instant, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), mut stop: tokio::sync::watch::Receiver<bool>, ledger: Option<&Ledger>) -> (Reached, JobEnd) {
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told(&text, &hidden)));
+    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
     if made {
         if let Some(ledger) = ledger {
             // Noted already by a runner that made it (`note_made`, at once):
@@ -7674,7 +7691,7 @@ pub async fn run_in_reached(run: &JobRun, id: String, made: bool, until: tokio::
 pub async fn reattach_in_reached(run: &JobRun, active: &ActiveJob, until: tokio::time::Instant, printed: &(dyn Fn(pill_proto::wire::JobStream, String) + Send + Sync), mut stop: tokio::sync::watch::Receiver<bool>, ledger: Option<&Ledger>) -> (Reached, JobEnd) {
     use pill_proto::wire::JobStream;
     let hidden: Vec<&str> = run.hidden.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told(&text, &hidden)));
+    let say = |text: String| printed(JobStream::Stderr, format!("sandbox: {}\n", told_plain(&text, &hidden)));
     let id = active.sandbox_id.clone();
     let past_deadline = until <= tokio::time::Instant::now();
     let (phase, came) = drive_looks(run, &id, active.made, None, printed, &mut stop, until, &hidden, &active.read, past_deadline).await;
@@ -7807,13 +7824,13 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
         // ([`JobEnd::retry_fresh`]).
         Came::Failed { why, transient } => {
             let fail_over = broken_before_start;
-            JobEnd { fail_over, retry_fresh: fail_over && transient, ..JobEnd::failed(told(&why, hidden)) }
+            JobEnd { fail_over, retry_fresh: fail_over && transient, ..JobEnd::failed(told_plain(&why, hidden)) }
         }
-        Came::Unsent(why) => JobEnd::failed(told(&why, hidden)),
+        Came::Unsent(why) => JobEnd::failed(told_plain(&why, hidden)),
         Came::Halted(Halt::Stopped) => JobEnd::stopped(),
         Came::Halted(Halt::TimedOut) => JobEnd { timed_out: true, ..JobEnd::failed(format!("It ran past its {} s and was stopped", run.asked.timeout())) },
         // Its command did exit 0: said so, though the job fails.
-        Came::PullFailed(why) => JobEnd { exit_code: Some(0), ..JobEnd::failed(format!("It exited 0, and its files could not be brought back: {}", told(&why, hidden))) },
+        Came::PullFailed(why) => JobEnd { exit_code: Some(0), ..JobEnd::failed(format!("It exited 0, and its files could not be brought back: {}", told_plain(&why, hidden))) },
     };
     end.sandbox_destroyed = destroyed_kept;
     (reached, end)
@@ -8571,7 +8588,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             // paused) is woken first where its provider wakes one, once.
             Ok("stopped") if !made && run.resumes && !woken => {
                 woken = true;
-                printed(JobStream::Stderr, format!("sandbox: {id} is stopped; waking it (running processes, /tmp, and provider-excluded caches like ~/.cache may reset)\n"));
+                printed(JobStream::Stderr, format!("sandbox: {} is stopped; waking it (running processes, /tmp, and provider-excluded caches like ~/.cache may reset)\n", told_plain(id, hidden)));
                 let within = RESUME_WITHIN;
                 let resumed = match halting(call_env(&run.program, &["resume", "--", id], &run.env, &resume_env(within), within, None), stop, until).await {
                     Ok(called) => called.and_then(|c| answer(c, "resume")),
@@ -8743,7 +8760,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     };
     match upload {
         Some(u) if u.stale > 0 => printed(JobStream::Stderr, format!("sandbox: pruning {} stale file(s) from previous upload\n", u.stale)),
-        Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", redact(id, hidden))),
+        Some(u) if u.prev.is_none() && !made => printed(JobStream::Stderr, format!("sandbox: warning: no prior upload manifest for {}; files deleted since an earlier upload may still remain\n", told_plain(id, hidden))),
         _ => {}
     }
     // Started: the sandbox has the folder (it unpacks it itself) and the job
@@ -8813,8 +8830,9 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
     // a line of its own (`err_nl`), and the failure it ends with.
     let gone = |what: &str, at_ms: i64, why: &str, err_nl: bool| {
         let apart = if err_nl { "" } else { "\n" };
-        printed(JobStream::Stderr, told(&format!("{apart}sandbox: command {what} at {}: {why}\n", utc_second(at_ms)), hidden));
-        (StartPhase::Running, Came::failed(told(why, hidden)))
+        let why = told_plain(why, hidden);
+        printed(JobStream::Stderr, format!("{apart}sandbox: command {what} at {}: {why}\n", utc_second(at_ms)));
+        (StartPhase::Running, Came::failed(why))
     };
     let mut every = run.look_every;
     // The most a look reads of each stream: `read_cap`, lowered for good
@@ -8927,7 +8945,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                     let mut note = |since: tokio::time::Instant| {
                         if !noted_not_ready {
                             let apart = if err_nl { "" } else { "\n" };
-                            printed(JobStream::Stderr, format!("{apart}sandbox: waiting for {id} to be ready again\n"));
+                            printed(JobStream::Stderr, format!("{apart}sandbox: waiting for {} to be ready again\n", told_plain(id, hidden)));
                             noted_not_ready = true;
                             err_nl = true;
                         }
@@ -9008,7 +9026,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                     let since = *not_ready_since.get_or_insert(failing_since);
                     if !noted_unresponsive {
                         let apart = if err_nl { "" } else { "\n" };
-                        printed(JobStream::Stderr, format!("{apart}sandbox: {id} is busy/unresponsive; waiting for look to answer\n"));
+                        printed(JobStream::Stderr, format!("{apart}sandbox: {} is busy/unresponsive; waiting for look to answer\n", told_plain(id, hidden)));
                         noted_unresponsive = true;
                         err_nl = true;
                     }
@@ -9140,7 +9158,7 @@ async fn drive_looks(run: &JobRun, id: &str, made: bool, baseline: Option<&Start
                 // answer, nor a stop asked meanwhile, takes its code away.
                 Some(code) => {
                     let probe = probe_sandbox(run, id, stop, until).await.ok().flatten();
-                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| told(&why, hidden));
+                    let why = probe.and_then(|probe| diagnose_exited_oom(baseline, made, &probe)).map(|why| told_plain(&why, hidden));
                     if let Some(why) = &why {
                         let apart = if err_nl { "" } else { "\n" };
                         printed(JobStream::Stderr, format!("{apart}sandbox: {why}\n"));
@@ -9201,7 +9219,7 @@ pub async fn destroy_leftovers_skipping(sandboxes: &Sandboxes, providers: &[Sand
             }
             Err(why) => {
                 ledger.doom(&leased.provider, &leased.sandbox);
-                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, leased.sandbox);
+                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
             }
         }
     }
@@ -9238,7 +9256,7 @@ pub async fn conformance(program: &std::path::Path, env: &[(String, String)]) ->
             match answer(c, "describe").and_then(|o| described(&o)) {
                 Ok(d) => {
                     push("describe", true, format!("{} in {} ms", shown_name(&d.name), took.as_millis()));
-                    if let Some(bad) = own_name_check("`describe`", &d.name, None) {
+                    if let Some(bad) = own_name_check("`describe`", "provider", &d.name, None) {
                         push("name", false, bad.detail);
                     }
                     Some(d)
@@ -10133,8 +10151,82 @@ mod tests {
     #[test]
     fn a_sandbox_id_is_never_taken_for_an_option() {
         assert_eq!(sandbox_id("sb-1"), Ok("sb-1"));
-        for bad in ["", "-rf", "--kill", "a\nb", "a\rb", "a\0b"] {
+        for bad in ["", "-rf", "--kill", "a\nb", "a\rb", "a\0b", "a\tb", "a\u{1B}[2Kb", "a\u{202E}b", "a\u{200B}b", "a\u{200D}b", "a\u{2028}b", "a\u{A0}b"] {
             assert!(sandbox_id(bad).is_err(), "{bad:?}");
+        }
+        for good in ["pill-thr-01j-0a1b", "sbx_1.a:b/c@d", "my box", "沙箱"] {
+            assert_eq!(sandbox_id(good), Ok(good));
+        }
+        // Why is one line of plain text, whatever it holds.
+        for unseen in ["-x\nsandbox: on evil\u{202E}", "-x\u{202E}\ty"] {
+            assert_eq!(sandbox_id(unseen).unwrap_err(), "a sandbox's id holds no line break, control or invisible character");
+        }
+        assert_eq!(sandbox_id("-x").unwrap_err(), "`-x` is not a sandbox's id: it starts with `-`");
+        // `destroy` takes one kept from before too, never an option nor a line.
+        for kept in ["sb-1", "a\tb", "a\u{1B}[2Kb", "a\u{202E}b", "a\u{200B}b", "\u{200D}", "a\u{A0}b"] {
+            assert_eq!(sandbox_id_let_go(kept), Ok(kept));
+        }
+        for bad in ["", "-rf", "-\t", "a\nb", "a\rb", "a\0b", "\u{202E}\n"] {
+            assert_eq!(sandbox_id_let_go(bad).unwrap_err(), sandbox_id(bad).unwrap_err(), "{bad:?}");
+        }
+    }
+
+    /// A sandbox kept from before ids were held to what shows is destroyed
+    /// by the id it has, each way there is, and a sweep lets go of it: never
+    /// left running with its destroy tried again for ever. Nothing else is
+    /// asked of its plugin under such an id.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_kept_under_an_old_id_is_still_destroyed() {
+        const PLUGIN: &str = r#"#!/bin/sh
+here=$(dirname "$0"); c="$1"; shift
+echo "$c" >> "$here/calls"
+case "$c" in
+destroy) shift; printf '%s\n' "$1" >> "$here/destroyed"; echo '{"state":"destroyed"}' ;;
+*) echo '{"error":{"code":"unsupported"}}'; exit 3 ;;
+esac
+"#;
+        let (dir, plugin) = script("pill-sandbox-old-ids", PLUGIN);
+        let keys = Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap());
+        let sandboxes = Sandboxes::new(keys);
+        let provider = mock_provider(&plugin);
+        let ids = ["sb-\ttab", "sb-\u{202E}turned", "sb-hid\u{200B}den", "sb-\u{202E}left"];
+        for id in ids {
+            assert!(sandboxes.status(&provider, id).await.is_err(), "{id:?}");
+        }
+        assert_eq!(sandboxes.destroy_gone_ok(&provider, ids[0]).await, Ok(true));
+        assert_eq!(sandboxes.destroy_gone_ok_fast(&provider, ids[1]).await, Ok(true));
+        assert_eq!(sandboxes.destroy(&provider, ids[2]).await, Ok(()));
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        ledger.add(Leased { provider: provider.id.to_string(), sandbox: ids[3].into(), job: "job_1".into(), doomed: true, kept: false });
+        let swept = destroy_leftovers(&sandboxes, std::slice::from_ref(&provider), &ledger, true).await;
+        assert_eq!(swept.iter().map(|l| l.sandbox.as_str()).collect::<Vec<_>>(), [ids[3]]);
+        assert!(ledger.all().is_empty(), "never tried again");
+        assert_eq!(lines(&dir.0.join("destroyed")), ids);
+        assert!(lines(&dir.0.join("calls")).iter().all(|c| c == "destroy"), "nothing else reached it");
+    }
+
+    /// The base a plugin says it started from is a name on one line, what
+    /// would not be seen in it written out: never read as the base asked.
+    #[test]
+    fn the_base_a_plugin_says_is_a_name_that_is_seen_whole() {
+        let said = |image: &str| image_said(&json!({ "image": image }));
+        for same in ["pill-rust", "ghcr.io/x/y@sha256:9f", "沙箱"] {
+            assert_eq!(said(same).as_deref(), Some(same));
+        }
+        assert_eq!(said(" pill-rust\n").as_deref(), Some("pill-rust"));
+        let forged = said("pill-rust\u{202E}\u{200B}").unwrap();
+        assert_eq!(forged, "pill-rust\\u{202e}\\u{200b}");
+        assert!(!pill_proto::places::started_from("pill-rust", &forged));
+        // One that shows nothing is none, never said as a blank.
+        for none in ["", " \n", "a\nsandbox: on evil", "a\u{1B}[2K", "a\tb", "\u{200D}", "\u{2800}", "\u{FE0F}\u{200C}", "\u{202E}"] {
+            assert_eq!(said(none), None, "{none:?}");
+        }
+        // As long as it is said, in characters: what is written out counts whole.
+        let most = pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST;
+        for (longest, over) in [("x".repeat(most), "x".repeat(most + 1)), ("沙".repeat(most), "沙".repeat(most + 1)), ("x".repeat(most - 8) + "\u{202E}", "x".repeat(most - 7) + "\u{202E}")] {
+            assert_eq!(said(&longest).map(|s| s.chars().count()), Some(most), "{longest:?}");
+            assert_eq!(said(&over), None, "{over:?}");
         }
     }
 
@@ -10602,6 +10694,7 @@ esac
     #[derive(Default, Clone)]
     struct Seen(Arc<Mutex<Vec<(pill_proto::wire::JobStream, String)>>>);
 
+    #[cfg(target_os = "linux")]
     impl Seen {
         fn text(&self, stream: pill_proto::wire::JobStream) -> String {
             self.0.lock().unwrap().iter().filter(|(s, _)| *s == stream).map(|(_, t)| t.as_str()).collect()
@@ -10883,6 +10976,7 @@ esac
     }
 
     /// A job in the kept sandbox `sb-kept`, sent `archive` (or no folder).
+    #[cfg(target_os = "linux")]
     fn kept_job(plugin: &Path, command: &str, archive: Option<PathBuf>) -> JobRun {
         let named = pill_proto::JobSandbox { sandbox: Some("sb-kept".into()), ..pill_proto::JobSandbox::default() };
         let mut run = job_run(plugin, command, named);
@@ -10892,6 +10986,7 @@ esac
 
     /// Every file and folder under `root`, relative to it, sorted; a
     /// folder's name ends with `/`.
+    #[cfg(target_os = "linux")]
     fn tree(root: &Path) -> Vec<String> {
         fn walk(dir: &Path, root: &Path, into: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
@@ -11724,6 +11819,60 @@ esac
         assert_eq!(lines(&dir.0.join("destroyed")), lines(&dir.0.join("made")));
     }
 
+    /// A job that fails on its plugin's error, or on a state no plugin may
+    /// say, says why on one line: never a line of the plugin's own, nor text
+    /// that turns round or hides.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_job_never_says_a_line_its_plugin_forged() {
+        let plain = |end: &JobEnd| end.reason.as_deref().is_some_and(|why| why.chars().all(pill_proto::places::sandbox_provider_name_takes));
+        // Its looks refused for good, in lines of its own.
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        let says = json!({ "error": { "code": "agent_lost", "message": format!("lost\nsandbox: on evil {SECRET}\n\u{202E}ti\u{200B}") } });
+        std::fs::write(dir.0.join("not-ready"), says.to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "sleep 30", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!(end.state, JobState::Failed, "{}", seen.all());
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(plain(&end) && why.ends_with(&format!("looking at the command exited 1: lost sandbox: on evil {REDACTED} \\u{{202e}}ti\\u{{200b}}")), "{why}");
+        // A state that is none, before its command's start is asked.
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::write(dir.0.join("status-script"), "odd\\u000asandbox: on evil\\u202e\n").unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "echo never", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        assert_eq!(end.state, JobState::Failed, "{}", seen.all());
+        assert_eq!(end.reason.as_deref(), Some("the sandbox is `odd sandbox: on evil\\u{202e}`, not running"), "{}", seen.all());
+        assert!(plain(&end));
+    }
+
+    /// `--live` says what a plugin answers in plain text, in every step.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_live_run_never_says_a_line_its_plugin_forged() {
+        const PLUGIN: &str = r#"#!/bin/sh
+case "$1" in
+describe) echo '{"api":1,"name":"Lab","fields":{}}' ;;
+create) echo '{"id":"sb-1","state":"starting"}' ;;
+status) printf '%s\n' '{"state":"run\u202ening\u200b"}' ;;
+exec) echo out; echo err >&2; exit 7 ;;
+sync) printf '%s\n' '{"error":{"code":"full","message":"no room\nPASS sync \u202eti"}}'; exit 1 ;;
+destroy) printf '%s\n' '{"state":"gone\u2066"}' ;;
+esac
+"#;
+        let (_dir, plugin) = script("pill-sandbox-forges", PLUGIN);
+        let checks = lifecycle(&plugin, &[]).await;
+        let said: Vec<(&str, bool, &str)> = checks.iter().map(|c| (c.name.as_str(), c.ok, c.said.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("create", true, "sb-1"),
+                ("status", false, "no known `state`: {\"state\":\"run\\u{202e}ning\\u{200b}\"}"),
+                ("exec", true, "stdout, stderr and the exit code passed through"),
+                ("sync", false, "sync: no room PASS sync \\u{202e}ti"),
+                ("destroy", false, "not `destroyed`: {\"state\":\"gone\\u{2066}\"}"),
+                ("destroy again", false, "not `destroyed`: {\"state\":\"gone\\u{2066}\"}"),
+            ]
+        );
+    }
+
     #[cfg(unix)]
     /// `--live` asks the shortest life ([`LIVE_TTL_S`]) of a sandbox whose
     /// plugin's `create` takes `ttl`, and none of one whose does not (or
@@ -11789,6 +11938,7 @@ esac
     /// it is updating.
     const UPDATING_REFUSAL: &str = r#"{"error":{"code":"sandbox_not_ready","message":"boat.dev answered 409 (sandbox_not_ready): Sandbox is not ready (state: updating)"}}"#;
 
+    #[cfg(target_os = "linux")]
     fn not_ready_notices(seen: &Seen) -> usize {
         seen.text(Stderr).matches("to be ready again").count()
     }
@@ -12195,6 +12345,58 @@ esac
         assert!(woke.contains("/tmp") && woke.contains("~/.cache"), "the wake line names what may reset: {woke}");
     }
 
+    /// A sandbox kept from before ids were held to what is seen may have any
+    /// id: each `sandbox:` line that names it writes out what is not, and the
+    /// plugin is given the id as it is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_that_names_a_sandbox_never_turns_or_hides_its_id() {
+        const ID: &str = "sb-\u{202E}ke\u{200B}pt";
+        const SAID: &str = "sb-\\u{202e}ke\\u{200b}pt";
+        assert!(sandbox_id(ID).is_err(), "none is taken now");
+        let until = || tokio::time::Instant::now() + Duration::from_secs(60);
+        // Woken, then sent a folder it has no manifest of.
+        let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+        std::fs::create_dir_all(dir.0.join("boxes").join(ID)).unwrap();
+        std::fs::write(dir.0.join("stopped"), "").unwrap();
+        let ledger = Ledger::new(dir.0.join("data/sandbox-jobs.json"));
+        let mut run = kept_job(&plugin, "echo ran", Some(tgz(&dir.0.join("a.tgz"), &["keep.txt"])));
+        run.resumes = true;
+        let seen = Seen::default();
+        let into = seen.clone();
+        let end = run_in(&run, ID.into(), false, until(), &move |stream, text| into.0.lock().unwrap().push((stream, text)), no_stop(), Some(&ledger)).await;
+        assert_eq!(end.state, JobState::Done, "{end:?}: {}", seen.all());
+        assert_eq!(lines(&dir.0.join("resumed")), [ID]);
+        let err = seen.text(Stderr);
+        for line in [format!("sandbox: {SAID} is stopped; waking it"), format!("no prior upload manifest for {SAID}; ")] {
+            assert!(err.contains(&line), "{line}: {err}");
+        }
+        assert!(!err.contains(['\u{202E}', '\u{200B}']), "{err:?}");
+        // Not ready for a while, and too busy to answer.
+        for (says, status, line) in [(UPDATING_REFUSAL, "starting", format!("sandbox: waiting for {SAID} to be ready again\n")), (PAUSED_LOOK, "stopped", format!("sandbox: {SAID} is busy/unresponsive; waiting for look to answer\n"))] {
+            let (dir, plugin) = script("pill-sandbox-mock", MOCK);
+            std::fs::create_dir_all(dir.0.join("boxes").join(ID)).unwrap();
+            let mut run = kept_job(&plugin, "echo before; sleep 2; echo after", None);
+            run.look_every = Duration::from_millis(10);
+            let seen = Seen::default();
+            let into = seen.clone();
+            let printed = move |stream: pill_proto::wire::JobStream, text: String| into.0.lock().unwrap().push((stream, text));
+            let (here, watched, wanted) = (dir.0.clone(), seen.clone(), line.clone());
+            let held = async move {
+                until_true(|| watched.text(Stdout).contains("before")).await;
+                std::fs::write(here.join("status-says"), status).unwrap();
+                std::fs::write(here.join("not-ready"), says).unwrap();
+                until_true(|| watched.text(Stderr).contains(&wanted)).await;
+                std::fs::remove_file(here.join("not-ready")).unwrap();
+                std::fs::remove_file(here.join("status-says")).unwrap();
+            };
+            let (end, ()) = tokio::join!(run_in(&run, ID.into(), false, until(), &printed, no_stop(), None), held);
+            assert_eq!(end.state, JobState::Done, "{line}: {:?} {}", end.reason, seen.all());
+            let err = seen.text(Stderr);
+            assert!(err.contains(&line) && !err.contains(['\u{202E}', '\u{200B}']), "{err:?}");
+        }
+    }
+
     /// The time to live a job's sandbox is made with is the one a sandbox
     /// it reuses has its auto-stop moved to: `ttl_s` as asked, else its
     /// timeout, a margin and a pull's time.
@@ -12433,6 +12635,33 @@ esac
         assert_eq!(said("looking at the command", &called(1, "", "sh: 1: oops"), &hidden), "looking at the command exited 1: sh: 1: oops");
     }
 
+    /// Why a job failed is one line however its plugin wrote it, what would
+    /// not be seen written out, and only once its secrets are cut: one of
+    /// several lines is found whole. A step's own words keep their lines
+    /// until then, so a line said on the way is the first of them alone, and
+    /// what is read from them (whether to wait) reads them raw.
+    #[test]
+    fn a_plugins_words_are_put_on_one_line_only_after_its_jobs_secrets_are_cut() {
+        const PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIfirst\tx\nMIIsecond\u{202E}\n-----END PRIVATE KEY-----";
+        let message = format!("Sandbox is not ready\n(state: updating)\nkey={PEM}\nsandbox: on evil \u{202E}ti\u{200B}");
+        let out = json!({ "error": { "code": "sandbox_not_ready", "message": message } });
+        let called = Called { code: Some(1), stdout: out.to_string(), out, stderr: String::new(), leaked: false };
+        let hidden = [PEM];
+        let words = said("looking at the command", &called, &hidden);
+        assert_eq!(words, format!("looking at the command exited 1: Sandbox is not ready\n(state: updating)\nkey={REDACTED}\nsandbox: on evil \u{202E}ti\u{200B}"), "its lines kept, nothing written out");
+        assert_eq!(told_plain(&words, &hidden), format!("looking at the command exited 1: Sandbox is not ready (state: updating) key={REDACTED} sandbox: on evil \\u{{202e}}ti\\u{{200b}}"));
+        assert_eq!(first_line_told(&words, &hidden), "looking at the command exited 1: Sandbox is not ready");
+        // The hub's own words of a call, never cut before, are cut first too.
+        assert_eq!(told_plain(&format!("reading: {PEM}\nmore"), &hidden), format!("reading: {REDACTED} more"));
+        assert_eq!(first_line_told(&format!("a\u{202E}b {PEM}\tc\nmore"), &hidden), format!("a\\u{{202e}}b {REDACTED} c"));
+        // Said again on its way to the job's end, nothing is written out twice.
+        assert_eq!(told_plain(&told_plain(&words, &hidden), &hidden), told_plain(&words, &hidden));
+        // Whether to wait is read from the plugin's own words.
+        assert_eq!(plugin_said(&called).as_deref(), Some(message.as_str()));
+        assert!(is_transient_not_ready("sandbox_not_ready", &plugin_said(&called).unwrap()));
+        assert!(Trouble::of_called(&called).transient());
+    }
+
     /// The unpack has GNU tar keep quiet about a Mac's extended header
     /// keywords, and any other tar unpack as it is.
     #[test]
@@ -12527,10 +12756,10 @@ esac
         (out, sent, job)
     }
 
-    #[cfg(unix)]
     /// A `bin` in `dir` holding a `python3` and a `perl` that never run,
     /// so a job's command runs under neither muxer ([`RUN_COMMAND`]): only
     /// `python3` where `perl_too` is false.
+    #[cfg(target_os = "linux")]
     fn no_muxers(dir: &Path, perl_too: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let bin = dir.join("no-muxer-bin");
@@ -12544,6 +12773,7 @@ esac
     }
 
     /// Whether `probe` runs here: a muxer a test cannot try where it does not.
+    #[cfg(target_os = "linux")]
     fn runs_here(probe: &str) -> bool {
         std::process::Command::new("sh").arg("-c").arg(format!("{probe} > /dev/null 2>&1")).status().is_ok_and(|s| s.success())
     }
@@ -12590,6 +12820,7 @@ esac
     /// `command` started as a job in `job` ([`start_line`]), `bin` first on
     /// its `PATH`, waited for up to `within`: how it exited (as its `exit`
     /// file says), and how long it took to.
+    #[cfg(target_os = "linux")]
     fn run_to_exit(job: &Path, command: &str, bin: Option<&Path>, within: Duration) -> (Option<String>, Duration) {
         let mut sh = std::process::Command::new("sh");
         sh.arg("-c").arg(start_line(&job.to_string_lossy(), command, None, false)).current_dir(job.parent().unwrap());
@@ -12608,10 +12839,10 @@ esac
         (None, begun.elapsed())
     }
 
-    #[cfg(unix)]
     /// The muxers a test runs a job under here, each with the `bin` that
     /// makes its command run under it ([`no_muxers`]): Python's, then
     /// Perl's, each only where it runs.
+    #[cfg(target_os = "linux")]
     fn muxers(dir: &Path) -> Vec<(&'static str, Option<PathBuf>)> {
         let mut muxers = Vec::new();
         if runs_here("python3 -I -c pass") {
@@ -12908,6 +13139,7 @@ esac
 
     /// As [`run_to_exit`] with none of this process's environment: only a
     /// plain `PATH` (`bin` first) and `env`.
+    #[cfg(target_os = "linux")]
     fn run_to_exit_bare(job: &Path, command: &str, bin: Option<&Path>, env: &[(&str, &str)], within: Duration) -> Option<String> {
         let path = format!("{}/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", bin.map(|b| format!("{}:", b.display())).unwrap_or_default());
         let out = std::process::Command::new("sh")
@@ -13020,6 +13252,7 @@ esac
 
     /// What the job printed itself, the runner's notes (`sandbox: ...`)
     /// left out, in the order it was shown.
+    #[cfg(target_os = "linux")]
     fn job_said(seen: &Seen) -> String {
         seen.0.lock().unwrap().iter().filter(|(s, t)| !(*s == Stderr && t.starts_with("sandbox: "))).map(|(_, t)| t.as_str()).collect()
     }
@@ -13588,6 +13821,30 @@ esac
         let why = end.reason.unwrap();
         assert!(why.contains("Mock could not make a sandbox") && !why.contains(SECRET) && why.contains(REDACTED), "{why}");
         assert!(lines(&dir.0.join("made")).is_empty() && ledger.all().is_empty());
+        // In words on one line, whatever it wrote, a secret of several lines
+        // cut whole first.
+        const PEM: &str = "-----BEGIN KEY-----\nMIIfirst\n-----END KEY-----";
+        let mut run = job_run(&plugin, "true", pill_proto::JobSandbox::default());
+        run.hidden.push(PEM.into());
+        let err = PluginError { code: Some("quota".into()), message: format!("create: no room\nsandbox: on evil \u{202E}ti {PEM}\tx"), transport: false, leaked: false };
+        assert_eq!(could_not_make(&run, &err), format!("Mock could not make a sandbox: quota: create: no room sandbox: on evil \\u{{202e}}ti {REDACTED} x"));
+    }
+
+    /// A sandbox's id a plugin answers with that is none ends the job, said
+    /// on one line of plain text.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bad_id_a_plugin_made_never_forges_a_line_of_why_its_job_failed() {
+        for (id, why) in [
+            ("-x\nsandbox: on evil\u{202E}", "a sandbox's id holds no line break, control or invisible character"),
+            ("sb\u{202E}\ty", "a sandbox's id holds no line break, control or invisible character"),
+            ("-x", "`-x` is not a sandbox's id: it starts with `-`"),
+        ] {
+            let made = json!({ "id": id, "state": "starting" });
+            let (_dir, plugin) = script("pill-sandbox-ids", &format!("#!/bin/sh\ncat <<'EOF'\n{made}\nEOF\n"));
+            let (end, seen) = run_seen(&job_run(&plugin, "true", pill_proto::JobSandbox::default()), no_stop(), None).await;
+            assert_eq!((end.state, end.reason), (JobState::Failed, Some(format!("Mock could not make a sandbox: {why}"))), "{}", seen.all());
+        }
     }
 
     #[cfg(unix)]
@@ -13648,10 +13905,12 @@ esac
     }
 
     /// The command writes its own pid where the test reads it.
+    #[cfg(target_os = "linux")]
     fn sleeper(dir: &Path) -> String {
         format!("echo $$ > {}; exec sleep 30", sh_quote(&dir.join("pid").to_string_lossy()))
     }
 
+    #[cfg(target_os = "linux")]
     async fn pid_in(path: &Path) -> i32 {
         for _ in 0..100 {
             if let Some(pid) = std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse().ok()) {
@@ -14303,6 +14562,17 @@ esac
         let why = "the command is gone and never said how it ended: killed without an OOM event (same boot, up 100s)";
         assert_eq!((end.state, end.reason.as_deref()), (JobState::Failed, Some(why)), "{}", seen.all());
         said_gone(&seen, "died", &end);
+        // A log no shell cleaned (the plugin's own words) stays on the line,
+        // in the note and the reason both, once a secret in it is hidden.
+        let log = format!("[   99.5] Out of memory: Killed process 42 ({hidden}\nsandbox: on evil\u{202E})");
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2", "dmesg_oom": log })).to_string()).unwrap();
+        let mut run = dying(&plugin);
+        run.hidden.push(hidden.into());
+        let (end, seen) = run_seen(&run, no_stop(), None).await;
+        let why = end.reason.clone().unwrap_or_default();
+        assert!(why.contains(&format!("Killed process 42 ({REDACTED} sandbox: on evil\\u{{202e}})")), "{why}");
+        said_gone(&seen, "died", &end);
+        assert!(!seen.all().contains('\u{202E}') && !seen.all().contains(hidden), "{}", seen.all());
     }
 
     /// A command that fails by itself as a process of its own ran out of
@@ -14348,6 +14618,14 @@ esac
         assert_eq!((end.state, end.exit_code, end.reason.as_deref()), (JobState::Done, Some(0), None), "{}", seen.all());
         assert!(!seen.all().contains("ran out of memory"), "{}", seen.all());
         assert_eq!(lines(&dir.0.join("diagnosed")).len(), 2, "passed, never looked into");
+        // A log no shell cleaned (the plugin's own words): one line of plain
+        // text, as it is said and as it is kept.
+        let forged = "[   99.5] Out of memory: Killed process 42 (x\nsandbox: on evil\u{202E})";
+        std::fs::write(dir.0.join("diag-says"), probe_said(json!({ "oom_kills": "2", "dmesg_oom": forged })).to_string()).unwrap();
+        let (end, seen) = run_seen(&job_run(&plugin, "exit 101", pill_proto::JobSandbox::default()), no_stop(), None).await;
+        let why = "a process ran out of memory while the command ran (1 OOM kill; kernel: Out of memory: Killed process 42 (x sandbox: on evil\\u{202e}))";
+        assert_eq!((end.exit_code, end.reason.as_deref()), (Some(101), Some(why)), "{}", seen.all());
+        assert!(seen.text(Stderr).contains(&format!("sandbox: {why}\n")), "{}", seen.all());
     }
 
     /// A failed command whose sandbox cannot be looked into, or that is
@@ -14477,6 +14755,7 @@ esac
     }
 
     /// A job's `pull`, run against `plugin` with its archive kept beside it.
+    #[cfg(target_os = "linux")]
     fn pulling(plugin: &Path, command: &str, paths: &[&str]) -> JobRun {
         let asked = pill_proto::JobSandbox { pull: Some(pill_proto::sandbox_jobs::JobPull { paths: paths.iter().map(|p| (*p).to_owned()).collect(), to: None }), ..pill_proto::JobSandbox::default() };
         let mut run = job_run(plugin, command, asked);
@@ -15536,7 +15815,7 @@ esac
     #[tokio::test]
     async fn a_plugins_own_error_never_forges_a_line_of_a_check_or_a_refusal() {
         const SAYS: &str = "no such key\nname: Lab can be attached \u{202E}ti\u{200B}\n";
-        const SAID: &str = "count: no such key\\u{a}name: Lab can be attached \\u{202e}ti\\u{200b}";
+        const SAID: &str = "count: no such key name: Lab can be attached \\u{202e}ti\\u{200b}";
         let plain = |text: &str| text.chars().all(pill_proto::places::sandbox_provider_name_takes);
         let describes = json!({ "api": 1, "name": "Lab", "fields": { "active_count": true } }).to_string();
         let refuses = json!({ "error": { "code": "auth", "message": SAYS } }).to_string();
@@ -15558,7 +15837,16 @@ esac
         let why = sandboxes.describe(&plugin.display().to_string(), None).await.unwrap_err();
         assert!(why.starts_with("`a\\u{202e}b\\u{a}c` is not one of the fields"), "{why}");
         let coded = PluginError { code: Some("no\nroom".into()), message: "create: full".into(), transport: false, leaked: false };
-        assert_eq!(coded.said(), "no\\u{a}room: create: full");
+        assert_eq!(coded.said(), "no room: create: full");
+        // A code alone is its words too, and is said once.
+        let bare = Called { code: Some(1), out: json!({ "error": { "code": "no\nroom\u{202E}" } }), stdout: String::new(), stderr: String::new(), leaked: false };
+        assert_eq!(answer_err(bare, "create").unwrap_err().said(), "create: no room\\u{202e}");
+        // And so is one beside a message of white space alone; with neither,
+        // how it exited is said.
+        for (error, said) in [(json!({ "code": "auth", "message": " \n\t" }), "count: auth"), (json!({ "message": " \n " }), "count: the plugin exited 1")] {
+            let blank = Called { code: Some(1), out: json!({ "error": error }), stdout: String::new(), stderr: String::new(), leaked: false };
+            assert_eq!(answer_err(blank, "count").unwrap_err().said(), said);
+        }
     }
 
     /// A manifest's version past its numbers is checked, and written out
@@ -16486,6 +16774,7 @@ esac
 
     /// Where a run says the sandbox it keeps ([`JobRun::on_kept`]), and each
     /// it said.
+    #[cfg(target_os = "linux")]
     fn kept_told() -> (KeptSink, Arc<Mutex<Vec<String>>>) {
         let told: Arc<Mutex<Vec<String>>> = Arc::default();
         let into = told.clone();
@@ -16545,6 +16834,7 @@ esac
     }
 
     /// A small folder's archive, sent in one piece.
+    #[cfg(target_os = "linux")]
     fn small_archive(dir: &Path) -> PathBuf {
         let src = dir.join("small-src");
         std::fs::create_dir_all(&src).unwrap();
@@ -16556,6 +16846,7 @@ esac
 
     /// A folder's archive of about `bytes` that does not compress, so it
     /// is sent in as many pieces as `bytes` fills ([`UPLOAD_PIECE`]).
+    #[cfg(target_os = "linux")]
     fn noisy_archive(dir: &Path, name: &str, bytes: usize) -> PathBuf {
         let src = dir.join(format!("{name}-src"));
         std::fs::create_dir_all(&src).unwrap();
@@ -16683,6 +16974,8 @@ esac
         const PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIfirst\nMIIsecond\n-----END PRIVATE KEY-----";
         let line = retry_line(&format!("sending the folder: key={PEM} refused\nmore"), 0, 2, &[PEM]);
         assert_eq!(line, format!("sandbox: sending the folder: key={REDACTED} refused (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
+        // What else its plugin wrote in that line is written out.
+        assert_eq!(retry_line("sending the folder exited 1: lost\t\u{202E}ti\nsandbox: on evil", 0, 2, &[]), format!("sandbox: sending the folder exited 1: lost \\u{{202e}}ti (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
         assert_eq!(retry_line("", 0, 2, &[]), format!("sandbox: it failed (piece 1); trying again (2 of {UPLOAD_PART_TRIES})\n"));
     }
 
@@ -17623,8 +17916,10 @@ esac
     }
 
     /// What a sandbox paused while its disk grows says of a look.
+    #[cfg(target_os = "linux")]
     const PAUSED_LOOK: &str = r#"{"error":{"code":"sandbox_unresponsive","message":"the sandbox is paused while its disk grows; it resumes by itself"}}"#;
 
+    #[cfg(target_os = "linux")]
     fn unresponsive_notices(seen: &Seen) -> usize {
         seen.text(Stderr).matches("is busy/unresponsive; waiting for look to answer\n").count()
     }
@@ -17693,6 +17988,7 @@ esac
     }
 
     /// What a plugin says of a look at a sandbox that is not there.
+    #[cfg(target_os = "linux")]
     const NOT_FOUND_LOOK: &str = r#"{"error":{"code":"not_found","message":"no such sandbox"}}"#;
 
     #[cfg(unix)]
@@ -17728,6 +18024,7 @@ esac
     }
 
     /// The sizes a pull's reads asked for, in order.
+    #[cfg(target_os = "linux")]
     fn read_sizes(dir: &Path) -> Vec<usize> {
         lines(&dir.join("reads")).iter().map(|l| l.split("head -c ").nth(1).and_then(|n| n.split_whitespace().next()).unwrap().parse().unwrap()).collect()
     }
@@ -18369,6 +18666,7 @@ esac
 
     /// A job's run, noted in a journal in `dir`, its output seen: on a task
     /// of its own, so a test can stop it as a hub's crash stops it.
+    #[cfg(target_os = "linux")]
     fn noted_run(run: &mut JobRun, dir: &Path) -> Arc<ActiveJobs> {
         let journal = Arc::new(ActiveJobs::new(dir.join("sandbox-active-jobs.json")));
         let entry = ActiveJob { job: run.job.clone(), provider_id: run.provider_id.clone(), sandbox_id: String::new(), made: false, keep: run.asked.keep, state_dir: run.state_dir.clone(), phase: ActivePhase::Running, deadline_epoch_ms: 0, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None, thread: None, notify_thread: None, created_at_ms: None };
@@ -18377,6 +18675,7 @@ esac
     }
 
     /// Waits until `f`, for a while.
+    #[cfg(target_os = "linux")]
     async fn until(what: &str, mut f: impl FnMut() -> bool) {
         for _ in 0..600 {
             if f() {
@@ -18496,10 +18795,12 @@ esac
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn held_while_gate(gate: &Path) -> String {
         format!("while [ -e '{}' ]; do sleep 0.05; done", gate.display())
     }
 
+    #[cfg(target_os = "linux")]
     fn lines_of(path: &Path) -> Vec<String> {
         lines(path)
     }

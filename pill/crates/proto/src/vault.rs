@@ -1112,7 +1112,7 @@ pub fn guarded_read(name: &str) -> bool {
 /// key, Settings' token, a link's token, a code), or it was given the Vault
 /// password: kept for a repeat of its id only a short while, and wiped then.
 pub fn told_once_command(name: &str) -> bool {
-    name.starts_with("vault.password_") || matches!(name, "vault.settings_unlock" | "vault.unlock_for_ask" | "secret.intake_link" | "secret.totp_code")
+    name.starts_with("vault.password_") || matches!(name, "vault.settings_unlock" | "vault.unlock_for_ask" | "vault.replace_secret_for_ask" | "secret.intake_link" | "secret.totp_code")
 }
 
 /// Bytes that hold a secret, written over in memory once they go.
@@ -1247,6 +1247,34 @@ pub struct VaultUnlockForAsk {
     pub recovery_key: Option<crate::dictation::PastedKey>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deny: bool,
+    /// The part's revision as the owner read it: refused when it was
+    /// rewritten since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_rev: Option<crate::Revision>,
+}
+
+/// `vault.replace_secret_for_ask`: the owner's answer to a `secret` part
+/// asking for a login, written over the login the Vault password locks,
+/// with the password (or the recovery key) in the same step. The vault is
+/// opened for that one login alone, to carry over what the answer's form
+/// never shows of it (its label, the addresses it has, its notes and TOTP
+/// key, and its username where that is left blank), and stays locked:
+/// nothing is unlocked for Settings or for the asking thread, which is told
+/// the name it is kept under, as of any `secret` part.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VaultReplaceSecretForAsk {
+    pub ask: crate::ids::AskId,
+    pub part: String,
+    /// The new login, as `ask.answer`'s `given` carries one. Never written.
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub secret: Option<crate::dictation::PastedKey>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub password: Option<crate::dictation::PastedKey>,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub recovery_key: Option<crate::dictation::PastedKey>,
     /// The part's revision as the owner read it: refused when it was
     /// rewritten since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2517,6 +2545,7 @@ mod tests {
             ("vault.settings_unlock", serde_json::json!({ "password": typed, "recovery_key": typed }), &["password", "recovery_key"]),
             ("vault.settings_lock", serde_json::json!({ "settings_token": typed }), &["settings_token"]),
             ("vault.unlock_for_ask", serde_json::json!({ "ask": "ask_01JD0000000000000000000001", "part": "p1", "password": typed, "recovery_key": typed }), &["password", "recovery_key"]),
+            ("vault.replace_secret_for_ask", serde_json::json!({ "ask": "ask_01JD0000000000000000000001", "part": "p1", "secret": typed, "password": typed, "recovery_key": typed }), &["secret", "password", "recovery_key"]),
             ("vault.source_add", serde_json::json!({ "provider": "onepassword", "label": "A", "settings_token": typed }), &["settings_token"]),
             ("vault.source_update", serde_json::json!({ "id": "vs_a", "settings_token": typed }), &["settings_token"]),
             ("vault.source_delete", serde_json::json!({ "id": "vs_a", "settings_token": typed }), &["settings_token"]),

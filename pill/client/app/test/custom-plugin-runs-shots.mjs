@@ -12,7 +12,7 @@
 // machines", no switch, r1). For the UI quality gate's screenshot pack: desktop (1440x900, a mouse), tablet (834x1194, a
 // finger) and phone (390x844, a finger), in Ink and Paper, each `plugin-<state>-<viewport>-<theme>.png` in one folder (by
 // default test/shots-out/26009, beside integrations-proxy-default-shots.mjs's). `SHOTS_VIEWS` and `SHOTS_PARTS` (walk,
-// shut, host, signins, kinds, uses), comma-separated, take some of them alone. Not a test: it says what it could not reach and goes
+// shut, host, signins, kinds, uses, installs), comma-separated, take some of them alone. Not a test: it says what it could not reach and goes
 // on. It exits 1 at its end if there was any, if anything technical stands unfolded, if the facts on calls from other
 // machines are not as they should be, or if opening the details moves the line pressed or a confirm's buttons.
 //
@@ -29,7 +29,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { NOT_HELD, SHUT, factsMisread, linesMisread } from "./plugin-ask-world.mjs";
+import { NOT_HELD, PINNED_INSTALLS, SHUT, factsMisread, installsMisread, linesMisread } from "./plugin-ask-world.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
@@ -127,6 +127,10 @@ const DEVICEDECK = "com.example.devicedeck";
  */
 const NOTEDESK = "com.example.notedesk";
 const NOTEDESK_OK = "com.example.notedeskok";
+/** Python packages uv installs, in test: one that pins the Python it is installed on (`install.python`), one that does not. */
+const PYDESK = "com.example.pydesk";
+const PYDESK_PLAIN = "com.example.pydeskplain";
+const UV = { ...EXECUTION, command: "pydesk", install: { strategy: "uv", package: "pydesk-cli", version: "2.3.0", downloads: [], constraints: ["httpx>=0.27,<1"] } };
 const USES = { ...EXECUTION, command: "notedesk", macos_node_only: true, files: ["~/Library/Group Containers/group.com.example.notedesk", "~/Documents/Notedesk"], os_permissions: ["full_disk_access", "calendars"], unconfined: true };
 const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
 const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
@@ -226,6 +230,7 @@ const STUB = (node) => `(() => {
     { id: ${J(RELAYDOCS)}, name: "Relay Docs", line: "Team docs, for agents.", cat: "files_documents", group: "docs_knowledge", aliases: [], type: "mcp", file: "/Users/sam/relay-docs/pill-plugin.json", node, state: "ok", from: "file", levels: ["read_only", "standard"], level: "read_only", manifest_sha256: ${J(HASH)}, execution: hostedMcp },
     ...${J(IN_TEST)}.map(([id, name, line, type, execution]) => ({ id, name, line, cat: "software_cloud", group: "app_hosting", aliases: [], type, ...(type === "cli" ? { program: execution.command } : {}), file: "/Users/sam/" + (execution.command || "relay-notes") + "/pill-plugin.json", node, state: "test", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution })),
     ...[[${J(NOTEDESK)}, "test"], [${J(NOTEDESK_OK)}, "ok"]].map(([id, state]) => ({ id, name: "Notedesk", line: "Your notes and dates, for agents and routines.", cat: "software_cloud", group: "app_hosting", aliases: [], type: "cli", program: "notedesk", file: "/Users/sam/notedesk/pill-plugin.json", node, state, from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: ${J(USES)} })),
+    ...[[${J(PYDESK)}, { python: "3.13" }], [${J(PYDESK_PLAIN)}, {}]].map(([id, pin]) => ({ id, name: "Pydesk", line: "Tickets and their replies, for agents and routines.", cat: "software_cloud", group: "app_hosting", aliases: [], type: "cli", program: "pydesk", file: "/Users/sam/pydesk/pill-plugin.json", node, state: "test", from: "file", levels: ["read_only", "standard"], level: "standard", manifest_sha256: ${J(HASH)}, execution: { ...${J(UV)}, install: { ...${J(UV.install)}, ...pin } } })),
     { id: "com.example.lost", name: "com.example.lost", line: "", aliases: [], type: "cli", state: "error", error: "no plugin of this id is kept by the hub, only its connection (a plugins file lost or unreadable leaves one): remove it, then add the plugin again", from: "file", levels: [], node },
   ];
   const answers = {
@@ -462,6 +467,8 @@ async function declared(app, scope, name, tag, { others, help = "", take = true 
 
 /** What Approve's confirm says of other machines, unfolded: the value, and the reason under it where its machine is one. */
 const approveOthers = `(() => { const d = [...document.querySelectorAll('.um-int-approve-cf > .u-facts dt')].find((d) => d.textContent === 'Other machines'); return d ? [...d.parentElement.querySelectorAll('dd')].map((e) => [...e.querySelectorAll('.um-int-runs-l')].map((l) => l.textContent).join(' / ') || e.textContent).join(' | ') : ''; })()`;
+/** Once what is coming in has come: a confirm grows into its place, and what is in it moves until it has. */
+const atRest = (app) => app.run(`Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => true)`);
 const cancel = async (app) => {
   await press(app, ".u-sheet", "Cancel");
   await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
@@ -783,7 +790,7 @@ async function uses(app, tag, mode, conn) {
     };
     await app.until(`(document.querySelector('.u-sheet ${APPROVE}')?.textContent ?? '').includes(${J(want[1])})`, 12_000).catch(() => {});
     // Measured at rest: the confirm comes in from 0.985 of its size, and a line in it is under 44px until it has.
-    await app.run(`Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => true)`);
+    await atRest(app);
     await folded(app, APPROVE, name, tag);
     await agreedTo(app, `document.querySelector('${APPROVE}')`, name, tag);
     await lines("Other machines");
@@ -805,6 +812,31 @@ async function uses(app, tag, mode, conn) {
   await shot(app, "u-notedesk-confirm", `(document.querySelector('.u-sheet')?.textContent ?? '').includes('except for its triggers')`, tag);
   await cancel(app);
   cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: true });
+}
+
+/** What a Python package's install says, on its page and in Approve's confirm: the Python it pins on lines of its own, and nothing of it where none is. */
+async function installs(app, tag) {
+  for (const [id, slug, want] of [[PYDESK, "pinned", PINNED_INSTALLS], [PYDESK_PLAIN, "unpinned", PINNED_INSTALLS.filter((l) => l !== "Python" && l !== "3.13")]]) {
+    const says = async (scope, name) => {
+      await app.run(`[...document.querySelectorAll('${scope} .um-int-tech dt')].find((d) => d.textContent === 'Installs')?.scrollIntoView({ block: 'center' })`);
+      for (const w of await app.run(installsMisread(`document.querySelector('${scope}')`, want))) failed.push(`${name}-${tag}: ${w}`);
+      await shot(app, name, null, tag);
+    };
+    await settings(app, "integrations", "plugins", id);
+    await app.until(`!!document.querySelector('${PAGE} ${TRIGGER}')`, 12_000).catch(() => {});
+    await folded(app, PAGE, `p-${slug}-page`, tag);
+    await unfold(app, PAGE, `p-${slug}-page`, tag);
+    await says(PAGE, `p-${slug}-page-installs`);
+    await unfold(app, PAGE, `p-${slug}-page-shut`, tag, false);
+    await app.run(`window.scrollTo(0, 0)`);
+    if (await press(app, PAGE, "Approve")) {
+      await app.until(`!!document.querySelector('.u-sheet ${APPROVE}')`, 12_000).catch(() => {});
+      await atRest(app);
+      await unfold(app, APPROVE, `p-${slug}-approve`, tag);
+      await says(APPROVE, `p-${slug}-approve-installs`);
+    } else missed.push(`p-${slug}-approve-${tag}: no Approve`);
+    await cancel(app);
+  }
 }
 
 /** Which parts to take, all of them unless `SHOTS_PARTS` names some. */
@@ -856,6 +888,7 @@ for (const [view, width, height, finger] of VIEWS) {
       await run("signins", () => signIns(app, tag));
       await run("kinds", () => kinds(app, tag, made));
       await run("uses", () => uses(app, tag, mode, made[NOTEDESK_OK]));
+      await run("installs", () => installs(app, tag));
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

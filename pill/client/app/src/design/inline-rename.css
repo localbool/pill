@@ -6,7 +6,7 @@
    words. Tokens only; the start edge is the row's and the title's. */
 
 /* ------------------------------------------------------------------ the sidebar row */
-.bd .app .col li.trw>.row-rn{--rn:var(--side-in);display:block;box-sizing:border-box;width:100%;min-width:0;height:32px;margin:0;padding:0 var(--rn);border:0;border-radius:var(--row-r);background:var(--control);color:var(--text);font:var(--t-ui);text-overflow:clip;caret-color:var(--text);-webkit-appearance:none;appearance:none}
+.bd .app .col li.trw>.row-rn{--rn:var(--side-in);display:block;box-sizing:border-box;width:100%;min-width:0;height:calc(32px + var(--row-grow,0px));margin:0;padding:0 var(--rn);border:0;border-radius:var(--row-r);background:var(--control);color:var(--text);font:var(--t-ui);text-overflow:clip;caret-color:var(--text);-webkit-appearance:none;appearance:none}
 .bd .app .col li.trw>.row-rn::placeholder{color:var(--text-2);opacity:1}
 .bd .app .col li.trw>.row-rn::selection{background:color-mix(in srgb,var(--text) 28%,transparent);color:var(--text)}
 /* Its words where the row's were, on a fold's rail too, by the column's own measures (sidebar-ux.css). */
@@ -16,11 +16,11 @@
 /* Four `.ra`: as heavy as settle-touch.css's touch rule that keeps the actions for a screen reader
    (`li.trw:not([data-sw])>.ra.ra.ra.ra`), and later, so a row being renamed shows none of them on a touch screen too. */
 .bd .app .col li.trw[data-editing]>.ra.ra.ra.ra{display:none}
-.bd .app.phn .col li.trw>.row-rn{width:calc(100% - 16px);height:44px;margin-inline:8px}
+.bd .app.phn .col li.trw>.row-rn{width:calc(100% - 16px);height:calc(44px + var(--row-grow,0px));margin-inline:8px}
 .bd .app.phn .col .tfl-body li.trw>.row-rn{width:100%;margin-inline:0}
 /* A finger's field: its target's height, the row's own type. */
 @media (pointer:coarse){
-  .bd .app .col li.trw>.row-rn{height:44px}
+  .bd .app .col li.trw>.row-rn{height:calc(44px + var(--row-grow,0px))}
 }
 /* And in the row's own weight, which says how much of the thread is read (mobile-composer-fixes.css): the name neither
    thickens nor thins as its field opens. */

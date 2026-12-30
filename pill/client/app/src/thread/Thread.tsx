@@ -65,9 +65,6 @@ import { EntityChip } from "../attach/EntityChip";
 import { createdIds, createdInScript, creatingInside, creatingTool, madeIds } from "../attach/entityIds";
 import type { CreatingTool, FoundId } from "../attach/entityIds";
 import { sysHeading, systemSaid } from "./systemSaid";
-import { Terminal, openFor, toggleTerminal } from "../jobs/Terminal";
-import { terminalOffered } from "../terminal/offered";
-import { useIsolated } from "../jobs/Play";
 import { PlayAloud } from "../voice/PlayAloud";
 import { Changes } from "./Changes";
 import { CompactionRow } from "./CompactionRow";
@@ -2728,8 +2725,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     () => [tid(), parked()] as const,
     ([id, away]) => void (id && !away && forgetThread(id)),
   );
-  // In an Isolated VM, no command runs on its machine: no terminal.
-  const isolated = useIsolated(tid);
   const role = useRow("role", () => str(row()?.role) || null);
   // Read from the device's copy at once when it holds them: the watched rows come an effect later, and a composer that
   // came in after the turns were laid out would move them (and the view frames in them) under the reader.
@@ -2878,7 +2873,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     () => void setPicked(null),
   );
   const version = () => picked() ?? current();
-  // The thread's tool calls in the background (T4): its job rows, the member's own terminal runs left out (`bgJobs`).
+  // The thread's tool calls in the background (T4): its job rows, the member's own runs left out (`bgJobs`).
   const { rows: jobRows, loaded: jobsLoaded } = useRowsLoaded("job", () => ({ kind: "job", where: { thread: props.id }, order: [{ field: "at" }] }));
   const jobs = createMemo<BgJob[]>(() => bgJobs(jobRows()), { equals: sameData });
   // The threads it started (S6, T4): its discussions with Hive get a line in the flow (gap G32), in the order they were
@@ -3259,16 +3254,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // The thread's end already says what stopped: the live end's Stuck line, or the last turn's failure notice (unless a
   // newer refusal with other words came after it, which only the Desk says). The rule is deskState.ts's.
   const errorAtEnd = () => threadErrorAtEnd({ stuck: ownLine()?.kind === "stuck", ahead: sentAhead().length, last: turns()[turns().length - 1], row: row() });
-  // A Terminal open over the thread's foot (the Desk's band keeps its row above it then).
-  // Only where the hub does not offer the Terminal's own screen, which takes this drawer's place.
-  const termOpen = () => openFor() === props.id && !isolated() && !terminalOffered();
   // The Desk's band covering the thread's foot (`deskCovers`): the thread's own scroll keeps clear of it (`msgs-over`,
   // a scroll padding as tall as the band), so what the keyboard's focus brings into view is never left under it. Jump to
   // latest alone in a wide pane's gutter covers nothing: no padding then.
   // Held as a memo (`deskOverFoot`, made once all it reads is: below).
   const deskOverAt = () =>
     !!row() &&
-    !termOpen() &&
     deskCovers({ state: desk(), status: deskLine(), wide: wide(), mobile: mobile(), perched: !!perchOn(), composer: messageable(), away: away() && !detached(), errorAtEnd: errorAtEnd(), pals: !crafted() });
   // At rest in a narrow tablet or desktop pane, it steps into the composer; never on a phone.
   const restIn = () => restsIn({ state: desk(), wide: wide(), mobile: mobile(), composer: messageable() });
@@ -5937,8 +5928,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             </p>
           </Show>
         </div>
-        {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Terminal, Snooze and
-            Settle or Restore are in More on both frames. */}
+        {/* The head holds two tools and nothing else (7.2; Hive's ruling on P2-1): Copy thread ID, Snooze and Settle or
+            Restore are in More on both frames. */}
         {/* The sync's calm words, before the tools, when no health mark says them (waves/active #19262): once, in the
             first pane, and not here while the line under a message just sent says them (`sentSays`). */}
         <Show when={!secondPane() && !parked() && !sentSays()?.line}>
@@ -5969,7 +5960,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             if (v === "settle") settleSaid(props.id);
             if (v === "restore") restore(props.id);
             if (v === "wake") snooze(props.id, null);
-            if (v === "terminal") toggleTerminal(props.id);
             if (v === "move") requestAnimationFrame(() => setMoving(true));
             // After the menu has closed and given the focus back to More, so the confirm hands it back there too.
             if (v === "fork") requestAnimationFrame(() => requestFork(forkAt()));
@@ -6049,11 +6039,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             <MenuItem class="mi sep" value="move">
               {t("thread.menu.moveTo")}
             </MenuItem>
-            <Show when={!isolated() && !terminalOffered()}>
-              <MenuItem class="mi" value="terminal">
-                {t("thread.menu.terminal")}
-              </MenuItem>
-            </Show>
             <Show when={!settled()}>
               <Show when={wake()}>
                 {(w) => (
@@ -6623,9 +6608,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       <div class="tf-foot">
         <HistoricalJumpBanner detached={detached()} at={viewAt()} onLatest={toLatest} />
       </div>
-      <Show when={termOpen()}>
-        <Terminal thread={props.id} />
-      </Show>
       <Show when={row()}>
         <Desk
           owner={owner()}
@@ -6651,7 +6633,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             follow.intent = -Infinity;
             setAway(false);
             // The page brought up to date now, before the end is read: not after, leaving it short (a band that keeps its
-            // row, over an open Terminal, gives its 44px back as it goes; one laid over the thread's foot moves nothing).
+            // row gives its 44px back as it goes; one laid over the thread's foot moves nothing).
             flush();
             glideToEnd({
               now: true,
@@ -6668,7 +6650,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           mobile={mobile()}
           errorAtEnd={errorAtEnd()}
           pals={!crafted()}
-          terminal={termOpen()}
           onWide={(w) => {
             if (w === wide()) return;
             setWide(w);

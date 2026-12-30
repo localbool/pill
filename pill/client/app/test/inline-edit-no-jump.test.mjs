@@ -43,9 +43,11 @@ const isField = (sel) =>
 /**
  * Fields drawn at 16px by a design of their own, whatever is typed: no floor for iOS. The password on a shared card's
  * approval page (at every width, with a mouse as with a finger), and Routines' form on a phone or under a finger (its task
- * and its times, their widths made for it). One that no longer is comes off the list.
+ * and its times, their widths made for it). And one that is a floor for iOS, on no page of the app's: a mini-app's at its
+ * own public link (`data-alone`, cards2/kit), whose page may be zoomed. In the app its fields keep their size. One that no
+ * longer is comes off the list.
  */
-const AT_16 = ["design/card-share.css: .cs-pw .vpf-box > input.vpf-in", 'runs/runs2.css: html[data-u-at="phone"] .rt-comp > textarea', "runs/runs2.css: .rt-time > input"];
+const AT_16 = ["design/card-share.css: .cs-pw .vpf-box > input.vpf-in", 'runs/runs2.css: html[data-u-at="phone"] .rt-comp > textarea', "runs/runs2.css: .rt-time > input", "cards2/kit/kit.css: :root[data-alone] :is(input, select, textarea)"];
 
 test("no sheet blows a field up to 16px: the page never scales, so iOS never zooms into one", () => {
   assert.ok(FIELD_CLASSES.has("dlv-cell-input") && FIELD_CLASSES.has("dla-grid-in"), "the fields' classes are read");
@@ -244,7 +246,8 @@ test("a document's table cell the same, and a sheet's name in its own tab", () =
   for (const d of ["position:absolute", "min-width:0", "height:1lh", "font:inherit"]) assert.ok(box.split(";").includes(d), `${d} in ${box}`);
   // The words held are the ones drawn at rest, a figure's own direction (`<bdi>`) with them.
   const doc = read("src/deliverables/office/DocumentEditor.tsx");
-  assert.match(doc, /const said = \(\) => \(\s*<Show when=\{inline\(\)\} fallback=\{cell\(\)\.text\}>/, "with its tracked changes marked, where they are");
+  const atRest = /const said = \(\) => \(\s*<Show when=\{inline\(\)\} fallback=\{<Show when=\{symbols\(\)\.length\} fallback=\{cell\(\)\.text\}><For each=\{symbols\(\)\}>\{drawn\}<\/For><\/Show>\}>/;
+  assert.match(doc, atRest, "with its tracked changes marked and its symbols drawn, where they are");
   assert.match(doc, /const words = \(\) => \(\s*<Show when=\{look\(\)\.isolate\} fallback=\{said\(\)\}>\s*<bdi dir="ltr">\{said\(\)\}<\/bdi>\s*<\/Show>\s*\);/);
   assert.match(doc, /<Show when=\{on\(\)\} fallback=\{words\(\)\}>/);
   assert.match(doc, /<span class="dlv-office-cell-hold" aria-hidden="true">\s*\{words\(\)\}\s*<\/span>/);

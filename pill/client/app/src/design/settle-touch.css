@@ -197,9 +197,9 @@ html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(v
      that is not one leaves them grown in a box still clipped to 1px. */
   .bd .app .col li.trw:not([data-sw])>.ra.ra.ra.ra.ra:not(:focus-within) :is(button,[role=button]),.bd .app li.swr:not([data-sw])>.ra.ra.ra.ra:not(:focus-within) :is(button,[role=button]){width:1px;min-width:0;height:1px;padding:0;margin:0;overflow:hidden} /* taste-skill-ignore: hidden for a screen reader, not a line */
   /* A keyboard's focus on one of them (a tablet with a keyboard) shows them where a mouse's hover would. */
-  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{width:auto;height:32px;overflow:visible;padding-inline-start:12px;clip-path:none}
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{width:auto;height:calc(32px + var(--row-grow,0px));overflow:visible;padding-inline-start:12px;clip-path:none}
   .bd .app li.swr:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra{width:auto;height:auto;overflow:visible;padding:2px;clip-path:none}
-  .bd .app.phn .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{height:44px}
+  .bd .app.phn .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{height:calc(44px + var(--row-grow,0px))}
 }
 
 @media (prefers-reduced-motion:reduce){
@@ -219,7 +219,7 @@ html[data-u-at="phone"] .sw-sheet.u-sheet.u-sheet-in{max-height:min(75dvh,calc(v
   .bd .app li:not([data-sw])>.ra>.row-more.ib:has(~.stl)::before{inset-inline-start:-16px;inset-inline-end:0}
   .bd .app .col li.trw>.row{min-height:44px}
   /* The actions the keyboard reveals stand on the 44px row's first line, as the time they cover does. */
-  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{height:44px}
+  .bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra{height:calc(44px + var(--row-grow,0px))}
   .bd .app:not(.phn) .col li.trw[data-sw]>.ra .ib.ib{min-width:48px}
   .bd .app:not(.phn) .col li.trw[data-sw]:not([data-sw-full])>.ra .ib.ib{padding-inline:6px}
 }

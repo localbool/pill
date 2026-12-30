@@ -489,12 +489,12 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
   if (!runs && opts.program) what.push({ k: t("settingsInline.pluginRuns.command"), v: code(opts.program), long: true });
   if (runs) {
     const i = runs.install;
-    const downloads = [...(i?.downloads ?? []).flatMap((d) => [...named(PLATFORM_WORDS[d.platform] ?? visible(d.platform)), slashed(d.url)]), ...(i?.constraints?.length ? [...named(t("settingsInline.pluginRuns.heldTo")), ...i.constraints.map(code)] : [])];
+    const parts = [...(i?.downloads ?? []).flatMap((d) => [...named(PLATFORM_WORDS[d.platform] ?? visible(d.platform)), slashed(d.url)]), ...(i?.python ? [...named("Python"), code(i.python)] : []), ...(i?.constraints?.length ? [...named(t("settingsInline.pluginRuns.heldTo")), ...i.constraints.map(code)] : [])];
     what.push(
       ...(hosted ? lines(t("settingsInline.devices.address"), [...servers(runs).map(slashed), ...filled(runs.remote_mcp_values ?? [])]) : [{ k: t("settingsInline.pluginRuns.command"), v: worded(runWords(runs)), long: true }]),
       ...lines(t("settingsInline.pluginRuns.variables2"), setLines(runs.env_overrides).map(setting)),
       ...wayVariables(runs).flatMap((w) => lines(w.k, w.lines.map(setting), { help: WAY_HELP() })),
-      { k: t("settingsInline.pluginRuns.installs"), v: downloads.length ? <Lines lines={[installSays(i, runs.command), ...downloads]} /> : installSays(i, runs.command), long: true },
+      { k: t("settingsInline.pluginRuns.installs"), v: parts.length ? <Lines lines={[installSays(i, runs.command), ...parts]} /> : installSays(i, runs.command), long: true },
       ...lines(t("settingsInline.detail.triggers"), runs.triggers.flatMap((t) => [...named(visible(t.name), everySays(t)), triggerLine(runs, t)])),
       ...lines(t("settingsInline.pluginRuns.profileFiles"), runs.seed_files.map(code)),
       ...lines(t("settingsInline.pluginRuns.moreVariables"), moreVariables(runs).map(code)),

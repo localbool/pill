@@ -226,7 +226,8 @@ fn a_failed_turn_never_resets_the_idle_clock() {
 
 /// A claim whose thread's last turn failed is taken back
 /// `failed_reclaim_mins` (30 by default) after the failure, however fresh
-/// the claim; Hive is told why, and the hub does not start it again. A
+/// the claim; Hive is told why, the item and its event only that it failed,
+/// and the hub does not start it again. A
 /// healthy claim beside it keeps the idle timers.
 #[test]
 fn a_dead_claim_is_taken_back_soon_after_its_thread_failed() {
@@ -253,10 +254,10 @@ fn a_dead_claim_is_taken_back_soon_after_its_thread_failed() {
     assert_eq!(reclaimed.len(), 1, "{:?}", ticked.iter().map(|e| e.kind).collect::<Vec<_>>());
     assert_eq!(reclaimed[0].row.id, dead.as_str());
     assert!(reclaimed[0].detail["failed_ms"].as_i64().is_some_and(|ms| ms >= 30 * MINUTE), "{}", reclaimed[0].detail);
-    assert_eq!(reclaimed[0].detail["failure_reason"], OVERLOADED);
+    assert!(!reclaimed[0].detail.to_string().contains(OVERLOADED), "that it failed and which turn, never why: {}", reclaimed[0].detail);
     assert_eq!(reclaimed[0].detail["auto_dispatch"], false);
     let it = w.item(&dead);
-    assert!(it.claim.is_none() && it.fenced.as_ref().is_some_and(|f| f.thread == worker) && !it.auto_dispatch, "{it:?}");
+    assert!(it.claim.is_none() && it.fenced.as_ref().is_some_and(|f| f.thread == worker && f.why.starts_with("reclaimed by the hub: its thread failed ") && !f.why.contains(OVERLOADED)) && !it.auto_dispatch, "{it:?}");
     assert_eq!(it.past_claims.last().map(|p| p.ended_how), Some(ClaimEndReason::TimedOut));
     let told = events_of(&ticked, EventKind::HiveTold);
     assert!(told.iter().any(|e| e.detail["why"].as_str().is_some_and(|why| why.contains("A dead claim was taken back") && why.contains(dead.as_str()) && why.contains(OVERLOADED))), "{told:?}");

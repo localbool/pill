@@ -362,6 +362,12 @@ printf '#!/bin/sh\necho "bsdtar 3.5.3"\n' >"$tmp/notar/tar"
 cp "$tmp/notar/tar" "$tmp/notar/gtar"
 chmod 755 "$tmp/notar/tar" "$tmp/notar/gtar"
 refused "no GNU tar" 2 "GNU tar is needed" PATH="$tmp/notar:$fake:$PATH" -- "${common[@]}"
+# A GNU tar that says so first, then more than a pipe holds, is still one: the
+# script goes on to what it checks next.
+mkdir -p "$tmp/talk"
+{ printf '#!/bin/bash\necho "tar (GNU tar) 1.35"\ncat <<"MORE"\n'; awk 'BEGIN { for (i = 0; i < 20000; i++) print "a line of no matter, one of many to fill a pipe" }'; echo MORE; } >"$tmp/talk/tar"
+chmod 755 "$tmp/talk/tar"
+refused "a GNU tar of many words is GNU tar" 1 "--in: no folder at" PATH="$tmp/talk:$fake:$PATH" -- "${api[@]}" --in "$tmp/none" --version "$version" --team-id "$team"
 
 # Tarballs that would unpack outside their folder, or are not package.sh's.
 crafted() { # <python that adds to `add(name, type, link)`>

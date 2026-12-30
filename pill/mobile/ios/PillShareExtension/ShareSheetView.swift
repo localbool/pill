@@ -33,6 +33,16 @@ enum Thumbnail {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return UIImage(cgImage: image)
     }
+
+    /// A project's kept picture. It was sent at 80 a side: one that says it is far larger is not read at all, since few
+    /// bytes can unpack to more than the extension's memory.
+    static func icon(_ url: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...1024).contains(width), (1...1024).contains(height) else { return nil }
+        return make(url, maxPixel: 80)
+    }
 }
 
 @MainActor
@@ -49,12 +59,16 @@ final class ShareSheetModel: ObservableObject {
         var isPhoto: Bool { thumbnail != nil }
     }
 
-    /// One place to save to: the Assistant, or a synced project with its glyph (none: its letter).
+    /// One place to save to: the Assistant, or a synced project with its picture, capsule or glyph (none: its letter).
     struct Place: Identifiable {
         let id: String
         let destination: ShareDestination
         let name: String
+        /// A glyph's image set, tinted by the sheet.
         let glyph: String?
+        /// A capsule's name (`ShareArt.capsule`), and where a picture is kept: drawn in their own colours.
+        var capsule: String?
+        var picture: String?
         let isAssistant: Bool
 
         /// The name's first whole character (an emoji or an accented letter is never cut), upper-cased.
@@ -88,6 +102,11 @@ final class ShareSheetModel: ObservableObject {
     var onSave: (@MainActor (ShareDestination, String) -> Void)?
     var onCancel: (@MainActor () -> Void)?
 
+    /// Reads a project's picture by where it is kept; nil when it is not there, or cannot be read.
+    private let readPicture: (String) -> UIImage?
+    /// Each picture read, once (`.some(nil)`: it could not be).
+    private var pictures: [String: UIImage?] = [:]
+
     init(
         words: PendingShare,
         files: [ShareAttachment],
@@ -96,8 +115,10 @@ final class ShareSheetModel: ObservableObject {
         targets: ShareTargets,
         recents: [String] = [],
         selected: ShareDestination = .assistant,
-        picked: String? = nil
+        picked: String? = nil,
+        readPicture: @escaping (String) -> UIImage? = { _ in nil }
     ) {
+        self.readPicture = readPicture
         var items: [Item] = files.map { f in
             Item(
                 id: f.file.id,
@@ -128,7 +149,24 @@ final class ShareSheetModel: ObservableObject {
     }
 
     private static func place(_ p: ShareTargets.Project) -> Place {
-        Place(id: "p:" + p.id, destination: .project(id: p.id, name: p.name), name: p.name, glyph: ShareArt.glyph(p.glyph), isAssistant: false)
+        Place(
+            id: "p:" + p.id,
+            destination: .project(id: p.id, name: p.name),
+            name: p.name,
+            glyph: ShareArt.glyph(p.glyph),
+            capsule: p.glyph.flatMap { ShareTargets.capsules.contains($0) ? $0 : nil },
+            picture: p.picture,
+            isAssistant: false
+        )
+    }
+
+    /// A place's picture, read as it is first drawn and kept while the sheet is up; nil: its letter shows.
+    func picture(of place: Place) -> UIImage? {
+        guard let at = place.picture else { return nil }
+        if let read = pictures[at] { return read }
+        let image = readPicture(at)
+        pictures[at] = .some(image)
+        return image
     }
 
     /// The grid's places (the Assistant first) and whether `All projects` ends it: at most three rows.
@@ -477,10 +515,29 @@ struct ShareSheetView: View {
         .accessibilityLabel("Where to save")
     }
 
-    /// A place's glyph at 18, or its letter tile (20 x 20 centred in the 18 box).
+    /// A place's icon, centred in an 18 box: its picture (20 x 20, its corners the app's 22.5%) or its capsule (24 x 24,
+    /// whole: with the clear space around it, the capsule itself is as tall as a picture), both in their own colours whether
+    /// chosen or not; its glyph at 18, tinted; or its letter tile (20 x 20).
     private func placeIcon(_ place: ShareSheetModel.Place, chosen: Bool) -> some View {
         ZStack {
-            if let glyph = place.glyph {
+            if let picture = model.picture(of: place) {
+                Image(uiImage: picture)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: 20, height: 20)
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                    .accessibilityHidden(true)
+            } else if let capsule = ShareArt.capsule(place.capsule) {
+                Image(uiImage: capsule)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 24, height: 24)
+                    .accessibilityHidden(true)
+            } else if let glyph = place.glyph {
                 ShareGlyph(asset: glyph, size: 18, color: chosen ? ShareTone.onStrong : ShareTone.second)
             } else {
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)

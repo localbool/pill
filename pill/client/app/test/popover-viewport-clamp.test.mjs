@@ -53,7 +53,7 @@ test("the source: one room for every floating popover, phone sheets never readin
     ["design/app.css", /\.ab-card\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
     ["design/in-app.css", /\.ntp\.ntp-pop \{[^}]*max-height: min\(472px, ROOM\);/],
     ["design/new-project.css", /\.np-ik:not\(\.np-ik-sheet, \[data-presentation="sheet"\]\) \{[^}]*max-height: ROOM;[^}]*overflow-y: auto;[^}]*scrollbar-width: thin;/],
-    ["design/settings2.css", /\n\.tipp\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
+    ["design/first-under-settings.css", /\n\.tipp\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
     ["design/entity-card.css", /\.ehc\{[^}]*max-height:ROOM;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin/],
     ["design/r5a-settings.css", /\.bd \.spk-p\.upop\{[^}]*max-height:min\(320px,ROOM\)/],
     ["shell/session-chrome-pill.css", /\.scp-pop\.pop:not\(\.pksh,\[data-presentation=sheet\]\)\{max-height:ROOM;overflow:hidden\}/],

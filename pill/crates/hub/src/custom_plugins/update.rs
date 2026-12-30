@@ -278,6 +278,7 @@ fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
         let mut lines = vec![line_of([Some(plan.strategy), plan.package, plan.version].iter().flatten())];
         lines.extend(plan.downloads.into_iter().map(|file| format!("{} {} {}", file.platform, file.url, file.sha256.unwrap_or_default())));
         lines.extend(plan.constraints);
+        lines.extend(plan.python.map(|python| format!("python {python}")));
         lines
     });
     let triggers = triggers.into_iter().map(|trigger| {
@@ -377,7 +378,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 43] = [
+const SAID: [&str; 44] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -386,6 +387,7 @@ const SAID: [&str; 43] = [
     "install.constraints",
     "install.download_urls",
     "install.package_spec",
+    "install.python",
     "install.sha256",
     "install.strategy",
     "install.version",
@@ -524,6 +526,20 @@ mod tests {
         // What it may keep of an answer is no word of it, and is named.
         let kept = with(&was, |m| m["triggers"][0]["field_allowlist"] = json!(["id", "state"]));
         assert_eq!(change(&changes(&entry(&was), &entry(&kept)), "other").added, ["triggers"]);
+    }
+
+    /// Another Python for a uv install is said with its version under
+    /// `install`, not only by its place in the manifest.
+    #[test]
+    fn another_python_is_said_as_what_it_installs() {
+        let plain = with(&manifest(ID), |m| m["install"] = json!({ "strategy": "uv", "package_spec": "weatherdesk", "version": "1.4.2", "no_auto_update": true }));
+        let on = |python: &str| with(&plain, |m| m["install"]["python"] = json!(python));
+        for (was, now, added, removed) in [(&plain, &on("3.13"), &["python 3.13"][..], &[][..]), (&on("3.13"), &on("3.14"), &["python 3.14"][..], &["python 3.13"][..]), (&on("3.13"), &plain, &[][..], &["python 3.13"][..])] {
+            let all = changes(&entry(was), &entry(now));
+            assert_eq!(all.len(), 1, "{all:?}");
+            let said = change(&all, "install");
+            assert_eq!((&said.added[..], &said.removed[..]), (&added.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>()[..], &removed.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>()[..]));
+        }
     }
 
     /// Whatever takes a plugin's triggers, or its server, out of the

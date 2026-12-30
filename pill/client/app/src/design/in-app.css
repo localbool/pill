@@ -1108,8 +1108,8 @@ html[data-u-kb] .phn .iac-foot {
   flex: none;
   display: inline-grid;
   place-items: center;
-  min-width: 24px;
-  height: 20px;
+  min-width: calc(var(--u-ls-20, 20px) + 4px);
+  height: var(--u-ls-20, 20px);
   margin: 0;
   padding: 0 7px;
   border-radius: 999px;

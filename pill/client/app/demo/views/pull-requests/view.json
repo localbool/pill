@@ -1,0 +1,45 @@
+{
+  "slug": "pull-requests",
+  "title": "Pull requests",
+  "icon": "git-pull-request",
+  "layout": "full",
+  "actions": [
+    {
+      "name": "pull_requests",
+      "interpreter": "py",
+      "file": "actions/pull_requests.py",
+      "timeout_ms": 90000,
+      "args_schema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "dataset": "pull_requests",
+      "secret_refs": { "GITHUB_TOKEN": "github_pr_read" },
+      "schedule_ms": 120000,
+      "stale_after_ms": 600000
+    },
+    {
+      "name": "pull_request",
+      "interpreter": "py",
+      "file": "actions/pull_request.py",
+      "timeout_ms": 60000,
+      "args_schema": {
+        "type": "object",
+        "properties": { "repo": { "type": "string", "minLength": 3, "maxLength": 201 }, "number": { "type": "integer", "minimum": 1, "maximum": 2147483647 } },
+        "required": ["repo", "number"],
+        "additionalProperties": false
+      },
+      "secret_refs": { "GITHUB_TOKEN": "github_pr_read" }
+    },
+    {
+      "name": "pull_request_files",
+      "interpreter": "py",
+      "file": "actions/pull_request_files.py",
+      "timeout_ms": 60000,
+      "args_schema": {
+        "type": "object",
+        "properties": { "repo": { "type": "string", "minLength": 3, "maxLength": 201 }, "number": { "type": "integer", "minimum": 1, "maximum": 2147483647 } },
+        "required": ["repo", "number"],
+        "additionalProperties": false
+      },
+      "secret_refs": { "GITHUB_TOKEN": "github_pr_read" }
+    }
+  ]
+}

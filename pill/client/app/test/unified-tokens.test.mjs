@@ -171,6 +171,9 @@ test("Base 1: K11 is a link in the text colour with a 1px underline in the secon
   assert.match(link, /text-underline-offset: 3px;/);
 });
 
+/** The root where a theme's ground is of the other tone than its mode's name, and the frame of that mode in it: the two ways round alone. */
+const OTHER_TONE = /^html\[data-ground="ink"\]\[data-mode="paper"\]( \.pd\[data-mode="paper"\])?$|^html\[data-ground="paper"\]\[data-mode="ink"\]( \.pd\[data-mode="ink"\])?$/;
+
 test("Base 1: no orange, no window width query, and nothing that reaches a shipped class", () => {
   for (const [name, text] of [["unified.css", css], ["model-picker.css", picker]]) {
     const rules = text.replace(/\/\*[\s\S]*?\*\//g, "");
@@ -183,11 +186,18 @@ test("Base 1: no orange, no window width query, and nothing that reaches a shipp
     const selectors = [...text.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/(^|\})\s*([^{}@]+)\{/g)].map((m) => m[2].trim()).filter((s) => !/^(from|to|\d+%)$/.test(s));
     for (const s of selectors) {
       for (const part of topLevel(s)) {
-        const ok = /\.u-|^:root$|^html\[data-mode="paper"\]$|^\.pd\[data-mode="paper"\]$|^html\[data-mode="paper"\] \.pd\[data-mode="ink"\]$|^\.pd\[data-mode\]$|^html\[data-ground="(ink|paper)"\]\[data-mode="(ink|paper)"\]( \.pd\[data-mode="(ink|paper)"\])?$|^html\[data-u-at="(phone|desk)"\]$|^html\[data-u-at="desk"\]:not\(\[data-u-kb\], \[data-u-kb-bar\]\)$|^html\[data-u-dock="off"\]$|^html(\[data-u-at="phone"\])?\[data-u-kb\]$|^html(\[data-u-at="(phone|desk)"\])?\[data-u-kb-bar(="native")?\]$|^html:not\(\[data-u-at\]\) \.phn$|^\.sel\.pd-sel\.pd-sel\[data-fault\]/.test(part);
+        const ok = /\.u-|^:root$|^html\[data-mode="paper"\]$|^\.pd\[data-mode="paper"\]$|^html\[data-mode="paper"\] \.pd\[data-mode="ink"\]$|^\.pd\[data-mode\]$|^html\[data-u-at="(phone|desk)"\]$|^html\[data-u-at="desk"\]:not\(\[data-u-kb\], \[data-u-kb-bar\]\)$|^html\[data-u-dock="off"\]$|^html(\[data-u-at="phone"\])?\[data-u-kb\]$|^html(\[data-u-at="(phone|desk)"\])?\[data-u-kb-bar(="native")?\]$|^html:not\(\[data-u-at\]\) \.phn$|^\.sel\.pd-sel\.pd-sel\[data-fault\]/.test(part) || OTHER_TONE.test(part);
         assert.ok(ok, `${name}: "${part}" reaches only the kit`);
       }
     }
   }
+});
+
+test("Base 1: a rule by the ground's tone is let by only where that is not its mode's", () => {
+  const root = (ground, mode, frame) => `html[data-ground="${ground}"][data-mode="${mode}"]${frame ? ` .pd[data-mode="${frame}"]` : ""}`;
+  const tones = ["ink", "paper"];
+  const let_by = tones.flatMap((g) => tones.flatMap((m) => [undefined, ...tones].map((f) => root(g, m, f)))).filter((s) => OTHER_TONE.test(s));
+  assert.deepEqual(let_by, [root("ink", "paper"), root("ink", "paper", "paper"), root("paper", "ink"), root("paper", "ink", "ink")]);
 });
 
 test("Base 1: the stylesheet loads once, right after design/app.css", () => {

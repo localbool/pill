@@ -1033,6 +1033,8 @@ export interface VaultPasswordCommands {
   "vault.settings_unlock": { password?: string; recovery_key?: string };
   "vault.settings_lock": { settings_token?: string };
   "vault.unlock_for_ask": { ask: string; part: string; password?: string; recovery_key?: string; deny?: boolean; expect_rev?: number };
+  /** `secret`: the new login's payload, as `ask.answer`'s `given` carries one. */
+  "vault.replace_secret_for_ask": { ask: string; part: string; secret: string; password?: string; recovery_key?: string; expect_rev?: number };
 }
 /** The answer to `secret_intake`: the spec, or where it was kept, or why not. Then the line closes. */
 export interface SecretIntakeReply { t: "secret_intake_reply"; ok: boolean; spec?: SecretIntakeSpec; kept?: SecretIntakeKept; error?: string }

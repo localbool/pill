@@ -1911,12 +1911,13 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
         ("vault.settings_unlock", json!({ "password": VAULT_PASSWORD })),
         ("vault.unlock_for_ask", json!({ "ask": nobody, "part": "u", "password": VAULT_PASSWORD })),
         ("vault.unlock_for_ask", json!({ "ask": nobody, "part": "u", "deny": true })),
+        ("vault.replace_secret_for_ask", json!({ "ask": nobody, "part": "k", "secret": PLANTED, "password": VAULT_PASSWORD })),
         ("vault.password_enable", json!({ "password": VAULT_PASSWORD })),
     ];
     let mut names: Vec<&str> = held.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 21, "every one of the Vault's that is held: {names:?}");
+    assert_eq!(names.len(), 22, "every one of the Vault's that is held: {names:?}");
 
     // An outside caller has the same key, and is no owner: none of it is its.
     let mut outside = Client::connect(&hub.config.socket, json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() }));
@@ -1967,7 +1968,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     for (name, args) in &held[..12] {
         phone.done(name, args.clone()).await;
     }
-    for (name, args) in &held[12..22] {
+    for (name, args) in &held[12..23] {
         let why = phone.cmd(name, args.clone()).await.expect_err(name);
         assert!(!why.contains(PAIRED), "`{name}` from a paired device: {why}");
     }

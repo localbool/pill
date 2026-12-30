@@ -63,7 +63,7 @@ test("the sidebar's thread and draft rows: their end zone (time, snooze, actions
     ".bd .app.r27.phn>.col li.trw>:is(.tr-at,.wk){inset-inline-end:16px}",
   ])
     assert.ok(ux.includes(r), r);
-  assert.ok(app.includes(".col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:32px;padding-inline-start:12px;"));
+  assert.ok(app.includes(".col li.trw>.ra{position:absolute;top:0;inset-inline-end:4px;display:none;align-items:center;height:calc(32px + var(--row-grow,0px));padding-inline-start:12px;"));
   assert.ok(app.includes(".col li.trw>.wk{position:absolute;top:0;bottom:0;inset-inline-end:12px;"));
   assert.ok(app.includes(".col li.trw:has(>.wk)>.row{padding-inline-end:72px}"));
   // The actions' fade comes from the words, whichever side they are on.
@@ -334,7 +334,7 @@ test("the sidebar's rows, project name, Outcome ranks, grips, Later and Copy ID:
   for (const [s, b] of [...found, ...rules(ro, /\.og-n$/)]) assert.doesNotMatch(b, /(?:^|;)\s*text-align\s*:\s*(?:left|right)\b/, `${s}: a physical text-align`);
   // Every offset at the list's end (the rank's box, Later, the copy) is a logical inset, its room named once on the list.
   assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col ol.ord{--ogh-end:calc(var(--side-in) - 4px);--ogh-w:40px;--og-tag-w:40px;--ogh-touch-w:44px;--cpr-gap:4px;--rank:calc(var(--ogh-end) + var(--ogh-w) + var(--cpr-gap))}"));
-  assert.ok(ro.includes(".ord .ogh{position:absolute;inset-inline-start:4px;top:4px;z-index:1;display:inline-flex;align-items:center;gap:4px;height:24px;padding-block:0;padding-inline:2px 4px;"), "a rank's grip: 2px on its start, 4px on its end");
+  assert.ok(ro.includes(".ord .ogh{position:absolute;inset-inline-start:4px;top:calc(4px + var(--row-grow,0px)/2);z-index:1;display:inline-flex;align-items:center;gap:4px;height:24px;padding-block:0;padding-inline:2px 4px;"), "a rank's grip: 2px on its start, 4px on its end");
   // A disclosure chevron (a fold's head, a section's head) points the words' way while closed, and down open: by the
   // `dir` attribute, never `:dir()`, which the build lowers to a dead `:lang()` list (css-dir-lowering.test.mjs).
   for (const [f, sel] of [["design/app.css", ".fh"], ["shell/sidebar-reorder.css", ".cl-h .hf"]]) {

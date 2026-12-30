@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pill_files::ingest::{ingest, ingest_file, ingest_staged_file, IngestError, IngestOptions};
+use pill_files::ingest::{ingest, ingest_file, ingest_staged_file, ImagePreview, IngestError, IngestOptions};
 use pill_plugin::host::Host;
 use pill_proto::catalog::CatalogModel;
 use pill_proto::{attachment_descriptor, route_attachment_within, Account, AccountState, AttachmentClass, AttachmentId, AttachmentMeta, AttachmentRoute, DocIn, IdGen, ImageIn, MediaIn, Millis, Model, ModelInput, NodeId, PillRouterInput, RunsAt, ThreadId};
@@ -701,9 +701,215 @@ fn staged_reader<'a>(path: &'a Path, options: &'a IngestOptions<'a>) -> impl FnM
 /// it is ([`pill_files::ingest::make_preview`]), FFmpeg (one converter it
 /// may use) this machine's own, else the one the hub installed
 /// ([`crate::dictation_runners`]). Never of a clip or a recording
-/// ([`media_preview_later`]). Blocking: run it off the runtime.
+/// ([`media_preview_later`]). None once the hub is stopping, one being made
+/// ended at once ([`stop_media_previews`]). Blocking: run it off the
+/// runtime.
 pub fn make_preview(meta: &AttachmentMeta, root: &Path) -> Option<pill_proto::Derivative> {
-    pill_files::ingest::make_preview_using(meta, root, &hub_ffmpeg(root))
+    try_preview(meta, root).made()
+}
+
+/// [`make_preview`], and where none was made, what that says of the picture.
+fn try_preview(meta: &AttachmentMeta, root: &Path) -> ImagePreview {
+    pill_files::ingest::make_preview_outcome_using_cancel(meta, root, &hub_ffmpeg(root), &MEDIA_PREVIEWS_END)
+}
+
+/// Whether a kept picture is a HEIC/HEIF/AVIF with no JPEG preview: one no
+/// converter here could make as it was kept.
+pub fn needs_image_preview(meta: &AttachmentMeta) -> bool {
+    meta.class == AttachmentClass::Image
+        && matches!(meta.mime.as_str(), "image/heic" | "image/heif" | "image/avif")
+        && !meta.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT)
+}
+
+/// Whether the hub's pinned FFmpeg may make the preview a kept picture has
+/// not ([`needs_image_preview`]): a HEIC/HEIF of known size (FFmpeg is asked
+/// for no other: [`pill_files::ingest`]), never an AVIF, which it has no
+/// decoder for.
+pub fn needs_heif_ffmpeg_preview(meta: &AttachmentMeta) -> bool {
+    needs_image_preview(meta) && meta.mime != "image/avif" && meta.dims.is_some()
+}
+
+/// A file kept under `root` as it is kept now, its JPEG preview made first
+/// and kept with it where it is a picture that wants one and has none
+/// ([`needs_image_preview`]). One the converters here refused is not tried
+/// again at every look ([`UnmadePreviews`]). None: no longer kept. Blocking,
+/// and slow where it makes one: run it off the runtime.
+pub fn ensure_image_preview(root: &Path, id: &AttachmentId) -> Option<AttachmentMeta> {
+    ensure_image_preview_by(root, id, |meta| make_unless_unmade(&UNMADE_PREVIEWS, meta, hub_ffmpeg_build(root), &MEDIA_PREVIEWS_END, |meta| try_preview(meta, root)))
+}
+
+/// How many pictures are remembered as given no preview
+/// ([`UnmadePreviews`]).
+const UNMADE_PREVIEWS_MOST: usize = 512;
+
+/// The pictures the converters here refused ([`ImagePreview::NotMade`]: each
+/// ran to its own end and made no preview), each by its id,
+/// its content and the build of the hub's own FFmpeg there was
+/// ([`hub_ffmpeg_build`]), oldest first and at most [`UNMADE_PREVIEWS_MOST`]:
+/// one looked at again and again (a corrupt one, say) starts the converters
+/// once, and once more for each FFmpeg the hub installs since. In memory: a
+/// hub restarted, after a converter was installed on its machine by hand,
+/// say, tries each again.
+#[derive(Default)]
+struct UnmadePreviews(std::collections::VecDeque<UnmadePreview>);
+
+type UnmadePreview = (AttachmentId, String, Option<String>);
+
+impl UnmadePreviews {
+    fn note(&mut self, one: UnmadePreview) {
+        if self.0.contains(&one) {
+            return;
+        }
+        if self.0.len() >= UNMADE_PREVIEWS_MOST {
+            self.0.pop_front();
+        }
+        self.0.push_back(one);
+    }
+}
+
+static UNMADE_PREVIEWS: Mutex<UnmadePreviews> = Mutex::new(UnmadePreviews(std::collections::VecDeque::new()));
+
+/// `make`'s preview of `meta`, with the hub's own FFmpeg of `build`: not
+/// asked for where `unmade` has it, and noted there where the converters
+/// refused it. Never where one ran out of time, could not run or had nowhere
+/// to write, none was there, `end` came first, or the file was let go of
+/// meanwhile: none of these says anything of the picture, so it is tried
+/// again at the next look.
+fn make_unless_unmade(unmade: &Mutex<UnmadePreviews>, meta: &AttachmentMeta, build: Option<String>, end: &pill_files::ingest::Cancel, make: impl FnOnce(&AttachmentMeta) -> ImagePreview) -> Option<pill_proto::Derivative> {
+    let unmade = || unmade.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let one = (meta.id.clone(), meta.sha256.clone(), build);
+    if unmade().0.contains(&one) {
+        return None;
+    }
+    let made = make(meta);
+    if made == ImagePreview::NotMade && !end.cancelled() && is_plain_file(&meta.path) {
+        unmade().note(one);
+    }
+    made.made()
+}
+
+/// Which build of FFmpeg the hub has installed under its data folder (the
+/// parent of `root`): its archive's SHA-256, as it was pinned. None with
+/// none.
+fn hub_ffmpeg_build(root: &Path) -> Option<String> {
+    use crate::dictation_runners::{ffmpeg_dir, installed_ffmpeg, RunnerManifest, MANIFEST};
+    let data = root.parent()?;
+    installed_ffmpeg(data)?;
+    let manifest: RunnerManifest = serde_json::from_slice(&std::fs::read(ffmpeg_dir(data).join(MANIFEST)).ok()?).ok()?;
+    Some(manifest.sha256)
+}
+
+/// [`ensure_image_preview`], the preview made by `make`.
+fn ensure_image_preview_by(root: &Path, id: &AttachmentId, make: impl FnOnce(&AttachmentMeta) -> Option<pill_proto::Derivative>) -> Option<AttachmentMeta> {
+    let meta = recall(root, id)?;
+    if !needs_image_preview(&meta) {
+        return Some(meta);
+    }
+    // None made here: another reader's may be listed since.
+    let Some(made) = make(&meta) else { return recall(root, id) };
+    // As [`keep_media_preview`] keeps a copy: held from asking whether the
+    // file is still kept until its preview is listed.
+    let held = hold_contents(&AttachmentMeta { derivatives: vec![made.clone()], ..meta.clone() });
+    let current = kept_meta(root, id).filter(|now| now.sha256 == meta.sha256 && now.path == meta.path);
+    let Some(mut current) = current.filter(needs_image_preview) else {
+        // Forgotten meanwhile, or given one by another reader: that one
+        // stays, and this one goes unless they are the same bytes.
+        let_go_unlisted(root, &made, &held);
+        drop(held);
+        return recall(root, id);
+    };
+    if !is_plain_file(&made.path) {
+        return Some(current);
+    }
+    add_dref(root, &made.sha256, id.as_str(), &made.path);
+    current.derivatives.push(made.clone());
+    if write_index(root, &current).is_err() {
+        let_go_derivative(root, id, &made, &held);
+        current.derivatives.pop();
+    }
+    Some(current)
+}
+
+/// How many pictures' previews are made at once for those who look at them
+/// ([`picture_preview`]); the rest wait their turn.
+const IMAGE_PREVIEWS_AT_ONCE: usize = 2;
+
+static IMAGE_PREVIEWS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(IMAGE_PREVIEWS_AT_ONCE)));
+
+/// How long whoever waits for a picture (its channel's batch, one who looks
+/// at it) waits on the hub's install of its pinned FFmpeg.
+const PINNED_FFMPEG_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// [`ensure_image_preview`] in its turn, off the runtime. Its turn is held
+/// until it ends, whether or not anyone still waits for it.
+async fn image_preview_in_turn(root: &Path, id: &AttachmentId) -> Option<AttachmentMeta> {
+    let turn = IMAGE_PREVIEWS.clone().acquire_owned().await.ok()?;
+    // None begins once the hub is stopping ([`stop_media_previews`]).
+    if MEDIA_PREVIEWS_END.cancelled() {
+        return None;
+    }
+    let (root, id) = (root.to_path_buf(), id.clone());
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        ensure_image_preview(&root, &id)
+    })
+    .await
+    .ok()?
+}
+
+/// A file just kept under `root`, given the preview no converter here could
+/// make as it was kept, by the hub's pinned FFmpeg, installed first where it
+/// is not ([`crate::dictation::Dictation::ensure_pinned_ffmpeg_for_heic`]).
+/// `had_pinned`: whether that FFmpeg was in place already before the file was
+/// kept ([`crate::dictation::Dictation::pinned_ffmpeg_in_place`]), so it was
+/// tried then and is not tried again. As it was where it needs none
+/// ([`needs_heif_ffmpeg_preview`]), or none is made still. It waits on the
+/// install and on its turn: only for what holds nobody else up
+/// ([`heif_preview_later`] otherwise).
+pub async fn with_heif_preview(root: &Path, meta: AttachmentMeta, dictation: &crate::dictation::Dictation, had_pinned: bool) -> AttachmentMeta {
+    heif_preview_within(root, meta, dictation, had_pinned, PINNED_FFMPEG_WITHIN).await
+}
+
+/// [`with_heif_preview`], waiting on the install at most `within`.
+async fn heif_preview_within(root: &Path, meta: AttachmentMeta, dictation: &crate::dictation::Dictation, had_pinned: bool, within: std::time::Duration) -> AttachmentMeta {
+    if had_pinned || !needs_heif_ffmpeg_preview(&meta) || !dictation.ensure_pinned_ffmpeg_for_heic(within).await {
+        return meta;
+    }
+    image_preview_in_turn(root, &meta.id).await.unwrap_or(meta)
+}
+
+/// [`with_heif_preview`] in the background, for a device's upload: its next
+/// command never waits on the install nor on a turn. The preview goes on
+/// what the index holds of the file, which a message that names it reads as
+/// it is sent, and again as its turn is made ([`with_media_previews`]). Its
+/// task, where one was started (on a runtime).
+pub fn heif_preview_later(root: &Path, meta: &AttachmentMeta, dictation: &Arc<crate::dictation::Dictation>, had_pinned: bool) -> Option<tokio::task::JoinHandle<()>> {
+    if had_pinned || !needs_heif_ffmpeg_preview(meta) {
+        return None;
+    }
+    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    let (root, meta, dictation) = (root.to_path_buf(), meta.clone(), dictation.clone());
+    Some(runtime.spawn(async move {
+        heif_preview_within(&root, meta, &dictation, had_pinned, crate::dictation::FFMPEG_INSTALL_WITHIN).await;
+    }))
+}
+
+/// The preview of a picture kept under `root` before any converter here
+/// could make one, made now that it is looked at: by what there is, else by
+/// the hub's pinned FFmpeg ([`with_heif_preview`]). Whether it has one now
+/// that it had not. For a caller already found to be let see it: it starts
+/// programs, and may fetch one.
+pub async fn picture_preview(root: &Path, id: &AttachmentId, dictation: Option<&crate::dictation::Dictation>) -> bool {
+    let (at, kept) = (root.to_path_buf(), id.clone());
+    if !tokio::task::spawn_blocking(move || recall(&at, &kept).is_some_and(|meta| needs_image_preview(&meta))).await.unwrap_or(false) {
+        return false;
+    }
+    let had_pinned = dictation.is_some_and(|dictation| dictation.pinned_ffmpeg_in_place());
+    let Some(mut meta) = image_preview_in_turn(root, id).await else { return false };
+    if let Some(dictation) = dictation {
+        meta = with_heif_preview(root, meta, dictation, had_pinned).await;
+    }
+    !needs_image_preview(&meta)
 }
 
 /// The FFmpeg and FFprobe the hub installed under its data folder (the
@@ -721,14 +927,14 @@ fn hub_ffmpeg(root: &Path) -> impl Fn(&str) -> Option<PathBuf> + '_ {
 /// in the background; the rest wait their turn.
 pub const MEDIA_PREVIEWS_AT_ONCE: usize = 2;
 
-/// Ends every smaller copy being made, and lets none begin
-/// ([`stop_media_previews`]).
+/// Ends every smaller copy and picture's preview being made, and lets none
+/// begin ([`stop_media_previews`]).
 static MEDIA_PREVIEWS_END: std::sync::LazyLock<pill_files::ingest::Cancel> = std::sync::LazyLock::new(Default::default);
 
 /// This process is about to end: every smaller copy being made in the
-/// background is ended now, and none begins, so a stop, a restart or an
-/// update never waits out a conversion (up to
-/// [`pill_files::ingest::MEDIA_TOTAL`]). A file left without its copy is not
+/// background, and every picture's preview ([`make_preview`]), is ended now,
+/// and none begins, so a stop, a restart or an update never waits out a
+/// conversion (up to [`pill_files::ingest::MEDIA_TOTAL`]). A file left without its copy is not
 /// marked: nothing is known of it. For good, and for every hub of the
 /// process, so only for the program that ends with it.
 pub fn stop_media_previews() {
@@ -842,19 +1048,27 @@ fn let_go_unlisted(root: &Path, made: &pill_proto::Derivative, _held: &ContentsH
     }
 }
 
-/// Each clip or recording of `attachments` with what the hub keeps of it
-/// now (`uploads`' index): its smaller copy, or the mark that none could
-/// be made, made in the background since it was kept
-/// ([`media_preview_later`]). The same file only (its content and path);
-/// anything else as it was. Reads one small index file for each clip or
-/// recording with neither yet.
+/// Whether an attachment may have been given a copy since it was handed
+/// on: a clip or a recording with neither its smaller copy nor the mark that
+/// none could be made ([`media_preview_later`]), or a HEIC/HEIF/AVIF with no
+/// JPEG preview ([`needs_image_preview`], [`heif_preview_later`]).
+pub fn awaits_preview(att: &AttachmentMeta) -> bool {
+    needs_image_preview(att)
+        || matches!(att.class, AttachmentClass::Audio | AttachmentClass::Video)
+            && !att.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT || d.purpose == pill_proto::NO_MEDIA_PREVIEW)
+}
+
+/// Each clip, recording or picture of `attachments` that [`awaits_preview`]
+/// with what the hub keeps of it now (`uploads`' index): its smaller copy or
+/// preview, or the mark that none could be made, made in the background
+/// since it was kept. The same file only (its content and path); anything
+/// else as it was. Reads one small index file for each.
 pub fn with_media_previews(uploads: &Path, attachments: &[AttachmentMeta]) -> Vec<AttachmentMeta> {
     attachments
         .iter()
         .map(|att| {
-            let waiting = matches!(att.class, AttachmentClass::Audio | AttachmentClass::Video)
-                && !att.derivatives.iter().any(|d| d.purpose == pill_proto::wire::PREVIEW_VARIANT || d.purpose == pill_proto::NO_MEDIA_PREVIEW);
-            match kept_meta(uploads, &att.id).filter(|now| waiting && now.sha256 == att.sha256 && now.path == att.path) {
+            let now = if awaits_preview(att) { kept_meta(uploads, &att.id) } else { None };
+            match now.filter(|now| now.sha256 == att.sha256 && now.path == att.path) {
                 Some(now) => AttachmentMeta { derivatives: now.derivatives, ..att.clone() },
                 None => att.clone(),
             }
@@ -3091,6 +3305,235 @@ mod tests {
         keep_media_preview(&stores.uploads, &other, tried);
         assert!(recall(&stores.uploads, &other.id).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A HEIC of this size as far as its header says, and what differs in it.
+    fn heic(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(24u32.to_be_bytes());
+        b.extend(b"ftypheic\0\0\0\0mif1heic");
+        for (size, kind) in [(48u32, b"meta"), (36, b"iprp"), (28, b"ipco"), (20, b"ispe")] {
+            b.extend(size.to_be_bytes());
+            b.extend(kind);
+            if kind == b"meta" || kind == b"ispe" {
+                b.extend(0u32.to_be_bytes());
+            }
+        }
+        b.extend(w.to_be_bytes());
+        b.extend(h.to_be_bytes());
+        b.extend((8 + pixels.len() as u32).to_be_bytes());
+        b.extend(b"mdat");
+        b.extend(pixels);
+        b
+    }
+
+    /// A HEIC kept as one was before any converter here made its preview.
+    fn kept_heic(stores: &Stores, pixels: &[u8]) -> AttachmentMeta {
+        let options = IngestOptions { uploads: &stores.uploads, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("IMG_0454.heic"), id: stores.fresh_id(1), runs_at: None, allow_oversized_images: true };
+        let meta = keep_stored(&stores.uploads, false, || ingest(&mut &heic(1320, 2868, pixels)[..], &options), |_| Ok(())).unwrap();
+        assert_eq!((meta.mime.as_str(), meta.class, meta.dims, meta.derivatives.len()), ("image/heic", AttachmentClass::Image, Some((1320, 2868)), 0));
+        meta
+    }
+
+    /// A preview as a converter makes one, stored by its content.
+    fn preview_of(stores: &Stores, bytes: &[u8]) -> Option<pill_proto::Derivative> {
+        let options = IngestOptions { uploads: &stores.uploads, max_bytes: UPLOAD_MOST, declared_mime: None, name: Some("IMG_0454-preview.jpg"), id: stores.fresh_id(1), runs_at: None, allow_oversized_images: true };
+        // (Its folder may be let go of just as the bytes go into it.)
+        let made = ingest(&mut &bytes[..], &options).ok()?;
+        Some(pill_proto::Derivative { purpose: pill_proto::wire::PREVIEW_VARIANT.into(), mime: "image/jpeg".into(), sha256: made.sha256, path: made.path, size: made.size })
+    }
+
+    #[test]
+    fn only_a_heif_or_avif_with_no_preview_wants_one_made_and_only_a_sized_heif_ffmpegs() {
+        let mut photo = att("IMG_0454.heic", "image/heic", AttachmentClass::Image, 9, Some((1320, 2868)));
+        photo.derivatives.clear();
+        let wants = |meta: &AttachmentMeta| (needs_image_preview(meta), needs_heif_ffmpeg_preview(meta));
+        assert_eq!(wants(&photo), (true, true));
+        assert_eq!(wants(&AttachmentMeta { mime: "image/heif".into(), ..photo.clone() }), (true, true));
+        assert_eq!(wants(&AttachmentMeta { dims: None, ..photo.clone() }), (true, false), "of unknown size");
+        assert_eq!(wants(&AttachmentMeta { mime: "image/avif".into(), ..photo.clone() }), (true, false), "no decoder for it");
+        assert_eq!(wants(&AttachmentMeta { mime: "image/png".into(), ..photo.clone() }), (false, false));
+        assert_eq!(wants(&AttachmentMeta { class: AttachmentClass::Binary, ..photo.clone() }), (false, false));
+        let made = pill_proto::Derivative { purpose: "preview".into(), mime: "image/jpeg".into(), sha256: "ab".repeat(32), path: "/u/p.jpg".into(), size: 1 };
+        assert_eq!(wants(&AttachmentMeta { derivatives: vec![made], ..photo }), (false, false));
+    }
+
+    /// A HEIC kept with no preview is given one when it is looked at, kept
+    /// from then on and let go of with it; none made leaves it as it was, to
+    /// be tried again.
+    #[test]
+    fn a_heic_kept_with_no_preview_is_given_one_once() {
+        let dir = scratch("heic-later");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let photo = kept_heic(&stores, b"one");
+        assert_eq!(ensure_image_preview_by(root, &photo.id, |_| None), Some(photo.clone()), "none could be made");
+        assert_eq!(recall(root, &photo.id), Some(photo.clone()));
+        let now = ensure_image_preview_by(root, &photo.id, |_| preview_of(&stores, b"\xFF\xD8\xFF its preview")).unwrap();
+        assert_eq!(now.derivatives.len(), 1);
+        assert_eq!(recall(root, &photo.id), Some(now.clone()), "kept with it");
+        assert_eq!(ids_of_derivative(root, &now.derivatives[0].sha256), std::slice::from_ref(&photo.id));
+        assert_eq!(ensure_image_preview_by(root, &photo.id, |_| panic!("made twice")), Some(now.clone()));
+        forget(root, &photo.id);
+        assert!(!Path::new(&now.derivatives[0].path).exists(), "it goes with its file");
+        assert_eq!(ensure_image_preview_by(root, &photo.id, |_| panic!("nothing is kept")), None);
+        // Any other file is given none.
+        let text = keep_upload(&stores, b"words", Some("a.txt"), None, 1).unwrap();
+        assert_eq!(ensure_image_preview_by(root, &text.id, |_| panic!("not a picture")), Some(text));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A HEIC no converter could make a preview of is tried once, however
+    /// often it is looked at, and once more for each FFmpeg the hub installs;
+    /// one cut short as the hub stops, or let go of meanwhile, is not noted,
+    /// and only so many are.
+    #[test]
+    fn a_heic_no_converter_reads_is_tried_once_for_each_ffmpeg() {
+        let dir = scratch("heic-unmade");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let unmade = Mutex::new(UnmadePreviews::default());
+        let running = pill_files::ingest::Cancel::default();
+        let tries = std::cell::Cell::new(0);
+        let look = |id: &AttachmentId, build: Option<&str>, end: &pill_files::ingest::Cancel, made: Option<&[u8]>| {
+            ensure_image_preview_by(root, id, |meta| {
+                make_unless_unmade(&unmade, meta, build.map(str::to_owned), end, |_| {
+                    tries.set(tries.get() + 1);
+                    made.and_then(|bytes| preview_of(&stores, bytes)).map_or(ImagePreview::NotMade, ImagePreview::Made)
+                })
+            })
+        };
+        let photo = kept_heic(&stores, b"corrupt");
+
+        // Cut short by the hub's stop: nothing is known of it.
+        let stopping = pill_files::ingest::Cancel::default();
+        stopping.cancel();
+        assert_eq!(look(&photo.id, None, &stopping, None), Some(photo.clone()));
+        assert_eq!((tries.get(), unmade.lock().unwrap().0.len()), (1, 0), "never noted");
+
+        for _ in 0..3 {
+            assert_eq!(look(&photo.id, None, &running, None), Some(photo.clone()), "as it was");
+        }
+        assert_eq!(tries.get(), 2, "tried once");
+        // The hub's FFmpeg installed, then another build of it.
+        for (n, build) in ["ab", "cd"].into_iter().enumerate() {
+            for _ in 0..3 {
+                assert_eq!(look(&photo.id, Some(build), &running, None), Some(photo.clone()));
+            }
+            assert_eq!(tries.get(), 3 + n, "once more with {build}");
+        }
+        // Another file is its own, and one that is made is given it.
+        let other = kept_heic(&stores, b"corrupt");
+        assert_eq!(look(&other.id, Some("cd"), &running, None), Some(other.clone()));
+        assert_eq!(tries.get(), 5);
+        assert_eq!(look(&photo.id, Some("ef"), &running, Some(b"\xFF\xD8\xFF its preview")).unwrap().derivatives.len(), 1);
+
+        // Let go of as it was tried: nothing is known of it.
+        let gone = kept_heic(&stores, b"let go");
+        let noted = unmade.lock().unwrap().0.len();
+        assert_eq!(make_unless_unmade(&unmade, &gone, None, &running, |_| { forget(root, &gone.id); ImagePreview::NotMade }), None);
+        assert_eq!(unmade.lock().unwrap().0.len(), noted);
+
+        // So many at most, the oldest let go of first.
+        let mut unmade = UnmadePreviews::default();
+        let one = |n: usize| (photo.id.clone(), n.to_string(), None);
+        for n in 0..UNMADE_PREVIEWS_MOST + 2 {
+            unmade.note(one(n));
+            unmade.note(one(n));
+        }
+        assert_eq!((unmade.0.len(), unmade.0.front(), unmade.0.back()), (UNMADE_PREVIEWS_MOST, Some(&one(2)), Some(&one(UNMADE_PREVIEWS_MOST + 1))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a refusal by the converters themselves is remembered: a HEIC one
+    /// ran out of time on, or could not be tried for, is tried at the next
+    /// look, and given its preview once one can be made; and one refused is
+    /// tried again by another FFmpeg.
+    #[test]
+    fn a_heic_that_may_yet_be_given_a_preview_is_tried_at_every_look() {
+        let dir = scratch("heic-retried");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let unmade = Mutex::new(UnmadePreviews::default());
+        let running = pill_files::ingest::Cancel::default();
+        let tries = std::cell::Cell::new(0);
+        let look = |id: &AttachmentId, build: Option<&str>, came: ImagePreview| {
+            tries.set(0);
+            let now = ensure_image_preview_by(root, id, |meta| {
+                make_unless_unmade(&unmade, meta, build.map(str::to_owned), &running, |_| {
+                    tries.set(tries.get() + 1);
+                    came
+                })
+            });
+            (tries.get(), now.unwrap().derivatives.len())
+        };
+        for (n, came) in [ImagePreview::Transient, ImagePreview::NoConverter, ImagePreview::Cancelled].into_iter().enumerate() {
+            let photo = kept_heic(&stores, format!("retried {n}").as_bytes());
+            for _ in 0..3 {
+                assert_eq!(look(&photo.id, None, came.clone()), (1, 0), "{came:?}: tried again");
+            }
+            assert!(unmade.lock().unwrap().0.is_empty(), "{came:?}: never noted");
+            let made = preview_of(&stores, format!("its preview {n}").as_bytes()).map(ImagePreview::Made).unwrap();
+            assert_eq!(look(&photo.id, None, made), (1, 1), "{came:?}: made at last");
+        }
+        let photo = kept_heic(&stores, b"refused");
+        assert_eq!(look(&photo.id, None, ImagePreview::NotMade), (1, 0));
+        assert_eq!(look(&photo.id, None, ImagePreview::NotMade), (0, 0), "refused: not tried again");
+        assert_eq!(look(&photo.id, Some("ab"), ImagePreview::NotMade), (1, 0), "but by another FFmpeg");
+        assert_eq!(look(&photo.id, Some("ab"), ImagePreview::NotMade), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two who look at once each make one: the first listed stays, whether
+    /// the other's bytes are the same or not, and nothing else is left. One
+    /// forgotten as its preview was made stays forgotten.
+    #[test]
+    fn a_heics_preview_made_twice_at_once_is_kept_once() {
+        let dir = scratch("heic-race");
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let read = |path: &str| std::fs::read(path).unwrap();
+        for (n, late) in [&b"\xFF\xD8\xFF first"[..], b"\xFF\xD8\xFF second"].into_iter().enumerate() {
+            let photo = kept_heic(&stores, format!("race {n}").as_bytes());
+            // Another reader's is listed while this one's is being made.
+            let now = ensure_image_preview_by(root, &photo.id, |_| {
+                let mine = preview_of(&stores, late);
+                assert_eq!(ensure_image_preview_by(root, &photo.id, |_| preview_of(&stores, b"\xFF\xD8\xFF first")).unwrap().derivatives.len(), 1);
+                mine
+            })
+            .unwrap();
+            assert_eq!(now.derivatives.len(), 1);
+            assert_eq!(read(&now.derivatives[0].path), b"\xFF\xD8\xFF first", "round {n}");
+            assert_eq!(recall(root, &photo.id), Some(now));
+            let sha = pill_proto::sha256_hex(b"\xFF\xD8\xFF second");
+            assert!(!root.join(&sha[..2]).join(&sha).exists(), "round {n}: the other is let go");
+        }
+        for n in 0..20 {
+            let photo = kept_heic(&stores, format!("at once {n}").as_bytes());
+            let start = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for reader in 0..4 {
+                    let (start, stores, photo) = (&start, &stores, &photo);
+                    scope.spawn(move || {
+                        start.wait();
+                        let bytes = format!("\u{fffd} {n} by {}", reader % 2);
+                        let now = ensure_image_preview_by(root, &photo.id, |_| preview_of(stores, bytes.as_bytes())).unwrap();
+                        assert!(now.derivatives.len() <= 1);
+                    });
+                }
+            });
+            let now = recall(root, &photo.id).unwrap();
+            assert!(now.derivatives.len() == 1 && is_plain_file(&now.derivatives[0].path), "round {n}: {now:?}");
+        }
+        let photo = kept_heic(&stores, b"forgotten");
+        let made = ensure_image_preview_by(root, &photo.id, |_| {
+            let made = preview_of(&stores, b"\xFF\xD8\xFF too late");
+            forget(root, &photo.id);
+            made
+        });
+        let sha = pill_proto::sha256_hex(b"\xFF\xD8\xFF too late");
+        assert!(made.is_none() && kept_meta(root, &photo.id).is_none() && !root.join(&sha[..2]).join(&sha).exists(), "stays forgotten");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A smaller copy waits for a turn, and once the hub is stopping none

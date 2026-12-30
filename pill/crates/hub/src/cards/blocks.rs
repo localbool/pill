@@ -22,7 +22,7 @@
 
 use std::collections::HashSet;
 
-use pill_proto::cards::{CardPayload, CardTemplate};
+use pill_proto::cards::{CardPayload, CardTemplate, CARD_KIT};
 use pill_proto::wire::ToolSpec;
 use serde_json::{json, Map, Value};
 
@@ -676,23 +676,32 @@ fn say(block: &Value) -> String {
 /// What `card_create`'s `data` says where blocks are not offered.
 pub(super) const DATA_SAYS: &str = "Template fields (qcard spec keys).";
 
+/// What `card_create` says of `html` on a hub that offers neither blocks nor
+/// the card kit.
+pub(super) const HTML_SAYS: &str = "Interactive page; files at `assets/<path>`; `pillCard.action(obj)` sends you JSON.";
+/// The same where it offers both: what a page is for, and what is a block's.
+const HTML_SAYS_BESIDE_BLOCKS: &str = "Calculator, game, tool (poll, list: `blocks`); files at `assets/<path>`; `pillCard.action(obj)` sends you JSON.";
+/// What a page is given with `kit: 1` ([`super::app::KIT`]), beside its look.
+const KIT_SAYS: &str = "Styles `html`; <pill-figure value currency unit>, <pill-tabs options='a,b'> (.value 0-based; `change` event), <pill-chart> (.series [{name,values}], .labels).";
+
 /// Each kind, what it is for and what it takes: what an agent chooses by.
 const KINDS_SAY: [(&str, &str); 10] = [
-    ("trend", "Figure over time: value, points [n] or [[ms,n]], or ranges {1M:{points,prev}}; goal, chart line|bars, note"),
+    ("trend", "Over time: value, points [n] or [[ms,n]], or ranges {1M:{points,prev}}; goal, chart line|bars, note"),
     ("metrics", "2-8 KPIs: items {label,value,delta %,points}"),
     ("facts", "Pairs: items {label,value,note,tone up|down}"),
     ("options", "Compare 2-6: options {name,values{},note}, fields, best or best_by+best_dir min|max"),
-    ("parts", "Split of a whole: items {label,value}, kind ring|bar"),
+    ("parts", "Shares: items {label,value}, kind ring|bar"),
     ("steps", "Timeline: steps {when,text,note,state done|now}"),
-    ("items", "List; checklist with done: items {text,done,value,note}"),
+    ("items", "List or checklist: items {text,done,value,note}"),
     ("route", "Trip: from, to {code,name,time,note}, done 0-1, via"),
     ("choice", "Poll: options {id,label,votes,note}, picked, action"),
-    ("text", "One short line: text"),
+    ("text", "One line: text"),
 ];
 
 /// Puts `blocks` in `card_create`'s shown input: its place in `template`,
-/// and what `data` then takes, with three worked examples. A hub that does
-/// not offer them shows the input as it was before there were any.
+/// and what `data` then takes, with two worked examples; and the card kit
+/// beside its page. A hub that does not offer them shows the input as it was
+/// before there were any.
 pub(super) fn offer(input: &mut Value) {
     if let Some(Value::Array(templates)) = input.pointer_mut("/properties/template/enum") {
         templates.push(json!(CardTemplate::Blocks.as_str()));
@@ -703,27 +712,39 @@ pub(super) fn offer(input: &mut Value) {
         "description": "Template fields (qcard spec keys). `stat` also: good, goal, chart line|bars.",
         "properties": { "blocks": {
             "type": "array",
-            "description": "For `blocks`, 1-12: first the one that answers, then what explains it. Figures: value (number), currency, unit, decimals, good up|down|none.",
+            "description": "For `blocks`, 1-12, answer first. Figures: value, currency, unit, decimals, good up|down|none.",
             "items": { "type": "object", "properties": { "type": { "oneOf": kinds } }, "required": ["type"] },
             "examples": examples(),
         } },
     });
+    input["properties"]["html"]["description"] = json!(HTML_SAYS_BESIDE_BLOCKS);
+    offer_kit(input);
+    input["properties"]["kit"]["description"] = json!(KIT_SAYS);
 }
 
-/// Three cards worth copying: a figure and what explains it, a week's
-/// figures, a poll.
+/// Puts `kit` in a card tool's shown input: `card_create` says what it is.
+pub(super) fn offer_kit(input: &mut Value) {
+    input["properties"]["kit"] = json!({ "const": CARD_KIT });
+}
+
+/// Two cards worth copying: a figure and what explains it, a poll.
 fn examples() -> Value {
     json!([
-        [{ "type": "trend", "value": 81.4, "unit": "kg", "good": "down", "goal": 78, "points": [83.1, 82, 81.4] }, { "type": "facts", "items": [{ "label": "Lowest", "value": 81.2 }] }],
-        [{ "type": "metrics", "items": [{ "label": "Orders", "value": 318, "delta": 8.1, "good": "up" }, { "label": "Refunds", "value": 6 }] }],
-        [{ "type": "choice", "options": [{ "label": "Zuma" }, { "label": "Bait Maryam" }] }]
+        [{ "type": "trend", "value": 81.4, "unit": "kg", "good": "down", "points": [83.1, 82, 81.4] }, { "type": "facts", "items": [{ "label": "Low", "value": 81.2 }] }],
+        [{ "type": "choice", "options": [{ "label": "Zuma" }, { "label": "Ravi" }] }]
     ])
 }
 
-/// Takes `blocks` out of `card_create` again, for a hub that does not offer
-/// them ([`crate::tools::Catalog::without_card_blocks`]): the tool as it was
+/// Takes `blocks` out of `card_create` again, and `kit` out of it and
+/// `card_update`, for a hub that does not offer them
+/// ([`crate::tools::Catalog::without_card_blocks`]): the tools as they were
 /// before there were any.
 pub(crate) fn unsaid(tool: &mut ToolSpec) {
+    if tool.name == super::CREATE || tool.name == super::UPDATE {
+        if let Some(properties) = tool.input["properties"].as_object_mut() {
+            properties.remove("kit");
+        }
+    }
     if tool.name != super::CREATE {
         return;
     }
@@ -731,6 +752,7 @@ pub(crate) fn unsaid(tool: &mut ToolSpec) {
         templates.retain(|template| template != CardTemplate::Blocks.as_str());
     }
     tool.input["properties"]["data"] = json!({ "type": "object", "description": DATA_SAYS });
+    tool.input["properties"]["html"]["description"] = json!(HTML_SAYS);
 }
 
 #[cfg(test)]
@@ -817,23 +839,32 @@ mod tests {
         let blocks = &create.input["properties"]["data"]["properties"]["blocks"];
         assert_eq!(blocks["items"]["properties"]["type"]["oneOf"].as_array().unwrap().len(), KINDS.len(), "each kind keeps its own words");
         assert!(!create.input.to_string().contains('…'), "nothing is cut: {}", create.input);
+        for says in [HTML_SAYS_BESIDE_BLOCKS, KIT_SAYS] {
+            assert!(says.chars().count() <= crate::tools::FIELD_DESCRIPTION_CHARS, "{says}");
+        }
+        assert_eq!(create.input["properties"]["kit"], json!({ "const": CARD_KIT, "description": KIT_SAYS }));
+        // Each part it names is one the kit makes.
+        for part in ["pill-figure", "pill-tabs", "pill-chart"] {
+            assert!(KIT_SAYS.contains(&format!("<{part}")) && ['"', '`', '\''].iter().any(|q| super::super::app::KIT.contains(&format!("define({q}{part}{q}"))), "{part}");
+        }
     }
 
-    /// Off, `card_create` is what it was before there were blocks, to the
-    /// byte; the other three never change.
+    /// Off, `card_create` and `card_update` are what they were before there
+    /// were blocks or a kit, to the byte; the other two never change.
     #[test]
     fn unsaid_the_tool_is_as_it_was() {
         for mut tool in super::super::specs() {
             let with = serde_json::to_string(&tool).unwrap();
             unsaid(&mut tool);
             let without = serde_json::to_string(&tool).unwrap();
-            assert_eq!(with != without, tool.name == super::super::CREATE, "{}", tool.name);
-            assert!(!without.contains("blocks"), "{without}");
+            assert_eq!(with != without, [super::super::CREATE, super::super::UPDATE].contains(&tool.name.as_str()), "{}", tool.name);
+            assert!(!without.contains("blocks") && !without.contains("kit") && !without.contains("pill-figure"), "{without}");
         }
         let mut tool = super::super::specs().into_iter().find(|tool| tool.name == super::super::CREATE).unwrap();
         unsaid(&mut tool);
         assert_eq!(tool.input["properties"]["template"], json!({ "type": "string", "enum": ["price", "stat", "compare", "list", "timeline", "breakdown"] }));
         assert_eq!(tool.input["properties"]["data"], json!({ "type": "object", "description": "Template fields (qcard spec keys)." }));
+        assert_eq!(tool.input["properties"]["html"], json!({ "type": "string", "description": "Interactive page; files at `assets/<path>`; `pillCard.action(obj)` sends you JSON." }));
     }
 
     /// Parts that were rounded still make their total; ones that leave some

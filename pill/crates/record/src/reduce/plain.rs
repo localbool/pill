@@ -512,7 +512,7 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
             // A sandbox provider's ceilings on one heavy job, cleared said as
             // its default, never left out.
             if name == "sandbox_provider.update" {
-                if let Some(words) = job_ceiling_words(key, value) {
+                if let Some(words) = job_ceiling_words(key, value).or_else(|| routing_words(key, value)) {
                     said.push((label_in(name, key), words));
                     continue;
                 }
@@ -655,6 +655,34 @@ fn job_ceiling_words(key: &str, value: &Value) -> Option<String> {
     }
 }
 
+/// Which heavy jobs a sandbox provider takes, and for how long it takes
+/// only those that name it, in words. None for any other field.
+fn routing_words(key: &str, value: &Value) -> Option<String> {
+    match key {
+        "routing" => match value.as_str()? {
+            "normal" => Some("Normal".to_owned()),
+            "pinned_only" => Some("Pinned only".to_owned()),
+            _ => None,
+        },
+        "pinned_for_s" => Some(match value.as_u64()? {
+            0 => "Never".to_owned(),
+            secs => span_words(secs),
+        }),
+        _ => None,
+    }
+}
+
+/// A length of time in whole units, the largest first and none of 0:
+/// "1 hour 30 minutes".
+fn span_words(secs: u64) -> String {
+    [(secs / 86_400, "day"), (secs % 86_400 / 3_600, "hour"), (secs % 3_600 / 60, "minute"), (secs % 60, "second")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, one)| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// A field's name in words where the setting gives it its own: what a
 /// project's places, a role's words and a project's placement rule are
 /// called. Any other field, as [`label`] says it.
@@ -668,6 +696,10 @@ fn label_in(name: &str, key: &str) -> String {
         ("sandbox_provider.update", "max_vcpu") => Some("Max vCPU"),
         ("sandbox_provider.update", "max_ram_gb") => Some("Max RAM"),
         ("sandbox_provider.update", "default_image") => Some("Default template"),
+        ("sandbox_provider.update", "routing") => Some("Routing"),
+        // Never "Auto-reset": the app reads no label with a hyphen back
+        // ([`label`]).
+        ("sandbox_provider.update", "pinned_for_s") => Some("Auto reset"),
         _ => None,
     };
     own.map_or_else(|| label(key), str::to_owned)
@@ -920,6 +952,28 @@ impl Sight {
     /// What `row`, a thread, sees by.
     pub(super) fn of_thread(ctx: &Ctx, row: &Thread) -> R<Sight> {
         Ok(Sight { reaching: super::reach::reaching(ctx, row)?, contact: row.contact_conversation(), node: row.node.clone() })
+    }
+
+    /// What a project's work sees by (none: work outside projects), whichever
+    /// of its threads reads: on no machine of its own.
+    pub(super) fn of_work(ctx: &Ctx, project: Option<&ProjectId>) -> R<Sight> {
+        Ok(Sight { reaching: super::reach::of_work(ctx, project)?, contact: false, node: None })
+    }
+
+    /// Whether its work covers `reach`.
+    pub(super) fn covers(&self, reach: &Reach) -> bool {
+        self.reaching.covers(reach)
+    }
+
+    /// Whether it is a contact's conversation.
+    pub(super) fn contact(&self) -> bool {
+        self.contact
+    }
+
+    /// The work it is told of sandbox providers by; none for a contact's
+    /// conversation, told of none.
+    pub(super) fn told_providers_by(&self) -> Option<&Reaching> {
+        (!self.contact).then_some(&self.reaching)
     }
 
     /// What the thread a [`Viewer`](super::sight::Viewer) stands for sees
@@ -1806,7 +1860,7 @@ fn set_lines(set: &std::collections::BTreeMap<String, String>) -> Vec<PluginLine
 /// hash a download is held to is the manifest's, which the checksum holds.
 fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> Vec<PluginLine> {
     use PluginLine::{Code, Head, Say};
-    let Some(PluginInstallPlan { strategy, version, package, downloads, constraints }) = install else { return vec![Say("Nothing".to_owned())] };
+    let Some(PluginInstallPlan { strategy, version, package, downloads, constraints, python }) = install else { return vec![Say("Nothing".to_owned())] };
     let package = visible(package.as_deref().or(command).unwrap_or_default());
     let version = version.as_deref().map(visible).unwrap_or_default();
     let with = |before: &str| if version.is_empty() { String::new() } else { format!("{before}{version}") };
@@ -1831,6 +1885,9 @@ fn install_lines(install: Option<&PluginInstallPlan>, command: Option<&str>) -> 
             other => visible(other),
         };
         lines.extend([Head(platform), Code(visible(url))]);
+    }
+    if let Some(python) = python.as_deref().filter(|python| !python.is_empty()) {
+        lines.extend([Head("Python".to_owned()), Code(visible(python))]);
     }
     if !constraints.is_empty() {
         lines.push(Head("Held to".to_owned()));
@@ -3995,6 +4052,12 @@ mod tests {
         let all = joined(&fields(serde_json::json!({ "use_for_heavy_jobs": true, "max_jobs": 4, "max_size": "large" })));
         for words in ["Max job size: large", "Max jobs: 4", "Use for heavy jobs: on"] {
             assert!(all.contains(words), "{words} in {all}");
+        }
+        // Which heavy jobs it takes, and for how long.
+        assert_eq!(said(serde_json::json!({ "routing": "normal" })), is("Routing", "Normal"));
+        assert_eq!(said(serde_json::json!({ "routing": "pinned_only" })), is("Routing", "Pinned only"));
+        for (secs, words) in [(0, "Never"), (1, "1 second"), (900, "15 minutes"), (3_600, "1 hour"), (5_400, "1 hour 30 minutes"), (86_400, "1 day"), (604_800, "7 days")] {
+            assert_eq!(said(serde_json::json!({ "pinned_for_s": secs })), is("Auto reset", words), "{secs}");
         }
         // Another setting's field of the same name is said as it was.
         assert_eq!(fields_with("place.update", &serde_json::json!({ "max_vcpu": 0 }), &nobody).1, vec![is("Max vcpu", "0")]);

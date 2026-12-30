@@ -33,7 +33,7 @@ import { useModel } from "../model";
 import { discussBrief, go, hashOf, openThread, phone, place, replacePlace, taskPlace } from "../route";
 import { shownScreen } from "../shell/shownPlace";
 import { ScreenTrail } from "../shell/ScreenTrail";
-import { read, the } from "../sync";
+import { hubConfig, read, status, the } from "../sync";
 import { hasFeature } from "../features";
 import { mode } from "../theme";
 import { Ic, str } from "../ui";
@@ -48,6 +48,9 @@ import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewIcon, viewBadges } from "./ViewIcon";
 import { makeHost, notApproved, readOnlyHost } from "./viewHost";
 import { ApprovalBar, useApprovers } from "./ApprovalBar";
+import { allowedHosts, disallow, makeLinks, pillAddresses } from "./links";
+import { openPage, opensUnpressed } from "../settings/oauthCapture";
+import { getPlatform } from "../platform";
 import { DataAge, useDatasets } from "./DataAge";
 import { ViewSwitcher } from "./ViewSwitcher";
 import { dragViewTitle } from "./viewDrag";
@@ -86,9 +89,17 @@ function bundles(): BundleCache | null {
   return cache;
 }
 
-/** A View's live HTML: from this device's cache by its hash, else the hub's (`sidebar_page.read` with `html`). */
-export async function bundleOf(v: Pick<ViewRow, "id" | "bundle">): Promise<string> {
-  const fetch = async () => str((await read<{ html?: unknown }>("sidebar_page.read", { page: v.id, html: true })).html);
+/**
+ * A View's live HTML: from this device's cache by its hash, else the hub's (`sidebar_page.read` with `html`). The hub
+ * answers with its own live version, which may be a newer one than this row's (its change still on its way here): then
+ * the row's own is read, so what is mounted as a version, and under what its author was allowed, is that version.
+ */
+export async function bundleOf(v: Pick<ViewRow, "id" | "bundle" | "version">): Promise<string> {
+  const fetch = async () => {
+    const got = await read<{ html?: unknown; read_version?: unknown }>("sidebar_page.read", { page: v.id, html: true });
+    if (typeof got.read_version === "number" && got.read_version !== v.version) return (await bundleAt(v.id, v.version)).html;
+    return str(got.html);
+  };
   const sha = v.bundle.replace(/^sha256:/, "");
   const c = bundles();
   if (!sha || !c?.enabled) return fetch();
@@ -246,6 +257,28 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     toast(tr("views.screen.thatCantBeOpenedFromHere"));
   };
 
+  // A web page outside Pill, for the version in the frame. An earlier one looked at is asked about each time.
+  const linksOffered = createMemo(() => hasFeature("view_open_links"));
+  const openLink = makeLinks({
+    from: () => {
+      if (gone || !untrack(linksOffered) || !mount?.alive || untrack(appLocked) || !onThisView()) return null;
+      const { id, author_since } = untrack(v);
+      return { member: untrack(status)?.member ?? null, page: id, version: mounted, since: untrack(preview) === null ? author_since : null };
+    },
+    ask: overlays.link,
+    open: openPage,
+    // The desktop app's shell opens it (`pill_open_outside`), with no press asked for.
+    opensUnasked: () => getPlatform().kind === "desktop" || opensUnpressed(),
+    own: () => untrack(() => pillAddresses(location.href, hubConfig(), status())),
+  });
+  // A welcome of a hub that does not offer them: what was being asked about goes unanswered.
+  createEffect(linksOffered, (on) => void (on || overlays.closeLink()));
+  // The sites it may open with no ask, for About: read as it is opened, and again as one is taken back.
+  const [taken, setTaken] = createSignal(0);
+  const linkFrom = () => ({ member: status()?.member ?? null, page: v().id, since: v().author_since });
+  const allowed = createMemo(() => (taken(), sheet() === "about" && linksOffered() ? allowedHosts(linkFrom()) : []));
+  const takeBack = (host: string) => (disallow(untrack(linkFrom), host), void setTaken((n) => n + 1));
+
   // The member's sign-ins for this View (S5b `pill.auth`): the host's own sheet, closed with the screen. A View in a
   // sealed project never asks for a sign-in shared by all the member's Views.
   const authGone = new AbortController();
@@ -287,6 +320,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     // A write to a slot: the host's own sheet, never the frame's confirm (F3).
     mutation: overlays.mutation,
     open: openTarget,
+    link: { offered: () => untrack(linksOffered), open: openLink },
     discuss: (b) => discussBrief(viewDiscussion(untrack(v), b)),
     badge: { offered: () => untrack(() => hasFeature("sidebar_view_badges")), now: () => untrack(() => ({ badge: v().badge, rev: v().rev })) },
     needsApproval: (a) => ask(a),
@@ -909,7 +943,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         </Show>
       </div>
       <HistorySheet open={sheet() === "history"} view={v()} onClose={() => setSheet(null)} onReverted={reverted} previewing={preview()} onPreview={viewsV2() ? (n) => void startPreview(n) : undefined} />
-      <AboutSheet open={sheet() === "about"} view={v()} sets={viewsV2() ? data.sets() : null} onClose={() => setSheet(null)} />
+      <AboutSheet open={sheet() === "about"} view={v()} sets={viewsV2() ? data.sets() : null} sites={allowed()} onTakeBack={takeBack} onClose={() => setSheet(null)} />
       <Show when={sheet() === "sources" && dataSources()}>
         <DataSourcesSheet open view={v()} onClose={() => setSheet(null)} />
       </Show>

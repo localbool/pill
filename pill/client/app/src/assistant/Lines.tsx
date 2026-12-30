@@ -10,7 +10,7 @@
 // History, as they open from Routines. A channel a plugin runs waits as its plugin declares (`channels.catalog`):
 // shown, never set here. Only a channel with no plugin keeps a debounce of its own.
 
-import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import type { Row } from "@pill/sync";
@@ -30,6 +30,7 @@ import { Badge, ChannelRow, Sel, say } from "./parts";
 import { addChannel, setupOf, useCatalog } from "../settings/Channels";
 import type { Catalog, CatalogPlugin } from "../settings/Channels";
 import { AttachPlugin, Said } from "../settings/AttachPlugin";
+import { shownName } from "../settings/shownText";
 import { OutLink, siteName } from "../settings/DetailParts";
 import { ReachSection } from "../settings/Reach";
 import { newChannelPlugin } from "../settings/briefs";
@@ -44,6 +45,7 @@ import {
   dashboardName,
   declared,
   faultAction,
+  faultOf,
   featureOf,
   isSelfOnly,
   linesTarget,
@@ -59,6 +61,7 @@ import {
   wordsOf,
 } from "../settings/channelPlugins";
 import type { Declared, FaultAction } from "../settings/channelPlugins";
+import { liveCheck } from "./channelCheck";
 import { resumeCheck } from "./setup/setupModel";
 import { emptyField } from "./setup/setupWords";
 import { status, useHealth, useRows, useRowsLoaded } from "../sync";
@@ -165,7 +168,7 @@ export function LinesList(): JSX.Element {
     const id = pluginIdOf(c, catalog?.());
     const listed = catalog?.()?.plugins.find((p) => p.id === id);
     const row = plugins().find((p) => str(p.id) === id);
-    return listed?.via || (row ? viaOf(row) : "") || listed?.name || str(row?.name);
+    return listed?.via || (row ? viaOf(row) : "") || listed?.name || shownName(str(row?.name));
   };
   return (
     <>
@@ -648,37 +651,28 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
   const keyRows = (): Declared[] => (fields().auth.length ? fields().auth : kept().map((k) => ({ name: k.name, label: wordsOf(k.name), kind: "secret" })));
   const setup = () => setupOf(pluginRow() ?? (pluginId() ? { id: pluginId() } : undefined), props.catalog());
   const health = () => checkOf(name());
-  // What `channel.check` said since the page opened, and whether one is out (ruling 48: "Checking").
-  const [checked, setChecked] = createSignal<PageCheck | null>(null, { ownedWrite: true });
-  const [checking, setChecking] = createSignal(false);
+  // The settings last saved here, over the row as it was then: the hub's yes may come before the row it changed.
+  let savedHere: { over: unknown; settings: Readonly<Record<string, unknown>> } | null = null;
+  // What `channel.check` said of the fault the hub reports now, and whether one is out (ruling 48: "Checking"). It reads
+  // `missing`, `invalid` and `conflict`, sent with no secrets as the wizard sends it when it resumes (8.2).
+  const { checked, checking, check } = liveCheck<PageCheck>({
+    fault: createMemo(() => faultOf(props.c, health())),
+    can: () => !!pluginId() && !away(),
+    ask: async () => {
+      const now = savedHere && savedHere.over === props.c.rev ? savedHere.settings : settings();
+      const out = await act("channel.check", resumeCheck({ name: name(), plugin: pluginId() }, now).args);
+      return out.ok ? checkOfOutput(out.output) : null;
+    },
+    failed: () => say(t("assistant.lines.checkFailed")),
+  });
   /** Set to a place, where nothing runs it: that is its fault whatever a check says, and the hub is what mends it. */
   const away = () => placedAway(props.c);
-  /** The state as the page reads it: a check that passed since it opened wins over a fault the hub still keeps. */
+  /** The state as the page reads it: a passed check the member asked for wins over that fault, which the hub may still keep. */
   const atFault = () => away() || (checked() ? !checked()!.ok : channelState(props.c, health()).fault);
   const stateWord = () => (checked()?.ok && !away() && !line().paused && props.c.setting_up !== true ? t("assistant.connected") : pageStateWord(props.c, checked() && !checked()!.ok ? { state: "down" } : health(), checking()));
   const faultKind = () => checked()?.error_kind ?? (str(health()?.error_kind) || undefined);
   const faultReason = () => (away() ? stoppedWords(places(), ctx.d.nodes(), str(ctx.d.workspace()?.local_node), str(props.c.place)) : checked()?.reason ?? str(health()?.reason));
   const fault = createMemo<FaultAction>(() => (away() ? { label: t("assistant.lines.runOnHub"), field: null, which: null } : faultAction(faultKind(), fields(), checked())));
-  const check = async (quiet: boolean) => {
-    const plugin = pluginId();
-    if (!plugin || checking() || away()) return;
-    setChecking(true);
-    const { args } = resumeCheck({ name: name(), plugin }, settings());
-    const out = await act("channel.check", args);
-    setChecking(false);
-    if (!out.ok) {
-      if (!quiet) say(t("assistant.lines.checkFailed"));
-      return;
-    }
-    const got = checkOfOutput(out.output);
-    setChecked(got);
-    if (!got.ok && !quiet) say(t("assistant.lines.checkFailed"));
-  };
-  // A page that opens on a channel at fault reads `missing`, `invalid` and `conflict` from `channel.check`, sent with no
-  // secrets as the wizard sends it when it resumes (8.2): the Health row names neither the field nor the other channel.
-  onSettled(() => {
-    if (channelState(props.c, health()).fault) void check(true);
-  });
   const update = async (patch: Row) => {
     const out = await act("assistant.line.update", { line: name(), ...patch });
     if (!out.ok) say(out.reason);
@@ -703,8 +697,11 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
     if (atFault()) void check(false);
   };
   const saveSetting = async (f: Declared, v: string): Promise<string | null> => {
-    const out = await act("channel.update", { channel: name(), settings: settingsWith({ [f.name]: v }) });
+    const over = props.c.rev;
+    const now = settingsWith({ [f.name]: v });
+    const out = await act("channel.update", { channel: name(), settings: now });
     if (!out.ok) return out.reason;
+    savedHere = { over, settings: now };
     afterSave();
     return null;
   };
@@ -827,7 +824,7 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
         <Show when={pluginId()}>
           <LRow name={t("assistant.plugin")}>
             <button type="button" class="u-btn quiet lnlink" onClick={() => ctx.pick("lines", LINES_SEL.plugin(pluginId()))}>
-              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : str(pluginRow()?.name) || pluginId()}</span>
+              <span>{entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(pluginRow()?.name)) || shownName(pluginId())}</span>
               <Ic i="i-chev" class="u-ic" />
             </button>
           </LRow>
@@ -1055,12 +1052,12 @@ function PluginPage(props: { id: string; catalog: ReturnType<typeof useCatalog> 
   const plugins = useRows("plugin", () => ({ kind: "plugin" }));
   const entry = () => props.catalog()?.plugins.find((p) => p.id === props.id);
   const row = () => plugins().find((p) => str(p.id) === props.id);
-  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : str(row()?.name) || props.id);
+  const name = () => (entry() ? entryName(entry()!, props.catalog()?.plugins ?? []) : shownName(str(row()?.name)) || shownName(props.id));
   const channels = createMemo(() => ctx.d.channels().filter((c) => pluginIdOf(c, props.catalog()) === props.id));
   const bundled = () => shipsWithPill(entry(), row());
   const setup = () => setupOf(row() ?? { id: props.id }, props.catalog());
   const via = () => entry()?.via || (row() ? viaOf(row()!) : "");
-  const version = () => entry()?.version || str(row()?.version);
+  const version = () => entry()?.version || shownName(str(row()?.version));
   const [asking, setAsking] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");

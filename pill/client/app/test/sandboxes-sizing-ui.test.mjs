@@ -15,6 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { asEnglish } from "./i18n-english.mjs";
 import { hubHidden } from "./hub-hidden.mjs";
+import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
@@ -26,13 +27,16 @@ const stub = new Proxy(function () {}, {
   construct: () => stub,
 });
 
+/** How a plugin's own words are shown: a module with nothing of a page in it, so always the real one. */
+const SHOWN = await load("settings/shownText");
+
 /** `src/<rel>.tsx` with no page: JSX draws nothing (or what `h` makes of it), imports are `stub` but those named in `real`. */
 async function loadTsx(rel, real = {}, h = () => null) {
   const js = ts.transpileModule(source(`${rel}.tsx`), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__sp0b_${Math.random().toString(36).slice(2)}`;
-  globalThis[deps] = { real, stub, h };
+  globalThis[deps] = { real: { "./shownText": SHOWN, ...real }, stub, h };
   const body = js
     .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {
@@ -134,6 +138,26 @@ test("max job size: the words threads read, the size named only while the member
   assert.equal(sb.maxJobWords({ kind: "custom", plugin: "/opt/pool" }, INTEGRATED), "default");
   // As parts, for the row's chip: the hub's words split at the dot.
   assert.deepEqual(sb.maxJobParts(row("boat.dev"), INTEGRATED), ["default", "4c/8G"]);
+});
+
+test("a fraction of a GiB is said as it is: E2B's stock 0.5 GiB sandbox", () => {
+  const e2b = {
+    id: "e2b.dev",
+    name: "E2B",
+    resources: {
+      sizes: [size("default", 2, 0.5), size("small", 1, 1), size("medium", 2, 4), size("large", 4, 8), size("xlarge", 8, 8)],
+      default_vcpu: 2,
+      default_ram_gb: 0.5,
+    },
+  };
+  const all = [...INTEGRATED, e2b];
+  assert.equal(sb.maxJobWords(row("e2b.dev"), all), "default \u00b7 2c/0.5G");
+  assert.deepEqual(sb.maxJobParts(row("e2b.dev"), all), ["default", "2c/0.5G"]);
+  assert.equal(sb.maxJobWords(row("e2b.dev", { max_size: "medium" }), all), "medium \u00b7 2c/4G");
+  assert.deepEqual(sb.sizeChoices(sb.effectiveResources(row("e2b.dev"), all)).slice(0, 2), [
+    { value: "", name: "default, 2 vCPU, 0.5 GiB" },
+    { value: "small", name: "small, 1 vCPU, 1 GiB" },
+  ]);
 });
 
 test("GPUs: a range in the provider's order, only while GPU jobs are on", () => {
@@ -431,21 +455,19 @@ test("Attach a plugin: GPU and macOS badges where a sandbox plugin's manifest sa
   }
 });
 
-test("Attach a plugin: off until every check passed, but for a sandbox plugin's own bad name with another typed", async () => {
+test("Attach a plugin: off until every check passed, but for its own bad name with another typed", async () => {
   const { attachable } = await loadTsx("settings/AttachPlugin");
   const v = (...failed) => ({ ok: failed.length === 0, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((name) => ({ name, ok: false, detail: "" }))] });
-  for (const kind of ["sandbox", "channel"]) {
-    assert.equal(attachable(kind, null, "Lab"), false, `${kind}: not checked, or its path changed since`);
-    assert.equal(attachable(kind, v(), ""), true, `${kind}: every check passed`);
-    for (const failed of ["path", "manifest", "program", "secret", "describe", "errors", "count", "probe"]) {
-      assert.equal(attachable(kind, v(failed), "Lab"), false, `${kind}: ${failed} failed`);
-    }
-    assert.equal(attachable(kind, v("name", "errors"), "Lab"), false, `${kind}: more than its name failed`);
-    assert.equal(attachable(kind, { ok: false, checks: [] }, "Lab"), false, `${kind}: not checked whole`);
-    for (const blank of ["", "  "]) assert.equal(attachable(kind, v("name"), blank), false, `${kind}: no other name`);
+  assert.equal(attachable(null, "Lab"), false, "not checked, or its path changed since");
+  assert.equal(attachable(v(), ""), true, "every check passed");
+  for (const failed of ["path", "manifest", "program", "secret", "describe", "errors", "count", "probe"]) {
+    assert.equal(attachable(v(failed), "Lab"), false, `${failed} failed`);
   }
-  assert.equal(attachable("sandbox", v("name"), "Lab"), true);
-  assert.equal(attachable("channel", v("name"), "Lab"), false, "a channel plugin's checks are all needed");
+  assert.equal(attachable(v("name", "errors"), "Lab"), false, "more than its name failed");
+  assert.equal(attachable({ ok: false, checks: [] }, "Lab"), false, "not checked whole");
+  for (const blank of ["", "  "]) assert.equal(attachable(v("name"), blank), false, "no other name");
+  // A sandbox plugin's or a channel's alike: the hub takes the one typed for either.
+  assert.equal(attachable(v("name"), "Lab"), true);
 });
 
 test("Attach a plugin: the Name field's placeholder is the plugin's own name, never one that turns or hides text", async () => {
@@ -501,6 +523,36 @@ test("Attach a plugin: a plugin's own name is written out where it would turn, h
   }
 });
 
+test("Attach a plugin: a long run of spaces in a plugin's words is read once, not once a space", async () => {
+  const { shownName, shownLine } = await loadTsx("settings/AttachPlugin");
+  const long = `a${" ".repeat(60_000)}b`;
+  const began = performance.now();
+  assert.equal(shownName(`\n ${long} \n`), long);
+  assert.equal(shownLine(` ${long}\n`), long);
+  assert.equal(shownName(" ".repeat(60_000)), "");
+  // Some 3 s when each space began the run again; a few ms now, with room for a busy machine.
+  const took = performance.now() - began;
+  assert.ok(took < 1_000, `${took} ms`);
+});
+
+test("Attach a plugin: a plugin's setup note reads on along one line, written out where it would turn or hide text", async () => {
+  const { shownLine } = await loadTsx("settings/AttachPlugin");
+  for (const same of ["", "Make a key on its developer page, then paste it.", "می\u200Cخواهم \u2601\uFE0F", "a  b", "a\u00A0b"]) {
+    assert.equal(shownLine(same), same);
+  }
+  // As the hub's `escape_unseen_line` (crates/proto/src/places.rs) puts them.
+  for (const [note, said] of [
+    ["Make a key.\r\n\r\n\t- Paste it. \n", "Make a key. - Paste it."],
+    ["Safe\u202Eti\u200B\nx", "Safe\\u{202e}ti\\u{200b} x"],
+    ["a\u00A0b\u00A0\nc", "a\u00A0b c"],
+    ["a\u2028b\u0085c\vd\x1B[2K", "a\\u{2028}b\\u{85}c\\u{b}d\\u{1b}[2K"],
+    [" \n\t ", ""],
+  ]) {
+    assert.equal(shownLine(note), said);
+    assert.equal(shownLine(said), said, "once");
+  }
+});
+
 test("Attach a plugin: its list and what `done` hears (the channel's \"{name} attached\") say a plugin's own name so", async () => {
   // The form run with no page: its signals kept between draws by their order, its elements as plain objects.
   const For = () => null;
@@ -515,11 +567,12 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
   const BAD = "Lab\u202Eved\nx";
   const SAID = "Lab\\u{202e}ved\\u{a}x";
   const plugin = (path, name, more = {}) => ({ id: `dev.example.${path}`, name, version: "1.0.0", path, kind: "channel", ...more });
-  const list = [plugin("good", "Lab \u{1F468}\u200D\u{1F4BB}"), plugin("bad", BAD, { version: "1.0.0-\u202Ex" }), plugin("setup", BAD, { setup_url: "https://example.com/keys", setup_note: "Make a key" }), { ...plugin("unnamed", ""), id: "dev.example\u200B" }];
-  for (const [typed, own, heard] of [
+  const list = [plugin("good", "Lab \u{1F468}\u200D\u{1F4BB}"), plugin("bad", BAD, { version: "1.0.0-\u202Ex" }), plugin("setup", BAD, { setup_url: "https://example.com/keys", setup_note: "Make\u202E a\nkey" }), { ...plugin("unnamed", ""), id: "dev.example\u200B" }, plugin("spaces", " \n\u00A0")];
+  for (const [typed, own, heard, failed] of [
+    // An older hub, which checks no channel plugin's name.
     ["", BAD, SAID],
     ["", " Lab \u{1F468}\u200D\u{1F4BB} ", "Lab \u{1F468}\u200D\u{1F4BB}"],
-    [" Mine ", BAD, "Mine"],
+    [" Mine ", BAD, "Mine", "name"],
     ["", "", ""],
   ]) {
     const held = [];
@@ -529,7 +582,7 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
       if (!(i in held)) held[i] = first;
       return [() => held[i], (n) => (held[i] = typeof n === "function" ? n(held[i]) : n)];
     };
-    const read = async (name) => (name === "plugins.available" ? { plugins: list } : { ok: true, summary: "", name: own, version: "1.0.0", checks: [{ name: "manifest", ok: true, detail: "" }] });
+    const read = async (name) => (name === "plugins.available" ? { plugins: list } : { ok: !failed, summary: "", name: own, version: "1.0.0", checks: [{ name: "manifest", ok: true, detail: "" }, ...(failed ? [{ name: failed, ok: false, detail: "" }] : [])] });
     const sent = [];
     const send = (name, args) => (sent.push([name, args]), { answer: Promise.resolve({ ok: true }) });
     const { AttachPlugin } = await loadTsx("settings/AttachPlugin", { "solid-js": { createSignal, For, Show }, "../sync": { read, send }, "../ui": { str }, "./DetailParts": { safeHref: str, siteName: str }, "./Form": { uid: () => "ap" } }, h);
@@ -546,8 +599,9 @@ test("Attach a plugin: its list and what `done` hears (the channel's \"{name} at
     const rows = all.filter((n) => (n.tag === "label" || n.tag === "div") && n.props.class?.popt).map((n) => walk(n));
     assert.deepEqual(
       rows.map((row) => [words(row.find((n) => n.tag === "b")), words(row.filter((n) => n.tag === "span" && n.props.class === "q"))]),
-      [["Lab \u{1F468}\u200D\u{1F4BB}", "1.0.0"], [SAID, "1.0.0-\\u{202e}x"], [SAID, "1.0.0"], ["dev.example\\u{200b}", "1.0.0"], ["Another folder", ""]],
+      [["Lab \u{1F468}\u200D\u{1F4BB}", "1.0.0"], [SAID, "1.0.0-\\u{202e}x"], [SAID, "1.0.0"], ["dev.example\\u{200b}", "1.0.0"], ["dev.example.spaces", "1.0.0"], ["Another folder", ""]],
     );
+    assert.deepEqual(all.filter((n) => n.tag === "span" && n.props.class === "chxd").map(words), ["Make\\u{202e} a key"]);
     // Picked by its folder, checked, then attached: only what is said changes, never what is sent.
     all.find((n) => n.tag === "input" && n.props.value === "bad").props.onChange();
     await new Promise((r) => setTimeout(r));

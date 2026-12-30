@@ -249,13 +249,29 @@ test("on a phone: the ask's row wraps cleanly and How priority works fits, with 
       const arrows = [...d.querySelectorAll('.pri-mv .ib')].filter((b) => !b.disabled).map((b) => Math.round(b.getBoundingClientRect().height));
       const seg = [...d.querySelectorAll('.pri-room [data-slot=segmented-control-item]')].map((b) => Math.round(b.getBoundingClientRect().height));
       const clipped = [...d.querySelectorAll('.pri-t')].some((t) => t.scrollWidth > t.clientWidth + 1);
-      return { left: r.left, right: r.right, vw: innerWidth, wide: d.scrollWidth - d.clientWidth, arrows, seg, clipped };
+      // Each sample's height, and the least room between its words and its own edge, above and below.
+      const rows = [...d.querySelectorAll('.pri-st > li[data-id]')].map((li) => { const b = li.getBoundingClientRect(); const w = [...li.querySelectorAll('.pri-t, .pri-c, .pri-s')].map((e) => e.getBoundingClientRect()); return { h: Math.round(b.height), room: Math.min(...w.map((x) => x.top)) - b.top, under: b.bottom - Math.max(...w.map((x) => x.bottom)) }; });
+      return { left: r.left, right: r.right, vw: innerWidth, wide: d.scrollWidth - d.clientWidth, arrows, seg, clipped, rows };
     })()`);
     assert.ok(fit.left >= 0 && fit.right <= fit.vw && fit.wide <= 0, `the dialog fits the phone: ${JSON.stringify(fit)}`);
     assert.ok(fit.arrows.length > 0 && fit.arrows.every((h) => h >= 44), `arrows are 44px: ${JSON.stringify(fit)}`);
     assert.ok(fit.seg.length === 4 && fit.seg.every((h) => h >= 44), `Agents free up's buttons are 44px: ${JSON.stringify(fit)}`);
     assert.equal(fit.clipped, false, "every sample outcome's name shows whole");
+    assert.ok(fit.rows.length === 3 && fit.rows.every((r) => r.h === 72 && r.room >= 8 && r.under >= 8), `three lines a row, with 8px round them: ${JSON.stringify(fit.rows)}`);
     await shoot(app, "priority-dialog-phone");
+    // Its last words are reached by scrolling the dialog, on this phone and on a shorter one.
+    for (const height of [844, 667]) {
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height, deviceScaleFactor: 0, mobile: true });
+      const end = await app.until(`(() => {
+        const d = document.querySelector('.prd');
+        if (innerHeight !== ${height}) return null;
+        d.scrollTop = d.scrollHeight;
+        const r = d.getBoundingClientRect(), last = d.querySelector('.pri-beats li:last-child').getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, vh: innerHeight, last: last.bottom, hides: d.scrollHeight - d.clientHeight, at: d.scrollTop };
+      })()`);
+      assert.ok(end.top >= 0 && end.bottom <= end.vh + 0.5 && end.last <= end.bottom + 0.5, `${height}px high: the dialog stays on the screen and scrolls to its end: ${JSON.stringify(end)}`);
+      if (height < 844) assert.ok(end.hides > 0 && end.at > 0, `${height}px high: it does scroll: ${JSON.stringify(end)}`);
+    }
   } finally {
     await app.close();
   }

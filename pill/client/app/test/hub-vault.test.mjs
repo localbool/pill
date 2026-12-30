@@ -4,9 +4,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { load } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
 
-const L = await load("shell/link");
+const [L, S] = await loadMany(["shell/link", "platform/shareTargetSync"]);
 const { HUB_KEY, HUB_TOKEN, WIPE_KEY, heldHub, holdHub, keepHub, sealHub, openHub, forgetHub, forgetDevice, signInAgain, signOutHere, releaseDevice, unsealed, sealedHubToken, dropCopy, wipePending, wipeUnopened, resetHubForTest, SIGN_OUT_DATABASES, offersSignOutHere } = L;
 
 /** A storage over a Map, as `localStorage` answers. */
@@ -250,6 +250,42 @@ test("Disconnect & sign out: the hub asked to revoke first, then everything here
     await signOutHere({ revoke, device: deviceOf().device, store: storeOf(k), reload: () => reloaded++, ms: 50 });
     assert.equal(reloaded, 1);
     assert.equal(k.has(HUB_KEY), false);
+  }
+  keepHub(null);
+});
+
+test("signing out, or in again, stops the native share sheet's sync before the token goes: nothing is written back", async () => {
+  for (const leave of [
+    (d, store) => signOutHere({ revoke: null, device: d, store, idb: null, reload: () => {} }),
+    (d, store) => signInAgain(() => {}, store, d),
+  ]) {
+    const kept = new Map([[HUB_KEY, JSON.stringify(PAIRED)]]);
+    const d = deviceOf();
+    await openHub(d.device, storeOf(kept));
+    const calls = [];
+    const places = { projects: [{ id: "prj_1", name: "One", picture: `sha256:${"a".repeat(64)}` }] };
+    let give;
+    const sync = S.createShareTargetSync({
+      sync: async (told) => (calls.push(told), true),
+      inMemory: () => null,
+      warm: () => {},
+      whenRead: (_, fn) => ((give = fn), () => {}),
+      thumbnail: async () => "small",
+    });
+    sync.set(places);
+    assert.equal(calls.length, 1);
+    // As the app deletes the token (and forgets the places with it), a picture and a change come.
+    const { delete: gone } = d.device.vault;
+    d.device.vault.delete = async (k) => {
+      const done = await gone(k);
+      give("data:image/png;base64,AAAA");
+      sync.set({ ...places, assistantName: "Robo" });
+      await new Promise((r) => setTimeout(r, 250));
+      return done;
+    };
+    await leave(d.device, storeOf(kept));
+    assert.equal(d.vault.has(HUB_TOKEN), false);
+    assert.equal(calls.length, 1, "nothing after the token went");
   }
   keepHub(null);
 });

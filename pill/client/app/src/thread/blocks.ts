@@ -2360,7 +2360,7 @@ const A_COMMAND = "A command";
 export const jobSaid = (label: string): string => (label === A_COMMAND ? say("thread.job.aCommand") : saidJob(label));
 
 /**
- * The jobs a thread's agent started, from its job rows: what a member ran from the terminal is no tool call of the
+ * The jobs a thread's agent started, from its job rows: what a member ran (a block's Play) is no tool call of the
  * agent's, so it is left out. Oldest first.
  */
 export function bgJobs(rows: Row[]): BgJob[] {

@@ -312,7 +312,7 @@ if [ ! -f "$done_file" ]; then
   failed+=("pinned CRT/SDK")
 elif ! grep -q "^Microsoft\.VC\.$XWIN_CRT_VERSION\.CRT\." "$done_file" \
   || ! grep -q "SDK_${XWIN_SDK_VERSION}_" "$done_file" \
-  || grep -E '^Microsoft\.VC\.[0-9.]+\.CRT\.|SDK_10\.0\.[0-9]+_' "$done_file" | grep -vqE "^Microsoft\.VC\.$XWIN_CRT_VERSION\.CRT\.|SDK_${XWIN_SDK_VERSION}_"; then
+  || [ -n "$(grep -E '^Microsoft\.VC\.[0-9.]+\.CRT\.|SDK_10\.0\.[0-9]+_' "$done_file" | grep -vE "^Microsoft\.VC\.$XWIN_CRT_VERSION\.CRT\.|SDK_${XWIN_SDK_VERSION}_")" ]; then
   echo "check-windows-msvc.sh: cargo-xwin unpacked another CRT or SDK than CRT $XWIN_CRT_VERSION / SDK $XWIN_SDK_VERSION:" >&2
   cat "$done_file" >&2
   failed+=("pinned CRT/SDK")

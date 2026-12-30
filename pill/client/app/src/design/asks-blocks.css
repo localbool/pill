@@ -232,9 +232,11 @@
 .ntc-r{margin:2px 0 0}
 .ntc{display:inline-flex;align-items:center;min-height:20px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--step);color:var(--u-text-2);font:600 11px/20px var(--u-sans)}
 /* Letter for letter, as Settings says it: `--status` is never one long dash. */
-.rbk-code .pz-d{--diffs-font-features:"calt" 0,"liga" 0;max-width:100%;overflow-x:auto;overflow-y:hidden;border-radius:10px}
+.rbk-code .pz-d{--diffs-font-features:"calt" 0,"liga" 0;max-width:100%;overflow-x:auto;overflow-y:hidden;border-radius:var(--u-r-panel)}
 .ask .rbks{margin:8px 0 0}
 .ask .rbk-diff .pz-d,.ask .rbk-code .pz-d{max-height:min(420px,60vh);overflow:auto;overscroll-behavior-x:contain;overscroll-behavior-y:auto}
+/* What an answer runs (`list`, md/Code.tsx): as tall as it is, its end never out of sight over the button that runs it. */
+.ask .rbk-code .pz-d[data-whole]{max-height:none}
 .aop-o+.rbks{margin:-2px 0 6px 30px}
 /* The record's own words, whole, a tap away under its blocks. */
 .ak-raw{margin:8px 0 0;font:var(--u-t-ui);color:var(--u-text-2)}

@@ -5598,6 +5598,18 @@ pub struct CancelPeer {
     pub reason: Option<String>,
 }
 
+/// `hub.card_action`: what a card's viewers sent, on its way to the card's
+/// thread as a message of the hub's own, queued for a turn as `thread.send`
+/// queues one. A thread the hub auto-settled is brought back for it first,
+/// in the same write; one settled by hand, or in an archived project,
+/// refuses it. No other word of the hub's brings a settled thread back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardActionTold {
+    pub thread: ThreadId,
+    /// The whole message, its viewers' words already fenced as untrusted.
+    pub text: String,
+}
+
 /// How replies and asks are read aloud when Play is pressed: a voice by
 /// its name (as the device's speech lists it; none, the device's own) and
 /// a speed.
@@ -6736,6 +6748,12 @@ pub struct SandboxProviderUpdate {
     /// Sandbox minutes a month; 0 clears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_minutes: Option<u32>,
+    // Said by its type (`ProviderJobRouting`), once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<crate::places::ProviderJobRouting>,
+    /// Seconds until `pinned_only` ends (most 604800); 0: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_for_s: Option<u32>,
     // The member's ceiling on one heavy job here (Settings, Places). A
     // thread may propose the three Linux ones: always asked of the member,
     // his alone to answer (`settings::hard_floor_always_asked`).
@@ -7515,6 +7533,12 @@ pub struct SandboxDescribed {
     /// Its sizes and GPUs (v1.2 `describe.resources`).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "crate::places::SandboxResources::is_empty")]
     pub resources: crate::places::SandboxResources,
+}
+
+/// A pinned-only provider's time is up: it takes every job again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SandboxRoutingExpire {
+    pub provider: SandboxProviderId,
 }
 
 /// Whether the hub is told of pill-router's grant broker, said at each
@@ -8708,13 +8732,14 @@ commands! {
     "queue.move" => QueueMove(QueueMove), Anyone, None, "Make a waiting thread or job wait for something else. A job waits only for a resource.";
     "queue.cancel" => QueueCancel(OnQueued), Anyone, None, "Take a thread or job out of the queue. A job not started yet is stopped, as `job_stop`.";
 
-    "job.start" => JobStart(JobStart), Member, None, "Run a command in a thread's folder or on `node`; `sandbox: {}` runs in a new cloud sandbox (sent its folder; destroyed after), reusing a pass on that tree, command and base <24h (`force` reruns). Wakes you once it ends: end your turn, never sleep-poll; `job_output` reads more. Unasked: own, not read-only, approvals asking nothing, no volume/login folder, `pull` to own/working folder; else asked.\n\nRun a command for a thread on its machine, in its folder, as the member's Play or terminal does; `job_output` reads what it printed. A thread's call is asked of the member first. With `sandbox` it runs in a provider's sandbox instead: `sandbox: {}` makes one on the workspace's provider for heavy jobs, sends the thread's folder (or `folder`), runs the command with `sh -c` and destroys the sandbox once it ends (`keep` keeps it; `sandbox` names one already running); `job_stop` stops it. A sandbox job that sends its folder to a new sandbox, is given no secrets, brings no files back and is no routine's run is not run again when the newest run of the same command on the same tree (its files' paths, modes and contents) and base, in its project, passed under a day ago: it ends done at once, naming that run (`job_find_verified` reads receipts). This assumes its result depends on the folder sent alone: a command that fetches code by a moving ref, reads the network or measures time says `reuse_verified: false`, and `force: true` runs it once anyway. A thread's sandbox job runs unasked when it is its own (or, for a project's Hive, a thread's under it), the thread does not only read, it makes a new sandbox it lets be destroyed, sends any folder a task may name but a whole volume or a folder holding logins (or its own folder/task paths), lands any `pull` (`pull.to`, else the folder sent, else its own) inside its own folder, the folder it was given or its cloud sandbox's workspace, never a read-only `paths` folder, and its approvals ask nothing first. Otherwise it is asked first, of the Hive for a thread under its project's Hive whose approvals ask nothing first, else of the member: told where it runs, what it sends, whether the sandbox is kept, and how long it may run.";
+    "job.start" => JobStart(JobStart), Member, None, "Run a command in a thread's folder or on `node`; `sandbox: {}` in a new cloud sandbox (sent its folder, no `.git`; destroyed after), reusing a <24h pass on that tree/cmd/base (`force` reruns). Wakes you once it ends: end your turn, never sleep-poll; `job_output` reads more. Unasked: own, not read-only, approvals asking nothing, no volume/login folder, `pull` to own/working folder; else asked.\n\nRun a command for a thread on its machine, in its folder, as the member's Play or terminal does; `job_output` reads what it printed. A thread's call is asked of the member first. With `sandbox` it runs in a provider's sandbox instead: `sandbox: {}` makes one on the workspace's provider for heavy jobs, sends the thread's folder (or `folder`), runs the command with `sh -c` and destroys the sandbox once it ends (`keep` keeps it; `sandbox` names one already running); `job_stop` stops it. A sandbox job that sends its folder to a new sandbox, is given no secrets, brings no files back and is no routine's run is not run again when the newest run of the same command on the same tree (its files' paths, modes and contents) and base, in its project, passed under a day ago: it ends done at once, naming that run (`job_find_verified` reads receipts). This assumes its result depends on the folder sent alone: a command that fetches code by a moving ref, reads the network or measures time says `reuse_verified: false`, and `force: true` runs it once anyway. A thread's sandbox job runs unasked when it is its own (or, for a project's Hive, a thread's under it), the thread does not only read, it makes a new sandbox it lets be destroyed, sends any folder a task may name but a whole volume or a folder holding logins (or its own folder/task paths), lands any `pull` (`pull.to`, else the folder sent, else its own) inside its own folder, the folder it was given or its cloud sandbox's workspace, never a read-only `paths` folder, and its approvals ask nothing first. Otherwise it is asked first, of the Hive for a thread under its project's Hive whose approvals ask nothing first, else of the member: told where it runs, what it sends, whether the sandbox is kept, and how long it may run.";
     "job.stop" => JobStop(OnJob), Anyone, None, "Stop a job that runs: its process and everything it started. The member, the thread it runs for, or a thread over it. Your own stop ending it doesn't wake you; an end that came first does.";
     "hub.job_state" => HubJobState(JobStateSet), Hub, None, "A job's node started it, or it ended: with its exit code, or why it failed or stopped.";
     "hub.sandbox_destroying" => HubSandboxDestroying(SandboxDestroying), Hub, None, "The hub is destroying a sandbox a job kept, or its destroy failed: no job starts in it meanwhile, and none queued or running in it lets it be marked.";
     "hub.job_observed" => HubJobObserved(JobObserved), Hub, None, "A thread read the output of a job that ended: its wake on that end is let go.";
     "hub.peer_reading" => HubPeerReading(PeerObserved), Hub, None, "A thread's wait is about to answer it with a peer's answer still queued for it: the turn that reads it is marked as whose doing the answer is, and the message stays queued until the wait's answer is had.";
     "hub.peer_observed" => HubPeerObserved(PeerObserved), Hub, None, "A thread's wait answered it what came back for a question it asked a peer: the message that would have told it, still queued, is let go.";
+    "hub.card_action" => HubCardAction(CardActionTold), Hub, None, "What a card's viewers sent, queued as a message to the card's thread. One the hub auto-settled is brought back for it; one settled by hand or in an archived project refuses it.";
     "hub.cancel_peer" => HubCancelPeer(CancelPeer), Hub, None, "A thread withdrew a question it asked a peer: it leaves the peer's open questions and comes back unanswered, never told to the asker.";
 
     "consult.cancel" => ConsultCancel(ConsultCancel), Anyone, None, "Cancel a running `consult_model` by `consult_id`, or every consult running for a `thread` (any other operation: `op_cancel`). Stops the model's run, settles its card as cancelled and frees its slot; answers with the ids it cancelled. The member, the thread that asked, a thread over it, or its project's Hive.";
@@ -8903,6 +8928,7 @@ commands! {
     "vault.settings_unlock" => VaultSettingsUnlock(crate::vault::VaultSettingsUnlock), Member, None, "Unlock Settings' Vault with the Vault password or the recovery key, until 15 minutes pass unused. Unlocks nothing for a thread. The owner's alone.";
     "vault.settings_lock" => VaultSettingsLock(crate::vault::VaultSettingsLock), Member, None, "Lock Settings' Vault again now. The owner's alone.";
     "vault.unlock_for_ask" => VaultUnlockForAsk(crate::vault::VaultUnlockForAsk), Member, None, "Say yes to a `vault_unlock` part, or to a spend naming a card, with the Vault password in the same step, for one use by the asking thread within 4 hours; or say no. The owner's alone.";
+    "vault.replace_secret_for_ask" => VaultReplaceSecretForAsk(crate::vault::VaultReplaceSecretForAsk), Member, None, "Answer a `secret` part with a login written over the one the Vault password locks, with that password in the same step: its label, addresses, notes and TOTP key are kept, and its username where that is left blank; the vault stays locked. The owner's alone.";
     "hub.vault_policy_first" => HubVaultPolicyFirst(crate::vault::VaultPolicy), Hub, None, "The hub gives a secret an agent just made the policy it starts with: the project's (or Home's) that made it uses it, everyone else asks. Never one the owner set.";
     "hub.vault_lock" => HubVaultLock(crate::vault::VaultLockSettings), Hub, None, "The hub notes whether a Vault password locks the vault, and whether a channel link may unlock it. Never the password.";
     "hub.vault_source_status" => HubVaultSourceStatus(crate::vault::VaultSourceStatusSet), Hub, None, "The hub notes how a vault source's sync stands: when it last pulled and pushed, what is due, pending, failed or in conflict, and its last error's code. Never a value.";
@@ -8967,7 +8993,7 @@ commands! {
     "sandbox_provider.add" => SandboxProviderAdd(SandboxProviderAdd), Member, None, "Add a sandbox provider: an integrated one by its id with the name of its kept secret, or a CLI plugin on the Pill Sandbox Plugin API by its path, which must answer `describe` first. Only the fields it reports are shown.";
     // Its tool says the first paragraph alone, to stay within its 2 KB; a
     // call's label is read from the second (`hub::tools::label_in`).
-    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether heavy jobs go to it, its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets) and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: owner approves in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
+    "sandbox_provider.update" => SandboxProviderUpdate(SandboxProviderUpdate), Member, None, "Change a sandbox provider: its name, kept secret, whether heavy jobs go to it, its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets), its `routing` and its Linux max job size (`max_size`, `max_vcpu`, `max_ram_gb`: owner approves in Inbox).\n\nChange a sandbox provider in place: its name, the kept secret it is given (a new key pasted in Settings replaces the old one, which the hub drops), whether every heavy job goes to it (`use_for_heavy_jobs`), its limits (`max_sandboxes`, `max_threads`, `max_jobs`, `overflow`, minute budgets), whether only jobs that name it run there (`routing`: `pinned_only`, for `pinned_for_s` seconds or until turned off), and the most one Linux heavy job may ask for (`max_size`, `max_vcpu`, `max_ram_gb`: always the owner's to approve, in Inbox). While one or more providers take heavy jobs, every thread is told each turn to run them there and never on its own machine.";
     "sandbox_provider.reorder" => SandboxProviderReorder(SandboxProviderReorder), Member, None, "Put the sandbox providers in a new order: `providers` names every provider once, first to last, and the `_at_once` limits hold across them. A heavy job with no provider named goes to the first one that takes heavy jobs, and when it cannot take the job (out of capacity, paused, unreachable) fails over to the next, in this order; never to the thread's own machine.";
     "sandbox_provider.remove" => SandboxProviderRemove(OnSandboxProvider), Member, None, "Remove a sandbox provider. Its sandboxes are left as they are, and the key the hub kept for it alone is dropped from the key store.";
     "sandbox.stop" => SandboxStop(SandboxStop), Member, None, "Stop a sandbox of a provider that offers it: a thread's sandbox checkpoints before sleeping; a job's sandbox stops at the provider without syncing (and is erased if created without background snapshots). With `kill`, it stops now and unsynced work is lost.";
@@ -8993,6 +9019,7 @@ commands! {
     "hub.update_checked" => HubUpdateChecked(crate::fleet::UpdateChecked), Hub, None, "What the hub found when it looked for a release on its channel: a newer one it verified, or none, and the version it runs.";
     "hub.sandbox_counted" => HubSandboxCounted(SandboxCounted), Hub, None, "How many sandboxes a provider has active, as the hub last read it.";
     "hub.sandbox_described" => HubSandboxDescribed(SandboxDescribed), Hub, None, "What a provider's plugin says of itself now (`describe`), as the hub last read it: the fields it reports and what its sandboxes can do. Skipped when they are those already; its setup page and plan are left as they are.";
+    "hub.sandbox_routing_expire" => HubSandboxRoutingExpire(SandboxRoutingExpire), Hub, None, "A pinned-only sandbox provider's time is up: it takes every heavy job again. Skipped when it has no end, was given more time meanwhile, or is normal already.";
     "hub.sandbox_status" => HubSandboxStatus(SandboxStatusSet), Hub, None, "A running turn's cloud sandbox is being made (`starting`), woken (`waking`) or given a newer `pill-node` (`updating`) before the turn reaches it, or no longer is (`status` left out). Skipped for a turn that is not the thread's running one.";
     "hub.turn_sandbox_wait" => HubTurnSandboxWait(TurnSandboxWait), Hub, None, "A running turn that reached no cloud sandbox yet, as no more may be awake now: it waits in the queue for room, its place in it kept, and frees its role's room.";
     "hub.sandbox_admit" => HubSandboxAdmit(OnThread), Hub, None, "Room was kept for the cloud sandbox a waiting thread needs: its turn starts now, unless something else holds it.";
@@ -10678,7 +10705,7 @@ mod tests {
             // one-use secret forms.
             ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
             // Password manager sync (VS-1): the owner's sources.
-            ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask"]),
+            ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask", "replace_secret_for_ask"]),
             ("notifications", vec!["test"]),
             (
                 "node",
@@ -10865,8 +10892,10 @@ mod tests {
         // Mac's Spotlight exclusions).
         // `thread.queued_clear` (+1, several queued messages cancelled at once).
         // `device.set_node` (+1, a device linked to the machine it runs on).
+        // `vault.replace_secret_for_ask` (+1, a locked login written over from
+        // its ask with the Vault password).
         // `sidebar_page.allow_paths` (+1, folders a View may read).
-        assert_eq!(wanted.len(), 486);
+        assert_eq!(wanted.len(), 487);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

@@ -441,10 +441,10 @@ fn a_sign_in_naming_a_sealed_or_gone_profile_fails_closed() {
     // Gone: an ask naming it is held from every thread.
     let ask = w.store.all::<Ask>().unwrap().into_iter().find(|a| a.parts.iter().any(|p| matches!(&p.spec, PartSpec::Connect { integration_profile: Some(p), .. } if p == &home))).expect("the ask").id;
     let thread_row = |w: &World, t: &ThreadId| w.store.find::<Thread>(t.as_str()).unwrap().unwrap();
-    assert!(w.store.asks_sealed_by_parts(&thread_row(&w, &open), [&w.ask(&ask)]).unwrap().contains(&ask), "open work: held");
-    assert!(!w.store.asks_sealed_by_parts(&thread_row(&w, &sealed), [&w.ask(&ask)]).unwrap().contains(&ask), "its compartment's work: told");
+    assert!(w.store.asks_kept_from(&thread_row(&w, &open), [&w.ask(&ask)]).unwrap().contains(&ask), "open work: held");
+    assert!(!w.store.asks_kept_from(&thread_row(&w, &sealed), [&w.ask(&ask)]).unwrap().contains(&ask), "its compartment's work: told");
     w.ok(w.member(), Command::IntegrationProfileRemove(IntegrationProfileRemove { profile: home.clone() }));
-    assert!(w.store.asks_sealed_by_parts(&thread_row(&w, &sealed), [&w.ask(&ask)]).unwrap().contains(&ask), "gone: held from every thread");
+    assert!(w.store.asks_kept_from(&thread_row(&w, &sealed), [&w.ask(&ask)]).unwrap().contains(&ask), "gone: held from every thread");
 }
 
 /// P2-1: a profile no check has found good yet (just added, being signed

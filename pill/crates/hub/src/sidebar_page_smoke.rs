@@ -546,6 +546,7 @@ if(q.sort!==undefined&&!(typeof q.sort==="string"||(isArr(q.sort)&&q.sort.every(
 if(q.filter!==undefined&&!isObj(q.filter))bad("`filter` as an object");
 if(q.fields!==undefined&&!(isArr(q.fields)&&q.fields.length>0&&q.fields.length<=64&&q.fields.every(function(f){return isStr(f,64)&&f.trim()===f;})))bad("`fields` as 1 to 64 keys of a row");};
 var https=function(v,bad){if(typeof v!=="string"||v.length>2000)bad("`loginUrl` as an https:// address");var u;try{u=new win.URL(v);}catch(e){bad("`loginUrl` as an https:// address");}if(u.protocol!=="https:"||!u.hostname||u.username||u.password)bad("`loginUrl` as an https:// address");};
+var linkUrl=function(v,bad){var what="`id` as an https:// address of at most 2000 characters, with no space, name or password in it";if(typeof v!=="string"||v.length>2000||/[\s\\\p{C}]/u.test(v)||!/^https:\/\/[^\/?#]/i.test(v)||/^https:\/\/[^\/?#]*@/i.test(v))bad(what);var u;try{u=new win.URL(v);}catch(e){bad(what);}if(u.protocol!=="https:"||!u.hostname||u.username||u.password||u.href.length>2000)bad(what);};
 var csvRows=function(v){if(!isArr(v)||v.length>200000)return null;if(v.every(isArr))return v;if(!v.every(isObj))return null;var head=[];v.forEach(function(r){keys(r).forEach(function(k){if(head.indexOf(k)<0)head.push(k);});});return head.length?[head].concat(v.map(function(r){return head.map(function(k){return hasOwn2(r,k)?r[k]:null;});})):null;};
 var token=function(v){var t=typeof v==="number"&&Num.isSafeInteger(v)&&v>=0?Str(v):v;return typeof t==="string"&&t.length>=1&&t.length<=128&&!/[\u0000-\u001f\u007f-\u009f]/.test(t)?t:null;};
 var contractOk=function(slot,op,input,o){if(clone){try{clone([slot,op,input===undefined?{}:input,o===undefined?{}:o]);}catch(e){return false;}}if(typeof slot!=="string"||!SLOT.test(slot)||typeof op!=="string"||!SLOT.test(op))return false;
@@ -590,7 +591,7 @@ clipboard:freeze({write:checked("clipboard.write",function(a,bad){var t=a[0];if(
 route:freeze({get:gives(function(){return {};}),
 set:checked("route.set",function(a,bad){var p=isObj(a[0])?a[0]:bad("route params as an object");var names=keys(p);if(names.length>32)bad("at most 32 route keys (not "+names.length+")");names.forEach(function(k){var v=p[k];if(!/^[A-Za-z0-9_-]{1,40}$/.test(k))bad("route keys of letters, digits, `_` and `-`");if(typeof v!=="string"&&typeof v!=="number"&&typeof v!=="boolean")bad("route values as strings");});return null;}),
 subscribe:function(cb){return follow("route",cb);}}),
-open:checked("open",function(a,bad){var t=isObj(a[0])?a[0]:bad("{ kind, id }");str(t.kind,"a kind",40,bad);str(t.id,"an id",200,bad);return null;}),
+open:checked("open",function(a,bad){var t=isObj(a[0])?a[0]:bad("{ kind, id }");str(t.kind,"a kind",40,bad);if(t.kind==="url"){linkUrl(t.id,bad);bad("a tap or a key press in the View behind each web page it opens");}str(t.id,"an id",200,bad);return null;}),
 menu:function(items){return menu(anchored(items));},
 confirm:checked("confirm",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ title, body?, confirm?, danger? }");var label=o.confirm===undefined?o.confirmLabel:o.confirm;str(o.title,"a title",120,bad);if(o.body!==undefined)str(o.body,"a body",1000,bad);if(label!==undefined)str(label,"a confirm label",40,bad);return false;}),
 select:checked("select",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ options }");var options=isArr(o.options)&&o.options.length>0&&o.options.length<=500?o.options:bad("1 to 500 options");if(o.title!==undefined)str(o.title,"a title",120,bad);options.forEach(function(x){var i=isObj(x)?x:bad("options as { id, label }");str(i.id,"an option id",200,bad);str(i.label,"an option label",200,bad);});return null;}),
@@ -1469,7 +1470,7 @@ impl SandboxExec {
         self.record
             .read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default()))
             .await
-            .map_err(|err| format!("the workspace could not be read: {err}"))
+            .map_err(unread)
     }
 
     /// Destroys the sandboxes checks left: every one (at the hub's start no
@@ -1483,9 +1484,28 @@ impl SandboxExec {
     }
 }
 
+fn unread(err: impl std::fmt::Display) -> String {
+    format!("the workspace could not be read: {err}")
+}
+
+/// The providers a check may make its sandbox on at `now`: those that take
+/// heavy jobs, but none that takes only jobs that name it (pinned-only), as
+/// a check names none. Err: every one of them is pinned-only.
+fn takes_a_check(workspace: &Workspace, now: pill_proto::Millis) -> Result<Vec<SandboxProvider>, String> {
+    let heavy = pill_proto::places::heavy_job_sandboxes(&workspace.sandbox_providers);
+    let open: Vec<SandboxProvider> = heavy.iter().filter(|p| !workspace.sandbox_jobs.of(&p.id).is_pinned_only(now)).map(|p| (*p).clone()).collect();
+    if open.is_empty() && !heavy.is_empty() {
+        return Err("every sandbox provider that takes heavy jobs is in pinned-only mode, so the page was not run in a browser".into());
+    }
+    Ok(open)
+}
+
 impl SmokeExec for SandboxExec {
     fn providers(self: Arc<Self>) -> BoxFut<Result<Vec<SandboxProvider>, String>> {
-        Box::pin(async move { Ok(pill_proto::places::heavy_job_sandboxes(&self.all_providers().await?).into_iter().cloned().collect()) })
+        Box::pin(async move {
+            let workspace = self.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(unread)?;
+            workspace.map_or_else(|| Ok(Vec::new()), |w| takes_a_check(&w, self.record.now()))
+        })
     }
 
     fn create(self: Arc<Self>, provider: SandboxProvider) -> BoxFut<Result<String, String>> {
@@ -2902,6 +2922,25 @@ mod tests {
         fn destroy(self: Arc<Self>, _provider: SandboxProvider, _sandbox: String) -> BoxFut<Result<(), String>> {
             Box::pin(async { Ok(()) })
         }
+    }
+
+    /// A check never runs on a provider kept for the jobs that name it: the
+    /// next takes it, and with every one kept so the publish falls back,
+    /// saying that; again once a time is up.
+    #[test]
+    fn a_check_goes_by_a_pinned_only_provider() {
+        let provider = |n: u8, heavy: bool| json!({ "id": format!("sbx_01JD00000000000000000000{n:02}"), "name": format!("P{n}"), "kind": "custom", "plugin": "/opt/p", "added_at": 1, "use_for_heavy_jobs": heavy });
+        let of = |providers: Vec<Value>, aside: Value| -> Workspace {
+            serde_json::from_value(json!({ "name": "W", "rev": 1, "created_rev": 1, "sandbox_providers": providers, "sandbox_jobs": { "providers": aside } })).unwrap()
+        };
+        let names = |w: &Workspace, now: i64| takes_a_check(w, now).map(|found| found.into_iter().map(|p| p.name).collect::<Vec<_>>());
+        let timed = json!({ "sbx_01JD0000000000000000000001": { "routing": "pinned_only", "pinned_until": 1_000 } });
+        let w = of(vec![provider(1, true), provider(2, true), provider(3, false)], timed.clone());
+        assert_eq!(names(&w, 999), Ok(vec!["P2".to_owned()]));
+        assert_eq!(names(&w, 1_000), Ok(vec!["P1".to_owned(), "P2".to_owned()]), "its time is up");
+        let w = of(vec![provider(1, true), provider(3, false)], timed);
+        assert_eq!(names(&w, 999), Err("every sandbox provider that takes heavy jobs is in pinned-only mode, so the page was not run in a browser".to_owned()));
+        assert_eq!(names(&of(vec![provider(3, false)], json!({})), 999), Ok(vec![]), "none takes heavy jobs: said as ever");
     }
 
     #[tokio::test]

@@ -64,14 +64,14 @@ export const RULES: Record<Rule, string> = {
   shadow: "No shadows: a surface is one tone step (.u-panel, var(--u-step)), never lifted.",
   gradient: "No gradients, in CSS or SVG (<linearGradient>, <radialGradient>): flat tone steps only.",
   radius: "Radii come from the kit: var(--u-r), var(--u-r-s), var(--u-r-pill), or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%.",
-  font: "Fonts are the kit's: var(--u-sans) or var(--u-mono). No @font-face, @import or other families.",
+  font: "Fonts are the kit's: var(--u-sans) or var(--u-mono). No @font-face and no other families.",
   emoji: "No emoji in a Page: use <pill-icon name=\"...\"> or words.",
   h1: "No <h1>: the app's bar shows the Page's title. Start sections with .u-h2.",
   "position-fixed": "No position: fixed: use .u-actionbar (sticky) for a bottom bar; the app owns overlays (pill.menu, pill.confirm).",
   "viewport-height": "No 100vh, 100dvh, 100svh or 100lvh: the frame is the viewport; let the page flow, and use var(--u-safe-b) / var(--u-kb) for the bottom.",
   "inline-handler": "No inline on* handlers or javascript: URLs: add listeners in a <script> (the policy runs only the Page's own nonce'd scripts).",
   eval: "No eval, new Function or string timers: write the code out.",
-  "external-url": "Nothing from the network and no leaving the Page: no http(s) or // URLs, no meta refresh, no location changes. Inline pictures as data: URIs, read data through window.pill, and change what the Page shows with pill.route.set.",
+  "external-url": "Nothing from the network and no leaving the Page: no http(s) or // URL loaded or called, no @import, no meta refresh, no location changes. Inline pictures as data: URIs, read data through window.pill, and change what the Page shows with pill.route.set. An open(…) that is not Pill's reads as the browser's: if the Page has an open or a pill of its own, give it another name.",
   empty: "A Page needs content: this bundle is empty, or holds only whitespace, comments and a doctype.",
   size: `A bundle is one index.html of at most ${BUNDLE_MOST} bytes, its pictures inlined as data: URIs.`,
   "script-src": "No script from a URL (<script src>, an SVG <script href>): the bundle is one file; put the script inline.",
@@ -187,6 +187,8 @@ export const CLIPBOARD_API = /(?<![\w$])navigator\s*\??\.\s*clipboard\s*\??\.\s*
 const COLOR_FN = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\s*\(/i;
 const HEX = /#[0-9a-f]{3,8}\b/i;
 const NAMED = /(?<![\w-])(red|orange|yellow|green|blue|purple|pink|brown|black|white|gray|grey|cyan|magenta|lime|olive|maroon|navy|teal|aqua|fuchsia|silver|gold|coral|salmon|tomato|crimson|indigo|violet|orangered|darkorange|chocolate|tan|beige|ivory|khaki|lavender|plum|orchid|turquoise|skyblue|steelblue|firebrick|sienna|peru)(?![\w-])/i;
+/** CSS's system colours, and WebKit's own: the operating system's accent and highlight, never a Page's (the hub's `SYSTEM_COLORS`). */
+const SYSTEM = /(?<![\w-])(?:accentcolor|accentcolortext|activetext|buttonborder|buttonface|buttontext|canvas|canvastext|field|fieldtext|graytext|highlight|highlighttext|linktext|mark|marktext|selecteditem|selecteditemtext|visitedtext|-webkit-focus-ring-color|-webkit-link|-webkit-activelink|-webkit-text|-apple-system-[\w-]*)(?![\w-])/i;
 const COLOR_PROPS = /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-text-fill-color|-webkit-tap-highlight-color)$/i;
 const RADIUS_OK = /^(?:0|0px|6px|8px|12px|16px|999px|9999px|50%|var\(--u-r(?:-s|-pill)?\)|inherit|initial|unset|revert)$/i;
 const FAMILY_OK = /^(?:var\(--u-(?:sans|mono)\)|inherit|initial|unset|revert|Instrument Sans|JetBrains Mono|ui-sans-serif|ui-monospace|system-ui|sans-serif|monospace)$/i;
@@ -197,7 +199,10 @@ const EMOJI = /\p{Extended_Pictographic}\uFE0F|\p{Emoji_Presentation}|\u20E3/u;
 /** A colour attribute's values that draw nothing of the Page's own choosing. */
 const PAINT_OK = /^(?:|none|currentcolor|transparent|inherit|context-fill|context-stroke|var\(--u-[a-z0-9-]+\)|url\(#[^)]*\))$/i;
 const PAINT_ATTRS = new Set(["fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "bgcolor", "text", "link", "vlink", "alink"]);
-const URL_ATTRS = new Set(["src", "href", "xlink:href", "action", "formaction", "srcset", "imagesrcset", "poster", "data", "background", "ping", "cite", "longdesc", "manifest", "codebase", "archive"]);
+/** The attributes that load or go to a URL, as the hub's lint has them. */
+const URL_ATTRS = new Set(["src", "href", "srcset", "imagesrcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"]);
+/** Of those, the ones that hold a list of addresses. */
+const SRCSETS = new Set(["srcset", "imagesrcset"]);
 const WORD_ATTRS = new Set(["title", "aria-label", "alt", "placeholder", "label", "value"]);
 const EMBEDS = new Set(["iframe", "object", "embed", "base", "frame", "frameset", "portal", "fencedframe"]);
 const GRADIENTS = new Set(["lineargradient", "radialgradient", "meshgradient"]);
@@ -406,6 +411,19 @@ function blankComments(css: string): string {
     i = stop;
   }
   return out;
+}
+
+/**
+ * CSS's backslash escapes read (`\68 ` is `h`, `\i` is `i`), as a browser reads them before it reads an address. The hub's
+ * `css_unescape` reads the same.
+ */
+function cssUnescape(css: string): string {
+  if (!css.includes("\\")) return css;
+  return css.replace(/\\(?:([0-9a-f]{1,6})[ \t\n\f\r]?|([^]?))/giu, (_, hex: string | undefined, other: string | undefined) => {
+    if (hex === undefined) return other === "\n" ? "" : (other ?? "");
+    const cp = parseInt(hex, 16);
+    return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : "\ufffd";
+  });
 }
 
 const DECL = /(^|[{;\s])(-{0,2}[a-zA-Z][a-zA-Z0-9_-]*)\s*:\s*([^;{}]+)/g;
@@ -1133,6 +1151,226 @@ function ownLocation(js: string, at: number): boolean {
   return !/[\w$.]\s*$/.test(before) || /\b(?:window|self|globalThis|document)\s*\.\s*$/.test(before);
 }
 
+/** Whether a URL is one a Page would reach outside itself with, its head read as a browser reads it. The hub's `external`. */
+function external(url: string): boolean {
+  const head = url.replace(/^[\p{White_Space}\p{Cc}]+/u, "").slice(0, 200).replace(/[\t\n\r]/g, "").replace(/\\/g, "/");
+  return /^(?:https?:|wss?:|ftp:|\/\/)/i.test(head);
+}
+
+/** The string literals of a script, each with where it starts inside its quotes. The hub's `literals` reads alike. */
+function* literals(js: string): Generator<{ text: string; at: number }> {
+  const n = js.length;
+  for (let i = 0; i < n; i++) {
+    const q = js[i];
+    if (q !== '"' && q !== "'" && q !== "`") continue;
+    let j = i + 1;
+    while (j < n && js[j] !== q) {
+      if (js[j] === "\\") j++;
+      if (q !== "`" && js[j] === "\n") break;
+      j++;
+    }
+    const end = Math.min(j, n);
+    yield { text: js.slice(i + 1, end), at: i + 1 };
+    i = end;
+  }
+}
+
+/** The words before a URL in a script that load or call it. An `open(` does too, but Pill's own ({@link loads}). */
+const LOADS = /fetch|websocket|eventsource|sendbeacon|xmlhttprequest|import\(|importscripts|src|href|url\(|action|location/i;
+
+/** The words just before `at` on its line, at most 80 bytes of them, as the hub counts. */
+function before(js: string, at: number): string {
+  let from = at;
+  for (let left = 80; from > 0 && js[from - 1] !== "\n"; ) {
+    const c = js.charCodeAt(from - 1);
+    const pair = c >= 0xdc00 && c <= 0xdfff && from > 1;
+    left -= c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+    if (left < 0) break;
+    from -= pair ? 2 : 1;
+  }
+  return js.slice(from, at);
+}
+
+/** Whether `c` may be part of a name in a script: any letter past ASCII too (`\u00e9pill` is no `pill`), and a private name's `#`. */
+const inName = (c: string | undefined) => c !== undefined && (/[A-Za-z0-9_$#]/.test(c) || (c > "\x7f" && !isWide(c)));
+/** The spaces past ASCII, which end a name. The hub's `wide_space`. */
+const isWide = (c: string) => c > "\x7f" && /[\p{White_Space}\ufeff]/u.test(c);
+
+/** Back over the spaces before `i`, and over the spaces from `i`. */
+function backJs(js: string, i: number): number {
+  while (i > 0 && (isJsSpace(js[i - 1]) || isWide(js[i - 1]!))) i--;
+  return i;
+}
+function pastJs(js: string, i: number): number {
+  while (i < js.length && (isJsSpace(js[i]) || isWide(js[i]!))) i++;
+  return i;
+}
+
+/** Whether one of `words` (a RegExp's alternatives) ends at `end` in `js`, whole and no property's name. The hub's `ends_in_word`. */
+function endsInWord(js: string, end: number, words: RegExp): boolean {
+  let at = end;
+  while (at > 0 && end - at < 10 && /[a-z]/.test(js[at - 1]!)) at--;
+  return words.test(js.slice(at, end)) && !inName(js[at - 1]) && js[backJs(js, at) - 1] !== ".";
+}
+
+/** What stands before a name that starts after `end`, the `*` of a generator (`function* pill`) left out. The hub's `before_star`. */
+const beforeStar = (js: string, end: number) => (js[end - 1] === "*" ? backJs(js, end - 1) : end);
+
+/** How far past a scheme is looked for what joins it, in bytes, as the hub counts. */
+const JOIN_MOST = 256;
+
+/** Where the spaces and comments from `from` end: null if they are still going at `most`, short of the script's own end. The hub's `past_gap`. */
+function pastGap(js: string, from: number, most: number): number | null {
+  const ended = most === js.length ? most : null;
+  let i = from;
+  for (;;) {
+    while (i < most && (isJsSpace(js[i]) || isWide(js[i]!))) i++;
+    if (i >= most) return ended;
+    const line = js.startsWith("//", i);
+    if (!line && !js.startsWith("/*", i)) return i;
+    const end = js.slice(i + 2, most).indexOf(line ? "\n" : "*/");
+    if (end < 0) return ended;
+    i += end + (line ? 2 : 4);
+  }
+}
+
+/** Whether the `pill` that ends at `end` is the global one: no part of a longer name, and no other object's. The hub's `global_pill`. */
+function globalPill(js: string, end: number): boolean {
+  const at = end - 4;
+  if (at < 0 || js.slice(at, end) !== "pill" || inName(js[at - 1])) return false;
+  const dot = backJs(js, at);
+  if (js[dot - 1] !== ".") return true;
+  const last = backJs(js, js[dot - 2] === "?" ? dot - 2 : dot - 1);
+  let j = last;
+  while (j > 0 && inName(js[j - 1])) j--;
+  return /^(?:window|globalThis|self)$/.test(js.slice(j, last)) && js[backJs(js, j) - 1] !== ".";
+}
+
+/**
+ * Whether a script has a `pill` of its own, so that `pill.open(` in it may be anything's: one it declares (`const pill`,
+ * `function pill`), sets (`pill = …`, `[pill] = …`, `for (pill of …)`) or takes (`(pill) => …`, `catch (pill)`). A `with (…)`
+ * may bring one too. One it only hands on (`draw(pill)`, `{ pill }`) is the SDK. The hub's `own_pill` answers the same.
+ */
+function ownPill(js: string): boolean {
+  if (!js.includes("pill")) return false;
+  const code = blankJs(js, false);
+  for (const { index: at } of code.matchAll(/with/g)) if (!inName(code[at - 1]) && code[backJs(code, at) - 1] !== "." && code[pastJs(code, at + 4)] === "(") return true;
+  /** Each opening bracket's closing one, and each place's innermost bracket: worked out once, and only where one is needed. */
+  let nest: ReturnType<typeof nestOf> | null = null;
+  /** The brackets looked at already: they made nothing of an earlier `pill`. */
+  const seen = new Set<number>();
+  const ats = [...code.matchAll(/pill/g)].map((m) => m.index!).filter((at) => !inName(code[at - 1]) && !inName(code[at + 4]));
+  for (const at of ats) {
+    const from = backJs(code, at);
+    // A property's name (`chip.pill`), but not what a spread takes (`...pill`).
+    if (code[from - 1] === "." && code[from - 2] !== ".") continue;
+    if (endsInWord(code, beforeStar(code, from), /^(?:let|const|var|function|class)$/)) return true;
+    const to = pastJs(code, at + 4);
+    if (/^(?:(?:\*\*|<<|>>>?|&&|\|\||\?\?|[-+*/%&|^])?=(?!=)|of(?![\w$]))/.test(code.slice(to, to + 5))) return true;
+    if (!/[,)\]}]/.test(code[to] ?? "")) continue;
+    nest ??= nestOf(code, ats);
+    let open = nest.round.get(at);
+    while (open !== undefined && !seen.has(open)) {
+      seen.add(open);
+      const close = nest.closes.get(open);
+      if (close === undefined) break;
+      const next = pastJs(code, close + 1);
+      if (code[open] === "(") {
+        // What a function takes, or a `catch`: never what an `if (…) {` asks.
+        if (code.startsWith("=>", next) || (code[next] === "{" && !endsInWord(code, backJs(code, open), /^(?:if|while|for|await|switch|with)$/))) return true;
+        break;
+      }
+      // Taken out of a list or an object.
+      if (/^(?:=(?![=>])|of(?![\w$]))/.test(code.slice(next, next + 3))) return true;
+      open = nest.round.get(open);
+    }
+  }
+  return false;
+}
+
+/** The brackets of `code` (strings and comments blanked): which closes which, and what is right round each of `ats` and each bracket. */
+function nestOf(code: string, ats: readonly number[]): { closes: Map<number, number>; round: Map<number, number> } {
+  const closes = new Map<number, number>();
+  const round = new Map<number, number>();
+  const stack: number[] = [];
+  let k = 0;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (i === ats[k]) {
+      if (stack.length) round.set(i, stack[stack.length - 1]!);
+      k++;
+    } else if (c === "(" || c === "[" || c === "{") {
+      if (stack.length) round.set(i, stack[stack.length - 1]!);
+      stack.push(i);
+    } else if ((c === ")" || c === "]" || c === "}") && stack.length) closes.set(stack.pop()!, i);
+  }
+  return { closes, round };
+}
+
+/**
+ * Whether the `open` at `at` reaches an address itself, as a bare `open(`, `window.open(` and `xhr.open(` do. `pill.open(`
+ * does not: it asks Pill to show something, a web page too. Nor does `function open(…)`, which only names one. `code`: the
+ * script with its comments blanked, which are no part of what is called; where that has blanked the `open` too (a `/*` in
+ * a regular expression), the script as written. The hub's `opens` answers the same.
+ */
+function opens(js: string, code: string, at: number, own: boolean): boolean {
+  const read = code[at] === " " ? js : code;
+  const end = backJs(read, at);
+  // Part of a longer name (`reopen(`) is another function's.
+  if (inName(js[at - 1]) || endsInWord(read, beforeStar(read, end), /^function$/)) return false;
+  // `pill?.open(` too.
+  return own || read[end - 1] !== "." || !globalPill(read, backJs(read, read[end - 2] === "?" ? end - 2 : end - 1));
+}
+
+/**
+ * Whether a script loads or calls the URL at `at`: one of {@link LOADS} stands just before it on its line, or an `open(`
+ * does ({@link opens}), or it is the first thing an `open(` is given, on whatever line. `own`: the Page has a `pill` of its
+ * own, so none is taken for Pill's. The hub's `loads` answers the same.
+ */
+function loads(js: string, code: string, at: number, own: boolean): boolean {
+  const said = before(js, at);
+  if (LOADS.test(said)) return true;
+  const from = at - said.length;
+  for (const m of said.matchAll(/open/gi)) {
+    const open = from + m.index!;
+    let next = pastGap(js, open + 4, at);
+    if (next !== null && js.startsWith("?.", next)) next = pastGap(js, next + 2, at);
+    if (next !== null && js[next] === "(" && opens(js, code, open, own)) return true;
+  }
+  // Its quote is no code where a comment holds it.
+  if (code[at - 1] === " ") return false;
+  let end = backJs(code, at - 1);
+  if (code[end - 1] !== "(") return false;
+  end = backJs(code, end - 1);
+  if (code.slice(Math.max(0, end - 2), end) === "?.") end = backJs(code, end - 2);
+  return end >= 4 && /^open$/i.test(code.slice(end - 4, end)) && opens(js, code, end - 4, own);
+}
+
+/**
+ * Whether a literal is a scheme and nothing after it, and nothing is joined to it (`url.protocol === "https:"`): it names no
+ * address. One whose spaces and comments go on past {@link JOIN_MOST} is taken for joined. The hub's `bare_scheme`.
+ */
+function bareScheme(js: string, l: { text: string; at: number }): boolean {
+  if (!/^\p{White_Space}*https?:\p{White_Space}*$/iu.test(l.text)) return false;
+  const from = l.at + l.text.length + 1;
+  if (from > js.length) return true;
+  // As many characters as bytes, unless one is past ASCII.
+  const ascii = !/[^\0-\x7f]/.test(js.slice(from, from + JOIN_MOST));
+  let most = ascii ? Math.min(from + JOIN_MOST, js.length) : from;
+  for (let left = JOIN_MOST; !ascii && most < js.length; ) {
+    const c = js.codePointAt(most)!;
+    left -= c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+    if (left < 0) break;
+    most += c < 0x10000 ? 1 : 2;
+  }
+  const next = pastGap(js, from, most);
+  if (next === null) return false;
+  const dot = js.startsWith("?.", next) ? 2 : js[next] === "." ? 1 : 0;
+  if (!dot) return js[next] !== "+";
+  const name = pastGap(js, next + dot, most);
+  return name !== null && !(js.startsWith("concat", name) && !inName(js[name + 6]));
+}
+
 /** Lints a Page's `index.html`. An empty list is a Page the kit accepts. */
 export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
   const kit = opts.kit ?? KIT_VERSION;
@@ -1187,11 +1425,25 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     if (done()) return result();
     const clean = blankComments(part.text);
     const where = (i: number) => (part.fixed ? part.at : part.at + i);
-    const fontAt = clean.search(/@font-face\b|@import\b/i);
-    if (fontAt >= 0) add("font", where(fontAt), clean.slice(fontAt, fontAt + 12));
-    for (const m of clean.matchAll(/url\(\s*["']?\s*\/\/[^)\s"']*/gi)) {
+    // Read with its escapes, as the browser reads it: `@\69mport` and `url(\68ttps://…)` are what they spell.
+    const plain = cssUnescape(clean);
+    const fontAt = plain.search(/@font-face/i);
+    if (fontAt >= 0) add("font", where(fontAt), "@font-face");
+    // A stylesheet from elsewhere, whatever it names: the hub's rule for it too.
+    for (const m of plain.matchAll(/@import/gi)) {
       if (full("external-url")) break;
-      add("external-url", where(m.index!), m[0]);
+      add("external-url", where(m.index!), plain.slice(m.index!, m.index! + 60));
+    }
+    for (const m of plain.matchAll(/url\(\s*["']*/gi)) {
+      if (full("external-url")) break;
+      const to = m.index! + m[0].length;
+      if (external(plain.slice(to, to + 200))) add("external-url", where(m.index!), plain.slice(m.index!, m.index! + 60));
+    }
+    // `image-set()` names its pictures in strings, no `url()` needed.
+    for (const m of plain.matchAll(/image-set\(([^)]{0,2048})/gi)) {
+      if (full("external-url")) break;
+      const far = Array.from(m[1]!.matchAll(/(["'])(.*?)(?:\1|$)/gs), (x) => x[2]!).find(external);
+      if (far !== undefined) add("external-url", where(m.index!), far);
     }
     tokens(clean, where);
     for (const d of declarations(clean)) {
@@ -1210,7 +1462,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (!full("position-fixed") && d.prop === "position" && /^fixed$/i.test(v)) add("position-fixed", at, said);
       if (!full("viewport-height") && /(?:^|[\s(,*+/-])100[dsl]?vh\b/i.test(v)) add("viewport-height", at, said);
       if (!full("emoji") && d.prop === "content" && EMOJI.test(decode(v))) add("emoji", at, said);
-      if (!full("raw-color") && (HEX.test(fallbacks) || COLOR_FN.test(fallbacks) || ((COLOR_PROPS.test(d.prop) || d.prop.startsWith("--")) && NAMED.test(fallbacks)))) add("raw-color", at, said);
+      if (!full("raw-color") && (HEX.test(fallbacks) || COLOR_FN.test(fallbacks) || ((COLOR_PROPS.test(d.prop) || d.prop.startsWith("--")) && (NAMED.test(fallbacks) || SYSTEM.test(fallbacks))))) add("raw-color", at, said);
     }
   }
 
@@ -1226,18 +1478,22 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (!(kit >= 3 ? KIT_ICON_NAMES : ICON_NAMES).includes(n)) add("icon", t.at, `<pill-icon name="${n}">`, n ? `No icon named "${n}".` : "Name the icon.");
     }
     if (t.name === "meta" && t.attrs.some((a) => a.name === "http-equiv" && a.value.trim().toLowerCase() === "refresh")) add("external-url", t.at, '<meta http-equiv="refresh">');
+    // A script or a stylesheet from elsewhere is refused by its own rule, as the hub's lint has it.
+    const elsewhere = (t.name === "script" && t.attrs.some((a) => /^(?:src|href|xlink:href)$/.test(a.name))) || (t.name === "link" && t.attrs.some((a) => a.name === "rel" && /(?:^|\s)stylesheet(?:\s|$)/i.test(a.value)));
     for (const a of t.attrs) {
       if (a.name.length > 2 && a.name.startsWith("on")) add("inline-handler", a.at, a.name);
       // The URL parser drops tabs and newlines, and leading spaces and controls: so does this.
       if (/^(?:javascript|vbscript):/i.test(a.value.replace(/[\u0000- ]+/g, ""))) add("inline-handler", a.at, `${a.name}="${a.raw}"`);
       if (t.name === "script" && (a.name === "src" || a.name === "href" || a.name === "xlink:href")) add("script-src", t.at, `<script ${a.name}>`);
       if (PAINT_ATTRS.has(a.name) && !PAINT_OK.test(a.value.trim())) add("raw-color", a.at, `${a.name}=${a.raw}`);
-      if (URL_ATTRS.has(a.name) && !/^\s*data:/i.test(a.value) && !/https?:\/\//i.test(a.raw) && /(?:^|[\s,])(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\//.test(a.value)) add("external-url", a.at, `${a.name}="${a.raw}"`);
+      if (URL_ATTRS.has(a.name) && !elsewhere && (SRCSETS.has(a.name) ? a.value.split(",") : [a.value]).some(external)) add("external-url", a.at, `${a.name}="${a.raw}"`);
       if (WORD_ATTRS.has(a.name) && EMOJI.test(a.value)) add("emoji", a.at, a.value.slice(0, 40));
       if (a.name !== "style") tokens(a.value, () => a.at);
     }
   }
 
+  // Scripts share one global scope: a `pill` of the Page's own in any of them may be what another calls.
+  const own = doc.scripts.some((s) => ownPill(s.text));
   for (const s of doc.scripts) {
     if (done()) return result();
     const scan = (rule: Rule, re: RegExp) => {
@@ -1253,18 +1509,17 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     scan("gradient", /(?:linear|radial|conic)-gradient\s*\(|create(?:Linear|Radial|Conic)Gradient\s*\(/g);
     scan("clipboard-api", CLIPBOARD_API);
     // The styles it writes use the kit's tokens too.
-    tokens(blankJs(s.text, true), (i) => s.at + i);
+    const code = blankJs(s.text, true);
+    tokens(code, (i) => s.at + i);
     for (const m of s.text.matchAll(LOCATION)) {
       if (full("external-url")) break;
       if (ownLocation(s.text, m.index!)) add("external-url", s.at + m.index!, m[0]);
     }
-  }
-
-  for (const m of html.matchAll(/\bhttps?:\/\/[^\s"'<>)]+/gi)) {
-    if (full("external-url")) break;
-    // An XML namespace names a vocabulary; nothing is fetched from it.
-    if (/^https?:\/\/www\.w3\.org\//i.test(m[0])) continue;
-    add("external-url", m.index!, m[0]);
+    // An address the script loads or calls. One it shows, copies or hands to `pill.open` is words, as is a scheme alone.
+    for (const l of literals(s.text)) {
+      if (full("external-url")) break;
+      if (external(l.text) && !bareScheme(s.text, l) && loads(s.text, code, l.at, own)) add("external-url", s.at + l.at, l.text);
+    }
   }
 
   for (const t of doc.texts) {

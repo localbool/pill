@@ -9,6 +9,7 @@
 //! sniffed one), not the name (reduced to one safe component), not the
 //! uploads folder's contents (no link is followed under it).
 
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,12 @@ const CONVERT_CPU_SECONDS: u64 = 30;
 const CONVERT_MEMORY: u64 = 4 << 30;
 /// The largest preview kept.
 const PREVIEW_MAX_BYTES: u64 = 64 << 20;
+/// How long ImageMagick gives itself (`-limit time`): past it, it ends as it
+/// does for a picture it cannot read.
+const MAGICK_SECONDS: u64 = 20;
+/// The room there must still be where a converter wrote, for its refusal to
+/// be the picture's and not a full disk's ([`has_room`]).
+const ROOM_TO_WRITE: usize = 16 << 20;
 
 #[derive(Debug, Clone)]
 pub struct IngestOptions<'a> {
@@ -548,12 +555,71 @@ pub fn make_preview(meta: &AttachmentMeta, uploads: &Path) -> Option<Derivative>
     make_preview_using(meta, uploads, &|_| None)
 }
 
-/// [`make_preview`], a converter this machine does not have where they are
-/// looked for (on PATH, where Homebrew and the system put them) found by
-/// `also`: the FFmpeg a hub installed itself.
+/// [`make_preview`], each converter this machine has (on PATH, where
+/// Homebrew and the system put them) followed by the one of that name
+/// `also` finds, the FFmpeg a hub installed itself: tried too where this
+/// machine's makes no preview (one before 7.1 reads a HEIC made of tiles as
+/// its first tile).
 pub fn make_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
-    let find = |name: &str| installed(name).or_else(|| also(name));
-    make_preview_with(meta, uploads, &find)
+    make_preview_using_cancel(meta, uploads, also, &Cancel::default())
+}
+
+/// [`make_preview_using`], ended early by `cancel`: the converter that runs
+/// is killed at once, none is tried after it, and nothing is kept.
+pub fn make_preview_using_cancel(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> Option<Derivative> {
+    make_preview_outcome_using_cancel(meta, uploads, also, cancel).made()
+}
+
+/// [`make_preview_using_cancel`], and where none was made, what is known of
+/// the picture by it ([`ImagePreview`]).
+pub fn make_preview_outcome_using_cancel(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> ImagePreview {
+    make_preview_of(meta, uploads, &|name| each_once([installed(name), also(name)]), cancel)
+}
+
+/// What asking for a picture's preview came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImagePreview {
+    /// Made, and stored as its `preview`.
+    Made(Derivative),
+    /// Every converter there was ran to its own end and none made a preview
+    /// that can be used, or it wants none: tried again with the same
+    /// converters, it would come to the same.
+    NotMade,
+    /// One ran out of time, could not be started or was killed, or what it
+    /// wrote could not be kept (a full disk, say): another try may make one,
+    /// whatever the others came to.
+    Transient,
+    /// No converter here that could be asked: nothing was tried, so nothing
+    /// is known of it (one installed later may make one).
+    NoConverter,
+    /// Whoever asked wanted it no longer ([`Cancel`]) before one was made:
+    /// nothing is known of it either.
+    Cancelled,
+}
+
+impl ImagePreview {
+    /// The preview, where one was made.
+    pub fn made(self) -> Option<Derivative> {
+        match self {
+            ImagePreview::Made(made) => Some(made),
+            _ => None,
+        }
+    }
+}
+
+/// Why the converters made no preview: as [`ImagePreview`] says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unmade {
+    Refused,
+    Transient,
+    NoConverter,
+}
+
+/// The programs found, in order, each path once.
+fn each_once(found: [Option<PathBuf>; 2]) -> Vec<PathBuf> {
+    let mut programs: Vec<PathBuf> = found.into_iter().flatten().collect();
+    programs.dedup();
+    programs
 }
 
 /// Whether a recording or a clip wants a smaller copy
@@ -651,6 +717,9 @@ pub fn make_media_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn
 /// Where a program is, by its name, if it is anywhere this looks.
 type Find<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
 
+/// Every place a program of a name is, the first to try first.
+type FindEach<'a> = &'a dyn Fn(&str) -> Vec<PathBuf>;
+
 /// [`make_media_preview_with`], by the first pair of an FFmpeg and an
 /// FFprobe that both run ([`media::answers`]) of those `finds` find, in
 /// order; all of it, finding one included, within `total`.
@@ -690,15 +759,41 @@ fn make_media_preview_of(meta: &AttachmentMeta, uploads: &Path, finds: &[Find<'_
     }
 }
 
+/// [`make_preview`], each converter the one `find` finds alone.
+#[cfg(test)]
 fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
-    let (longest, dims) = preview_wanted(meta)?;
-    let root = uploads_root(uploads).ok()?;
-    let incoming = root.join(INCOMING);
-    real_dir(&incoming).ok()?;
-    let work = private_dir(&incoming)?;
+    make_preview_of(meta, uploads, &|name| find(name).into_iter().collect(), &Cancel::default()).made()
+}
+
+/// [`make_preview`], the converters of each name those `find` finds, in
+/// order; ended early by `cancel`.
+fn make_preview_of(meta: &AttachmentMeta, uploads: &Path, find: FindEach<'_>, cancel: &Cancel) -> ImagePreview {
+    if cancel.cancelled() {
+        return ImagePreview::Cancelled;
+    }
+    let Some((longest, dims)) = preview_wanted(meta) else { return ImagePreview::NotMade };
+    let folders = || {
+        let root = uploads_root(uploads).ok()?;
+        let incoming = root.join(INCOMING);
+        real_dir(&incoming).ok()?;
+        Some((private_dir(&incoming)?, root))
+    };
+    let Some((work, root)) = folders() else { return ImagePreview::Transient };
     let out = work.join("preview.jpg");
-    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find, &Cancel::default());
-    let result = made.and_then(|()| store_preview(&out, meta, &root));
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find, cancel);
+    let result = match made {
+        // Asked first: one cut short says nothing of the picture.
+        _ if cancel.cancelled() => ImagePreview::Cancelled,
+        Ok(()) => match store_preview(&out, meta, &root) {
+            Ok(made) => ImagePreview::Made(made),
+            // Too large to keep, as it would be each time.
+            Err(IngestError::TooLarge { .. }) => ImagePreview::NotMade,
+            Err(_) => ImagePreview::Transient,
+        },
+        Err(Unmade::Refused) => ImagePreview::NotMade,
+        Err(Unmade::Transient) => ImagePreview::Transient,
+        Err(Unmade::NoConverter) => ImagePreview::NoConverter,
+    };
     // (What is in it may be a guest's: however deep, and by no link.)
     let _ = pill_platform::sealed_root::at::remove_tree(&work);
     result
@@ -731,7 +826,7 @@ fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> O
     real_dir(dir).ok()?;
     let work = private_dir(dir)?;
     let out = work.join("preview.jpg");
-    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find, cancel).and_then(|()| checked_jpeg(&out));
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, &|name| find(name).into_iter().collect(), cancel).ok().and_then(|()| checked_jpeg(&out));
     let stem = meta.name.rsplit_once('.').map_or(meta.name.as_str(), |(stem, _)| stem);
     let named = crate::sniff::safe_name(Some(&format!("{stem}-preview.jpg")), "image/jpeg");
     // Never the original's own name (one cut to its most, ending `.jpg`).
@@ -818,18 +913,22 @@ fn private_dir(parent: &Path) -> Option<PathBuf> {
 /// A converter's output, checked: a JPEG whose longest side is at most a
 /// preview's. Its size in pixels.
 fn checked_jpeg(out: &Path) -> Option<(u32, u32)> {
+    jpeg_dims(out).filter(|(w, h)| *w.max(h) <= PREVIEW_SIDE)
+}
+
+/// The size in pixels of a file whose bytes say it is a JPEG, however large.
+fn jpeg_dims(path: &Path) -> Option<(u32, u32)> {
     let mut head = Vec::new();
-    File::open(out).ok()?.take(HEAD as u64).read_to_end(&mut head).ok()?;
+    File::open(path).ok()?.take(HEAD as u64).read_to_end(&mut head).ok()?;
     if sniff(&head, None) != "image/jpeg" {
         return None;
     }
-    let (w, h) = image_dims(&head, "image/jpeg")?;
-    (w.max(h) <= PREVIEW_SIDE).then_some((w, h))
+    image_dims(&head, "image/jpeg")
 }
 
-fn store_preview(out: &Path, meta: &AttachmentMeta, root: &Path) -> Option<Derivative> {
+fn store_preview(out: &Path, meta: &AttachmentMeta, root: &Path) -> Result<Derivative, IngestError> {
     // Check what the converter made before keeping it.
-    checked_jpeg(out)?;
+    checked_jpeg(out).ok_or_else(|| IngestError::Io("what was made is not there to keep".into()))?;
     let stem = meta.name.rsplit_once('.').map_or(meta.name.as_str(), |(stem, _)| stem);
     let name = format!("{stem}-preview.jpg");
     let opts = IngestOptions {
@@ -841,8 +940,8 @@ fn store_preview(out: &Path, meta: &AttachmentMeta, root: &Path) -> Option<Deriv
         runs_at: meta.runs_at.clone(),
         allow_oversized_images: false,
     };
-    let stored = ingest_file(out, &opts).ok()?;
-    Some(Derivative { purpose: "preview".into(), mime: "image/jpeg".into(), sha256: stored.sha256, path: stored.path, size: stored.size })
+    let stored = ingest_file(out, &opts)?;
+    Ok(Derivative { purpose: "preview".into(), mime: "image/jpeg".into(), sha256: stored.sha256, path: stored.path, size: stored.size })
 }
 
 /// Where a program is installed: on PATH, or where Homebrew and the system
@@ -893,7 +992,7 @@ fn imagemagick(program: &Path, coder: &str, source: &Path, out: &Path) -> Comman
     output.push(out.as_os_str());
     // Held to its own limits before it reads anything, on two threads.
     c.env("MAGICK_THREAD_LIMIT", "2");
-    c.args(["-limit", "memory", "512MiB", "-limit", "map", "512MiB", "-limit", "area", "128MP", "-limit", "disk", "512MiB", "-limit", "time", "20"]);
+    c.args(["-limit", "memory", "512MiB", "-limit", "map", "512MiB", "-limit", "area", "128MP", "-limit", "disk", "512MiB", "-limit", "time", &MAGICK_SECONDS.to_string()]);
     c.arg(input).args(["-auto-orient", "-resize", &format!("{PREVIEW_SIDE}x{PREVIEW_SIDE}>"), "-quality", "85"]).arg(output);
     c
 }
@@ -903,17 +1002,34 @@ fn imagemagick(program: &Path, coder: &str, source: &Path, out: &Path) -> Comman
 /// alone ([`picture_demuxer`]), its first frame scaled down (never up) to a
 /// preview, written as one JPEG.
 fn ffmpeg(program: &Path, source: &Path, mime: &str, out: &Path) -> Command {
+    let scale = format!("scale='min({PREVIEW_SIDE},iw)':'min({PREVIEW_SIDE},ih)':force_original_aspect_ratio=decrease");
+    ffmpeg_jpeg(program, source, mime, out, Some(&scale))
+}
+
+/// [`ffmpeg`], its first frame at its full size: with no filter asked,
+/// FFmpeg from 7.1 on puts a HEIC made of tiles together itself. It does so
+/// by a filter graph of its own, and refuses one that also names a `-vf`.
+fn ffmpeg_full(program: &Path, source: &Path, mime: &str, out: &Path) -> Command {
+    ffmpeg_jpeg(program, source, mime, out, None)
+}
+
+fn ffmpeg_jpeg(program: &Path, source: &Path, mime: &str, out: &Path, filter: Option<&str>) -> Command {
     let mut c = Command::new(program);
     let mut input = std::ffi::OsString::from("file:");
     input.push(source.as_os_str());
     let mut output = std::ffi::OsString::from("file:");
     output.push(out.as_os_str());
-    let scale = format!("scale='min({PREVIEW_SIDE},iw)':'min({PREVIEW_SIDE},ih)':force_original_aspect_ratio=decrease");
     c.args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file"]);
     if let Some(format) = picture_demuxer(mime) {
         c.args(["-f", format]);
     }
-    c.arg("-i").arg(input).args(["-frames:v", "1", "-vf", &scale, "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
+    c.arg("-i").arg(input).args(["-frames:v", "1"]);
+    if let Some(filter) = filter {
+        c.args(["-vf", filter]);
+    }
+    // Eight bits in the full range, as a JPEG's are: the encoder refuses the
+    // limited range and the ten bits an iPhone's pictures may come in.
+    c.args(["-strict", "unofficial", "-pix_fmt", "yuvj420p", "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
     c
 }
 
@@ -934,14 +1050,15 @@ fn picture_demuxer(mime: &str) -> Option<&'static str> {
 }
 
 /// Converts `source` into a JPEG preview at `out` with the first converter
-/// that works, each found by `find`: macOS's `sips`, ImageMagick 7 then 6,
+/// that works, every one of each name `find` finds tried in turn: macOS's `sips`, ImageMagick 7 then 6,
 /// for HEIC/HEIF/AVIF `heif-convert` (which writes the full size, then
 /// scaled down by any of the others that reads a JPEG), then FFmpeg. What it
 /// writes must be a JPEG no larger than a preview on either side; what
 /// FFmpeg makes of a HEIC/HEIF/AVIF must also be the whole picture
 /// ([`whole_picture`]), so of one whose size (`dims`) is unknown it makes
-/// none. Ended early by `cancel`, none tried after it.
-fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> Option<()> {
+/// none. A HEIC/HEIF it does not scale as it reads it, it writes at its full
+/// size first ([`ffmpeg_full`]), then scales that. Ended early by `cancel`, none tried after it.
+fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: FindEach<'_>, cancel: &Cancel) -> Result<(), Unmade> {
     convert_within(source, mime, out, longest, dims, find, CONVERT_TOTAL, cancel)
 }
 
@@ -961,110 +1078,211 @@ fn whole_picture(got: (u32, u32), want: (u32, u32)) -> bool {
     long * 100 >= side * 98 && (long * want_short).abs_diff(want_long * short) * 50 <= want_long * short
 }
 
+/// When a converter tried now must be done, of the time there is until `by`:
+/// all of it for the last there is, else half of what is left, so one that
+/// hangs never takes the time of those after it.
+fn share_of(by: Instant, last: bool) -> Instant {
+    let now = Instant::now();
+    if last { by } else { now + by.saturating_duration_since(now) / 2 }
+}
+
 /// [`convert_with`], every converter it tries running within `total`
-/// together: each for at most [`CONVERT_FOR`] and what is left of it.
+/// together: each program for its share of what is left of it
+/// ([`share_of`]), however often it is run, and each run for at most
+/// [`CONVERT_FOR`]. Refused only where one ran to its own end and nothing
+/// else went wrong ([`Unmade`]).
 #[allow(clippy::too_many_arguments)]
-fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<()> {
+fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: FindEach<'_>, total: Duration, cancel: &Cancel) -> Result<(), Unmade> {
     let heif = is_heif(mime);
-    let by = Instant::now() + total;
-    let left = || by.saturating_duration_since(Instant::now()).min(CONVERT_FOR);
-    let run_left = |c: &mut Command| {
-        let limit = left();
-        !limit.is_zero() && run_held(c, limit, CONVERT_CPU_SECONDS, cancel)
+    let end = Instant::now() + total;
+    // Whether one ran to its own end and made nothing of use, and whether
+    // one came to nothing for a reason that is not the picture's.
+    let (refused, unsure) = (Cell::new(false), Cell::new(false));
+    // Whether what a converter that finished well made is of use.
+    let useful = |is: bool| {
+        if !is {
+            refused.set(true);
+        }
+        is
     };
-    let tried = |mut c: Command| {
+    let renamed = |from: &Path| {
+        let done = std::fs::rename(from, out).is_ok();
+        if !done {
+            unsure.set(true);
+        }
+        done
+    };
+    let run_by = |c: &mut Command, by: Instant| {
+        let limit = by.saturating_duration_since(Instant::now()).min(CONVERT_FOR);
+        let began = Instant::now();
+        let ran = run_held(c, limit, CONVERT_CPU_SECONDS, cancel);
+        match ran {
+            Ran::Well => {}
+            // It may be ImageMagick, out of the time it gives itself.
+            Ran::Badly if began.elapsed() < Duration::from_secs(MAGICK_SECONDS) => refused.set(true),
+            Ran::Badly | Ran::Unknown => unsure.set(true),
+        }
+        ran == Ran::Well
+    };
+    let tried = |mut c: Command, by: Instant| {
         let _ = std::fs::remove_file(out);
-        run_left(&mut c) && checked_jpeg(out).is_some()
+        run_by(&mut c, by) && useful(checked_jpeg(out).is_some())
     };
-    if let Some(sips) = find("sips") {
+    // Every program to try, in order, found first: how many come after one
+    // says how long it has.
+    let sips = find("sips");
+    let coder = coder(mime);
+    let magicks: Vec<(PathBuf, &str)> = coder.map_or_else(Vec::new, |coder| ["magick", "convert"].iter().flat_map(|name| find(name)).map(|program| (program, coder)).collect());
+    let heif_converts = if heif { find("heif-convert") } else { Vec::new() };
+    // FFmpeg reads a HEIC/HEIF/AVIF made of tiles whole only from 7.1 on:
+    // what it makes of one is kept only when it is the whole picture, and
+    // of one whose size is unknown it is never asked for.
+    let ffmpegs = if !heif || dims.is_some() { find("ffmpeg") } else { Vec::new() };
+    let mut after = sips.len() + magicks.len() + heif_converts.len() + ffmpegs.len();
+    let mut next_by = || {
+        after -= 1;
+        share_of(end, after == 0)
+    };
+    for sips in &sips {
         let mut c = Command::new(sips);
         c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85"]);
         if longest > PREVIEW_SIDE {
             c.args(["-Z", &PREVIEW_SIDE.to_string()]);
         }
         c.arg(source).arg("--out").arg(out);
-        if tried(c) {
-            return Some(());
+        if tried(c, next_by()) {
+            return Ok(());
         }
     }
-    if let Some(coder) = coder(mime) {
-        for name in ["magick", "convert"] {
-            if let Some(program) = find(name) {
-                if tried(imagemagick(&program, coder, source, out)) {
-                    return Some(());
+    for (program, coder) in &magicks {
+        if tried(imagemagick(program, coder, source, out), next_by()) {
+            return Ok(());
+        }
+    }
+    // A picture written at its full size first, beside `out`.
+    let full = out.with_file_name("full.jpg");
+    for hc in &heif_converts {
+        let by = next_by();
+        // Scaled down when larger than a preview.
+        let _ = std::fs::remove_file(&full);
+        let mut c = Command::new(hc);
+        c.args(["-q", "85"]).arg(source).arg(&full);
+        let done = run_by(&mut c, by)
+            && match jpeg_dims(&full) {
+                Some((w, h)) if w.max(h) <= PREVIEW_SIDE => renamed(&full),
+                Some(_) => {
+                    let mut scalers: Vec<Command> = ["magick", "convert"].iter().flat_map(|name| find(name)).map(|program| imagemagick(&program, "jpeg", &full, out)).collect();
+                    scalers.extend(find("ffmpeg").iter().map(|program| ffmpeg(program, &full, "image/jpeg", out)));
+                    scalers.extend(find("sips").iter().map(|sips| {
+                        let mut c = Command::new(sips);
+                        c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", &PREVIEW_SIDE.to_string()]).arg(&full).arg("--out").arg(out);
+                        c
+                    }));
+                    // With none to scale it, nothing is known of the picture.
+                    let most = scalers.len();
+                    scalers.into_iter().enumerate().any(|(n, scaler)| tried(scaler, share_of(by, n + 1 == most)))
                 }
-            }
+                None => useful(false),
+            };
+        let _ = std::fs::remove_file(&full);
+        if done {
+            return Ok(());
         }
     }
-    if heif {
-        if let Some(hc) = find("heif-convert") {
-            // Its full size, beside `out`, then scaled down when larger
-            // than a preview.
-            let full = out.with_file_name("full.jpg");
+    let whole = |made: &Path| !heif || dims.zip(jpeg_dims(made)).is_some_and(|(want, got)| whole_picture(got, want));
+    for program in &ffmpegs {
+        // One share for all this one is run for.
+        let by = next_by();
+        if tried(ffmpeg(program, source, mime, out), by) && useful(whole(out)) {
+            return Ok(());
+        }
+        // One that puts the tiles together refuses to scale them as it
+        // does: at its full size, then scaled down as any JPEG is.
+        if matches!(mime, "image/heic" | "image/heif") {
             let _ = std::fs::remove_file(&full);
-            let mut c = Command::new(hc);
-            c.args(["-q", "85"]).arg(source).arg(&full);
-            if run_left(&mut c) && full.is_file() {
-                let mut head = Vec::new();
-                let read = File::open(&full).and_then(|file| file.take(HEAD as u64).read_to_end(&mut head)).is_ok();
-                let dims = (read && sniff(&head, None) == "image/jpeg").then(|| image_dims(&head, "image/jpeg")).flatten();
-                let done = match dims {
-                    Some((w, h)) if w.max(h) <= PREVIEW_SIDE => std::fs::rename(&full, out).is_ok() && checked_jpeg(out).is_some(),
-                    Some(_) => {
-                        let mut scalers: Vec<Command> = ["magick", "convert"].iter().filter_map(|name| find(name)).map(|program| imagemagick(&program, "jpeg", &full, out)).collect();
-                        scalers.extend(find("ffmpeg").map(|program| ffmpeg(&program, &full, "image/jpeg", out)));
-                        if let Some(sips) = find("sips") {
-                            let mut c = Command::new(sips);
-                            c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", &PREVIEW_SIDE.to_string()]).arg(&full).arg("--out").arg(out);
-                            scalers.push(c);
-                        }
-                        scalers.into_iter().any(&tried)
-                    }
-                    None => false,
+            let done = run_by(&mut ffmpeg_full(program, source, mime, &full), by)
+                && useful(whole(&full))
+                && match checked_jpeg(&full) {
+                    Some(_) => renamed(&full),
+                    None => tried(ffmpeg(program, &full, "image/jpeg", out), by) && useful(whole(out)),
                 };
-                let _ = std::fs::remove_file(&full);
-                if done {
-                    return Some(());
-                }
-            }
             let _ = std::fs::remove_file(&full);
-        }
-    }
-    // FFmpeg reads a HEIC/HEIF/AVIF made of tiles whole only from 7.1 on:
-    // what it makes of one is kept only when it is the whole picture, and
-    // of one whose size is unknown it is never asked for.
-    if let Some(program) = find("ffmpeg").filter(|_| !heif || dims.is_some()) {
-        if tried(ffmpeg(&program, source, mime, out)) && (!heif || dims.zip(checked_jpeg(out)).is_some_and(|(want, got)| whole_picture(got, want))) {
-            return Some(());
+            if done {
+                return Ok(());
+            }
         }
     }
     let _ = std::fs::remove_file(out);
-    None
+    Err(match (unsure.get(), refused.get()) {
+        (true, _) => Unmade::Transient,
+        // A converter fails on a full disk as it does on a corrupt picture.
+        (false, true) if !cancel.cancelled() && !has_room(out) => Unmade::Transient,
+        (false, true) => Unmade::Refused,
+        (false, false) => Unmade::NoConverter,
+    })
+}
+
+/// Whether [`ROOM_TO_WRITE`] can still be written at `out`, where the
+/// converters wrote: nothing is left there.
+fn has_room(out: &Path) -> bool {
+    let block = vec![0x5A; 1 << 20];
+    let wrote = File::create(out).and_then(|mut file| (0..ROOM_TO_WRITE / block.len()).try_for_each(|_| file.write_all(&block)));
+    let _ = std::fs::remove_file(out);
+    wrote.is_ok()
+}
+
+/// How a program run for a file ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ran {
+    /// By itself, and well.
+    Well,
+    /// By itself, and not well: it refused the file, or crashed on it.
+    Badly,
+    /// Never started, killed (at its time, once cancelled, or by another),
+    /// or not known: it says nothing of the file.
+    Unknown,
+}
+
+impl Ran {
+    fn of(status: std::process::ExitStatus) -> Ran {
+        if status.success() {
+            return Ran::Well;
+        }
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+            // Its own crash; any other was sent to it (out of the machine's
+            // memory, or of its CPU time).
+            return if matches!(signal, libc::SIGSEGV | libc::SIGABRT | libc::SIGILL | libc::SIGFPE) { Ran::Badly } else { Ran::Unknown };
+        }
+        Ran::Badly
+    }
 }
 
 /// Runs `cmd` (never through a shell) with no input or output, its CPU time
 /// held to `cpu_seconds` (over all its threads), and kills it past `limit`
-/// or once cancelled; cancelled already, it is never started. Whether it
-/// finished well.
-fn run_held(cmd: &mut Command, limit: Duration, cpu_seconds: u64, cancel: &Cancel) -> bool {
-    if cancel.cancelled() {
-        return false;
+/// or once cancelled; cancelled already, or with no time at all, it is never
+/// started. How it ended.
+fn run_held(cmd: &mut Command, limit: Duration, cpu_seconds: u64, cancel: &Cancel) -> Ran {
+    if limit.is_zero() || cancel.cancelled() {
+        return Ran::Unknown;
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     hold(cmd, cpu_seconds);
-    let Ok(mut child) = cmd.spawn() else { return false };
+    let Ok(mut child) = cmd.spawn() else { return Ran::Unknown };
     finished(&mut child, limit, cancel)
 }
 
 /// Holds what `cmd` runs to `cpu_seconds` of CPU time, and on Linux the
 /// memory it may map: a file made to blow up its decoder ends it, not the
 /// machine. (Never the memory on macOS, where `sips` maps far more than it
-/// uses.)
+/// uses.) It leads a process group of its own, so whatever it starts (one
+/// that is a wrapper script) is ended with it ([`finished`]).
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn hold(cmd: &mut Command, cpu_seconds: u64) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
         // SAFETY: only `setrlimit` (a raw syscall on glibc and libSystem)
         // runs between fork and exec, and nothing is allocated.
         unsafe {
@@ -1091,22 +1309,63 @@ fn hold(cmd: &mut Command, cpu_seconds: u64) {
     }
 }
 
-/// Waits for `child` to end, killing it past `limit` or once cancelled.
-/// Whether it finished well.
-fn finished(child: &mut std::process::Child, limit: Duration, cancel: &Cancel) -> bool {
+/// Waits for `child` ([`hold`]) to end, killing it past `limit` or once
+/// cancelled, and with it, or once it has ended by itself, whatever it
+/// started and left running, which may hold its output open. How it ended.
+fn finished(child: &mut std::process::Child, limit: Duration, cancel: &Cancel) -> Ran {
     let start = Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if start.elapsed() < limit && !cancel.cancelled() => std::thread::sleep(Duration::from_millis(25)),
-            _ => {
+        match has_ended(child) {
+            Ok(false) if start.elapsed() < limit && !cancel.cancelled() => std::thread::sleep(Duration::from_millis(25)),
+            Ok(true) => {
+                kill_group(child);
+                return child.wait().map_or(Ran::Unknown, Ran::of);
+            }
+            ran_on => {
+                // Not known: it may be reaped already, its id another's.
+                if ran_on.is_ok() {
+                    kill_group(child);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return Ran::Unknown;
             }
         }
     }
 }
+
+/// Whether `child` has ended. It is not reaped yet: until it is, no other
+/// process, nor group of them, is given its id ([`kill_group`]).
+#[cfg(unix)]
+fn has_ended(child: &std::process::Child) -> io::Result<bool> {
+    // SAFETY: an all-zero `siginfo_t` is a valid one, and `waitid` writes
+    // nothing but it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } != 0 {
+        let err = io::Error::last_os_error();
+        return if err.kind() == io::ErrorKind::Interrupted { Ok(false) } else { Err(err) };
+    }
+    // Left all zero while it still runs.
+    Ok(info.si_signo != 0)
+}
+
+#[cfg(not(unix))]
+fn has_ended(child: &mut std::process::Child) -> io::Result<bool> {
+    child.try_wait().map(|ended| ended.is_some())
+}
+
+/// Kills every process of the group `child` leads ([`hold`]), itself
+/// included. Only before it is reaped: its group's id is its own till then.
+#[cfg(unix)]
+fn kill_group(child: &std::process::Child) {
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: only a signal is sent, to the group this child leads.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_child: &std::process::Child) {}
 
 #[cfg(test)]
 mod tests {
@@ -1225,7 +1484,7 @@ mod tests {
         let said = dir.join("limits.txt");
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(format!("echo \"$(ulimit -c) $(ulimit -t)\" > '{}'", said.display()));
-        assert!(run_held(&mut c, Duration::from_secs(10), CONVERT_CPU_SECONDS, &Cancel::default()));
+        assert_eq!(run_held(&mut c, Duration::from_secs(10), CONVERT_CPU_SECONDS, &Cancel::default()), Ran::Well);
         assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), format!("0 {CONVERT_CPU_SECONDS}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1238,7 +1497,7 @@ mod tests {
         let start = Instant::now();
         let mut c = Command::new("/bin/sleep");
         c.arg("10");
-        assert!(!run_held(&mut c, Duration::from_millis(200), CONVERT_CPU_SECONDS, &Cancel::default()));
+        assert_eq!(run_held(&mut c, Duration::from_millis(200), CONVERT_CPU_SECONDS, &Cancel::default()), Ran::Unknown);
         assert!(start.elapsed() < Duration::from_secs(5));
     }
 
@@ -1304,6 +1563,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
             None
+        }
+
+        /// `f`, and what its converters noted in `log`: tried again, a few
+        /// times, until that is `ran` ([`again`]).
+        fn until_ran<T>(log: &Path, ran: &str, mut f: impl FnMut() -> T) -> (T, String) {
+            let mut tries = 3;
+            loop {
+                let _ = std::fs::remove_file(log);
+                let done = f();
+                let runs = std::fs::read_to_string(log).unwrap_or_default();
+                tries -= 1;
+                if runs == ran || tries == 0 {
+                    return (done, runs);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
 
         fn dims_of(path: &Path) -> Option<(u32, u32)> {
@@ -1433,6 +1708,93 @@ mod tests {
             assert!(!asked.exists(), "ffmpeg was never run");
         }
 
+        /// A stand-in FFmpeg that writes `full` for a HEIC asked with no
+        /// filter, `scaled` for any other picture, and fails for a HEIC asked
+        /// with one, as FFmpeg from 7.1 on does for one made of tiles. Each
+        /// run's demuxer is noted in `log`.
+        fn ffmpeg_of_tiles(path: &Path, full: &Path, scaled: &Path, log: &Path) {
+            let body = format!(
+                "#!/bin/sh\nfor a; do\n  case \"$prev\" in -f) [ -n \"$as\" ] || as=$a;; -vf) vf=1;; esac\n  prev=$a\ndone\necho \"$as${{vf:+ scaled}}\" >> '{}'\nout=${{prev#file:}}\n[ \"$as\" = mov ] || exec cp '{}' \"$out\"\n[ -z \"$vf\" ] || exit 234\nexec cp '{}' \"$out\"\n",
+                log.display(),
+                scaled.display(),
+                full.display()
+            );
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// FFmpeg from 7.1 on puts the tiles together, and will not scale
+        /// them as it does: written at full size, then scaled; one within a
+        /// preview's size kept as written; a lone tile never kept.
+        #[test]
+        fn a_tiled_heic_ffmpeg_will_not_scale_is_written_whole_then_scaled() {
+            let dir = scratch("ffmpeg-tiles");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"an iphone heic").unwrap();
+            // Its size, what is written of it whole, what that is scaled to,
+            // the preview, and the runs it took.
+            let cases = [
+                ("screenshot", (1320, 2868), jpeg(1320, 2868), jpeg(921, 2000), Some((921, 2000)), "mov scaled\nmov\njpeg_pipe scaled\n"),
+                ("upright", (4032, 3024), jpeg(3024, 4032), jpeg(1500, 2000), Some((1500, 2000)), "mov scaled\nmov\njpeg_pipe scaled\n"),
+                ("small", (1200, 900), jpeg(1200, 900), jpeg(1, 1), Some((1200, 900)), "mov scaled\nmov\n"),
+                ("tile", (4032, 3024), jpeg(512, 512), jpeg(512, 512), None, "mov scaled\nmov\n"),
+                ("misscaled", (4032, 3024), jpeg(4032, 3024), jpeg(2000, 2000), None, "mov scaled\nmov\njpeg_pipe scaled\n"),
+            ];
+            for (name, dims, full, scaled, want, ran) in cases {
+                let (full_src, scaled_src, log) = (dir.join(format!("{name}-full.src")), dir.join(format!("{name}-scaled.src")), dir.join(format!("{name}.log")));
+                std::fs::write(&full_src, full).unwrap();
+                std::fs::write(&scaled_src, scaled).unwrap();
+                let program = dir.join(format!("ffmpeg-{name}"));
+                ffmpeg_of_tiles(&program, &full_src, &scaled_src, &log);
+                let meta = heic(&photo, Some(dims));
+                let out = dir.join(format!("out-{name}"));
+                let (made, runs) = until_ran(&log, ran, || preview_into_with(&meta, &out, &|n| (n == "ffmpeg").then(|| program.clone()), &Cancel::default()));
+                assert_eq!(runs, ran, "{name}");
+                assert_eq!(made.map(|(path, _)| dims_of(&path)), want.map(Some), "{name}");
+                assert_eq!(std::fs::read_dir(&out).unwrap().count(), usize::from(want.is_some()), "{name}: nothing of the work is left");
+            }
+        }
+
+        /// This machine's FFmpeg (one before 7.1) makes a tile, or nothing:
+        /// the hub's is tried after it, of the picture itself and of what
+        /// `heif-convert` wrote. The same program twice is run once.
+        #[test]
+        fn every_ffmpeg_found_is_tried_until_one_makes_the_whole_picture() {
+            let dir = scratch("each-ffmpeg");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"an iphone heic").unwrap();
+            for (name, bytes) in [("tile", jpeg(512, 512)), ("full", jpeg(4032, 3024)), ("small", jpeg(2000, 1500))] {
+                std::fs::write(dir.join(format!("{name}.src")), bytes).unwrap();
+            }
+            let log = dir.join("ran.log");
+            let hubs = dir.join("hubs-ffmpeg");
+            ffmpeg_of_tiles(&hubs, &dir.join("full.src"), &dir.join("small.src"), &log);
+            let tile = dir.join("own-ffmpeg-tile");
+            std::fs::write(&tile, format!("#!/bin/sh\necho own >> '{}'\nfor a; do last=$a; done\nexec cp '{}' \"${{last#file:}}\"\n", log.display(), dir.join("tile.src").display())).unwrap();
+            let fails = dir.join("own-ffmpeg-fails");
+            std::fs::write(&fails, format!("#!/bin/sh\necho own >> '{}'\nexit 1\n", log.display())).unwrap();
+            for program in [&tile, &fails] {
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let heif_convert = writer(&dir, "heif-convert", &dir.join("full.src"), "", None);
+            let meta = heic(&photo, Some((4032, 3024)));
+            for (name, own, by_libheif) in [("tile", &tile, false), ("fails", &fails, false), ("scaler", &fails, true)] {
+                let uploads = dir.join(format!("uploads-{name}"));
+                let find = |n: &str| match n {
+                    "ffmpeg" => each_once([Some(own.clone()), Some(hubs.clone())]),
+                    "heif-convert" if by_libheif => vec![heif_convert.clone()],
+                    _ => vec![],
+                };
+                // This machine's first, then the hub's, in one log.
+                let ran = if by_libheif { "own\njpeg_pipe scaled\n" } else { "own\nown\nmov scaled\nmov\njpeg_pipe scaled\n" };
+                let (made, runs) = until_ran(&log, ran, || make_preview_of(&meta, &uploads, &find, &Cancel::default()).made());
+                assert_eq!(runs, ran, "{name}");
+                assert_eq!(made.map(|made| dims_of(Path::new(&made.path))), Some(Some((2000, 1500))), "{name}");
+            }
+            assert_eq!(each_once([Some(hubs.clone()), Some(hubs.clone())]), std::slice::from_ref(&hubs));
+            assert_eq!(each_once([None, Some(hubs.clone())]), [hubs]);
+        }
+
         #[test]
         fn a_whole_picture_is_told_from_a_tile_or_a_thumbnail() {
             assert!(whole_picture((2000, 1500), (4032, 3024)));
@@ -1466,6 +1828,13 @@ mod tests {
             assert!(ff[..input].windows(2).any(|w| w == ["-protocol_whitelist", "file"]) && ff[..input].windows(2).any(|w| w == ["-f", "mov"]), "{ff:?}");
             assert!(ff.contains(&"scale='min(2000,iw)':'min(2000,ih)':force_original_aspect_ratio=decrease".to_owned()), "{ff:?}");
             assert!(ff.windows(2).any(|w| w == ["-frames:v", "1"]), "one frame: {ff:?}");
+            // Its full size: the same but for the scaling.
+            let full = args(&ffmpeg_full(Path::new("/usr/bin/ffmpeg"), src, "image/heic", out));
+            let scaling = ff.iter().position(|a| a == "-vf").unwrap();
+            assert_eq!(full, [&ff[..scaling], &ff[scaling + 2..]].concat());
+            for made in [&ff, &full] {
+                assert!(made.windows(4).any(|w| w == ["-strict", "unofficial", "-pix_fmt", "yuvj420p"]), "{made:?}");
+            }
         }
 
         #[test]
@@ -1497,15 +1866,60 @@ mod tests {
             std::fs::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
             std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
             // Every converter there is, each of which would take 5 s.
-            let find = |_: &str| Some(slow.clone());
+            let find = |_: &str| vec![slow.clone()];
             let began = Instant::now();
             let made = convert_within(&photo, "image/heic", &dir.join("out.jpg"), PREVIEW_SIDE + 1, None, &find, Duration::from_millis(400), &Cancel::default());
-            assert_eq!(made, None);
+            assert_eq!(made, Err(Unmade::Transient));
             assert!(began.elapsed() < Duration::from_secs(3), "the chain stopped at its budget, not 5 s a converter: {:?}", began.elapsed());
         }
 
+        /// A converter that hangs takes its share of the time and no more:
+        /// an FFmpeg on PATH that never ends leaves the hub's enough to make
+        /// the preview, of the picture itself and of what `heif-convert`
+        /// wrote; and the last there is has all that is left.
+        #[test]
+        fn one_that_hangs_leaves_the_next_the_time_to_make_it() {
+            let dir = scratch("hangs");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"an iphone heic").unwrap();
+            for (name, bytes) in [("full", jpeg(4032, 3024)), ("small", jpeg(2000, 1500))] {
+                std::fs::write(dir.join(format!("{name}.src")), bytes).unwrap();
+            }
+            let log = dir.join("ran.log");
+            let hubs = dir.join("hubs-ffmpeg");
+            ffmpeg_of_tiles(&hubs, &dir.join("full.src"), &dir.join("small.src"), &log);
+            let hung = dir.join("own-ffmpeg");
+            std::fs::write(&hung, format!("#!/bin/sh\necho own >> '{}'\nexec sleep 60\n", log.display())).unwrap();
+            std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let heif_convert = writer(&dir, "heif-convert", &dir.join("full.src"), "", None);
+            let total = Duration::from_secs(8);
+            for by_libheif in [false, true] {
+                let find = |n: &str| match n {
+                    "ffmpeg" => vec![hung.clone(), hubs.clone()],
+                    "heif-convert" if by_libheif => vec![heif_convert.clone()],
+                    _ => vec![],
+                };
+                let out = dir.join("out.jpg");
+                // Its share gone, the one that hangs is not run again.
+                let ran = if by_libheif { "own\njpeg_pipe scaled\n" } else { "own\nmov scaled\nmov\njpeg_pipe scaled\n" };
+                let ((made, took), runs) = until_ran(&log, ran, || {
+                    let began = Instant::now();
+                    (convert_within(&photo, "image/heic", &out, 4032, Some((4032, 3024)), &find, total, &Cancel::default()), began.elapsed())
+                });
+                assert_eq!(runs, ran, "libheif {by_libheif}");
+                assert_eq!((made, dims_of(&out)), (Ok(()), Some((2000, 1500))), "libheif {by_libheif}");
+                assert!(took < total, "libheif {by_libheif}: {took:?}");
+            }
+            let end = Instant::now() + Duration::from_secs(40);
+            assert_eq!(share_of(end, true), end);
+            let half = share_of(end, false).saturating_duration_since(Instant::now());
+            assert!(half <= Duration::from_secs(20) && half > Duration::from_secs(15), "{half:?}");
+            assert!(share_of(Instant::now(), false) <= Instant::now(), "nothing left: no time");
+        }
+
         /// Cancelled as a converter runs: it is killed, none after it is
-        /// tried, and nothing is put in place or left behind. Cancelled
+        /// tried, and nothing is put in place or left behind, into a folder
+        /// or an uploads folder alike. Cancelled
         /// before, none runs at all.
         #[test]
         fn a_pictures_preview_cancelled_ends_at_once_and_tries_no_other_converter() {
@@ -1533,10 +1947,105 @@ mod tests {
             });
             assert!(began.elapsed() < Duration::from_secs(25), "{:?}", began.elapsed());
             let ran_once = runs();
+            // Into an uploads folder: the same.
+            let uploads = dir.join("uploads-running");
+            let cancelled = Cancel::default();
+            let began = Instant::now();
+            std::thread::scope(|scope| {
+                let making = scope.spawn(|| make_preview_of(&meta, &uploads, &|name: &str| find(name).into_iter().collect(), &cancelled));
+                while runs() == ran_once {
+                    assert!(began.elapsed() < Duration::from_secs(20), "no converter ever ran");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                cancelled.cancel();
+                assert_eq!(making.join().unwrap(), ImagePreview::Cancelled);
+            });
+            assert!(began.elapsed() < Duration::from_secs(25), "{:?}", began.elapsed());
+            assert!(std::fs::read_dir(uploads.join(INCOMING)).unwrap().next().is_none(), "nothing is left behind");
+            assert_eq!(std::fs::read_dir(&uploads).unwrap().count(), 1, "nothing is kept");
+            let ran_twice = runs();
             assert!(std::fs::read_dir(&out).unwrap().next().is_none(), "nothing is left behind");
             assert_eq!(preview_into_with(&meta, &out, &find, &cancel), None);
             assert_eq!(preview_into_within(&meta, &out, MEDIA_TOTAL, &cancel), None);
-            assert_eq!((ran_once, runs()), (1, 1), "the one, and no other");
+            // Nor for one kept by its content, whatever is on this machine.
+            let uploads = dir.join("uploads");
+            assert_eq!(make_preview_using_cancel(&meta, &uploads, &find, &cancel), None);
+            assert_eq!(make_preview_outcome_using_cancel(&meta, &uploads, &find, &cancel), ImagePreview::Cancelled);
+            assert_eq!((ran_once, ran_twice, runs()), (1, 2, 2), "one each, and no other");
+        }
+
+        /// None made is the picture's own doing only where every converter
+        /// that was there ran to its own end: never where one ran out of
+        /// time, could not start or was killed, where what it wrote had
+        /// nowhere to go, nor with none to ask.
+        #[test]
+        fn a_preview_not_made_says_whether_another_try_may_make_it() {
+            let dir = scratch("why-unmade");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"heic").unwrap();
+            std::fs::write(dir.join("full.src"), jpeg(4032, 3024)).unwrap();
+            let program = |name: &str, body: &str| {
+                let path = dir.join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                path
+            };
+            let refuses = program("refuses", "exit 1");
+            let writes_none = program("writes-none", "exit 0");
+            let crashes = program("crashes", "kill -SEGV $$");
+            let killed = program("killed", "kill -KILL $$");
+            let hangs = program("hangs", "exec sleep 60");
+            let loses_its_folder = program("loses-its-folder", "for a; do last=$a; done\nrm -rf \"$(dirname \"${last#file:}\")\"\nexit 1");
+            let cannot_start = dir.join("cannot-start");
+            std::fs::write(&cannot_start, "#!/no/such/shell\n").unwrap();
+            std::fs::set_permissions(&cannot_start, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let full = writer(&dir, "heif-convert", &dir.join("full.src"), "", None);
+            let known = Some((4032, 3024));
+            // What each name finds, the picture's size, and what none made
+            // is put down to.
+            type Found<'a> = Vec<(&'a str, Vec<&'a PathBuf>)>;
+            type Case<'a> = (&'a str, Found<'a>, Option<(u32, u32)>, Unmade);
+            let cases: Vec<Case<'_>> = vec![
+                ("refused", vec![("magick", vec![&refuses]), ("ffmpeg", vec![&refuses, &writes_none])], known, Unmade::Refused),
+                ("crashed on it", vec![("ffmpeg", vec![&crashes])], known, Unmade::Refused),
+                ("out of time", vec![("ffmpeg", vec![&hangs])], known, Unmade::Transient),
+                ("one refused, one out of time", vec![("magick", vec![&hangs]), ("ffmpeg", vec![&refuses])], known, Unmade::Transient),
+                ("killed", vec![("magick", vec![&refuses]), ("ffmpeg", vec![&killed])], known, Unmade::Transient),
+                ("cannot start", vec![("magick", vec![&cannot_start]), ("ffmpeg", vec![&refuses])], known, Unmade::Transient),
+                ("nowhere to write", vec![("ffmpeg", vec![&loses_its_folder])], known, Unmade::Transient),
+                ("none here", vec![], known, Unmade::NoConverter),
+                ("none that is asked", vec![("ffmpeg", vec![&refuses])], None, Unmade::NoConverter),
+                ("none to scale it", vec![("heif-convert", vec![&full])], known, Unmade::NoConverter),
+            ];
+            for (what, found, dims, want) in cases {
+                let find = |name: &str| found.iter().filter(|(named, _)| *named == name).flat_map(|(_, programs)| programs.iter().map(|program| (*program).clone())).collect::<Vec<_>>();
+                let work = dir.join("work");
+                let mut made = Ok(());
+                // A script just written may be held open by another test's
+                // fork: it does not start then, and is asked again.
+                for _ in 0..50 {
+                    std::fs::create_dir_all(&work).unwrap();
+                    made = convert_within(&photo, "image/heic", &work.join("out.jpg"), 4032, dims, &find, Duration::from_millis(1_500), &Cancel::default());
+                    if made == Err(want) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(made, Err(want), "{what}");
+                assert!(std::fs::read_dir(&work).map_or(true, |mut left| left.next().is_none()), "{what}: nothing is left");
+            }
+
+            // Kept by its content, each is said as it is; with nowhere to
+            // work, nothing is known of it.
+            let meta = heic(&photo, known);
+            let none: FindEach<'_> = &|_| Vec::new();
+            assert_eq!(make_preview_of(&meta, &dir.join("uploads"), none, &Cancel::default()), ImagePreview::NoConverter);
+            assert_eq!(make_preview_of(&heic(&photo, Some((20_000, 20_000))), &dir.join("uploads"), none, &Cancel::default()), ImagePreview::NotMade, "it wants none");
+            std::fs::write(dir.join("a-file"), b"in the way").unwrap();
+            assert_eq!(make_preview_of(&meta, &dir.join("a-file"), &|_| vec![refuses.clone()], &Cancel::default()), ImagePreview::Transient);
+
+            let mut never = Command::new(dir.join("refuses"));
+            assert_eq!(run_held(&mut never, Duration::ZERO, CONVERT_CPU_SECONDS, &Cancel::default()), Ran::Unknown, "no time: never started");
         }
 
         #[test]

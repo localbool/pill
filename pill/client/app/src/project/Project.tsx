@@ -13,6 +13,7 @@ import type { JSX } from "@solidjs/web";
 import { OTHER_OUTCOME, go, phone } from "../route";
 import { isPopoutWindow } from "../shell/popoutDesktop";
 import { ScreenTrail } from "../shell/ScreenTrail";
+import { useTrail } from "../shell/useTrail";
 import { itemsPageNoOutcome, status, useOtherItemCount, usePage, useRow, useRows } from "../sync";
 import { Composer } from "../thread/Composer";
 import { dragProps } from "../attach/drag";
@@ -90,7 +91,10 @@ export function Project(props: { id: string }): JSX.Element {
   });
   const discuss = () => go({ project: props.id, screen: { kind: "new" } });
   const open = (id: string) => go({ project: props.id, screen: { kind: "outcome", id } });
-  const name = () => str(project()?.name);
+  const trail = useTrail();
+  // Under its project's own crumb this page is its Overview; with none drawn, the title is what names the project.
+  const crumbed = createMemo(() => trail.drawn().some((c) => c.to?.screen.kind === "none" && c.to.project === props.id));
+  const title = () => (crumbed() ? t("common.overview") : str(project()?.name));
   // In a pop-out as narrow as a phone its bar stands as a root's, Home's overview's beside it: its line only with something under it.
   const pop = isPopoutWindow();
   const [scrolled, setScrolled] = createSignal(false);
@@ -100,18 +104,18 @@ export function Project(props: { id: string }): JSX.Element {
         when={!phone()}
         fallback={
           <header class={{ pgh: true, wrh: true, "ho-bar": pop }} data-under={pop && scrolled() ? "1" : undefined}>
-            <ScreenTrail />
-            <h1 class="tt who" id="pj-t">
-              {name()}
+            <ScreenTrail trail={trail.drawn} />
+            <h1 class={{ tt: true, who: true, "u-trail-fixed": crumbed(), "pj-ov": crumbed() }} id="pj-t">
+              {title()}
             </h1>
             <SyncChromeStatus />
           </header>
         }
       >
         <div class="mh" data-trail-host>
-          <ScreenTrail />
-          <h1 class="tt" id="pj-t">
-            {name()}
+          <ScreenTrail trail={trail.drawn} />
+          <h1 class={{ tt: true, "u-trail-fixed": crumbed(), "pj-ov": crumbed() }} id="pj-t">
+            {title()}
           </h1>
           <SyncChromeStatus />
           <button type="button" class="btn pj-nd" onClick={discuss}>

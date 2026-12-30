@@ -547,7 +547,6 @@ export const thread = english("thread", {
   "menu.newWindow": "Open in new window",
   "menu.fork": "Fork thread",
   "menu.moveTo": "Move to",
-  "menu.terminal": "Terminal",
   "menu.unsnooze": "Unsnooze",
   "menu.snooze": "Snooze {when}",
   "menu.settle": "Settle",

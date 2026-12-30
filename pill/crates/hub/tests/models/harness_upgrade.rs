@@ -19,6 +19,7 @@ const CODEX: &str = include_str!("../../../../harnesses/codex.json");
 const ANTIGRAVITY: &str = include_str!("../../../../harnesses/antigravity.json");
 const MUSE: &str = include_str!("../../../../harnesses/muse.json");
 const OPENCODE: &str = include_str!("../../../../harnesses/opencode.json");
+const OPENCODE_CONFIG: &str = "file.{home}/xdg/config/opencode/opencode.json";
 const OPENCODE_1_SESSIONS: &str = include_str!("../../src/opencode_sessions_1x.json");
 const OPENCODE_1_RUN: &str = "curl -fsSL https://opencode.ai/install | bash";
 const OPENCODE_1_RUN_VERSION: &str = "curl -fsSL https://opencode.ai/install | bash -s -- --version {version}";
@@ -213,11 +214,16 @@ fn opencode_1_unsupported(why: &str) -> Value {
 
 /// OpenCode's defaults as they shipped before 2.3.1 was needed and before it
 /// was kept from reading Claude Code's `CLAUDE.md`: OpenCode 1 alone passed
-/// over, and no `OPENCODE_DISABLE_CLAUDE_CODE`.
+/// over, no `OPENCODE_DISABLE_CLAUDE_CODE`, and every provider it is signed
+/// in to on offer through the gateway.
 fn opencode_before_isolation(why: &str) -> Value {
     let mut file: Value = serde_json::from_str(OPENCODE).unwrap();
     assert!(file["env"].as_object_mut().unwrap().remove("OPENCODE_DISABLE_CLAUDE_CODE").is_some(), "today's isolates CLAUDE.md");
     file["setup"]["unsupported"] = opencode_1_unsupported(why);
+    // Nor were its runs through the gateway kept to the gateway's providers.
+    let mut config: Value = serde_json::from_str(file["files"][0]["body"].as_str().unwrap()).unwrap();
+    assert!(config.as_object_mut().unwrap().remove("enabled_providers").is_some(), "today's names the gateway's providers");
+    file["files"][0]["body"] = Value::String(format!("{config}\n"));
     file
 }
 
@@ -926,6 +932,8 @@ fn codex_and_opencode_rows_seeded_before_their_hardening_are_brought_up_to_it() 
         assert!(!codex[CONFIG].as_str().unwrap().contains("pets = false"), "{codex:?}");
         let opencode = settings_of(&mut client, "opencode");
         assert!(!opencode.contains_key("env.OPENCODE_DISABLE_CLAUDE_CODE"), "{opencode:?}");
+        assert!(!opencode[OPENCODE_CONFIG].as_str().unwrap().contains("enabled_providers"), "{opencode:?}");
+        let opencode_account = opencode["account"].clone();
         drop(client);
         hub.stop();
 
@@ -943,6 +951,9 @@ fn codex_and_opencode_rows_seeded_before_their_hardening_are_brought_up_to_it() 
         assert_eq!(opencode["env.OPENCODE_DISABLE_CLAUDE_CODE"].as_str(), Some("1"), "{opencode:?}");
         let setup: Value = serde_json::from_str(opencode["setup"].as_str().unwrap()).unwrap();
         assert_eq!(setup, shipped(OPENCODE)["setup"], "{setup}");
+        let config = |text: &Value| serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap();
+        assert_eq!(config(&opencode[OPENCODE_CONFIG]), config(&shipped(OPENCODE)["files"][0]["body"]));
+        assert_eq!(opencode["account"], opencode_account, "its account's config stays");
         assert_eq!(setup["unsupported"]["versions"], json!(["0.*", "1.*", "2.0.*", "2.1.*", "2.2.*", "2.3.0"]));
         drop(client);
         hub.stop();
@@ -956,7 +967,8 @@ fn codex_and_opencode_rows_seeded_before_their_hardening_are_brought_up_to_it() 
 /// What a member changed in those rows stays: a Codex config and account of
 /// their own (here, a pet turned back on), OpenCode's `CLAUDE.md` isolation
 /// turned off, and versions of their own passed over. Codex's remote feature
-/// gates alone are switched off where theirs says nothing of them.
+/// gates alone are switched off where theirs says nothing of them, and
+/// OpenCode's runs through the gateway are kept to the gateway's providers.
 #[test]
 fn a_members_own_codex_and_opencode_hardening_stays() {
     let scratch = Scratch::new("harness-upgrade-pets-mine");
@@ -992,5 +1004,37 @@ fn a_members_own_codex_and_opencode_hardening_stays() {
     let opencode = settings_of(&mut client, "opencode");
     assert_eq!(opencode["env.OPENCODE_DISABLE_CLAUDE_CODE"].as_str(), Some("0"), "their own word stays");
     assert_eq!(opencode["setup"].as_str(), Some(my_setup.as_str()), "their own versions passed over stay");
-    assert_eq!(opencode, opencode_before);
+    let config = |row: &serde_json::Map<String, Value>| serde_json::from_str::<Value>(row[OPENCODE_CONFIG].as_str().unwrap()).unwrap();
+    let mut wanted = config(&opencode_before);
+    wanted["enabled_providers"] = json!(["pill", "pill-google", "pill-openai", "pill-chat"]);
+    assert_eq!(config(&opencode), wanted, "the gateway's providers are named, and the rest of its config stays");
+    let mut others = opencode.clone();
+    others.insert(OPENCODE_CONFIG.to_owned(), opencode_before[OPENCODE_CONFIG].clone());
+    assert_eq!(others, opencode_before, "nothing else changes");
+}
+
+/// An OpenCode config its runs through the gateway cannot start on is refused
+/// as it is saved, with why, and the row stays as it was; one they can is
+/// saved, and told again under its id is answered from the first time.
+#[test]
+fn an_opencode_config_the_gateway_cannot_run_on_is_refused_as_it_is_saved() {
+    let scratch = Scratch::new("harness-set-opencode-json");
+    let folder = scratch.dir.join("defaults");
+    write_all(&folder, CODEX, ANTIGRAVITY, MUSE);
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESSES", folder.to_str().unwrap())]);
+    let mut client = hub.client();
+    let set = |id: &str, body: &str| json!({ "do": "command", "name": "harness.set", "id": id, "args": { "harness": "opencode", "settings": { OPENCODE_CONFIG: body } } });
+    let before = settings_of(&mut client, "opencode");
+    for (id, body) in [("oc-1", "// mine\n{}"), ("oc-2", "[]")] {
+        let refused = client.ask(set(id, body));
+        assert_ne!(refused["ok"], json!(true), "{refused}");
+        assert!(refused.to_string().contains("Pill's gateway"), "{refused}");
+        assert_eq!(settings_of(&mut client, "opencode"), before);
+    }
+    for replayed in [false, true] {
+        let saved = client.ask(set("oc-3", "{\"theme\":\"dark\"}"));
+        assert_eq!(saved["ok"], json!(true), "{saved}");
+        assert_eq!(saved["result"]["replayed"] == json!(true), replayed, "{saved}");
+        assert_eq!(settings_of(&mut client, "opencode")[OPENCODE_CONFIG], json!("{\"theme\":\"dark\"}"));
+    }
 }

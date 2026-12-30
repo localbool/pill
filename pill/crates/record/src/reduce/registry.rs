@@ -48,6 +48,28 @@ pub(crate) fn any_thread(conn: &Connection, id: &str) -> R<Option<Thread>> {
     })
 }
 
+/// A thread's row as it was kept, where it was removed after `since`; none
+/// for one still there, removed by then, or never there. A row removed is
+/// marked at the revision that removed it (`Ctx::remove`).
+pub(crate) fn removed_since(conn: &Connection, id: &str, since: Revision) -> R<Option<Thread>> {
+    let body: Option<String> = conn
+        .prepare_cached("SELECT body FROM r_thread WHERE id = ? AND gone = 1 AND rev > ?")?
+        .query_row(params![id, since.0 as i64], |row| row.get(0))
+        .optional()?;
+    Ok(match body {
+        Some(body) => Some(serde_json::from_str(&body)?),
+        None => None,
+    })
+}
+
+/// Whether an item there now is owed by a thread removed after `since`
+/// ([`removed_since`]), by the two rows' columns alone: neither is read.
+pub(crate) fn owner_removed_since(conn: &Connection, item: &str, since: Revision) -> R<bool> {
+    Ok(conn
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM r_item i CROSS JOIN r_thread t ON t.id = i.thread WHERE i.id = ? AND i.gone = 0 AND t.gone = 1 AND t.rev > ?)")?
+        .query_row(params![item, since.0 as i64], |row| row.get(0))?)
+}
+
 fn origin_kind(origin: &ThreadOrigin) -> &'static str {
     match origin {
         ThreadOrigin::Member { .. } => "member",

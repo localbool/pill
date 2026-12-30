@@ -161,7 +161,8 @@ err_code() { jq -r '.error.code // empty' 2>/dev/null <<<"$1" || true; }
 pack() { # dir
   local d="$1"
   local -a meta=(--no-xattrs)
-  if tar --version 2>/dev/null | grep -q bsdtar; then meta+=(--no-mac-metadata); fi
+  # Read whole, then matched: no early-closed pipe under pipefail.
+  if [[ "$(tar --version 2>/dev/null)" == *bsdtar* ]]; then meta+=(--no-mac-metadata); fi
   if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git -C "$d" ls-files -z -co --exclude-standard \
       | while IFS= read -r -d '' f; do

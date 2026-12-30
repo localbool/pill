@@ -172,7 +172,7 @@ export function keptOffDevice(name: string, args: unknown): boolean {
  * Settings' unlock while a Vault password is on) are held to the same.
  *
  * The Vault password's (VP-2): the password or the recovery key itself (`vault.password_*`, `vault.settings_unlock`,
- * `vault.unlock_for_ask`), and every command that may carry Settings' unlock (`settings_token`), a password in all but
+ * `vault.unlock_for_ask`, `vault.replace_secret_for_ask` with the new login beside it), and every command that may carry Settings' unlock (`settings_token`), a password in all but
  * name while it lasts. Kept off whether it carries one or not: replayed after a reload, each would act on a vault that
  * has locked since.
  */
@@ -199,6 +199,7 @@ export const ALWAYS_SECRET: readonly string[] = [
   "vault.settings_unlock",
   "vault.settings_lock",
   "vault.unlock_for_ask",
+  "vault.replace_secret_for_ask",
 ];
 
 /**

@@ -176,8 +176,8 @@ test("no English is left in the code where a person would read it", () => {
       .replace(new RegExp(String.raw`NSLocalizedString\(${LITERAL}(?:, value: ${LITERAL})?, comment: ${LITERAL}\)|@Parameter\(title: ${LITERAL}\)`, "g"), "");
     for (const re of shown[f.endsWith(".kt") ? ".kt" : ".swift"]) for (const m of src.matchAll(new RegExp(re, "g"))) bad.push(`${f}: ${m[0]}`);
   }
-  // Read by nobody: an HTTP status, and a project of the Debug build's preview.
-  const known = [/CleartextGuardClient\.kt: , "Forbidden",$/, /ShareTargetActivity\.kt: , "Mobile"\)$/];
+  // Read by nobody: an HTTP status.
+  const known = [/CleartextGuardClient\.kt: , "Forbidden",$/];
   assert.deepEqual(bad.filter((b) => !known.some((k) => k.test(b))), []);
 });
 

@@ -33,6 +33,12 @@ pub enum MessageFrom {
     },
 }
 
+/// The summary of what a thread sends itself (`thread_send`,
+/// `thread_send_attached`, `thread_steer` or a `continue_with`): its own
+/// words, never shown as the member's. A [`MessageFrom::System`] with it is
+/// not the hub's own words.
+pub const SELF_SENT: &str = "Sent by this thread";
+
 impl MessageFrom {
     /// Whether the hub sent it of itself to `thread`: a system message, or
     /// (from a hub, or to a node, from before `system_message`) one that

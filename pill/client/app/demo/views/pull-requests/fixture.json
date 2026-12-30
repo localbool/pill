@@ -1,0 +1,1493 @@
+{
+ "about": "Made up, all of it. Every time is told from `now`: demo/pull-requests.mjs moves them so `now` is when it is put in a demo hub.",
+ "now": 1798471320000,
+ "pull_requests": {
+  "at": 1798471320000,
+  "repos": [
+   {
+    "name": "acme/web",
+    "short": "web"
+   },
+   {
+    "name": "acme/native",
+    "short": "native"
+   },
+   {
+    "name": "acme/ledger",
+    "short": "ledger"
+   },
+   {
+    "name": "acme/infra",
+    "short": "infra"
+   }
+  ],
+  "people": {
+   "mlin": {
+    "name": "Maya Lin",
+    "bot": false,
+    "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAACLUlEQVR42sWUWUsbURiGv98iKKUYUKitCiburTHGFLSJZmJra1djxOVG41K3auK+m6SC2Ai9E5H+BW2F5tJLf4uvjoZxxsz5JkYOPDdnzjvPAyEJeXp+SoGagwkpIByXAjV3x6RA7u6YFMj9bUcK1PR1WwoIb0mBXF82rRIYTIwu/k6DYxYShDf4KIOJ3YM/F+cpHXioXOUtqMj1eZ2JMhBPnf01VlVwhQHfRo2f1jn4B2Kps9NM1dv2KWZMIcJrHHaTx+bVm888ecwUkvPjqpD2/h1OVQVjjhPhFSHh+QN+GGOOkxq6loWEo0kL4WiS40R4SYj1sNhJDR+WhAxHfvHDGHOc9Or9opC23g1+GGOOE+EFDon9I04VM6aQXnbOc/CF1v7/E/yBYIAZU4hwlMl1+yRz9eS6yrVR/bsIH2/Panz/0FjFQ1xZUlH924hVvMGVodm9NDhmIUF4TgpU1zErBYR/SIFqAzN8ytx9NkfH03JvXpEzDY54iCtLKoSnhVT6xopruwpKXmt7RjDADGOOk2qUaXNKm/oKSjzmybt5D14RaqnGP2WCzRHgJ7XgRXMzwpOZsNmzrN607QETOVW3T9yLza48pHrbVjL5Ef5u5IUr9PCqClT3JqiqbVyHvWUo38q3yRyoIDRWqMo3pqOoujNXVRUIjRXCz05H/jNPbsMQGitU6R3V8twZzG1VBVpdCOERLYUV/scIQ6sLkeNNWMuT0tbHCEOrC10CBpXXVkvf9e0AAAAASUVORK5CYII="
+   },
+   "dpark": {
+    "name": "Devon Park",
+    "bot": false,
+    "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAACKElEQVR42sWUXW/SYBiG71/jgSaaDJOZqHH0wCkbhcHYxqBYYLC5jY8yNnATxtYxvjw0AbfooSb6DzxyxiMP/E0+poqk3dqnjOVNrpO3793rShMClG5ZCFA6O0JAvFMSAuLtkhAQa2lCQOxUEwJWT4tCwGqzIARETwpuyb6pNs57Q+g4hgRRPc8n26ueffnw6+cPE/SQrlypsKLnmGR6lYvvX61VA7qiAd+GleMch0zXrvq/3a0whVg+2ubw7vN7+6oBzZhCLDe2HVnr7HGqBjTmOLHU2HKkPujwwzTmOLF0uOlIfdB2E25znIjUNx2p9V2EacxxIlJ76Uit33ITbnGcWKxtOJJqlvhhGnOcWHy9wWHw6ZxTpRlTiPDBOofkifbtwuEPhAY0YwoR3l9nktTt2n+qusa3IbSf5aPqxf7HM2uVHtKVKxVCrzJuUY+LB2+bQ+g4hgQL1YwQsFBZEwKClbQQENxL85HS4fsB6d7zx7ceTQ2hIz2kK1cqBHZTjvgKyoPI7B1perRnhQY0ozHHiUA5ZY83FXJMmvL0iqMWcjlpgycg8ZOj0Iv2Zsg76lV45DGrf9uyZCOHv6Reikf2Xqf6r+29yg+/9sLKjBq8ftWAVJcmMK8lTDzbit5282uyh1QktFYwX0yYmA4/nVTVgITWCuYKiokJfu7wo60VzOWVUZ4k5MlWDUhrCsGXj48y5Z+5iTBpTSH4crFR7s4+vIkwaU2h3xyTvS7x8ItDAAAAAElFTkSuQmCC"
+   },
+   "arivera": {
+    "name": "Alex Rivera",
+    "bot": false,
+    "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAIAAAADnC86AAACJUlEQVR42sWUzU4TYRiFzwW5kMQYU2Ng4R9iYqlCgf5AFZoWoaWIYqWUlgKdiqJQUQtjYjDUhTsVozdRd4aFSy/Ek0ycjDMw804p+ZJn88135nkym0ElqSsBleSuErA8saMElCcaSkBpvKEEht8qAUv33igBxbuvlcDwtl9qM/r79U8mPLYhwWLilRwtq3/b//Hn9y8bfMgrXyoUEnUhWnb3sPXTWTXgFQdyGwpjdQnVzI5L1WxzJhRiYWxLwsH+d/eqAWdCIZ6MbnqyNt2QVA04ljiRH33pyTvtozzMscSJfPyFJ7qfMMcSJx7HNjzRtaafcFPixHxswxO96idcbUqcmI8+96QyuS0Pcyxx4lH0mYQvHw4kVc6EQjyMrEsop+uHrZbXD6TFmVCIuchTIe5toyq3YW6kJqeU2vq899VZ5UNe+VLhwUjNL6XUZmN1z4THNiSYHdaUgNmhqhKQG1pTAmbCq3LivbmbF+NXz4cDZ26Y8MiHvPKlQja84kk6VAx1j/d09Vt7TjjgjGOJE9nBFXdi13M9XUH35P/5IF/x1CIzWHGhLxCTJ63wRXczpgeWj6Ptqtl2kTNcPpK+QPQk1X/t6HF+TN0pOYlcy5y8akDVkQncv71kI3kr33022KkwVRQ6KwwXbQQvJTpVNaDQWcFkqGijg59rfrSzgnRo0crwlanOVg2otYWQ6i9Y6b0QOY0wtbYQwwtWLp8bOI0wtbbQXwdisCfBEf/JAAAAAElFTkSuQmCC"
+   },
+   "sokafor": {
+    "name": "Sam Okafor",
+    "bot": false
+   },
+   "acme-updates": {
+    "name": "Acme Updates",
+    "bot": true
+   }
+  },
+  "prs": [
+   {
+    "repo": "acme/web",
+    "number": 203,
+    "title": "fix(sync): keep the draft when a tab closes before its first save",
+    "author": "dpark",
+    "branch": "sync/keep-draft",
+    "base": "main",
+    "head": "8a529452d236624339cfa7dc9174c30553542817",
+    "state": "open",
+    "at": 1798470240000,
+    "additions": 446,
+    "deletions": 6,
+    "files": 5,
+    "checks": {
+     "failed": 1,
+     "running": 1,
+     "queued": 1,
+     "passed": 2,
+     "cancelled": 0,
+     "skipped": 1
+    },
+    "review": "waiting",
+    "merge": "behind",
+    "url": "https://example.com/acme/web/pull/203"
+   },
+   {
+    "repo": "acme/infra",
+    "number": 41,
+    "title": "chore(ci): cache the browser download between runs",
+    "author": "arivera",
+    "branch": "ci/browser-cache",
+    "base": "main",
+    "head": "72b3c6d957c4f6f2dbf129c5b434f9590e0a1314",
+    "state": "open",
+    "at": 1798468200000,
+    "additions": 38,
+    "deletions": 6,
+    "files": 2,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 3,
+     "cancelled": 1,
+     "skipped": 0
+    },
+    "review": "none",
+    "merge": "conflict",
+    "url": "https://example.com/acme/infra/pull/41"
+   },
+   {
+    "repo": "acme/web",
+    "number": 198,
+    "title": "feat(css): keep authored declaration order in Props",
+    "author": "mlin",
+    "branch": "css/authored-order",
+    "base": "main",
+    "head": "42b901acac6521d5f4d8c147fd6e163c0862ee99",
+    "state": "open",
+    "at": 1798469820000,
+    "additions": 25,
+    "deletions": 2,
+    "files": 3,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 9,
+     "cancelled": 0,
+     "skipped": 2
+    },
+    "review": "none",
+    "merge": "clean",
+    "url": "https://example.com/acme/web/pull/198"
+   },
+   {
+    "repo": "acme/web",
+    "number": 199,
+    "title": "fix(render): keep visible descendants inside visibility:hidden subtrees, hidden slots, and any shadow roots that are attached after first paint",
+    "author": "mlin",
+    "branch": "render/visible-descendants",
+    "base": "main",
+    "head": "afb84dbf68c950ed67398626346aa42173711022",
+    "state": "open",
+    "at": 1798460520000,
+    "additions": 303,
+    "deletions": 43,
+    "files": 6,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 5,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "none",
+    "merge": "clean",
+    "url": "https://example.com/acme/web/pull/199"
+   },
+   {
+    "repo": "acme/ledger",
+    "number": 77,
+    "title": "feat(api): page exports past ten thousand rows",
+    "author": "arivera",
+    "branch": "api/paged-exports",
+    "base": "main",
+    "head": "51447df1df948ec0ca91dfb1d0ab1df30fb58176",
+    "state": "open",
+    "at": 1798413720000,
+    "additions": 207,
+    "deletions": 9,
+    "files": 4,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 4,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "approved",
+    "merge": "clean",
+    "url": "https://example.com/acme/ledger/pull/77"
+   },
+   {
+    "repo": "acme/infra",
+    "number": 44,
+    "title": "chore(deps): bump the build image to 24.8",
+    "author": "acme-updates",
+    "branch": "deps/build-image",
+    "base": "main",
+    "head": "b33d8c7d8a41446df2f4aaa33503303a4761b934",
+    "state": "open",
+    "at": 1798469280000,
+    "additions": 4,
+    "deletions": 4,
+    "files": 2,
+    "checks": {
+     "failed": 0,
+     "running": 2,
+     "queued": 1,
+     "passed": 1,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "none",
+    "merge": "clean",
+    "url": "https://example.com/acme/infra/pull/44"
+   },
+   {
+    "repo": "acme/native",
+    "number": 204,
+    "title": "feat(canvas): snap to guides while a frame is dragged",
+    "author": "sokafor",
+    "branch": "canvas/snap-guides",
+    "base": "main",
+    "head": "d9afbc267f3d07da5fa32d9599bae1f891e64629",
+    "state": "open",
+    "at": 1798464120000,
+    "additions": 412,
+    "deletions": 58,
+    "files": 7,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 6,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "waiting",
+    "merge": "clean",
+    "url": "https://example.com/acme/native/pull/204"
+   },
+   {
+    "repo": "acme/native",
+    "number": 195,
+    "title": "feat(native): add the design gate and stdio host foundation",
+    "author": "arivera",
+    "branch": "native/design-gate",
+    "base": "main",
+    "head": "773fd85c0d4fc5c848028219a3d04818ed558cc6",
+    "state": "draft",
+    "at": 1798420920000,
+    "additions": 1070,
+    "deletions": 10,
+    "files": 12,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 2,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "none",
+    "merge": "clean",
+    "url": "https://example.com/acme/native/pull/195"
+   },
+   {
+    "repo": "acme/native",
+    "number": 202,
+    "title": "fix(native): save text being typed when a tab closes or the app quits",
+    "author": "dpark",
+    "branch": "native/save-on-quit",
+    "base": "main",
+    "head": "6e85b10cf812eafa0b71517fb055a1e0532213ba",
+    "state": "merged",
+    "at": 1798470960000,
+    "additions": 128,
+    "deletions": 3,
+    "files": 3,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 6,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "approved",
+    "merge": "clean",
+    "url": "https://example.com/acme/native/pull/202"
+   },
+   {
+    "repo": "acme/native",
+    "number": 201,
+    "title": "feat(native): interact with frames directly on the canvas",
+    "author": "sokafor",
+    "branch": "native/direct-frames",
+    "base": "main",
+    "head": "bfa510c99a3d4fca7af05978bf48b804cdc9a836",
+    "state": "merged",
+    "at": 1798456920000,
+    "additions": 1593,
+    "deletions": 242,
+    "files": 21,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 6,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "approved",
+    "merge": "clean",
+    "url": "https://example.com/acme/native/pull/201"
+   },
+   {
+    "repo": "acme/ledger",
+    "number": 76,
+    "title": "fix(import): add plugin-only install for declarative configs",
+    "author": "mlin",
+    "branch": "import/plugin-only",
+    "base": "main",
+    "head": "3632004ce174bc4236f42c8edb8426717858c64b",
+    "state": "merged",
+    "at": 1798438920000,
+    "additions": 69,
+    "deletions": 7,
+    "files": 3,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 4,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "approved",
+    "merge": "clean",
+    "url": "https://example.com/acme/ledger/pull/76"
+   },
+   {
+    "repo": "acme/web",
+    "number": 197,
+    "title": "perf(canvas): hold one million nodes and speed up navigation",
+    "author": "sokafor",
+    "branch": "canvas/million-nodes",
+    "base": "main",
+    "head": "5cf357e4cb4b6537fc74b7a2de805987cd4cfece",
+    "state": "merged",
+    "at": 1798424520000,
+    "additions": 1464,
+    "deletions": 335,
+    "files": 18,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 5,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "approved",
+    "merge": "clean",
+    "url": "https://example.com/acme/web/pull/197"
+   },
+   {
+    "repo": "acme/web",
+    "number": 190,
+    "title": "revert(css): drop the pseudo-element shortcut",
+    "author": "mlin",
+    "branch": "css/drop-shortcut",
+    "base": "main",
+    "head": "53a488e27f5c22e9062a08dd728741b6b7b58d02",
+    "state": "closed",
+    "at": 1798363320000,
+    "additions": 12,
+    "deletions": 88,
+    "files": 2,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 5,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "none",
+    "merge": "clean",
+    "url": "https://example.com/acme/web/pull/190"
+   },
+   {
+    "repo": "acme/ledger",
+    "number": 75,
+    "title": "fix(import): find the binary when PATH misses it",
+    "author": "acme-updates",
+    "branch": "import/find-binary",
+    "base": "main",
+    "head": "8f796c4a27cd99bfed929c39cb071052f4958387",
+    "state": "merged",
+    "at": 1798298520000,
+    "additions": 13,
+    "deletions": 0,
+    "files": 1,
+    "checks": {
+     "failed": 0,
+     "running": 0,
+     "queued": 0,
+     "passed": 4,
+     "cancelled": 0,
+     "skipped": 0
+    },
+    "review": "none",
+    "merge": "clean",
+    "url": "https://example.com/acme/ledger/pull/75"
+   }
+  ]
+ },
+ "pull_request_details": {
+  "acme/web#203@8a529452d236624339cfa7dc9174c30553542817": {
+   "repo": "acme/web",
+   "number": 203,
+   "head": "8a529452d236624339cfa7dc9174c30553542817",
+   "body": "## What happened\n\nClosing a tab before the first autosave dropped what was typed. The draft is now written when the tab hides, and picked up again on reopen.\n\n## How\n\n- The debounce goes from 800 ms to 250 ms\n- What is held is written at once when the tab hides\n- Reopening looks for the last draft of the same tab\n\n## How to check\n\n1. Open a new tab and type a line\n2. Close it within a second\n3. Reopen it: the line is there\n\n- [x] Tests for a tab closed before its first save\n- [ ] The Windows capture, once it has run\n\n<!-- filled in by the template -->",
+   "checks": [
+    {
+     "name": "Test (ubuntu-22.04)",
+     "state": "failed",
+     "ms": 252000,
+     "url": "https://example.com/checks/19bef1a8"
+    },
+    {
+     "name": "Capture (macos-latest)",
+     "state": "running",
+     "ms": 74000,
+     "url": "https://example.com/checks/75d3ea3e"
+    },
+    {
+     "name": "Capture (windows-latest)",
+     "state": "queued",
+     "url": "https://example.com/checks/640c086f"
+    },
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 41000,
+     "url": "https://example.com/checks/fb5fb796"
+    },
+    {
+     "name": "Typecheck",
+     "state": "passed",
+     "ms": 66000,
+     "url": "https://example.com/checks/7ecb3b8d"
+    },
+    {
+     "name": "Web editor",
+     "state": "skipped",
+     "url": "https://example.com/checks/7e069503"
+    }
+   ],
+   "reviews": [
+    {
+     "author": "mlin",
+     "bot": false,
+     "state": "commented",
+     "body": "Does this also hold when the browser itself quits? A hidden tab gets the event, one killed does not.",
+     "at": 1798468920000
+    }
+   ],
+   "comments": [
+    {
+     "author": "acme-updates",
+     "bot": true,
+     "body": "Preview is up for this head. 3 pages changed, none past the size budget.",
+     "at": 1798467120000
+    },
+    {
+     "author": "dpark",
+     "bot": false,
+     "body": "The failing test is the old 800 ms one. I'll move it to the new debounce.",
+     "at": 1798470600000
+    }
+   ],
+   "commits": [
+    {
+     "sha": "3e9ce615fb971088d083defaa41e2a0a99220a70",
+     "title": "fix(sync): write the held draft when the tab hides",
+     "author": "dpark",
+     "at": 1798460520000
+    },
+    {
+     "sha": "8b18829cb32e9386f5f09cae2814490a7f29db0f",
+     "title": "test(sync): a tab closed before its first save",
+     "author": "dpark",
+     "at": 1798465920000
+    },
+    {
+     "sha": "8a529452d236624339cfa7dc9174c30553542817",
+     "title": "fix(sync): look for the last draft of the same tab",
+     "author": "dpark",
+     "at": 1798470240000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "packages/sync/src/drafts/autosave.ts",
+     "status": "modified",
+     "additions": 7,
+     "deletions": 2,
+     "patch": "@@ -41,12 +41,16 @@ export function watchDraft(tab: Tab)\n   const held = new Map<string, Draft>();\n-  const flush = debounce(() => save(held), 800);\n+  const flush = debounce(() => save(held), 250);\n   tab.on(\"input\", (d) => {\n     held.set(d.id, d);\n     flush();\n   });\n-  return () => flush.cancel();\n+  // A tab that hides may never come back: what is held goes now.\n+  tab.on(\"visibilitychange\", () => tab.hidden && flush.now());\n+  return () => {\n+    flush.now();\n+    flush.cancel();\n+  };\n }"
+    },
+    {
+     "path": "packages/sync/src/drafts/restore.ts",
+     "status": "modified",
+     "additions": 4,
+     "deletions": 1,
+     "patch": "@@ -12,6 +12,9 @@ export async function restore(id: string)\n   const kept = await store.get(id);\n-  if (!kept) return null;\n+  if (!kept) {\n+    const last = await store.last();\n+    return last?.tab === id ? last : null;\n+  }\n   return kept;"
+    },
+    {
+     "path": "packages/sync/test/drafts/tab-close.test.ts",
+     "status": "renamed",
+     "additions": 10,
+     "deletions": 2,
+     "patch": "@@ -1,9 +1,17 @@\n import { expect, test } from \"vitest\";\n-import { openTab } from \"./tabs\";\n+import { closeTab, openTab } from \"../helpers/tabs\";\n \n test(\"a draft is kept\", async () => {\n   const tab = await openTab();\n   await tab.type(\"Hello\");\n-  expect(await tab.draft()).toBe(\"Hello\");\n+  await closeTab(tab);\n+  expect(await restore(tab.id)).toMatchObject({ text: \"Hello\" });\n+});\n+\n+test(\"one typed before the first save is kept too\", async () => {\n+  const tab = await openTab({ autosave: false });\n+  await tab.type(\"Before the save\");\n+  await closeTab(tab);\n+  expect(await restore(tab.id)).toMatchObject({ text: \"Before the save\" });\n });",
+     "from": "packages/sync/test/tab-close.test.ts"
+    },
+    {
+     "path": "packages/sync/test/fixtures/long-session.json",
+     "status": "modified",
+     "additions": 425,
+     "deletions": 1,
+     "patch": "@@ -1,8 +1,436 @@\n {\n-  \"session\": \"short\",\n+  \"session\": \"long\",\n   \"tabs\": [\n+    {\n+      \"id\": \"tab-001\",\n+      \"words\": 49,\n+    },\n+    {\n+      \"id\": \"tab-002\",\n+      \"words\": 86,\n+    },\n+    {\n+      \"id\": \"tab-003\",\n+      \"words\": 123,\n+    },\n+    {\n+      \"id\": \"tab-004\",\n+      \"words\": 160,\n+    },\n+    {\n+      \"id\": \"tab-005\",\n+      \"words\": 197,\n+    },\n+    {\n+      \"id\": \"tab-006\",\n+      \"words\": 234,\n+    },\n+    {\n+      \"id\": \"tab-007\",\n+      \"words\": 271,\n+    },\n+    {\n+      \"id\": \"tab-008\",\n+      \"words\": 308,\n+    },\n+    {\n+      \"id\": \"tab-009\",\n+      \"words\": 345,\n+    },\n+    {\n+      \"id\": \"tab-010\",\n+      \"words\": 382,\n+    },\n+    {\n+      \"id\": \"tab-011\",\n+      \"words\": 419,\n+    },\n+    {\n+      \"id\": \"tab-012\",\n+      \"words\": 456,\n+    },\n+    {\n+      \"id\": \"tab-013\",\n+      \"words\": 493,\n+    },\n+    {\n+      \"id\": \"tab-014\",\n+      \"words\": 530,\n+    },\n+    {\n+      \"id\": \"tab-015\",\n+      \"words\": 567,\n+    },\n+    {\n+      \"id\": \"tab-016\",\n+      \"words\": 604,\n+    },\n+    {\n+      \"id\": \"tab-017\",\n+      \"words\": 641,\n+    },\n+    {\n+      \"id\": \"tab-018\",\n+      \"words\": 678,\n+    },\n+    {\n+      \"id\": \"tab-019\",\n+      \"words\": 715,\n+    },\n+    {\n+      \"id\": \"tab-020\",\n+      \"words\": 752,\n+    },\n+    {\n+      \"id\": \"tab-021\",\n+      \"words\": 789,\n+    },\n+    {\n+      \"id\": \"tab-022\",\n+      \"words\": 826,\n+    },\n+    {\n+      \"id\": \"tab-023\",\n+      \"words\": 863,\n+    },\n+    {\n+      \"id\": \"tab-024\",\n+      \"words\": 900,\n+    },\n+    {\n+      \"id\": \"tab-025\",\n+      \"words\": 37,\n+    },\n+    {\n+      \"id\": \"tab-026\",\n+      \"words\": 74,\n+    },\n+    {\n+      \"id\": \"tab-027\",\n+      \"words\": 111,\n+    },\n+    {\n+      \"id\": \"tab-028\",\n+      \"words\": 148,\n+    },\n+    {\n+      \"id\": \"tab-029\",\n+      \"words\": 185,\n+    },\n+    {\n+      \"id\": \"tab-030\",\n+      \"words\": 222,\n+    },\n+    {\n+      \"id\": \"tab-031\",\n+      \"words\": 259,\n+    },\n+    {\n+      \"id\": \"tab-032\",\n+      \"words\": 296,\n+    },\n+    {\n+      \"id\": \"tab-033\",\n+      \"words\": 333,\n+    },\n+    {\n+      \"id\": \"tab-034\",\n+      \"words\": 370,\n+    },\n+    {\n+      \"id\": \"tab-035\",\n+      \"words\": 407,\n+    },\n+    {\n+      \"id\": \"tab-036\",\n+      \"words\": 444,\n+    },\n+    {\n+      \"id\": \"tab-037\",\n+      \"words\": 481,\n+    },\n+    {\n+      \"id\": \"tab-038\",\n+      \"words\": 518,\n+    },\n+    {\n+      \"id\": \"tab-039\",\n+      \"words\": 555,\n+    },\n+    {\n+      \"id\": \"tab-040\",\n+      \"words\": 592,\n+    },\n+    {\n+      \"id\": \"tab-041\",\n+      \"words\": 629,\n+    },\n+    {\n+      \"id\": \"tab-042\",\n+      \"words\": 666,\n+    },\n+    {\n+      \"id\": \"tab-043\",\n+      \"words\": 703,\n+    },\n+    {\n+      \"id\": \"tab-044\",\n+      \"words\": 740,\n+    },\n+    {\n+      \"id\": \"tab-045\",\n+      \"words\": 777,\n+    },\n+    {\n+      \"id\": \"tab-046\",\n+      \"words\": 814,\n+    },\n+    {\n+      \"id\": \"tab-047\",\n+      \"words\": 851,\n+    },\n+    {\n+      \"id\": \"tab-048\",\n+      \"words\": 888,\n+    },\n+    {\n+      \"id\": \"tab-049\",\n+      \"words\": 25,\n+    },\n+    {\n+      \"id\": \"tab-050\",\n+      \"words\": 62,\n+    },\n+    {\n+      \"id\": \"tab-051\",\n+      \"words\": 99,\n+    },\n+    {\n+      \"id\": \"tab-052\",\n+      \"words\": 136,\n+    },\n+    {\n+      \"id\": \"tab-053\",\n+      \"words\": 173,\n+    },\n+    {\n+      \"id\": \"tab-054\",\n+      \"words\": 210,\n+    },\n+    {\n+      \"id\": \"tab-055\",\n+      \"words\": 247,\n+    },\n+    {\n+      \"id\": \"tab-056\",\n+      \"words\": 284,\n+    },\n+    {\n+      \"id\": \"tab-057\",\n+      \"words\": 321,\n+    },\n+    {\n+      \"id\": \"tab-058\",\n+      \"words\": 358,\n+    },\n+    {\n+      \"id\": \"tab-059\",\n+      \"words\": 395,\n+    },\n+    {\n+      \"id\": \"tab-060\",\n+      \"words\": 432,\n+    },\n+    {\n+      \"id\": \"tab-061\",\n+      \"words\": 469,\n+    },\n+    {\n+      \"id\": \"tab-062\",\n+      \"words\": 506,\n+    },\n+    {\n+      \"id\": \"tab-063\",\n+      \"words\": 543,\n+    },\n+    {\n+      \"id\": \"tab-064\",\n+      \"words\": 580,\n+    },\n+    {\n+      \"id\": \"tab-065\",\n+      \"words\": 617,\n+    },\n+    {\n+      \"id\": \"tab-066\",\n+      \"words\": 654,\n+    },\n+    {\n+      \"id\": \"tab-067\",\n+      \"words\": 691,\n+    },\n+    {\n+      \"id\": \"tab-068\",\n+      \"words\": 728,\n+    },\n+    {\n+      \"id\": \"tab-069\",\n+      \"words\": 765,\n+    },\n+    {\n+      \"id\": \"tab-070\",\n+      \"words\": 802,\n+    },\n+    {\n+      \"id\": \"tab-071\",\n+      \"words\": 839,\n+    },\n+    {\n+      \"id\": \"tab-072\",\n+      \"words\": 876,\n+    },\n+    {\n+      \"id\": \"tab-073\",\n+      \"words\": 13,\n+    },\n+    {\n+      \"id\": \"tab-074\",\n+      \"words\": 50,\n+    },\n+    {\n+      \"id\": \"tab-075\",\n+      \"words\": 87,\n+    },\n+    {\n+      \"id\": \"tab-076\",\n+      \"words\": 124,\n+    },\n+    {\n+      \"id\": \"tab-077\",\n+      \"words\": 161,\n+    },\n+    {\n+      \"id\": \"tab-078\",\n+      \"words\": 198,\n+    },\n+    {\n+      \"id\": \"tab-079\",\n+      \"words\": 235,\n+    },\n+    {\n+      \"id\": \"tab-080\",\n+      \"words\": 272,\n+    },\n+    {\n+      \"id\": \"tab-081\",\n+      \"words\": 309,\n+    },\n+    {\n+      \"id\": \"tab-082\",\n+      \"words\": 346,\n+    },\n+    {\n+      \"id\": \"tab-083\",\n+      \"words\": 383,\n+    },\n+    {\n+      \"id\": \"tab-084\",\n+      \"words\": 420,\n+    },\n+    {\n+      \"id\": \"tab-085\",\n+      \"words\": 457,\n+    },\n+    {\n+      \"id\": \"tab-086\",\n+      \"words\": 494,\n+    },\n+    {\n+      \"id\": \"tab-087\",\n+      \"words\": 531,\n+    },\n+    {\n+      \"id\": \"tab-088\",\n+      \"words\": 568,\n+    },\n+    {\n+      \"id\": \"tab-089\",\n+      \"words\": 605,\n+    },\n+    {\n+      \"id\": \"tab-090\",\n+      \"words\": 642,\n+    },\n+    {\n+      \"id\": \"tab-091\",\n+      \"words\": 679,\n+    },\n+    {\n+      \"id\": \"tab-092\",\n+      \"words\": 716,\n+    },\n+    {\n+      \"id\": \"tab-093\",\n+      \"words\": 753,\n+    },\n+    {\n+      \"id\": \"tab-094\",\n+      \"words\": 790,\n+    },\n+    {\n+      \"id\": \"tab-095\",\n+      \"words\": 827,\n+    },\n+    {\n+      \"id\": \"tab-096\",\n+      \"words\": 864,\n+    },\n+    {\n+      \"id\": \"tab-097\",\n+      \"words\": 901,\n+    },\n+    {\n+      \"id\": \"tab-098\",\n+      \"words\": 38,\n+    },\n+    {\n+      \"id\": \"tab-099\",\n+      \"words\": 75,\n+    },\n+    {\n+      \"id\": \"tab-100\",\n+      \"words\": 112,\n+    },\n+    {\n+      \"id\": \"tab-101\",\n+      \"words\": 149,\n+    },\n+    {\n+      \"id\": \"tab-102\",\n+      \"words\": 186,\n+    },\n+    {\n+      \"id\": \"tab-103\",\n+      \"words\": 223,\n+    },\n+    {\n+      \"id\": \"tab-104\",\n+      \"words\": 260,\n+    },\n+    {\n+      \"id\": \"tab-105\",\n+      \"words\": 297,\n+    },\n+    {\n+      \"id\": \"tab-106\",\n+      \"words\": 334,\n+    },\n   ],\n   \"version\": 2\n }"
+    },
+    {
+     "path": "docs/images/draft-restored.png",
+     "status": "added",
+     "additions": 0,
+     "deletions": 0
+    }
+   ],
+   "total": 5
+  },
+  "acme/infra#41@72b3c6d957c4f6f2dbf129c5b434f9590e0a1314": {
+   "repo": "acme/infra",
+   "number": 41,
+   "head": "72b3c6d957c4f6f2dbf129c5b434f9590e0a1314",
+   "body": "The browser is fetched anew on every run, about 40 s each. It is cached by its version now.",
+   "checks": [
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 22000,
+     "url": "https://example.com/checks/fb5fb796"
+    },
+    {
+     "name": "Build",
+     "state": "passed",
+     "ms": 61000,
+     "url": "https://example.com/checks/bbd80cf7"
+    },
+    {
+     "name": "Dry run",
+     "state": "passed",
+     "ms": 95000,
+     "url": "https://example.com/checks/485a3d15"
+    },
+    {
+     "name": "Deploy preview",
+     "state": "cancelled",
+     "url": "https://example.com/checks/8db65195"
+    }
+   ],
+   "reviews": [],
+   "comments": [],
+   "commits": [
+    {
+     "sha": "72b3c6d957c4f6f2dbf129c5b434f9590e0a1314",
+     "title": "chore(ci): cache the browser by its version",
+     "author": "arivera",
+     "at": 1798468200000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "ci/browser.yml",
+     "status": "modified",
+     "additions": 30,
+     "deletions": 5,
+     "patch": "@@ -10,7 +10,32 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n   return next;"
+    },
+    {
+     "path": "ci/shared/cache.sh",
+     "status": "modified",
+     "additions": 8,
+     "deletions": 1,
+     "patch": "@@ -10,3 +10,10 @@\n   const next = read(input);\n-  step1(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n   return next;"
+    }
+   ],
+   "total": 2
+  },
+  "acme/web#198@42b901acac6521d5f4d8c147fd6e163c0862ee99": {
+   "repo": "acme/web",
+   "number": 198,
+   "head": "42b901acac6521d5f4d8c147fd6e163c0862ee99",
+   "body": "Props sorted declarations by name, so what won looked arbitrary. They now come in the order they were written, the last of a name winning.\n\nThe key of each row is the declaration's own id, so one name twice no longer drops a row.",
+   "checks": [
+    {
+     "name": "Test (ubuntu-22.04)",
+     "state": "passed",
+     "ms": 231000,
+     "url": "https://example.com/checks/19bef1a8"
+    },
+    {
+     "name": "Test (macos-latest)",
+     "state": "passed",
+     "ms": 312000,
+     "url": "https://example.com/checks/5eec604a"
+    },
+    {
+     "name": "Test (windows-latest)",
+     "state": "passed",
+     "ms": 355000,
+     "url": "https://example.com/checks/95607ac0"
+    },
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 40000,
+     "url": "https://example.com/checks/fb5fb796"
+    },
+    {
+     "name": "Typecheck",
+     "state": "passed",
+     "ms": 64000,
+     "url": "https://example.com/checks/7ecb3b8d"
+    },
+    {
+     "name": "Capture (macos-latest)",
+     "state": "passed",
+     "ms": 128000,
+     "url": "https://example.com/checks/75d3ea3e"
+    },
+    {
+     "name": "Capture (windows-latest)",
+     "state": "passed",
+     "ms": 141000,
+     "url": "https://example.com/checks/640c086f"
+    },
+    {
+     "name": "Size",
+     "state": "passed",
+     "ms": 19000,
+     "url": "https://example.com/checks/b7152342"
+    },
+    {
+     "name": "Docs",
+     "state": "passed",
+     "ms": 27000,
+     "url": "https://example.com/checks/68a41942"
+    },
+    {
+     "name": "Web editor",
+     "state": "skipped",
+     "url": "https://example.com/checks/7e069503"
+    },
+    {
+     "name": "Release",
+     "state": "skipped",
+     "url": "https://example.com/checks/d41f56ce"
+    }
+   ],
+   "reviews": [
+    {
+     "author": "sokafor",
+     "bot": false,
+     "state": "commented",
+     "body": "Reads well. One name twice was the bug I kept hitting.",
+     "at": 1798464120000
+    }
+   ],
+   "comments": [],
+   "commits": [
+    {
+     "sha": "308c710dbb06943ea33d9c4286a2d01954bbee0c",
+     "title": "feat(css): authored order for declarations",
+     "author": "mlin",
+     "at": 1798453320000
+    },
+    {
+     "sha": "42b901acac6521d5f4d8c147fd6e163c0862ee99",
+     "title": "test(css): the last of a name wins",
+     "author": "mlin",
+     "at": 1798469820000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "packages/css/src/props/order.ts",
+     "status": "added",
+     "additions": 18,
+     "deletions": 0,
+     "patch": "@@ -0,0 +1,18 @@\n+import type { Declaration } from \"../types\";\n+\n+/** Declarations in the order they were written, the last of each name winning. */\n+export function authored(list: Declaration[]): Declaration[] {\n+  const last = new Map<string, number>();\n+  list.forEach((d, i) => last.set(d.name, i));\n+  return list.filter((d, i) => last.get(d.name) === i);\n+}\n+\n+export function shorthandFirst(a: Declaration, b: Declaration): number {\n+  if (a.shorthand === b.shorthand) return 0;\n+  return a.shorthand ? -1 : 1;\n+}\n+\n+export const isAuthored = (d: Declaration) =>\n+  d.origin === \"author\" && !d.inherited;\n+\n+export default authored;"
+    },
+    {
+     "path": "packages/css/src/props/panel.tsx",
+     "status": "modified",
+     "additions": 2,
+     "deletions": 2,
+     "patch": "@@ -22,9 +22,9 @@ export function PropsPanel({ node }: Props)\n   const rules = useRules(node);\n-  const shown = sortBy(rules.flatMap((r) => r.declarations), \"name\");\n+  const shown = authored(rules.flatMap((r) => r.declarations));\n \n   return (\n     <Section title=\"Props\">\n-      {shown.map((d) => <Row key={d.name} name={d.name} value={d.value} />)}\n+      {shown.map((d) => <Row key={d.id} name={d.name} value={d.value} />)}\n     </Section>\n   );"
+    },
+    {
+     "path": "packages/css/test/order.test.ts",
+     "status": "modified",
+     "additions": 5,
+     "deletions": 0,
+     "patch": "@@ -4,5 +4,11 @@ describe(\"order\")\n   test(\"empty\", () => {\n     expect(authored([])).toEqual([]);\n   });\n+\n+  test(\"the last of a name wins, in its place\", () => {\n+    const list = parse(\"color: red; margin: 0; color: blue\");\n+    expect(authored(list).map((d) => d.value)).toEqual([\"0\", \"blue\"]);\n+  });\n });"
+    }
+   ],
+   "total": 3
+  },
+  "acme/web#199@afb84dbf68c950ed67398626346aa42173711022": {
+   "repo": "acme/web",
+   "number": 199,
+   "head": "afb84dbf68c950ed67398626346aa42173711022",
+   "body": "A hidden subtree skipped every descendant, those that say visible among them.",
+   "checks": [
+    {
+     "name": "Test (ubuntu-22.04)",
+     "state": "passed",
+     "ms": 228000,
+     "url": "https://example.com/checks/19bef1a8"
+    },
+    {
+     "name": "Test (macos-latest)",
+     "state": "passed",
+     "ms": 305000,
+     "url": "https://example.com/checks/5eec604a"
+    },
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 39000,
+     "url": "https://example.com/checks/fb5fb796"
+    },
+    {
+     "name": "Typecheck",
+     "state": "passed",
+     "ms": 63000,
+     "url": "https://example.com/checks/7ecb3b8d"
+    },
+    {
+     "name": "Capture (macos-latest)",
+     "state": "passed",
+     "ms": 122000,
+     "url": "https://example.com/checks/75d3ea3e"
+    }
+   ],
+   "reviews": [],
+   "comments": [],
+   "commits": [
+    {
+     "sha": "afb84dbf68c950ed67398626346aa42173711022",
+     "title": "fix(render): walk into hidden subtrees",
+     "author": "mlin",
+     "at": 1798460520000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "packages/render/src/walk.ts",
+     "status": "modified",
+     "additions": 180,
+     "deletions": 40,
+     "patch": "@@ -10,42 +10,182 @@ walk(node)\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n-  step6(next);\n-  step7(next);\n-  step8(next);\n-  step9(next);\n-  step10(next);\n-  step11(next);\n-  step12(next);\n-  step13(next);\n-  step14(next);\n-  step15(next);\n-  step16(next);\n-  step17(next);\n-  step18(next);\n-  step19(next);\n-  step20(next);\n-  step21(next);\n-  step22(next);\n-  step23(next);\n-  step24(next);\n-  step25(next);\n-  step26(next);\n-  step27(next);\n-  step28(next);\n-  step29(next);\n-  step30(next);\n-  step31(next);\n-  step32(next);\n-  step33(next);\n-  step34(next);\n-  step35(next);\n-  step36(next);\n-  step37(next);\n-  step38(next);\n-  step39(next);\n-  step40(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n+  step124(next, options);\n+  step125(next, options);\n+  step126(next, options);\n+  step127(next, options);\n+  step128(next, options);\n+  step129(next, options);\n+  step130(next, options);\n+  step131(next, options);\n+  step132(next, options);\n+  step133(next, options);\n+  step134(next, options);\n+  step135(next, options);\n+  step136(next, options);\n+  step137(next, options);\n+  step138(next, options);\n+  step139(next, options);\n+  step140(next, options);\n+  step141(next, options);\n+  step142(next, options);\n+  step143(next, options);\n+  step144(next, options);\n+  step145(next, options);\n+  step146(next, options);\n+  step147(next, options);\n+  step148(next, options);\n+  step149(next, options);\n+  step150(next, options);\n+  step151(next, options);\n+  step152(next, options);\n+  step153(next, options);\n+  step154(next, options);\n+  step155(next, options);\n+  step156(next, options);\n+  step157(next, options);\n+  step158(next, options);\n+  step159(next, options);\n+  step160(next, options);\n+  step161(next, options);\n+  step162(next, options);\n+  step163(next, options);\n+  step164(next, options);\n+  step165(next, options);\n+  step166(next, options);\n+  step167(next, options);\n+  step168(next, options);\n+  step169(next, options);\n+  step170(next, options);\n+  step171(next, options);\n+  step172(next, options);\n+  step173(next, options);\n+  step174(next, options);\n+  step175(next, options);\n+  step176(next, options);\n+  step177(next, options);\n+  step178(next, options);\n+  step179(next, options);\n+  step180(next, options);\n   return next;"
+    },
+    {
+     "path": "packages/render/src/slots.ts",
+     "status": "modified",
+     "additions": 123,
+     "deletions": 3,
+     "patch": "@@ -10,5 +10,125 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n   return next;"
+    }
+   ],
+   "total": 2
+  },
+  "acme/ledger#77@51447df1df948ec0ca91dfb1d0ab1df30fb58176": {
+   "repo": "acme/ledger",
+   "number": 77,
+   "head": "51447df1df948ec0ca91dfb1d0ab1df30fb58176",
+   "body": "Exports stopped at ten thousand rows with no word of it. They page now, and say how many rows they hold.",
+   "checks": [
+    {
+     "name": "Unit",
+     "state": "passed",
+     "ms": 48000,
+     "url": "https://example.com/checks/f6b935ab"
+    },
+    {
+     "name": "Contract",
+     "state": "passed",
+     "ms": 71000,
+     "url": "https://example.com/checks/5a0ba3bb"
+    },
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 18000,
+     "url": "https://example.com/checks/fb5fb796"
+    },
+    {
+     "name": "Migrations",
+     "state": "passed",
+     "ms": 33000,
+     "url": "https://example.com/checks/dca984af"
+    }
+   ],
+   "reviews": [
+    {
+     "author": "mlin",
+     "bot": false,
+     "state": "approved",
+     "body": "Tried it on the 40,000 row account. All there.",
+     "at": 1798417320000
+    }
+   ],
+   "comments": [
+    {
+     "author": "arivera",
+     "bot": false,
+     "body": "The cursor is opaque on purpose: nothing should build one.",
+     "at": 1798410120000
+    }
+   ],
+   "commits": [
+    {
+     "sha": "51447df1df948ec0ca91dfb1d0ab1df30fb58176",
+     "title": "feat(api): page exports by cursor",
+     "author": "arivera",
+     "at": 1798406520000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "api/exports.go",
+     "status": "modified",
+     "additions": 140,
+     "deletions": 6,
+     "patch": "@@ -10,8 +10,142 @@ func (s *Server) Export\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n-  step6(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n+  step124(next, options);\n+  step125(next, options);\n+  step126(next, options);\n+  step127(next, options);\n+  step128(next, options);\n+  step129(next, options);\n+  step130(next, options);\n+  step131(next, options);\n+  step132(next, options);\n+  step133(next, options);\n+  step134(next, options);\n+  step135(next, options);\n+  step136(next, options);\n+  step137(next, options);\n+  step138(next, options);\n+  step139(next, options);\n+  step140(next, options);\n   return next;"
+    },
+    {
+     "path": "api/exports_test.go",
+     "status": "modified",
+     "additions": 67,
+     "deletions": 3,
+     "patch": "@@ -10,5 +10,69 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n   return next;"
+    }
+   ],
+   "total": 2
+  },
+  "acme/infra#44@b33d8c7d8a41446df2f4aaa33503303a4761b934": {
+   "repo": "acme/infra",
+   "number": 44,
+   "head": "b33d8c7d8a41446df2f4aaa33503303a4761b934",
+   "body": "",
+   "checks": [
+    {
+     "name": "Build (amd64)",
+     "state": "running",
+     "ms": 96000,
+     "url": "https://example.com/checks/fe6dc5a0"
+    },
+    {
+     "name": "Build (arm64)",
+     "state": "running",
+     "ms": 91000,
+     "url": "https://example.com/checks/e117b611"
+    },
+    {
+     "name": "Smoke",
+     "state": "queued",
+     "url": "https://example.com/checks/028f2cb6"
+    },
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 12000,
+     "url": "https://example.com/checks/fb5fb796"
+    }
+   ],
+   "reviews": [],
+   "comments": [],
+   "commits": [
+    {
+     "sha": "b33d8c7d8a41446df2f4aaa33503303a4761b934",
+     "title": "chore(deps): bump the build image to 24.8",
+     "author": "acme-updates",
+     "at": 1798469280000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "images/build/Dockerfile",
+     "status": "modified",
+     "additions": 2,
+     "deletions": 2,
+     "patch": "@@ -10,4 +10,4 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n+  step1(next, options);\n+  step2(next, options);\n   return next;"
+    },
+    {
+     "path": "images/build/versions.lock",
+     "status": "modified",
+     "additions": 2,
+     "deletions": 2,
+     "patch": "@@ -10,4 +10,4 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n+  step1(next, options);\n+  step2(next, options);\n   return next;"
+    }
+   ],
+   "total": 2
+  },
+  "acme/native#204@d9afbc267f3d07da5fa32d9599bae1f891e64629": {
+   "repo": "acme/native",
+   "number": 204,
+   "head": "d9afbc267f3d07da5fa32d9599bae1f891e64629",
+   "body": "A dragged frame snaps to the guides near it. Hold Alt to drag freely.",
+   "checks": [
+    {
+     "name": "Build (macos-latest)",
+     "state": "passed",
+     "ms": 402000,
+     "url": "https://example.com/checks/a09bc626"
+    },
+    {
+     "name": "Build (windows-latest)",
+     "state": "passed",
+     "ms": 466000,
+     "url": "https://example.com/checks/3976e4e7"
+    },
+    {
+     "name": "Unit",
+     "state": "passed",
+     "ms": 57000,
+     "url": "https://example.com/checks/f6b935ab"
+    },
+    {
+     "name": "Capture",
+     "state": "passed",
+     "ms": 133000,
+     "url": "https://example.com/checks/772a4bcb"
+    },
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 25000,
+     "url": "https://example.com/checks/fb5fb796"
+    },
+    {
+     "name": "Format",
+     "state": "passed",
+     "ms": 9000,
+     "url": "https://example.com/checks/041a5dec"
+    }
+   ],
+   "reviews": [],
+   "comments": [
+    {
+     "author": "sokafor",
+     "bot": false,
+     "body": "Snapping is 4 px at 100%, and follows the zoom.",
+     "at": 1798464120000
+    }
+   ],
+   "commits": [
+    {
+     "sha": "d9afbc267f3d07da5fa32d9599bae1f891e64629",
+     "title": "feat(canvas): snap to guides",
+     "author": "sokafor",
+     "at": 1798464120000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "src/canvas/snap.rs",
+     "status": "modified",
+     "additions": 380,
+     "deletions": 40,
+     "patch": "@@ -10,42 +10,382 @@ impl Snap\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n-  step6(next);\n-  step7(next);\n-  step8(next);\n-  step9(next);\n-  step10(next);\n-  step11(next);\n-  step12(next);\n-  step13(next);\n-  step14(next);\n-  step15(next);\n-  step16(next);\n-  step17(next);\n-  step18(next);\n-  step19(next);\n-  step20(next);\n-  step21(next);\n-  step22(next);\n-  step23(next);\n-  step24(next);\n-  step25(next);\n-  step26(next);\n-  step27(next);\n-  step28(next);\n-  step29(next);\n-  step30(next);\n-  step31(next);\n-  step32(next);\n-  step33(next);\n-  step34(next);\n-  step35(next);\n-  step36(next);\n-  step37(next);\n-  step38(next);\n-  step39(next);\n-  step40(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n+  step124(next, options);\n+  step125(next, options);\n+  step126(next, options);\n+  step127(next, options);\n+  step128(next, options);\n+  step129(next, options);\n+  step130(next, options);\n+  step131(next, options);\n+  step132(next, options);\n+  step133(next, options);\n+  step134(next, options);\n+  step135(next, options);\n+  step136(next, options);\n+  step137(next, options);\n+  step138(next, options);\n+  step139(next, options);\n+  step140(next, options);\n+  step141(next, options);\n+  step142(next, options);\n+  step143(next, options);\n+  step144(next, options);\n+  step145(next, options);\n+  step146(next, options);\n+  step147(next, options);\n+  step148(next, options);\n+  step149(next, options);\n+  step150(next, options);\n+  step151(next, options);\n+  step152(next, options);\n+  step153(next, options);\n+  step154(next, options);\n+  step155(next, options);\n+  step156(next, options);\n+  step157(next, options);\n+  step158(next, options);\n+  step159(next, options);\n+  step160(next, options);\n+  step161(next, options);\n+  step162(next, options);\n+  step163(next, options);\n+  step164(next, options);\n+  step165(next, options);\n+  step166(next, options);\n+  step167(next, options);\n+  step168(next, options);\n+  step169(next, options);\n+  step170(next, options);\n+  step171(next, options);\n+  step172(next, options);\n+  step173(next, options);\n+  step174(next, options);\n+  step175(next, options);\n+  step176(next, options);\n+  step177(next, options);\n+  step178(next, options);\n+  step179(next, options);\n+  step180(next, options);\n+  step181(next, options);\n+  step182(next, options);\n+  step183(next, options);\n+  step184(next, options);\n+  step185(next, options);\n+  step186(next, options);\n+  step187(next, options);\n+  step188(next, options);\n+  step189(next, options);\n+  step190(next, options);\n+  step191(next, options);\n+  step192(next, options);\n+  step193(next, options);\n+  step194(next, options);\n+  step195(next, options);\n+  step196(next, options);\n+  step197(next, options);\n+  step198(next, options);\n+  step199(next, options);\n+  step200(next, options);\n+  step201(next, options);\n+  step202(next, options);\n+  step203(next, options);\n+  step204(next, options);\n+  step205(next, options);\n+  step206(next, options);\n+  step207(next, options);\n+  step208(next, options);\n+  step209(next, options);\n+  step210(next, options);\n+  step211(next, options);\n+  step212(next, options);\n+  step213(next, options);\n+  step214(next, options);\n+  step215(next, options);\n+  step216(next, options);\n+  step217(next, options);\n+  step218(next, options);\n+  step219(next, options);\n+  step220(next, options);\n+  step221(next, options);\n+  step222(next, options);\n+  step223(next, options);\n+  step224(next, options);\n+  step225(next, options);\n+  step226(next, options);\n+  step227(next, options);\n+  step228(next, options);\n+  step229(next, options);\n+  step230(next, options);\n+  step231(next, options);\n+  step232(next, options);\n+  step233(next, options);\n+  step234(next, options);\n+  step235(next, options);\n+  step236(next, options);\n+  step237(next, options);\n+  step238(next, options);\n+  step239(next, options);\n+  step240(next, options);\n+  step241(next, options);\n+  step242(next, options);\n+  step243(next, options);\n+  step244(next, options);\n+  step245(next, options);\n+  step246(next, options);\n+  step247(next, options);\n+  step248(next, options);\n+  step249(next, options);\n+  step250(next, options);\n+  step251(next, options);\n+  step252(next, options);\n+  step253(next, options);\n+  step254(next, options);\n+  step255(next, options);\n+  step256(next, options);\n+  step257(next, options);\n+  step258(next, options);\n+  step259(next, options);\n+  step260(next, options);\n+  step261(next, options);\n+  step262(next, options);\n+  step263(next, options);\n+  step264(next, options);\n+  step265(next, options);\n+  step266(next, options);\n+  step267(next, options);\n+  step268(next, options);\n+  step269(next, options);\n+  step270(next, options);\n+  step271(next, options);\n+  step272(next, options);\n+  step273(next, options);\n+  step274(next, options);\n+  step275(next, options);\n+  step276(next, options);\n+  step277(next, options);\n+  step278(next, options);\n+  step279(next, options);\n+  step280(next, options);\n+  step281(next, options);\n+  step282(next, options);\n+  step283(next, options);\n+  step284(next, options);\n+  step285(next, options);\n+  step286(next, options);\n+  step287(next, options);\n+  step288(next, options);\n+  step289(next, options);\n+  step290(next, options);\n+  step291(next, options);\n+  step292(next, options);\n+  step293(next, options);\n+  step294(next, options);\n+  step295(next, options);\n+  step296(next, options);\n+  step297(next, options);\n+  step298(next, options);\n+  step299(next, options);\n+  step300(next, options);\n+  step301(next, options);\n+  step302(next, options);\n+  step303(next, options);\n+  step304(next, options);\n+  step305(next, options);\n+  step306(next, options);\n+  step307(next, options);\n+  step308(next, options);\n+  step309(next, options);\n+  step310(next, options);\n+  step311(next, options);\n+  step312(next, options);\n+  step313(next, options);\n+  step314(next, options);\n+  step315(next, options);\n+  step316(next, options);\n+  step317(next, options);\n+  step318(next, options);\n+  step319(next, options);\n+  step320(next, options);\n+  step321(next, options);\n+  step322(next, options);\n+  step323(next, options);\n+  step324(next, options);\n+  step325(next, options);\n+  step326(next, options);\n+  step327(next, options);\n+  step328(next, options);\n+  step329(next, options);\n+  step330(next, options);\n+  step331(next, options);\n+  step332(next, options);\n+  step333(next, options);\n+  step334(next, options);\n+  step335(next, options);\n+  step336(next, options);\n+  step337(next, options);\n+  step338(next, options);\n+  step339(next, options);\n+  step340(next, options);\n+  step341(next, options);\n+  step342(next, options);\n+  step343(next, options);\n+  step344(next, options);\n+  step345(next, options);\n+  step346(next, options);\n+  step347(next, options);\n+  step348(next, options);\n+  step349(next, options);\n+  step350(next, options);\n+  step351(next, options);\n+  step352(next, options);\n+  step353(next, options);\n+  step354(next, options);\n+  step355(next, options);\n+  step356(next, options);\n+  step357(next, options);\n+  step358(next, options);\n+  step359(next, options);\n+  step360(next, options);\n+  step361(next, options);\n+  step362(next, options);\n+  step363(next, options);\n+  step364(next, options);\n+  step365(next, options);\n+  step366(next, options);\n+  step367(next, options);\n+  step368(next, options);\n+  step369(next, options);\n+  step370(next, options);\n+  step371(next, options);\n+  step372(next, options);\n+  step373(next, options);\n+  step374(next, options);\n+  step375(next, options);\n+  step376(next, options);\n+  step377(next, options);\n+  step378(next, options);\n+  step379(next, options);\n+  step380(next, options);\n   return next;"
+    },
+    {
+     "path": "src/canvas/drag.rs",
+     "status": "modified",
+     "additions": 32,
+     "deletions": 18,
+     "patch": "@@ -10,20 +10,34 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n-  step6(next);\n-  step7(next);\n-  step8(next);\n-  step9(next);\n-  step10(next);\n-  step11(next);\n-  step12(next);\n-  step13(next);\n-  step14(next);\n-  step15(next);\n-  step16(next);\n-  step17(next);\n-  step18(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n   return next;"
+    }
+   ],
+   "total": 2
+  },
+  "acme/native#195@773fd85c0d4fc5c848028219a3d04818ed558cc6": {
+   "repo": "acme/native",
+   "number": 195,
+   "head": "773fd85c0d4fc5c848028219a3d04818ed558cc6",
+   "body": "The gate and the host it talks to over stdio. No screens yet.",
+   "checks": [],
+   "reviews": [],
+   "comments": [],
+   "commits": [
+    {
+     "sha": "773fd85c0d4fc5c848028219a3d04818ed558cc6",
+     "title": "feat(native): the stdio host",
+     "author": "arivera",
+     "at": 1798420920000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "src/host/stdio.rs",
+     "status": "modified",
+     "additions": 390,
+     "deletions": 4,
+     "patch": "@@ -10,6 +10,392 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n+  step124(next, options);\n+  step125(next, options);\n+  step126(next, options);\n+  step127(next, options);\n+  step128(next, options);\n+  step129(next, options);\n+  step130(next, options);\n+  step131(next, options);\n+  step132(next, options);\n+  step133(next, options);\n+  step134(next, options);\n+  step135(next, options);\n+  step136(next, options);\n+  step137(next, options);\n+  step138(next, options);\n+  step139(next, options);\n+  step140(next, options);\n+  step141(next, options);\n+  step142(next, options);\n+  step143(next, options);\n+  step144(next, options);\n+  step145(next, options);\n+  step146(next, options);\n+  step147(next, options);\n+  step148(next, options);\n+  step149(next, options);\n+  step150(next, options);\n+  step151(next, options);\n+  step152(next, options);\n+  step153(next, options);\n+  step154(next, options);\n+  step155(next, options);\n+  step156(next, options);\n+  step157(next, options);\n+  step158(next, options);\n+  step159(next, options);\n+  step160(next, options);\n+  step161(next, options);\n+  step162(next, options);\n+  step163(next, options);\n+  step164(next, options);\n+  step165(next, options);\n+  step166(next, options);\n+  step167(next, options);\n+  step168(next, options);\n+  step169(next, options);\n+  step170(next, options);\n+  step171(next, options);\n+  step172(next, options);\n+  step173(next, options);\n+  step174(next, options);\n+  step175(next, options);\n+  step176(next, options);\n+  step177(next, options);\n+  step178(next, options);\n+  step179(next, options);\n+  step180(next, options);\n+  step181(next, options);\n+  step182(next, options);\n+  step183(next, options);\n+  step184(next, options);\n+  step185(next, options);\n+  step186(next, options);\n+  step187(next, options);\n+  step188(next, options);\n+  step189(next, options);\n+  step190(next, options);\n+  step191(next, options);\n+  step192(next, options);\n+  step193(next, options);\n+  step194(next, options);\n+  step195(next, options);\n+  step196(next, options);\n+  step197(next, options);\n+  step198(next, options);\n+  step199(next, options);\n+  step200(next, options);\n+  step201(next, options);\n+  step202(next, options);\n+  step203(next, options);\n+  step204(next, options);\n+  step205(next, options);\n+  step206(next, options);\n+  step207(next, options);\n+  step208(next, options);\n+  step209(next, options);\n+  step210(next, options);\n+  step211(next, options);\n+  step212(next, options);\n+  step213(next, options);\n+  step214(next, options);\n+  step215(next, options);\n+  step216(next, options);\n+  step217(next, options);\n+  step218(next, options);\n+  step219(next, options);\n+  step220(next, options);\n+  step221(next, options);\n+  step222(next, options);\n+  step223(next, options);\n+  step224(next, options);\n+  step225(next, options);\n+  step226(next, options);\n+  step227(next, options);\n+  step228(next, options);\n+  step229(next, options);\n+  step230(next, options);\n+  step231(next, options);\n+  step232(next, options);\n+  step233(next, options);\n+  step234(next, options);\n+  step235(next, options);\n+  step236(next, options);\n+  step237(next, options);\n+  step238(next, options);\n+  step239(next, options);\n+  step240(next, options);\n+  step241(next, options);\n+  step242(next, options);\n+  step243(next, options);\n+  step244(next, options);\n+  step245(next, options);\n+  step246(next, options);\n+  step247(next, options);\n+  step248(next, options);\n+  step249(next, options);\n+  step250(next, options);\n+  step251(next, options);\n+  step252(next, options);\n+  step253(next, options);\n+  step254(next, options);\n+  step255(next, options);\n+  step256(next, options);\n+  step257(next, options);\n+  step258(next, options);\n+  step259(next, options);\n+  step260(next, options);\n+  step261(next, options);\n+  step262(next, options);\n+  step263(next, options);\n+  step264(next, options);\n+  step265(next, options);\n+  step266(next, options);\n+  step267(next, options);\n+  step268(next, options);\n+  step269(next, options);\n+  step270(next, options);\n+  step271(next, options);\n+  step272(next, options);\n+  step273(next, options);\n+  step274(next, options);\n+  step275(next, options);\n+  step276(next, options);\n+  step277(next, options);\n+  step278(next, options);\n+  step279(next, options);\n+  step280(next, options);\n+  step281(next, options);\n+  step282(next, options);\n+  step283(next, options);\n+  step284(next, options);\n+  step285(next, options);\n+  step286(next, options);\n+  step287(next, options);\n+  step288(next, options);\n+  step289(next, options);\n+  step290(next, options);\n+  step291(next, options);\n+  step292(next, options);\n+  step293(next, options);\n+  step294(next, options);\n+  step295(next, options);\n+  step296(next, options);\n+  step297(next, options);\n+  step298(next, options);\n+  step299(next, options);\n+  step300(next, options);\n+  step301(next, options);\n+  step302(next, options);\n+  step303(next, options);\n+  step304(next, options);\n+  step305(next, options);\n+  step306(next, options);\n+  step307(next, options);\n+  step308(next, options);\n+  step309(next, options);\n+  step310(next, options);\n+  step311(next, options);\n+  step312(next, options);\n+  step313(next, options);\n+  step314(next, options);\n+  step315(next, options);\n+  step316(next, options);\n+  step317(next, options);\n+  step318(next, options);\n+  step319(next, options);\n+  step320(next, options);\n+  step321(next, options);\n+  step322(next, options);\n+  step323(next, options);\n+  step324(next, options);\n+  step325(next, options);\n+  step326(next, options);\n+  step327(next, options);\n+  step328(next, options);\n+  step329(next, options);\n+  step330(next, options);\n+  step331(next, options);\n+  step332(next, options);\n+  step333(next, options);\n+  step334(next, options);\n+  step335(next, options);\n+  step336(next, options);\n+  step337(next, options);\n+  step338(next, options);\n+  step339(next, options);\n+  step340(next, options);\n+  step341(next, options);\n+  step342(next, options);\n+  step343(next, options);\n+  step344(next, options);\n+  step345(next, options);\n+  step346(next, options);\n+  step347(next, options);\n+  step348(next, options);\n+  step349(next, options);\n+  step350(next, options);\n+  step351(next, options);\n+  step352(next, options);\n+  step353(next, options);\n+  step354(next, options);\n+  step355(next, options);\n+  step356(next, options);\n+  step357(next, options);\n+  step358(next, options);\n+  step359(next, options);\n+  step360(next, options);\n+  step361(next, options);\n+  step362(next, options);\n+  step363(next, options);\n+  step364(next, options);\n+  step365(next, options);\n+  step366(next, options);\n+  step367(next, options);\n+  step368(next, options);\n+  step369(next, options);\n+  step370(next, options);\n+  step371(next, options);\n+  step372(next, options);\n+  step373(next, options);\n+  step374(next, options);\n+  step375(next, options);\n+  step376(next, options);\n+  step377(next, options);\n+  step378(next, options);\n+  step379(next, options);\n+  step380(next, options);\n+  step381(next, options);\n+  step382(next, options);\n+  step383(next, options);\n+  step384(next, options);\n+  step385(next, options);\n+  step386(next, options);\n+  step387(next, options);\n+  step388(next, options);\n+  step389(next, options);\n+  step390(next, options);\n   return next;"
+    },
+    {
+     "path": "src/gate/mod.rs",
+     "status": "modified",
+     "additions": 390,
+     "deletions": 6,
+     "patch": "@@ -10,8 +10,392 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n-  step6(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n+  step124(next, options);\n+  step125(next, options);\n+  step126(next, options);\n+  step127(next, options);\n+  step128(next, options);\n+  step129(next, options);\n+  step130(next, options);\n+  step131(next, options);\n+  step132(next, options);\n+  step133(next, options);\n+  step134(next, options);\n+  step135(next, options);\n+  step136(next, options);\n+  step137(next, options);\n+  step138(next, options);\n+  step139(next, options);\n+  step140(next, options);\n+  step141(next, options);\n+  step142(next, options);\n+  step143(next, options);\n+  step144(next, options);\n+  step145(next, options);\n+  step146(next, options);\n+  step147(next, options);\n+  step148(next, options);\n+  step149(next, options);\n+  step150(next, options);\n+  step151(next, options);\n+  step152(next, options);\n+  step153(next, options);\n+  step154(next, options);\n+  step155(next, options);\n+  step156(next, options);\n+  step157(next, options);\n+  step158(next, options);\n+  step159(next, options);\n+  step160(next, options);\n+  step161(next, options);\n+  step162(next, options);\n+  step163(next, options);\n+  step164(next, options);\n+  step165(next, options);\n+  step166(next, options);\n+  step167(next, options);\n+  step168(next, options);\n+  step169(next, options);\n+  step170(next, options);\n+  step171(next, options);\n+  step172(next, options);\n+  step173(next, options);\n+  step174(next, options);\n+  step175(next, options);\n+  step176(next, options);\n+  step177(next, options);\n+  step178(next, options);\n+  step179(next, options);\n+  step180(next, options);\n+  step181(next, options);\n+  step182(next, options);\n+  step183(next, options);\n+  step184(next, options);\n+  step185(next, options);\n+  step186(next, options);\n+  step187(next, options);\n+  step188(next, options);\n+  step189(next, options);\n+  step190(next, options);\n+  step191(next, options);\n+  step192(next, options);\n+  step193(next, options);\n+  step194(next, options);\n+  step195(next, options);\n+  step196(next, options);\n+  step197(next, options);\n+  step198(next, options);\n+  step199(next, options);\n+  step200(next, options);\n+  step201(next, options);\n+  step202(next, options);\n+  step203(next, options);\n+  step204(next, options);\n+  step205(next, options);\n+  step206(next, options);\n+  step207(next, options);\n+  step208(next, options);\n+  step209(next, options);\n+  step210(next, options);\n+  step211(next, options);\n+  step212(next, options);\n+  step213(next, options);\n+  step214(next, options);\n+  step215(next, options);\n+  step216(next, options);\n+  step217(next, options);\n+  step218(next, options);\n+  step219(next, options);\n+  step220(next, options);\n+  step221(next, options);\n+  step222(next, options);\n+  step223(next, options);\n+  step224(next, options);\n+  step225(next, options);\n+  step226(next, options);\n+  step227(next, options);\n+  step228(next, options);\n+  step229(next, options);\n+  step230(next, options);\n+  step231(next, options);\n+  step232(next, options);\n+  step233(next, options);\n+  step234(next, options);\n+  step235(next, options);\n+  step236(next, options);\n+  step237(next, options);\n+  step238(next, options);\n+  step239(next, options);\n+  step240(next, options);\n+  step241(next, options);\n+  step242(next, options);\n+  step243(next, options);\n+  step244(next, options);\n+  step245(next, options);\n+  step246(next, options);\n+  step247(next, options);\n+  step248(next, options);\n+  step249(next, options);\n+  step250(next, options);\n+  step251(next, options);\n+  step252(next, options);\n+  step253(next, options);\n+  step254(next, options);\n+  step255(next, options);\n+  step256(next, options);\n+  step257(next, options);\n+  step258(next, options);\n+  step259(next, options);\n+  step260(next, options);\n+  step261(next, options);\n+  step262(next, options);\n+  step263(next, options);\n+  step264(next, options);\n+  step265(next, options);\n+  step266(next, options);\n+  step267(next, options);\n+  step268(next, options);\n+  step269(next, options);\n+  step270(next, options);\n+  step271(next, options);\n+  step272(next, options);\n+  step273(next, options);\n+  step274(next, options);\n+  step275(next, options);\n+  step276(next, options);\n+  step277(next, options);\n+  step278(next, options);\n+  step279(next, options);\n+  step280(next, options);\n+  step281(next, options);\n+  step282(next, options);\n+  step283(next, options);\n+  step284(next, options);\n+  step285(next, options);\n+  step286(next, options);\n+  step287(next, options);\n+  step288(next, options);\n+  step289(next, options);\n+  step290(next, options);\n+  step291(next, options);\n+  step292(next, options);\n+  step293(next, options);\n+  step294(next, options);\n+  step295(next, options);\n+  step296(next, options);\n+  step297(next, options);\n+  step298(next, options);\n+  step299(next, options);\n+  step300(next, options);\n+  step301(next, options);\n+  step302(next, options);\n+  step303(next, options);\n+  step304(next, options);\n+  step305(next, options);\n+  step306(next, options);\n+  step307(next, options);\n+  step308(next, options);\n+  step309(next, options);\n+  step310(next, options);\n+  step311(next, options);\n+  step312(next, options);\n+  step313(next, options);\n+  step314(next, options);\n+  step315(next, options);\n+  step316(next, options);\n+  step317(next, options);\n+  step318(next, options);\n+  step319(next, options);\n+  step320(next, options);\n+  step321(next, options);\n+  step322(next, options);\n+  step323(next, options);\n+  step324(next, options);\n+  step325(next, options);\n+  step326(next, options);\n+  step327(next, options);\n+  step328(next, options);\n+  step329(next, options);\n+  step330(next, options);\n+  step331(next, options);\n+  step332(next, options);\n+  step333(next, options);\n+  step334(next, options);\n+  step335(next, options);\n+  step336(next, options);\n+  step337(next, options);\n+  step338(next, options);\n+  step339(next, options);\n+  step340(next, options);\n+  step341(next, options);\n+  step342(next, options);\n+  step343(next, options);\n+  step344(next, options);\n+  step345(next, options);\n+  step346(next, options);\n+  step347(next, options);\n+  step348(next, options);\n+  step349(next, options);\n+  step350(next, options);\n+  step351(next, options);\n+  step352(next, options);\n+  step353(next, options);\n+  step354(next, options);\n+  step355(next, options);\n+  step356(next, options);\n+  step357(next, options);\n+  step358(next, options);\n+  step359(next, options);\n+  step360(next, options);\n+  step361(next, options);\n+  step362(next, options);\n+  step363(next, options);\n+  step364(next, options);\n+  step365(next, options);\n+  step366(next, options);\n+  step367(next, options);\n+  step368(next, options);\n+  step369(next, options);\n+  step370(next, options);\n+  step371(next, options);\n+  step372(next, options);\n+  step373(next, options);\n+  step374(next, options);\n+  step375(next, options);\n+  step376(next, options);\n+  step377(next, options);\n+  step378(next, options);\n+  step379(next, options);\n+  step380(next, options);\n+  step381(next, options);\n+  step382(next, options);\n+  step383(next, options);\n+  step384(next, options);\n+  step385(next, options);\n+  step386(next, options);\n+  step387(next, options);\n+  step388(next, options);\n+  step389(next, options);\n+  step390(next, options);\n   return next;"
+    }
+   ],
+   "total": 2
+  },
+  "acme/native#202@6e85b10cf812eafa0b71517fb055a1e0532213ba": {
+   "repo": "acme/native",
+   "number": 202,
+   "head": "6e85b10cf812eafa0b71517fb055a1e0532213ba",
+   "body": "What was being typed is saved when a tab closes or the app quits.",
+   "checks": [
+    {
+     "name": "Build (macos-latest)",
+     "state": "passed",
+     "ms": 398000,
+     "url": "https://example.com/checks/a09bc626"
+    },
+    {
+     "name": "Unit",
+     "state": "passed",
+     "ms": 55000,
+     "url": "https://example.com/checks/f6b935ab"
+    }
+   ],
+   "reviews": [
+    {
+     "author": "sokafor",
+     "bot": false,
+     "state": "approved",
+     "body": "",
+     "at": 1798470120000
+    }
+   ],
+   "comments": [],
+   "commits": [
+    {
+     "sha": "6e85b10cf812eafa0b71517fb055a1e0532213ba",
+     "title": "fix(native): save on quit",
+     "author": "dpark",
+     "at": 1798468920000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "src/editor/save.rs",
+     "status": "modified",
+     "additions": 128,
+     "deletions": 3,
+     "patch": "@@ -10,5 +10,130 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n+  step13(next, options);\n+  step14(next, options);\n+  step15(next, options);\n+  step16(next, options);\n+  step17(next, options);\n+  step18(next, options);\n+  step19(next, options);\n+  step20(next, options);\n+  step21(next, options);\n+  step22(next, options);\n+  step23(next, options);\n+  step24(next, options);\n+  step25(next, options);\n+  step26(next, options);\n+  step27(next, options);\n+  step28(next, options);\n+  step29(next, options);\n+  step30(next, options);\n+  step31(next, options);\n+  step32(next, options);\n+  step33(next, options);\n+  step34(next, options);\n+  step35(next, options);\n+  step36(next, options);\n+  step37(next, options);\n+  step38(next, options);\n+  step39(next, options);\n+  step40(next, options);\n+  step41(next, options);\n+  step42(next, options);\n+  step43(next, options);\n+  step44(next, options);\n+  step45(next, options);\n+  step46(next, options);\n+  step47(next, options);\n+  step48(next, options);\n+  step49(next, options);\n+  step50(next, options);\n+  step51(next, options);\n+  step52(next, options);\n+  step53(next, options);\n+  step54(next, options);\n+  step55(next, options);\n+  step56(next, options);\n+  step57(next, options);\n+  step58(next, options);\n+  step59(next, options);\n+  step60(next, options);\n+  step61(next, options);\n+  step62(next, options);\n+  step63(next, options);\n+  step64(next, options);\n+  step65(next, options);\n+  step66(next, options);\n+  step67(next, options);\n+  step68(next, options);\n+  step69(next, options);\n+  step70(next, options);\n+  step71(next, options);\n+  step72(next, options);\n+  step73(next, options);\n+  step74(next, options);\n+  step75(next, options);\n+  step76(next, options);\n+  step77(next, options);\n+  step78(next, options);\n+  step79(next, options);\n+  step80(next, options);\n+  step81(next, options);\n+  step82(next, options);\n+  step83(next, options);\n+  step84(next, options);\n+  step85(next, options);\n+  step86(next, options);\n+  step87(next, options);\n+  step88(next, options);\n+  step89(next, options);\n+  step90(next, options);\n+  step91(next, options);\n+  step92(next, options);\n+  step93(next, options);\n+  step94(next, options);\n+  step95(next, options);\n+  step96(next, options);\n+  step97(next, options);\n+  step98(next, options);\n+  step99(next, options);\n+  step100(next, options);\n+  step101(next, options);\n+  step102(next, options);\n+  step103(next, options);\n+  step104(next, options);\n+  step105(next, options);\n+  step106(next, options);\n+  step107(next, options);\n+  step108(next, options);\n+  step109(next, options);\n+  step110(next, options);\n+  step111(next, options);\n+  step112(next, options);\n+  step113(next, options);\n+  step114(next, options);\n+  step115(next, options);\n+  step116(next, options);\n+  step117(next, options);\n+  step118(next, options);\n+  step119(next, options);\n+  step120(next, options);\n+  step121(next, options);\n+  step122(next, options);\n+  step123(next, options);\n+  step124(next, options);\n+  step125(next, options);\n+  step126(next, options);\n+  step127(next, options);\n+  step128(next, options);\n   return next;"
+    }
+   ],
+   "total": 1
+  },
+  "acme/web#190@53a488e27f5c22e9062a08dd728741b6b7b58d02": {
+   "repo": "acme/web",
+   "number": 190,
+   "head": "53a488e27f5c22e9062a08dd728741b6b7b58d02",
+   "body": "The shortcut read as an element of its own. Superseded by the authored order.",
+   "checks": [
+    {
+     "name": "Lint",
+     "state": "passed",
+     "ms": 38000,
+     "url": "https://example.com/checks/fb5fb796"
+    }
+   ],
+   "reviews": [],
+   "comments": [
+    {
+     "author": "mlin",
+     "bot": false,
+     "body": "Closing: the authored order makes this moot.",
+     "at": 1798363320000
+    }
+   ],
+   "commits": [
+    {
+     "sha": "53a488e27f5c22e9062a08dd728741b6b7b58d02",
+     "title": "revert(css): drop the shortcut",
+     "author": "mlin",
+     "at": 1798359720000
+    }
+   ],
+   "left_out": {
+    "body": 0,
+    "checks": 0,
+    "reviews": 0,
+    "comments": 0,
+    "commits": 0
+   },
+   "files": [
+    {
+     "path": "packages/css/src/shortcut.ts",
+     "status": "modified",
+     "additions": 12,
+     "deletions": 88,
+     "patch": "@@ -10,90 +10,14 @@\n   const next = read(input);\n-  step1(next);\n-  step2(next);\n-  step3(next);\n-  step4(next);\n-  step5(next);\n-  step6(next);\n-  step7(next);\n-  step8(next);\n-  step9(next);\n-  step10(next);\n-  step11(next);\n-  step12(next);\n-  step13(next);\n-  step14(next);\n-  step15(next);\n-  step16(next);\n-  step17(next);\n-  step18(next);\n-  step19(next);\n-  step20(next);\n-  step21(next);\n-  step22(next);\n-  step23(next);\n-  step24(next);\n-  step25(next);\n-  step26(next);\n-  step27(next);\n-  step28(next);\n-  step29(next);\n-  step30(next);\n-  step31(next);\n-  step32(next);\n-  step33(next);\n-  step34(next);\n-  step35(next);\n-  step36(next);\n-  step37(next);\n-  step38(next);\n-  step39(next);\n-  step40(next);\n-  step41(next);\n-  step42(next);\n-  step43(next);\n-  step44(next);\n-  step45(next);\n-  step46(next);\n-  step47(next);\n-  step48(next);\n-  step49(next);\n-  step50(next);\n-  step51(next);\n-  step52(next);\n-  step53(next);\n-  step54(next);\n-  step55(next);\n-  step56(next);\n-  step57(next);\n-  step58(next);\n-  step59(next);\n-  step60(next);\n-  step61(next);\n-  step62(next);\n-  step63(next);\n-  step64(next);\n-  step65(next);\n-  step66(next);\n-  step67(next);\n-  step68(next);\n-  step69(next);\n-  step70(next);\n-  step71(next);\n-  step72(next);\n-  step73(next);\n-  step74(next);\n-  step75(next);\n-  step76(next);\n-  step77(next);\n-  step78(next);\n-  step79(next);\n-  step80(next);\n-  step81(next);\n-  step82(next);\n-  step83(next);\n-  step84(next);\n-  step85(next);\n-  step86(next);\n-  step87(next);\n-  step88(next);\n+  step1(next, options);\n+  step2(next, options);\n+  step3(next, options);\n+  step4(next, options);\n+  step5(next, options);\n+  step6(next, options);\n+  step7(next, options);\n+  step8(next, options);\n+  step9(next, options);\n+  step10(next, options);\n+  step11(next, options);\n+  step12(next, options);\n   return next;"
+    }
+   ],
+   "total": 1
+  }
+ },
+ "open_prs": {
+  "updated_at": "2026-12-28T14:42:00.000Z",
+  "repo": "acme/web",
+  "swept_by": "Triage",
+  "sweep_interval_hours": 4,
+  "groups": [],
+  "prs": [
+   {
+    "number": 198,
+    "title": "feat(css): keep authored declaration order in Props",
+    "author": "mlin",
+    "branch": "css/authored-order",
+    "base": "main",
+    "head_sha": "42b901acac6521d5f4d8c147fd6e163c0862ee99",
+    "created_at": "2026-12-28T10:22:00.000Z",
+    "updated_at": "2026-12-28T14:57:00.000Z",
+    "is_draft": false,
+    "maintainer_can_modify": true,
+    "additions": 25,
+    "deletions": 2,
+    "changed_files": 3,
+    "files": [
+     "packages/css/src/props/order.ts",
+     "packages/css/src/props/panel.tsx",
+     "packages/css/test/order.test.ts"
+    ],
+    "ci": {
+     "passed": 3,
+     "failed": 0,
+     "pending": 0,
+     "skipped": 1,
+     "summary": ""
+    },
+    "bucket": "bug_product",
+    "validity": "valid",
+    "severity": null,
+    "value": "high",
+    "has_visual": true,
+    "agreement": "agree",
+    "recommended_action": "workflow",
+    "angle_verdict": "good",
+    "suggested_drop": false,
+    "drop_reason": null,
+    "group_id": null,
+    "plain_summary": {
+     "what_it_does": "Shows a rule's declarations in the order they were written, instead of by name.",
+     "user_impact": "What wins is where people look for it: last. A name written twice is listed once, with the value in force.",
+     "why": "Sorted by name, two values of one property looked like a mistake in the page.",
+     "our_take": "We agree. It is the right place to fix it, and small."
+    },
+    "review_checklist": [
+     "A shorthand after its longhand",
+     "A rule with 200 declarations still opens at once"
+    ]
+   }
+  ]
+ },
+ "guides": {
+  "acme/web#203": {
+   "head": "8a529452d236624339cfa7dc9174c30553542817",
+   "what": "Writes the draft as the tab hides, and finds it again on reopen.",
+   "impact": "A line typed and closed within a second is no longer lost.",
+   "why": "The first save waited 800 ms, and closing the tab cancelled it.",
+   "take": "The change is small and in the right place. The failing test still waits for the old 800 ms.",
+   "checks": [
+    "A browser that quits, not only a tab that closes",
+    "Two tabs on one document"
+   ],
+   "order": [
+    {
+     "path": "packages/sync/src/drafts/autosave.ts",
+     "why": "The change itself: when what is held is written"
+    },
+    {
+     "path": "packages/sync/src/drafts/restore.ts",
+     "why": "How a reopened tab finds it"
+    },
+    {
+     "path": "packages/sync/test/drafts/tab-close.test.ts",
+     "why": "What is held to it"
+    }
+   ]
+  }
+ },
+ "review": {
+  "of": "acme/web#203",
+  "role": "Reviewer"
+ },
+ "triage_alone": {
+  "updated_at": "2026-12-28T14:42:00.000Z",
+  "repo": "acme/studio",
+  "swept_by": "Triage",
+  "sweep_interval_hours": 4,
+  "groups": [
+   {
+    "id": "grp-1",
+    "title": "Exports that stop early",
+    "prs": [
+     12,
+     15
+    ],
+    "optimal_pr": 12,
+    "prefer_scratch": false,
+    "rationale": "#12 fixes the cursor itself. #15 raises the limit, so it stops again later."
+   }
+  ],
+  "prs": [
+   {
+    "number": 12,
+    "title": "fix: exports stop at the first empty page",
+    "author": "rowan-k",
+    "branch": "fix/12",
+    "base": "main",
+    "head_sha": "75d7d562c9fb6f0e17eea090b1faacb3c2c2b658",
+    "created_at": "2026-12-28T10:22:00.000Z",
+    "updated_at": "2026-12-28T13:22:00.000Z",
+    "is_draft": false,
+    "maintainer_can_modify": true,
+    "additions": 40,
+    "deletions": 8,
+    "changed_files": 3,
+    "files": [
+     "src/export/cursor.ts",
+     "src/export/page.ts",
+     "test/export.test.ts"
+    ],
+    "ci": {
+     "passed": 4,
+     "failed": 0,
+     "pending": 0,
+     "skipped": 1,
+     "summary": "4 passed, 1 skipped"
+    },
+    "bucket": "bug_no_product",
+    "validity": "valid",
+    "severity": "high",
+    "value": null,
+    "has_visual": false,
+    "agreement": null,
+    "recommended_action": "workflow",
+    "angle_verdict": "good",
+    "suggested_drop": false,
+    "drop_reason": null,
+    "group_id": "grp-1",
+    "plain_summary": {
+     "what_it_does": "Carries on past an empty page instead of taking it for the end.",
+     "user_impact": "Exports hold every row.",
+     "why": "A filter can leave a page empty with more after it.",
+     "our_take": "We agree, and this is the right place."
+    },
+    "review_checklist": [
+     "An export with no rows at all"
+    ]
+   },
+   {
+    "number": 15,
+    "title": "fix: raise the export limit",
+    "author": "tkato",
+    "branch": "fix/15",
+    "base": "main",
+    "head_sha": "dafd24034f070e1ddc9acdfaf34b568ba62233cb",
+    "created_at": "2026-12-28T10:22:00.000Z",
+    "updated_at": "2026-12-28T13:22:00.000Z",
+    "is_draft": false,
+    "maintainer_can_modify": true,
+    "additions": 40,
+    "deletions": 8,
+    "changed_files": 3,
+    "files": [],
+    "ci": {
+     "passed": 3,
+     "failed": 1,
+     "pending": 0,
+     "skipped": 0,
+     "summary": "1 failed: export.test.ts"
+    },
+    "bucket": "bug_no_product",
+    "validity": "valid",
+    "severity": "low",
+    "value": null,
+    "has_visual": false,
+    "agreement": null,
+    "recommended_action": "workflow",
+    "angle_verdict": "good",
+    "suggested_drop": true,
+    "drop_reason": "Superseded by #12, which fixes the cause.",
+    "group_id": "grp-1",
+    "plain_summary": {
+     "what_it_does": "Raises the page limit from 100 to 500.",
+     "user_impact": "Exports stop later.",
+     "why": "Its author hit the limit.",
+     "our_take": "It moves the problem on."
+    },
+    "review_checklist": []
+   },
+   {
+    "number": 17,
+    "title": "feat: a compact density for the timeline",
+    "author": "ines-w",
+    "branch": "fix/17",
+    "base": "main",
+    "head_sha": "8969a6caefc054712b4f51f5d6fc70c3a0febefc",
+    "created_at": "2026-12-28T10:22:00.000Z",
+    "updated_at": "2026-12-28T13:22:00.000Z",
+    "is_draft": false,
+    "maintainer_can_modify": true,
+    "additions": 40,
+    "deletions": 8,
+    "changed_files": 3,
+    "files": [],
+    "ci": {
+     "passed": 3,
+     "failed": 0,
+     "pending": 0,
+     "skipped": 1,
+     "summary": ""
+    },
+    "bucket": "new_feature",
+    "validity": "valid",
+    "severity": null,
+    "value": "medium",
+    "has_visual": true,
+    "agreement": "mixed",
+    "recommended_action": "workflow",
+    "angle_verdict": "needs_tweaks",
+    "suggested_drop": false,
+    "drop_reason": null,
+    "group_id": null,
+    "plain_summary": {
+     "what_it_does": "Adds a compact row height to the timeline.",
+     "user_impact": "Twice the rows on a small screen.",
+     "why": "Long projects scroll for ever.",
+     "our_take": "Worth having, from the existing density setting."
+    },
+    "review_checklist": []
+   },
+   {
+    "number": 18,
+    "title": "fix: a crash when a clip has no audio",
+    "author": "joelle-m",
+    "branch": "fix/18",
+    "base": "main",
+    "head_sha": "5a9ea398e9d7aea6d3d3e44b92bfe6a461367700",
+    "created_at": "2026-12-28T10:22:00.000Z",
+    "updated_at": "2026-12-28T13:22:00.000Z",
+    "is_draft": false,
+    "maintainer_can_modify": true,
+    "additions": 40,
+    "deletions": 8,
+    "changed_files": 3,
+    "files": [],
+    "ci": {
+     "passed": 1,
+     "failed": 2,
+     "pending": 0,
+     "skipped": 0,
+     "summary": "2 failed"
+    },
+    "bucket": "bug_no_product",
+    "validity": "valid",
+    "severity": "critical",
+    "value": null,
+    "has_visual": false,
+    "agreement": null,
+    "recommended_action": "workflow",
+    "angle_verdict": "good",
+    "suggested_drop": false,
+    "drop_reason": null,
+    "group_id": null,
+    "plain_summary": {
+     "what_it_does": "Guards the mixer against a clip with no audio.",
+     "user_impact": "The app no longer quits.",
+     "why": "It read the first channel of none.",
+     "our_take": "We agree."
+    },
+    "review_checklist": []
+   },
+   {
+    "number": 19,
+    "title": "refactor: rename the store helpers",
+    "author": "rowan-k",
+    "branch": "fix/19",
+    "base": "main",
+    "head_sha": "fcf0970a46607d5e32553814d8082dd2aba3128e",
+    "created_at": "2026-12-28T10:22:00.000Z",
+    "updated_at": "2026-12-28T13:22:00.000Z",
+    "is_draft": true,
+    "maintainer_can_modify": true,
+    "additions": 40,
+    "deletions": 8,
+    "changed_files": 3,
+    "files": [],
+    "ci": {
+     "passed": 3,
+     "failed": 0,
+     "pending": 0,
+     "skipped": 1,
+     "summary": ""
+    },
+    "bucket": "bug_no_product",
+    "validity": "unsure",
+    "severity": "low",
+    "value": null,
+    "has_visual": false,
+    "agreement": null,
+    "recommended_action": "workflow",
+    "angle_verdict": "good",
+    "suggested_drop": false,
+    "drop_reason": null,
+    "group_id": null,
+    "plain_summary": {
+     "what_it_does": "Renames helpers.",
+     "user_impact": "Nothing.",
+     "why": "Tidiness.",
+     "our_take": "Not now."
+    },
+    "review_checklist": []
+   }
+  ]
+ }
+}

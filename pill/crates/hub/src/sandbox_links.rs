@@ -157,6 +157,13 @@ pub struct Binding {
     pub secret_key: String,
 }
 
+impl Binding {
+    /// Whether its thread still has the sandbox: not one going or gone.
+    pub(crate) fn kept(&self) -> bool {
+        !matches!(self.state, BindingState::Destroying | BindingState::Expired)
+    }
+}
+
 /// The link a thread's sandbox is reached over, and the folder it works
 /// in there, once made ([`SandboxLinks::thread_link`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3056,15 +3063,20 @@ impl SandboxLinks {
     /// machine's, never its old sandbox's by the stale row of the link's
     /// helpers, as the runner reads it (`Runner::is_link_helper`).
     fn binding_for(&self, thread: &ThreadId) -> Option<Binding> {
-        self.binding(thread).or_else(|| {
-            let of_link = |link: NodeId| self.store.by_link(&link);
-            match self.transcripts.view(thread).and_then(|v| v.runner()) {
-                // What runs it now: a sandbox's link, that sandbox; a
-                // machine, none.
-                Some(runner) => of_link(runner),
-                None => self.store.helper_link(thread).and_then(of_link),
-            }
-        })
+        self.binding(thread).or_else(|| self.running_binding(thread))
+    }
+
+    /// The binding of the sandbox whose link runs `thread`
+    /// ([`SandboxLinks::running_link`]), in any state: one read, for a caller
+    /// that asks whether it is kept too ([`Binding::kept`]).
+    pub(crate) fn running_binding(&self, thread: &ThreadId) -> Option<Binding> {
+        let link = match self.transcripts.view(thread).and_then(|v| v.runner()) {
+            // What runs it now: a sandbox's link, that sandbox; a machine,
+            // none, whatever row of the link's helpers is left.
+            Some(runner) => runner,
+            None => self.store.helper_link(thread)?,
+        };
+        self.store.by_link(&link)
     }
 
     /// The link the sandbox `thread` runs in is reached over (its own, or
@@ -3084,7 +3096,7 @@ impl SandboxLinks {
     /// Whether `link` is a thread's sandbox's, one it still has: not one
     /// going or gone ([`SandboxLinks::thread_link`]).
     pub fn link_kept(&self, link: &NodeId) -> bool {
-        self.store.by_link(link).is_some_and(|b| !matches!(b.state, BindingState::Destroying | BindingState::Expired))
+        self.store.by_link(link).is_some_and(|b| b.kept())
     }
 
     /// Whether `thread` is a helper that runs in another thread's cloud
@@ -3099,13 +3111,16 @@ impl SandboxLinks {
         self.binding(thread).is_none() && self.binding_for(thread).is_some()
     }
 
-    /// Whether `thread`'s own cloud sandbox is what runs it, as the hub's
-    /// transcripts have it, connected or not: whatever its row says, which
-    /// may name a machine it was set to run on as this turn was placed.
-    /// Never by a sandbox merely kept for it, left for a machine that has
-    /// run it since.
-    pub fn runs_in_own(&self, thread: &ThreadId) -> bool {
-        self.binding(thread).is_some_and(|own| self.transcripts.view(thread).and_then(|view| view.runner()) == Some(own.link))
+    /// The cloud sandbox's link that is what runs `thread`, as the hub's
+    /// transcripts have it, connected or not: its own, or another thread's
+    /// it helps over, though it has a sandbox of its own too. Whatever its
+    /// row says, which may name a machine it was set to run on as this turn
+    /// was placed. With nothing noted as running it, the one it is bound to
+    /// help over ([`SandboxLinks::bind_helper`]) until let go of: so after a
+    /// restart, while that one is destroyed. Never one merely kept for it,
+    /// left for a machine that has run it since.
+    pub fn running_link(&self, thread: &ThreadId) -> Option<NodeId> {
+        self.running_binding(thread).map(|b| b.link)
     }
 
     /// The warm bases its sandboxes boot from.
@@ -9542,6 +9557,7 @@ esac
                             arch: None,
                             update: None,
                             tool_catalogs: Vec::new(),
+                            boot_id: None,
                             threads_dir: None,
                             home: None,
                             wire: std::fs::read_to_string(here.join("wire")).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(WIRE_VERSION),
@@ -9772,6 +9788,34 @@ esac
 
             pub(crate) fn links(&self) -> &Arc<SandboxLinks> {
                 &self.hub.sandbox_links
+            }
+
+            /// The links of a hub started again on what this one kept, and
+            /// what they tell its runner: nothing of theirs runs unasked.
+            fn links_again(&self, config: LinksConfig) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
+                let old = self.links();
+                let (tx, told) = mpsc::unbounded_channel();
+                let links = SandboxLinks::new(
+                    config,
+                    &old.data,
+                    old.keys.clone(),
+                    old.places.clone(),
+                    old.record.clone(),
+                    old.nodes.clone(),
+                    old.outbox.clone(),
+                    old.transcripts.clone(),
+                    tx,
+                    old.clock.clone(),
+                    old.ids.clone(),
+                )
+                .unwrap();
+                (links, told)
+            }
+
+            /// `thread`'s row, as the record has it.
+            async fn row(&self, thread: &ThreadId) -> pill_proto::Thread {
+                let id = thread.clone();
+                self.hub.record.read(move |s| s.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap()
             }
 
             /// A thread with a sandbox of its own, made and connected.
@@ -11716,23 +11760,7 @@ esac
 
             // The links of a hub started again on what this one kept, what
             // they tell its runner read here.
-            let old = w.links();
-            let config = LinksConfig { ready_within: Duration::from_secs(1), ..old.config.clone() };
-            let (tx, mut told) = mpsc::unbounded_channel();
-            let links = SandboxLinks::new(
-                config,
-                &old.data,
-                old.keys.clone(),
-                old.places.clone(),
-                old.record.clone(),
-                old.nodes.clone(),
-                old.outbox.clone(),
-                old.transcripts.clone(),
-                tx,
-                old.clock.clone(),
-                old.ids.clone(),
-            )
-            .unwrap();
+            let (links, mut told) = w.links_again(LinksConfig { ready_within: Duration::from_secs(1), ..w.links().config.clone() });
             let state = || links.binding(&thread).unwrap().state;
             assert_eq!(state(), BindingState::Sleeping);
             let prepared = links.prepare_recovering().await;
@@ -12094,6 +12122,129 @@ esac
             let (at, pin) = w.links().ensure_connected_or_replaced_for_pull(&child).await.unwrap();
             assert_eq!(pin.owner(), &child);
             assert_eq!(w.links().binding(&child).map(|b| b.link), Some(at), "its own, never its parent's");
+        }
+
+        /// A helper with a sandbox of its own that its parent's agent runs
+        /// over the parent's link runs in that one's sandbox, whatever node
+        /// its row names: never in its own, nor on a machine, until its own
+        /// or a machine is what runs it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_helper_with_a_sandbox_of_its_own_runs_where_its_parents_link_does() {
+            use crate::sidebar_pages::RunsIn;
+            let mut w = World::start("runs-over-parents").await;
+            let (parent, link) = w.placed("Build").await;
+            let (helper, own) = w.made("Helper").await;
+            let mac: NodeId = IdGen::new().id(3);
+            let files = w.hub.nodes.files();
+            let away = w.row(&helper).await;
+            let on_mac = pill_proto::Thread { node: Some(mac.clone()), ..away.clone() };
+            let both = || (files.runs_in_of(&away), files.runs_in_of(&on_mac));
+            let over = |link: &NodeId| RunsIn { sandbox: true, link: Some(link.clone()) };
+
+            w.hub.transcripts.set(&helper, Meta::Link(Some(own.clone())));
+            assert!(files.runs_over_link(&helper));
+            assert_eq!(both(), (over(&own), over(&own)), "its own runs it");
+
+            w.links().bind_helper(&helper, &link);
+            w.hub.transcripts.set(&helper, Meta::Link(Some(link.clone())));
+            assert!(!files.helps_in_sandbox(&helper), "the premise: it has one of its own");
+            assert!(files.runs_over_link(&helper));
+            assert_eq!(both(), (over(&link), over(&link)), "its parent's runs it");
+
+            // The parent's let go: in no sandbox it can reach, never its own.
+            let b = w.links().binding(&parent).unwrap();
+            w.links().put_binding_for_tests(&Binding { state: BindingState::Destroying, ..b.clone() }).unwrap();
+            assert!(files.runs_over_link(&helper));
+            let going = RunsIn { sandbox: true, link: None };
+            assert_eq!(both(), (going.clone(), going));
+            w.links().put_binding_for_tests(&b).unwrap();
+
+            // A machine took it: its own is asleep, its parent's another's,
+            // though it is noted as that one's helper still.
+            w.hub.transcripts.set(&helper, Meta::Link(None));
+            w.hub.transcripts.set(&helper, Meta::Node(mac));
+            assert_eq!(w.links().helper_link(&helper), Some(link), "the premise");
+            assert!(!files.runs_over_link(&helper));
+            assert_eq!(files.runs_in_of(&on_mac), RunsIn::default());
+        }
+
+        /// The hub started again while the parent's sandbox is being destroyed
+        /// notes nothing as what runs its helper, so the helper's own is not
+        /// taken for it: until let go of, the helper is still the parent's,
+        /// in no sandbox it can reach, and only then its own's.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_helper_with_its_own_is_its_parents_after_a_restart_until_that_is_destroyed() {
+            use crate::sidebar_pages::RunsIn;
+            let mut w = World::start("restart-over-parents").await;
+            let (parent, link) = w.placed("Build").await;
+            let (helper, own) = w.made("Helper").await;
+            let files = w.hub.nodes.files();
+            let away = w.row(&helper).await;
+            let on_mac = pill_proto::Thread { node: Some(IdGen::new().id(3)), ..away.clone() };
+
+            // It ran over its parent's link, whose destroy the hub stopped in.
+            w.links().bind_helper(&helper, &link);
+            w.hub.transcripts.set(&helper, Meta::LastHost(Host::Sandbox(link.clone())));
+            let held = w.links().hold_for_tests(&parent).await;
+            let b = w.links().binding(&parent).unwrap();
+            w.links().put_binding_for_tests(&Binding { state: BindingState::Destroying, ..b }).unwrap();
+            // What runs a thread is in memory alone.
+            w.hub.transcripts.set(&helper, Meta::Link(None));
+            w.hub.transcripts.set(&parent, Meta::Link(None));
+            let (again, _told) = w.links_again(w.links().config.clone());
+
+            assert_eq!(w.hub.transcripts.view(&helper).and_then(|view| view.runner()), None, "the premise: nothing noted");
+            assert_eq!(again.helper_link(&helper), Some(link.clone()), "the premise: its helper still");
+            assert_eq!(again.binding(&helper).map(|b| b.link), Some(own.clone()), "the premise: its own is kept");
+            assert_eq!(again.running_link(&helper), Some(link));
+            assert!(files.runs_over_link(&helper));
+            let going = RunsIn { sandbox: true, link: None };
+            assert_eq!((files.runs_in_of(&away), files.runs_in_of(&on_mac)), (going.clone(), going), "never its own");
+
+            // Destroyed, and the helper let go of with it.
+            drop(held);
+            w.links().reap_now().await;
+            assert!(w.links().binding(&parent).is_none() && w.links().helper_link(&helper).is_none());
+            assert!(!files.runs_over_link(&helper));
+            assert_eq!(files.runs_in_of(&away), RunsIn { sandbox: true, link: Some(own) }, "its own's now");
+        }
+
+        /// A helper's helper is run over the same link, the first parent's: it
+        /// runs in that one's sandbox whether it has one of its own or not,
+        /// and in none it can reach once that is going or gone, noted as run
+        /// over the link or, after a restart, only bound to help over it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_helpers_helper_runs_where_the_first_parents_link_does() {
+            use crate::sidebar_pages::RunsIn;
+            let mut w = World::start("runs-over-first").await;
+            let (parent, link) = w.placed("Build").await;
+            let first = w.thread("Helper").await;
+            let (second, own) = w.made("Helper's helper").await;
+            w.under(&first, &parent, "helper");
+            w.under(&second, &first, "helper");
+            let files = w.hub.nodes.files();
+            let rows = [w.row(&first).await, w.row(&second).await];
+            for helper in [&first, &second] {
+                w.links().bind_helper(helper, &link);
+            }
+            assert_eq!(w.links().binding(&second).map(|b| b.link), Some(own), "the premise: it has one of its own");
+            assert!(w.links().binding(&first).is_none(), "the premise: it has none");
+
+            let _held = w.links().hold_for_tests(&parent).await;
+            let b = w.links().binding(&parent).unwrap();
+            for noted in [Some(link.clone()), None] {
+                for state in [BindingState::Running, BindingState::Sleeping, BindingState::Destroying, BindingState::Expired] {
+                    w.links().put_binding_for_tests(&Binding { state, ..b.clone() }).unwrap();
+                    let kept = matches!(state, BindingState::Running | BindingState::Sleeping).then(|| link.clone());
+                    for row in &rows {
+                        let case = format!("{}, {state:?}, noted: {}", row.title, noted.is_some());
+                        w.hub.transcripts.set(&row.id, Meta::Link(noted.clone()));
+                        assert_eq!(w.links().running_link(&row.id), Some(link.clone()), "{case}");
+                        assert!(files.runs_over_link(&row.id), "{case}");
+                        assert_eq!(files.runs_in_of(row), RunsIn { sandbox: true, link: kept.clone() }, "{case}");
+                    }
+                }
+            }
         }
 
         /// A helper moved behind a sealed wall keeps its parent, the turn it

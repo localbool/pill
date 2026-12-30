@@ -71,6 +71,8 @@ test("a refusal is read from the hub's own words, as its source has them", () =>
   assert.equal(W.vaultRefusal("no open part by that id").why, "changed");
   // Too many tries with other links that are good no more: to wait, whatever link this is.
   assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "TOO_MANY")), { why: "wait", words: "Too many tries. Try again in a minute" });
+  // Not read just then: the same again may be taken, and the unlock form says so, of this refusal alone.
+  assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "UNREAD")), { why: "unread", words: "" });
   assert.deepEqual(W.vaultRefusal("anything else"), { why: "other", words: "" });
   assert.deepEqual(W.vaultRefusal(undefined), { why: "other", words: "" });
   // What `vaultLock.ts` reads as this screen's unlock having ended.
@@ -89,6 +91,22 @@ test("a recovery key's groups, an amount, the tries left", () => {
   assert.equal(W.actionWords("card_fill"), "Fill card");
   assert.equal(W.actionWords("use"), "");
   assert.equal(W.actionWords("toString"), "");
+});
+
+test("the tries left are the hub's last word: an answer that tells none leaves none said, never the number before it", () => {
+  assert.equal(W.triesLeft(undefined, 2), 2, "before any answer, as the form came");
+  assert.equal(W.triesLeft(undefined, undefined), null);
+  assert.equal(W.triesLeft(1, 2), 1);
+  assert.equal(W.triesLeft(0, 2), 0);
+  // Its count not read (`tries_left` in `secret_intake.rs`), a hub sends none.
+  assert.equal(W.triesLeft(null, 2), null);
+  const form = code("secret-form/VaultUnlockForm.tsx");
+  assert.match(form, /if \(again\) setLeft\(again\.attempts_remaining \?\? null\);/, "left out or null, it is told as none");
+  assert.match(form, /!e\.refused\) \{\s*setLeft\(null\);\s*return void setWhy\(say\("noAnswer"\)\);/, "an answer lost tells none either");
+  assert.match(form, /if \(deny\) return void setWhy\(no\.words \|\| say\("share\.refusal\.notSent"\)\);/, "a no not taken is said as a no's, the focus left where it is");
+  assert.match(form, /whyEnd=\{!denied\(\) && tries\(\) !== null/, "and with no tries beside it, for it is not one");
+  assert.match(form, /const tries = \(\) => triesLeft\(left\(\), props\.spec\.attempts_remaining\);/);
+  assert.equal(form.match(/props\.spec\.attempts_remaining/g).length, 1, "read nowhere else");
 });
 
 test("a purchase's currency is drawn as a code alone, never words, and its amount with the hub's decimals", async () => {
@@ -818,6 +836,38 @@ test("an ask's part is answered in one command: the password, the recovery key, 
   assert.deepEqual(await V.unlockForAsk("ask_1", "p1", { password: "x" }, {}), { ok: false, why: "Wrong password", wrong: true, changed: false });
 });
 
+test("a locked login is replaced from its ask in one command, and why it was not says whether another password may do", async () => {
+  const login = JSON.stringify({ username: "me", password: "new-one" });
+  assert.deepEqual(await V.replaceForAsk("ask_1", "p1", login, { password: "correct horse" }, { expect_rev: 7 }), { ok: true });
+  await V.replaceForAsk("ask_1", "p1", login, { recovery_key: "PRK1-ABCD" }, {});
+  assert.deepEqual(g.sent, [
+    ["vault.replace_secret_for_ask", { ask: "ask_1", part: "p1", secret: login, password: "correct horse", expect_rev: 7 }],
+    ["vault.replace_secret_for_ask", { ask: "ask_1", part: "p1", secret: login, recovery_key: "PRK1-ABCD" }],
+  ]);
+  assert.equal(V.vaultShut(), true, "nothing is unlocked on this screen by it");
+  const told = async (reason) => {
+    g.answer = () => ({ ok: false, reason, rejected: { why: "not_allowed" } });
+    return V.replaceForAsk("ask_1", "p1", login, { password: "x" }, {});
+  };
+  // In the hub's own words (crates/hub/src/vault_unlock.rs, keys/vault_lock.rs).
+  assert.equal((await told("that is not the Vault password")).why, "Wrong password");
+  assert.equal((await told("that is not the recovery key")).why, "Wrong recovery key");
+  assert.match((await told("too many wrong passwords: try again in 4 seconds")).why, /4/);
+  assert.equal((await told("the Vault password changed meanwhile: try again")).why, "Not unlocked");
+  const off = await told("no Vault password is on: answer the ask itself");
+  assert.deepEqual([off.off, off.why], [true, ""]);
+  // The answer itself refused: nothing about the password, and the hub's reason is weighed as any answer's.
+  for (const reason of ["the ask changed while it was being answered: answer it again", "the secret could not be kept: keys.db: busy", "`BANK` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"]) {
+    assert.deepEqual(await told(reason), { ok: false, reason, rejected: { why: "not_allowed" }, why: "", off: false });
+  }
+  // Never handed to the engine (a line lost after that is no failure: it is sent again on the next, and answered then).
+  g.answer = () => {
+    throw new Error("no engine to send it");
+  };
+  const unsent = await V.replaceForAsk("ask_1", "p1", login, { password: "x" }, {});
+  assert.deepEqual([unsent.ok, unsent.why, unsent.off], [false, "Not sent. Enter it again", false]);
+});
+
 // ---- A second model beside the app's (the Menu Bar's) ----
 
 /** `vaultLock.ts` with Solid's client build, whose effects run, and models that say the lock from one workspace row. */
@@ -933,6 +983,7 @@ test("no password, recovery key or token is stored, logged or put in a signal as
   for (const [f, wipe, sent] of [
     ["settings/VaultLockParts.tsx", "proof?.wipe();", "await unlockVault("],
     ["asks/VaultUnlockPart.tsx", "proof?.wipe();\n    setWhy", "unlockForAsk(ask, part"],
+    ["asks/SecretPart.tsx", "proof?.wipe();\n      setProofWhy", "void keep({ kind: \"given\", secret: v, replace: true }, how)"],
     ["secret-form/VaultUnlockForm.tsx", "proof?.wipe();\n    setWhy", "await props.send("],
     ["secret-form/VaultPasswordSetupForm.tsx", "fields?.wipe();\n    setWhy", "await props.send("],
   ]) {
@@ -974,6 +1025,13 @@ test("where a browser cannot cover the letters, a covered field draws none of th
   const css = code("design/vault-password.css");
   const none = /@supports not \(-webkit-text-security: disc\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
   assert.match(none, /input\.vpf-in\[data-covered\],\s*\.vpf-box > input\.vpf-in\[data-covered\]::selection \{\s*color: transparent;/);
+});
+
+test("a field out with the hub shows no caret, where a browser cannot cover the letters too", () => {
+  const css = code("design/vault-password.css");
+  const busy = css.search(/\.vpf-box\[data-busy\] > input\.vpf-in \{[^}]*caret-color: transparent;/);
+  assert.ok(busy > css.indexOf("caret-color: var(--u-text);"), "after the covered field's own caret, and as exact");
+  assert.match(code("secret-form/VaultPassword.tsx"), /<div class="vpf-box"[^>]* data-busy=\{props\.busy \? "" : undefined\}>/);
 });
 
 test("the recovery key's sheet holds the screen till the key is saved, and goes with its hub", () => {

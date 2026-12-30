@@ -1,4 +1,4 @@
-// A job's output and how it stands, under a Play or in the terminal: read
+// A job's output and how it stands, under a Play or in the job sheet: read
 // with `job.output` from where the last read stopped, a few times a second
 // while it runs and once more when it ends; coloured as a terminal prints.
 

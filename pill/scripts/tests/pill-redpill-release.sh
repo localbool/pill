@@ -997,8 +997,9 @@ windist() { # dir [missing] [crt-dll]
   python3 -I "$here/tests/fake-pe.py" "$d/pill-desktop-v$v-windows-x86_64.exe" KERNEL32.dll USER32.dll
   winsums "$d" https://releases.pill.dev
 }
+sums_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; } # <file>...: their lines
 winsums() { # dir updates-from
-  (cd "$1" && echo "# updates from $2" && sha256sum pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe) >"$1/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+  (cd "$1" && echo "# updates from $2" && sums_of pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe) >"$1/pill-v0.1.1-redpill.2-windows-x86_64.sums"
 }
 winargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key")
 windist "$tmp/windist"
@@ -1043,10 +1044,14 @@ says "  ... naming it" "$tmp/err" "pill-node.exe: needs the C runtime's DLLs (VC
 rm "$tmp/inside/Pill.exe" "$tmp/inside/pill-node.exe"
 exits "an installer 7z finds no app in is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
-cp "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz" "$tmp/windist/pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz"
+# Renamed, not copied: on a case-insensitive file system (macOS's default) the
+# two spellings are one file, so no folder there can hold both. By way of
+# another folder, as GNU mv will not rename a file to itself.
+mv "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz" "$tmp/odd-case.tar.gz"
+mv "$tmp/odd-case.tar.gz" "$tmp/windist/pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz"
 exits "a Windows file by another case is no way in" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
 says "  ... left out as the others" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz in --dist is left out (no --include-windows)"
-exits "  ... and refused beside them" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+exits "  ... and refused in the tarball's place" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... by its name" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz is not one of"
 windist "$tmp/windist"
 printf 'x' >>"$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
@@ -2738,6 +2743,23 @@ check "  ... its sources beside it, naming it and its sum" jq -e --arg s "$(sha_
 "$bin/mkparts" "$tmp/parts-a" aarch64
 exits "repack aarch64: no bzImage" 0 bash "$vm_tool" repack --parts "$tmp/parts-a" --version 0.1.1-redpill.2 --arch aarch64 --out "$tmp/rp"
 check "  ... an aarch64 image's files" sh -c "[ \"\$(tar -tzf '$tmp/rp/pill-vm-image-v0.1.1-redpill.2-linux-aarch64.tar.gz' | sed 's#^\./##' | sort | tr '\n' ' ')\" = 'kernel-source.json manifest.json rootfs-source.json rootfs.img vmlinux ' ]"
+# GNU tar by the first line of a --version longer than a pipe holds: taken for
+# another tar, it would be given bsdtar's options.
+gnu=tar
+grep -q 'GNU tar' <<<"$(tar --version 2>/dev/null)" || gnu=gtar
+if command -v "$gnu" >/dev/null 2>&1; then
+  mkdir -p "$tmp/talk"
+  awk 'BEGIN { for (i = 0; i < 20000; i++) print "a line of no matter, one of many to fill a pipe" }' >"$tmp/talk/more"
+  cat >"$tmp/talk/$gnu" <<STUB
+#!/usr/bin/env bash
+if [ "\$*" = --version ]; then echo "tar (GNU tar) 1.35"; cat "$tmp/talk/more"; exit; fi
+echo "\$*" >>"$tmp/talk/calls"
+exec "$(command -v "$gnu")" "\$@"
+STUB
+  chmod +x "$tmp/talk/$gnu"
+  exits "repack with a GNU tar of many words" 0 env PATH="$tmp/talk:$PATH" bash "$vm_tool" repack --parts "$tmp/parts-a" --version 0.1.1-redpill.2 --arch aarch64 --out "$tmp/rp-talk"
+  says "  ... known as GNU tar" "$tmp/talk/calls" "--sort=name --format=gnu"
+fi
 exits "repack: aarch64 parts as x86_64 are refused" 1 bash "$vm_tool" repack --parts "$tmp/parts-a" --version 0.1.1-redpill.2 --arch x86_64 --out "$tmp/rp2"
 cp -R "$tmp/parts-x" "$tmp/parts-bad"
 printf 'tampered' >"$tmp/parts-bad/rootfs.img"

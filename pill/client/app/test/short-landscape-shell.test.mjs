@@ -5,8 +5,7 @@
 // one that broke: the words took their whole 240px, pushed the composer 37px under the window's edge, where nothing
 // scrolls to it, and left the turns 30px. Where the window has room (1440×900, 834×1194, 390×844) the words keep their
 // 240px and nothing moves. A phone with the keyboard up (`--app-h` shortened) gives the words less, so Send stays above
-// the keyboard. The thread's Terminal keeps its own height beside a long thread: only the words are capped, the turns'
-// share of the column is left as it was. The rail is not measured here (its own scroll is shell-fits-window's).
+// the keyboard. The rail is not measured here (its own scroll is shell-fits-window's).
 // Under a finger that short window is a phone on its side, drawn in the phone's frame (`phone()`, route.ts): its Home
 // is the phone's root list at the window's width over the dock, with no sidebar foot and no desk Home composer.
 
@@ -16,10 +15,6 @@ import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-
-// A thread's own terminal is there only where the hub has no Terminal of its own (`terminal/offered.ts`): the demo's is
-// told to leave that out.
-process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "-terminal" });
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -85,8 +80,6 @@ const measure = `(() => {
   if (upd) { const u = upd.getBoundingClientRect(); if (u.height > 0 && (u.top < -0.5 || u.bottom > H + 0.5)) bad.push('update toast ' + at(u) + ' past the shell (' + Math.round(H) + ')'); }
   const msgs = pane.querySelector(':scope>.msgs');
   const rte = pane.querySelector('.rte');
-  const term = pane.querySelector(':scope>.term');
-  const trb = term?.querySelector('.trb');
   return {
     bad,
     msgs: msgs ? msgs.clientHeight : null,
@@ -94,9 +87,6 @@ const measure = `(() => {
     rte: rte ? Math.round(rte.getBoundingClientRect().height) : null,
     desk: Math.round(pane.querySelector(':scope>.desk')?.getBoundingClientRect().height ?? 0),
     appH: document.documentElement.style.getPropertyValue('--app-h') || null,
-    // The Terminal's height, and the height its own content asks for (its output whole, not scrolled).
-    term: term ? term.getBoundingClientRect().height : null,
-    termWants: term && trb ? term.offsetHeight - trb.clientHeight + trb.scrollHeight : null,
   };
 })()`;
 
@@ -259,38 +249,6 @@ test("a short landscape window keeps the header, composer and foot on screen and
       }
       await app.run(`(delete visualViewport.height, visualViewport.dispatchEvent(new Event('resize')), true)`);
       await clearDraft(app);
-    }
-
-    // The thread's Terminal beside a long thread: its output past its floor (160px), it keeps what it asks for up to its
-    // own ceiling (`min(44vh, 420px)`), and the composer stays on screen.
-    for (const s of [ROOMY[0], SHORT[0]]) {
-      const label = `${s.width}×${s.height} ${s.finger ? "finger" : "mouse"}, Terminal open`;
-      await size(s);
-      await openThread();
-      step(`${label}: More, then Terminal`);
-      if (!(await app.run(`!!document.querySelector('.app.r27>.th>.term')`))) {
-        await app.run(`document.querySelector('.app.r27>.th>.thh [aria-label=More]').click()`);
-        await app.until(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].some((m) => m.textContent.trim() === 'Terminal')`, 8_000);
-        await app.run(`[...document.querySelectorAll('[data-slot=menu-content]:popover-open .mi')].find((m) => m.textContent.trim() === 'Terminal').click()`);
-        await app.until(`!!document.querySelector('.app.r27>.th>.term .tri input')`, 8_000);
-      }
-      if (s === ROOMY[0]) {
-        for (let i = 1; i <= 3; i++) {
-          await app.run(`(() => { const x = document.querySelector('.app.r27>.th>.term .tri input'); x.value = 'echo hello ${i}'; x.dispatchEvent(new Event('input', { bubbles: true })); x.form.requestSubmit(); return true; })()`);
-          await app.until(`[...document.querySelectorAll('.app.r27>.th>.term .trj')].some((j) => j.textContent.includes('echo hello ${i}'))`, 15_000);
-        }
-      }
-      // Output well past the floor, whatever the runs printed.
-      await app.run(`(() => { const b = document.querySelector('.app.r27>.th>.term .trb'); const d = document.createElement('div'); d.id = 'tst-out'; d.style.height = '300px'; b.appendChild(d); return true; })()`);
-      await app.run(toEnd);
-      const got = await check(label);
-      assert.ok(got.term !== null && got.termWants > 160, `${label}: the Terminal and its output (${J(got)})`);
-      if (s === ROOMY[0]) {
-        const keeps = Math.min(got.termWants, 0.44 * s.height, 420);
-        if (got.term < keeps - 1) failed.push(`${label}: the Terminal squeezed to ${Math.round(got.term)}px of the ${Math.round(keeps)}px it asks for`);
-      }
-      await app.run(`document.querySelector('.term button[aria-label="Close the terminal"]').click()`);
-      await app.until(`!document.querySelector('.app.r27>.th>.term')`, 8_000);
     }
     await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
     assert.deepEqual(failed, [], "a short window lost the composer, the foot or the turns");

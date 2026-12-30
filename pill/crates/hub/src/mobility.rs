@@ -393,6 +393,7 @@ fn sync_with(file: &std::fs::File, full: impl FnOnce(&std::fs::File) -> std::io:
 
 /// A file's bytes forced to disk: `sync_all`, or a plain `fsync` where the
 /// file system does not take the full one (TEAR-W8-FU1 r1).
+#[cfg(any(test, not(target_vendor = "apple")))] // macOS syncs a copy all at once (`Unsynced::sync_rest`)
 fn sync_file(path: &Path) -> Result<(), String> {
     open_to_sync(path)
         .and_then(|f| sync_with(&f, |f| f.sync_all(), plain_fsync))
@@ -402,6 +403,7 @@ fn sync_file(path: &Path) -> Result<(), String> {
 /// A file opened to be forced to disk, its bytes left as they are. Unix
 /// syncs whatever descriptor it is given; Windows flushes only a handle that
 /// may write (`FlushFileBuffers` answers access denied to any other).
+#[cfg(any(test, not(target_vendor = "apple")))] // macOS syncs a copy all at once (`Unsynced::sync_rest`)
 fn open_to_sync(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(windows)]
     {

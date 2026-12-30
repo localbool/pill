@@ -860,15 +860,20 @@ impl Manifest {
         if let Err(why) = self.protocol() {
             wrong.push(why);
         }
-        let reverse_dns = Regex::new(r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$").unwrap();
-        if !reverse_dns.is_match(&self.id) {
+        if !pill_proto::places::plugin_id_ok(&self.id) {
             wrong.push(format!("id {:?} is not reverse-DNS, e.g. dev.example.channel", self.id));
+        }
+        // One rule for every plugin's id, a channel's as an integration's
+        // (#33009 M2).
+        if self.id.len() > crate::installer::INSTALL_COMPONENT_MAX_LEN {
+            wrong.push(format!("id is {} bytes: at most {}", self.id.len(), crate::installer::INSTALL_COMPONENT_MAX_LEN));
         }
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        let version = Regex::new(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$").unwrap();
-        if !version.is_match(&self.version) {
+        if let Some(long) = pill_proto::places::plugin_version_long(&self.version) {
+            wrong.push(format!("version {long}"));
+        } else if !pill_proto::places::plugin_version_ok(&self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != "channel" {
@@ -1100,6 +1105,11 @@ impl Manifest {
             if file.split(['/', '\\']).any(|part| part == "..") {
                 wrong.push(format!("permissions.files {file:?} goes back up (..): name the file itself"));
             }
+            // As the record holds it when the plugin is attached: one that
+            // passes here is not refused there.
+            if let Err(why) = pill_proto::places::check_plain_name("a file it may read", file) {
+                wrong.push(format!("permissions.files {file:?}: {why}"));
+            }
         }
         wrong
     }
@@ -1143,6 +1153,20 @@ mod tests {
     }
 
     #[test]
+    fn a_file_asked_for_is_plain_text_as_the_record_holds_it() {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel/pill-plugin.json");
+        let mut manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(template).unwrap()).unwrap();
+        for bad in ["", " ", "/srv/a\nforged", "/srv/a\tb", "/srv/\u{202E}a", "/srv/a\u{200B}", "\u{200D}"] {
+            manifest.permissions.files = vec![bad.into()];
+            let wrong = manifest.check(None);
+            assert!(matches!(wrong.as_slice(), [why] if why.starts_with("permissions.files") && why.contains("a file it may read")), "{bad:?}: {wrong:?}");
+            assert!(wrong[0].chars().all(pill_proto::places::sandbox_provider_name_takes), "{wrong:?}");
+        }
+        manifest.permissions.files = vec!["~/Library/Café notes".into(), "/srv/沙箱".into()];
+        assert_eq!(manifest.check(None), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_permission_allows_its_host_and_names_under_a_star_only() {
         let ported = Permissions { network: vec!["api.example.com".into(), "matrix.example.com:8448".into(), "127.0.0.1".into(), "localhost:3000".into(), "*.localhost".into()], ..Permissions::default() };
         for (host, port, may) in [
@@ -1163,6 +1187,17 @@ mod tests {
 
     fn template() -> Manifest {
         serde_json::from_str(include_str!("../../../plugins/template-channel/pill-plugin.json")).unwrap()
+    }
+
+    /// #33009 M2: a channel's id is held to the same 128 bytes as an
+    /// integration's (`INSTALL_COMPONENT_MAX_LEN`).
+    #[test]
+    fn a_channel_id_is_at_most_128_bytes() {
+        let id = |len: usize| format!("dev.example.{}", "a".repeat(len - "dev.example.".len()));
+        let at = Manifest { id: id(128), ..template() };
+        assert!(!at.check(None).iter().any(|wrong| wrong.starts_with("id ")), "{:?}", at.check(None));
+        let past = Manifest { id: id(129), ..template() };
+        assert!(past.check(None).iter().any(|wrong| wrong == "id is 129 bytes: at most 128"), "{:?}", past.check(None));
     }
 
     #[test]

@@ -16,7 +16,8 @@
 //   CHROME=… node test/plugin-ask-shots.mjs --out <folder> [--frames desk,tablet,phone] [--modes ink,paper] [--machine open,unconfined,offline] [--asks notedesk]
 //
 // All three machines are taken unless `--machine` names some. `--asks` takes the opened asks and the cards of those alone. Notedesk's (what of its machine's own it uses) is also taken
-// with that group at the top of what is seen (`ask-notedesk-uses`).
+// with that group at the top of what is seen (`ask-notedesk-uses`), and Pydesk's with what it installs in the middle of it
+// (`ask-pydesk-installs`): a Python package, on the Python it pins.
 //
 // Needs the release hub and the stand-in node (`npm -C ../sync run stand-in`), as every test that opens the app does.
 
@@ -25,7 +26,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOVER_FLAGS, openApp } from "./browser.mjs";
 import { HUB, J, rows, sleep } from "./asks-interactive-world.mjs";
-import { NOT_HELD, SHUT, TICK, factsMisread, linesMisread, rowOf, rowsShown, seedPluginAsks } from "./plugin-ask-world.mjs";
+import { NOT_HELD, PINNED_INSTALLS, SHUT, TICK, factsMisread, installsMisread, linesMisread, rowOf, rowsShown, seedPluginAsks } from "./plugin-ask-world.mjs";
 
 const argv = process.argv.slice(2);
 const flag = (name, fallback) => (argv.includes(`--${name}`) ? argv[argv.indexOf(`--${name}`) + 1] : fallback);
@@ -74,7 +75,7 @@ for (const [machineIs, shutBy] of MACHINES) for (const frame of FRAMES) {
   try {
     await app.listen();
     const project = app.world.projects[0];
-    const { asks, machine } = seedPluginAsks(app.hub, project, shutBy ? ["notedesk"] : ["regionbooks", "staffdesk", "loghouse", "notedesk"], !shutBy);
+    const { asks, machine } = seedPluginAsks(app.hub, project, shutBy ? ["notedesk"] : ["regionbooks", "staffdesk", "loghouse", "notedesk", "pydesk"], !shutBy);
     if (machineIs === "offline") {
       // Held, not stopped: the demo starts a stopped one again. The hub asks after 60s of silence and gives it 15s.
       const pid = processOf(machine.id);
@@ -167,6 +168,11 @@ for (const [machineIs, shutBy] of MACHINES) for (const frame of FRAMES) {
         await measure(`${name} open`, el, true);
         await app.run(`${el}.querySelector('.um-int-tech').scrollIntoView({ block: 'start' })`);
         await shot(`ask-${name}-open`);
+        if (name === "pydesk") {
+          await app.run(`[...${el}.querySelectorAll('.um-int-tech dt')].find((d) => d.textContent === 'Installs')?.scrollIntoView({ block: 'center' })`);
+          for (const w of await app.run(installsMisread(el, PINNED_INSTALLS))) find(`${name} open: ${w}`);
+          await shot(`ask-${name}-installs`);
+        }
         const uses = `${el}.querySelector('.um-int-tech-g[aria-label="Machine access"]')`;
         if (await app.run(`!!${uses}`)) {
           await app.run(`${uses}.scrollIntoView({ block: 'center' })`);

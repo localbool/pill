@@ -94,9 +94,10 @@ yourself: [Build from source](#build-from-source).
 
 **[Get Pill on the App Store](https://pill.dev/dl/ios)** for iPhone and iPad.
 
-**[Get Pill for Android](https://fdroid.pill.dev/)** from Pill's own F-Droid repository, or download
-the APK from the same page. The F-Droid build has no push notifications. The Google Play version is
-in review.
+**[Get Pill on Google Play](https://pill.dev/dl/android)** for Android.
+
+**[Get Pill on F-Droid](https://fdroid.pill.dev/)** from Pill's own repository, or download the APK
+from the same page. The F-Droid build has no push notifications.
 
 Both are companion apps: they pair with your hub on a Mac or Linux machine.
 
@@ -551,6 +552,7 @@ Each release also carries the desktop app: a `.dmg` for macOS (or
 iPhone, iPad and Android app in [`pill/mobile`](pill/mobile) only connects to a hub. It runs no
 node or agents of its own. The iPhone and iPad build is on the
 [App Store](https://pill.dev/dl/ios), and the Android build is on
+[Google Play](https://pill.dev/dl/android) and in
 [Pill's F-Droid repository](https://fdroid.pill.dev/).
 
 ### Build from source

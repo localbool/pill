@@ -426,6 +426,11 @@ const CASES = [
   ["open", [{ kind: "thread", id: "thr_1" }], "ok"],
   ["open", ["thr_1"], "reject"],
   ["open", [{ kind: "thread" }], "reject"],
+  // A web page: its address is looked at first, then whether a press is behind it (none is, as a View starts).
+  ["open", [{ kind: "url", id: "https://github.com/pill-tech/pill/pull/1?tab=files#diff" }], "reject"],
+  ["open", [{ kind: "url", id: "https://gіthub.com/" }], "reject"],
+  ...["http://github.com", "javascript:alert(1)", "https://a:b@github.com", "https://@github.com", " https://github.com", "https://github.com/\u202e", "https:\\\\github.com", "https:///github.com", "https://[::1", `https://e.com/${"a".repeat(1987)}`, `https://e.com/${"é".repeat(1000)}`, 5, ""].map((id) => ["open", [{ kind: "url", id }], "reject"]),
+  ["open", [{ kind: "thread", id: "x".repeat(201) }], "reject"],
   ["menu", [[{ id: "a", label: "Archive", danger: true }]], "ok"],
   ["menu", [{ items: [{ id: "a", label: "Archive" }], anchor: { x: 1, y: 2 } }], "ok"],
   ["menu", [{ items: [{ id: "a", label: "Archive" }] }], "ok"],

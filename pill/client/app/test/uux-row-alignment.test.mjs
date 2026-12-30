@@ -94,44 +94,49 @@ test("the reader reads a rule's selectors, declarations and the at-rule it sits 
   assert.ok(declares(rules, ".d", { color: "red" }));
 });
 
+// What the sidebar's first line takes from the member's text size (board9c.css), both 0 at 100%: its boxes grow by the
+// one with a taller line, its words keep their middle by the other under a shorter one (sidebar-text-scale.test.mjs).
+const LEAD = "var(--row-lead,0px)";
+const tall = (px) => `calc(${px}px + var(--row-grow,0px))`;
+
 test("what made the rows top-heavy is still there, so the rules below stay needed", () => {
   // board9c.css: a sidebar row is a grid at a mouse's 6px, what it ends with on its first line (align-self: start).
-  assert.ok(declares(board9c, ":is(.col,.srl) li>.row:has(>.one)", { "min-height": "32px", "padding-block": "6px" }, BOARD));
+  assert.ok(declares(board9c, ":is(.col,.srl) li>.row:has(>.one)", { "min-height": "32px", "padding-block": `calc(6px + ${LEAD})` }, BOARD));
   assert.ok(declares(board9c, ":is(.col,.srl) li>.row>:is(.rc,.np,.mk)", { "align-self": "start" }, BOARD));
   assert.ok(declares(board9c, ":is(.col,.srl) li>.row", { display: "grid" }, BOARD));
   // And a finger's row grows to 44 (sidebar-ux.css, settle-touch.css).
   assert.ok(declares(sidebar, ".bd .app.r27:not(.phn)>.col button.row", { "min-height": "44px" }, COARSE));
   assert.ok(declares(settle, ".bd .app .col li.trw>.row", { "min-height": "44px" }, COARSE));
   // The phone's own 44 already keeps 12px above and below: the finger's desktop frame now says the same.
-  assert.ok(declares(board9c, ".phn :is(.col,.srl) li>.row:has(>.one)", { "min-height": "44px", "padding-block": "12px" }, BOARD));
+  assert.ok(declares(board9c, ".phn :is(.col,.srl) li>.row:has(>.one)", { "min-height": "44px", "padding-block": `calc(12px + ${LEAD})` }, BOARD));
 });
 
 test("sidebar: a row's one track is centred, and a finger's 44 row keeps 12px above and below its words", () => {
   assert.ok(declares(sidebar, ":is(.col,.srl) li>.row", { "align-content": "center" }), "sidebar-ux.css: :is(.col,.srl) li>.row { align-content: center }");
   for (const sel of [".bd .app.r27:not(.phn)>.col li>.row:has(>.one)", ".bd .app.r27:not(.phn) .srl li>.row:has(>.one)"]) {
-    assert.ok(declares(sidebar, sel, { "min-height": "44px", "padding-block": "12px" }, COARSE), `${sel}: 44 with 12px above and below, to a finger`);
+    assert.ok(declares(sidebar, sel, { "min-height": "44px", "padding-block": `calc(12px + ${LEAD})` }, COARSE), `${sel}: 44 with 12px above and below, to a finger`);
   }
   // A new discussion's draft row, where nothing hovers: its 44 the same.
-  assert.ok(declares(app, ".col li.ndr>.row:has(>.one)", { "padding-block": "12px" }, NO_HOVER), "app.css: a draft row's 12px where nothing hovers");
+  assert.ok(declares(app, ".col li.ndr>.row:has(>.one)", { "padding-block": `calc(12px + ${LEAD})` }, NO_HOVER), "app.css: a draft row's 12px where nothing hovers");
   // Kept out of the generated board sheet: board9c.css never says align-content on these rows.
   assert.equal(rulesFor(board9c, ":is(.col,.srl) li>.row").filter((r) => "align-content" in r.decls).length, 0);
 });
 
 test("sidebar: the time, the wake time and the row's actions stand 44 tall from a finger's row's top, on its first line", () => {
   // A mouse's: 32 from the row's top (its first line's middle, 16).
-  assert.ok(declares(sidebar, ".bd .app .col li.trw>.tr-at", { height: "32px", top: "0" }));
-  assert.ok(declares(sidebar, ".bd .app .col li.trw>.wk", { bottom: "auto", height: "32px" }), "the wake time stands on the first line, never a wrapped row's middle");
+  assert.ok(declares(sidebar, ".bd .app .col li.trw>.tr-at", { height: tall(32), top: "0" }));
+  assert.ok(declares(sidebar, ".bd .app .col li.trw>.wk", { bottom: "auto", height: tall(32) }), "the wake time stands on the first line, never a wrapped row's middle");
   // A finger's: 44 (its first line's middle, 22), on the desktop frame and on the phone.
-  assert.ok(declares(sidebar, ".bd .app .col li.trw>:is(.tr-at,.wk)", { height: "44px" }, COARSE));
-  assert.ok(declares(sidebar, ".bd .app .col li.trw>.ra", { height: "44px" }, COARSE));
-  assert.ok(declares(sidebar, ".bd .app.phn .col li.trw>.tr-at", { height: "44px" }));
-  assert.ok(declares(sidebar, ".bd .app.phn .col li.trw>.wk", { height: "44px" }));
-  assert.ok(declares(sidebar, ".bd .app.phn .col li.trw>.ra", { height: "44px" }), "a phone-width window's hover actions, as tall as its row");
+  assert.ok(declares(sidebar, ".bd .app .col li.trw>:is(.tr-at,.wk)", { height: tall(44) }, COARSE));
+  assert.ok(declares(sidebar, ".bd .app .col li.trw>.ra", { height: tall(44) }, COARSE));
+  assert.ok(declares(sidebar, ".bd .app.phn .col li.trw>.tr-at", { height: tall(44) }));
+  assert.ok(declares(sidebar, ".bd .app.phn .col li.trw>.wk", { height: tall(44) }));
+  assert.ok(declares(sidebar, ".bd .app.phn .col li.trw>.ra", { height: tall(44) }), "a phone-width window's hover actions, as tall as its row");
   // The actions a keyboard reveals where nothing hovers (settle-touch.css): 44 under a finger and on the phone.
   const focused = ".bd .app .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra";
-  assert.ok(declares(settle, focused, { height: "32px" }, NO_HOVER));
-  assert.ok(declares(settle, focused, { height: "44px" }, COARSE));
-  assert.ok(declares(settle, ".bd .app.phn .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra", { height: "44px" }, NO_HOVER));
+  assert.ok(declares(settle, focused, { height: tall(32) }, NO_HOVER));
+  assert.ok(declares(settle, focused, { height: tall(44) }, COARSE));
+  assert.ok(declares(settle, ".bd .app.phn .col li.trw:not([data-sw]):has(>.ra :focus-visible)>.ra.ra.ra.ra", { height: tall(44) }, NO_HOVER));
   // Less, beside Show more's 44 row; and a half's head's Less, the finger's 44 too.
   assert.ok(declares(reorder, ".og-pg>.og-less", { height: "44px", "padding-inline": "10px 12px" }, COARSE));
   assert.ok(declares(reorder, ".hh-less", { "min-height": "44px", padding: "0 10px" }, COARSE));

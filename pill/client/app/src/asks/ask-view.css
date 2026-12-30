@@ -55,20 +55,24 @@
 /* Where it came from: its state, its project, who asked in which thread about which task, on one line. Each name gives
    way by itself, ending in an ellipsis, so the line still names the thread and the task when neither fits whole and
    nothing in it ever stands over what comes after it. The thread and the task give way first (a shrink so much greater
-   that the project loses nothing until they have), then the project; who asked is short, and only kept from being long.
+   that the project loses nothing until they have: at 9999 its share still cut a short one, "Atlas Sto…"), then the
+   project; who asked is short, and only kept from being long.
    The words are one box in the phrase's own direction (`.ask-from-t`, AskOrigin.tsx), after the project on the page's
    start edge, so right to left they are never dealt out backwards. It gives way as its names do and stops at what they
    cannot give: a name is a grid of one track with no least width, so the box's own least (min-content) counts none of it. */
 .bd .akv-m{display:flex;align-items:center;gap:12px;min-width:0;min-height:32px}
 .bd .akv-m>*{flex:none}
 .bd .akv-m>.akv-from.akv-from{display:flex;flex:0 1 auto;align-items:center;min-width:0;margin:0}
-.bd .akv-from>.ask-from-t{display:flex;flex:0 9999 auto;align-items:center;min-width:min-content}
+.bd .akv-from>.ask-from-t{display:flex;flex:0 999999 auto;align-items:center;min-width:min-content}
 .akv-from>.ask-from-t>span{flex:none;white-space:pre}
 .bd .akv-from>.akp{flex:0 1 auto;min-width:16px;max-width:45cqi}
 .bd .akv-from .ask-from-w{max-width:30cqi;overflow:hidden;text-overflow:ellipsis}
-.bd .akv-from :is(.ask-from-l,.ask-from-v,.ask-from-i){flex:0 9999 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bd .akv-from :is(.ask-from-l,.ask-from-v,.ask-from-i){flex:0 999999 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-from :is(.ask-from-l,.ask-from-i){display:grid;grid-template-columns:minmax(0,1fr);max-width:100%}
 .bd .akv-from :is(.ask-from-l,.ask-from-i)>bdi{overflow:hidden;text-overflow:ellipsis}
+/* Who asked and the project are cut at their own end, whichever way the page reads, as a thread's and a task's name are by
+   the `<bdi>` each is in. */
+.bd .akv-from :is(.ask-from-w,.akp-n){unicode-bidi:plaintext}
 .bd .akv-from>.ask-from-note{flex:0 1 auto;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bd .akv-m>.akv-fact{color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap}
 .bd .akv-m>:is(.akv-sp,.akv-acts){margin-inline-start:auto}
@@ -188,7 +192,7 @@
    the query below falls silent and the keys stay on a narrow pane (test/ask-view-keys-container.test.mjs). */
 .bd .app.r27>.main.akv{container-name:pane mn main akv-pane}
 .bd .akv-nav>.akv-end{display:none;align-items:center;gap:8px;min-width:0;margin-inline-start:auto}
-/* With no keys drawn in it (a finger, a narrow pane, an ask opened on its own or in Quick review) the end is gone, so it
+/* With no keys drawn in it (a finger, a narrow pane, an ask opened on its own) the end is gone, so it
    takes no gap, and what stands last (the sessions' pill, or the sync's words) keeps the column's end rather than 16px
    short of it. */
 .bd .akv-nav>.scp-at:has(+.akv-end)>.scp,.bd .akv-nav>.sy-st:has(+.akv-end){margin-inline-end:0}
@@ -233,7 +237,6 @@
 /* Copy places its own `Copied` (`.u-sr`) on the button (test/asks-sr-in-card.test.mjs). */
 .bd :is(.akv-prog,.rbk-prog) .u-copy{position:relative}
 .bd .akv-scx{margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
-.bd .akv-scb>.akq-er{margin:0}
 
 /* ---- A deliverable in the Inbox (DELIVERABLES_UNIFIED_SPEC 11.4, 11.5): an ask's pin, Notice Focus, a notice's card ---- */
 /* The pin's block (`.akpin`): never `.akp`, the ask's project chip (`asks-focus.css`), whose inline row would put the
@@ -381,6 +384,9 @@ html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
 .akn-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
 /* The one link a notice is for (`noticePrimaryLink`), its first action: its icon beside its words, and a button's words, so no underline. */
 .akn-actions>a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;text-decoration:none}
+/* With a mouse, a control's height: level with the reply line beside them, and with the file's Send in an Expanded file's
+   foot (deliverables.css), at every size of text and density. A finger's 44px is below; the line may stand taller there. */
+.akn-actions .btn{min-height:var(--u-tap)}
 .akn-actions .btn:disabled{opacity:var(--u-dim);cursor:default}
 /* A phone's column: the file's tray (its one Send) in the page's foot, over Dismiss and the rest, so the send is in view
    at once. Drawn by the file's surface into this box; with nothing waiting it holds nothing and takes no room. */
@@ -498,6 +504,8 @@ html[data-u-at="phone"] .akp-file[data-placement="panel"] .dlv-banner.dlv-propos
 html[data-u-at="phone"] .bd .main.akv[data-ask]{--akv-lead:calc(50px + 16px)}
 /* A trail over the title (trail-heads.css) makes that bar 78px: the trail's 44 and the title's, 10 of it under the words. */
 html[data-u-at="phone"] .bd .main.akv[data-ask]>.pgh[data-trail=stacked]~:is(.akv-a,.akv-ld,.akv-nf){--akv-lead:calc(78px + 16px)}
+/* A Quick review's bar over the title (review-queue.css) makes it the same 78px, with no trail to say so. */
+html[data-u-at="phone"] .bd .main.akv[data-ask][data-review-queue]{--akv-lead:calc(78px + 16px)}
 /* No row over the ask on a desktop or an iPad (its nav is empty beside the sidebar's own Back, asks-focus.css, or an
    access request draws none): the pane's 12px alone. A pop-out has no nav ever, and its own bar over the pane. */
 .bd .app.r27:not(.phn,.popout)>.main.akv[data-ask]:not(:has(>.akv-nav>:not(.akv-end),>.akv-nav>.akv-end>*,>.akv-nav+.sy-off)){--akv-lead:12px}

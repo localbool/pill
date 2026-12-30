@@ -19,6 +19,9 @@ import { load } from "./ts.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FRAME_HTML = readFileSync(resolve(HERE, "../public/sandbox/frame.html"), "utf8");
 const { PALETTES } = await load("appearance/palettes");
+const { FACES, faceRule } = await load("views/fonts");
+/** The faces a View's frame has in the app, for a test that measures words. */
+const FONTS = FACES.map((f) => faceRule(f.family, f.weight, readFileSync(resolve(HERE, "../public", `.${f.file}`)).toString("base64"), f.unicodeRange)).join("");
 const paletteOf = (id) => PALETTES.find((p) => p.id === id);
 
 async function bundle() {
@@ -36,14 +39,14 @@ async function bundle() {
 const HOST_JS = `
 import * as sp from "/bundle.js";
 window.app = { asked: [], feeds: [], menu: null };
-window.mount = (html, theme, kit = 3) => {
+window.mount = (html, theme, kit = 3, fontCss = "") => {
   const { app } = window;
   const rec = (window.rec = { ready: 0, faults: [], errors: [] });
   const box = document.createElement("div");
   box.style.cssText = "position: fixed; inset: 0";
   document.body.replaceChildren(box);
   window.m = sp.mountPage({
-    parent: box, html, kitCss: sp.kitCss, kit, theme, title: "View",
+    parent: box, html, kitCss: sp.kitCss, fontCss, kit, theme, title: "View",
     host: {
       menu: (items) => (app.asked.push(["menu", items]), new Promise((ok) => (app.menu = ok))),
       open: (t) => (app.asked.push(["open", t]), null),
@@ -88,7 +91,7 @@ const PHONE = { mode: "dark", frame: "phone", pointer: "coarse", safeB: 34, kb: 
  * Mounts a View whose body is `html` and whose script is `script` (with `$` for an id), and answers its page and frame.
  * Everything a View adds to the window, the document or a clock is counted from before its script runs (`held()`; what Playwright adds as it presses is left out).
  */
-async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {} } = {}) {
+async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, height = 856, context = {}, fonts = "" } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: theme.pointer === "coarse", ...context });
   t.after(() => ctx.close());
   const page = await ctx.newPage();
@@ -109,7 +112,7 @@ async function view(t, html, script, { theme = DESK, kit = 3, width = 1180, heig
     }
     window.held = () => ({ on: [...__held.on].filter(([k, n]) => n !== 0 && !/__playwright|:(?:mouse|pointer|touch|click|auxclick|dblclick|contextmenu)[a-z]*:true$/.test(k)), timers: __held.timers.size });
   </script>`;
-  await page.evaluate(([h, th, k]) => window.mount(h, th, k), [`${count}${html}<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`, theme, kit]);
+  await page.evaluate(([h, th, k, f]) => window.mount(h, th, k, f), [`${count}${html}<script>const $ = (id) => document.getElementById(id); const ui = pill.ui; window.said = [];\n${script}\npill.ready();</script>`, theme, kit, fonts]);
   await page.waitForFunction(() => window.rec.ready === 1 || window.rec.faults.length > 0, null, { timeout: 10_000 });
   assert.deepEqual(await page.evaluate(() => [window.rec.faults, window.rec.errors]), [[], []]);
   const frame = await (await page.$("iframe")).contentFrame();
@@ -187,6 +190,11 @@ test("groupedList: a tree of headings and rows, its words as text, one Tab stop,
   assert.equal(await v.run(HERE_NOW), "BUTTON", "one Tab stop: the next is past the list");
   await v.page.frameLocator("iframe").locator('[data-group="ready"]').click();
   assert.deepEqual(await v.run(() => [said.at(-1), document.querySelector('[data-group="ready"]').nextElementSibling.hidden]), [["fold", "ready", false], true]);
+});
+
+test("groupedList: a row's title, on one line, is its hint too, as text", async (t) => {
+  const v = await view(t, LIST, list({ groups: [{ id: "g", label: "Ready", rows: [row("a", { title: "Bump <b>undici</b> from 6.21.1 to 6.21.2" }), row("b", { title: undefined })] }] }));
+  assert.deepEqual(await v.run(() => [...document.querySelectorAll(".u-wrow-t")].map((e) => [e.title, e.textContent, e.children.length])), [["Bump <b>undici</b> from 6.21.1 to 6.21.2", "Bump <b>undici</b> from 6.21.1 to 6.21.2", 0], ["", "", 0]]);
 });
 
 test("groupedList: right to left, the arrows that open and fold change sides", async (t) => {
@@ -320,6 +328,17 @@ test("splitButton: two halves of one capsule; the second asks the app's menu, an
   await v.run(() => $("go").lastChild.focus());
   await v.key("ArrowDown");
   await v.page.waitForFunction(() => window.app.asked.length === 2);
+  await v.app(() => window.app.menu(null));
+  // With nothing in it to choose, the second half says so and opens nothing; once there is, it does.
+  await v.run(() => { go.update({ items: [{ id: "squash", label: "Squash", disabled: true }, "-", { id: "no", label: "Rebase", disabled: true }] }); $("go").lastChild.focus(); });
+  await v.key("Enter");
+  await v.key("ArrowDown");
+  await wait(50);
+  assert.deepEqual([await v.run(() => ["aria-disabled", "aria-expanded"].map((a) => $("go").lastChild.getAttribute(a))), await v.app(() => window.app.asked.length)], [["true", "false"], 2]);
+  await v.run(() => go.update({ items: [{ id: "squash", label: "Squash", disabled: true }, { id: "undo", label: "Undo" }] }));
+  assert.equal(await v.run(() => $("go").lastChild.getAttribute("aria-disabled")), null);
+  await v.key("ArrowDown");
+  await v.page.waitForFunction(() => window.app.asked.length === 3);
   await v.run(() => go.destroy());
   await v.app(() => window.app.menu("squash"));
   await wait(100);
@@ -354,12 +373,19 @@ test("checksLedger: what needs looking at first, its tally, and past `most` the 
   assert.deepEqual(await v.run(() => [said, document.activeElement.querySelector(".u-clip").textContent, document.activeElement.dataset.state]), [["Lint"], "Lint", "failed"]);
   const many = [...CHECKS, ...Array.from({ length: 11 }, (_, i) => ({ name: `Shard ${i}`, state: "passed" }))];
   await v.run((checks) => c.update({ checks }), many);
-  assert.deepEqual((await rows()).map((r) => r[2]), ["x Test Failed 4m 12s link", "loader* Build Running 1h 02m", "clock Deploy Queued", "check 12 passed · 1 skipped chevron-down"], "none that needs looking at is folded away");
+  assert.deepEqual((await rows()).map((r) => r[2]), ["x Test Failed 4m 12s link", "loader* Build Running 1h 02m", "clock Deploy Queued", "check 12 passed1 skipped chevron-down"], "none that needs looking at is folded away");
+  // What is folded is counted there and not in the heading too, a mid-dot of the kit's own between its two counts.
+  const tallies = () => v.run(() => [...document.querySelectorAll("#c .u-tally")].map((x) => [...x.children].map((y) => (y.className === "u-sep" ? "·" : y.textContent)).join(" ")));
+  assert.deepEqual(await tallies(), ["1 failed · 1 running · 1 queued", "12 passed · 1 skipped"]);
+  assert.deepEqual(await v.run(() => { const [f, n] = [document.querySelector("#c .u-lrow > .u-tally"), document.querySelector("#c .u-lrow > .u-clip")].map((x) => getComputedStyle(x)); return [f.color === n.color, f.fontSize === n.fontSize]; }), [true, true], "in the ink and size of the names over it");
   await v.run(() => document.querySelector('#c [aria-expanded="false"].u-lrow').focus());
   await v.key("Enter");
   assert.deepEqual([(await rows()).length, await v.run(() => document.activeElement.getAttribute("aria-expanded"))], [17, "true"]);
   await v.run(() => document.querySelector("#c .u-isec-t").click());
   assert.deepEqual(await v.run(() => { const t = document.querySelector("#c .u-isec-t"); return [t.getAttribute("aria-expanded"), document.getElementById(t.getAttribute("aria-controls")).hidden]; }), ["false", true]);
+  // All of them well: the heading has nothing left to say.
+  await v.run(() => c.update({ checks: Array.from({ length: 12 }, (_, i) => ({ name: `Shard ${i}`, state: "passed" })) }));
+  assert.deepEqual(await tallies(), ["", "12 passed"]);
   await v.run(() => c.destroy());
   assert.deepEqual(await v.run(() => [$("c").outerHTML, held()]), ['<div id="c" class=""></div>', { on: [], timers: 0 }]);
 });
@@ -408,13 +434,21 @@ test("agentActivity: follows its thread, says each state, counts while it runs, 
   assert.deepEqual((await seen()).slice(0, 2), ["pause", "Waiting"]);
   await row(null);
   await at.getByRole("button", { name: "Start review" }).click();
-  assert.deepEqual(await v.run(() => [said, $("a").querySelector(".u-note").textContent]), [["start"], "Nobody has looked yet."]);
+  // No thread: one row, its sign, its words told as a state is, and the button at its end.
+  const empty = () => v.run(() => { const p = $("a").querySelector(".u-agent"), [i, w, b] = p.querySelector(".u-agent-h").children; const r = (e) => e.getBoundingClientRect(); return { rows: p.children.length, icon: `${i.getAttribute("name")} ${i.dataset.tone}`, word: `${w.getAttribute("role")} ${w.textContent}`, go: b.textContent, high: r(p).height, end: Math.round(r(p).right - r(b).right) }; });
+  assert.deepEqual([await v.run(() => said), await empty()], [["start"], { rows: 1, icon: "clock muted", word: "status Nobody has looked yet.", go: "Start review", high: 56, end: 12 }]);
+  await v.run(() => a.update({ empty: { text: "Approved", icon: { name: "check-circle", tone: "ok" }, action: "Open task", onStart: () => said.push("open") } }));
+  assert.deepEqual(await empty(), { rows: 1, icon: "check-circle ok", word: "status Approved", go: "Open task", high: 56, end: 12 });
+  // With no words to say, the button alone, at the panel's own edge.
+  await v.run(() => a.update({ empty: { action: "Start review", onStart: () => said.push("start") } }));
+  assert.deepEqual(await v.run(() => { const p = $("a").querySelector(".u-agent"), b = p.querySelector("button"); return [p.querySelector(".u-agent-h"), b.getBoundingClientRect().left - p.getBoundingClientRect().left]; }), [null, 12]);
+  await v.run(() => a.update({ empty: { text: "Nobody has looked yet.", action: "Start review", onStart: () => said.push("start") } }));
   await v.run(() => a.update({ thread: "thr_2" }));
   await wait(50);
   assert.deepEqual([(await feed(0)).on, (await feed(1)).on], [false, true], "one feed at a time");
   await v.app(() => window.app.feeds[1].fail(Object.assign(new Error("no"), { code: "denied" })));
   await wait(150);
-  assert.equal(await v.run(() => $("a").querySelectorAll(".u-note").length), 1, "refused: as one that is not there");
+  assert.equal((await empty()).word, "status Nobody has looked yet.", "refused: as one that is not there");
   await v.run(() => a.update({ thread: null, empty: undefined }));
   assert.deepEqual(await v.run(() => [$("a").childNodes.length, getComputedStyle($("a")).display]), [0, "none"], "with nothing to say, nothing is drawn and no room is taken");
   await v.run(() => a.update({ thread: "thr_3" }));
@@ -582,12 +616,16 @@ test("patchViewer: changed words are whole characters, an emoji's and a rare Han
 
 test("patchViewer: what has no width, fills a space or spells in tags is named too; what joins an emoji stays in it", async (t) => {
   const cp = (...c) => String.fromCodePoint(...c);
-  const UNSEEN = [0, 1, 8, 0xb, 0xc, 0x1b, 0x1f, 0x7f, 0x80, 0x85, 0x9f, 0xad, 0x115f, 0x1160, 0x200b, 0x200c, 0x200d, 0x2060, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xe0000, 0xe0041, 0xe007f];
+  const UNSEEN = [0, 1, 8, 0xb, 0xc, 0x1b, 0x1f, 0x7f, 0x80, 0x85, 0x9f, 0xad, 0x115f, 0x1160, 0x200b, 0x200c, 0x200d, 0x2060, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xe0000, 0xe0041, 0xe007f, 0x34f, 0x17b4, 0x180b, 0x180f, 0x2061, 0x2064, 0x206a, 0x206f, 0xfe00, 0xfe0e, 0xe0100, 0xe01ef, 0xfff9];
+  const england = [0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f];
   const WHOLE = [
     [0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467], // a family
     [0x1f469, 0x1f3fd, 0x200d, 0x1f680], // a skin tone, then a trade
     [0x2764, 0xfe0f, 0x200d, 0x1f525],
     [0x31, 0xfe0f, 0x20e3], // a keycap
+    [0x31, 0xfe0e, 0x20e3], [0x260e, 0xfe0e], // a keycap and a telephone, as words
+    england, [0x1f3f4, 0xe0067, 0xe0062, 0xe0073, 0xe0063, 0xe0074, 0xe007f], [0x1f3f4, 0xe0067, 0xe0062, 0xe0077, 0xe006c, 0xe0073, 0xe007f],
+    [0x1f1ec, 0x1f1e7],
   ].map((c) => cp(...c));
   const name = (c) => `<U+${c.toString(16).toUpperCase().padStart(4, "0")}>`;
   const [father, girl, boy] = [cp(0x1f468, 0x200d), cp(0x1f467), cp(0x1f466)];
@@ -635,6 +673,16 @@ test("patchViewer: what has no width, fills a space or spells in tags is named t
     if (opts.context) assert.equal(at.edge, "1px", "forced colours");
     else assert.deepEqual(at, { apart: true, edge: "0px" }, JSON.stringify(opts.theme ?? "dark"));
   }
+});
+
+test("patchViewer: a flag that changed is marked whole, a country's and a nation's; tags that spell any other are named", async (t) => {
+  const tags = (s) => cp(0x1f3f4, ...Array.from(s, (c) => 0xe0000 + c.charCodeAt(0)), 0xe007f);
+  const cp = (...c) => String.fromCodePoint(...c);
+  const pairs = [["the 🇬🇧 office is open", "the 🇬🇷 office is open"], ["🇫🇷🇬🇧 both are open now", "🇫🇷🇬🇷 both are open now"], [`the ${tags("gbeng")} office is open`, `the ${tags("gbsct")} office is open`]];
+  const patch = [...pairs.map(([a, b], i) => `@@ -${i + 1} +${i + 1} @@\n-${a}\n+${b}`), `@@ -9 +9 @@\n ${tags("gbx")}`].join("\n");
+  const v = await view(t, '<main class="u-page"><div id="p"></div></main>', `ui.patchViewer($("p"), { label: "Changes", files: [{ path: "a.txt", additions: 3, deletions: 3, patch: ${JSON.stringify(patch)} }] });`);
+  assert.deepEqual(await v.run(() => [...document.querySelectorAll(".u-ln mark")].map((m) => m.textContent)), ["🇬🇧", "🇬🇷", "🇬🇧", "🇬🇷", tags("gbeng"), tags("gbsct")]);
+  assert.deepEqual(await v.run(() => [...document.querySelectorAll("[data-unseen]")].map((m) => m.textContent)), ["<U+E0067>", "<U+E0062>", "<U+E0078>", "<U+E007F>"]);
 });
 
 test("patchViewer: a heading of spaces is cut at its ends alone, and in a moment", async (t) => {
@@ -698,6 +746,101 @@ test("the workbench: panes that scroll inside their bars, one hairline, and a de
       }
     }
   }
+});
+
+/** Where each stands across, to half a pixel. */
+const LINED = () => {
+  const l = (e) => e.getBoundingClientRect(), g = document.querySelector(".u-group-t"), r = document.querySelector('.u-wrow[data-key="a"]'), mid = (e) => (l(e).left + l(e).right) / 2;
+  const [chevron, label] = g.children;
+  return [Math.abs(mid(chevron) - mid(r.querySelector("pill-icon"))) < 0.6, Math.abs((document.dir === "rtl" ? l(label).right - l(r.querySelector(".u-wrow-t")).right : l(label).left - l(r.querySelector(".u-wrow-t")).left)) < 0.6];
+};
+test("the workbench: icons under the chevron and titles under the label; a title whole where it fits; actions at a phone's foot", async (t) => {
+  const LONG = "Bump the payments client to 4.2.0 and move every caller to the new retry and timeout option names"; // 97 characters
+  const chip = '<span class="u-chip" id="chip" data-tone="warn" data-tint>Behind main</span>';
+  const page = WORKBENCH.replace(/A title that is[^<]*/, LONG).replace('<div id="tabs"></div>', `<div id="tabs"></div>${chip}`).replace('<div id="show"></div><span', '<div id="show"></div><h2 class="u-bar-t" id="lt">Payments and billing</h2><span class="u-chip" id="by" data-tone="info" data-tint>New</span><span');
+  const few = BENCH.split("\n").filter((l) => !/checksLedger|patchViewer|timeline|diffViewer/.test(l)).join("\n");
+  for (const [name, theme, width, height] of [["desk", DESK, 1440, 900], ["tablet", { ...DESK, pointer: "coarse" }, 834, 1194], ["phone", PHONE, 390, 740]]) {
+    for (const dir of ["ltr", "rtl"]) {
+      const v = await view(t, page, `document.dir = "${dir}";\n${few}`, { theme, width, height });
+      assert.deepEqual(await v.run(LINED), [true, true], `${name} ${dir}`);
+      if (dir === "rtl") continue;
+      const phone = name === "phone";
+      if (!phone) assert.ok(await v.run(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(); return Math.abs(r("by").left - r("lt").right - 8) < 1; }), `${name}: a chip stands by its title`);
+      if (phone) await v.page.frameLocator("iframe").locator('[data-key="a"]').tap();
+      const m = await v.run(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(), h = document.querySelector(".u-split-detail .u-bar-t"); return { cut: h.scrollHeight > h.clientHeight + 1, bar: r(".u-split-detail > .u-bar").height, chip: r("#chip").width, foot: Math.round(innerHeight - r("#wb .u-acts").bottom), over: document.documentElement.scrollHeight - innerHeight }; });
+      if (!phone) assert.deepEqual([m.cut, m.bar], [false, theme.pointer === "coarse" ? 56 : 44], `${name}: whole, in a bar no taller`);
+      else assert.deepEqual([m.bar <= 60, m.chip < 120, m.foot, m.over], [true, true, 0, 0], `phone: ${JSON.stringify(m)}`);
+    }
+  }
+});
+
+test("the workbench: on one pane the row last opened is not lit; beside its detail it is, and in Light a panel's buttons are a step apart", async (t) => {
+  const lit = () => getComputedStyle(document.querySelector('.u-wrow[aria-selected="true"]')).backgroundColor;
+  const phone = await view(t, WORKBENCH, BENCH, { theme: PHONE, width: 390, height: 740 });
+  const desk = await view(t, WORKBENCH, BENCH);
+  assert.equal(await phone.run(lit), "rgba(0, 0, 0, 0)");
+  assert.notEqual(await desk.run(lit), "rgba(0, 0, 0, 0)");
+  const forced = await view(t, WORKBENCH, BENCH, { theme: PHONE, width: 390, height: 740, context: { forcedColors: "active" } });
+  assert.equal(await forced.run(() => getComputedStyle(document.querySelector('.u-wrow[aria-selected="true"]')).borderLeftWidth), "0px");
+  const light = await view(t, '<main class="u-page"><div id="a"></div><button class="u-btn" id="b">Out</button></main>', 'ui.agentActivity($("a"), { label: "Review", empty: { action: "Start", onStart() {} } });', { theme: { ...DESK, mode: "light" } });
+  assert.ok(await light.run(() => getComputedStyle(document.querySelector("#a button")).backgroundColor !== getComputedStyle($("b")).backgroundColor));
+});
+
+test("a button to a finger: its words stay inside its pill however little room there is, and a `⋯` alone is 44px across", async (t) => {
+  const TABLET = { ...DESK, pointer: "coarse" };
+  // What stock Views and the guide's own pages have: a foot of three, a row whose title is long, and a bar of Back, an id and `⋯`.
+  const page = `<style>.bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; } .bar > :first-child { justify-self: start; } .bar > :last-child { justify-self: end; } .tight { padding: 0 12px; }</style>
+    <main class="u-page">
+      <div class="bar"><button class="u-btn">‹ All placements</button><span class="u-num" id="pid">PLC-2026-00418-AU</span><button class="u-btn dots">⋯</button></div>
+      <div class="bar"><button class="u-btn">‹ All placements</button><span class="u-num">PLC-2026-00418-AU</span><button class="u-btn tight dots">⋯</button></div>
+      <div class="u-row"><span class="u-grow">Bump the payments client to 4.2.0 and move every caller to the new retry options</span><button class="u-btn">Snooze</button><button class="u-btn">Send reminder</button></div>
+      <div class="u-row"><span class="u-grow">Decision</span><button class="u-btn">State ▾</button><button class="u-btn dots">⋯</button></div>
+      <div class="u-actionbar"><button class="u-btn">Later</button><button class="u-btn">Request changes</button><button class="u-btn pri">Approve and merge</button></div>
+    </main>`;
+  for (const [name, theme, width, height] of [["phone", PHONE, 390, 844], ["tablet", TABLET, 834, 1194], ["a tablet's narrow pane", TABLET, 420, 1194]]) {
+    const v = await view(t, page, "", { theme, width, height, fonts: FONTS });
+    const m = await v.run(async () => {
+      await Promise.all(['500 15px "Instrument Sans"', '400 15px "JetBrains Mono"'].map((f) => document.fonts.load(f, "A▾⋯")));
+      await document.fonts.ready;
+      const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect(); };
+      const out = [], over = [];
+      for (const b of document.querySelectorAll(".u-btn")) { const p = b.getBoundingClientRect(), w = words(b); if (w.left < p.left + 1 || w.right > p.right - 1) out.push([b.textContent, p.width, w.width]); }
+      // Nothing beside a button runs over it or its words. A foot may take two lines.
+      for (const row of document.querySelectorAll(".bar, .u-row, .u-actionbar")) {
+        const kids = [...row.children].map((e) => { const p = e.getBoundingClientRect(), w = e.matches(".u-grow") ? p : words(e); return { t: e.textContent, l: Math.min(p.left, w.left), r: Math.max(p.right, w.right), top: p.top }; });
+        kids.forEach((a, i) => { const b = kids[i + 1]; if (b && (!row.matches(".u-actionbar") || Math.abs(a.top - b.top) < 4) && a.r > b.l + 0.5) over.push([a.t, b.t, a.r - b.l]); });
+      }
+      return { out, over, dots: [...document.querySelectorAll(".dots")].map((b) => { const r = b.getBoundingClientRect(); return [r.width, r.height]; }), buttons: document.querySelectorAll(".u-btn").length };
+    });
+    assert.equal(m.buttons, 11);
+    assert.deepEqual([m.out, m.over], [[], []], name);
+    for (const [w, h] of m.dots) assert.ok(w >= 44 && h >= 44, `${name}: ⋯ is ${w} by ${h}`);
+  }
+});
+
+test("a composer in a panel has no box of its own, at rest, pointed at or in focus; one outside it, and kit 2's, keep theirs", async (t) => {
+  const html = '<main class="u-page"><div class="u-panel" id="p"><textarea class="u-input" id="in" aria-label="Reply"></textarea></div><textarea class="u-input" id="out" aria-label="Note"></textarea></main>';
+  const box = (v, id) => v.run((i) => { const s = getComputedStyle(document.getElementById(i)); return [s.backgroundColor, s.borderTopColor, s.paddingLeft, s.borderTopLeftRadius].join(" "); }, id);
+  const none = "rgba(0, 0, 0, 0) rgba(0, 0, 0, 0) 0px 0px";
+  const v = await view(t, html, "");
+  const at = v.page.frameLocator("iframe").locator("#in");
+  assert.equal(await box(v, "in"), none);
+  await at.hover();
+  await wait(200);
+  assert.equal(await box(v, "in"), none, "pointed at");
+  await at.click();
+  await wait(200);
+  assert.equal(await box(v, "in"), none, "in focus");
+  assert.notEqual(await box(v, "out"), none);
+  assert.notEqual(await box(await view(t, html, "", { kit: 2 }), "in"), none);
+});
+
+test("checksLedger: on a phone a long name takes a second line and no third; elsewhere it stays on one", async (t) => {
+  const names = ["Test (ubuntu-22.04)", "Build and test (macos-14, arm64, node)", "Lint / Typecheck / Unit tests / Browser tests / Release build (ubuntu-22.04, x86_64)"];
+  const script = `ui.checksLedger($("c"), { label: "Checks", checks: ${JSON.stringify(names.map((name) => ({ name, state: "failed", ms: 252_000, url: "x" })))}, onOpen() {} });`;
+  const seen = (v) => v.run(() => [...document.querySelectorAll(".u-lrow > .u-clip")].map((e) => [Math.round(e.getBoundingClientRect().height / 20), e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1]));
+  assert.deepEqual(await seen(await view(t, '<main class="u-page"><div id="c"></div></main>', script, { theme: PHONE, width: 390, height: 740 })), [[1, false], [2, false], [2, true]]);
+  assert.deepEqual((await seen(await view(t, '<main class="u-page"><div id="c"></div></main>', script))).map(([n]) => n), [1, 1, 1]);
 });
 
 test("the workbench: one Back while one pane shows, the kit's own where the detail has none, whenever the detail's comes or goes", async (t) => {

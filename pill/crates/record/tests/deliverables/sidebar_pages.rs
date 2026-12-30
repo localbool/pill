@@ -211,6 +211,56 @@ fn a_sidebar_page_version_from_before_kits_were_kept_is_brought_back_at_the_leas
 /// `expected_version` is compared with the View `page` names, or the publish
 /// is refused: never passed over on a new View, one found by its slug, or a
 /// pin.
+/// Who publishes a page, and since which version: the same thread goes on, any
+/// other caller starts a run of its own, and a version brought back from
+/// before the run starts one too, whoever brings it back. What changes no
+/// version changes no author.
+#[test]
+fn a_sidebar_page_keeps_who_has_published_it_without_a_break() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let (one, two) = (w.thread(Some(&launch), "Builds the board"), w.thread(Some(&launch), "Helps"));
+    let (one, two, me) = (World::agent(&one), World::agent(&two), w.member());
+    let mut bundle = 0;
+    let mut put = |w: &mut World, by: &Actor| {
+        bundle += 1;
+        page_of(&w.ok(by.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "board", bundle)))).0
+    };
+    let back = |w: &mut World, by: &Actor, page: &SidebarPageId, version: u32| {
+        w.ok(by.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: page.clone(), version: Some(version) }));
+    };
+    let author = |w: &World, id: &SidebarPageId| page(w, id).author.map(|a| (a.by, a.since));
+
+    let id = put(&mut w, &one);
+    assert_eq!(author(&w, &id), Some((one.clone(), 1)));
+    put(&mut w, &one);
+    assert_eq!(author(&w, &id), Some((one.clone(), 1)), "v2, by the same thread");
+    // Its name alone, by another: no version, so the author stands.
+    w.ok(two.clone(), Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { title: Some("Board".into()), ..meta(&id) }));
+    assert_eq!((page(&w, &id).version, author(&w, &id)), (2, Some((one.clone(), 1))));
+    put(&mut w, &two);
+    assert_eq!(author(&w, &id), Some((two.clone(), 3)), "v3, by another thread");
+    // The first one again is not who it was: what was allowed then is gone.
+    put(&mut w, &one);
+    assert_eq!(author(&w, &id), Some((one.clone(), 4)));
+    put(&mut w, &one);
+    back(&mut w, &one, &id, 4);
+    assert_eq!((page(&w, &id).version, author(&w, &id)), (6, Some((one.clone(), 4))), "its own version, from within the run");
+    back(&mut w, &one, &id, 3);
+    assert_eq!(author(&w, &id), Some((one.clone(), 7)), "the other thread's version, brought back");
+    // The member brings a version back, then another's: each a run of its own.
+    back(&mut w, &me, &id, 6);
+    assert_eq!(author(&w, &id), Some((me.clone(), 8)));
+    back(&mut w, &me, &id, 3);
+    assert_eq!(author(&w, &id), Some((me, 9)));
+
+    // One last published before this was kept names nobody, until it is again.
+    let row = |w: &World| serde_json::to_value(page(w, &id)).unwrap();
+    let mut old = row(&w);
+    old.as_object_mut().unwrap().remove("author");
+    assert_eq!(serde_json::from_value::<SidebarPage>(old).unwrap().author, None);
+}
+
 #[test]
 fn an_expected_version_with_no_view_to_compare_is_refused() {
     let mut w = World::new();

@@ -29,6 +29,7 @@ import {
   dropAt,
   hasTiers,
   hasWindows,
+  keptAt,
   newTier,
   newWindow,
   parseDecimal,
@@ -61,6 +62,9 @@ export function priceFor(model: string): void {
 
 /** The model prices listed before a search or "Show all". */
 const FIRST = 12;
+
+/** The list an open price editor is in: "Unpriced models" or "Model prices". A model can be in both at once. */
+type OpenSlot = "unpriced" | "listed";
 
 /** What `usage_settings` answers, with the built-in plans it also carries. */
 type Got = Settings & { planCatalog?: CatalogPlan[] };
@@ -538,17 +542,31 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   const unpriced = (): Unpriced[] => unpricedOf(pricing(), got()?.unpriced ?? []);
   const rows = createMemo(() => priceRows(got()));
 
-  // The model whose price is open, by its id or name.
+  // The model whose price is open, by its id (its name where it is unpriced), the one list its editor is in, and what
+  // that list calls it.
   const [open, setOpen] = createSignal("");
+  const [openIn, setOpenIn] = createSignal<OpenSlot>("listed");
+  const [openName, setOpenName] = createSignal("");
+  const isOpen = (m: string, slot: OpenSlot) => open() === m && openIn() === slot;
   const [draftKey, setDraftKey] = createSignal(0);
   // Which of the open model's own prices the editor is on (by the day it starts), "new" for another, or null for the
   // one in force.
   const [at, setAt] = createSignal<string | null>(null);
-  const openOn = (m: string, on: string | null = null) => (setOpen(m), setAt(on), setWhy(""), setDraftKey(draftKey() + 1));
+  /** A model asked for from elsewhere, until the settings are in: only they say which list it is in. */
+  const [wanted, setWanted] = createSignal<string | null>(null);
+  const openOn = (m: string, slot: OpenSlot, name: string, on: string | null = null) => (setOpen(m), setOpenIn(slot), setOpenName(name), setAt(on), setWhy(""), setWanted(null), setDraftKey(draftKey() + 1));
+  /** The open editor made anew where it is, on another of the model's prices. */
+  const reopen = (on: string | null = null) => openOn(open(), openIn(), openName(), on);
   createEffect(presetModel, (m) => {
     if (!m) return;
-    openOn(m);
+    setWanted(m);
     setPresetModel(null);
+  });
+  createEffect(() => (got() ? wanted() : null), (m) => {
+    if (!m) return;
+    const row = rowOf(m);
+    if (row) openOn(row.id, "listed", row.name);
+    else openOn(m, "unpriced", m);
     // "Set a price" on the Usage screen: the editor is brought into view and its first field takes the focus, once
     // it is drawn (Settings 6; until Settings 1 routes it to `#/settings/models/prices/<model>`).
     let tries = 40;
@@ -562,25 +580,50 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
   });
   const close = () => (setOpen(""), setWhy(""));
   const rowOf = (m: string): PriceRow | undefined => rows().find((r) => r.id === m || r.name === m);
-  // A model asked for from the ledger may not be in the list yet: it is shown with it.
-  const shownUnpriced = (): Unpriced[] => {
+  /**
+   * The unpriced models, and the one open among them until it is closed: one asked for from the ledger may not be in the
+   * list yet, and a save still out when its editor was left takes the model off the list under the one opened since. It
+   * stays where it was (`last`: what was shown before), whatever comes or goes around it.
+   */
+  const shownUnpriced = createMemo<Unpriced[]>((last = []) => {
     const list = unpriced();
-    const m = open();
-    return m && !rowOf(m)?.rates && !list.some((u) => u.name === m) ? [...list, { key: m, name: m }] : list;
-  };
+    const m = openIn() === "unpriced" ? open() : "";
+    if (!m) return list;
+    const row = list.find((u) => u.name === m);
+    if (row && !last.some((u) => u.name === m)) return list;
+    return keptAt(list, row ?? { key: m, name: m }, last, (u) => u.name);
+  });
 
   const [q, setQ] = createSignal("");
   const [all, setAll] = createSignal(false);
   const found = createMemo(() => searchRows(rows(), q()));
-  /** The first rows, and the open one wherever it sorts: a price set on another model never takes its editor away. */
-  const listed = createMemo(() => {
-    const list = found();
-    if (q().trim() || all()) return list;
-    const head = list.slice(0, FIRST);
-    const m = open();
-    const kept = m && !head.some((r) => r.id === m) ? list.find((r) => r.id === m) : undefined;
-    return kept ? [...head, kept] : head;
+  /**
+   * The first rows, and the open one wherever it sorts: a price set on another model never takes its editor away. Nor
+   * does its own price set or dropped by another device, or by a write from an editor left since: it sorts elsewhere, or
+   * nowhere where that was its last price, but its row stays where it was (`last`: what was listed before) until closed.
+   * Only in the same `view`: what another search listed says nothing of where it was, so there it is where it sorts.
+   */
+  const listing = createMemo<{ rows: PriceRow[]; view: string; open: string }>((last = { rows: [], view: "", open: "" }) => {
+    const short = !q().trim() && !all();
+    const head = short ? found().slice(0, FIRST) : found();
+    const m = openIn() === "listed" ? open() : "";
+    const view = `${all() ? 1 : 0}:${q().trim()}`;
+    const same = last.view === view && last.open === m;
+    const kept = (row: PriceRow) => keptAt(head, row, last.rows, (r) => r.id);
+    const drawn = (): PriceRow[] => {
+      if (!m) return head;
+      const inHead = head.find((r) => r.id === m);
+      if (inHead) return same && last.rows.some((r) => r.id === m) ? kept(inHead) : head;
+      const row = rows().find((r) => r.id === m);
+      if (row) return short ? (same ? kept(row) : [...head, row]) : head;
+      const gone: PriceRow = { id: m, name: openName() || m, provider: "", rates: null, rules: { contextTiers: [], peakWindows: [] }, own: null, owns: [] };
+      return searchRows([gone], q()).length ? kept(gone) : head;
+    };
+    return { rows: drawn(), view, open: m };
   });
+  const listed = () => listing().rows;
+  /** Whether a model found is not listed: the open row whose price is gone is listed, but is none of those found. */
+  const more = () => found().some((r) => !listed().some((l) => l.id === r.id));
 
   const ownsOf = (m: string) => rowOf(m)?.owns ?? [];
   /**
@@ -597,11 +640,11 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
    */
   const save = (d: PriceDraft) =>
     whileBusy(async () => {
-      const [m, same] = [open(), sameEditor()];
+      const same = sameEditor();
       if (!(await change(changeOf(d), undefined, same))) return;
       const old = movedOf(d);
       if (old && !(await change(old, t("usage.usageSettings.savedPriceStillThere", { from: old.from }), same))) {
-        if (same()) (openOn(m, d.from), setWhy(refused));
+        if (same()) (reopen(d.from), setWhy(refused));
         return;
       }
       if (same()) close();
@@ -618,14 +661,14 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
     if (!(await change(dropAt(rowOf(m)?.id ?? m, from), t("usage.usageSettings.notRemoved"), same))) return;
     if (!same()) return;
     if (!ownsOf(m).length) return close();
-    if (was === from) openOn(m);
+    if (was === from) reopen();
   };
   /**
    * A row's price, open in place. A component, never a call in the row's JSX: each read that lands gives a kept row a new
    * object, and a call reading it there would run again, remaking the form and dropping its focus and what is typed.
    */
-  const EditorAt = (row: { model: string; name: string }): JSX.Element => (
-    <Show when={open() === row.model ? draftKey() : 0} keyed>
+  const EditorAt = (row: { slot: OpenSlot; model: string; name: string }): JSX.Element => (
+    <Show when={isOpen(row.model, row.slot) ? draftKey() : 0} keyed>
       {(_shown: number) => (
       <PriceEditor
         name={row.name}
@@ -636,7 +679,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
         onCancel={close}
         onSave={(d) => void save(d)}
         onReset={(d) => void reset(d)}
-        onOpenAt={(on) => openOn(row.model, on)}
+        onOpenAt={reopen}
         onDropAt={(from) => void dropOne(row.model, from)}
       />
       )}
@@ -683,12 +726,12 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                   <LRow
                     name={u().name}
                     trail={
-                      <Btn aria-label={t("usage.usageSettings.setPrice", { name: u().name })} onClick={() => openOn(u().name)}>
+                      <Btn aria-label={t("usage.usageSettings.setPrice", { name: u().name })} onClick={() => openOn(u().name, "unpriced", u().name)}>
                         {t("usage.usageSettings.setPrice2")}
                       </Btn>
                     }
                   />
-                  <EditorAt model={u().name} name={u().name} />
+                  <EditorAt slot="unpriced" model={u().name} name={u().name} />
                 </li>
               )}
             </For>
@@ -696,7 +739,8 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
         </Sec>
       </Show>
 
-      <Show when={rows().length}>
+      {/* Kept while a listed model's price is open, even one a search leaves out: the search box is in it. */}
+      <Show when={rows().length || (open() && openIn() === "listed")}>
         <Sec title={t("usage.usage.modelPrices")} id={ids.mp} class="u-set-sec r5p">
           <p class="u-set-lead">{t("usage.usageSettings.perMillionTokensOwnPrice")}</p>
           <div class="u-set-bar">
@@ -713,7 +757,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                 <li class="r5p-row">
                   {/* The row opens its price in place: one button over the row, its name over what sets its price apart
                       (its own, tiers, peak hours, a later one), what it costs at its end. */}
-                  <button type="button" class="u-row r5p-pick" aria-expanded={open() === r().id ? "true" : "false"} aria-label={t("usage.usageSettings.price", { name: r().name })} onClick={() => (open() === r().id ? close() : openOn(r().id))}>
+                  <button type="button" class="u-row r5p-pick" aria-expanded={isOpen(r().id, "listed") ? "true" : "false"} aria-label={t("usage.usageSettings.price", { name: r().name })} onClick={() => (isOpen(r().id, "listed") ? close() : openOn(r().id, "listed", r().name))}>
                     <span class="u-row-t">
                       <span class="u-row-n r5p-name">
                         <span class="one">{r().name}</span>
@@ -744,19 +788,19 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       </span>
                     </span>
                   </button>
-                  <EditorAt model={r().id} name={r().name} />
+                  <EditorAt slot="listed" model={r().id} name={r().name} />
                 </li>
               )}
             </For>
           </ul>
-          <Show when={!q().trim() && !all() && found().length > listed().length}>
+          <Show when={!q().trim() && !all() && more()}>
             <div class="u-set-foot">
               <Btn class="r5p-all" onClick={() => setAll(true)}>
                 {t("usage.usageSettings.showAll", { n: found().length })}
               </Btn>
             </div>
           </Show>
-          <Show when={q().trim() && !found().length}>
+          <Show when={q().trim() && !listed().length}>
             <p class="u-set-none">{t("usage.usageSettings.noModelMatches")}</p>
           </Show>
         </Sec>

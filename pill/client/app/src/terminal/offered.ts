@@ -1,7 +1,7 @@
 // Whether the member has the Terminal: the hub offers it (`feat:terminal`), and they are the workspace's owner, the only
-// one it opens a terminal for (`TERMINAL_OWNER_ONLY`). And so which terminal they have: the screen of its own, or a
-// thread's drawer (`jobs/Terminal.tsx`) where not. A leaf that imports nothing of the app, as `asks/historyOffered.ts`
-// is: it is told the hub's word by `features.ts` as that loads, and whether they are the owner by `model.ts`.
+// one it opens a terminal for (`TERMINAL_OWNER_ONLY`). Where not, nothing leads to it. A leaf that imports nothing of the
+// app, as `asks/historyOffered.ts` is: it is told the hub's word by `features.ts` as that loads, and whether they are the
+// owner by `model.ts`.
 
 import { createSignal } from "solid-js";
 import type { Screen } from "../route";

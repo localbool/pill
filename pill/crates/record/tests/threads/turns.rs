@@ -257,8 +257,7 @@ fn a_turn_cut_short_withdraws_its_asks_and_is_wanted_again() {
         let row = w.ask(ask);
         assert_eq!(row.state, AskState::Withdrawn, "{ask}");
         let note = row.withdrawn.expect("withdrawn says why").note;
-        assert!(note.starts_with("the turn it was asked in was cut short"), "{note}");
-        assert!(note.contains("(the machine it ran on restarted)"), "the reason, on one line: {note}");
+        assert_eq!(note, "the turn it was asked in was cut short", "never why");
     }
     // What the thread does not wait on stays for the member to answer.
     assert_eq!(w.ask(&second).state, AskState::Open);
@@ -283,10 +282,11 @@ fn a_turn_cut_short_withdraws_its_asks_and_is_wanted_again() {
     ));
 }
 
-/// The reason a withdrawn ask is told is kept to one short line, however
-/// long the cut's reason.
+/// An ask a cut withdraws says that its turn was cut short, never why: the
+/// reason, which may name the machine the turn ran on, is on the thread's own
+/// row, and threads of other projects read the ask.
 #[test]
-fn a_cut_says_its_reason_short_on_the_asks_it_withdraws() {
+fn a_cut_never_says_its_reason_on_the_asks_it_withdraws() {
     let mut w = World::new();
     let desk = w.thread(None, "The desk");
     w.hub(wants(&desk)).unwrap();
@@ -294,13 +294,12 @@ fn a_cut_says_its_reason_short_on_the_asks_it_withdraws() {
     let mut blocking = question("May I send it?");
     blocking.blocking = true;
     let ask = raised(&w.ok(World::agent(&desk), Command::AskRaise(blocking)));
-    let reason = format!("provider said:\n{}", "word ".repeat(200));
-    w.hub(Command::HubTurnCut(TurnCut { thread: desk.clone(), turn: cut, reason })).unwrap();
-    let note = w.ask(&ask).withdrawn.expect("withdrawn").note;
-    let why = note.strip_prefix("the turn it was asked in was cut short (").and_then(|rest| rest.strip_suffix(')')).expect("the reason in brackets");
-    assert_eq!(why.chars().count(), 300, "{why}");
-    assert!(why.starts_with("provider said: word word"), "{why}");
-    assert!(!why.contains('\n'));
+    let reason = "SECRET Office Mac went away".to_owned();
+    let applied = w.hub(Command::HubTurnCut(TurnCut { thread: desk.clone(), turn: cut, reason: reason.clone() })).unwrap();
+    assert_eq!(w.ask(&ask).withdrawn.expect("withdrawn").note, "the turn it was asked in was cut short");
+    let said = events_of(&applied.events, EventKind::AskWithdrawn);
+    assert!(said.len() == 1 && !said[0].detail.to_string().contains("SECRET"), "{said:?}");
+    assert_eq!(w.store.find::<Thread>(desk.as_str()).unwrap().unwrap().last_turn.expect("cut").reason, Some(reason), "kept whole on its thread");
 }
 
 /// A desk thread outside any project proposes a routine, a non-blocking

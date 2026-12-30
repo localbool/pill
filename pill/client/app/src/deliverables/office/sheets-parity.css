@@ -76,12 +76,15 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
 /* View › Gridlines off: the cells' own borders go; the heads keep theirs. */
 .dlv-grid.is-nogrid td{border-color:transparent}
 
-/* A cut or copy: one dashed border round the range, until it is pasted or Escape is pressed. */
-.dlv-grid td[data-clip]::after{content:"";position:absolute;inset:0;z-index:2;border:0 dashed var(--sheet-accent);pointer-events:none}
-.dlv-grid td[data-clip~=t]::after{border-top-width:2px}
-.dlv-grid td[data-clip~=r]::after{border-right-width:2px}
-.dlv-grid td[data-clip~=b]::after{border-bottom-width:2px}
-.dlv-grid td[data-clip~=l]::after{border-left-width:2px}
+/* A cut or copy: one dashed border round the range, until it is pasted or Escape is pressed. White lies under the dashes and
+   1px inside them, on their sides alone (`--_c…`), so they read on any fill once another cell is picked (on Office's own blue
+   the accent alone is 1.1:1), as the ring does. High Contrast has the dashes alone. */
+.dlv-grid td[data-clip]::after{content:"";position:absolute;inset:0;z-index:2;border:0 dashed var(--sheet-accent);background:linear-gradient(var(--sheet-rim) 0 0) 0 0/100% var(--_ct,0) no-repeat border-box,linear-gradient(var(--sheet-rim) 0 0) var(--_xe,100%) 0/var(--_cr,0) 100% no-repeat border-box,linear-gradient(var(--sheet-rim) 0 0) 0 100%/100% var(--_cb,0) no-repeat border-box,linear-gradient(var(--sheet-rim) 0 0) var(--_xs,0%) 0/var(--_cl,0) 100% no-repeat border-box;pointer-events:none}
+.dlv-grid td[data-clip~=t]::after{--_ct:3px;border-top-width:2px}
+.dlv-grid td[data-clip~=r]::after{--_cr:3px;border-inline-end-width:2px}
+.dlv-grid td[data-clip~=b]::after{--_cb:3px;border-bottom-width:2px}
+.dlv-grid td[data-clip~=l]::after{--_cl:3px;border-inline-start-width:2px}
+@media (forced-colors:active){.dlv-grid td[data-clip]::after{background:none}}
 
 /* The status bar: Sum, Avg, Count, Min and Max in columns, the lead figure in the text's weight; its menu is a chevron
    beside them. On a narrow foot the lead figure alone is drawn, as its menu's button (Sheets' foot). */
@@ -177,43 +180,47 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
    into the next cell's, so the pieces join, stick and are cut off with their cells, frozen or scrolled. A side lies half
    on the gridline and half in the cell, as a medium border does; `i…`: wholly in the cell, the file's border there in
    sight; `m…`: a px further in, clear of a frozen cell's medium one. Over the file's borders (1), under the fill handle (3).
+   Beside frozen panes, whose cells lie over what is drawn past the line between them, a line is as wide as a zoom draws it
+   (`--_ln`, `--_md`, and the white one's `--_rm`, `--_rx`: `freezeCss`).
    The words are clipped by their own box, not the cell. */
 .dlv-grid td[aria-selected=true]{overflow:visible}
-.dlv-sel{position:absolute;inset:var(--_it,-1px) var(--_ir,-1px) var(--_ib,-1px) var(--_il,-1px);z-index:2;box-sizing:border-box;border:0 solid var(--sheet-accent);box-shadow:inset 0 var(--_t,0px) var(--sheet-rim),inset calc(-1*var(--_r,0px)) 0 var(--sheet-rim),inset 0 calc(-1*var(--_b,0px)) var(--sheet-rim),inset var(--_l,0px) 0 var(--sheet-rim);pointer-events:none}
-.dlv-sel[data-ring~=at]{--_t:1px;--_r:1px;--_b:1px;--_l:1px;border-width:1px}
-.dlv-sel[data-ring~=t]{--_t:1px;--_ot:1px;border-top-width:2px}
-.dlv-sel[data-ring~=r]{--_r:1px;--_or:1px;border-right-width:2px}
-.dlv-sel[data-ring~=b]{--_b:1px;--_ob:1px;border-bottom-width:2px}
-.dlv-sel[data-ring~=l]{--_l:1px;--_ol:1px;border-left-width:2px}
+.dlv-sel{position:absolute;inset-block:var(--_it,var(--_ln,-1px)) var(--_ib,var(--_ln,-1px));inset-inline:var(--_il,var(--_ln,-1px)) var(--_ir,var(--_ln,-1px));z-index:2;box-sizing:border-box;border:0 solid var(--sheet-accent);box-shadow:inset 0 var(--_t,0px) var(--sheet-rim),inset calc(-1*var(--_way,1)*var(--_r,0px)) 0 var(--sheet-rim),inset 0 calc(-1*var(--_b,0px)) var(--sheet-rim),inset calc(var(--_way,1)*var(--_l,0px)) 0 var(--sheet-rim);pointer-events:none}
+.dlv-sel[data-ring~=at]{--_t:var(--_rm,1px);--_r:var(--_rm,1px);--_b:var(--_rm,1px);--_l:var(--_rm,1px);border-width:1px}
+.dlv-sel[data-ring~=t]{--_t:var(--_rm,1px);--_ot:1px;border-top-width:2px}
+.dlv-sel[data-ring~=r]{--_r:var(--_rm,1px);--_or:1px;border-inline-end-width:2px}
+.dlv-sel[data-ring~=b]{--_b:var(--_rm,1px);--_ob:1px;border-bottom-width:2px}
+.dlv-sel[data-ring~=l]{--_l:var(--_rm,1px);--_ol:1px;border-inline-start-width:2px}
 /* The range's ring runs on whole past the active cell's own thinner one, which cut its white line where the two meet, and past
    a border that one stands in from: there its sides are drawn over it, from line to line (`--_e…`: how far past the inner
    ring's own box), and by that alone: a zoom rounds a border's width, so one set back over another lies a part of a px off.
    Both stay borders: in High Contrast a shadow is not drawn. */
 .dlv-sel[data-ring~=at][data-ring~=t]:not([data-ring~=one]){--_t:0px;--_et:0px;border-top-width:0}
-.dlv-sel[data-ring~=at][data-ring~=r]:not([data-ring~=one]){--_r:0px;--_er:0px;border-right-width:0}
+.dlv-sel[data-ring~=at][data-ring~=r]:not([data-ring~=one]){--_r:0px;--_er:0px;border-inline-end-width:0}
 .dlv-sel[data-ring~=at][data-ring~=b]:not([data-ring~=one]){--_b:0px;--_eb:0px;border-bottom-width:0}
-.dlv-sel[data-ring~=at][data-ring~=l]:not([data-ring~=one]){--_l:0px;--_el:0px;border-left-width:0}
-.dlv-sel[data-ring~=at]:not([data-ring~=one])::after{content:"";position:absolute;inset:var(--_et,calc(-2px - var(--_it,-1px))) var(--_er,calc(-2px - var(--_ir,-1px))) var(--_eb,calc(-2px - var(--_ib,-1px))) var(--_el,calc(-2px - var(--_il,-1px)));box-sizing:border-box;border:0 solid;border-color:inherit;border-width:calc(2*var(--_ot,0px)) calc(2*var(--_or,0px)) calc(2*var(--_ob,0px)) calc(2*var(--_ol,0px));box-shadow:inset 0 var(--_ot,0px) var(--sheet-rim),inset calc(-1*var(--_or,0px)) 0 var(--sheet-rim),inset 0 calc(-1*var(--_ob,0px)) var(--sheet-rim),inset var(--_ol,0px) 0 var(--sheet-rim)}
+.dlv-sel[data-ring~=at][data-ring~=l]:not([data-ring~=one]){--_l:0px;--_el:0px;border-inline-start-width:0}
+.dlv-sel[data-ring~=at]:not([data-ring~=one])::after{content:"";position:absolute;inset-block:var(--_et,calc(2*var(--_ln,-1px) - var(--_it,var(--_ln,-1px)))) var(--_eb,calc(2*var(--_ln,-1px) - var(--_ib,var(--_ln,-1px))));inset-inline:var(--_el,calc(2*var(--_ln,-1px) - var(--_il,var(--_ln,-1px)))) var(--_er,calc(2*var(--_ln,-1px) - var(--_ir,var(--_ln,-1px))));box-sizing:border-box;border:0 solid;border-color:inherit;border-block-width:calc(2*var(--_ot,0px)) calc(2*var(--_ob,0px));border-inline-width:calc(2*var(--_ol,0px)) calc(2*var(--_or,0px));box-shadow:inset 0 calc(var(--_rx,1)*var(--_ot,0px)) var(--sheet-rim),inset calc(-1*var(--_way,1)*var(--_rx,1)*var(--_or,0px)) 0 var(--sheet-rim),inset 0 calc(-1*var(--_rx,1)*var(--_ob,0px)) var(--sheet-rim),inset calc(var(--_way,1)*var(--_rx,1)*var(--_ol,0px)) 0 var(--sheet-rim)}
 /* A medium border lies a px further past its cell, a frozen one over the next cell's piece of the ring: it runs on over that. */
-.dlv-grid td:is([style*="--cb-r:2px"],[style*="--cb-r: 2px"])>.dlv-sel:not([data-ring~=r]){--_ir:-2px;--_er:-3px}
-.dlv-grid td:is([style*="--cb-b:2px"],[style*="--cb-b: 2px"])>.dlv-sel:not([data-ring~=b]){--_ib:-2px;--_eb:-3px}
+.dlv-grid td:is([style*="--cb-r:2px"],[style*="--cb-r: 2px"])>.dlv-sel:not([data-ring~=r]){--_ir:var(--_md,-2px);--_er:-3px}
+.dlv-grid td:is([style*="--cb-b:2px"],[style*="--cb-b: 2px"])>.dlv-sel:not([data-ring~=b]){--_ib:var(--_md,-2px);--_eb:-3px}
 .dlv-sel[data-ring~=it],.dlv-grid td[style*="--cb-t"]>.dlv-sel[data-ring~=at]:not([data-ring~=t],[data-ring~=mt]){--_it:0px}
 .dlv-sel[data-ring~=ir],.dlv-grid td[style*="--cb-r"]>.dlv-sel[data-ring~=at]:not([data-ring~=r]){--_ir:0px}
 .dlv-sel[data-ring~=ib],.dlv-grid td[style*="--cb-b"]>.dlv-sel[data-ring~=at]:not([data-ring~=b]){--_ib:0px}
 .dlv-sel[data-ring~=il],.dlv-grid td[style*="--cb-l"]>.dlv-sel[data-ring~=at]:not([data-ring~=l],[data-ring~=ml]){--_il:0px}
-.dlv-sel[data-ring~=mt]{--_it:1px}
-.dlv-sel[data-ring~=ml]{--_il:1px}
-/* Right to left the columns run the other way and a range ends at the left: its ring, and the dashes over it, are drawn mirrored. */
-.dlv-grid:is([dir=rtl],[dir=rtl] *) .dlv-sel{inset:var(--_it,-1px) var(--_il,-1px) var(--_ib,-1px) var(--_ir,-1px);transform:scaleX(-1)}
-.dlv-grid:is([dir=rtl],[dir=rtl] *) td[data-clip]::after{transform:scaleX(-1)}
+.dlv-sel[data-ring~=mt]{--_it:calc(var(--_ln,-1px) - var(--_md,-2px))}
+.dlv-sel[data-ring~=ml]{--_il:calc(var(--_ln,-1px) - var(--_md,-2px))}
+/* Right to left the columns run the other way and a range ends at the left: its ring's sides, and the dashes', go by the row's
+   own start and end, and what no such side names (a shadow, a background) by these. Never mirrored: that rounds a zoom's part
+   pixels the other way from the cells', a gap between two pieces. */
+.dlv-grid:is([dir=rtl],[dir=rtl] *) .dlv-sel{--_way:-1}
+.dlv-grid:is([dir=rtl],[dir=rtl] *) td[data-clip]::after{--_xs:100%;--_xe:0%}
 /* An open cell and a refused one keep their own frame, and a noted one picked alone its own ring. On the
    sides a Cut or Copy runs along, and there alone, the ring is the white under its dashes, which on the accent would not
    show: the active cell's own lines, and a cell's other sides, stay accent. */
 .dlv-grid td:is(.is-editing,.is-invalid)>.dlv-sel,.dlv-grid td.is-noted>.dlv-sel[data-ring~=one]{display:none}
 .dlv-grid td[data-clip~=t]>.dlv-sel[data-ring~=t]{border-top-color:var(--sheet-rim)}
-.dlv-grid td[data-clip~=r]>.dlv-sel[data-ring~=r]{border-right-color:var(--sheet-rim)}
+.dlv-grid td[data-clip~=r]>.dlv-sel[data-ring~=r]{border-inline-end-color:var(--sheet-rim)}
 .dlv-grid td[data-clip~=b]>.dlv-sel[data-ring~=b]{border-bottom-color:var(--sheet-rim)}
-.dlv-grid td[data-clip~=l]>.dlv-sel[data-ring~=l]{border-left-color:var(--sheet-rim)}
+.dlv-grid td[data-clip~=l]>.dlv-sel[data-ring~=l]{border-inline-start-color:var(--sheet-rim)}
 /* So its marker keeps 1px or more inside that ring: a px further in at the left, and 16px, not 18, in a mouse's 24px row
    (a finger's 28px has the room in 36). Noted or not, so picking the note never changes it. */
 .dlv-grid td[style*="--cb-"]>.dlv-marker.dlv-marker{margin-left:1px}

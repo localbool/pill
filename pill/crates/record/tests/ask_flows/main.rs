@@ -20,5 +20,6 @@ mod large_asks;
 mod member_only_asks_no_tell_hive;
 mod native_asks_ux;
 mod ni_p3_ask_parts;
+mod removed_thread_sight;
 mod role_update_asks;
 mod secret_asks;

@@ -170,8 +170,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     stable("views_ux_v2", "Views: another View from the open one's name, how old its data is, an earlier version previewed, and shapes a new one starts from"),
     // Kept for parts of the app still being built.
     hidden("typed_inbox_parts", "Asks raised with typed pre-flight and secret-lease parts"),
-    // The hub and its nodes open terminals whatever is said here: unsaid, a
-    // thread's own drawer is the one way to one.
+    // The hub and its nodes open terminals whatever is said here: unsaid,
+    // the app offers no way to one, neither its screen (`#/terminal`) nor its
+    // launchers (a thread has no drawer of its own).
     stable("terminal", "Terminal: a screen of its own, and its launchers"),
     stable("vault_sync_ui", "Password manager sync in Settings, Vault"),
     // The hub waits for it too: where it is unsaid, Dashlane is neither found,
@@ -183,6 +184,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
     stable("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
+    // The hub takes `vault.replace_secret_for_ask` whatever is said here; one
+    // from before does not know it, so the app asks for the password only
+    // where this is said, and is refused in the ask as before where it is not.
+    redpill("vault_ask_replace_unlock", "A login the Vault password locks replaced from its ask, with the password typed there"),
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
     stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),
@@ -206,7 +211,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // take (their Vision too), opens no capabilities of a subscription's
     // models to change (an API provider's open by `provider_model_picker` as
     // well), and marks no attached file "by path".
-    redpill("multimodal_input_controls", "What a model takes as input, set by hand"),
+    stable("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The hub waits for it too: unsaid, it reads no models.dev for an API
     // provider's models, answers no `models.search`, and offers its agents
@@ -373,7 +378,12 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // record keeps the kit each needs. Unsaid, the hub publishes no View that
     // needs kit 3, and its guide and its lint are kit 2's
     // (`sidebar_pages::SidebarPages::with_kit`).
-    hidden("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    redpill("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    // The app opens the page, once the person has pressed for it and said
+    // yes to the site; the hub keeps who publishes a View
+    // (`SidebarPage::author`) whatever is said here. Unsaid, the app refuses
+    // `pill.open` an address, and the guide has a View copy it.
+    hidden("view_open_links", "Views: a web page opened from a press, asked about the first time for each site"),
     // The app's alone: nothing new is asked of the hub. The rest of the redesign
     // (the answers at an ask's head, its figures and money first, one foot to
     // answer in) is drawn whatever is said here. Unsaid, files stand under each
@@ -387,7 +397,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub and its agents' tools wait for it too (`WayIn::offers_feature`):
     // one that does not say it names the kind in no tool, and raises none
     // (`vault::VAULT_CARD_SAVE_FEATURE`).
-    redpill("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
+    stable("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
     // Merged ahead of its tools and its screens: nothing of it is served or
     // drawn yet. It moves on once a sandbox's screen can be started, watched
     // and taken over from the app.
@@ -395,6 +405,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Unsaid, a browser goes on keeping its token as it did, and a hub takes
     // tokens from every device whatever is said here.
     hidden("web_token_hardening", "A browser's sign-in kept in an HttpOnly cookie or a key that never leaves it, not as a token a page can read"),
+    // The record takes and keeps a provider's routing, and the scheduler holds
+    // to it, whatever is said here; a hub from before it drops the fields
+    // unsaid, so the app draws and sends them only where this is said.
+    redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -577,6 +591,7 @@ mod tests {
             crate::spotlight::SPOTLIGHT_UI_FEATURE, "linux_appimage_integration", "sidebar_view_badges",
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
+            crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
@@ -589,19 +604,6 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
-        }
-    }
-
-    /// A card put on file, until it has been lived with on Redpill.
-    #[test]
-    fn a_card_is_saved_on_file_by_a_redpill_build_and_no_public_one() {
-        let id = crate::vault::VAULT_CARD_SAVE_FEATURE;
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let token = format!("{FEATURE_PREFIX}{id}");
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
-        assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-vault_card_save")));
-        for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
         }
     }
 
@@ -669,29 +671,31 @@ mod tests {
         }
     }
 
-    /// Merged before the kit itself is: on neither track until the owner has
-    /// seen it, and only where a hub is told to by name.
+    /// Approved for Redpill by the owner, and lived with there first: a public
+    /// build offers kit 3 only when told to by its name or with the track.
     #[test]
-    fn views_kit_3_is_a_hidden_feature_on_every_track_until_named() {
-        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "views_kit_3").expect("in the table");
-        assert_eq!(at.stage, FeatureStage::Hidden);
-        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:views_kit_3");
-        for channel in [Stable, Redpill] {
-            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
-            assert!(says(channel, Some("views_kit_3")) && !says(channel, Some("all,-views_kit_3")), "{channel:?}");
+    fn views_kit_3_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "views_kit_3";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.4-redpill.7", None) && !offers("1.0.4-redpill.7", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.4", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && !offers(public, Some("stable")), "{public}");
+            assert!(offers(public, Some(ID)) && offers(public, Some("redpill")), "{public}, told to");
         }
     }
 
-    /// Until it has been lived with on Redpill, a public build says nothing of
-    /// the PDFs, audio and video a model takes, unless told to.
+    /// An address is a way out of a View's sandbox: on neither track until the
+    /// owner has seen it, and only where a hub is told to by name, never by
+    /// the kit's.
     #[test]
-    fn what_a_model_takes_is_set_on_a_redpill_build_and_no_public_one() {
-        const ID: &str = "multimodal_input_controls";
-        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
-        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
-        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
-        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
-            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
+    fn view_open_links_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "view_open_links").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:view_open_links");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")) && !says(channel, Some("views_kit_3")), "{channel:?}");
+            assert!(says(channel, Some("view_open_links")) && !says(channel, Some("all,-view_open_links")), "{channel:?}");
         }
     }
 

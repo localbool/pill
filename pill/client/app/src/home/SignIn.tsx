@@ -24,7 +24,7 @@ import type { QrScanFault } from "../platform";
 import type { WebQrScanner } from "./WebQrScanner";
 import { ask, deviceName, linkSpent, nearOnly, refusedPairing, saidApart, saidOf } from "./pair";
 import type { Config, Fault, Link } from "./pair";
-import { DEFAULT_RELAY, pairingLinkIn, shortHub } from "./relayLink";
+import { pairingLinkIn, shortHub, throughPillLink } from "./relayLink";
 import type { RelayAsk } from "./relayLink";
 import { UNREAD_MS, oneTry, usePairing } from "./usePairing";
 import { isOfferDeclined, storeAppFor } from "./storeApps";
@@ -36,9 +36,10 @@ import { nameGap } from "../i18n/join";
 export * from "./pair";
 export { declineOffer } from "./storeApps";
 
-// When a press last took what it was on away (a Cancel). Of the page and not of a frame: the pairing screen's goes with it.
+// When a press last took what it was on away (a Cancel, or the offer's Continue in browser). Of the page and not of a
+// frame: the pairing screen's goes with it.
 let givenUp = -Infinity;
-/** A Cancel pressed: the second tap of a double one is let go of (`Frame`). A key's press, with no `detail`, has none. */
+/** Either one pressed: the second tap of a double one is let go of (`Frame`). A key's press, with no `detail`, has none. */
 const gaveUp = (press?: MouseEvent) => {
   if (press && press.detail > 0) givenUp = press.timeStamp;
 };
@@ -46,8 +47,8 @@ const gaveUp = (press?: MouseEvent) => {
 /**
  * The frame the sign-in page and the pairing screens share. The lockup stands where the app's own does, so it does not
  * move as this screen signs in, and the links on pill.dev (privacy, terms, support, Discord) are at the foot of each.
- * Whatever comes in the place of a Cancel takes no press for `UNREAD_MS` after it: a scan, an address or a link opened by
- * the second tap of a double one was asked for by nobody.
+ * Whatever comes in the place of a Cancel, or of the offer's Continue, takes no press for `UNREAD_MS` after it: a scan,
+ * an address or a link opened by the second tap of a double one was asked for by nobody.
  */
 function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Element }): JSX.Element {
   let box: HTMLDivElement | undefined;
@@ -81,16 +82,20 @@ function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Ele
 /**
  * The app this page offers before it pairs or signs in, or null: read once, as the page opens. Never over something
  * wrong with the address, nor for a link through a relay other than pill.link, which is asked about first
- * (`RelayConfirm`), nor once this browser went on without it.
+ * (`RelayConfirm`), nor once this browser went on without it. What the device says is read only as `storeAppFor` asks.
  */
 export function offeredApp(opened: { fault: Fault | null; link: Link | null }): StoreApp | null {
-  if (opened.fault || (opened.link && !opened.link.raw?.startsWith(`${DEFAULT_RELAY}/pair/`)) || isOfferDeclined()) return null;
+  if (opened.fault || (opened.link && !throughPillLink(opened.link)) || isOfferDeclined()) return null;
   return storeAppFor({
     kind: getPlatform().kind,
     origin: location.origin,
     ua: navigator.userAgent,
-    standalone: (navigator as Navigator & { standalone?: boolean }).standalone === true || matchMedia("(display-mode: standalone)").matches,
-    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    get standalone() {
+      return (navigator as Navigator & { standalone?: boolean }).standalone === true || matchMedia("(display-mode: standalone)").matches;
+    },
+    get timeZone() {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    },
   });
 }
 

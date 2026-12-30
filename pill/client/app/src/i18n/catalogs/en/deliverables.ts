@@ -1330,6 +1330,8 @@ export const deliverables = english("deliverables", {
   "picture.notAdded": "Image not added. Try again.",
   "picture.sideways": "Couldn't turn this photo upright",
 
+  "doc.symbol": "Symbol",
+  "doc.symbolUnknown": "Unknown symbol",
   "doc.moreRowOne": "{n} more row",
   "doc.moreRowMany": "{n} more rows",
   "doc.moreColumnOne": "{n} more column",

@@ -1054,6 +1054,8 @@ pub struct Link {
     connected: AtomicBool,
     /// When the present connection was made.
     connected_at: AtomicI64,
+    /// How the present connection's bytes move ([`Link::heard_at`]).
+    progress: Mutex<Option<StreamProgress>>,
     /// The hub closed the present connection saying it is restarting
     /// ([`HUB_RESTARTING`]): the next dials come quickly ([`next_wait`]).
     hub_restarting: AtomicBool,
@@ -1065,6 +1067,11 @@ pub struct Link {
     hub_previews_made: AtomicBool,
     /// [`Link::hub_reads_helper_in_vm`].
     hub_helper_in_vm: AtomicBool,
+    /// The hub takes back what the node held for a turn that no longer
+    /// runs ([`pill_proto::wire::HELD_RETURN_FEATURE`]), as its last
+    /// welcome said: only then is anything handed back. [`HELD_RETURN_UNSAID`]
+    /// until a hub has welcomed the node.
+    hub_held_return: std::sync::atomic::AtomicU8,
     /// Time from the node first having a piece to the piece leaving, for the
     /// pieces made while connected, since the last heartbeat.
     delays: Mutex<Vec<u32>>,
@@ -1081,6 +1088,13 @@ pub struct Link {
     /// ([`crate::os_alerts`]).
     pub alerts: crate::os_alerts::OsAlerts,
 }
+
+/// [`Link::hub_takes_returns`] before any hub said.
+const HELD_RETURN_UNSAID: u8 = 0;
+/// [`Link::hub_takes_returns`]: the hub does not take back what was held.
+const HELD_RETURN_REFUSED: u8 = 1;
+/// [`Link::hub_takes_returns`]: the hub takes back what was held.
+const HELD_RETURN_TAKEN: u8 = 2;
 
 /// Milliseconds on a clock that only goes forward, from the first read of
 /// it: what the watchdog's thread and Tokio's tasks compare.
@@ -1158,10 +1172,12 @@ impl Link {
             source_states: Mutex::new((HashMap::new(), HashSet::new())),
             connected: AtomicBool::new(false),
             connected_at: AtomicI64::new(0),
+            progress: Mutex::new(None),
             hub_restarting: AtomicBool::new(false),
             hub_system_message: AtomicBool::new(false),
             hub_previews_made: AtomicBool::new(false),
             hub_helper_in_vm: AtomicBool::new(false),
+            hub_held_return: std::sync::atomic::AtomicU8::new(HELD_RETURN_UNSAID),
             delays: Mutex::new(Vec::new()),
             pong_pending: AtomicBool::new(false),
             expire_log: Mutex::new(ExpireLog::default()),
@@ -1313,7 +1329,7 @@ impl Link {
     /// and whether any is left waiting. The writer takes them as text, held
     /// to a turn's bytes too ([`Self::take_loose_text`]).
     #[cfg(test)]
-    fn take_loose(&self, max: usize, tools: &crate::tools::Tools) -> (Vec<NodeFrame>, bool) {
+    pub(crate) fn take_loose(&self, max: usize, tools: &crate::tools::Tools) -> (Vec<NodeFrame>, bool) {
         let mut frames = Vec::with_capacity(max);
         while frames.len() < max {
             let Some(frame) = self.next_loose(tools) else { break };
@@ -1606,9 +1622,35 @@ impl Link {
         question
     }
 
+    /// Whether the hub takes back what the node held for a turn that no
+    /// longer runs ([`pill_proto::wire::HeldFrame::returned`]), as its last
+    /// welcome said.
+    pub fn hub_takes_returns(&self) -> bool {
+        self.hub_held_return.load(Ordering::Acquire) == HELD_RETURN_TAKEN
+    }
+
+    /// Whether no hub has welcomed the node yet, to say whether it takes
+    /// back what the node held ([`Link::hub_takes_returns`]).
+    pub fn hub_returns_unsaid(&self) -> bool {
+        self.hub_held_return.load(Ordering::Acquire) == HELD_RETURN_UNSAID
+    }
+
+    /// What the hub's welcome said of [`Link::hub_takes_returns`].
+    pub fn set_hub_takes_returns(&self, on: bool) {
+        self.hub_held_return.store(if on { HELD_RETURN_TAKEN } else { HELD_RETURN_REFUSED }, Ordering::Release);
+    }
+
     /// Whether the hub has welcomed the node on a connection that stands.
     pub fn connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    /// When bytes from the hub last arrived on the connection that stands,
+    /// None when none does. Bytes, not whole frames: a slow line may be a
+    /// long time over one large frame, with everything else behind it.
+    pub fn heard_at(&self) -> Option<tokio::time::Instant> {
+        let progress = self.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        progress.as_ref().filter(|_| self.connected()).map(StreamProgress::last_read_at)
     }
 
     /// The messages held for a thread. Only the latest for each thread is
@@ -1619,6 +1661,12 @@ impl Link {
         helds.0.insert(frame.thread.clone(), frame);
         drop(helds);
         self.wake.notify_one();
+    }
+
+    /// [`Link::take_helds`], for tests elsewhere in the node.
+    #[cfg(test)]
+    pub(crate) fn take_helds_for_test(&self, all: bool) -> Vec<HeldFrame> {
+        self.take_helds(all)
     }
 
     /// With `all`, every thread that has a message held as well as those
@@ -2508,6 +2556,7 @@ where
         arch: Some(std::env::consts::ARCH.into()),
         update: outcome.clone(),
         tool_catalogs: held_catalogs(node),
+        boot_id: Some(crate::node::boot_id().to_owned()),
         threads_dir: threads_dir(&config.data),
         home: home(),
     });
@@ -2558,9 +2607,15 @@ where
             }
         })
     }));
+    // What the node held for a turn that no longer runs is handed back only
+    // to a hub that takes it; to one that does not, it waits for the hub's
+    // next turn again ([`crate::threads::hub_takes_returns`]).
+    crate::threads::hub_takes_returns(node, welcome.features.iter().any(|feature| feature == pill_proto::wire::HELD_RETURN_FEATURE));
     // The node's own skills linked before are taken away only on a hub
     // that gives turns the hub's skills.
     node.shared.set_hub_skills(welcome.features.iter().any(|feature| feature == pill_proto::wire::HUB_SKILLS_FEATURE));
+    // A skill is asked for whole only of a hub that sends one so.
+    node.skill_cache.hub_packs(welcome.features.iter().any(|feature| feature == pill_proto::wire::SKILL_BUNDLES_FEATURE));
     // A hub that has macOS asked by an order of its own, or one from before.
     crate::integrations::welcomed(&config.data, &welcome.features);
     // The hub's MCP servers are reached through a hub that carries them,
@@ -2603,7 +2658,7 @@ where
     let sessions_held = crate::sessions::Sent::held(welcome.sources.iter().map(|have| (have.source.clone(), have.version)));
     node.sessions.welcomed(&welcome.sources);
     node.sessions.retry_now(&welcome.retry);
-    line_up(node);
+    line_up(node, &progress);
     node.link.liveness.note();
     // OS permissions still blocked, and those resolved while the line was
     // down, to a hub that takes them.
@@ -2764,11 +2819,11 @@ where
                     // call that waits, never behind the orders, and on a
                     // node that is stopping too.
                     Ok(HubFrame::ToolResult(result)) => crate::drive::take_tool_result(&node, result),
-                    // A piece of a skill's file goes straight to the start of
-                    // a turn that waits for it; a look at the node's own
-                    // skill folders is taken off the line.
-                    Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_))) => {
-                        if !node.closing.load(Ordering::Acquire) || matches!(frame, HubFrame::SkillBlobPiece(_)) {
+                    // A piece of a skill's file or bundle goes straight to the
+                    // start of a turn that waits for it; a look at the node's
+                    // own skill folders is taken off the line.
+                    Ok(frame @ (HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_))) => {
+                        if !node.closing.load(Ordering::Acquire) || !matches!(frame, HubFrame::DetectLocalSkills(_)) {
                             crate::skill_sync::take(&node, &frame);
                         }
                     }
@@ -2808,8 +2863,10 @@ where
                     // drains: a job stopped lets the update go sooner.
                     Ok(HubFrame::RunJob(order)) => {
                         // How the drain stands is told from memory alone:
-                        // the threads' states as last said, never the store.
-                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count()).unwrap_or_default();
+                        // the threads' states as last said, never the store
+                        // (but for the few large outputs kept, looked at in
+                        // their folder).
+                        let drain = || crate::update::draining_detail(node.link.active_work_count(), crate::jobs::running_count(), crate::integrations::unfinished_count(&node.shared.config.data)).unwrap_or_default();
                         let refused = crate::jobs::arrival_refusal(node.closing.load(Ordering::Acquire), crate::update::draining(), order.remote, || node.stop_why(), drain);
                         take_run_job(&node.link, order, refused, |order| crate::jobs::run(&node, order));
                     }
@@ -2840,6 +2897,8 @@ where
                         }
                     }
                     Ok(HubFrame::UsageAck(ack)) => usage_acks.take(ack.upto, ack.epoch),
+                    // The hub took what the node handed back: held no longer.
+                    Ok(HubFrame::HeldReturned(taken)) => crate::threads::returned_taken(&node, taken),
                     Ok(HubFrame::Welcome(_)) | Ok(HubFrame::Unknown) => {}
                     Ok(frame) => {
                         if orders_tx.send((frame, text)).is_err() {
@@ -2913,7 +2972,7 @@ where
 /// reader starts: the reader answers a terminal's order the moment it
 /// arrives, often before the writer first runs, and that answer is this
 /// line's, never to be let go as stale.
-fn line_up(node: &Node) {
+fn line_up(node: &Node, progress: &StreamProgress) {
     let link = &node.link;
     // Pictures from before the line went down are stale: none is sent.
     link.pips.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
@@ -2923,6 +2982,7 @@ fn line_up(node: &Node) {
     link.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     link.let_go_verifications();
     link.connected_at.store(now_ms(), Ordering::Release);
+    *link.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(progress.clone());
     link.connected.store(true, Ordering::Release);
 }
 
@@ -4552,7 +4612,7 @@ mod tests {
 
         // Welcomed; the reader takes an order and it is answered; only then
         // does the writer run.
-        line_up(&node);
+        line_up(&node, &StreamProgress::new());
         assert!(node.link.connected());
         assert!(!node.link.has_terminals() && !node.link.has_pip(), "the last line's frames wait on the new one");
         node.link.terminal_kept("", answer(2));
@@ -4593,6 +4653,38 @@ mod tests {
         let reading = tokio::spawn(async move { while let Some(Ok(_)) = hub_ws.next().await {} });
         let _ = tokio::time::timeout(Duration::from_secs(10), writer).await.expect("the writer ends when asked").unwrap();
         reading.abort();
+    }
+
+    /// The hub is heard by every byte that arrives, a large frame's still
+    /// coming among them, on the line that stands alone.
+    #[tokio::test]
+    async fn the_hub_is_heard_by_its_bytes_on_the_line_that_stands() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("pill-link-heard-at-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _dir = TempDir(dir.clone());
+        let node = node_at(&dir).await;
+        assert!(node.link.heard_at().is_none(), "no hub yet");
+
+        let (node_end, mut hub_end) = tokio::io::duplex(1024);
+        let (mut node_end, progress) = Tracked::new(node_end);
+        line_up(&node, &progress);
+        let before = node.link.heard_at().expect("the line stands");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(node.link.heard_at(), Some(before), "nothing arrived");
+        let asked = tokio::time::Instant::now();
+        // The head of a frame of 1 MiB, and a little of it.
+        hub_end.write_all(&[0x81, 0x7f, 0, 0, 0, 0, 0, 0x10, 0, 0, b'{']).await.unwrap();
+        node_end.read_exact(&mut [0; 11]).await.unwrap();
+        // Kept to the microsecond.
+        assert!(node.link.heard_at().unwrap() + Duration::from_micros(1) >= asked, "a frame's first bytes are heard");
+
+        node.link.line_down();
+        assert!(node.link.heard_at().is_none(), "the line is gone");
+        // The next line's own bytes, never the last one's.
+        let (_next, progress) = Tracked::new(tokio::io::empty());
+        line_up(&node, &progress);
+        assert_eq!(node.link.heard_at(), Some(progress.last_read_at()));
     }
 
     /// Review 1 P2-1: a refused input is said even of a terminal told it

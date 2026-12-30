@@ -185,6 +185,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     arch: None,
                     update: None,
                     tool_catalogs: Vec::new(),
+                    boot_id: None,
                     threads_dir: None,
                     home: None,
                     wire: WIRE_VERSION,
@@ -4010,6 +4011,7 @@ async fn stays_its_parents(s: &Setup, conn: &mut Conn, own_conn: &mut Conn, help
     assert_eq!(s.hub.nodes.foreign_link_frames(), foreign + 1, "its parent's link is heard");
     let view = s.hub.transcripts.view(helper).unwrap();
     assert_eq!((view.link.as_ref(), view.turn_open, view.cut_seq), (Some(link), true, 0));
+    assert_eq!(s.hub.sandbox_links.running_link(helper).as_ref(), Some(link), "what runs it, though it has its own");
 }
 
 /// A helper's own sandbox, reached while the helper runs over its parent's

@@ -165,8 +165,11 @@ pub const INLINE_IMAGE_BYTES_MOST: usize = (crate::tools::MAX_TOOL_RESULT_FRAME_
 const PICTURE_FIELD: &str = "bytes_b64";
 /// The most bytes one `deliverable_commit` reads from its `file_path`,
 /// read in pieces where the thread runs (its machine, or its cloud
-/// sandbox over its link).
-pub const COMMIT_BYTES_MOST: usize = 16 << 20;
+/// sandbox over its link): as much as any deliverable's bytes read or
+/// written here ([`BYTES_MOST`]). Its bytes never cross a link in one
+/// frame, so no frame's size bounds it, as one does [`COMMIT_SENT_MOST`].
+pub const COMMIT_BYTES_MOST: usize = 64 << 20;
+const _: () = assert!(COMMIT_BYTES_MOST as u64 <= BYTES_MOST, "a file committed must be one a deliverable's bytes may be read back from");
 /// The most bytes of a commit's inline `text` or `bytes_base64` as sent
 /// (as JSON writes the string, [`sent_len`]), checked before anything is
 /// decoded: a call reaches the hub as one frame over its node's link, which
@@ -747,7 +750,7 @@ const PIECE_TRIM_MOST: u64 = 3;
 /// asked for at a time ([`pill_proto::wire::ATTACHMENT_PIECE_MOST`], 1
 /// MiB, each at most [`PIECE_TRIM_MOST`] bytes short) is never stopped,
 /// while a node that sends less (a byte a piece) is stopped long before
-/// a 16 MiB file's millions of round trips.
+/// a 64 MiB file's millions of round trips.
 fn pieces_most(size: u64) -> u64 {
     (size / (64 << 10)).saturating_add(2)
 }
@@ -1259,14 +1262,20 @@ fn card_place_taken(args: &Value) -> Option<ToolError> {
     })
 }
 
-/// New bytes kept by their content, in pieces (never one command's worth
-/// of memory twice): the new attachment's id, its own even when the same
+/// [`keep_new_owned`] of a copy of `bytes`, for a caller that still needs
+/// its own.
+pub(crate) async fn keep_new(way: &WayIn, bytes: &[u8], name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
+    keep_new_owned(way, bytes.to_vec(), name, media_type, project).await
+}
+
+/// New bytes kept by their content, in pieces, and let go of once kept
+/// (a commit's may be [`COMMIT_BYTES_MOST`], never held twice): the new attachment's id, its own even when the same
 /// bytes are kept under another (so letting it go lets go of it alone).
 /// Kept as the owner's, carried into the deliverable's `project`, so the
 /// project's threads read it again ([`thread_may_read_kept`]).
-pub(crate) async fn keep_new(way: &WayIn, bytes: &[u8], name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
+async fn keep_new_owned(way: &WayIn, bytes: Vec<u8>, name: &str, media_type: &str, project: Option<&pill_proto::ProjectId>) -> Result<pill_proto::AttachmentId, ByteSourceError> {
     let stores = stores_of(way);
-    let (bytes, name, media_type, project) = (bytes.to_vec(), name.to_owned(), media_type.to_owned(), project.cloned());
+    let (name, media_type, project) = (name.to_owned(), media_type.to_owned(), project.cloned());
     let upload = format!("deliverable-{}", crate::keys::random_hex(8).map_err(ByteSourceError::Unavailable)?);
     let now = crate::now_ms();
     tokio::task::spawn_blocking(move || -> Result<pill_proto::AttachmentId, String> {
@@ -2098,7 +2107,11 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: COMMIT.to_owned(),
-            description: "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<=6 MiB) or a `file_path` where you run (<=16 MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.".to_owned(),
+            description: format!(
+                "Commit a deliverable's next revision from its bytes, any type: exactly one of `text`, `bytes_base64` (<={} MiB) or a `file_path` where you run (<={} MiB). Without `deliverable`, registers a new one. To keep a file live on a machine's disk: `deliverable_register`, then `deliverable_commit_revision`. Then a `notice_post` (yours or your Hive's) or ask brings it in `deliverables`.",
+                COMMIT_BASE64_BYTES_MOST >> 20,
+                COMMIT_BYTES_MOST >> 20
+            ),
             input: compact(json!({
                 "type": "object",
                 "properties": {
@@ -2718,6 +2731,37 @@ struct Inspected {
     summary_unavailable: Option<String>,
 }
 
+/// What a save or a send of a deliverable reads ([`Deliverables::picked`]):
+/// the deliverable, and the revision of it, or none for its own file as it
+/// is now.
+pub(crate) struct Picked {
+    pub(crate) deliverable: Deliverable,
+    pub(crate) revision: Option<DeliverableRevision>,
+}
+
+/// Where a [`Picked`] file is read from, not opened yet
+/// ([`Deliverables::found`], [`Deliverables::opened`]).
+pub(crate) enum Found<'a> {
+    /// A file the hub keeps, and the hash its revision names.
+    Kept { kept: KeptFile, sha256: Option<String> },
+    /// Read whole, once it is opened.
+    Whole,
+    /// A machine's file, live, its first piece read.
+    Live(Box<crate::file_save::NodeSource<'a>>),
+}
+
+impl Found<'_> {
+    /// Whether it is, by its name, the live file at `path` on `node`
+    /// ([`crate::file_save::same_file_on`]).
+    pub(crate) async fn is_at(&self, record: &Record, node: &pill_proto::NodeId, path: &str) -> bool {
+        let Found::Live(live) = self else { return false };
+        match &live.answered {
+            Some((at, named)) if at == node.as_str() => crate::file_save::same_file_on(record, node, named, path).await,
+            _ => false,
+        }
+    }
+}
+
 /// A patch through the preservation gate: the patched bytes, what changed,
 /// and what the patcher verified.
 struct Gated {
@@ -2879,85 +2923,104 @@ impl Deliverables {
         self.whole_saves.permit().await
     }
 
-    /// `deliverable_save`: the deliverable's file, read as the thread
-    /// reads it (one it may not see is not there), saved into its own
-    /// folder (`crate::file_save`): a revision named (one of this
-    /// deliverable's alone); else a machine's file live, as
-    /// `files.read_from_node` reads it; else its head; else a kept file's
-    /// own bytes. A provider's document with no copy here is refused.
-    async fn save(&self, way: &WayIn, thread: &ThreadId, asked: SaveArgs) -> Result<Value, ToolError> {
-        let refused = |why: String| ToolError::new("save_refused", why);
-        let record = &way.record;
-        let Loaded { deliverable } = Self::load(record, thread, &asked.deliverable).await?;
-        let revision = match (&asked.revision, &deliverable.source, &deliverable.head_revision) {
+    /// The deliverable `thread` names for a save or a send, and the revision
+    /// of it that is read: one named (one of this deliverable's alone); else
+    /// none for a machine's file, read live; else its head; else none for a
+    /// kept file, read as it is. One the thread may not see is not there,
+    /// and a provider's document with no copy here is refused.
+    pub(crate) async fn picked(record: &Record, thread: &ThreadId, deliverable: &DeliverableId, revision: Option<&DeliverableRevisionId>) -> Result<Picked, ToolError> {
+        let Loaded { deliverable } = Self::load(record, thread, deliverable).await?;
+        let revision = match (revision, &deliverable.source, &deliverable.head_revision) {
             (Some(id), _, _) => Some(Self::revision(record, &deliverable.id, id).await?),
             (None, DeliverableSource::Node { .. }, _) => None,
             (None, _, Some(head)) => Some(Self::revision(record, &deliverable.id, head).await?),
             (None, DeliverableSource::Provider { provider, .. }, None) => return Err(snapshot_required(provider)),
             (None, DeliverableSource::Artifact { .. }, None) => None,
         };
-        let files = way.files.get().ok_or_else(|| refused("this hub saves no files yet".into()))?;
-        // Where it lands, checked before anything of it is read.
-        let (dest, lease) = crate::file_save::prepare(way, files, thread, &asked.to).await.map_err(refused)?;
+        Ok(Picked { deliverable, revision })
+    }
+
+    /// Where the file `picked` names is read from, looked up as the thread
+    /// reads it: nothing of it opened, and none of the few saves held whole
+    /// at once taken, so it may be kept while the member is asked. A
+    /// machine's live file is asked for its first piece, as
+    /// `files.read_from_node` reads it (`grant`: the member's yes to it,
+    /// where an earlier look in the same call has it).
+    pub(crate) async fn found<'a>(&self, way: &'a WayIn, files: &'a crate::files::Files, thread: &ThreadId, picked: &Picked, grant: Option<crate::files::HostGrant>) -> Result<Found<'a>, ToolError> {
         let actor = Actor::Thread { thread: thread.clone() };
         let bytes = self.bytes();
-        // The hash the record names for what is saved, where it is read a
-        // chunk at a time: held to it just before it is committed.
-        let mut expected: Option<String> = None;
-        let mut source = match (&revision, &deliverable.source) {
-            (Some(revision), _) => {
-                // A kept file: read a chunk at a time, never held whole, as
-                // whoever named it hands it on (`reader_for`, held to the
-                // same walls as the bytes read whole), its hash the
-                // revision's.
-                let kept = match &revision.content_ref {
-                    RevisionContentRef::Attachment { attachment } => bytes.kept_file(&reader_for(&actor, named_by(&deliverable, revision)), &deliverable, attachment).await.map_err(read_error)?,
-                    _ => None,
-                };
-                match kept {
-                    Some(kept) => {
-                        expected = Some(revision.sha256.clone());
-                        kept_source(kept).await?
-                    }
-                    // Not kept as a file (inline patches replayed, a
-                    // machine's file standing in for its snapshot), or a
-                    // source that gives it whole alone: read whole (at most
-                    // `BYTES_MOST`, its hash checked) as every revision is
-                    // read for the thread, once one of the few saves held
-                    // whole at once may (`whole_saves`), held until it is
-                    // saved or fails.
-                    None => {
-                        let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
-                        crate::file_save::Source::whole(self.revision_bytes(&actor, record, &deliverable, revision.clone(), 0).await?, held)
-                    }
+        let Picked { deliverable, revision } = picked;
+        let kept = match (revision, &deliverable.source) {
+            // A kept file: read a chunk at a time, never held whole, as
+            // whoever named it hands it on (`reader_for`, held to the same
+            // walls as the bytes read whole), its hash the revision's.
+            (Some(revision), _) => match &revision.content_ref {
+                RevisionContentRef::Attachment { attachment } => {
+                    let kept = bytes.kept_file(&reader_for(&actor, named_by(deliverable, revision)), deliverable, attachment).await.map_err(read_error)?;
+                    kept.map(|kept| (kept, Some(revision.sha256.clone())))
                 }
-            }
+                _ => None,
+            },
             (None, DeliverableSource::Node { node, place, path }) => {
-                let mut live = crate::file_save::NodeSource::new(way, files, thread, Some(node.to_string()), place.clone(), path.clone());
-                // Its first piece before anything is staged: never the file
-                // saved over itself.
-                live.first().await.map_err(refused)?;
-                if live.answered.as_ref().is_some_and(|(at, named)| at == dest.node.as_str() && crate::file_save::same_file(named, lease.path())) {
-                    return Err(refused(format!("{} is the deliverable's own file: nothing was saved", lease.path())));
-                }
-                crate::file_save::Source::Node(Box::new(live))
+                let mut live = crate::file_save::NodeSource::new(way, files, thread, Some(node.to_string()), place.clone(), path.clone()).granted(grant);
+                live.first().await.map_err(save_refused)?;
+                return Ok(Found::Live(Box::new(live)));
             }
             // A kept file with no revision yet: a chunk at a time too, as
             // whoever registered it hands it on.
-            (None, DeliverableSource::Artifact { attachment }) => match bytes.kept_file(&reader_for(&actor, &deliverable.created_by), &deliverable, attachment).await.map_err(read_error)? {
-                Some(kept) => kept_source(kept).await?,
-                // Given whole alone: as a revision held whole is.
-                None => {
-                    let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
-                    let whole = bytes.read_source(&reader_for(&actor, &deliverable.created_by), &deliverable).await.map_err(read_error)?;
-                    if whole.len() as u64 > crate::file_save::SAVE_FILE_MOST {
-                        return Err(ToolError::new("too_large", format!("its file is over {} MiB", crate::file_save::SAVE_FILE_MOST >> 20)));
-                    }
-                    crate::file_save::Source::whole(whole, held)
-                }
-            },
+            (None, DeliverableSource::Artifact { attachment }) => bytes.kept_file(&reader_for(&actor, &deliverable.created_by), deliverable, attachment).await.map_err(read_error)?.map(|kept| (kept, None)),
             (None, DeliverableSource::Provider { provider, .. }) => return Err(snapshot_required(provider)),
         };
+        Ok(match kept {
+            Some((kept, sha256)) => Found::Kept { kept, sha256 },
+            None => Found::Whole,
+        })
+    }
+
+    /// `found` (of `picked`) opened, to be read a chunk at a time, and the
+    /// hash the record names for it where that is still to be held to it
+    /// just before it is committed.
+    pub(crate) async fn opened<'a>(&self, record: &Record, thread: &ThreadId, picked: &Picked, found: Found<'a>) -> Result<(crate::file_save::Source<'a>, Option<String>), ToolError> {
+        match found {
+            Found::Kept { kept, sha256 } => Ok((kept_source(kept).await?, sha256)),
+            Found::Live(live) => Ok((crate::file_save::Source::Node(live), None)),
+            // Not kept as a file (inline patches replayed, a machine's file
+            // standing in for its snapshot), or a source that gives it whole
+            // alone: read whole (at most `BYTES_MOST`, a revision's hash
+            // checked) as it is read for the thread, once one of the few
+            // saves held whole at once may (`whole_saves`), held until it is
+            // saved or fails.
+            Found::Whole => {
+                let actor = Actor::Thread { thread: thread.clone() };
+                let held = self.whole_saves.permit().await.map_err(|why| ToolError::new("unavailable", why))?;
+                let whole = match &picked.revision {
+                    Some(revision) => self.revision_bytes(&actor, record, &picked.deliverable, revision.clone(), 0).await?,
+                    None => self.bytes().read_source(&reader_for(&actor, &picked.deliverable.created_by), &picked.deliverable).await.map_err(read_error)?,
+                };
+                if whole.len() as u64 > crate::file_save::SAVE_FILE_MOST {
+                    return Err(over_a_save());
+                }
+                Ok((crate::file_save::Source::whole(whole, held), None))
+            }
+        }
+    }
+
+    /// `deliverable_save`: the deliverable's file, read as the thread
+    /// reads it ([`Deliverables::picked`], [`Deliverables::found`]), saved
+    /// into its own folder (`crate::file_save`).
+    async fn save(&self, way: &WayIn, thread: &ThreadId, asked: SaveArgs) -> Result<Value, ToolError> {
+        let record = &way.record;
+        let picked = Self::picked(record, thread, &asked.deliverable, asked.revision.as_ref()).await?;
+        let files = way.files.get().ok_or_else(|| save_refused("this hub saves no files yet".into()))?;
+        // Where it lands, checked before anything of it is read.
+        let (dest, lease) = crate::file_save::prepare(way, files, thread, &asked.to).await.map_err(save_refused)?;
+        let found = self.found(way, files, thread, &picked, None).await?;
+        // Never the file saved over itself: before anything is staged.
+        if found.is_at(record, &dest.node, lease.path()).await {
+            return Err(save_refused(format!("{} is the deliverable's own file: nothing was saved", lease.path())));
+        }
+        let (mut source, expected) = self.opened(record, thread, &picked, found).await?;
+        let Picked { deliverable, revision } = picked;
         let saved = crate::file_save::save(way, files, thread, &dest, &lease, &mut source, expected.as_deref()).await.map_err(|err| {
             let said = err.to_string();
             match err {
@@ -2970,7 +3033,7 @@ impl Deliverables {
                         None => error,
                     }
                 }
-                crate::file_save::SaveError::Failed(why) => refused(why),
+                crate::file_save::SaveError::Failed(why) => save_refused(why),
             }
         })?;
         Ok(json!({
@@ -3994,7 +4057,8 @@ impl Deliverables {
         let actor = Actor::Thread { thread: thread.clone() };
         // Kept in no project yet: carried into the one the record places
         // it in, never one the thread only named.
-        let kept = keep_new(way, &bytes, &name, &media_type, None).await.map_err(bytes_error)?;
+        let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let kept = keep_new_owned(way, bytes, &name, &media_type, None).await.map_err(bytes_error)?;
         let mut args = json!({ "name": name, "media_type": media_type, "source": { "kind": "artifact", "attachment": kept } });
         if let Some(project) = &project {
             args["project"] = json!(project);
@@ -4051,10 +4115,10 @@ impl Deliverables {
             "deliverable": deliverable.id,
             "state": state,
             "content_ref": { "kind": "attachment", "attachment": own },
-            "sha256": pill_proto::sha256_hex(&bytes),
-            "byte_size": bytes.len(),
+            "sha256": sha256,
+            "byte_size": byte_size,
             "summary": summary,
-            "external_version": pill_proto::sha256_hex(&bytes),
+            "external_version": sha256,
         });
         let commit_id = command_id(thread, call, "commit");
         let output = match Box::pin(way.send(actor, Some(commit_id.clone()), "deliverable.commit_revision", args, Vec::new())).await {
@@ -4258,14 +4322,15 @@ impl Deliverables {
     /// bytes are let go of. `reason` says why it was proposed.
     #[allow(clippy::too_many_arguments)]
     async fn propose_kept(&self, way: &WayIn, thread: &ThreadId, call: &str, deliverable: &Deliverable, parents: Vec<DeliverableRevisionId>, summary: String, bytes: Vec<u8>, reason: &'static str, lease: Option<ActiveHumanLease>) -> Result<Value, ToolError> {
-        let kept = keep_new(way, &bytes, &deliverable.name, &deliverable.media_type, deliverable.project.as_ref()).await.map_err(bytes_error)?;
+        let (sha256, byte_size) = (pill_proto::sha256_hex(&bytes), bytes.len());
+        let kept = keep_new_owned(way, bytes, &deliverable.name, &deliverable.media_type, deliverable.project.as_ref()).await.map_err(bytes_error)?;
         let args = json!({
             "deliverable": deliverable.id,
             "state": RevisionState::Proposed,
             "parents": parents,
             "content_ref": { "kind": "attachment", "attachment": kept },
-            "sha256": pill_proto::sha256_hex(&bytes),
-            "byte_size": bytes.len(),
+            "sha256": sha256,
+            "byte_size": byte_size,
             "summary": summary,
         });
         let propose_id = command_id(thread, call, "propose");
@@ -4993,11 +5058,21 @@ fn own_snapshot_sha<'r>(deliverable: &Deliverable, root: &'r DeliverableRevision
     }
 }
 
+/// Why a save of a deliverable's file was not made.
+fn save_refused(why: String) -> ToolError {
+    ToolError::new("save_refused", why)
+}
+
+/// A deliverable's file is larger than a save takes.
+fn over_a_save() -> ToolError {
+    ToolError::new("too_large", format!("its file is over {} MiB", crate::file_save::SAVE_FILE_MOST >> 20))
+}
+
 /// A kept file opened for a save to read a chunk at a time
 /// (`crate::file_save::Source::kept`): never one over what a save takes.
 async fn kept_source(kept: KeptFile) -> Result<crate::file_save::Source<'static>, ToolError> {
     if kept.size > crate::file_save::SAVE_FILE_MOST {
-        return Err(ToolError::new("too_large", format!("its file is over {} MiB", crate::file_save::SAVE_FILE_MOST >> 20)));
+        return Err(over_a_save());
     }
     crate::file_save::Source::kept(kept.uploads, kept.path).await.map_err(|why| ToolError::new("bytes_unavailable", why))
 }
@@ -6085,6 +6160,8 @@ mod tests {
         for field in ["deliverable", "name", "media_type", "project", "text", "bytes_base64", "file_path", "state", "parents", "summary"] {
             assert!(commit.input["properties"].get(field).is_some(), "{field}");
         }
+        // Its caps are the ones it is held to.
+        assert!(commit.description.contains("`bytes_base64` (<=6 MiB)") && commit.description.contains("`file_path` where you run (<=64 MiB)"), "{}", commit.description);
     }
 
     #[test]
@@ -6819,16 +6896,16 @@ mod tests {
     }
 
     /// A read takes no more pieces than its size needs: every whole piece
-    /// (1 MiB, each at most 3 bytes short) of a file up to 16 MiB, never a
+    /// (1 MiB, each at most 3 bytes short) of a file up to 64 MiB, never a
     /// byte a piece.
     #[test]
     fn a_read_takes_no_more_pieces_than_its_size_needs() {
         let asked = pill_proto::wire::ATTACHMENT_PIECE_MOST;
-        for size in [0, 1, 3, 64 << 10, (64 << 10) + 1, asked - 1, asked, asked + 1, 7 * asked + 123, 16 * asked] {
+        for size in [0, 1, 3, 64 << 10, (64 << 10) + 1, asked - 1, asked, asked + 1, 7 * asked + 123, 16 * asked, COMMIT_BYTES_MOST as u64] {
             let honest = size.div_ceil(asked - PIECE_TRIM_MOST).max(1);
             assert!(honest <= pieces_most(size), "{size}: {honest} > {}", pieces_most(size));
         }
-        assert_eq!(pieces_most(16 << 20), 258, "a 16 MiB file: at most 258 pieces, never millions");
+        assert_eq!(pieces_most(COMMIT_BYTES_MOST as u64), 1_026, "a 64 MiB file: at most 1,026 pieces, never millions");
         assert_eq!(pieces_most(u64::MAX), u64::MAX / (64 << 10) + 2);
     }
 

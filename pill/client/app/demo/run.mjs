@@ -177,10 +177,10 @@ if (existsSync(DIR) && (!statSync(DIR).isDirectory() || (readdirSync(DIR).length
 mkdirSync(DIR, { recursive: true });
 if (!existsSync(join(DIR, MARK))) writeFileSync(join(DIR, MARK), "A pill client demo folder (demo/run.mjs). --reset may delete it.\n");
 
-/** A test's stand-ins for dictation: the verified catalog's files from elsewhere, and a command for local speech. */
+/** A test's stand-ins for dictation: the verified catalog's files and the pinned ffmpeg from elsewhere, and a command for local speech. */
 function dictationHooks() {
   const out = {};
-  for (const k of ["PILL_HUB_DICTATION_CATALOG", "PILL_LOCAL_STT_CMD"]) if (process.env[k]) out[k] = process.env[k];
+  for (const k of ["PILL_HUB_DICTATION_CATALOG", "PILL_HUB_FFMPEG_CATALOG", "PILL_LOCAL_STT_CMD"]) if (process.env[k]) out[k] = process.env[k];
   return out;
 }
 function clean(extra = {}) {
@@ -311,13 +311,21 @@ let hubStarts = 0;
 const ORPHAN_CLAIMS = { PILL_ORPHAN_CLAIM_GRACE_MS: "86400000", PILL_ORPHAN_CLAIM_RELEASE_MS: "86400000" };
 /** models.dev is not read by a demo's hub on this machine, which the tests run on, unless given a stand-in: nothing answers here. */
 const NO_MODELS_DEV = CONTAINER ? {} : { PILL_MODELS_DEV_URL: "http://127.0.0.1:9/api.json" };
+/**
+ * No ffmpeg pinned for a demo's hub on this machine, so a photo or a recording it cannot read never has it download one from
+ * GitHub, unless given a catalog ([`dictationHooks`]). The setting names a file, so an empty catalog is one. In a container
+ * it installs the pinned one, as any hub does.
+ */
+const FFMPEG_NONE = join(DIR, "ffmpeg-none.json");
+if (!CONTAINER) writeFileSync(FFMPEG_NONE, "[]\n");
+const NO_FFMPEG = CONTAINER ? {} : { PILL_HUB_FFMPEG_CATALOG: FFMPEG_NONE };
 async function startHub(at = { nodes: "127.0.0.1:0", clients: HUB_CLIENTS }, more = {}) {
   for (const f of ["clients.addr", "nodes.addr", "hooks.addr"]) if (existsSync(join(DATA, f))) writeFileSync(join(DATA, f), "");
   hubLog?.close();
   let said = "";
   const log = (hubLog = stderrFile("hub.log", "[hub]", (d) => (said = (said + d).slice(-4000))));
   hub = spawn(HUB, ["run"], {
-    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...NO_MODELS_DEV, ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
+    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...NO_MODELS_DEV, ...NO_FFMPEG, ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
     stdio: ["ignore", "ignore", log.fd],
   });
   hub.on("exit", (code) => {
@@ -693,7 +701,7 @@ if (!rows("account").some((a) => a.provider === "google-antigravity")) {
 // project always has work running while someone looks.
 const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, codeModeWork, CODE_MODE_ASK, codeModeLive, CODE_MODE_LIVE_ASK, CODE_MODE_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
-const { TOUR, TOUR_HELPERS, tourWork } = await import("./discussionTour.mjs");
+const { TOUR, TOUR_HELPERS, TOUR_REVIEW, tourWork } = await import("./discussionTour.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
 const richSeeded = () => !!world.rich;
 // --quiet: none, so nothing is told slowly or asked again.
@@ -785,7 +793,7 @@ async function tell(t, roles) {
     // One long discussion as real work reads (discussionTour.mjs, discussions-ux-browser.test.mjs): its last turn is held at work.
     const tour = t.origin?.kind !== "channel" ? tourWork(turn.text, OWNER, lookup) : null;
     if (tour) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), TOUR_REVIEW, ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
       return;
     }
     // A turn that waits on its background group, then runs on beside it, then ends with it still alive.
@@ -873,9 +881,11 @@ async function tell(t, roles) {
     if (t.origin?.kind !== "channel" && asked.startsWith(INTEGRATIONS_ASK)) {
       writeFileSync(join(DIR, "integration-turn.json"), JSON.stringify({ thread: t.id, at: Date.now() }));
       // A word after it names the integration asked for ("show me integrations gitlab"); GitHub otherwise. A second, one
-      // profile of it ("show me integrations github personal"); the whole integration otherwise.
-      const [named, profile] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).trim().toLowerCase().split(/\s+/);
-      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile)), hold_ms: 0 });
+      // profile of it ("show me integrations github personal"); the whole integration otherwise. What follows "because" is
+      // the reason it gives, as long as it is ("show me integrations github because the fix is ready").
+      const [names, why] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).split(/\sbecause\s([^]*)/i);
+      const [named, profile] = names.trim().toLowerCase().split(/\s+/);
+      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile, why?.trim())), hold_ms: 0 });
       return;
     }
     // A new project's Project setup discussion (`project.create`): the hub's opening, as a node says it, then its Hive
@@ -941,9 +951,9 @@ const INTEGRATIONS_ASK = "show me integrations";
 /**
  * The two integration tools, called from the thread's seat as its agent would: a suggestion for a job nothing
  * connected does (Better Stack), and a request for GitHub (or the integration `asked` names, or its `profile` alone) at
- * Standard. Asked for iMessage, the suggestion names it too, as an agent may. What each answered is kept as the hub said it.
+ * Standard, for the reason `why` gives. Asked for iMessage, the suggestion names it too, as an agent may. What each answered is kept as the hub said it.
  */
-async function integrationCalls(thread, asked = "github", profile = "") {
+async function integrationCalls(thread, asked = "github", profile = "", why = "") {
   const call = async (tool, args) => {
     try {
       return { args, output: (await ask("tool", { thread, tool, arguments: args })).content };
@@ -953,7 +963,7 @@ async function integrationCalls(thread, asked = "github", profile = "") {
   };
   const calls = {
     suggest: await call("integration_suggest", asked === "imessage" ? { task: "Text the venue the final headcount", integrations: [asked] } : { task: "Watch the checkout service's errors in Better Stack" }),
-    access: await call("integration_request_access", { integration: asked, reason: asked === "imessage" ? "Text the venue the final headcount" : "Open a pull request with the fix", tier: "standard", ...(profile ? { profile } : {}) }),
+    access: await call("integration_request_access", { integration: asked, reason: why || (asked === "imessage" ? "Text the venue the final headcount" : "Open a pull request with the fix"), tier: "standard", ...(profile ? { profile } : {}) }),
   };
   // What the hub answered, for a reader of the demo's folder (a screenshot run says it): nothing secret is in it.
   writeFileSync(join(DIR, "integration-calls.json"), JSON.stringify(calls));

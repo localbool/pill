@@ -592,12 +592,11 @@ pub struct RunsIn {
 
 impl RunsIn {
     /// `over_link`: what runs it now is a sandbox's link, another thread's
-    /// ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]) or its own
-    /// ([`crate::sandbox_links::SandboxLinks::runs_in_own`]), whatever node
+    /// or its own ([`crate::files::Files::runs_over_link`]), whatever node
     /// its row names; `bound`: it has a sandbox of its own, in any state;
-    /// `link`: the link of the one it has or helps in. One moved onto a
-    /// machine that has run it since keeps its own sandbox asleep, and runs
-    /// in it no more: its row's node says so.
+    /// `link`: the link that runs it, else of the one it has or helps in.
+    /// One moved onto a machine that has run it since keeps its own sandbox
+    /// asleep, and runs in it no more: its row's node says so.
     pub fn of(row: &pill_proto::Thread, over_link: bool, bound: bool, link: Option<pill_proto::NodeId>) -> RunsIn {
         let away = row.node.is_none() && (bound || link.is_some() || row.sandbox_provider.is_some() || row.turn_in_sandbox);
         let sandbox = over_link || away;
@@ -804,7 +803,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         "sidebar_page.guide" => {
             let _: pill_proto::SidebarPageGuideArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             let kit = with.way.map_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST, |way| way.sidebar_pages.kit());
-            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), kit))
+            let links = with.way.is_some_and(|way| way.offers_feature(VIEW_OPEN_LINKS_FEATURE));
+            Ok(guide(with.way.is_none_or(|way| way.offers_feature(VIEW_BADGES_FEATURE)), links, kit))
         }
         "sidebar_page.list" => {
             let asked: SidebarPageListArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
@@ -943,6 +943,10 @@ pub const VIEW_BADGES_FEATURE: &str = "sidebar_view_badges";
 /// 2's. One made before still opens.
 pub const VIEWS_KIT_3_FEATURE: &str = "views_kit_3";
 
+/// Web pages opened from a View (`pill_proto::features`): where the hub does
+/// not offer it the app opens none, and the guide has a View copy the address.
+pub const VIEW_OPEN_LINKS_FEATURE: &str = "view_open_links";
+
 /// The brands a View's icon may be, sorted: each built-in integration's own
 /// mark, by its folder, and the few no integration carries
 /// ([`pill_proto::PAGE_ICON_BRAND_EXTRAS`]). Read from what this hub was
@@ -967,15 +971,15 @@ pub fn is_svg_file(name: &str, bytes: &[u8]) -> bool {
 }
 
 /// `sidebar_page.guide`: how to build a page, whole (`badges`: whether this
-/// hub offers Views' badges and icons of their own; `kit`: the newest kit it
-/// offers).
-fn guide(badges: bool, kit: u32) -> Value {
+/// hub offers Views' badges and icons of their own; `links`: whether it has
+/// them open web pages; `kit`: the newest kit it offers).
+fn guide(badges: bool, links: bool, kit: u32) -> Value {
     let rules: Vec<Value> = crate::sidebar_page_lint::RULES
         .iter()
         .map(|rule| json!({ "rule": rule, "fix": crate::sidebar_page_lint::fix_of(rule, kit) }))
         .collect();
     let mut said = json!({
-        "guide": guide_said(badges, kit),
+        "guide": guide_said(badges, links, kit),
         "kit": kit,
         "icons": pill_proto::SIDEBAR_PAGE_ICONS,
         "layouts": ["reading", "wide", "full"],
@@ -1014,10 +1018,26 @@ const BADGES_SAID: [&str; 3] = [
     "  badge: {\n    set(badge: Badge): Promise<null>;\n    clear(): Promise<null>;\n  };",
 ];
 
+/// What [`GUIDE`] says under kit 3 of a web page: that a View opens none, and
+/// what is said instead where the hub has them opened
+/// ([`VIEW_OPEN_LINKS_FEATURE`]).
+const WEB_PAGE_SAID: [&str; 2] = [
+    " (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon)",
+    ", or in a press a web page (`kind: \"url\"`, `id` its `https://` address; `true` once allowed)",
+];
+
+/// [`guide_text`] where the hub has Views open web pages. Kit 2's says
+/// nothing of them, so it is the same.
+pub fn guide_text_with_links(kit: u32) -> String {
+    let [never, opened] = WEB_PAGE_SAID;
+    guide_text(kit).replacen(never, opened, 1)
+}
+
 /// The guide as this hub gives it, for the newest `kit` it offers: whole, or
-/// without a word of badges and icons of a View's own.
-fn guide_said(badges: bool, kit: u32) -> String {
-    let whole = guide_text(kit);
+/// without a word of badges and icons of a View's own; `links`: with how a
+/// View opens a web page.
+fn guide_said(badges: bool, links: bool, kit: u32) -> String {
+    let whole = if links { guide_text_with_links(kit) } else { guide_text(kit) };
     if badges {
         return whole;
     }
@@ -1085,21 +1105,21 @@ fn record_rows_said() -> String {
 /// then [`GUIDE_SKELETON`].
 const GUIDE_COMPOSE: &str = r#"## Compose (kit 3)
 Take the shape that fits the work. Never open with a row of number cards.
-- **Workbench**: many things, one open at a time (pull requests, tickets, leads, runs): `<main class="u-page u-wb">`, a `groupedList`, a detail with `tabs`, `layout: "full"`. When unsure, this.
+- **Workbench**: many things, one open at a time (pull requests, tickets, leads, runs): `<main class="u-page u-wb">`, a `groupedList`, a detail with `tabs`, `layout: "full"`.
 - **Ledger**: rows compared by their columns (invoices, assets): `filterBar` and `dataGrid`, `layout: "full"`.
 - **Board**: things moving through stages: `kanban`, `layout: "full"`.
 - **Readout**: a few numbers watched over time: one chart over its table, `layout: "wide"`.
 - **Log**: something written daily: a short form over its last entries, `layout: "reading"`.
 
-What makes it look native:
+To look native:
 1. Group by what to do next: `Needs attention` first, done last.
-2. A row is an icon in its tone, a title, and one line of facts (`web#203 · 1 check failed · +123 −12`). That line never repeats the group's name. A short time ends it (`pill.ui.ago`).
-3. A hue is a meaning, always beside an icon or a word: `data-tone="ok|warn|fault|info|merged|muted"`. What is fine stays plain; colour what needs a look. An ink is for words and icons, a ground takes its `--u-tint-…`.
+2. A row is an icon in its tone, a title, and one line of facts (`web#203 · 1 check failed · +123 −12`), never the group's name. A short time ends it (`pill.ui.ago`).
+3. A hue is a meaning, always beside an icon or a word: `data-tone="ok|warn|fault|info|merged|muted"`. What is fine stays plain; colour what needs a look.
 4. Counts and labels, never a sentence: `3 failed · 12 passed`.
-5. One strong button (`.pri`) at most, for what to do next. The rest are plain, or icon buttons (`.u-ib`) in a bar.
+5. One strong button (`.pri`) at most, for what to do next. The rest are plain, or icon buttons (`.u-ib`) in a bar. A composer is one `.u-panel` holding its `textarea.u-input` and buttons.
 6. No cards round a list, a pane or a section: space and one hairline part them. The app's bar says the View's name.
-7. Draw empty, loading and failed too: `.u-empty` with the one thing to do, `.u-sk`, `.u-fail` with Try again.
-8. Look at it 1440, 834 and 390 wide, in Dark and Light.
+7. Draw empty, loading and failed too: `.u-empty` with the one thing to do, `.u-sk`, `.u-fail` with Try again. No match: say so, offer Clear, empty the detail.
+8. Look at 1440, 834 and 390 wide, Dark and Light.
 
 ### A workbench to start from
 Publish it as it is (`layout: "full"`), over the project's items, then make its rows, groups and tabs the member's own. On Home, name a `project` in its feed's `filter`, or it spans them all.
@@ -1177,7 +1197,7 @@ A View is a small tool the member's agents build on demand and pin to a project'
 - A project wiki doc pins the same way, to its own project's sidebar alone: `wiki_page: "wk_..."` (title from the doc, icon `book-open`). This is not `wiki_pin`: a sidebar pin never puts the doc in agents' prompts, and unpinning leaves the doc as it is.
 
 ## Publish
-`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; {{2}}`full` only for Kanban boards and dense grids{{/2}}{{3}}`full` for a workbench, a Kanban board or a dense grid{{/3}}) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Built and tested a bundle? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
+`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; {{2}}`full` only for Kanban boards and dense grids{{/2}}{{3}}`full` as Compose says{{/3}}) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Built and tested a bundle? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
 
 ## Icons and badges
 - A View's icon leads its sidebar row. Pick the first of these that fits:
@@ -1207,7 +1227,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - Primitives: `.u-page`, `.u-list` of `.u-row`s, `.u-btn` with `.pri` (or `data-kind="pri"`), `.quiet` or `.danger`, `.u-input`, `.u-seg` (a segmented switch), `.u-table` with `data-prio="1|2|3"` on each `<th>` and `<td>` (`3` shows only in `layout: "full"` past 960px, `2` past 720px, neither on a phone; at 560px or less, or on a phone, rows become stacked cards unless 2+ `.u-num` columns show), never a plain `<table>`, `.u-num` (tabular mono, right-aligned, true minus, never red or green), `.u-chip` (text only), `.u-empty`, `.u-sk` (skeleton), `.u-actionbar`, and `<pill-icon name="…">` with the icon names below.
 {{2}}- Helpers: `pill.ui.virtualTable(el, { columns, rows, render?, onRow?, overscan?, label? })` for long tables; `pill.ui.num(value, opts?)` to format a number; `pill.ui.kanban(root, { onMove })`, desktop columns and a phone `.u-seg`, with `.moveTo(cardId)` for a keyboard or menu move. Kit 2: `pill.ui.filterBar(el, { label, tabs, count, onChange })` (search, state tabs, live count, Clear), `pill.ui.dataGrid(el, { label, columns, rows, selected, onSelect })` (one Tab stop, arrows, Enter; phone row cards), `pill.ui.splitPane(el, { label })` over a `.u-split-list` and a `.u-split-detail` (an adjustable separator; a phone shows one, with Back), `pill.ui.diffViewer(el, { label, before, after })` (escaped, Removed and Added said in words) and `pill.ui.timeline(el, { label, events })`.
 {{/2}}{{3}}- Workbench: `.u-wb` on the page; a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib`, `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
-- Parts: `.u-tone[data-tone]` (a word), `.u-chip[data-tone]` (`data-tint`: on its tint, two at most in a header), `.u-diffstat` (a `.u-add` and a `.u-del`), `.u-tally` (counts, worst first, a `.u-sep` between), `.u-isec` (a section: `.u-isec-h`, `.u-isec-t`), `.u-avatar`, `.u-ago`, `.u-prose` (words to read), `.u-insp-kv` (a `dl` of facts), `.u-dim`.
+- Parts: `.u-tone[data-tone]` (a word), `.u-chip[data-tone]` (`data-tint`: on its tint, two at most in a header), `.u-diffstat` (a `.u-add` and a `.u-del`), `.u-tally` (counts, worst first, an empty `.u-sep` between), `.u-isec` (a section: `.u-isec-h`, `.u-isec-t`), `.u-avatar`, `.u-ago`, `.u-prose` (words to read), `.u-insp-kv` (a `dl` of facts), `.u-dim`.
 - Icons: a `<pill-icon>` takes the 54 in `kit_icons` too; a View's own `icon` never does. `data-tone` inks it, `data-spin` turns a `loader`, `size="14"` sits beside words, `label` says it aloud unless its word stands by. One sign a state: `check-circle` passed, `alert-circle` failed, `loader` running, `clock` queued, `pause` waiting, `skip` skipped, `git-pr-draft` draft, `git-merge` merged, `git-pr-closed` closed.
 - Helpers, on `pill.ui`, signed below: `num`, `virtualTable`, `kanban`, `filterBar`, `dataGrid`, `diffViewer`, `timeline`; `splitPane` over a `.u-split-list` and a `.u-split-detail`; kit 3's `groupedList` (rows in groups), `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago`.
 - **Kit 3 only**: every tint and `data-tint`, `data-spin`, the inks above but `--u-ok` and `--u-fault`, every `data-tone` but `fault`, `kit_icons`, kit 3's seven helpers, a menu's `anchor` and `"-"`, and the Workbench and Parts classes but `.u-grow`, `.u-chip` and `.u-insp-kv`. Using one stamps `kit_version: 3`: an older app stops opening it.
@@ -1413,7 +1433,7 @@ mod tests {
     /// either, and the rest just as it was.
     #[test]
     fn the_guide_says_badges_and_icons_only_where_they_are_offered() {
-        let (on, off) = (guide(true, 2), guide(false, 2));
+        let (on, off) = (guide(true, false, 2), guide(false, false, 2));
         let (text, less) = (on["guide"].as_str().unwrap(), off["guide"].as_str().unwrap());
         for said in ["`custom_icon: { kind: \"brand\", brand: \"github\" }`", "the standard `icon` that fits", "`custom_icon: { kind: \"file\", path: \"icon.svg\" }`", "`sidebar_page_badge_set`", "`pill.badge?.set({ … }).catch(() => {})`", "`pill.badge?.clear().catch(() => {})`", "clear it at 0"] {
             assert!(text.contains(said), "{said}");
@@ -1436,7 +1456,7 @@ mod tests {
     /// its icons, and rules whose words name nothing of kit 3's.
     #[test]
     fn a_sidebar_page_guide_says_the_kit_its_hub_offers() {
-        let (two, three) = (guide(true, 2), guide(true, 3));
+        let (two, three) = (guide(true, false, 2), guide(true, false, 3));
         assert_eq!((&two["kit"], &three["kit"]), (&json!(2), &json!(3)));
         assert!(two.get("kit_icons").is_none());
         assert_eq!(three["kit_icons"], json!(pill_proto::SIDEBAR_PAGE_KIT_ICONS));
@@ -1458,10 +1478,10 @@ mod tests {
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
         assert_eq!(Pages::blob_of(&two), "sha256:4214c85d25e4bed98bcc318e2cca56812cc51fc28422fc9f5f1f17f4288cb031");
-        assert_eq!(guide_said(true, 2), guide_text(2));
+        assert_eq!(guide_said(true, false, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
-            let (old, new) = (guide_said(badges, 2), guide_said(badges, 3));
+            let (old, new) = (guide_said(badges, false, 2), guide_said(badges, false, 3));
             for helper in KIT3_HELPERS {
                 assert!(!old.contains(&format!("{helper}(")) && new.contains(&format!("    {helper}(")) && new.contains(&format!("`{helper}`")), "{helper}");
             }
@@ -1567,6 +1587,20 @@ mod tests {
             for said in ["`.u-list` of `.u-row`s", "`.u-table` with `data-prio=\"1|2|3\"` on each `<th>` and `<td>`", "`3` shows only in `layout: \"full\"` past 960px, `2` past 720px, neither on a phone", "at 560px or less, or on a phone, rows become stacked cards unless 2+ `.u-num` columns show", "never a plain `<table>`"] {
                 assert!(primitives.contains(said), "kit {kit}: {said}");
             }
+        }
+    }
+
+    /// A web page is said to be opened only where the hub has Views open them,
+    /// in kit 3's guide alone: kit 2's is the same to the letter.
+    #[test]
+    fn the_guide_says_a_view_opens_a_web_page_only_where_that_is_offered() {
+        let [never, opened] = WEB_PAGE_SAID;
+        for badges in [true, false] {
+            assert_eq!(guide_said(badges, true, 2), guide_said(badges, false, 2));
+            let (off, on) = (guide_said(badges, false, 3), guide_said(badges, true, 3));
+            assert_eq!((off.matches(never).count(), off.contains("kind: \"url\"")), (1, false));
+            assert_eq!(on, off.replace(never, opened));
+            assert!(!on.contains("never a web page") && on.contains("kind: \"url\""));
         }
     }
 
@@ -2296,7 +2330,7 @@ mod tests {
 
     #[test]
     fn the_guide_names_every_rule_icon_and_api() {
-        let guide = guide(true, 2);
+        let guide = guide(true, false, 2);
         let text = guide["guide"].as_str().unwrap();
         for rule in guide["lint_rules"].as_array().unwrap() {
             assert!(text.contains(rule["rule"].as_str().unwrap()), "{rule}");

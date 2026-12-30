@@ -118,9 +118,17 @@ test("a phone starts on its number: a wrong code, the right one, the password; t
     assert.ok(await press(app, /^Send code$/));
     assert.match((await field(app, "Phone number")).says, /Type your phone number\./);
     assert.equal((await app.run("globalThis.__osSent")).filter((s) => s.name !== "integration.catalog").length, 0, "nothing sent, nothing made");
+    // While Telegram has the number, the foot is Stop waiting alone; refused, Send code is back to be pressed.
+    const foot = () => app.run(`[...${SHEET}.querySelectorAll('.u-sheet-f button')].map((b) => b.textContent.trim() + (b.disabled ? ' (off)' : ''))`);
     await type(app, "Phone number", "+1 555 555 0199");
+    node.holdCode(true);
+    const asked = node.codesAsked();
     await press(app, /^Send code$/);
+    assert.ok(await until(() => node.codesAsked() > asked, 60_000), `the number is with Telegram: ${await sheetText(app)}\n${node.log().slice(-2000)}`);
+    assert.deepEqual(await foot(), ["Stop waiting"]);
+    node.holdCode(false);
     assert.ok(await until(async () => /country code/.test((await field(app, "Phone number"))?.says ?? "") && (await field(app, "Phone number")).bad, 60_000), `Telegram's word on it: ${await sheetText(app)}\n${node.log().slice(-2000)}`);
+    assert.deepEqual(await foot(), ["Stop waiting", "Send code"]);
     await type(app, "Phone number", PHONE);
     await press(app, /^Send code$/);
     assert.ok(await until(() => field(app, "Code")), await sheetText(app));

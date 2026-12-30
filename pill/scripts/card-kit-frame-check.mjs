@@ -1,0 +1,244 @@
+// Pill's card kit (`kit: 1`) in the app's own sandbox frame, in real Chromium,
+// WebKit and Firefox (scripts/cards-browser-check.sh runs it, after the relay's
+// checks): the page as the hub hands it to the app (its policy, bridge and kit,
+// read from crates/hub/src/cards), in the app's frame host page
+// (client/app/public/sandbox/frame.html) under that page's own header, on a card
+// in the app's Dark and Light on a device in either. Checks what is drawn there,
+// not only what is said: the ground behind the words, by its pixels. Then that
+// the page's own sheet wins on what it wrote itself and takes nothing from what
+// the kit draws; that figures side by side on a phone neither overlap nor leave
+// the page, and keep their size where no smaller one would help; that a figure
+// changed moves nothing the reader has scrolled; and that a hand on a chart reads
+// its values.
+//   node card-kit-frame-check.mjs <pill folder>
+// With CARDS_SHOTS=<folder>, pictures go there. Exits 1 on any failure.
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import { join, resolve } from "node:path";
+import { chromium, firefox, webkit } from "playwright";
+
+const PILL = resolve(process.argv[2] ?? ".");
+const read = (p) => readFileSync(join(PILL, p), "utf8");
+const app = read("crates/hub/src/cards/app.rs");
+const said = (name) => new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(app)[1];
+const KIT = `<style>${read("crates/hub/src/cards/kit/kit.css")}</style><script>${read("crates/hub/src/cards/kit/kit.js")}</script>`;
+const handed = (own) => `<!doctype html>${said("PAGE_POLICY")}${said("BRIDGE")}${KIT}${own}`;
+const HOST = read("client/app/public/sandbox/frame.html");
+const POLICY = /\n\/sandbox\/frame\.html\n[\s\S]*?\n {2}Content-Security-Policy: (.*)\n/.exec(read("client/app/public/_headers"))[1];
+// The frame's scheme is its element's, the page's own round it (the ground's tone), as the app's own sheet has it.
+const cards = read("client/app/src/design/cards.css");
+if (!/\.iac-frame iframe \{[^}]*background: transparent;\s*color-scheme: inherit;/.test(cards) || /\[data-mode="paper"\] \.iac-frame iframe/.test(cards)) throw new Error("the app's frame no longer has the page's own scheme: this check draws another frame than the app's");
+const CARD = { dark: [29, 30, 27], light: [231, 231, 226] };
+
+const site = http.createServer((req, res) => {
+  if (req.url.startsWith("/sandbox/frame.html")) return res.writeHead(200, { "content-type": "text/html", "content-security-policy": POLICY }).end(HOST);
+  res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Card</title><body></body>");
+});
+await new Promise((done) => site.listen(0, "127.0.0.1", done));
+const origin = `http://127.0.0.1:${site.address().port}`;
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Draws `own` on a card `width` wide in the app's `mode`, `down` the page, and answers its frame. */
+async function put(page, own, { mode = "dark", width = 354, down = 0 } = {}) {
+  await page.goto(`${origin}/`);
+  await page.evaluate(
+    ([html, mode, ground, width, down]) =>
+      new Promise((done) => {
+        document.body.style.cssText = `margin:0;background:rgb(${ground})`;
+        const frame = document.createElement("iframe");
+        const channel = "0123456789abcdef01234567";
+        frame.setAttribute("sandbox", "allow-scripts allow-forms");
+        frame.style.cssText = `display:block;margin-top:${down}px;width:${width}px;height:560px;border:0;background:transparent;color-scheme:${mode}`;
+        frame.src = `/sandbox/frame.html#${channel}`;
+        window.addEventListener("message", (e) => {
+          if (e.data?.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel, html }, "*");
+          else if (e.data?.pillCard === "size") setTimeout(done, 700);
+        });
+        document.body.append(frame);
+      }),
+    [handed(own), mode, CARD[mode].join(","), width, down],
+  );
+  return page.frames().find((f) => f !== page.mainFrame());
+}
+/** The colour drawn at a point of the page. */
+async function pixel(page, x, y) {
+  const png = (await page.screenshot({ clip: { x, y, width: 2, height: 2 } })).toString("base64");
+  return page.evaluate(async (png) => {
+    const at = document.createElement("canvas").getContext("2d");
+    const img = new Image();
+    img.src = `data:image/png;base64,${png}`;
+    await img.decode();
+    at.drawImage(img, 0, 0);
+    return [...at.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  }, png);
+}
+const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+const rgb = (s) => s.match(/[\d.]+/g).slice(0, 3).map(Number);
+
+const PLAN = `<body class="stack"><div><pill-figure currency="AED" value="446400"></pill-figure></div><pill-chart id="c"></pill-chart><pill-tabs options="One,Two,Three" value="1"></pill-tabs><label><input id="k" type="checkbox" checked>On</label><label><input id="o" type="radio">Off</label><script>c.series=[{name:'Paid',values:[0,10000,180000]},{name:'Grown',values:[0,500,-29310]}];c.labels=['2026','2031','2036']</script></body>`;
+const OWN = `<style>*{margin:0;padding:0;box-sizing:border-box}button{padding:12px 20px;border:1px solid red;border-radius:4px;background:rgb(0,90,0);width:100%;margin-top:9px}.qty{width:72px;border-radius:4px;padding:0 6px}.danger{background:rgb(200,0,0)}.link{color:rgb(1,2,3)}</style><body><pill-tabs id="t" options="One,Two,Three" value="1"></pill-tabs><input class="qty" id="q" type="number" value="4"><button class="danger" id="b">Delete</button><a class="link" id="a" href="#x">More</a><input id="plain"></body>`;
+const two = (a, b) => `<pill-figure currency="AED" value="${a}"></pill-figure>|<pill-figure currency="AED" value="${b}"></pill-figure>`.split("|");
+const [A, B] = two(446400, 98500);
+const PAIRS = {
+  columns: `<body><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div>${A}<p class="soft">a month</p></div><div>${B}<p class="soft">in all</p></div></div></body>`,
+  "even columns": `<body><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${A}${B}</div></body>`,
+  row: `<body class="stack"><div class="row">${A}${B}</div></body>`,
+  "row of two": `<body class="stack"><div class="row"><div>${A}<p class="soft">a month</p></div><div>${B}<p class="soft">in all</p></div></div></body>`,
+  "right to left": `<html dir="rtl"><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body></html>`,
+  "a banner out to the page's edges": `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "a banner as wide as the page's window": `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "two cards in a row, each cutting off what is past it": `<body class="stack"><div style="display:flex;gap:12px">${[A, B].map((f) => `<div style="flex:none;overflow:hidden;padding:12px;border-radius:16px;background:var(--raised)">${f}</div>`).join("")}</div></body>`,
+  "a box that scrolls down": `<body class="stack"><div style="max-height:200px;overflow-y:auto"><div class="row"><div>${A}</div><div>${B}</div></div><div style="height:600px"></div></div></body>`,
+  "a page where everything takes its time to change": `<style>*{transition:all .2s}</style><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body>`,
+  "a box that cuts off what is past it": `<body class="stack"><div style="overflow:hidden;border-radius:16px"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+};
+// What runs past its room or over another whatever its figures' size, as its page means it to: they keep the size they have
+// alone. `[the size, the page]`.
+const MID = `<pill-figure class="mid" currency="AED" value="1240"></pill-figure>`;
+const ring = (at) => `<svg viewBox="0 0 120 120" width="120" height="120" style="${at}"><circle cx="60" cy="60" r="54" fill="none" stroke="var(--blue)" stroke-width="10"></circle></svg>`;
+const tile = (figure, wide = "") => `<div style="flex:none;${wide}padding:12px;border-radius:16px;background:var(--raised)">${figure}<p class="soft">a month</p></div>`;
+const tiles = (figure, wide) => `<body class="stack"><div style="display:flex;gap:12px;overflow-x:auto">${tile(figure, wide).repeat(4)}</div></body>`;
+const wrapped = (inner) => `<body class="stack"><div style="overflow-x:auto"><div style="display:flex;gap:12px">${inner}</div></div></body>`;
+const KEPT = {
+  "a number in a ring, in one cell of a grid": [24, `<body class="stack"><div style="display:grid;place-items:center">${ring("grid-area:1/1")}<div style="grid-area:1/1">${MID}</div></div></body>`],
+  "a figure itself in that cell, at its end": [24, `<body class="stack"><div style="display:grid;place-items:center end">${ring("grid-area:1/1")}${MID.replace("class", 'style="grid-area:1/1" class')}</div></body>`],
+  "a number drawn up over a gauge": [24, `<body class="stack"><div>${ring("display:block;margin:0 auto")}<div style="margin-top:-72px;text-align:center">${MID}</div></div></body>`],
+  "a row of tiles that scrolls sideways": [24, tiles(MID, "width:140px;")],
+  "a row of tiles that scrolls sideways, each as wide as its words": [24, tiles(MID, "")],
+  "a row of large tiles that scrolls sideways": [46, tiles(A, "")],
+  "six tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(6))],
+  "three tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(3))],
+  "three large tiles in a row, in a box that scrolls sideways": [46, wrapped(tile(A).repeat(3))],
+  "three figures alone in a row, in a box that scrolls sideways": [46, wrapped(A.repeat(3))],
+  "a wide table in a box that scrolls": [24, `<body class="stack"><div style="overflow-x:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
+  "one in a banner out to the page's edges": [46, `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
+  "one in a banner as wide as the page's window": [46, `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
+  "a number in a ring, placed over it": [24, `<body class="stack"><div style="position:relative;width:120px;height:120px">${ring("display:block")}<div style="position:absolute;inset:0;display:grid;place-items:center">${MID}</div></div></body>`],
+};
+// What a reader has scrolled, beside a pair whose sizes are found again as one of them changes: `s` is what is scrolled.
+// The browser is told not to keep a page's place by itself (`overflow-anchor`): WebKit to 26 does not, and one that does
+// hides a page drawn back.
+const PAIR = `<div class="row"><div>${A}</div><div>${B}</div></div>`;
+const FOOT = `<div style="height:900px"></div><input type="range" id="r">`;
+const STAYS = {
+  "a page at its foot": `<html id="s"><body class="stack">${PAIR}${FOOT}</body></html>`,
+  "a page at its foot, tiles in it": `<html id="s"><body class="stack">${PAIR}<div style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div>${FOOT}</body></html>`,
+  "a row of tiles at its end": `<body class="stack">${PAIR}<div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div><input type="range" id="r"></body>`,
+  "a box at its foot, the pair in it": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto">${PAIR}${FOOT}</div></body>`,
+};
+
+let failed = 0;
+for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefox", firefox]]) {
+  const errors = [];
+  // The device's own mode. Playwright's `colorScheme` is forced on every frame in Chromium, over the scheme a frame has
+  // from its element, which no device does: there the browser is started in that mode instead, and nothing is forced.
+  const started = async (device) => {
+    const own = name === "chromium";
+    const browser = await type.launch(own ? { args: [`--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
+    const page = await (await browser.newContext({ viewport: { width: 390, height: 600 }, colorScheme: own ? null : device })).newPage();
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await page.goto(`${origin}/`);
+    if ((await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)) !== (device === "dark")) throw new Error(`${name} did not start as a ${device} device`);
+    return [browser, page];
+  };
+  const check = (ok, what) => {
+    if (!ok) failed++;
+    console.log(`${ok ? "PASS" : "FAIL"} ${name}: ${what}`);
+  };
+  let [browser, page] = await started("light");
+  const shot = (what) => process.env.CARDS_SHOTS && page.screenshot({ path: `${process.env.CARDS_SHOTS}/frame-${name}-${what}.png` });
+  try {
+    for (const device of ["light", "dark"]) {
+      if (device === "dark") {
+        await browser.close();
+        [browser, page] = await started(device);
+      }
+      for (const mode of ["dark", "light"]) {
+        const frame = await put(page, PLAN, { mode });
+        const ink = rgb(await frame.evaluate(() => getComputedStyle(document.body).color));
+        const ground = await pixel(page, 250, 24);
+        const near = ground.every((v, i) => Math.abs(v - CARD[mode][i]) <= 3);
+        check(near && contrast(ink, ground) >= 7, `app ${mode} on a ${device} device: the card shows through (${ground}), its words ${contrast(ink, ground).toFixed(1)}:1 on it`);
+        if (mode !== device) await shot(`app-${mode}-device-${device}`);
+      }
+    }
+
+    let frame = await put(page, PLAN);
+    const plot = await frame.locator("pill-chart").boundingBox();
+    const svg = await frame.locator("pill-chart svg").boundingBox();
+    const ends = () => frame.evaluate(() => [...document.querySelectorAll("pill-chart .ends > span")].map((e) => e.textContent));
+    const rest = await ends();
+    await page.mouse.move(plot.x + plot.width / 2, svg.y + 40);
+    await page.mouse.down();
+    const held = await ends();
+    const faint = await frame.evaluate(() => { const s = getComputedStyle(document.querySelector("pill-chart svg")); return s.maskImage || s.webkitMaskImage; });
+    await sleep(250);
+    await shot("hand-on-chart");
+    await page.mouse.up();
+    check(JSON.stringify([rest, held, await ends()]) === JSON.stringify([["2026", "2036"], ["2031", "10,000500"], ["2026", "2036"]]), `a hand on the chart reads its values, and lets go of them (${JSON.stringify([rest, held])})`);
+    check(/gradient/.test(faint) && (await frame.locator("pill-chart").boundingBox()).height === plot.height, "what comes after is fainter, and nothing moves");
+    const tick = await frame.evaluate(() => { const of = (i) => { const e = document.getElementById(i); const s = getComputedStyle(e); return [e.offsetWidth, e.offsetHeight, s.borderTopLeftRadius, getComputedStyle(e, "::before").width]; }; return [of("k"), of("o")]; });
+    check(tick[0].join() === "20,20,999px,14px" && tick[1].slice(0, 3).join() === "20,20,999px", `a round tick (${tick})`);
+
+    frame = await put(page, OWN);
+    const own = () => frame.evaluate(() => { const of = (e) => getComputedStyle(e); const [q, b, a, plain] = ["q", "b", "a", "plain"].map((i) => document.getElementById(i)); const tab = document.querySelector("pill-tabs button"); const box = document.querySelector("pill-tabs").getBoundingClientRect(); return { field: [q.offsetWidth, of(q).borderTopLeftRadius, of(q).paddingLeft], button: of(b).backgroundColor, link: of(a).color, plain: [of(plain).borderTopLeftRadius, of(plain).paddingLeft], body: of(document.body).paddingLeft, tab: [of(tab).borderTopWidth, of(tab).backgroundColor, of(tab).marginTop, of(tab).borderTopLeftRadius], tabs: Math.round(box.height), inside: [...document.querySelectorAll("pill-tabs button")].every((e) => e.getBoundingClientRect().right <= box.right) }; });
+    let got = await own();
+    check(got.field.join() === "72,4px,6px" && got.link === "rgb(1, 2, 3)", `a page's class wins on its field and its link (${got.field}; ${got.link})`);
+    check(got.body === "18px" && got.plain.join() === "999px,14px", `its reset leaves the card's room and a plain field's (${got.body}; ${got.plain})`);
+    check(got.tab.join("|") === "0px|rgba(0, 0, 0, 0)|0px|999px" && got.tabs === 34 && got.inside, `its own buttons' look does not reach the tabs (${got.tab}, ${got.tabs}px)`);
+    await frame.locator("#b").hover();
+    await sleep(400);
+    got = await own();
+    check(got.button === "rgb(200, 0, 0)", `and its button keeps its colour under a mouse (${got.button})`);
+
+    for (const [what, html] of Object.entries(PAIRS)) {
+      frame = await put(page, html, { width: 390 });
+      const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
+      const [x, y] = at.figures;
+      check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
+      if (what === "columns") await shot("two-figures");
+    }
+    for (const [what, [size, html]] of Object.entries(KEPT)) {
+      frame = await put(page, html, { width: 390 });
+      const sizes = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
+      check(sizes.length > 0 && sizes.every((s) => s === size), `${what}: ${size}px, as alone (${sizes})`);
+    }
+    for (const [what, html] of Object.entries(STAYS)) {
+      frame = await put(page, `<style>*{overflow-anchor:none}</style>${html}`, { width: 390 });
+      const at = () => frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft, s.scrollTop, document.getElementById("r").getBoundingClientRect().top].map(Math.round); });
+      await frame.evaluate(() => document.getElementById("s").scrollTo({ left: 9999, top: 9999, behavior: "instant" }));
+      await sleep(200);
+      const was = await at();
+      const moved = [];
+      for (const value of [446500, 447200, 451900]) {
+        await frame.evaluate((v) => (document.querySelector("pill-figure").value = v), value);
+        await sleep(500);
+        moved.push(await at());
+      }
+      const small = await frame.evaluate(() => parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize));
+      check(was[0] + was[1] > 100 && small < 46 && moved.every((m) => m.join() === was.join()), `${what} stays where it is as a figure changes (${was}; ${moved.join(" / ")})`);
+    }
+    // Four in columns too narrow for them at any size: as small as they go, not drawn over one another.
+    frame = await put(page, `<body><div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px">${`<div>${A}</div>`.repeat(4)}</div></body>`, { width: 300 });
+    const least = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
+    check(least.every((s) => s === 11), `four in columns narrower than they can be: their least (${least})`);
+    frame = await put(page, `<body class="stack"><div><pill-figure id="f" currency="AED" value="446400"></pill-figure></div><table style="width:900px"><tr><td>wide</td></tr></table></body>`, { width: 390 });
+    check((await frame.evaluate(() => getComputedStyle(document.getElementById("f")).fontSize)) === "46px", "one alone is as large as ever, whatever else on the page is too wide");
+    frame = await put(page, `<body class="stack"><div style="text-align:right"><pill-figure currency="AED" value="446400"></pill-figure></div></body>`, { width: 390 });
+    check((await frame.evaluate(() => document.documentElement.scrollWidth)) === 390, "nor does one at the page's far edge make it go sideways");
+    // Scrolled out of view a frame may be drawn no frames at all: its figures are to have their size, and it its height, before it is seen.
+    frame = await put(page, PAIRS["row of two"], { down: 6000 });
+    await sleep(1500);
+    const unseen = await frame.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+    check(unseen[0] <= unseen[1], `two figures fit in a frame not yet scrolled to (${unseen[0]} of ${unseen[1]})`);
+    check(errors.length === 0, `nothing thrown or refused (${errors.join("; ")})`);
+  } catch (e) {
+    check(false, String(e?.stack ?? e).slice(0, 600));
+  }
+  await browser.close();
+}
+site.close();
+console.log(failed ? `${failed} failed` : "card kit frame: all pass");
+process.exit(failed ? 1 : 0);

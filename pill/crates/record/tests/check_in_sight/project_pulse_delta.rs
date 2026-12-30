@@ -457,6 +457,77 @@ fn a_delta_never_tells_what_its_reader_may_not_see_in_its_own_project() {
     assert!(!told.high_signal, "nothing weighty it may see: {}", told.text);
 }
 
+/// An answered ask on a thread the reader sees is not told where something
+/// else it names is behind a sealed wall: who raised it, whose draft joined
+/// it, or who owes the item it is about or that a draft of it closes; while
+/// that thread is there, and once it is removed. In the open, it is told.
+#[test]
+fn a_delta_never_tells_an_answered_ask_that_names_a_thread_behind_a_wall() {
+    let draft = |text: &str, then: Option<&ItemId>| NewPart {
+        id: None,
+        spec: PartSpec::Draft { recipient: "Robin".into(), text: text.into(), quoted: String::new(), then: then.cloned(), messages: Vec::new() },
+        required: true,
+        recommended: None,
+        on: None,
+        blocks: Vec::new(),
+        when: None,
+    };
+    for way in ["raised", "merged", "owes its item", "owes what a draft closes"] {
+        for (sealed, removed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let what = format!("{way}, sealed {sealed}, removed {removed}");
+            let mut w = World::new();
+            let launch = w.project("Spring launch");
+            let [me, lead, other] = ["Launch plan", "Pricing review", "The caterer"].map(|title| w.discussion(&launch, title));
+            let outcome = w.outcome(&launch, "Press kit ready");
+            let owed = ItemFile { outcome: None, thread: Some(other.clone()), holder: Some(Holder::Member { member: w.owner.clone() }), ..item_under(&outcome, "Thank the caterer") };
+            let (item, _) = w.file(w.member(), owed);
+            w.pass(MINUTE);
+            let since = w.now;
+            w.pass(MINUTE);
+
+            let title = "Is the menu settled?";
+            let drafting = |thread: &ThreadId, part: NewPart| Command::AskRaise(AskRaise { parts: vec![part], ..asking(thread, None, title) });
+            let (by, raising) = match way {
+                "raised" => (World::agent(&other), Command::AskRaise(asking(&lead, None, title))),
+                "merged" => (w.member(), drafting(&lead, draft("See you at six.", None))),
+                "owes its item" => (w.member(), Command::AskRaise(asking(&lead, Some(&item), title))),
+                _ => (w.member(), drafting(&lead, draft("Thank you.", Some(&item)))),
+            };
+            let raised = |applied: &Applied| match &applied.output {
+                Output::Raised { ask } => ask.id.clone(),
+                other => panic!("raising gave {other:?}"),
+            };
+            let ask = raised(&w.ok(by, raising));
+            if way == "merged" {
+                w.pass(MINUTE);
+                assert_eq!(raised(&w.ok(w.member(), drafting(&other, draft("Bring the keys.", None)))), ask, "{what}: the premise: one ask");
+            }
+            if sealed {
+                let client = w.project("Client A");
+                let wall: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Clients".into(), sealed: true })));
+                w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: client.clone(), compartment: Some(wall) }));
+                w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: other.clone(), project: Some(client) }));
+            }
+            if removed {
+                w.ok(w.member(), Command::ThreadRemove(OnThread { thread: other.clone() }.into()));
+            }
+            for part in w.ask(&ask).parts {
+                let value = if matches!(part.spec, PartSpec::Draft { .. }) { AnswerValue::Yes } else { AnswerValue::Text { text: "It is.".into() } };
+                w.ok(w.member(), Command::AskAnswer(AskAnswer { retention_sources: Default::default(), note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), ask: ask.clone(), part: part.id.clone(), value, through: "the app".into(), note: String::new(), expect_rev: None }));
+            }
+            let row = w.ask(&ask);
+            assert_eq!((row.state, row.thread.as_ref(), row.project.as_ref(), row.for_hive.as_ref()), (AskState::Answered, Some(&lead), Some(&launch), None), "{what}: the premise: answered, on the lead");
+
+            let told = delta(&w, &me, since, &Said::new(), DELTA_BUDGET).map(|told| told.text).unwrap_or_default();
+            if sealed {
+                assert!(!told.contains(ask.as_str()) && !told.contains(&row.title), "{what}: told: {told}");
+            } else {
+                assert!(told.contains(&format!("Asks answered:\n- {ask} answered: {}", row.title)), "{what}: {told}");
+            }
+        }
+    }
+}
+
 /// With the project's memory off, a delta tells no other thread's words:
 /// a sibling is named without its line, an answered ask without its title.
 /// Another project's changes, across a sealed compartment, never show.

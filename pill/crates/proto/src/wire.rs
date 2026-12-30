@@ -285,6 +285,12 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// Said on every system: one that is no Mac asks nothing and opens none.
 /// `helper_in_vm`: the node says whether the thread that asks for a run is
 /// in one of its Isolated VMs ([`HELPER_IN_VM_FEATURE`]).
+/// `held_return`: the node hands back to the hub, in [`HeldFrame::returned`],
+/// a durable message of the hub's own it holds whose frame it answered
+/// already, once no turn runs to take it, and lets it go when the hub says
+/// it took it ([`HubFrame::HeldReturned`]) ([`HELD_RETURN_FEATURE`]). A
+/// node without it keeps such a message for the hub's next turn, as before;
+/// a hub without it is never handed one, nor sent the frame.
 /// `integration_sandbox` and `integration_egress_confinement` are not
 /// among them: a node says them only where it can hold a call from
 /// elsewhere in the OS's own sandbox, its network included
@@ -339,6 +345,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     CREATE_BASE_FEATURE,
     crate::integrations_exec::INTEGRATION_PROFILES_V2_FEATURE,
     HUB_SKILLS_FEATURE,
+    SKILL_BUNDLES_FEATURE,
     HUB_MCP_PROXY_FEATURE,
     GIT_HANDOFF_FEATURE,
     GIT_FETCH_REFS_FEATURE,
@@ -392,6 +399,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
     crate::verification::VERIFICATION_REQUIRED_FEATURE,
     HELPER_IN_VM_FEATURE,
+    HELD_RETURN_FEATURE,
 ];
 
 /// `helper_in_vm`: the node says in [`HelperFrame::in_vm`] whether the thread
@@ -489,6 +497,13 @@ pub const STEER_ONLY_RUNNING_FEATURE: &str = "steer_only_running";
 /// (`architecture/centralized-skills-and-mcp`, Slice 2); it answers
 /// [`HubFrame::DetectLocalSkills`] too.
 pub const HUB_SKILLS_FEATURE: &str = "hub_skills";
+
+/// `skill_bundles` (with [`HUB_SKILLS_FEATURE`]): a skill whose files a node
+/// lacks is sent whole, packed in one archive
+/// ([`NodeFrame::ReadSkillBundle`]). A node asks for one only of a hub whose
+/// welcome names this: an older hub would pass the frame over and never
+/// answer, so it is asked for the files one by one, as before.
+pub const SKILL_BUNDLES_FEATURE: &str = "skill_bundles";
 
 /// `cross_harness_handoff`: the node takes [`StartTurn::handoff`] (a
 /// thread handed from one harness to another between turns, its earlier
@@ -603,6 +618,11 @@ pub const HUB_MCP_PROXY_FEATURE: &str = "hub_mcp_proxy";
 /// The feature that says a node reads [`MessageFrom::System`]: see
 /// [`WIRE_FEATURES`].
 pub const SYSTEM_MESSAGE_FEATURE: &str = "system_message";
+
+/// The feature that says a node hands back what it held for a turn that no
+/// longer runs ([`HeldFrame::returned`], [`HubFrame::HeldReturned`]): see
+/// [`WIRE_FEATURES`].
+pub const HELD_RETURN_FEATURE: &str = "held_return";
 
 /// The feature that says a node rotates a thread's harness session in place
 /// ([`StartTurn::fresh_session`], [`StartTurn::rotation_brief`],
@@ -1226,6 +1246,10 @@ pub enum NodeFrame {
     /// (`StartTurn::skills`), answered by [`HubFrame::SkillBlobPiece`] under
     /// its id. Sent only by a node that says [`HUB_SKILLS_FEATURE`].
     ReadSkillBlob(crate::ReadSkillBlob),
+    /// Part of the archive of a whole skill the hub gave one of this node's
+    /// turns, answered by [`HubFrame::SkillBundlePiece`] under its id. Sent
+    /// only to a hub that says [`SKILL_BUNDLES_FEATURE`].
+    ReadSkillBundle(crate::ReadSkillBundle),
     /// The answer to [`HubFrame::DetectLocalSkills`], under its id.
     LocalSkillsDetected(crate::LocalSkillsDetected),
     /// One message of a thread's harness to a hub MCP server hosted
@@ -1571,6 +1595,12 @@ pub struct Hello {
     /// before, or one with no such folder to say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads_dir: Option<String>,
+    /// A random id made once as this node's process started: the same on
+    /// every connection it makes, another after a restart (an update, a
+    /// crash, its supervisor's). The hub then knows that no order sent to
+    /// the process before will be answered. None from a node from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
     /// The person's home folder on its machine, which `~/` is in every path
     /// it reads or says. The hub takes it only as
     /// [`crate::home_folder::home_ok`] does. None from a node from before.
@@ -2158,6 +2188,35 @@ pub struct HeldFrame {
     #[serde(default)]
     pub messages: Vec<String>,
     pub at: Millis,
+    /// Of `messages`, the durable messages of the hub's own whose frames the
+    /// node answered already (given into a turn that was then cut, or ended
+    /// before the agent took them), which no turn runs to take now: the node
+    /// hands them back, never giving them itself, for the hub to carry into
+    /// the thread's queue as it does any steer that missed its turn. Said
+    /// again in every frame for the thread (and after every reconnect) until
+    /// the hub says it took them ([`HubFrame::HeldReturned`]). Only to a hub
+    /// that says [`HELD_RETURN_FEATURE`]; left out when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returned: Vec<ReturnedMessage>,
+}
+
+/// A held message the node hands back to the hub ([`HeldFrame::returned`]):
+/// the id the hub gave it, and its words as the hub sent them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnedMessage {
+    pub id: String,
+    pub text: String,
+}
+
+/// The hub took the messages a node handed back for a thread
+/// ([`HeldFrame::returned`]): carried into its queue, or let go with an
+/// archived thread. The node holds them no longer. Sent each time the node
+/// hands them back, so one that is lost is sent again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldReturned {
+    pub thread: ThreadId,
+    #[serde(default)]
+    pub messages: Vec<String>,
 }
 
 /// What the node ended after a turn was stopped. A stopped turn takes with
@@ -2651,6 +2710,10 @@ pub enum HubFrame {
     /// the file, or why not (the same words for a file no skill given to a
     /// turn there holds as for one that does not exist).
     SkillBlobPiece(crate::SkillBlobPiece),
+    /// The answer to [`NodeFrame::ReadSkillBundle`], under its id: a piece
+    /// of the archive, or why not (in the words [`HubFrame::SkillBlobPiece`]
+    /// refuses in).
+    SkillBundlePiece(crate::SkillBundlePiece),
     /// List the skill folders on the node's own disk, read and never
     /// changed, answered by [`NodeFrame::LocalSkillsDetected`] under its id.
     /// Only to a node that says [`HUB_SKILLS_FEATURE`].
@@ -2697,6 +2760,10 @@ pub enum HubFrame {
     /// with [`Applied`] under its id as it is taken. Only to a machine that
     /// says [`crate::spotlight::NODE_SPOTLIGHT_EXCLUSIONS_FEATURE`].
     SpotlightRefresh(SpotlightRefreshFrame),
+    /// The hub took what the node handed back for a thread
+    /// ([`HeldFrame::returned`]). Only to a node that says
+    /// [`HELD_RETURN_FEATURE`].
+    HeldReturned(HeldReturned),
     /// A frame from a newer hub.
     #[serde(other)]
     Unknown,
@@ -9593,6 +9660,7 @@ mod tests {
         // MCP servers (Slice 3).
         assert_ne!(HUB_SKILLS_FEATURE, HUB_MCP_PROXY_FEATURE);
         assert!(WIRE_FEATURES.contains(&HUB_SKILLS_FEATURE) && WIRE_FEATURES.contains(&HUB_MCP_PROXY_FEATURE));
+        assert!(WIRE_FEATURES.contains(&SKILL_BUNDLES_FEATURE) && known_features().contains(&SKILL_BUNDLES_FEATURE));
         assert_eq!(BLOCK_RETRACT_FEATURE, "block_retract");
         let thread = ThreadId::from_ulid(ulid::Ulid::from_parts(1, 2));
         let retract = EntryFrame { thread: thread.clone(), seq: 9, at: 5, block: 4, open: false, entry: None, detail: None, turn: None, ask: None, retract: true };
@@ -9765,6 +9833,36 @@ mod tests {
         assert!(text.contains("\"key\":\"consult:cst_1\"") && text.contains("\"open\":true"), "{text}");
         assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), order);
         let older = text.replace("\"thread_entry\"", "\"thread_entry_from_a_newer_hub\"");
+        assert_eq!(serde_json::from_str::<HubFrame>(&older).unwrap(), HubFrame::Unknown, "a node from before passes it over");
+    }
+
+    /// `held_return`: what the node hands back rides on its held frame, left
+    /// out when none (a hub from before reads the frame as it always did);
+    /// the hub's word that it took them is a frame a node from before
+    /// passes over.
+    #[test]
+    fn a_held_frame_hands_back_and_the_hub_says_it_took_them() {
+        assert!(WIRE_FEATURES.contains(&HELD_RETURN_FEATURE) && known_features().contains(&HELD_RETURN_FEATURE));
+        assert_eq!(HELD_RETURN_FEATURE, "held_return");
+        let plain = NodeFrame::Held(HeldFrame { thread: thread(), messages: vec!["m".into()], at: 5, returned: Vec::new() });
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("returned"), "left out when none: {text}");
+        let before: HeldFrame = serde_json::from_str(&format!(r#"{{"thread":"{}","messages":["m"],"at":5}}"#, thread())).unwrap();
+        assert!(before.returned.is_empty(), "a node from before hands nothing back");
+        let returned = NodeFrame::Held(HeldFrame {
+            thread: thread(),
+            messages: vec!["a".into(), "m".into()],
+            at: 6,
+            returned: vec![ReturnedMessage { id: "a".into(), text: "Ask was answered".into() }],
+        });
+        let text = serde_json::to_string(&returned).unwrap();
+        assert!(text.contains(r#""returned":[{"id":"a","text":"Ask was answered"}]"#), "{text}");
+        assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), returned);
+        let taken = HubFrame::HeldReturned(HeldReturned { thread: thread(), messages: vec!["a".into()] });
+        let text = serde_json::to_string(&taken).unwrap();
+        assert!(text.contains(r#""frame":"held_returned""#), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), taken);
+        let older = text.replace("\"held_returned\"", "\"held_returned_from_a_newer_hub\"");
         assert_eq!(serde_json::from_str::<HubFrame>(&older).unwrap(), HubFrame::Unknown, "a node from before passes it over");
     }
 
@@ -10302,6 +10400,7 @@ mod tests {
                 arch: None,
                 update: None,
                 tool_catalogs: Vec::new(),
+                boot_id: None,
                 threads_dir: None,
                 home: None,
             }),
@@ -10351,7 +10450,7 @@ mod tests {
                 ask: None,
                 retract: false,
             }),
-            NodeFrame::Held(HeldFrame { thread: thread(), messages: vec!["m".into()], at: 5 }),
+            NodeFrame::Held(HeldFrame { thread: thread(), messages: vec!["m".into()], at: 5, returned: Vec::new() }),
             NodeFrame::Ended(EndedFrame { thread: thread(), what: vec!["sleep 600".into()], processes: true, at: 6 }),
             NodeFrame::HelperWithdrawn(HelperWithdrawn { helper: thread(), parent: thread(), reason: "why".into(), at: 7 }),
             NodeFrame::ToolCall(ToolCallFrame {
@@ -10653,6 +10752,7 @@ mod tests {
                 error: None,
             }),
             NodeFrame::ReadSkillBlob(crate::ReadSkillBlob { id: "sk-1".into(), sha256: "ab".repeat(32), offset: 1 << 20, length: 1 << 20 }),
+            NodeFrame::ReadSkillBundle(crate::ReadSkillBundle { id: "sb-1".into(), bundle_hash: format!("sha256:{}", "ab".repeat(32)), offset: 1 << 20, length: 1 << 20 }),
             NodeFrame::LocalSkillsDetected(crate::LocalSkillsDetected {
                 id: "skills:1".into(),
                 skills: vec![crate::LocalSkillDetected { slug: "notes".into(), path: "/home/a/.claude/skills/notes".into(), file_count: 2, total_bytes: 40, has_skill_md: true, already_on_hub: false }],
@@ -10757,6 +10857,7 @@ mod tests {
                 compact: None,
             }),
             HubFrame::SkillBlobPiece(crate::SkillBlobPiece { id: "sk-1".into(), sha256: "ab".repeat(32), offset: 0, size: 3, length: 3, base64: "AAEC".into(), error: None, busy: false }),
+            HubFrame::SkillBundlePiece(crate::SkillBundlePiece { id: "sb-1".into(), bundle_hash: format!("sha256:{}", "ab".repeat(32)), offset: 0, size: 3, length: 3, base64: "AAEC".into(), error: None, busy: false }),
             HubFrame::DetectLocalSkills(crate::DetectLocalSkills { id: "skills:1".into() }),
             HubFrame::McpHostCatalog(crate::McpHostCatalog {
                 id: "mcp-catalog-1".into(),
@@ -12511,6 +12612,7 @@ mod tests {
             arch: None,
             update: None,
             tool_catalogs: Vec::new(),
+            boot_id: None,
             threads_dir: None,
             home: None,
         };
@@ -12533,6 +12635,21 @@ mod tests {
         let said = Hello { threads_dir: Some("/srv/pill/threads".into()), ..hello };
         let json = serde_json::to_value(&said).unwrap();
         assert_eq!(json["threads_dir"], "/srv/pill/threads");
+        assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
+    }
+
+    /// Which process of the node speaks is said beside the rest: a hello
+    /// without it reads as before, and one that says none writes none.
+    #[test]
+    fn a_node_says_its_boot_id_and_an_older_one_does_not() {
+        let (_, _, node) = routine_ids();
+        let older = serde_json::json!({ "wire": WIRE_VERSION, "node": node, "key": "k", "engine": "e" });
+        let hello: Hello = serde_json::from_value(older).unwrap();
+        assert_eq!(hello.boot_id, None);
+        assert!(serde_json::to_value(&hello).unwrap().get("boot_id").is_none());
+        let said = Hello { boot_id: Some("19b6f.00ff".into()), ..hello };
+        let json = serde_json::to_value(&said).unwrap();
+        assert_eq!(json["boot_id"], "19b6f.00ff");
         assert_eq!(serde_json::from_value::<Hello>(json).unwrap(), said);
     }
 

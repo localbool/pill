@@ -582,6 +582,21 @@ fn an_installs_folder_names_are_at_most_128_bytes() {
     assert!(!too_long(&all), "{:?}", check_install_spec(&all));
     all.version = Some(long(129 - "+e-29b650c270d1.s.py312".len()));
     assert!(too_long(&all));
+    // #33009 M4: crossed by a commit pin (`<rev12>`, which takes the place
+    // of `s`: a git source always builds with its scripts).
+    let tail = "+36a598f5abd1.py312";
+    let mut pinned = git_pinned("telegram-mcp", TG_URL, TG_REV);
+    pinned.version = Some(long(128 - tail.len()));
+    assert!(pinned.allow_scripts, "a git pin allows scripts");
+    let key = install_key(&pinned).unwrap();
+    assert_eq!((key.len(), key.ends_with(tail)), (128, true), "{key}");
+    assert!(!too_long(&pinned), "{:?}", check_install_spec(&pinned));
+    assert!(versioned_install_dir(root, "dev.example.x", &key).is_ok());
+    pinned.version = Some(long(129 - tail.len()));
+    let key = install_key(&pinned).unwrap();
+    assert_eq!(key.len(), 129, "{key}");
+    assert!(too_long(&pinned));
+    assert!(versioned_install_dir(root, "dev.example.x", &key).is_err());
 }
 
 #[test]

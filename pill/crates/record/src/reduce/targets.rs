@@ -109,6 +109,12 @@ fn provider_unseen<'t>(ctx: &Ctx, target: &'t ExecTarget, reader: Option<&Reachi
     Ok(named.iter().find(|id| !seen(id)))
 }
 
+/// Whether `reader`'s work (none: a reader told of no provider) is told of
+/// every sandbox provider `target` names.
+pub(super) fn providers_told(ctx: &Ctx, target: &ExecTarget, reader: Option<&Reaching>) -> R<bool> {
+    Ok(provider_unseen(ctx, target, reader)?.is_none())
+}
+
 /// Whose work `thread` is told of sandbox providers by
 /// (`plain::sandbox_provider_name`): its own; none for a contact's
 /// conversation, or a thread that is gone.
@@ -166,12 +172,11 @@ fn as_read(ctx: &Ctx, target: &ExecTarget, why: String) -> R<String> {
 /// What is kept in place of why `thread`'s turn failed, where every thread of
 /// its work reads it (a routine's run): the hub's own words name the machine
 /// or the sandbox provider it would have run at, which the work may not be
-/// told of (narrowed since, revoked, gone). Of where it is set to run,
-/// whoever set it (itself, its role, its project, the workspace), and of the
-/// machine it lives on. None: the work is told of each.
+/// told of (narrowed since, revoked, gone). Of each it runs at
+/// ([`runs_at`]). None: the work is told of each.
 pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>> {
     let work = reach::reaching(ctx, thread)?;
-    if let Some(target) = placed_target(ctx, thread)? {
+    for target in runs_at(ctx, thread)? {
         if let Some(why) = untold(ctx, &target, &work)? {
             return Ok(Some(why));
         }
@@ -179,12 +184,48 @@ pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>>
             return Ok(Some(NO_PROVIDER_REACHED));
         }
     }
-    let Some(node) = &thread.node else { return Ok(None) };
-    match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
-        // The sandbox it lives in is its own to be told of, its provider not.
-        Some(provider) => Ok(provider_unseen(ctx, &ExecTarget::Sandbox { provider }, Some(&work))?.map(|_| NO_PROVIDER_REACHED)),
-        None => untold(ctx, &ExecTarget::Node { node: node.clone() }, &work),
+    Ok(None)
+}
+
+/// Where a thread's turns run, as who is told why one ended is weighed by:
+/// where it is set to run, whoever set it (itself, its role, its project, the
+/// workspace; a contact's pin); the machine it lives on, a provider's sandbox
+/// by its provider, which is all of it that is not its own to be told of; and
+/// the provider it runs in a cloud sandbox of, or lives in one of, which any
+/// sandbox (`sandbox:auto`) or a list of them does not say.
+pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
+    let mut at: Vec<ExecTarget> = placed_target(ctx, thread)?.into_iter().collect();
+    if let Some(node) = &thread.node {
+        at.push(match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
+            Some(provider) => ExecTarget::Sandbox { provider },
+            None => ExecTarget::Node { node: node.clone() },
+        });
     }
+    at.extend(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() }));
+    Ok(at)
+}
+
+/// Where the turns of `routine` run, as the hub's reads have it
+/// (`pill_hub::reads`, `Machines::read`): where the thread its last turn was
+/// in runs, else what the next would run at: its own target, else its role's
+/// (the one it names, or its project's Hive's), else its project's, else
+/// where new runs start.
+pub(super) fn routine_runs_at(ctx: &Ctx, routine: &Routine) -> R<Vec<ExecTarget>> {
+    if let Some(named) = routine.does.named_thread().or_else(|| routine.last_thread.clone()) {
+        if let Some(thread) = ctx.get::<Thread>(named.as_str())? {
+            return runs_at(ctx, &thread);
+        }
+    }
+    let project = match &routine.scope {
+        Scope::Project { project } => Some(project),
+        Scope::Workspace => None,
+    };
+    let role = match (&routine.does, project) {
+        (RoutineDoes::Turn { role: Some(role), .. }, _) => Some(role.clone()),
+        (_, Some(project)) => crate::may::project_role(ctx, project, ProjectRole::Hive)?.map(|hive| hive.id),
+        (_, None) => None,
+    };
+    Ok(effective_with(ctx, project, role.as_ref(), routine.settings.target.as_ref(), None)?.into_iter().collect())
 }
 
 /// Checks a target for work (`reaching`), or for the whole workspace.

@@ -2,7 +2,7 @@
 // Review queue (Wave N11, waves/active #38361) screenshots for the Step 3 visual audit and the owner's sign-off: every
 // surface the session draws, Desktop 1440x900 (a mouse), Tablet 834x1194 and 1194x834 (a finger), Phone 390x844 (a
 // finger), each in Ink (dark) and Paper (light). Each shot is checked as it is taken: no error on the console, nothing
-// wider than the window, the bar 8px clear of its edges, no mid-dot, and on a finger the keys' hints and the options'
+// wider than the window, the bar's marks 8px clear of its edges, no mid-dot, and on a finger the keys' hints and the options'
 // 1 to 9 hidden with every control of the bar 44px or more; on the desktop both shown. Exits 1 on any failed check.
 //
 //   node test/review-queue-shots.mjs [--out /tmp/review-queue-shots]
@@ -121,8 +121,8 @@ const FACTS = (f) => `(() => {
   const vis = (e) => !!e && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0;
   const words = [...document.querySelectorAll('.rq-bar, .rq-kh, .rq-done, .rq-go, .mbi-rq')].filter(vis).map((e) => e.textContent).join(' ');
   const bar = document.querySelector('.main.akv[data-review-queue] .rq-bar');
-  const controls = bar ? [...bar.querySelectorAll('button')].filter(vis).map((b) => { const r = b.getBoundingClientRect(); return { c: b.className, w: Math.round(r.width), h: Math.round(r.height), l: Math.round(r.left), r: Math.round(r.right) }; }) : [];
-  const kh = document.querySelector('.main.akv[data-review-queue] > .rq-kh');
+  const controls = bar ? [...bar.querySelectorAll('button')].filter(vis).map((b) => { const r = b.getBoundingClientRect(); return { c: b.className, w: Math.round(r.width), h: Math.round(r.height), ...(({ left, right }) => ({ l: Math.round(left), r: Math.round(right) }))((b.querySelector('svg') ?? b).getBoundingClientRect()) }; }) : [];
+  const kh = document.querySelector('.main.akv[data-review-queue] > .akv-nav > .akv-end > .rq-kh');
   const cap = document.querySelector('.main.akv[data-review-queue] .akq[data-rq-opt-target] fieldset.aop label.aop-o');
   const done = document.querySelector('.rq-done');
   const dr = done && vis(done) ? done.getBoundingClientRect() : null;
@@ -154,6 +154,7 @@ async function shot(surface, f, theme, expect = {}) {
   if (errors.length) fails.push(`console errors: ${J(errors)}`);
   if (facts.overflow) fails.push("wider than the window");
   if (facts.middot) fails.push("a mid-dot");
+  // (By its mark: a finger's 44px around it may reach the edge.)
   for (const c of facts.controls) {
     if (c.l < 8 || c.r > facts.vw - 8) fails.push(`bar control ${c.c} under 8px from the edge (${c.l}..${c.r})`);
     if (f.finger && (c.w < 44 || c.h < 44)) fails.push(`bar control ${c.c} ${c.w}x${c.h} under 44px on a finger`);
@@ -199,7 +200,7 @@ for (const f of FRAMES) {
       await inbox(w.project);
       await shot("inbox", f, theme, { words: ["Quick review"] });
 
-      // 2. The session on a choice: the counter, the hairline, the keys and 1 to 9 on a desktop; none on a finger.
+      // 2. The session on a choice: the row, the keys at its end and 1 to 9 on a desktop; none on a finger.
       await startQueue(f);
       await app.until(`${SHOWN} === ${J(first)}`, 10_000);
       await settled(first);

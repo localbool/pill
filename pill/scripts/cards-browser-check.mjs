@@ -9,7 +9,9 @@
 // fails: no console error, no failed request (`requestfailed`), no CSP
 // violation. Then that a card's scripts cannot `fetch` another card's URL,
 // and that another site's page without the card page's key posts no action
-// to a public card.
+// to a public card. And a page made with Pill's card kit (`kit: 1`): its parts
+// drawn, in the kit's colours Dark and Light, and working, on a phone's width.
+// With CARDS_SHOTS=<folder>, pictures of that page go there.
 // Prints a PASS/FAIL matrix; exits 1 on any failure.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -97,11 +99,11 @@ const elsewhere = http.createServer((_req, res) => res.writeHead(200, { "content
 await new Promise((done) => elsewhere.listen(0, "127.0.0.1", done));
 const elsewhereOrigin = `http://127.0.0.1:${elsewhere.address().port}`;
 
-/** One scenario in a fresh context: `run(page, context, record)` throws on a failed check. */
-async function scenario(browser, browserName, config, name, run) {
+/** One scenario in a fresh context (`as`: what device it is on): `run(page, context, record)` throws on a failed check. */
+async function scenario(browser, browserName, config, name, run, as = {}) {
   const record = { browser: browserName, config, card: name, checks: [], errors: [], warnings: [], failed: [], violations: [] };
   results.push(record);
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, ...as });
   const page = await context.newPage();
   await page.addInitScript(() => {
     window.__violations = [];
@@ -205,6 +207,60 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
       await open(page, check, url(cards.public_interactive), origin, cards.public_interactive);
       await probe(page, check, cards.public_interactive, `public-${tag}`, false);
     });
+
+    await scenario(browser, browserName, config, "public page with the card kit", async (page, _context, check) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      for (const [scheme, ink, ground, blue] of [["dark", "rgb(244, 244, 241)", "rgb(29, 30, 27)", "rgb(51, 136, 251)"], ["light", "rgb(18, 19, 17)", "rgb(231, 231, 226)", "rgb(31, 85, 222)"]]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        // Opened once: Light is the phone's own change of scheme on the open page (and a second visit may be a 304).
+        if (scheme === "dark") await open(page, check, url(cards.public_kit), origin, cards.public_kit);
+        // A figure says its new value a frame after the page sets it, and colours may ease: both are waited for, then read.
+        await page.waitForFunction((ink) => document.querySelector("pill-figure")?.getAttribute("aria-label") === "AED 491,638" && getComputedStyle(document.body).color === ink, ink, { timeout: 5_000 }).catch(() => {});
+        const got = await page.evaluate(() => {
+          const of = (sel, prop) => getComputedStyle(document.querySelector(sel))[prop];
+          return { name: [...document.querySelectorAll("h1")].map((e) => e.textContent).join(), mode: document.compatMode, zoom: document.querySelector("meta[name=viewport]").content, ink: of("body", "color"), ground: of("html", "backgroundColor"), edges: [...document.querySelectorAll("pill-chart .edge")].map((e) => getComputedStyle(e).stroke), drawn: [...document.querySelectorAll("pill-chart path")].every((e) => (e.getAttribute("d") ?? "").length > 20), figure: document.querySelector("pill-figure").getAttribute("aria-label"), rolls: !!document.querySelector("number-flow").shadowRoot, tabs: document.querySelectorAll("pill-tabs [role=radio]").length, wide: document.documentElement.scrollWidth, at: innerWidth };
+        });
+        check(got.ink === ink && got.ground === ground, `${scheme}: the kit's text and ground (${got.ink}, ${got.ground})`);
+        check(got.edges.length === 2 && got.edges[1] === blue && got.drawn, `${scheme}: the chart is drawn in its hues (${got.edges})`);
+        check(got.rolls && got.tabs === 3 && got.figure === "AED 491,638", `${scheme}: a figure and tabs (${got.figure}, ${got.tabs})`);
+        check(got.name === "Savings plan" && got.mode === "CSS1Compat" && !/maximum-scale|user-scalable/.test(got.zoom), `${scheme}: its name first, drawn by the standards, free to be zoomed (${got.name}, ${got.mode}, ${got.zoom})`);
+        check(got.at === 390 && got.wide <= 390, `${scheme}: as wide as the phone (${got.wide} of ${got.at})`);
+      }
+      // On a computer it is a card, 480px wide, on a ground of its own.
+      await page.setViewportSize({ width: 1280, height: 900 });
+      for (const [scheme, ground, card] of [["dark", "rgb(18, 19, 17)", "rgb(29, 30, 27)"], ["light", "rgb(244, 244, 241)", "rgb(231, 231, 226)"]]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await sleep(300);
+        const got = await page.evaluate(() => { const of = (sel) => getComputedStyle(document.querySelector(sel)); const b = document.body.getBoundingClientRect(); return { ground: of("html").backgroundColor, card: of("body").backgroundColor, round: of("body").borderTopLeftRadius, wide: b.width, mid: b.left + b.width / 2 }; });
+        check(got.ground === ground && got.card === card && got.round === "16px" && got.wide === 480 && Math.abs(got.mid - 640) <= 10, `${scheme}: a card on a ground at 1280px (${JSON.stringify(got)})`);
+        if (process.env.CARDS_SHOTS && config === "cards-origin") await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-1280-${scheme}.png` });
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator("pill-tabs button").first().click();
+      check((await page.waitForFunction(() => document.querySelector("pill-figure").getAttribute("aria-label") === "AED 209,310", null, { timeout: 5_000 }).then(() => "", () => page.locator("pill-figure").getAttribute("aria-label"))) === "", "a tab pressed draws it again");
+      await page.keyboard.press("ArrowRight");
+      check((await page.locator("pill-tabs").getAttribute("value")) === "1", "and an arrow moves along them");
+      const choice = `kit-${tag}`;
+      await page.evaluate((c) => { window.__choice = c; }, choice);
+      await page.locator("#go").click();
+      check(await waitForAction(cards.public_kit, choice), "its action reached the hub");
+    });
+
+    // The same page on a phone, by a finger: a finger's sizes, and pictures of what a phone gets. Playwright's Firefox is no phone.
+    if (browserName !== "firefox") await scenario(browser, browserName, config, "public page with the card kit, by a finger", async (page, _context, check) => {
+      for (const scheme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        if (scheme === "dark") await open(page, check, url(cards.public_kit), origin, cards.public_kit);
+        await page.waitForFunction(() => document.querySelector("pill-figure")?.getAttribute("aria-label") === "AED 491,638", null, { timeout: 5_000 }).catch(() => {});
+        await sleep(600);
+        const got = await page.evaluate(() => ({ finger: matchMedia("(pointer: coarse)").matches, tabs: document.querySelector("pill-tabs").getBoundingClientRect().height, button: document.querySelector("#go").getBoundingClientRect().height, wide: document.documentElement.scrollWidth, at: innerWidth }));
+        check(got.finger && got.tabs === 44 && got.button >= 44, `${scheme}: a finger's sizes (${JSON.stringify(got)})`);
+        check(got.at === 390 && got.wide <= 390, `${scheme}: as wide as the phone (${got.wide} of ${got.at})`);
+        if (process.env.CARDS_SHOTS && config === "cards-origin") await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-touch-${scheme}.png` });
+      }
+      await page.locator("pill-tabs button").first().tap();
+      check(await page.waitForFunction(() => document.querySelector("pill-figure").getAttribute("aria-label") === "AED 209,310", null, { timeout: 5_000 }).then(() => true, () => false), "a tab tapped draws it again");
+    }, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 
     // The unlock cookie is Secure. Over plain http Chromium keeps it (for a
     // host it takes for local); WebKit keeps none, and Firefox's rules for

@@ -705,6 +705,22 @@ fn what_an_assistants_or_a_contacts_held_conversation_does_never_sets_off_an_on_
     assert!(matches!(w.hub(set_off(&id, "thread.message_queued", seq, "Hello")).unwrap().output, Output::Created { .. }));
 }
 
+/// An item moved on from an owner removed since is its project's own: closed,
+/// it sets off the project's routine.
+#[test]
+fn an_item_moved_on_from_a_removed_owner_sets_off_its_projects_routine() {
+    let mut w = World::new();
+    let project = w.project("Ops");
+    let outcome = w.outcome(&project, "The release");
+    let owner = w.discussion(&project, "Planning");
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(on_closed(in_project(&project), "Closed work", None))));
+    let (item, _) = w.file(w.member(), ItemFile { outcome: None, thread: Some(owner.clone()), ..item_under(&outcome, "Cut the build") });
+    w.ok(w.member(), Command::ThreadRemove(OnThread { thread: owner }.into()));
+    w.ok(w.member(), Command::ItemMove(ItemMove { item: item.clone(), outcome: Some(outcome), project: None, rank: None }));
+    let closed = w.close(&item, "Done.").events.iter().find(|e| e.kind == EventKind::ItemClosed).expect("item.closed").seq;
+    assert!(matches!(w.hub(set_off(&id, "item.closed", closed, "done")).unwrap().output, Output::Created { .. }));
+}
+
 #[test]
 fn run_now_takes_the_events_folded_for_the_next_run() {
     let mut w = World::new();

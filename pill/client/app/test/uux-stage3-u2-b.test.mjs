@@ -522,7 +522,7 @@ test("N5: a script approval in a thread answers through N4's card, the same answ
   for (const gone of ["readingReason", "aria-disabled", "notRead", "readKey", "akv-scr", "Read the script to answer"]) assert.ok(!part.includes(gone), gone);
   assert.match(part, /\{question\(props\.part\) \|\| "Approve routine"\}/, "the heading's fallback");
   assert.match(part, /await answered\(props\.ask, pid\(\), \{ kind: verdict \}\);/);
-  assert.match(part, /<Show when=\{why\(\)\}>\s*<p class="akq-er" role="alert">/, "a refusal (G14 and all) is still said");
+  assert.match(part, /<Refused why=\{why\(\)\} \/>/, "a refusal (G14 and all) is still said");
 });
 
 test("U3-N1 note 1: Restore thread is sent whether or not anyone listens for its answer", () => {
@@ -628,10 +628,10 @@ test("P1-4: a run's screen draws its trail on both frames, and no sheet hides or
   for (const f of ["design/app.css", "thread/thread-lineage.css"]) assert.doesNotMatch(css(f), /\.th[^{},]*\.bk\b/, f);
 });
 
-test("P2-1: the head holds two tools; Copy thread ID, Terminal, Snooze and Settle are in More on both frames", () => {
+test("P2-1: the head holds two tools; Copy thread ID, Snooze and Settle are in More on both frames", () => {
   const th = source("thread/Thread.tsx");
   assert.doesNotMatch(th, /<CopyIdButton|<SnoozeMenu|aria-label="Settle"|aria-label="Terminal"/);
-  assert.match(th, /<Show when=\{!isolated\(\) && !terminalOffered\(\)\}>\s*<MenuItem class="mi" value="terminal">/, "Terminal only where the hub has no Terminal screen");
+  assert.doesNotMatch(th, /value="terminal"|jobs\/Terminal/, "no Terminal of a thread's own: it is a screen (#/terminal)");
   assert.match(th, /<Show when=\{!settled\(\)\}>\s*<Show when=\{wake\(\)\}>/);
   assert.match(th, /value="copy">\s*Copy thread ID/);
 });

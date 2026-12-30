@@ -29,13 +29,12 @@ import "./design/canvas.css";
 import "./design/pillpal.css";
 import "./shell/sidebar-reorder.css";
 import "./shell/health.css";
-import "./design/settings2.css";
-import "./design/settings-fix.css";
+import "./design/first-under-settings.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
 import "./design/outcome-ledger.css";
 import "./design/r5a-core.css";
-import "./design/r5b-ops.css";
+import "./design/first-over-settings.css";
 import "./design/r5c-polish.css";
 import "./design/r5d-pals-desk.css";
 import "./design/forms.css";
@@ -50,14 +49,12 @@ import "./design/copy-id.css";
 import "./design/exec-location.css";
 import "./design/sidebar-ux.css";
 import "./design/inline-rename.css";
-import "./design/sender-name.css";
 import "./design/structured-content.css";
 import "./design/entity-hover.css";
 import "./design/asks-dismiss.css";
 import "./design/secret.css";
 // Views and pinned Deliverables (Sidebar Pages S4): after the base and component sheets it refines.
 import "./design/views.css";
-import "./design/connections.css";
 // The In-app chat (`#/in-app`), Home's row for it, Open on and the new thread's project switcher.
 import "./design/in-app.css";
 // Native context menus and the held finger's preview (kit/ContextMenu.tsx): before the coarse-pointer sheet.
@@ -145,8 +142,9 @@ import { holdReload, unsaved } from "./shell/unsaved";
 import { reads as fleetReads, sent as fleetSent } from "./fleet/data";
 import { sent } from "./assistant/act";
 import { appOnly, ask, refusesPlain } from "./home/pair";
-import { isSecretPage, takeOpenedLink, takeSecretLink } from "./home/relayLink";
+import { isSecretPage, takeOpenedLink, takeSecretLink, throughPillLink } from "./home/relayLink";
 import type { Config, Fault, Link } from "./home/SignIn";
+import type { StoreApp } from "./home/storeApps";
 import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
@@ -347,6 +345,8 @@ async function main() {
     const [pairing, setPairing] = createSignal<{ link: Link; at: string; n: number; trying: boolean } | null>(
       typeof c === "string" ? null : { link: c.link, at: location.origin, n: 0, trying: false },
     );
+    // Pill's app, offered before either page (below), until this page goes on without it.
+    const [offer, setOffer] = createSignal<StoreApp | null>(null);
     let tries = 0;
     // Signed in, once: a second answer, or a link opened after, changes nothing here any more.
     let finished = false;
@@ -358,6 +358,8 @@ async function main() {
       if (cur?.trying && cur.link.k === link.k && cur.link.t === link.t && cur.at === at) return;
       setFault(null);
       setPairing({ link, at, n: ++tries, trying: false });
+      // The app opens no other relay's link, so "open the link again" would be untrue of it: asked about here, and nothing kept.
+      if (!throughPillLink(link)) setOffer(null);
       // At once: a signal reads as it was until it is flushed, and until then the pairing this one replaces would still
       // pass for this screen's. Flushed, its screen is gone and its line closed.
       flush();
@@ -388,8 +390,10 @@ async function main() {
     if (typeof c !== "string" && resolveLocale(null, deviceLanguages()) !== "en") await Promise.race([own, new Promise((r) => setTimeout(r, 1500))]);
     const [{ AppOffer, Pairing, SignIn, declineOffer, offeredApp }] = await Promise.all([signInPage(), localeSettled()]);
     // A phone's browser at app.pill.link is offered the app first, decided once: neither page below is there until it goes
-    // on without it, so a pairing link is not spent meanwhile. A newer link opened then takes the first one's place.
-    const [offer, setOffer] = createSignal(offeredApp({ fault: fault(), link: pairing()?.link ?? null }));
+    // on without it, so a pairing link is not spent meanwhile. A newer link opened then takes the first one's place,
+    // and one through another relay the offer's too (`pairAnew`).
+    setOffer(offeredApp({ fault: fault(), link: pairing()?.link ?? null }));
+    flush();
     const signedIn = (got: Config) => {
       if (finished) return;
       finished = true;

@@ -4,7 +4,7 @@
 .pd :where(.th .ask) .pg,.pd .pg:where(.th .ask){width:16px;height:16px;flex:none;color:var(--u-text-2);vertical-align:-3px}
 
 .pd :where(.th .ask) .pic,.pd .pic:where(.th .ask){width:20px;height:20px;flex:none;border-radius:22.5%;display:block;object-fit:cover}
-.pd :where(.th .ask) .pic.ltr,.pd .pic.ltr:where(.th .ask){display:grid;place-items:center;background:var(--u-control-g);color:var(--u-text-2);font:var(--u-t-name)}
+.pd :where(.th .ask) .pic.ltr,.pd .pic.ltr:where(.th .ask){display:grid;place-items:center;background:var(--u-control-g);color:var(--u-text-2);font:600 13px/20px var(--u-sans)}
 
 :where(.th .ask) body{margin:0}
 

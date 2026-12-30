@@ -21,6 +21,8 @@
 #     that is not, inside PillNode.app or out;
 #   - an identity or a timestamp for the VM's helpers that the check would
 #     refuse stops the build before anything is compiled;
+#   - a tool whose --version or -v goes on long past the line looked for is
+#     still known by it (GNU tar, and the ld that needs -ld_classic);
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
@@ -137,6 +139,7 @@ t="" m=""
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --manifest-path) m="$2"; shift ;; esac; shift; done
 where="$(dirname "$m")"
 echo "cargo ${where##*/pill} $t" >>"$CALLS"
+echo "flags ${where##*/pill} ${RUSTFLAGS-}" >>"$CALLS"
 case "$where" in
   */crates/node) bins="pill-node pill-shim pill-printenv" ;;
   *) bins="$FAKE_BINS" ;;
@@ -228,6 +231,26 @@ is "  ... and the programs the desktop app takes, modes too" \
   "$(cd "$tmp/o-whole/bin" && find . -type f -exec ls -l {} + | awk '{ print substr($1, 1, 10), $NF }' | sort -k2; cd "$tmp/o-whole/bin" && find . -type f -exec cksum {} + | sort -k3)"
 "$gtar" -tzf "$tmp/o-join/dist/pill-v$version-macos-universal.tar.gz" >"$tmp/list"
 has "  ... PillNode.app in it" "$tmp/list" "pill-v$version-macos-universal/PillNode.app/Contents/MacOS/pill-node"
+# Tools that say the line looked for first, then more than a pipe holds: read
+# through a pipe closed at the match, they would die of SIGPIPE, and pipefail
+# would take each for a tool that never said it.
+talk="$tmp/talk"
+mkdir -p "$talk"
+awk 'BEGIN { for (i = 0; i < 20000; i++) print "a line of no matter, one of many to fill a pipe" }' >"$talk/more"
+cat >"$talk/$gtar" <<FAKE
+#!/bin/bash
+[ "\$*" = --version ] || exec "$(command -v "$gtar")" "\$@"
+echo "tar (GNU tar) 1.35"; cat "$talk/more"
+FAKE
+cat >"$talk/ld" <<FAKE
+#!/bin/bash
+case "\$*" in *-ld_classic*) echo "@(#)PROGRAM:ld-classic  PROJECT:ld64-954.16" ;; *) echo "@(#)PROGRAM:ld  PROJECT:ld-1115.7.3" ;; esac
+cat "$talk/more"
+FAKE
+chmod 755 "$talk/$gtar" "$talk/ld"
+exits "joined with a GNU tar of many words" 0 join PATH="$talk:$fake:$PATH" -- --parts "$tmp/parts" "$version" macos "$tmp/app" "$tmp/o-talk"
+exits "a part linked by an ld of many words" 0 br arm "${secrets[@]}" PILL_MACOS_PART=aarch64 PATH="$talk:$fake:$PATH" -- "$version" macos "$tmp/o-talk-ld"
+is "  ... Xcode 15-16's: pill-hub's workspace through -ld_classic" "$(grep -c '^flags .*link-arg=-Wl,-ld_classic' "$CALLS")" 1
 # The comparison sees a difference: one byte of one program of one part.
 cp -R "$tmp/parts" "$tmp/parts-changed"
 rm -rf "$tmp/edit"; mkdir -p "$tmp/edit"

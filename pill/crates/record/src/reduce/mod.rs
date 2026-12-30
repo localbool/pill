@@ -70,6 +70,7 @@ pub(crate) mod swept;
 pub(crate) mod sight;
 pub(crate) mod targets;
 pub(crate) mod wait;
+pub(crate) mod why_told;
 pub(crate) mod upkeep;
 pub(crate) mod wiki;
 #[cfg(test)]
@@ -430,6 +431,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubJobObserved(a) => job::observed(ctx, a),
         C::HubSandboxDestroying(a) => job::sandbox_destroying(ctx, a),
         C::HubCancelPeer(a) => run::cancel_peer(ctx, a),
+        C::HubCardAction(a) => run::card_action(ctx, a),
         C::HubPeerObserved(a) => crate::hub::peer_answer_observed(ctx, a),
         C::HubPeerReading(a) => crate::hub::peer_answer_reading(ctx, a),
         C::ThreadRegister(a) => registry::register(ctx, a),
@@ -629,7 +631,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         | C::VaultPasswordSetOptions(_)
         | C::VaultSettingsUnlock(_)
         | C::VaultSettingsLock(_)
-        | C::VaultUnlockForAsk(_) => ctx::invalid("the vault is the hub's"),
+        | C::VaultUnlockForAsk(_)
+        | C::VaultReplaceSecretForAsk(_) => ctx::invalid("the vault is the hub's"),
         C::WorkspaceMoveHub(a) => upkeep::hub_move(ctx, a),
         C::WorkspaceSetHubNode(a) => places::set_hub_node(ctx, a),
         C::HubLocalNode(a) => upkeep::hub_local_node(ctx, a),
@@ -698,6 +701,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubNodeReported(a) => places::node_reported(ctx, a),
         C::HubSandboxCounted(a) => places::sandbox_counted(ctx, a),
         C::HubSandboxDescribed(a) => places::sandbox_described(ctx, a),
+        C::HubSandboxRoutingExpire(a) => places::sandbox_routing_expire(ctx, a),
         C::HubSandboxStatus(a) => run::sandbox_status(ctx, a),
         C::HubLeaseWait(a) => run::lease_wait(ctx, a),
         C::HubTurnSandboxWait(a) => run::turn_sandbox_wait(ctx, a),

@@ -21,6 +21,15 @@ pub(super) fn expired_lease_failure(outcome: TurnOutcome, how: Option<wire::Turn
     outcome == TurnOutcome::Failed && !matches!(how, Some(wire::TurnEnd::Stopped | wire::TurnEnd::Cut)) && error.is_some_and(crate::grant_broker::is_local_lease_expired)
 }
 
+/// What a turn's end its node wrote says beside what a view keeps of it
+/// ([`Runner::end_said`]): the grant the turn ran on, and whether its harness
+/// wrote the prompt into its session before it failed.
+#[derive(Default)]
+struct EndSaid {
+    grant: Option<wire::TurnGrant>,
+    prompt_persisted: bool,
+}
+
 /// Why the hub ended a turn whose message its node took and never ran.
 const GHOST_WHY: &str = "the turn never started";
 
@@ -1111,7 +1120,19 @@ impl Runner {
             // sent again of a turn long over, or lost to the record: never
             // let in, as a turn the node began by itself would be. Unread, a
             // reconcile finds it open.
-            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {}
+            TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {
+                // Another turn's start, come after the turn made since: its
+                // node took that one's frame all the same, so the files it
+                // brought are the session's, though it was given up unheard.
+                // By its name alone: never the running turn's frame, nor,
+                // unread, anyone's; nor where it is of a compaction handed
+                // ahead of that turn ([`inline::SessionInline::compacts_ahead`]).
+                if let Some(turn) = of.as_ref().filter(|_| stands == MarkStands::Astray) {
+                    if let Some(held) = self.inline_spent.get_mut(&thread) {
+                        held.begun(Some(turn), seq);
+                    }
+                }
+            }
             // Its last turn too, but stopped by a member: it stays stopped.
             // Its end behind it (a run refused as it was let go) is that
             // turn's own, and ends nothing; one that does run is stopped.
@@ -1160,7 +1181,7 @@ impl Runner {
                 // its answer: the files it brought are the session's. Never
                 // said by a compaction's start (above), which brought none.
                 if let Some(held) = self.inline_spent.get_mut(&thread) {
-                    held.begun(of.as_ref());
+                    held.begun(of.as_ref(), seq);
                 }
                 // Begun on a server as its thread left it: let go of there,
                 // so no machine runs it now.
@@ -1173,6 +1194,7 @@ impl Runner {
                 // The message handed for it goes with the turn that began.
                 if let Some(flight) = self.in_flight.get_mut(&thread).filter(|flight| flight.turn.is_none()) {
                     flight.turn = row.turn.clone();
+                    self.keep_in_flight(&thread);
                 }
                 // The record runs its turn, but not where: its node began
                 // one on a sandbox's link before the hub placed the turn it
@@ -1339,19 +1361,18 @@ impl Runner {
                     // sweep settles it once the thread can be read.
                     MarkStands::Unread => return,
                     MarkStands::Astray => return Box::pin(self.astray_end(&thread, seq, of.as_ref())).await,
-                    MarkStands::Ahead => return Box::pin(self.ahead_end(&thread, seq)).await,
+                    // Said before the turn behind it is handed, as it may be
+                    // on the same grant.
+                    MarkStands::Ahead => {
+                        self.report_refused_grant(&thread, outcome, how, error.as_deref(), grant.as_ref());
+                        return Box::pin(self.ahead_end(&thread, seq)).await;
+                    }
                     // Only a start stands so.
                     MarkStands::Running | MarkStands::Late | MarkStands::Stopped => {}
                 }
                 self.busy.remove(&thread);
                 self.handed_over.remove(&thread);
-                // Its provider refused the key the hub granted it (Muse
-                // Code's): a new one is minted once, at the hub, for every
-                // turn that ran on that key, and sent to the nodes.
-                if let (Some(grant), Some(gateway)) = (grant.clone().filter(|grant| grant.auth_rejected), self.gateway.as_ref()) {
-                    let (grants, feed, now) = (self.grants.clone(), gateway.feed().clone(), self.clock.now());
-                    tokio::spawn(async move { grants.key_rejected(&feed, &grant, now).await });
-                }
+                self.report_refused_grant(&thread, outcome, how, error.as_deref(), grant.as_ref());
                 // A canary of a harness's usage-limit watch got through, or
                 // hit the limit again; any turn that got through counts its
                 // thread's automatic resumes again from none.
@@ -1370,26 +1391,14 @@ impl Runner {
                     _ => None,
                 };
                 let rotated = reported.as_ref().is_some_and(|reported| reported.rotate);
-                // The node's own Cloud Code proxy refused a lease that lapsed
-                // there before the hub's renewal reached it: that lease is
-                // dropped now, before anything below runs the turn again,
-                // so the run again is leased afresh, never handed it. No
-                // account is blamed for it (`grant_broker::outcome_of`). A
-                // node that says the grant the turn ran on keeps a newer
-                // token it holds now: only the one that lapsed is dropped.
-                if expired_lease_failure(outcome, how, error.as_deref()) {
-                    if let Some(node) = self.transcripts.view(&thread).and_then(|view| view.runner()) {
-                        self.grants.invalidate_expired_lease(&node, grant.as_ref(), self.clock.now());
-                    }
-                }
                 if self.settled.get(&thread).is_some_and(|ended| *ended <= seq) {
                     self.settled.remove(&thread);
                 }
-                // A held turn's run that began before a restart and failed
-                // after it: the message its harness never read is held
-                // again first, as kept on disk, so it is never lost.
+                // A run that began before a restart and failed after it: the
+                // message its harness never read, a held turn's or not, is in
+                // hand again first, as kept on disk, so it is never lost.
                 if outcome == TurnOutcome::Failed {
-                    self.restore_unread(&thread, seq).await;
+                    self.restore_unread(&thread, seq, error.as_deref()).await;
                 }
                 // A member's message the turn answered in full: the
                 // decisions it settled are captured beside, never holding
@@ -1483,8 +1492,7 @@ impl Runner {
                 // with it; one it put back already stays as it is.
                 let unanswered = match unanswered {
                     Some(_) if prompt_persisted && self.in_flight.get(&thread).is_none_or(|flight| flight.requeued.is_none()) => {
-                        self.in_flight.remove(&thread);
-                        self.forget_unread(&thread);
+                        self.let_go_unread(&thread);
                         None
                     }
                     unanswered => unanswered,
@@ -1503,19 +1511,8 @@ impl Runner {
                     && (rotated || error.as_deref().is_some_and(retryable))
                     && self.hold(&thread, seq, error.as_deref().unwrap_or_default(), before, reported).await
                 {
-                    // Run again with its own message rather than told to
-                    // carry on with what its harness never read.
                     if let Some(message) = &unanswered {
-                        if let Some(flight) = self.in_flight.get_mut(&thread) {
-                            flight.held = true;
-                            // As one held over a restart
-                            // ([`Runner::restore_unread`]).
-                            flight.since_seq = seq;
-                        }
-                        self.keep_unread(&thread);
-                        // Its harness never read what it was told of its
-                        // project: the run again is told it again.
-                        self.unsee_project_pulse(&thread, &message.id);
+                        self.held_unread(&thread, seq, &message.id);
                     }
                     return;
                 }
@@ -1703,29 +1700,9 @@ impl Runner {
                     }
                 }
                 // Failed for good before its harness wrote anything: its
-                // message waits at the head of the queue again, and is not
-                // tried again until something changes (a new message, an
-                // account signed in, the routing, a node), so it never
-                // runs round in a loop.
+                // message waits at the head of the queue again.
                 if let Some(message) = unanswered {
-                    let flight = self.in_flight.remove(&thread);
-                    let requeues = flight.as_ref().map_or(0, |flight| flight.requeues);
-                    let turn = self.thread(&thread).await.and_then(|row| row.turn).map(|turn| turn.to_string()).unwrap_or_default();
-                    // Failed on a limit or an outage its harness's watch
-                    // waits out: kept for the watch, never let go.
-                    let watched = how != Some(wire::TurnEnd::Stopped) && self.keeps_watched(&thread, error.as_deref()).await;
-                    match flight.and_then(|flight| flight.requeued) {
-                        // Put back already for a run once more that could
-                        // not be cut: it waits there, counted as put back.
-                        Some(head) => {
-                            let counted = if watched { requeues } else { requeues.saturating_add(1) };
-                            self.requeue_tries.insert(head.clone(), (thread.clone(), counted));
-                            self.refused.insert(thread.clone(), head);
-                        }
-                        None => {
-                            self.keep_unanswered_as(&thread, &message, requeues, &format!("{turn}:{seq}"), watched).await;
-                        }
-                    }
+                    Box::pin(self.put_back_unanswered(&thread, seq, &message, how, error.as_deref())).await;
                 }
                 // A context its provider rejects the same way each time:
                 // the error says how to get past it, more firmly in a row.
@@ -1931,12 +1908,52 @@ impl Runner {
     /// The end `view` shows of a turn begun ahead of the running one is
     /// accounted for ([`Runner::untold_ahead`]), before that one is handed:
     /// its mark, still to be taken, would end it then. Whether there was one.
-    pub(super) fn let_go_untold_ahead(&mut self, row: &Thread, view: &ThreadView) -> bool {
+    pub(super) async fn let_go_untold_ahead(&mut self, row: &Thread, view: &ThreadView) -> bool {
         let ahead = self.untold_ahead(row, view);
         if ahead {
+            let grant = self.end_said(&row.id, view.ended_seq).await.grant;
+            self.report_untold_grant(&row.id, view, grant.as_ref());
             self.let_go_ahead(&row.id, view.ended_seq);
         }
         ahead
+    }
+
+    /// What the end of a turn of `thread` says of the grant it ran on
+    /// (`grant`), told where grants are kept, before anything runs on it
+    /// again: this turn, or the one that waited behind it
+    /// ([`MarkStands::Ahead`]).
+    ///
+    /// Its provider refused the key the hub granted it (Muse Code's): a new
+    /// one is minted once, at the hub, for every turn that ran on that key,
+    /// and sent to the nodes. That goes on beside this: a mint asks the
+    /// provider, and never holds the runner up.
+    ///
+    /// The node's own Cloud Code proxy refused a lease that lapsed there
+    /// before the hub's renewal reached it: that lease is dropped now, so the
+    /// next turn on it is leased afresh, never handed it. No account is
+    /// blamed for it (`grant_broker::outcome_of`). A node that says the grant
+    /// the turn ran on keeps a newer token it holds now: only the one that
+    /// lapsed is dropped.
+    fn report_refused_grant(&self, thread: &ThreadId, outcome: TurnOutcome, how: Option<wire::TurnEnd>, error: Option<&str>, grant: Option<&wire::TurnGrant>) {
+        if let (Some(grant), Some(gateway)) = (grant.filter(|grant| grant.auth_rejected).cloned(), self.gateway.as_ref()) {
+            let (grants, feed, now) = (self.grants.clone(), gateway.feed().clone(), self.clock.now());
+            tokio::spawn(async move { grants.key_rejected(&feed, &grant, now).await });
+        }
+        if expired_lease_failure(outcome, how, error) {
+            if let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) {
+                self.grants.invalidate_expired_lease(&node, grant, self.clock.now());
+            }
+        }
+    }
+
+    /// [`Runner::report_refused_grant`] of the last end `view` shows, one the
+    /// record was not told of, run on `grant` as that end says
+    /// ([`Runner::end_said`]). None said (an older node's, or one not read):
+    /// the lease its node holds now is taken for it.
+    fn report_untold_grant(&self, thread: &ThreadId, view: &ThreadView, grant: Option<&wire::TurnGrant>) {
+        if let Some(outcome) = view.outcome {
+            self.report_refused_grant(thread, outcome, view.ended_how, view.error.as_deref(), grant);
+        }
     }
 
     /// The end at `seq` of a turn of `thread` its node began by itself ahead
@@ -2469,13 +2486,17 @@ impl Runner {
     /// ([`QueuedMessage::in_transcript`]): this turn wrote it there, or one
     /// before it did and this one ran it without showing it again. What is
     /// kept in flight says so too, for a turn held to run again with it.
+    ///
+    /// A message let go here is let go on disk too
+    /// ([`Runner::let_go_unread`]): its turn may run on (held, told to carry
+    /// on), and an end of that run is never taken for one that left it unread.
     pub(super) async fn unanswered(&mut self, thread: &ThreadId, seq: u64, outcome: TurnOutcome, how: Option<wire::TurnEnd>, error: Option<&str>) -> Option<QueuedMessage> {
         if how == Some(wire::TurnEnd::Cut) {
             self.in_flight_unwritten_cut(thread, seq, error).await;
             return None;
         }
         if outcome != TurnOutcome::Failed || how == Some(wire::TurnEnd::Stopped) {
-            self.in_flight.remove(thread);
+            self.let_go_unread(thread);
             return None;
         }
         let flight = self.in_flight.get(thread)?.clone();
@@ -2486,7 +2507,7 @@ impl Runner {
         let other_turn = flight.turn.is_some() && flight.turn != row.turn;
         let stop_asked = stop_asked_for(self.stop_asked.get(thread), row.turn.as_ref());
         if other_turn || stop_asked || row.queued.iter().any(|queued| queued.id == flight.message.id) {
-            self.in_flight.remove(thread);
+            self.let_go_unread(thread);
             return None;
         }
         let started = self.transcripts.view(thread).map(|view| view.started_seq).unwrap_or(0);
@@ -2501,7 +2522,7 @@ impl Runner {
         .await
         .unwrap_or((true, false));
         if wrote {
-            self.in_flight.remove(thread);
+            self.let_go_unread(thread);
             return None;
         }
         message.in_transcript = shown;
@@ -2524,21 +2545,6 @@ impl Runner {
         message.in_transcript = tokio::task::spawn_blocking(move || message_shown(&transcripts, &id, since, u64::MAX, &asked, &prompts)).await.unwrap_or(false);
     }
 
-    /// [`Runner::note_shown`] of a held turn's message whose run again ended
-    /// at piece `seq`, for an end the record was never told of
-    /// ([`Runner::settle_untold_end`]): kept in flight, so it is held again
-    /// saying so, and what its next run writes is looked for after that end,
-    /// as when its end is told ([`Runner::unanswered`]). An end known before
-    /// the message was last handed says nothing of that run.
-    pub(super) async fn note_held_shown(&mut self, thread: &ThreadId, seq: u64) {
-        let Some((since, mut message)) = self.in_flight.get(thread).filter(|flight| flight.held && flight.since_seq < seq).map(|flight| (flight.since_seq, flight.message.clone())) else { return };
-        self.note_shown(thread, since, &mut message).await;
-        if let Some(flight) = self.in_flight.get_mut(thread) {
-            flight.message.in_transcript = message.in_transcript;
-            flight.since_seq = seq;
-        }
-    }
-
     /// The message a turn cut under it at `seq` was handed from its queue
     /// (a member's, a peer's, a held message's run again) is let go, as
     /// any cut turn's is ([`Runner::unanswered`]); where its harness wrote
@@ -2551,7 +2557,9 @@ impl Runner {
     /// From a cut's end told here ([`Runner::on_mark`]) or read first by a
     /// reconcile ([`Runner::settle_untold_end`]).
     pub(super) async fn in_flight_unwritten_cut(&mut self, thread: &ThreadId, seq: u64, error: Option<&str>) {
-        let Some(flight) = self.in_flight.remove(thread) else { return };
+        let flight = self.in_flight.remove(thread);
+        self.let_go_unread(thread);
+        let Some(flight) = flight else { return };
         let Some(row) = self.thread(thread).await else { return };
         let other_turn = flight.turn.is_some() && flight.turn != row.turn;
         let stop_asked = stop_asked_for(self.stop_asked.get(thread), row.turn.as_ref());
@@ -2615,6 +2623,13 @@ impl Runner {
     /// with this message. Such a message is kept however often a probe of
     /// the outage fails, never counted as put back nor let go: it waits,
     /// refused, for the watch.
+    ///
+    /// Back in its queue, or let go with its notice, nothing is kept of it
+    /// on disk ([`Runner::let_go_unread`]): its turn's end, one the record
+    /// could not take yet, is settled again without it, never putting back a
+    /// second copy or running it again beside the one that waits. Only where
+    /// the record did not take it back is it kept, for that settle to try
+    /// again under the same id.
     pub(super) async fn keep_unanswered_as(&mut self, thread: &ThreadId, message: &QueuedMessage, requeues: u8, key: &str, watched: bool) -> bool {
         self.unsee_project_pulse(thread, &message.id);
         if watched || requeues < MAX_FAILED_REQUEUES {
@@ -2622,12 +2637,14 @@ impl Runner {
                 let counted = if watched { requeues } else { requeues + 1 };
                 self.requeue_tries.insert(head.clone(), (thread.clone(), counted));
                 self.refused.insert(thread.clone(), head);
+                self.let_go_unread(thread);
             }
             return true;
         }
         let row = self.thread(thread).await;
         let text = format!("{}: a message failed before the harness could answer it. Send it again if you still need it.", thread_label(row.as_ref()));
         self.notice(text, format!("failed-dropped:{thread}:{key}"), Some(thread)).await;
+        self.let_go_unread(thread);
         false
     }
 
@@ -2889,6 +2906,7 @@ impl Runner {
         // with someone else's steer folded into its run again, the steer
         // and whose it was carried onto it as its node took that run again
         // ([`unread_with_run_again`]), and noted under its head since.
+        self.forget_in_flight(thread);
         if let Some(flight) = self.in_flight.remove(thread) {
             match flight.requeued {
                 Some(head) if self.is_pure_run_again(thread, &QueuedMessage { id: head.clone(), ..flight.message.clone() }) => self.dequeue_pure_head(thread, head).await,
@@ -4527,23 +4545,26 @@ impl Runner {
         }
     }
 
-    /// Whether the end its node wrote at `seq` says its harness wrote the
-    /// turn's prompt into its session (`TurnMark::Ended::prompt_persisted`),
-    /// read from the stored piece: for an end the record was never told of
-    /// ([`Runner::settle_untold_end`]), whose view keeps no such word.
-    /// Unread, it is taken as not: the message is kept, never lost.
-    pub(super) async fn end_prompt_persisted(&self, thread: &ThreadId, seq: u64) -> bool {
+    /// What the end its node wrote at `seq` says that a view keeps no word
+    /// of ([`EndSaid`]), read from the stored piece: for an end the record
+    /// was never told of ([`Runner::settle_untold_end`]). Unread, it says
+    /// nothing: the message is kept, never lost.
+    async fn end_said(&self, thread: &ThreadId, seq: u64) -> EndSaid {
         if seq == 0 {
-            return false;
+            return EndSaid::default();
         }
         let (transcripts, id) = (self.transcripts.clone(), thread.clone());
         tokio::task::spawn_blocking(move || {
-            transcripts
-                .read(&id, seq - 1, 1, false)
-                .is_ok_and(|pieces| pieces.iter().any(|piece| piece.seq == seq && matches!(piece.turn, Some(TurnMark::Ended { prompt_persisted: true, .. }))))
+            let pieces = transcripts.read(&id, seq - 1, 1, false).unwrap_or_default();
+            pieces.into_iter().filter(|piece| piece.seq == seq).find_map(|piece| match piece.turn {
+                Some(TurnMark::Ended { grant, prompt_persisted, .. }) => Some(EndSaid { grant, prompt_persisted }),
+                _ => None,
+            })
         })
         .await
-        .unwrap_or(false)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     }
 
     /// An end its node wrote that the record was never told of
@@ -4563,55 +4584,63 @@ impl Runner {
         }
         // Nor of one its node began by itself before this one was handed.
         if self.untold_ahead(row, view) {
+            let grant = self.end_said(&row.id, view.ended_seq).await.grant;
+            self.report_untold_grant(&row.id, view, grant.as_ref());
             Box::pin(self.ahead_end(&row.id, view.ended_seq)).await;
             return true;
         }
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
-        let retried = self.retrying.get(&row.id).cloned();
         // The end a turn held at a limit is run again from: its run again
         // has not begun yet, so that end ends nothing.
-        if retried.as_ref().is_some_and(|retried| !view.turn_open && view.ended_seq <= retried.seq) {
+        if self.retrying.get(&row.id).is_some_and(|retried| !view.turn_open && view.ended_seq <= retried.seq) {
             return false;
         }
         // Its node said it failed at a limit, and the record was
         // never told (an end past `told_seq`): held from here,
         // as it would have been.
-        // Not held any longer (past its tries or its time, or
-        // failed for good), the message its harness never read,
-        // kept on disk by the hub before a restart, goes back to
-        // its queue rather than being lost with the turn.
+        // The message its harness never read, in hand or kept on
+        // disk by the hub before a restart, goes with it as when
+        // its end is told: into the hold or the run again, or back
+        // to its queue where the turn failed for good, never lost.
         if !resumed_from && !cut_from && !unhanded && !view.turn_open && view.ended_seq > view.told_seq && view.outcome == Some(TurnOutcome::Failed) {
+            let (error, stopped) = (view.error.as_deref(), view.ended_how == Some(wire::TurnEnd::Stopped));
             // Its harness wrote the prompt into its session before it failed
             // (the end its node wrote says so): the message is in that
             // session, so what was kept of it is let go and never held or
             // given back again, as when its end is told.
-            let prompt_persisted = self.end_prompt_persisted(&row.id, view.ended_seq).await;
-            if prompt_persisted {
-                self.in_flight.remove(&row.id);
-                self.forget_unread(&row.id);
-            } else if retried.is_none() {
-                self.restore_unread(&row.id, view.ended_seq).await;
-            }
+            let EndSaid { grant, prompt_persisted } = self.end_said(&row.id, view.ended_seq).await;
+            // Its provider refused its key, or its lease lapsed on its node:
+            // said before it is held or run again, as when its end is told.
+            self.report_untold_grant(&row.id, view, grant.as_ref());
+            let unanswered = if prompt_persisted {
+                self.let_go_unread(&row.id);
+                None
+            } else {
+                Box::pin(self.restore_unread(&row.id, view.ended_seq, error)).await;
+                Box::pin(self.unanswered(&row.id, view.ended_seq, TurnOutcome::Failed, view.ended_how, error)).await
+            };
             // A hub carry-on that failed before its harness wrote: what it
             // was handed is taken back before it is held, run again or
             // failed for good, as when its end is told (HM-15b R1). Never
-            // with a message of its own in flight: a carry-on keeps none.
-            // Nor when its harness read it (`prompt_persisted`).
-            Box::pin(self.carry_on_unwritten(&row.id, view.ended_seq, TurnOutcome::Failed, view.ended_how, view.error.as_deref(), prompt_persisted)).await;
+            // with a message of its own to put back, nor when its harness
+            // read it (`prompt_persisted`).
+            Box::pin(self.carry_on_unwritten(&row.id, view.ended_seq, TurnOutcome::Failed, view.ended_how, error, unanswered.is_some() || prompt_persisted)).await;
             // An outage probe failing on it again is neither held
             // nor run again: the watch stops it again below.
-            let probe_failed = self.outage_probe_failed(&row.id, view.error.as_deref());
-            // What that run wrote of the message it was handed (a steer
-            // joined to it makes its words new) is noted before it is held,
-            // so its next run shows none of it a second time.
-            Box::pin(self.note_held_shown(&row.id, view.ended_seq)).await;
-            if !probe_failed && view.error.as_deref().is_some_and(retryable) && self.hold(&row.id, view.ended_seq, view.error.as_deref().unwrap_or_default(), retried, None).await {
+            let probe_failed = !stopped && self.outage_probe_failed(&row.id, error);
+            // One stopped runs again for nothing it hit on the way out.
+            let runs_again = !stopped && !probe_failed;
+            // Held no longer unless it is held again here, as when its end is
+            // told: left, it would keep the message on disk from being taken
+            // up again ([`Runner::restore_unread`]) should this end be
+            // settled once more.
+            let retried = self.retrying.remove(&row.id);
+            if runs_again && error.is_some_and(retryable) && self.hold(&row.id, view.ended_seq, error.unwrap_or_default(), retried, None).await {
+                if let Some(message) = &unanswered {
+                    self.held_unread(&row.id, view.ended_seq, &message.id);
+                }
                 return true;
             }
-            // At a limit or an outage its harness's watch waits
-            // out: the message is kept for the watch.
-            let watched = self.keeps_watched(&row.id, view.error.as_deref()).await;
-            self.give_back_unread(&row.id, &format!("{}:reconciled", view.ended_seq), watched).await;
             // A sign-in's run once more run again so (or picked
             // up again after a crash, or cut, below) stays that,
             // with its count, read before the run again
@@ -4627,19 +4656,19 @@ impl Runner {
             // there ([`Runner::take_mark`]): whatever passing words
             // come with it, it is the gateway's, and one past its
             // count is taken up as nothing else below.
-            let gateway_auth = match unhandled_gateway_auth_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| !probe_failed) {
+            let gateway_auth = match unhandled_gateway_auth_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| runs_again) {
                 Some(error) if self.thread_uses_gateway(&row.id, Some(row)).await => Some(error),
                 _ => None,
             };
             if let Some(error) = gateway_auth {
-                if self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::GatewayAuth).await {
+                if self.resume_transient(&row.id, view.ended_seq, error, unanswered.as_ref(), ResumeKind::GatewayAuth).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                     }
                     return true;
                 }
             }
-            let other_fault = gateway_auth.is_none() && !probe_failed;
+            let other_fault = gateway_auth.is_none() && runs_again;
             // Failed on a passing provider fault, and the record
             // never told (B69): run again as it would have been,
             // from the count kept on disk, so a restart gives it
@@ -4648,7 +4677,7 @@ impl Runner {
             // record does not hold this very failure as its last
             // turn's end already.
             if let Some(error) = unhandled_transient_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
-                if self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::of(error)).await {
+                if self.resume_transient(&row.id, view.ended_seq, error, unanswered.as_ref(), ResumeKind::of(error)).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                     }
@@ -4661,7 +4690,7 @@ impl Runner {
             // started, from the same count kept on disk, as when
             // its end is told. Never on any other harness.
             if let Some(error) = unhandled_file_decode_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
-                if file_decode_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) && self.resume_transient(&row.id, view.ended_seq, error, None, ResumeKind::FileDecode).await {
+                if file_decode_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) && self.resume_transient(&row.id, view.ended_seq, error, unanswered.as_ref(), ResumeKind::FileDecode).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                     }
@@ -4673,7 +4702,7 @@ impl Runner {
             // once, as when its end is told.
             if let Some(error) = unhandled_content_blocked_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
                 if let Some(kind) = antigravity_runs_again(row.harness.as_deref(), self.config.harness.as_deref(), error) {
-                    if self.resume_transient(&row.id, view.ended_seq, error, None, kind).await {
+                    if self.resume_transient(&row.id, view.ended_seq, error, unanswered.as_ref(), kind).await {
                         if was_again {
                             self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                         }
@@ -4685,12 +4714,17 @@ impl Runner {
             // away (HC-R2 C4): picked up again as it would have
             // been, from the crash count kept on disk.
             if let Some(error) = unhandled_crash_end(view, row.turn.as_ref(), row.last_turn.as_ref()).filter(|_| other_fault) {
-                if self.resume_crash(&row.id, view.ended_seq, error, None).await {
+                if self.resume_crash(&row.id, view.ended_seq, error, unanswered.as_ref()).await {
                     if was_again {
                         self.sign_in_again_carried(&row.id, row.turn.clone(), runs).await;
                     }
                     return true;
                 }
+            }
+            // Failed for good: its message waits at the head of
+            // the queue again, before its turn ends below.
+            if let Some(message) = unanswered {
+                Box::pin(self.put_back_unanswered(&row.id, view.ended_seq, &message, view.ended_how, error)).await;
             }
         }
         // Cut under it while the hub was away (HC-R2 C6: its
@@ -4748,7 +4782,7 @@ impl Runner {
             let how = view.outcome.map(how_of).unwrap_or(HowEnded::Completed);
             let id = format!("turn-ended:{}:{}", row.id, view.ended_seq);
             // Read before the end forgets a stop asked of it.
-            let watch_error = view.error.clone().filter(|error| how == HowEnded::Failed && stop_kind_of(error).is_some() && !stop_asked_for(self.stop_asked.get(&row.id), row.turn.as_ref()));
+            let watch_error = view.error.clone().filter(|error| how == HowEnded::Failed && view.ended_how != Some(wire::TurnEnd::Stopped) && stop_kind_of(error).is_some() && !stop_asked_for(self.stop_asked.get(&row.id), row.turn.as_ref()));
             // As when its end is told: a pickup it overtook goes or stays.
             if !sent_for_turn(&view.sent, row.turn.as_ref()) {
                 Box::pin(self.overtaking_turn_ended(&row.id, row.turn.as_ref(), view.started_seq, view.ended_seq, how == HowEnded::Completed)).await;
@@ -4825,6 +4859,25 @@ impl Runner {
                     }
                 }
                 Ok(rows.into_values().collect::<Vec<_>>())
+            })
+            .await
+            .ok()
+    }
+
+    /// [`Runner::reconcile_rows`]' candidates by id alone, in the same
+    /// order, for a reconcile taken a slice at a time: each is read fresh,
+    /// by its key, as it is reached, so no row is parsed here (the record's
+    /// id-only reads through the same indexes, an open turn's thread kept
+    /// only where the record still holds it). None where the record did
+    /// not answer.
+    async fn reconcile_ids(&self) -> Option<Vec<ThreadId>> {
+        let open = self.transcripts.open_turns();
+        self.record
+            .read(move |store| {
+                let mut ids: std::collections::BTreeSet<ThreadId> = store.running_thread_ids()?.into_iter().chain(store.queued_thread_ids()?).collect();
+                let open: Vec<ThreadId> = open.into_iter().filter(|id| !ids.contains(id)).collect();
+                ids.extend(store.thread_ids_present(&open)?);
+                Ok(ids.into_iter().collect::<Vec<_>>())
             })
             .await
             .ok()
@@ -5583,14 +5636,15 @@ impl Runner {
         // the threads this scope looks at as they stand now (a node's own,
         // say), as the reconcile always chose them: looked at again as each
         // is reached.
-        let rows = self.reconcile_rows().await.unwrap_or_default();
-        let ids: Vec<ThreadId> = rows
+        let ids: Vec<ThreadId> = self
+            .reconcile_ids()
+            .await
+            .unwrap_or_default()
             .into_iter()
-            .filter(|row| {
-                let view = self.transcripts.view(&row.id).unwrap_or_default();
+            .filter(|id| {
+                let view = self.transcripts.view(id).unwrap_or_default();
                 self.reconcile_look(&scope, &view).is_some()
             })
-            .map(|row| row.id)
             .collect();
         let generation = self.reconcile_under_way();
         let Some(work) = self.chunked.reconcile.as_mut() else { return };
@@ -5826,19 +5880,20 @@ impl Runner {
         // Left on the shared readers: a list of every running thread, read
         // by a sweep that no one waits on; the point look-up readers are
         // kept for keyed reads.
-        let Ok(rows) = self.record.read(|store| store.running_threads()).await else {
+        // By id alone: each is read fresh, by its key, as the sweep reaches it.
+        let Ok(ids) = self.record.read(|store| store.running_thread_ids()).await else {
             // Unread: looked at again at the next.
             self.later(self.sweep_every(), Msg::StaleSweep);
             return;
         };
         // What is kept of turns no longer running goes.
-        let running: std::collections::HashSet<ThreadId> = rows.iter().map(|row| row.id.clone()).collect();
+        let running: std::collections::HashSet<ThreadId> = ids.iter().cloned().collect();
         self.untold_seen.retain(|thread, _| running.contains(thread));
         self.untold_logged.retain(|thread, _| running.contains(thread));
         self.started_turn.retain(|thread, _| running.contains(thread));
         let generation = self.next_generation();
         self.chunked.sweeps += 1;
-        let pending = rows.into_iter().map(|row| row.id).collect();
+        let pending = ids.into_iter().collect();
         self.chunked.sweep = Some(StaleSweepWork { generation, part: SweepPart::Running, pending, step_queued: false });
         self.stale_sweep_slice(generation).await;
     }
@@ -5890,9 +5945,9 @@ impl Runner {
                 }
                 // Idle threads with a message no turn was asked for.
                 work.part = SweepPart::Idle;
-                let Ok(rows) = self.record.read(|store| store.threads_with_queued()).await else { break };
+                let Ok(ids) = self.record.read(|store| store.queued_thread_ids()).await else { break };
                 if let Some(work) = self.chunked.sweep.as_mut().filter(|work| work.generation == generation) {
-                    work.pending = rows.into_iter().map(|row| row.id).collect();
+                    work.pending = ids.into_iter().collect();
                 }
                 continue;
             }

@@ -90,13 +90,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, argparse_blocked_flag, argparse_blocked_flag_reason, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
-    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
+    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
     render_secret_config, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_flag_override_argparse, secret_config_spec_check, SecretConfigValue,
@@ -430,10 +431,86 @@ pub(crate) fn hub_asks_permission(data: &Path) -> bool {
     local_permission::hub_asks(data)
 }
 
-/// Run an order off the line, and send its answer.
+/// How many orders are taken and not answered yet ([`InFlight`]).
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// An order taken, counted from before it is let in until its answer is
+/// handed to the line, or however else it ends (a panic, its task dropped).
+struct InFlight(());
+
+impl InFlight {
+    fn enter() -> InFlight {
+        IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        InFlight(())
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How many orders are taken and not answered.
+pub fn running_count() -> usize {
+    IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// What an update's drain waits for here, as it waits for jobs
+/// ([`crate::update::drain_counting`]): the orders taken and not answered, and
+/// the large outputs of runs that ended, kept in `data` for the hub to read
+/// ([`output_spool`]), which a restart would lose.
+pub fn unfinished_count(data: &Path) -> usize {
+    // Looked at on both sides of the outputs: a run's is kept before the run
+    // is counted no more, and one read to its end goes while that read is
+    // counted, so neither is missed between the two.
+    let before = running_count();
+    let unread = output_spool::unread_count(data);
+    before.max(running_count()).saturating_add(unread)
+}
+
+/// What an order is refused with while the node stops for `why`, before
+/// anything of it ran.
+pub fn stopping_refusal(why: &str) -> String {
+    pill_proto::integrations_exec::stopping_reason(why)
+}
+
+/// What an order is refused with while the node is about to restart on
+/// `version`, before anything of it ran.
+pub fn restarting_refusal(version: &str) -> String {
+    pill_proto::integrations_exec::restarting_reason(version)
+}
+
+/// Why an order is refused before anything of it runs, if it is. Asked only
+/// once the order is counted ([`InFlight`]): a drain that ends either sees it
+/// counted, or has closed the way in before this looks. The update is asked
+/// first: it lets go of its drain only once the node is `closing`, so an order
+/// that finds no drain any more finds the node closing. One that only ends a
+/// run already made ([`ends_a_run`]) is taken for as long as the node drains.
+fn arrival_refusal(node: &Node, op: &IntegrationOp) -> Option<String> {
+    let updating = if ends_a_run(op) { crate::update::swap_refusal() } else { crate::update::integration_refusal() };
+    updating.or_else(|| node.closing.load(Ordering::SeqCst).then(|| stopping_refusal(&node.stop_why())))
+}
+
+/// Whether an order begins nothing: it reads or lets go of the output of a run
+/// that ended, which the drain itself waits for ([`unfinished_count`]), or
+/// lets go of files staged for one.
+fn ends_a_run(op: &IntegrationOp) -> bool {
+    matches!(op, IntegrationOp::ReadOutputPiece { .. } | IntegrationOp::ReleaseInputSpool { .. })
+}
+
+/// Run an order off the line, and send its answer. One that comes as the
+/// node restarts or stops is refused at once, never begun and cut.
 pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
+    let in_flight = InFlight::enter();
+    if let Some(reason) = arrival_refusal(node, &order.op) {
+        tracing::info!(order = %order.id, "an integration order came as the node restarts or stops: refused, never run");
+        node.link.send(NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result: IntegrationResult::Refused { reason } }));
+        return;
+    }
     let node = node.clone();
     tokio::spawn(async move {
+        let _in_flight = in_flight;
         // An install's program: once installed, the hub's MCP servers it
         // backs here are started again from what is linked now.
         let installed_program = match &order.op {
@@ -2737,7 +2814,17 @@ impl Runner {
         }
         // Where no link is made (Windows), Pill's own install is pointed at.
         let pointed = if cfg!(windows) { self.pointed_program(program)? } else { None };
-        let found = pointed.or_else(|| self.found_among(cfg!(windows), program).into_iter().find_map(|dir| crate::setup::runnable_as(dir.join(program))));
+        // The node's own install is read as a kept one is
+        // ([`kept_program`]): a stale archive linked there by a node from
+        // before `.tar.xz` releases were unpacked is passed over, as not
+        // installed, never found only to fail once it is run (`#20329`
+        // Review 2 R2-1).
+        let own = self.bin();
+        let found = pointed.or_else(|| {
+            self.found_among(cfg!(windows), program)
+                .into_iter()
+                .find_map(|dir| crate::setup::runnable_as(dir.join(program)).filter(|at| dir != own || kept_program(at, program)))
+        });
         let Some(found) = found else { return Ok(None) };
         let real = std::fs::canonicalize(&found).map_err(|err| format!("{program}: {err}"))?;
         if real.file_name().is_some_and(|name| never_program(&name.to_string_lossy())) {
@@ -5302,12 +5389,6 @@ pub fn migrate_legacy_secrets(data: &Path) -> Result<usize, String> {
 }
 
 // --------------------------------------------------- installs' own checks
-
-/// The longest one part of an install's folder may be, in bytes: the
-/// hub's `pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN`, which plans
-/// no longer a plugin id or version folder (`install_key`) than a node
-/// takes. Kept equal by a test on each side.
-const INSTALL_COMPONENT_MAX_LEN: usize = 128;
 
 /// One part of an install's folder (a plugin's id, a version): letters,
 /// digits, `.`, `_`, `-` and `+`, never only dots nor starting with one or a
@@ -10699,10 +10780,12 @@ mod tests {
         }
         assert!(output_spool::keep(&data, b"x").unwrap_err().contains("already keeps 16 large outputs"));
         assert_eq!(count(), output_spool::OUTPUT_SPOOLS_MOST);
+        assert_eq!(output_spool::unread_count(&data), output_spool::OUTPUT_SPOOLS_MOST);
         let old = std::time::SystemTime::now() - output_spool::OUTPUT_SPOOL_TTL - Duration::from_secs(5);
         for entry in std::fs::read_dir(&outputs).unwrap() {
             std::fs::File::options().write(true).open(entry.unwrap().path()).unwrap().set_modified(old).unwrap();
         }
+        assert_eq!(output_spool::unread_count(&data), 0, "past their time, they hold up no update");
         let first = output_spool::keep(&data, b"x").unwrap();
         assert_eq!(count(), 1, "those past their time went");
         // Bytes: a sparse file as large as all of them may be, less two.
@@ -15774,6 +15857,26 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: mkfifo(3) of a NUL-terminated path in the test's own folder.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0, "{}", std::io::Error::last_os_error());
+        // However the test ends (a timeout's panic too): the FIFO's write
+        // side is opened non-blocking, so a worker wedged opening it to read
+        // is let go, and the folder is removed.
+        struct Unwedge {
+            dir: PathBuf,
+            fifo: std::ffi::CString,
+        }
+        impl Drop for Unwedge {
+            fn drop(&mut self) {
+                // SAFETY: open(2) of a NUL-terminated path, non-blocking; the
+                // descriptor, if any, is closed at once.
+                let fd = unsafe { libc::open(self.fifo.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
+                if fd >= 0 {
+                    // SAFETY: `fd` was opened above and is closed once.
+                    unsafe { libc::close(fd) };
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+        let _unwedge = Unwedge { dir: dir.clone(), fifo: name };
         let files: BTreeMap<String, String> = [("constraints.txt".to_owned(), "mcp<2\n".to_owned())].into();
         let (done, finished) = std::sync::mpsc::channel();
         let checking = dir.clone();
@@ -15782,21 +15885,22 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         });
         let matched = finished.recv_timeout(std::time::Duration::from_secs(10)).expect("install_files_match blocked on a FIFO");
         assert!(!matched, "a FIFO is not a regular file");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `itm_01MA7D06GB9DH7QM5XJ9843TM6` (M1): a node takes a plugin id or
-    /// version folder of at most 128 bytes, the hub's
-    /// `pill_plugin::installer::INSTALL_COMPONENT_MAX_LEN` (held to 128 in
-    /// `pill-plugin`'s own tests): never shorter than the hub plans.
+    /// version folder of at most 128 bytes,
+    /// `pill_proto::integrations_exec::INSTALL_COMPONENT_MAX_LEN`, the one
+    /// the hub plans by: never shorter than the hub plans.
     #[test]
     fn an_install_component_is_at_most_128_bytes_as_the_hub_plans() {
         assert_eq!(INSTALL_COMPONENT_MAX_LEN, 128);
         let long = |len: usize| format!("1.0.0+{}", "a".repeat(len - "1.0.0+".len()));
         install_component(&long(128)).unwrap();
         assert!(install_component(&long(129)).is_err());
-        // The longest key shape the hub writes, at the cap.
-        let key = format!("{}+36a598f5abd1.c-0fc4c169fb4d.e-29b650c270d1.s", "1".repeat(128 - "+36a598f5abd1.c-0fc4c169fb4d.e-29b650c270d1.s".len()));
+        // The longest key shape the hub writes (`install_key`: a pinned
+        // `<rev12>` takes the place of `.s`), at the cap.
+        let tail = "+36a598f5abd1.c-0fc4c169fb4d.e-29b650c270d1.w-5d41402abc4b.py312";
+        let key = format!("{}{tail}", "1".repeat(128 - tail.len()));
         assert_eq!(key.len(), 128);
         install_component(&key).unwrap();
         install_component(&format!("dev.pill.{}", "x".repeat(128 - "dev.pill.".len()))).unwrap();
@@ -15889,6 +15993,30 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         assert!(kept_program(&kept, "linear"));
         assert_eq!(runner.answer(IntegrationOp::Install { install: order }).await, IntegrationResult::Installed { installed: true, version: Some("4.1.0".into()), reason: None });
         assert!(runner.find("linear").unwrap().is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `#20329` Review 2 R2-1: a stale `0755` `.tar.xz` archive a node from
+    /// before releases were unpacked left linked as `bin/linear` is not
+    /// found (not installed), never found only to fail once run; a real
+    /// program linked there instead is found.
+    #[test]
+    fn find_passes_over_an_archive_linked_in_the_nodes_own_installs() {
+        let dir = scratch("find-stale-xz");
+        let runner = runner(&dir, "unrelated", "#!/bin/sh\n");
+        let version_dir = runner.install_dir("dev.pill.linear", "4.1.0").unwrap();
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let kept = version_dir.join("linear");
+        std::fs::write(&kept, xz(&tarball(&[("linear-x86_64-unknown-linux-gnu/linear", b"\x7fELF linear", 0o755)], false))).unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&kept, runner.bin().join("linear")).unwrap();
+        assert!(crate::setup::runnable(&runner.bin().join("linear")), "runnable, yet an archive");
+        assert_eq!(runner.find("linear").unwrap(), None, "an archive is not the program");
+        // Replaced by a real program: found, links followed.
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(&kept, b"#!/bin/sh\necho linear\n").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(runner.find("linear").unwrap(), Some(std::fs::canonicalize(&kept).unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -20637,5 +20765,220 @@ mod confine_home_tests {
         assert!(!roots.iter().any(|root| folded(root) == folded(Path::new(r"C:\Users\u\.cargo"))), "{roots:?}");
         let roots = program_roots(Path::new(r"C:\tools\npm\node_modules\cli\bin\cli.exe"), &OsString::new(), &[]);
         assert!(roots.contains(&PathBuf::from(r"C:\tools\npm")), "the folder its node_modules sits in: {roots:?}");
+    }
+}
+
+/// How orders are let in, counted and refused around a drain and a stop
+/// ([`take`]).
+#[cfg(test)]
+mod arrival_tests {
+    use super::*;
+    use crate::node::test_node::Place;
+    use crate::update::{drain_for_test, one_drain};
+    use pill_proto::integrations_exec::refused_after_start;
+
+    fn order(id: &str) -> IntegrationOrder {
+        IntegrationOrder { id: id.into(), op: IntegrationOp::HostCheck { host_proof: None } }
+    }
+
+    fn answers(node: &Node) -> Vec<IntegrationAnswer> {
+        let (frames, _) = node.link.take_loose(64, &node.shared.tools);
+        frames.into_iter().filter_map(|frame| if let NodeFrame::IntegrationAnswer(answer) = frame { Some(answer) } else { None }).collect()
+    }
+
+    /// Refused by the time it returns, as never run, and not counted.
+    fn refused_at_once(node: &Arc<Node>, id: &str) -> String {
+        take(node, order(id));
+        assert_eq!(running_count(), 0, "{id}: a refused order is not in flight");
+        let mut said = answers(node);
+        let (Some(answer), true) = (said.pop(), said.is_empty()) else { panic!("{id}: one answer") };
+        assert_eq!(answer.id, id);
+        let IntegrationResult::Refused { reason } = answer.result else { panic!("{id}: {:?}", answer.result) };
+        assert!(!refused_after_start(&reason), "{reason}");
+        reason
+    }
+
+    /// An order is counted from the moment it is taken until its answer is
+    /// handed to the line; one that comes as the drain has ended, or as the
+    /// node stops, is refused at once.
+    #[tokio::test]
+    async fn an_order_is_counted_till_answered_and_refused_as_the_node_restarts_or_stops() {
+        let _one = one_drain().lock().await;
+        let place = Place::new("integration-arrivals");
+        let node = place.node().await;
+
+        // While an update only drains, orders are taken.
+        let draining = drain_for_test("0.2.0");
+        take(&node, order("taken"));
+        // This test's runtime has one thread: its task has not run yet.
+        assert_eq!(running_count(), 1, "counted before its task runs");
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while running_count() > 0 {
+            assert!(std::time::Instant::now() < until, "never answered");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let said = answers(&node);
+        assert!(matches!(said.as_slice(), [IntegrationAnswer { id, result: IntegrationResult::HostChecked { .. } }] if id == "taken"), "{said:?}");
+
+        // Nothing holds the drain any more.
+        crate::update::drain_counting_with(|| 0, || 0, running_count, Duration::from_secs(1), &|_| {}).await;
+        assert_eq!(refused_at_once(&node, "drained"), restarting_refusal("0.2.0"));
+        drop(draining);
+        take(&node, order("called-off"));
+        assert_eq!(running_count(), 1, "called off: taken again");
+        while running_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(answers(&node).len(), 1);
+
+        node.closing.store(true, Ordering::SeqCst);
+        assert_eq!(refused_at_once(&node, "stopping"), stopping_refusal(&node.stop_why()));
+    }
+
+    /// However orders come as a drain ends, none is let in and still running
+    /// once it has: each is either waited for or refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn no_order_slips_in_as_a_drain_ends() {
+        let _one = one_drain().lock().await;
+        for round in 0..200 {
+            let draining = drain_for_test("0.2.0");
+            let let_in = Arc::new(AtomicUsize::new(0));
+            let go = Arc::new(std::sync::Barrier::new(3));
+            let comers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (let_in, go) = (let_in.clone(), go.clone());
+                    std::thread::spawn(move || {
+                        go.wait();
+                        for _ in 0..50 {
+                            // As `take` does, but for its node.
+                            let in_flight = InFlight::enter();
+                            if crate::update::integration_refusal().is_none() {
+                                let_in.fetch_add(1, Ordering::SeqCst);
+                                std::thread::yield_now();
+                                let_in.fetch_sub(1, Ordering::SeqCst);
+                            }
+                            drop(in_flight);
+                        }
+                    })
+                })
+                .collect();
+            tokio::task::block_in_place(|| go.wait());
+            crate::update::drain_counting_with(|| 0, || 0, running_count, Duration::from_secs(20), &|_| {}).await;
+            for _ in 0..20 {
+                assert_eq!(let_in.load(Ordering::SeqCst), 0, "round {round}: an order runs past the drain's end");
+                std::thread::yield_now();
+            }
+            for comer in comers {
+                tokio::task::block_in_place(|| comer.join().unwrap());
+            }
+            drop(draining);
+        }
+        assert_eq!(running_count(), 0);
+    }
+
+    /// The next answer, once every order taken is answered.
+    async fn answer(node: &Arc<Node>, order: IntegrationOrder) -> IntegrationResult {
+        take(node, order);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while running_count() > 0 {
+            assert!(std::time::Instant::now() < until, "never answered");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut said = answers(node);
+        assert_eq!(said.len(), 1, "{said:?}");
+        said.remove(0).result
+    }
+
+    /// A run's large output holds an update's drain until the hub has read it
+    /// to its end, its reads taken all the while though nothing new is; they
+    /// too are refused once the binary is being swapped, or the node stops.
+    #[tokio::test]
+    async fn a_drain_waits_for_a_large_output_to_be_read_and_takes_its_reads_until_the_swap() {
+        let _one = one_drain().lock().await;
+        let place = Place::new("integration-unread");
+        let node = place.node().await;
+        let data = node.shared.config.data.clone();
+        assert_eq!(unfinished_count(&data), 0);
+        let spool = output_spool::keep(&data, b"0123456789").unwrap();
+        let read = |offset: u64, release: bool| IntegrationOrder { id: "read".into(), op: IntegrationOp::ReadOutputPiece { token: spool.token.clone(), offset, length: 5, release } };
+        let release_input = || IntegrationOrder { id: "release".into(), op: IntegrationOp::ReleaseInputSpool { token: "a".repeat(32) } };
+
+        let draining = drain_for_test("0.2.0");
+        let drain = {
+            let node = node.clone();
+            tokio::spawn(async move { crate::update::drain_counting(&node, Duration::from_secs(60), &|_| {}).await })
+        };
+        let look = || tokio::time::sleep(Duration::from_millis(600));
+        look().await;
+        assert!(!drain.is_finished(), "a restart now would lose it");
+        assert_eq!(refused_at_once(&node, "new"), restarting_refusal("0.2.0"));
+        assert!(matches!(answer(&node, read(0, false)).await, IntegrationResult::OutputPiece { offset: 0, size: 10, .. }));
+        assert!(matches!(answer(&node, release_input()).await, IntegrationResult::InputReleased));
+        look().await;
+        assert!(!drain.is_finished(), "only part of it is read");
+        assert!(matches!(answer(&node, read(5, true)).await, IntegrationResult::OutputPiece { offset: 5, size: 10, .. }));
+        tokio::time::timeout(Duration::from_secs(20), drain).await.expect("nothing holds it any more").unwrap();
+
+        draining.swapping();
+        for order in [read(0, false), release_input()] {
+            let IntegrationResult::Refused { reason } = answer(&node, order).await else { panic!("taken as the node swaps") };
+            assert_eq!(reason, restarting_refusal("0.2.0"));
+        }
+        drop(draining);
+        node.closing.store(true, Ordering::SeqCst);
+        for order in [read(0, false), release_input()] {
+            let IntegrationResult::Refused { reason } = answer(&node, order).await else { panic!("taken as the node stops") };
+            assert_eq!(reason, stopping_refusal(&node.stop_why()));
+        }
+    }
+
+    /// From a run's start until its output is read to its end, however the
+    /// count falls between the run's answer and its reads, it is never none.
+    #[test]
+    fn a_runs_output_is_never_missed_between_the_run_and_its_reads() {
+        use std::sync::atomic::AtomicBool;
+        let data = std::env::temp_dir().join(format!("pill-integration-unread-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        for round in 0..100 {
+            let done = AtomicBool::new(false);
+            let run = InFlight::enter();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let spool = output_spool::keep(&data, b"x").unwrap();
+                    drop(run);
+                    let read = InFlight::enter();
+                    output_spool::piece(&data, &spool.token, 0, 1, true).unwrap();
+                    done.store(true, Ordering::SeqCst);
+                    drop(read);
+                });
+                while unfinished_count(&data) > 0 {
+                    std::hint::spin_loop();
+                }
+                assert!(done.load(Ordering::SeqCst), "round {round}: a drain would have ended with its output unread");
+            });
+        }
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// An order whose task is dropped or panics is counted no more.
+    #[tokio::test]
+    async fn an_order_cut_short_is_counted_no_more() {
+        let _one = one_drain().lock().await;
+        let held = InFlight::enter();
+        let cut = tokio::spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        });
+        assert_eq!(running_count(), 1);
+        cut.abort();
+        assert!(cut.await.unwrap_err().is_cancelled());
+        assert_eq!(running_count(), 0);
+        let held = InFlight::enter();
+        let panicked = tokio::spawn(async move {
+            let _held = held;
+            panic!("an order that panics");
+        });
+        assert!(panicked.await.unwrap_err().is_panic());
+        assert_eq!(running_count(), 0);
     }
 }

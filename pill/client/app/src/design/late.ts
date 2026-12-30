@@ -6,6 +6,10 @@
 import "./memory.css";
 import "./accounts.css";
 import "./places2.css";
+// Settings' own three, but for what the first screen has of them (first-under-settings.css, first-over-settings.css).
+import "./settings2.css";
+import "./settings-fix.css";
+import "./r5b-ops.css";
 import "./r5a-settings.css";
 import "./r5a-assistant.css";
 import "./r5b-accounts-usage.css";
@@ -16,6 +20,7 @@ import "./asks-blocks.css";
 import "./roles.css";
 import "./roles-ux.css";
 import "./stepper.css";
+import "./sender-name.css";
 import "./entity-card.css";
 import "./vault.css";
 import "./vault-password.css";
@@ -24,6 +29,7 @@ import "./integrations.css";
 // The vault's marks are Integrations' tiles, refined.
 import "./vault-list.css";
 import "./vault-item.css";
+import "./connections.css";
 import "./cards.css";
 // Cards in their second design, over the first.
 import "./cards2.css";

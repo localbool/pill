@@ -365,14 +365,13 @@ test("Desk and Thread are wired to the rules", () => {
   for (const name of ["deskBandStatus", "deskPlace", "restsIn", "isMobileViewport", "threadErrorAtEnd"]) assert.match(src, new RegExp(`export \\{[^}]*\\b${name}\\b[^}]*\\} from "\\./deskState"`), `Desk re-exports ${name}`);
   assert.match(src, /deskPlace\(/, "Desk places the owner by deskPlace");
   assert.match(src, /export \{[^}]*\bdeskOver\b[^}]*\} from "\.\/deskState"/, "Desk re-exports deskOver");
-  assert.match(src, /const over = \(\) => !props\.terminal && deskOver\(facts\(\)\)/, "the band laid over by deskOver, never over an open Terminal");
+  assert.match(src, /const over = \(\) => deskOver\(facts\(\)\)/, "the band laid over by deskOver");
   assert.match(src, /<Show when=\{status\(\)\}>/, "no empty status line in the DOM");
   const th = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   assert.match(th, /isMobileViewport\(/, "Thread tells a phone by isMobileViewport");
   assert.match(th, /restsIn\(/, "the composer's resting pal by restsIn");
   assert.match(th, /mobile=\{mobile\(\)\}/);
   assert.match(th, /errorAtEnd=\{errorAtEnd\(\)\}/);
-  assert.match(th, /terminal=\{termOpen\(\)\}/, "the Desk told of an open Terminal");
   assert.match(th, /pals=\{!crafted\(\)\}/, "the Desk told whether pals are drawn");
   assert.match(th, /deskCovers\(\{[^\n]*\bpals: !crafted\(\) \}\)/, "and the thread's scroll padding by the same");
   assert.match(th, /"msgs-over-up": [^\n]*&& !mobile\(\) && !crafted\(\) \}/, "the taller padding only for a pal's taller band");
@@ -386,11 +385,11 @@ test("Desk and Thread are wired to the rules", () => {
   assert.match(css, /\.msgs\.msgs-over\.msgs-over-up\{scroll-padding-bottom:50px\}/, "and as tall as the band with an ask in it");
   assert.deepEqual(hasOver(css), [], "no :has() in any rule for the band laid over");
   // The guard reads whole selectors: a :has() before the band's own class (a pane told apart by what it holds) is said.
-  assert.equal(hasOver(".th:not(:has(>.term))>.desk>.desk-band.over{bottom:100%}").length, 1, "a :has() earlier in the selector is said");
+  assert.equal(hasOver(".th:not(:has(>.x))>.desk>.desk-band.over{bottom:100%}").length, 1, "a :has() earlier in the selector is said");
   assert.equal(hasOver("a{color:red}.th>.desk:has(.desk-st)>.desk-band.over,.x{top:0}").length, 1, "in a selector list after another rule");
-  assert.equal(hasOver("@media (pointer:coarse){.th:has(>.term)>.desk>.desk-band.over{bottom:100%}}").length, 1, "first in a one-line @media");
-  assert.deepEqual(hasOver("@media (pointer:coarse){.th:has(>.term)>.cmp{padding:0}.th>.desk>.desk-band.over{bottom:0}}"), [], "a :has() in the rule before it, in one too");
-  assert.deepEqual(hasOver(".th:has(>.term)>.cmp{padding:0}.th>.desk>.desk-band.over{bottom:0}"), [], "a :has() in another rule is not this one's");
+  assert.equal(hasOver("@media (pointer:coarse){.th:has(>.x)>.desk>.desk-band.over{bottom:100%}}").length, 1, "first in a one-line @media");
+  assert.deepEqual(hasOver("@media (pointer:coarse){.th:has(>.x)>.cmp{padding:0}.th>.desk>.desk-band.over{bottom:0}}"), [], "a :has() in the rule before it, in one too");
+  assert.deepEqual(hasOver(".th:has(>.x)>.cmp{padding:0}.th>.desk>.desk-band.over{bottom:0}"), [], "a :has() in another rule is not this one's");
   assert.match(th, /threadErrorAtEnd\(\{/, "the thread's end told by threadErrorAtEnd");
   // Jump to latest: the reader's flick just before no longer counts, and the band is gone before the end is read.
   const jump = th.match(/\n( *)onJump=\{\(\) => \{([\s\S]*?)\n\1\}\}/)?.[2] ?? "";

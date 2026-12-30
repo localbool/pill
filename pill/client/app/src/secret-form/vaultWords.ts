@@ -65,6 +65,13 @@ export function itemTitle(name: string): string {
     .join(" ");
 }
 
+/**
+ * How many tries a link has left, as last told: by the hub's answer to a try (`said`; undefined before any), else by the
+ * spec the form came with (`first`). An answer that tells none (the hub could not read its count) leaves it unknown: that
+ * try may have been counted, so no number from before it is right.
+ */
+export const triesLeft = (said: number | null | undefined, first: number | null | undefined): number | null => (said === undefined ? first : said) ?? null;
+
 /** How many tries a link has left. */
 export const triesWords = (left: number): string => say(left === 1 ? "tries.one" : "tries.many", { n: String(left) });
 

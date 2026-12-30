@@ -136,7 +136,8 @@ const FALLBACK = {
   // The words come; the file that could not be read is counted, never dropped in silence.
   shareFileReadChunk: [(b) => b.share.pending(), { text: "words", missingFiles: 1 }],
   shareFileRelease: [async (b) => (await b.share.pending()).text, "words"],
-  syncShareTargets: [(b) => b.share.syncTargets({ projects: [] }), undefined],
+  // Not kept: the pictures that went with it are not counted as sent.
+  syncShareTargets: [(b) => b.share.syncTargets({ projects: [] }), false],
   getPendingIntent: [(b) => b.intents.pending(), null],
   keyboardInset: [(b) => b.keyboard.inset(), 0],
   voiceRequestPermission: [(b) => b.voice.requestPermission(), "denied"],

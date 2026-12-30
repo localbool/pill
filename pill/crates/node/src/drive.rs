@@ -98,13 +98,13 @@ fn id_of(frame: &HubFrame) -> Option<&str> {
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => None,
         // A piece of a file the hub keeps goes to the read that waits.
         HubFrame::AttachmentPiece(_) => None,
-        // So does a piece of a skill's file; a look at the node's own skill
-        // folders is answered under its own id.
-        HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_) => None,
+        // So does a piece of a skill's file or bundle; a look at the node's
+        // own skill folders is answered under its own id.
+        HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => None,
         // The hub's MCP servers' frames are taken beside the line
         // (`crate::mcp_proxy`), never as orders.
         HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_) => None,
-        HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::Unknown => None,
+        HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::HeldReturned(_) | HubFrame::Unknown => None,
     }
 }
 
@@ -167,6 +167,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::GatewayHttpEnd(_)
         | HubFrame::AttachmentPiece(_)
         | HubFrame::SkillBlobPiece(_)
+        | HubFrame::SkillBundlePiece(_)
         | HubFrame::DetectLocalSkills(_)
         | HubFrame::McpHostCatalog(_)
         | HubFrame::McpProxyReq(_)
@@ -178,6 +179,7 @@ fn thread_of(frame: &HubFrame) -> Option<&ThreadId> {
         | HubFrame::Welcome(_)
         | HubFrame::Ack(_)
         | HubFrame::UsageAck(_)
+        | HubFrame::HeldReturned(_)
         | HubFrame::Unknown => None,
     }
 }
@@ -331,6 +333,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::VaultSyncJitFetch(_) => "VaultSyncJitFetch",
         HubFrame::RunReader(_) => "RunReader",
         HubFrame::UsageAck(_) => "UsageAck",
+        HubFrame::HeldReturned(_) => "HeldReturned",
         HubFrame::VmStop(_) => "VmStop",
         HubFrame::RunJob(_) => "RunJob",
         HubFrame::StopJob(_) => "StopJob",
@@ -389,6 +392,7 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
         HubFrame::GitCheckpointBranches(_) => "GitCheckpointBranches",
         HubFrame::PageActionRun(_) => "PageActionRun",
         HubFrame::SkillBlobPiece(_) => "SkillBlobPiece",
+        HubFrame::SkillBundlePiece(_) => "SkillBundlePiece",
         HubFrame::DetectLocalSkills(_) => "DetectLocalSkills",
         HubFrame::McpHostCatalog(_) => "McpHostCatalog",
         HubFrame::McpProxyReq(_) => "McpProxyReq",
@@ -407,7 +411,9 @@ fn frame_kind(frame: &HubFrame) -> &'static str {
 /// - an update: the one swapping says `swapping` again; any other fails as
 ///   `busy`, to be asked again once the node is back;
 /// - a routine's run: cancelled, as a run the stop cut short says it was;
-/// - a card's fill: refused, `node_stopping`.
+/// - a card's fill: refused, `node_stopping`;
+/// - an integration's order: refused, as it never ran
+///   ([`crate::integrations::stopping_refusal`]).
 pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Option<&str>) -> Option<NodeFrame> {
     use pill_proto::fleet::{FailureCode, NodeUpdateState, UpdateReport};
     match frame {
@@ -446,6 +452,12 @@ pub(crate) fn refusal_while_closing(frame: &HubFrame, why: &str, swapping: Optio
             stderr: String::new(),
             gate: None,
             error: Some(format!("not run: the node is stopping ({why})")),
+        })),
+        // The hub never sends it again: unanswered, its caller would wait
+        // out its whole time.
+        HubFrame::Integration(order) => Some(NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer {
+            id: order.id.clone(),
+            result: pill_proto::integrations_exec::IntegrationResult::Refused { reason: crate::integrations::stopping_refusal(why) },
         })),
         _ => None,
     }
@@ -1305,6 +1317,8 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
             return;
         }
         HubFrame::Harness(_) | HubFrame::ReadSession(_) | HubFrame::LookAround(_) | HubFrame::Welcome(_) | HubFrame::Ack(_) | HubFrame::UsageAck(_) | HubFrame::Unknown => Ok(()),
+        // Taken by the link as it comes ([`crate::threads::returned_taken`]).
+        HubFrame::HeldReturned(_) => Ok(()),
         HubFrame::ListFolder(_) | HubFrame::ReadFile(_) | HubFrame::SearchFiles(_) | HubFrame::StopSearch(_) | HubFrame::ListVolumes(_) | HubFrame::FindFiles(_) | HubFrame::RecentFiles(_) | HubFrame::RevealFile(_) | HubFrame::SignIn(_) | HubFrame::HarnessSignIn(_) | HubFrame::HarnessUpdates(_) | HubFrame::OauthCapture(_) | HubFrame::OauthCaptureCancel(_) | HubFrame::OauthCaptureDeliver(_) => Ok(()),
         HubFrame::FileStat(_) | HubFrame::FileStage(_) | HubFrame::FileCommit(_) | HubFrame::FileHistory(_) | HubFrame::FileRestore(_) | HubFrame::FileAbortStages(_) | HubFrame::FileEdit(_) | HubFrame::FileMkdir(_) | HubFrame::FileMove(_) | HubFrame::FileDelete(_) => Ok(()),
         HubFrame::RunJob(_) | HubFrame::StopJob(_) => Ok(()),
@@ -1314,7 +1328,7 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
         HubFrame::ToolCatalog(_) => Ok(()),
         // Taken by the line itself (`link`), never an order.
         HubFrame::GatewayHttpHead(_) | HubFrame::GatewayHttpChunk(_) | HubFrame::GatewayHttpEnd(_) => Ok(()),
-        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
+        HubFrame::AttachmentPiece(_) | HubFrame::SkillBlobPiece(_) | HubFrame::SkillBundlePiece(_) | HubFrame::DetectLocalSkills(_) => Ok(()),
         // Taken beside the line (`crate::mcp_proxy`); one that came this
         // way anyway goes to it still.
         frame @ (HubFrame::McpHostCatalog(_) | HubFrame::McpProxyReq(_) | HubFrame::McpProxyReply(_) | HubFrame::McpProxyCancel(_) | HubFrame::McpProxyClose(_) | HubFrame::McpProxyServerNotice(_) | HubFrame::McpTest(_)) => {
@@ -1855,6 +1869,10 @@ async fn create(node: &Arc<Node>, order: CreateThread) -> anyhow::Result<()> {
     node.store().set_allowed_threads(&row.thread, &order.folder_threads)?;
     // The node's own row first: the engine may lose what it is about to be told.
     node.store().add_thread(&row)?;
+    // (One that moved here may have run here before.)
+    if !order.moved {
+        node.shared.vm.made(row.thread.as_str());
+    }
     // Not noted: the sweep notes it from the repository before it takes
     // the worktree, as for a thread from before. Never a reason to fail a
     // thread whose row is written.
@@ -2947,7 +2965,7 @@ impl StartsUnderway {
     fn enter(self: &Arc<Self>, thread: &ThreadId, message: &str) -> StartUnderway {
         let of = (thread.clone(), message.to_owned());
         self.starts().of.entry(of.clone()).or_default().underway += 1;
-        StartUnderway { starts: self.clone(), of }
+        StartUnderway { starts: self.clone(), of, left: false }
     }
 
     /// What never began is still to be cut until this is dropped: what comes
@@ -2976,18 +2994,27 @@ impl StartsUnderway {
     }
 
     /// Whether a run of `message` is on its way though it was cut in
-    /// `turn_id`: `to_end` says its row has a turn still to end, so it was
-    /// asked for again since. A start still under way says the cut itself
-    /// should it give nothing.
+    /// `turn_id`: a start of it is under way, whether or not its row says so
+    /// yet, or `to_end` says its row has a turn still to end, so it was asked
+    /// for again since. A start still under way says the cut itself should it
+    /// give nothing.
     pub(crate) fn comes_after(&self, thread: &ThreadId, message: &str, turn_id: Option<&TurnId>, to_end: impl FnOnce() -> bool) -> bool {
         let mut starts = self.starts();
-        if !to_end() {
-            return false;
-        }
         if let Some(start) = starts.of.get_mut(&(thread.clone(), message.to_owned())).filter(|start| start.underway > 0) {
             start.owed = Some(OwedCut { turn_id: turn_id.cloned() });
+            return true;
         }
-        true
+        to_end()
+    }
+
+    /// Whether a run of `message` is on its way, as [`Self::comes_after`]
+    /// says it, where the cut being read is of another message, beside which
+    /// it waits. Nothing is left to its start here: a cut of its own is told
+    /// by itself, or was left to it already. Both are looked at with no start
+    /// entering or over in between, or one could be missed by either.
+    pub(crate) fn on_its_way(&self, thread: &ThreadId, message: &str, to_end: impl FnOnce() -> bool) -> bool {
+        let starts = self.starts();
+        starts.of.get(&(thread.clone(), message.to_owned())).is_some_and(|start| start.underway > 0) || to_end()
     }
 }
 
@@ -2996,32 +3023,46 @@ impl StartsUnderway {
 struct StartUnderway {
     starts: Arc<StartsUnderway>,
     of: (ThreadId, String),
+    /// Over, and out of the starts under way.
+    left: bool,
 }
 
 impl StartUnderway {
     /// The start is over, and `gave` its message to the engine or did not.
-    /// The cut it is to see to, if any.
-    fn over(self, gave: bool) -> Option<OwedCut> {
-        let mut starts = self.starts.starts();
+    /// The cut it is to see to, if any: it is under way no more from the
+    /// moment that is taken, so none is left to it after.
+    fn over(mut self, gave: bool) -> Option<OwedCut> {
+        let underway = self.starts.clone();
+        let mut starts = underway.starts();
         let start = starts.of.get_mut(&self.of)?;
         start.gave = Some(gave || start.gave == Some(true));
-        if gave {
+        // What another start of it gave is not cut either.
+        if start.gave == Some(true) {
             start.owed = None;
         }
         // Another start of it may still give it, and sees to it if not.
-        if start.underway > 1 { None } else { start.owed.take() }
+        let owed = if start.underway > 1 { None } else { start.owed.take() };
+        self.leave(&mut starts);
+        owed
     }
-}
 
-impl Drop for StartUnderway {
-    fn drop(&mut self) {
-        let mut starts = self.starts.starts();
+    fn leave(&mut self, starts: &mut Starts) {
+        self.left = true;
         let kept = starts.cuts_due > 0;
         if let Some(start) = starts.of.get_mut(&self.of) {
             start.underway -= 1;
             if start.underway == 0 && !(kept && start.gave.is_some()) {
                 starts.of.remove(&self.of);
             }
+        }
+    }
+}
+
+impl Drop for StartUnderway {
+    fn drop(&mut self) {
+        if !self.left {
+            let underway = self.starts.clone();
+            self.leave(&mut underway.starts());
         }
     }
 }
@@ -3353,7 +3394,10 @@ fn none_left_up(thread: &ThreadId, chats: &std::collections::BTreeSet<String>, u
 /// keeps it ([`crate::checkpoints::left_to_vm`]).
 async fn end_bare_helpers(node: &Arc<Node>, thread: &ThreadId) -> anyhow::Result<()> {
     for helper in node.store().helpers_under(thread)? {
-        if !node.shared.is_vm_isolated(&helper.thread) {
+        // Left only where that is plainly said: one taken for it because nobody can tell
+        // ([`crate::vm::VmManager::is_kept_in`]) would run on where the guest writes.
+        let (vm, key) = (&node.shared.vm, helper.thread.as_str());
+        if vm.id_for(key).is_none() && !vm.has_mark(key) {
             end_all_for_vm(node, &helper).await?;
             anyhow::ensure!(crate::checkpoints::left_to_vm(&helper.thread).await, "the end of a turn of the thread {} is still being kept on this machine, and the turn runs in an Isolated VM only once it is", helper.thread);
         }
@@ -3421,6 +3465,12 @@ async fn start(node: &Arc<Node>, order: StartTurn, enqueued: Option<u64>) -> any
         cut_owed(node, &thread, message, owed, asked_in);
     }
     started
+}
+
+/// [`start`], for the tests of what is held as a thread moves.
+#[cfg(test)]
+pub(crate) async fn start_for_test(node: &Arc<Node>, order: StartTurn) -> anyhow::Result<bool> {
+    start(node, order, None).await
 }
 
 /// A message whose turn is to run anew (the first time, or again), on its way
@@ -3643,12 +3693,22 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // older hub.
     if harness_changed {
         let from_slot = pill_proto::wire::foreground_slot(&held.harness);
+        // What is held for the thread stays where it is as it moves to another
+        // chat, from before the turn in the chat it leaves is stopped.
+        let mut moving = None;
         if drain {
+            // Let go only once the thread has moved, below: a message released
+            // in between would run in the chat it leaves. Nothing is awaited
+            // until then.
+            moving = Some(threads::moving(node, &row.thread).await);
             // Left draining (NH-3): its process goes on in its own chat, its
             // wake turns cut off, the tool key it holds no longer the
             // thread's (its calls refused), watched until its work ends.
+            // Its turn is stopped whether or not one shows: a message its
+            // process is just being handed opens one that shows only once the
+            // stop has waited for it.
             node.engine.set_draining(&held.chat, true);
-            if node.engine.turn_running(&held.chat) && !node.engine.stop_draining_turn(&held.chat) {
+            if !node.engine.stop_draining_turn(&held.chat) && node.engine.turn_running(&held.chat) {
                 tracing::warn!(thread = %row.thread, from = %held.harness, chat = %held.chat, "a turn still running in the harness it leaves could not be stopped in place: its tool calls are refused from now");
             }
             let key = node.store().retire_tools_key(&row.thread)?;
@@ -3683,10 +3743,15 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
             None => (held.chat.clone(), 0),
         };
         if chat != held.chat {
-            node.store().set_thread_chat_at(&row.thread, &chat, rechat_seq)?;
+            // A slot taken up again: what ran in the chat it leaves is ended by
+            // now, which a release may have waited on.
+            let moving = match moving {
+                Some(moving) => moving,
+                None => threads::moving(node, &row.thread).await,
+            };
+            node.engine.set_skip_history_replay(&chat, order.slot_id.is_some());
+            moving.to(&held.chat, &chat, rechat_seq, drain)?;
             row.chat = chat;
-            node.engine.set_skip_history_replay(&row.chat, order.slot_id.is_some());
-            threads::note(node, &row.thread, threads::Note::Rechat { from: held.chat.clone(), to: row.chat.clone(), drains: drain });
         }
         if let Some((slot, _)) = &promoted {
             node.engine.set_draining(&slot.chat_id, false);
@@ -8547,6 +8612,45 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// So are those that only may run in a VM of their own, for the disk that says so is away:
+    /// one with a VM, or plainly said to be kept in, is left.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bare_helpers_are_ended_where_it_cannot_be_told_which_are() {
+        let place = crate::node::test_node::Place::new("vm-entry-away");
+        let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+        std::fs::create_dir(&disk).unwrap();
+        std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        let parent = place.thread(node.store(), "parent", None);
+        let bare = place.thread(node.store(), "bare", Some(&parent));
+        crate::node::test_node::run_up(&node, &bare).await;
+        std::fs::rename(&disk, &away).unwrap();
+        // (As one from before the node started, of which nothing is known.)
+        let _ = node.shared.vm.keep_in(bare.thread.as_str());
+        assert!(node.shared.is_vm_isolated(&bare.thread), "the premise");
+        end_bare_helpers(&node, &parent.thread).await.unwrap();
+        assert!(!node.engine.has_process(&bare.chat), "it runs on where the guest writes");
+        node.engine.shutdown().await;
+    }
+
+    /// A thread made while the disk the VMs are kept on is away was never kept in; one that
+    /// moved here may have been, before.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_made_while_the_vms_disk_is_away_is_on_the_machine() {
+        let place = crate::node::test_node::Place::new("made-away");
+        std::os::unix::fs::symlink(place.work().join("no-disk"), place.data().join("vm")).unwrap();
+        let node = place.node().await;
+        for moved in [false, true] {
+            let thread = node.new_id::<ThreadId>();
+            let order = json!({ "id": uuid::Uuid::new_v4().to_string(), "thread": thread, "title": "made", "harness": "mock", "moved": moved });
+            create(&node, serde_json::from_value(order).unwrap()).await.unwrap();
+            assert_eq!(node.shared.vm.is_kept_in(thread.as_str()), moved);
+        }
+        node.engine.shutdown().await;
+    }
+
     /// Where a thread's helpers cannot be read, its turn fails and it is not
     /// settled in its VM: the next turn ends them again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -10482,6 +10586,44 @@ mod tests {
         assert!(shared_tree.symlink_metadata().is_err() && there(&shared));
         assert!(node.store().deferred_worktree_removals().unwrap().is_empty());
         node.engine.shutdown().await;
+    }
+
+    /// A thread whose VM is on a disk that is away is archived, or removed, at the first
+    /// order, for the hub sends no other: the VM's folder goes once the disk is back.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_archived_or_removed_while_its_vms_disk_is_away() {
+        for remove in [false, true] {
+            let place = crate::node::test_node::Place::new("archived-away");
+            let (disk, away) = (place.work().join("disk"), place.work().join("away"));
+            std::fs::create_dir(&disk).unwrap();
+            std::os::unix::fs::symlink(&disk, place.data().join("vm")).unwrap();
+            let row = place.thread(&Store::open(&place.data().join("node.sqlite3")).unwrap(), "away", None);
+            place.vm_left_for(&row.thread, "vm-1");
+            let node = place.node().await;
+            let vm = &node.shared.vm;
+            assert_eq!(vm.id_for(row.thread.as_str()).as_deref(), Some("vm-1"), "the premise");
+            let own = place.data().join("threads").join(row.thread.as_str());
+            std::fs::create_dir_all(&own).unwrap();
+            std::fs::write(own.join("note"), "its own").unwrap();
+            std::fs::rename(&disk, &away).unwrap();
+
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove }).await.unwrap();
+            assert!(vm.id_for(row.thread.as_str()).is_none());
+            if remove {
+                assert!(node.store().thread(&row.thread).unwrap().is_none() && !own.exists(), "what was its own stays");
+            } else {
+                assert!(node.store().archived_at(&row.thread).unwrap().is_some() && own.join("note").exists());
+            }
+
+            vm.remove_leftovers();
+            std::fs::rename(&away, &disk).unwrap();
+            let (folder, meta) = (crate::vm::image::instances_dir(&place.data()).join("vm-1"), crate::vm::image::meta_path(&place.data(), "vm-1"));
+            assert!(folder.exists() && meta.exists(), "it went, or was taken for gone, with the disk away");
+            vm.remove_leftovers();
+            assert!(!folder.exists() && !meta.exists(), "remove: {remove}");
+            node.engine.shutdown().await;
+        }
     }
 
     /// A removed thread's worktree whose repository is gone goes, with a VM
@@ -12868,6 +13010,144 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// A message cut in its row is asked for again, and its thread reads of
+    /// the cut before that start has looked at the row, which says still that
+    /// no turn is to end: the cut says nothing, of a turn of no name too, and
+    /// is left to the start. Given, the newer turn runs and nothing is said
+    /// cut. Failed on the way, or found in the engine already, the cut is
+    /// said after all, once and never without a name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_read_before_its_messages_newer_start_looks_at_its_row_is_left_to_it() {
+        use pill_proto::wire::AskBefore;
+        let place = crate::node::test_node::Place::new("cut-read-before-row");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        let starts = &node.shared.starts_underway;
+        for own in [Some(&first), None] {
+            for listed in [false, true] {
+                for comes_to in ["given", "failed", "in the engine"] {
+                    let what = format!("{own:?}, listed: {listed}, {comes_to}");
+                    let row = place.thread(node.store(), "before-row", None);
+                    let thread = &row.thread;
+                    left_unbegun(&node, &row, &["m1"], own, listed).await;
+                    // As [`cut_unbegun`] does, its note still to be read.
+                    assert!(node.store().cut_unbegun(thread, "m1", own).unwrap(), "{what}: the premise");
+                    // As [`start`] does before anything else.
+                    let started = starts.enter(thread, "m1");
+                    let says = || (node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap());
+                    threads::ensure(&node, thread);
+                    threads::note(&node, thread, threads::Note::NeverBegan { message: "m1".into(), why: None, turn_id: own.cloned(), let_go: false, marked: vec!["m1".into()] });
+                    let owed = || starts.starts().of.get(&(thread.clone(), "m1".to_owned())).is_some_and(|start| start.owed == Some(OwedCut { turn_id: own.cloned() }));
+                    until(&format!("{what}: left to the start"), owed).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(turns_over(&node, thread), (0, false), "{what}: nothing said");
+                    assert_eq!(says(), (true, true), "{what}: the row is as the cut left it");
+                    let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                    if comes_to == "given" {
+                        let mut order = StartTurn { ask_before: Some(AskBefore::Nothing), ..asks_m1(&row, &second) };
+                        order.message.text = "/fanout 200".into();
+                        in_time(&what, start(&node, order, None)).await.unwrap();
+                        assert_eq!(started.over(false), None, "{what}: nothing is left to say");
+                        until(&format!("{what}: it runs"), || turns_over(&node, thread) == (0, true)).await;
+                        assert_eq!(merge_of().turn_id.as_ref(), Some(&second), "{what}");
+                        assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{what}");
+                        continue;
+                    }
+                    let named = if comes_to == "failed" {
+                        own.unwrap_or(&second)
+                    } else {
+                        // Looked at now, and then found in the engine.
+                        node.store().turn_asked_again(thread, "m1", Some(&second)).unwrap();
+                        &second
+                    };
+                    let left = started.over(false).expect("the cut is this start's to say");
+                    cut_owed(&node, thread, "m1".into(), left, Some(second.clone()));
+                    until(&format!("{what}: it ends"), || turns_over(&node, thread) == (1, false)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let ended = ends_said(&node, thread);
+                    assert!(ended.len() == 1 && ended[0].contains("\"how\":\"cut\"") && ended[0].contains(named.as_str()), "{what}: {ended:?}");
+                    assert_eq!(says(), (true, true), "{what}");
+                    let merge = merge_of();
+                    assert_eq!((merge.waiting.len(), merge.yet_to_begin.len(), merge.waiting_turn, merge.waiting_member), (0, 0, None, false), "{what}");
+                }
+            }
+        }
+        assert!(starts.starts().of.is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// Two messages wait, a member's `m1` among them, both cut in their rows,
+    /// and `m1` is asked for again: its thread reads of `m2`'s cut before that
+    /// start has looked at `m1`'s row. `m2`'s end leaves `m1` waiting, the
+    /// member still waiting on it, whether `m1`'s own cut is read before or
+    /// after. Given, the newer turn runs as a member's; failed on the way,
+    /// `m1`'s own cut is said after all, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_read_before_a_waiting_siblings_newer_start_looks_at_its_row_leaves_it_waiting() {
+        use pill_proto::wire::AskBefore;
+        let place = crate::node::test_node::Place::new("sibling-before-row");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        let starts = &node.shared.starts_underway;
+        for own in [Some(&first), None] {
+            for own_cut_first in [true, false] {
+                for given in [true, false] {
+                    let what = format!("{own:?}, its own cut first: {own_cut_first}, given: {given}");
+                    let row = place.thread(node.store(), "sibling-row", None);
+                    let thread = &row.thread;
+                    left_unbegun(&node, &row, &["m1", "m2"], own, true).await;
+                    // As [`cut_unbegun`] does, its notes still to be read.
+                    for message in ["m1", "m2"] {
+                        assert!(node.store().cut_unbegun(thread, message, own).unwrap(), "{what}: the premise");
+                    }
+                    let reads_cut_of = |message: &str| threads::note(&node, thread, threads::Note::NeverBegan { message: message.into(), why: None, turn_id: own.cloned(), let_go: false, marked: vec!["m1".into(), "m2".into()] });
+                    // As [`start`] does before anything else.
+                    let started = starts.enter(thread, "m1");
+                    threads::ensure(&node, thread);
+                    if own_cut_first {
+                        reads_cut_of("m1");
+                    }
+                    reads_cut_of("m2");
+                    until(&format!("{what}: the other ends"), || turns_over(&node, thread) == (1, false)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(turns_over(&node, thread), (1, false), "{what}: the other's end alone");
+                    assert_eq!((node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap()), (true, true), "{what}: the row is as the cut left it");
+                    let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                    let merge = merge_of();
+                    assert_eq!((&merge.waiting[..], merge.waiting_member), (&["m1".to_owned()][..], true), "{what}: it waits on, a member's");
+                    if given {
+                        let mut order = StartTurn { ask_before: Some(AskBefore::Nothing), ..asks_m1(&row, &second) };
+                        order.message.text = "/fanout 200".into();
+                        in_time(&what, start(&node, order, None)).await.unwrap();
+                        assert_eq!(started.over(false), None, "{what}: nothing is left to say");
+                        until(&format!("{what}: it runs"), || turns_over(&node, thread) == (1, true)).await;
+                        assert_eq!(merge_of().turn_id.as_ref(), Some(&second), "{what}");
+                        let begun: String = node.store().hold_db_for_test().query_row("SELECT frame FROM spool WHERE thread = ?1 AND frame LIKE '%\"mark\":\"started\"%' AND instr(frame, ?2)", [thread.as_str(), second.as_str()], |row| row.get(0)).unwrap();
+                        assert!(begun.contains("\"member\":true"), "{what}: {begun}");
+                        assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{what}");
+                        continue;
+                    }
+                    let left = started.over(false);
+                    assert_eq!(left.is_some(), own_cut_first, "{what}: left to it only by its own cut");
+                    match left {
+                        Some(left) => cut_owed(&node, thread, "m1".into(), left, Some(second.clone())),
+                        None => reads_cut_of("m1"),
+                    }
+                    until(&format!("{what}: it ends"), || turns_over(&node, thread) == (2, false)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let ended = ends_said(&node, thread);
+                    assert!(ended.len() == 2 && ended.iter().all(|ended| ended.contains("\"how\":\"cut\"")), "{what}: {ended:?}");
+                    let merge = merge_of();
+                    assert_eq!((merge.waiting.len(), merge.yet_to_begin.len(), merge.waiting_turn, merge.waiting_member), (0, 0, None, false), "{what}");
+                }
+            }
+        }
+        assert!(starts.starts().of.is_empty());
+        node.engine.shutdown().await;
+    }
+
     /// The engine wrote a message down and died before running it. The hub
     /// asks for it again, in a newer turn: its start finds the engine has it,
     /// and gives nothing. No run of it is coming, so what never began is cut
@@ -12957,6 +13237,13 @@ mod tests {
             }
             assert!(!answered() && starts.starts().of.is_empty(), "{gives}");
         }
+        // One gave it, and a cut is left to the other after that: its run is
+        // on its way all the same.
+        let [gives, other] = [starts.enter(thread, "m1"), starts.enter(thread, "m1")];
+        assert_eq!(gives.over(true), None);
+        assert!(starts.comes_after(thread, "m1", Some(&first), || true));
+        assert_eq!(other.over(false), None);
+        assert!(starts.starts().of.is_empty());
         let gives_nothing = starts.enter(thread, "m1");
         cut_unbegun(&node, thread, &row.chat, unbegun_of(&node, thread));
         assert_eq!(gives_nothing.over(false), Some(OwedCut { turn_id: Some(first.clone()) }));
@@ -13392,6 +13679,20 @@ mod tests {
         assert_eq!(result.stage, order.stage);
         assert!(result.cancelled);
         assert!(result.error.as_deref().is_some_and(|e| e.contains("stopping")));
+    }
+
+    /// An integration's order sent to a stopping node is answered at once,
+    /// as one that never ran, whatever the node stops for.
+    #[test]
+    fn an_integration_order_while_stopping_is_refused_as_never_run() {
+        use pill_proto::integrations_exec::{refused_after_start, refused_for_restart, IntegrationOp, IntegrationOrder, IntegrationResult};
+        for why in ["the node is restarting on version 0.1.1-redpill.28", "version 0.2.0 did not reach the hub: back to 0.1.0", "told by a signal", "the node was stopped", ""] {
+            let order = IntegrationOrder { id: "integration-1".into(), op: IntegrationOp::HostCheck { host_proof: None } };
+            let Some(NodeFrame::IntegrationAnswer(answer)) = refusal_while_closing(&HubFrame::Integration(order), why, None) else { panic!("answered: {why}") };
+            assert_eq!(answer.id, "integration-1");
+            let IntegrationResult::Refused { reason } = answer.result else { panic!("refused: {why}") };
+            assert!(!refused_after_start(&reason) && refused_for_restart(&reason) && reason.contains(why), "{reason}");
+        }
     }
 
     /// Any other frame is left for the hub to send again once the node is back.

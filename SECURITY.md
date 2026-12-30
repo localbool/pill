@@ -377,8 +377,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   provider. The app frames that browser's live view from `https://live.browser-use.com`: watch-only
   whenever the thread's preview of it is showing, with no press needed, and yours to drive once you
   press **Take over** in the enlarged view. **Open live view** opens it in a new tab. The app frames
-  that one Browser Use origin alone, never a wildcard; in a browser and the desktop app its content
-  policy (`frame-src`) holds it to that too. Your screen loads the viewer itself: the hub passes on
+  that one Browser Use origin alone, never a wildcard; in a browser, the desktop app and the iPhone,
+  iPad and Android apps its content policy (`frame-src`) holds it to that too. Your screen loads the viewer itself: the hub passes on
   its address and never connects to `live.browser-use.com`. Agent Browser does not say its browser's
   live view, so after a command that drives a Browser Use cloud browser whose live view Pill does
   not have yet (and now and then as a page is opened, in case that browser was replaced), the node
@@ -505,7 +505,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   of the cloud model you chose (over 15 MB, turned down by it as too long, or not answered in time),
   which is made WAV to be sent in parts. The same background download replaces the hub's own copy
   when a newer Pill pins a newer build (the old copy is used until the new one is in place, and
-  kept if it fails). Its `.tar.gz` (Linux) or `.zip` (macOS) is
+  kept if it fails). The hub also downloads that build, whether or not dictation is set up and even
+  when the machine has an `ffmpeg` of its own (one before 7.1 cannot read an iPhone's photo whole),
+  for a HEIC or HEIF picture that nothing on its machine can make a JPEG preview of: when you upload
+  one, when a channel's message brings one, when you choose to see one held from an unknown sender,
+  and when one kept without a preview is looked at. The picture itself is converted on the hub's
+  machine and sent nowhere for it. The build's `.tar.gz` (Linux) or `.zip` (macOS) is
   pinned by SHA-256 and size and checked before it is opened; only those two plain files are
   taken out of it, never a link, and kept under the hub's folder. A WAV recording never fetches
   it. Cloud dictation sends audio to the service you pick (OpenRouter, OpenAI, Groq, Fireworks or
@@ -618,8 +623,9 @@ dials nothing you did not ask for.
 - **Before the hub knows who is there.** A connection that hasn't shown a paired device's token, or a
   paired machine's key, takes one of a bounded number of places, counted by address, before anything is
   spent on it. With none free, the one that has been there longest without saying who it is gives its place
-  up, so nobody who only holds connections open keeps you out. It has a few seconds to say who it is, and
-  is read no further than a hello (64 KiB for a machine). Made-up pairing links, join tokens and secret form
+  up, so nobody who only holds connections open keeps you out. It has a few seconds to say who it is (less
+  if its address holds more places than a newcomer's, so a few addresses that dial again and again don't
+  keep you out either), and is read no further than a hello (64 KiB for a machine). Made-up pairing links, join tokens and secret form
   links are counted and told to wait past a bound; one that is good is never kept out by them.
 - **Files over plain HTTP, by ticket.** A screen that reaches the hub on this machine or over your
   tailnet reads a file's raw bytes at `/files/stream/<ticket>` (with byte ranges, so videos seek and
@@ -762,13 +768,37 @@ What this does not do: a thread on your machine itself runs as your user, so the
 Pill's tools do, not what a shell there can. Use an Isolated VM or a cloud sandbox for work you
 don't trust with your machines.
 
+## Web pages a View opens
+
+A View runs in a sandboxed frame with no network, so it cannot send what it reads anywhere. Opening a web page
+is a way round that, as an address carries whatever the View puts in it. On a hub that offers it
+(`view_open_links`, off unless the hub is told to), a View may ask Pill to open one, held to this:
+
+- **Your press.** One page for each press or key inside the View itself, never on its own, never for a key held down,
+  and never for a press on Pill's own bars or sheets. A View cannot make a press, or make one count twice.
+- **`https` alone**, with no name or password in the address, 2,000 characters at most.
+- **Never Pill's own addresses.** `pill.link` and every name under it, the address this page is at, and each address or
+  relay this device knows its hub by are refused, as such a page may pair a device or act as it opens.
+- **You are asked first.** `Open <site>?`, with the whole address and the site as it is really spelled (`xn--…` for one
+  in another script). The answers wait until nothing has been pressed for half a second, so a run of quick taps a View
+  asked for never lands on them. `Open` is for once.
+- **`Always from this view`** is kept on that device, for you, that View and that site, where no View can read or write
+  it. It lasts only while the same author publishes the View: a version by anyone else, a thread or a person, and you are
+  asked again. **About this view** lists each site, with **Remove**, and signing the device out forgets them all. It is not
+  offered for an IP address or `localhost`, for an author the hub does not know, or for an earlier version you look at. Nor
+  is it in Safari, on an iPhone or on an iPad, where a browser opens a page only from a press on Pill itself: there you are
+  asked each time.
+
+It opens in your own browser, with no link back to Pill (`noopener`, `noreferrer`). Pill itself sends nothing.
+
 ## Other sites inside the desktop app
 
 The desktop app shows the hub's page in the system's own web view. A few sites are framed inside that
 page (a cloud browser's or a simulator's live view, a Google document: see above), and what they run
 there is not Pill's. What holds them:
 
-- **Which sites.** The hub's content policy (`frame-src`) names them, and no other is loaded. Each frame
+- **Which sites.** The hub's content policy (`frame-src`) names them, and no other is loaded. The page
+  says the same list itself, which is what holds it in the iPhone, iPad and Android apps. Each frame
   is sandboxed and cannot move Pill's own window. On macOS and Linux the app also refuses a frame any
   plain `http` address but the hub's own, so a framed site cannot use its frame to reach what else
   answers plain `http` on your computer or your network. `https` is not refused this way. `frame-src`
@@ -1474,7 +1504,8 @@ these from a caller that shows the local key alone, and takes them only from a s
     may reach, your policy for the item and your approvals. Two of them ask for no grant: the code of a sign-in
     key you kept by hand and set no policy for, and a link for you to type a secret into;
   - the Vault password, and what it unlocks (`vault.password_enable`, `vault.password_change`,
-    `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`).
+    `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`,
+    `vault.replace_secret_for_ask`).
     Knowing the password is not enough, and saying no to an unlock is held too;
   - a password manager's sync (`vault.source_probe`, `vault.source_add`, `vault.source_update`,
     `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`);
@@ -1754,6 +1785,13 @@ the vault's secret key, and keeps the value in memory as an unlock:
   hub restarts. A job that waited is checked again before it is given anything, and never runs if its
   unlock is gone. For a job in a sandbox, that check comes before its folder is sent there: a yes you
   take back during the upload can still be used, once, by that job.
+
+Replacing a locked login that an agent asked for takes the password too, typed in the ask itself. The
+hub checks it as any other try and opens that one login only to keep what the ask never shows you: its
+label, the addresses it has already, its notes and its one-time code key, and its username where you
+leave that blank. It then seals the new one and wipes the vault's secret key. No unlock is made: the
+Vault stays locked, and the thread is told only the name the login is kept under. A login that the
+asking work may not reach is refused before the password is tried.
 
 Unlocking **Settings → Vault** is separate. It lets that one screen show and change items until 15
 minutes pass unused, and never unlocks anything for a thread.

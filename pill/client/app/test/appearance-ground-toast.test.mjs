@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SRC, load } from "./appearance-lib.mjs";
+import { SRC, load, random, randomHex } from "./appearance-lib.mjs";
 
 const attrs = new Map();
 const root = {
@@ -29,7 +29,7 @@ Object.assign(globalThis, {
 globalThis.window = { matchMedia, document: globalThis.document, addEventListener() {} };
 
 const { PALETTES, PILL, paletteOfCustom } = await load("appearance/palettes.ts");
-const { contrast, luminance, mix } = await load("appearance/color.ts");
+const { contrast, luminance, mix, toneOf: groundToneOf } = await load("appearance/color.ts");
 const { lookOf, paletteVars, sheetCss } = await load("appearance/sheet.ts");
 const { groundTone } = await load("appearance/groundTone.ts");
 const S = await load("appearance/store.ts");
@@ -120,6 +120,10 @@ test("a ground's tone is the mode's while the mode's own drawing has 3:1 on it, 
     const grey = `#${v.toString(16).padStart(2, "0").repeat(3)}`;
     for (const mode of ["ink", "paper"]) assert.ok(contrast(INK[groundTone(mode, grey)], grey) >= 3, `the wordmark on ${grey} in ${mode}`);
   }
+  // The page's own colors go by the same measure: no grey, and no other ground, is dark to one and light to the other.
+  const rnd = random(20261231);
+  const grounds = [...Array.from({ length: 256 }, (_, v) => `#${v.toString(16).padStart(2, "0").repeat(3)}`), ...Array.from({ length: 4000 }, () => randomHex(rnd))];
+  for (const g of grounds) for (const [mode, shade] of [["ink", "dark"], ["paper", "light"]]) assert.equal(groundTone(mode, g), groundToneOf(g, shade) === "dark" ? "ink" : "paper", `${g} in ${mode}`);
   for (const p of PALETTES) assert.deepEqual([groundTone("ink", p.dark.ground), groundTone("paper", p.light.ground)], ["ink", "paper"], `${p.id}: a preset's ground is its mode's`);
 });
 

@@ -11,7 +11,8 @@
 .pri-mv{grid-area:mv}
 .pri-said{min-height:40px;margin:12px 4px 0;font:var(--t-ui);color:var(--text);text-wrap:pretty}
 @container (max-width:400px){
-  .pri-demo{--rh:72px}
+  /* On the list, not `.pri-demo`: that is the container asked, and a container's own query never styles it. */
+  .pri-st{--rh:72px}
   .pri-st>li[data-id]{grid-template-columns:24px minmax(0,1fr) auto;grid-template-areas:"n t mv" "n c mv" "n s mv"}
   .pri-t{white-space:normal;text-wrap:balance}
 }

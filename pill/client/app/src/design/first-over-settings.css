@@ -1,0 +1,85 @@
+/* What the first screen has of Settings' sheets, over all three of them: see first-under-settings.css. */
+
+/* A key shows as discs while it is not being typed (LText, key). */
+.us-secret:not(:focus):not(:placeholder-shown) {
+  -webkit-text-security: disc;
+}
+
+/* ---- the list of Settings' areas: a row of it */
+.us-side-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--u-row);
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--u-r-pill);
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
+  cursor: pointer;
+}
+.us-side-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.us-side-row[aria-current="page"] {
+  background: var(--u-step);
+}
+.us-side-row:focus-visible {
+  outline: 2px solid var(--u-text);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .us-side-row:hover:not([aria-current="page"]) {
+    background: var(--u-hover);
+  }
+}
+/* Windows' High Contrast drops the tone the page shown stands on: there it is the system's selection. */
+@media (forced-colors: active) {
+  .us-side-row[aria-current="page"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .us-side-row[aria-current="page"] .us-side-n {
+    color: HighlightText;
+  }
+}
+
+/* ---- a kit field under a finger, in a page or a sheet: 36 painted in the 44 that takes the tap, as the older pills
+   beside it are (`.fld`, settings2.css, which says why) */
+@media (pointer:coarse){
+  :is(.us-page,.u-sheet,.pjp,.rlp) input.u-input:not(.us-step-n,.np-name,.lnnum>.u-input){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
+html[data-u-at="phone"] :is(.us-page,.u-sheet,.pjp,.rlp) input.u-input:not(.us-step-n,.np-name,.lnnum>.u-input){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+
+/* The feet of a sheet and of a Settings confirm, drawn in the top layer outside the page: under a finger their buttons
+   paint 36 inside the 44 box that takes the tap, as the page's own buttons and the sheet's fields above them do
+   (#26945, Hive's ruling); on the phone, where they span the foot, 40, as the page's own full-width buttons do
+   (#19458, Hive's ruling; the phone's rule is heavier and comes after). */
+@media (pointer:coarse){
+  :root :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px/22px;background-clip:padding-box}
+}
+html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn){box-sizing:border-box;height:44px;min-height:44px;border-block:2px solid transparent;border-radius:20px/22px;background-clip:padding-box}
+
+/* ---------- Status: an item that is wrong carries a Fix (a wrench) just before its state. Its row has three tracks of
+   its own (health.css): the Fix the second, the state the last, so a wrong row's state ends where a well one's does ---------- */
+.scr .hp .hl.hfl>.hfx{grid-column:2;justify-self:end;width:28px;height:28px}
+.hl>.hfx{display:grid;place-items:center;color:var(--text-2)}
+.hl>.hfx:hover{color:var(--text)}
+.hl>.hfx>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
+.scr .hp.pksh .hl.hfl>.hfx,.scr.phn .hp .hl.hfl>.hfx{width:44px;height:44px}
+/* A finger on a tablet (or any touch screen past the phone layout) gets the phone's 44px Fix too; a mouse keeps 28px. */
+@media (pointer:coarse){
+  .scr .hp .hl.hfl>.hfx{width:44px;height:44px}
+}
+
+/* ---- a plugin's checks, and pairing a device: their words are said on the first screen too, for other things */
+.apv{display:grid;gap:10px;min-width:0}
+:is(.apv,.apf,.bwz) code{padding:0 3px;border-radius:4px;background:var(--panel);color:var(--text);font:var(--t-code);overflow-wrap:anywhere}
+.plc .pair{display:grid;gap:10px}
+.plc .pair>.pairs{margin:-2px 0 0;min-width:0}

@@ -1,5 +1,5 @@
 /* Slice F2: what a reply can draw (charts, tables, views, commands to run),
-   the terminal, references and comments on a message, Review, Read aloud.
+   references and comments on a message, Review, Read aloud.
    Dark is the default; [data-mode=paper] is Light. Built on the app's tokens
    (--text, --text-2, --panel, --control, --line, --ground). Monochrome: no orange outside the logo. */
 
@@ -327,7 +327,6 @@
 /* ------------------------------------------------------------ output of a command */
 .jo{display:grid;min-width:0;background:var(--ground)}
 .jop{margin:0;max-height:min(360px,50vh);overflow:auto;overflow-anchor:none;padding:10px 12px;font:400 12.5px/19px var(--pd-mono);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4}
-.jo.cpt .jop{max-height:220px}
 .jop:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .jop .er{--w:var(--fault)}
 .jos{display:flex;align-items:center;gap:8px;min-height:36px;padding:4px 8px 4px 12px;border-top:1px solid var(--line);font:500 12px/18px var(--pd-sans);color:var(--text-2)}
@@ -357,36 +356,15 @@
 :root:not([data-mode=paper]) .jop .b0,:root[data-mode=paper] .jop :is(.b7,.b15){background:var(--panel)}
 .jop .bo{font-weight:700}.jop .it{font-style:italic}.jop .ul{text-decoration:underline}
 
-/* ------------------------------------------------------------ the terminal drawer */
-.term{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;max-height:min(44vh,420px);min-height:160px;margin:0 12px 8px;border:1px solid var(--line);border-radius:12px;background:var(--ground);overflow:hidden}
-.trh{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 12px;border-bottom:1px solid var(--line);color:var(--text-2)}
-.trt{flex:1;font:var(--t-name,600 13px/20px var(--pd-sans));color:var(--text)}
-.tra{display:flex;align-items:center;gap:4px}
-.trb{overflow:auto;min-height:0}
-.trj+.trj{border-top:1px solid var(--line)}
-.trc{display:flex;gap:8px;margin:0;padding:8px 12px 0;font:500 12.5px/19px var(--pd-mono);color:var(--text)}
-/* the prompt is a mark, as the line's own is (.trp): seen, never read out or copied with the command */
-.trc>span{color:var(--text-2);-webkit-user-select:none;user-select:none}
-.trj .jo{background:transparent}
-.trj .jos{border-top:0}
-.tri{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 12px;border-top:1px solid var(--line)}
-.tri input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);font:500 13px/20px var(--pd-mono);outline:none}
-.tri:focus-within{outline:2px solid var(--text);outline-offset:-2px}
-.trp{font:600 13px/20px var(--pd-mono);color:var(--text-2)}
-.trwy{margin:0;padding:0 12px 8px}
-/* A finger: an output's foot, the drawer's head and its command line are each the 44px their buttons take, and what is
-   painted stays 32, as on a code block's head (.cbhd). An icon's disc is held by padding, never a clear border, which
-   High Contrast would draw; a word's pill by the clear edge forms.css leaves clear there. The field is as tall as its
-   line. The command sheet's foot, whose reason wraps, keeps its own room above and below (thread-unified.css). */
+/* A finger: an output's foot is the 44px its buttons take, and what is painted stays 32, as on a code block's head
+   (.cbhd). An icon's disc is held by padding, never a clear border, which High Contrast would draw; a word's pill by the
+   clear edge forms.css leaves clear there. The command sheet's foot, whose reason wraps, keeps its own room above and
+   below (thread-unified.css). */
 @media (pointer:coarse){
-  .jo.cpt>.jos,.trh,.tri{min-height:44px;padding-block:0}
-  .trh,.tri{padding-inline-end:0}
   .jos{padding-inline-end:2px}
-  :is(.jos>.joa,.trh>.tra,.term>.tri)>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
-  :is(.jos>.joa,.trh>.tra)>.btn{height:44px;border-block:6px solid transparent;border-radius:16px/22px;background-clip:padding-box}
-  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 8px in */
+  .jos>.joa>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
+  /* nothing printed yet, so no Copy after it: Stop is painted where Copy's disc ends, 10px in */
   .jos>.joa>.btn:last-child{margin-inline-end:6px}
-  .tri>input{align-self:stretch}
 }
 
 /* ------------------------------------------------------------ references and comments on a message */
@@ -508,7 +486,6 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
   .vtbl .vts{margin:0 -12px;padding:0 12px}
   .vdn{grid-template-columns:minmax(0,1fr)}
   .vdn svg{max-width:180px;margin:0 auto}
-  .term{margin:0 8px 8px;max-height:52vh}
   .rvb{padding:8px}
   .rvh .btn{padding-inline:10px}
   .acw{max-width:16ch}
@@ -560,7 +537,7 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
    the thread's foot it has a taller one behind it (thread-unified.css). It reaches 4px past the rail, as a turn's icons
    do; on the phone, the screen's width past the Desk's inset. */
 @media (forced-colors:none){
-  .th:not(.home-th,.fresh)>.desk:not(.term~*)>.desk-band.over[data-says]::before{content:"";position:absolute;inset-inline:-4px;bottom:100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none;animation:desk-dn-in var(--u-fast) linear}
+  .th:not(.home-th,.fresh)>.desk>.desk-band.over[data-says]::before{content:"";position:absolute;inset-inline:-4px;bottom:100%;height:28px;background:linear-gradient(to top,var(--u-ground),transparent);pointer-events:none;animation:desk-dn-in var(--u-fast) linear}
   .bd .app.r27.phn>.th>.desk>.desk-band.over::before{inset-inline:calc(-1 * var(--phx))}
 }
 /* The Desk as high as a hovered turn (message-actions.css) and after it, wherever Jump to latest is offered: a hovered

@@ -155,6 +155,54 @@ impl<'a> AgentBrowserCall<'a> {
         (call, said)
     }
 
+    /// Whether `argv` is sure to start neither a browser nor its service, nor
+    /// to ask one that runs: help, its version, or the `skills` it prints from
+    /// files. Its `main` ends each before it looks for a service
+    /// (`cli/src/main.rs`, v0.45.0).
+    ///
+    /// Read more strictly than [`Self::read`] does, as what is let by here
+    /// needs no browser held for it: every word is one known to be harmless
+    /// where it is, and anything else says no. That is any flag but `--json`
+    /// and those asked for here, in any other form or case too, a lone `--`,
+    /// and `batch` whatever it runs: it hands even `skills` to its service.
+    /// Not `session list`, `auth list` or `state list` either: they answer of
+    /// the folders, or by the service, of the browser held.
+    pub fn opens_no_browser(argv: &[String]) -> bool {
+        // `--json` goes anywhere before a `--`, with its value if it has one.
+        let mut words = Vec::new();
+        let mut said = argv.iter().map(String::as_str).peekable();
+        while let Some(word) = said.next() {
+            if word == "--json" {
+                said.next_if(|next| matches!(*next, "true" | "false"));
+            } else {
+                words.push(word);
+            }
+        }
+        let (flags, plain): (Vec<&str>, Vec<&str>) = words.iter().copied().partition(|word| word.starts_with('-'));
+        if !flags.is_empty() && flags.iter().all(|flag| matches!(*flag, "--help" | "-h" | "--version" | "-V")) {
+            return plain.first().is_none_or(|command| *command != "batch" && COMMANDS.contains(command));
+        }
+        match words.as_slice() {
+            ["skills"] | ["skills", "list"] => true,
+            ["skills", "path", rest @ ..] => flags.is_empty() && rest.len() <= 1,
+            ["skills", "get", rest @ ..] => {
+                let mut rest = rest.iter();
+                while let Some(word) = rest.next() {
+                    let known = match *word {
+                        "--full" | "--all" => true,
+                        "--ref" => rest.next().is_some_and(|name| !name.starts_with('-')),
+                        word => !word.starts_with('-'),
+                    };
+                    if !known {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The words that ask the same session's daemon for its browser's own
     /// address (`get cdp-url`), which never launches one; its CLI prints
     /// that address alone. None where it may be another session's.
@@ -332,6 +380,97 @@ mod tests {
         }
         let other = IntegrationRunSpec { integration_id: "example".into(), ..run(&["batch", "connect 9222"]) };
         assert_eq!(blocked_in_batch(&other, Some(b"x")), None, "Agent Browser's alone");
+    }
+
+    /// Each was run at v0.45.0 under `strace`: the first started no process and
+    /// opened no socket. Of the rest, those its CLI takes started its service
+    /// or answer of one, and the others are not known.
+    #[test]
+    fn only_what_is_sure_to_open_no_browser_is_said_to() {
+        let opens_none = |argv: &[&str]| AgentBrowserCall::opens_no_browser(&argv.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        for line in [
+            "skills",
+            "skills list",
+            "skills get core",
+            "skills get core --full",
+            "skills get --all --json",
+            "skills get core --ref commands",
+            "skills path core",
+            "--json skills get core",
+            "--json true skills list",
+            "skills --json false get core",
+            "--help",
+            "-h --json",
+            "--version",
+            "-V",
+            "open --help",
+            "--help open",
+            "open https://example.com -h",
+            "skills get --help",
+        ] {
+            assert!(opens_none(&line.split(' ').collect::<Vec<_>>()), "{line}");
+        }
+        for line in [
+            // A browser's, or its service's.
+            "open https://example.com",
+            "get url",
+            "snapshot",
+            "read https://example.com",
+            "close",
+            "session list",
+            "auth list",
+            "state list",
+            "doctor",
+            "install",
+            "connect 9222",
+            "mcp",
+            // `batch`, whatever is in it.
+            "batch",
+            "batch skills",
+            "batch --help",
+            "--version batch",
+            "--json batch --version",
+            // Not known.
+            "nothing",
+            "nothing --help",
+            "SKILLS get core",
+            "skills install x",
+            "skills list more",
+            "skills get core --other",
+            "skills get core --ref",
+            "skills get core --ref --full",
+            "skills get core --ref=commands",
+            "skills path a b",
+            "skills path --full",
+            // Not a command's help: a flag's value, or past a `--`.
+            "open x --user-agent --help",
+            "--session --version open x",
+            "open -- --help",
+            "-- skills get core",
+            "skills get -- core",
+            "skills -- --version",
+            // Any other flag, before its command or after, in any form.
+            "--session a skills get core",
+            "--profile Default skills get core",
+            "--cdp 9222 --version",
+            "--executable-path /tmp/x skills",
+            "--config a.json --help",
+            "-p browser-use skills get core",
+            "skills get core --auto-connect",
+            "--restore skills open x",
+            "--headed false skills",
+            "--debug skills",
+            "--json=true skills",
+            "--HELP",
+            "--help=open",
+            "true skills get core",
+        ] {
+            assert!(!opens_none(&line.split(' ').collect::<Vec<_>>()), "{line}");
+        }
+        assert!(!opens_none(&[]), "nothing said");
+        for argv in [&[""][..], &["", "--help"], &["skills get core"], &["open x", "--help"], &["open", "--help x"], &["batch", "skills get core"], &["skills", ""], &[" skills"]] {
+            assert!(!opens_none(argv), "{argv:?}");
+        }
     }
 
     #[test]

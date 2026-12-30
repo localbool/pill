@@ -13,6 +13,8 @@ import { Ic, str } from "../ui";
 import { Toggle as KitToggle } from "../kit/Field";
 import { FormRow, TextIn, uid } from "./Form";
 import { codeRuns } from "./sessionFormat";
+import { plainName, shownLine, shownName } from "./shownText";
+export { shownLine, shownName };
 import { OutLink, safeHref, siteName } from "./DetailParts";
 import { BadgeLine, capabilityChips } from "./sandboxBadges";
 import type { BadgeWords } from "./sandboxBadges";
@@ -77,13 +79,13 @@ const foundOf = (a: Row): Found[] =>
   ((a.plugins as Row[] | undefined) ?? [])
     .map((p) => ({
       id: str(p.id),
-      name: shownName(str(p.name) || str(p.id)),
+      name: shownName(str(p.name)) || shownName(str(p.id)),
       version: shownName(str(p.version)),
       path: str(p.path),
       taken: p.attached === true || p.installed === true,
       // Where it is set up outside pill.dev, as its manifest says (`plugins.available[].setup_url`, `setup_note`).
       setupUrl: safeHref(p.setup_url),
-      setupNote: str(p.setup_note),
+      setupNote: shownLine(str(p.setup_note)),
       // What its sandboxes may be (`plugins.available[].resources`, from its manifest): `GPUs`, `macOS`.
       badges: p.kind === "sandbox" ? capabilityChips(p.resources) : [],
     }))
@@ -101,41 +103,24 @@ const validationOf = (a: Row): Validation => ({
 });
 
 /**
- * Whether what was checked can be attached: every check passed, or only a sandbox plugin's own name failed and another
- * is typed (the hub checks that one as it attaches).
+ * Whether what was checked can be attached: every check passed, or only the plugin's own name failed and another is
+ * typed (the hub checks that one as it attaches).
  */
-export function attachable(kind: "sandbox" | "channel", v: Pick<Validation, "ok" | "checks"> | null, name: string): boolean {
+export function attachable(v: Pick<Validation, "ok" | "checks"> | null, name: string): boolean {
   if (!v) return false;
   if (v.ok) return true;
   const failed = v.checks.filter((c) => !c.ok);
-  return kind === "sandbox" && !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
+  return !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
 }
-
-// What no provider's name may hold, and what shows on its own in one, as the hub's `check_sandbox_provider_name` has
-// them: a joiner or a variation selector (`\p{VS}`) shapes an emoji or a word, and is no name alone.
-const NAME_REFUSED = /[\p{Cc}\u2028\u2029\uFFF9-\uFFFB]|(?![\u200C\u200D\p{VS}])\p{Default_Ignorable_Code_Point}/u;
-const NAME_SHOWS = /[^\s\u2800\u200C\u200D\p{VS}]/u;
 
 /**
  * The checked plugin's own name, where it can stand as the Name field's placeholder: "" for one the hub's check failed,
- * or that would turn the field's text around, hide some of it or show nothing (a channel plugin's is not checked).
+ * or that would turn the field's text around, hide some of it or show nothing (an older hub checks no channel plugin's).
  */
 export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
   const name = v?.name.trim() ?? "";
   if (v?.checks.some((c) => !c.ok && c.name === "name")) return "";
-  return NAME_SHOWS.test(name) && !NAME_REFUSED.test(name) ? name : "";
-}
-
-/**
- * A plugin's own name (or version) as it is said in the list and once attached: what no name may hold is written out
- * (`\u{202e}`), so none turns the text around, hides or breaks a line, as the hub's checks say it (`shown_name`). Of one
- * that shows nothing, everything but its spaces is. Any other name is as it was.
- */
-export function shownName(name: string): string {
-  // Not `trim`: it takes U+FEFF off too, which the hub writes out.
-  const all = Array.from(name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
-  const blank = !all.some((c) => NAME_SHOWS.test(c) && !NAME_REFUSED.test(c));
-  return all.map((c) => (c !== " " && (blank || NAME_REFUSED.test(c)) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c)).join("");
+  return plainName(name) ? name : "";
 }
 
 /** The checks as rows: passed or failed, what it is, and what the hub saw. */
@@ -192,7 +177,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
   const other = () => found() !== null && (!found()!.length || picked() === "");
   const at = () => path().trim();
   const current = () => (checked()?.path === at() ? checked()!.v : null);
-  const ready = () => attachable(props.kind, current(), name());
+  const ready = () => attachable(current(), name());
   let n = 0;
   const validate = async () => {
     if (!at() || checking()) return;

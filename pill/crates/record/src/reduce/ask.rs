@@ -1288,7 +1288,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         text.push_str(&format!("\n  - part `{}`{required}: {}", part.id, part_said(part)));
     }
     // One that makes a one-time secret (a pairing link, a join token, a
-    // move of the hub) is never the assistant's to answer
+    // move of the hub) or moves a wall is never the assistant's to answer
     // (`assistant_may_answer`): it is told so up front, never invited to
     // answer it, so it lets the owner know instead of trying.
     let setting = |is: fn(&Command) -> bool| ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } if is(command)));
@@ -1316,6 +1316,9 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
+    // A wall's change is his alone too (`moves_wall`), but one raised to it
+    // as Hive (its helper's question) it answers as Hive.
+    let walls = ask.for_hive.is_none() && setting(moves_wall);
     // An outward draft goes out, a pre-flight's action goes ahead, a secret
     // is lent and a card is saved on file on the owner's own yes alone
     // (`answer_part`). A secret to paste and a vault item to unlock are his
@@ -1331,7 +1334,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             "\n  It is in the owner's Inbox, and was not sent to any channel. It approves a card's public link, so only the owner can answer it: it is not yours to answer (never `ask_answer`). To reach the owner on a channel, call `secret_intake_link` (`mode: \"card_approve\"`, `ask: \"{}\"`) and write the placeholder it answers with alone on its own line in a `channel_send` to them (`to: member`): the one-use link takes its place on the way, an encrypted page where they answer it and may set the card's password. You are never given the link. Never ask for a password in chat.",
             ask.id
         ));
-    } else if mints || skills_mcp || setup || installs || members_own || alone {
+    } else if mints || skills_mcp || setup || installs || members_own || walls || alone {
         let why = if mints {
             "It creates a one-time secret link or token"
         } else if skills_mcp {
@@ -1342,6 +1345,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
             "It installs or stops software on a machine"
         } else if members_own {
             "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner or who may share public pill.link cards, or deletes a View for good"
+        } else if walls {
+            "It changes a wall between the owner's work"
         } else {
             "It is the owner's own to approve"
         };
@@ -1717,8 +1722,8 @@ pub const SECRET_ON_CHANNEL: &str = "a `secret` part is never asked from a messa
 /// (Track 3). Never from a messaging channel's conversation (the owner's
 /// assistant thread, a contact's, a thread a channel opened), but by the
 /// member himself. A `scope` of `workspace` never from behind a sealed
-/// compartment's walls ([`ask_is_sealed`]: its project's, its item's, its
-/// asking thread's, or a wall that cannot be known), so those walls stay
+/// compartment's walls ([`ask_is_sealed`]: its project's, its item's, those
+/// of a thread it names, or a wall that cannot be known), so those walls stay
 /// whole; `project` only for an ask of a project.
 fn secret_parts_allowed<'a>(ctx: &Ctx, ask: &Ask, specs: impl IntoIterator<Item = &'a PartSpec>) -> R<()> {
     let scopes: Vec<Option<SecretAskScope>> = specs
@@ -1767,22 +1772,37 @@ fn secret_parts_allowed<'a>(ctx: &Ctx, ask: &Ask, specs: impl IntoIterator<Item 
 
 /// Whether an ask is behind a sealed wall: its project's, its item's,
 /// each merged draft's item's and each item a draft of it closes once sent
-/// (`Draft.then`, `setting::ask_items`), or any side of its asking
-/// thread's work, or of a merged draft's thread's (`reach::reaching`).
+/// (`Draft.then`, `setting::ask_items`), or any side of the work of its
+/// asking thread, of the thread that raised it, of a merged draft's or of
+/// one that owes such an item (`reach::reaching`; one removed only where it
+/// went since the ask was raised, `setting::owner_since_removed`).
 /// Fails closed: a side sealed in no known compartment (a parent missing or
 /// past `ROOT_DEPTH`) is sealed, and so is a thread named whose row (removed
 /// or not) is not there at all, as which wall it was on cannot be known.
 fn ask_is_sealed(ctx: &Ctx, ask: &Ask) -> R<bool> {
     let mut projects: Vec<ProjectId> = ask.project.clone().into_iter().collect();
+    let mut owners = Vec::new();
     for item in super::setting::ask_items(ask) {
-        projects.extend(ctx.get::<Item>(item.as_str())?.and_then(|i| i.project));
+        let Some(item) = ctx.get::<Item>(item.as_str())? else { continue };
+        if let Some(owner) = &item.thread {
+            owners.extend(match ctx.get::<Thread>(owner.as_str())? {
+                None => super::setting::owner_since_removed(ctx, ask, &item)?,
+                there => there,
+            });
+        }
+        projects.extend(item.project);
+    }
+    for owner in &owners {
+        if super::reach::reaching(ctx, owner)?.sealed() {
+            return Ok(true);
+        }
     }
     for project in &projects {
         if super::reach::of_work(ctx, Some(project))?.sealed() {
             return Ok(true);
         }
     }
-    for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
+    for thread in ask.thread.iter().chain(ask.raised.by.thread()).chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
         match super::registry::any_thread(ctx.conn, thread.as_str())? {
             Some(row) if !super::reach::reaching(ctx, &row)?.sealed() => {}
             _ => return Ok(true),
@@ -2812,12 +2832,25 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
     // thread's project as none), out of its project and its pause's hold.
     // One on a project's item would be placed there, but be an open ask of
     // a removed thread, which removing the thread withdraws
-    // (`run::remove_alone`).
+    // (`run::remove_alone`). So does one naming an item whose owner was
+    // removed since the ask was raised, which `merge_target` never merges
+    // either: that owner's wall holds this ask, but not one raised now
+    // (`setting::owner_since_removed`).
     let mut gone = Vec::new();
+    let mut owner_gone = Vec::new();
     for merged in &ask.merged {
         if let Some(thread) = &merged.thread {
             if !ctx.exists(RowKind::Thread, thread.as_str())? {
                 gone.push(merged.part.clone());
+                continue;
+            }
+        }
+        let closes = ask.parts.iter().find(|p| p.id == merged.part).and_then(|p| super::setting::draft_then(&p.spec));
+        for item in merged.item.iter().chain(closes) {
+            let Some(item) = ctx.get::<Item>(item.as_str())? else { continue };
+            if super::setting::owner_since_removed(ctx, &ask, &item)?.is_some() {
+                owner_gone.push(merged.part.clone());
+                break;
             }
         }
     }
@@ -2833,18 +2866,25 @@ pub(crate) fn split(ctx: &mut Ctx, a: &AskSplit) -> R<Output> {
             Some(_) if gone.contains(part) => {
                 return conflict(format!("`{part}`'s thread is gone: it stays in this ask"))
             }
+            Some(_) if owner_gone.contains(part) => {
+                return conflict(format!("the thread that owed `{part}`'s item is gone: it stays in this ask"))
+            }
             Some(one) => vec![one.clone()],
             None => return invalid(format!("`{part}` is not a merged draft of this ask")),
         },
-        // The rest: every draft but the first whose thread is still there.
+        // The rest: every draft but the first whose threads are still there.
         None => {
             let rest: Vec<MergedDraft> = ask.merged[1..]
                 .iter()
-                .filter(|m| !gone.contains(&m.part))
+                .filter(|m| !gone.contains(&m.part) && !owner_gone.contains(&m.part))
                 .cloned()
                 .collect();
             if rest.is_empty() {
-                return conflict("every other draft's thread is gone: they stay in this ask");
+                return conflict(if owner_gone.is_empty() {
+                    "every other draft's thread is gone: they stay in this ask"
+                } else {
+                    "every other draft's thread, or the one that owed its item, is gone: they stay in this ask"
+                });
             }
             rest
         }
@@ -4106,9 +4146,9 @@ fn revokes_last_device(ctx: &Ctx, ask: &Ask) -> R<bool> {
 /// provider or address, a sandbox provider's kept key, or a custom sandbox
 /// plugin added), a sandbox provider's Linux max job size, what may interrupt
 /// him, or a View deleted for good (`pill_proto::members_own_change`); any
-/// part of a hosted MCP server's elicitation ([`remote_mcp_elicit_ask`]). Nor
-/// anything on a turn that goes back to the hub's local key alone
-/// (`direct::by_local_key`).
+/// part of a hosted MCP server's elicitation ([`remote_mcp_elicit_ask`]); or
+/// a wall's change ([`moves_wall`]). Nor anything on a turn that goes back to
+/// the hub's local key alone (`direct::by_local_key`).
 fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     if super::direct::by_local_key(ctx)? {
         return not_allowed(super::direct::LOCAL_KEY_REFUSED);
@@ -4149,6 +4189,9 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
     if remote_mcp_elicit_ask(ask) {
         return not_allowed(REMOTE_MCP_ELICIT_MEMBERS_OWN);
     }
+    if setting.is_some_and(moves_wall) {
+        return not_allowed(WALL_MEMBERS_OWN);
+    }
     // Whatever else is the member's alone (`pill_proto::member_answers_alone`),
     // and work a thread would put on another machine where its approvals ask
     // everything first (`setting::exec_by_thread`).
@@ -4161,6 +4204,23 @@ fn assistant_may_answer(ctx: &Ctx, ask: &Ask, part: &str) -> R<()> {
         return not_allowed("this change is the member's own to approve: the owner answers this himself, in the app");
     }
     Ok(())
+}
+
+/// Why the owner's assistant thread is refused a yes or no to a wall's
+/// change ([`moves_wall`]).
+const WALL_MEMBERS_OWN: &str = "a wall's change is the member's own to answer: the owner answers this himself, in the app";
+
+/// A setting that moves a wall between sealed and open work: a project put
+/// in or out of a compartment, or a compartment sealed, unsealed or renamed.
+/// Its yes may be refused in words that say a sealed compartment's name
+/// whoever reads them: the one a project would move to
+/// (`reach::project_set_compartment`), or one that has the name asked for
+/// already (`reach::compartment_update`). Those are for the member alone, so
+/// it is never the owner's assistant's to answer, whoever raised it
+/// (`#12146` P2-2). A `reach.set` is not one: what stands in its way is
+/// named to the assistant only as it sees it (`InTheWay`).
+fn moves_wall(command: &Command) -> bool {
+    matches!(command, Command::ProjectSetCompartment(_) | Command::CompartmentUpdate(_))
 }
 
 /// Why the owner's assistant is refused a yes to a spend paid with a
@@ -5381,7 +5441,9 @@ pub(crate) fn reroute_for_hive(ctx: &mut Ctx, gone: &ThreadId, why: &str) -> R<(
 /// sent (`Draft.then`), a setting or sign-in it names, and
 /// no conversation the assistant holds from work, the owner's or a
 /// contact's), tested before any Hive thread is told or opened, so none is
-/// told of it across a sealed wall or out of a held conversation.
+/// told of it across a sealed wall or out of a held conversation. `gone`,
+/// and what went with it, may be removed by then: each is read as it was
+/// kept, and keeps the ask from Hive as it did.
 fn hand_on(ctx: &mut Ctx, mut ask: Ask, gone: &ThreadId, why: &str) -> R<()> {
     let asker = match &ask.thread {
         Some(thread) => ctx.get::<Thread>(thread.as_str())?,
@@ -5573,11 +5635,12 @@ fn put_notice(
     Ok(notice)
 }
 
-/// What the notice of a payment not cancelled says ([`denied_spend_notice`]):
-/// how much was asked for and for whom, else the ask's title. The payee, and
-/// the title that names it, are in words the asker gave: said as they are on
-/// one line, never read as markdown in the hub's own notice.
-fn not_cancelled_words(title: &str, amount: Option<i64>, currency: &str, vendor: &str) -> String {
+/// What the notice of a payment not cancelled, or (`unconfirmed`) not known to
+/// be, says ([`denied_spend_notice`]): how much was asked for and for whom,
+/// else the ask's title. The payee, and the title that names it, are in words
+/// the asker gave: said as they are on one line, never read as markdown in the
+/// hub's own notice.
+fn not_cancelled_words(unconfirmed: bool, title: &str, amount: Option<i64>, currency: &str, vendor: &str) -> String {
     let said = |words: &str| pill_proto::plain_markdown::escaped(&words.split_whitespace().collect::<Vec<_>>().join(" "));
     let what = match amount {
         Some(minor) if minor > 0 && SpendLink::currency_ok(currency) && !vendor.trim().is_empty() => {
@@ -5585,6 +5648,9 @@ fn not_cancelled_words(title: &str, amount: Option<i64>, currency: &str, vendor:
         }
         _ => said(title),
     };
+    if unconfirmed {
+        return format!("Cancellation not confirmed in Link\n\n{what}. You denied it, but Link approved a payment. Check the payment in Link.");
+    }
     format!("Payment not cancelled in Link\n\n{what}. You denied it, but Link approved a payment. Check the amount in Link.")
 }
 
@@ -5595,32 +5661,58 @@ fn not_cancelled_words(title: &str, amount: Option<i64>, currency: &str, vendor:
 /// back as stale once the provider says the request ended with no payment
 /// (or it was approved, the member having said no such thing).
 ///
+/// The same, under a key of its own, of a payment the provider let through,
+/// before their no or since, that is not known to be cancelled
+/// ([`SPEND_CANCEL_UNCONFIRMED`]): the one that says it was not cancelled
+/// takes its place, and it never comes after that one. A request that only
+/// waited when they said no is told of nowhere: nothing was let through.
+///
 /// The amount is said as what was asked for: the provider may have approved
 /// another, which the ask never keeps, so the member is sent to look.
 fn denied_spend_notice(ctx: &mut Ctx, ask: &Ask, index: usize) -> R<()> {
     let part = &ask.parts[index];
     let PartSpec::Spend { approval_status, next_action, approval_url, amount, currency, vendor, .. } = &part.spec else { return Ok(()) };
     let key = format!("{SPEND_NOT_CANCELLED_NOTICE}{}", ask.id);
-    let denied = part.answer.as_ref().is_some_and(|a| a.value == AnswerValue::No && a.through != SPEND_PROVIDER_THROUGH);
+    let unconfirmed_key = format!("{SPEND_CANCEL_UNCONFIRMED_NOTICE}{}", ask.id);
+    // Their no in words too, as the hub takes it: any answer of theirs but a yes.
+    let denied = part.answer.as_ref().is_some_and(|a| a.value != AnswerValue::Yes && a.through != SPEND_PROVIDER_THROUGH);
     if approval_status.as_deref().and_then(spend_settles).is_some_and(|paid| !(paid && denied)) {
-        for mut stale in ctx.list::<Notice>("key = ?", &[Sql::Text(key)])? {
-            if !stale.past && stale.from.is_hub() {
-                stale.past = true;
-                ctx.put(&mut stale)?;
-                ctx.emit(EventKind::NoticeWithdrawn, ctx::row_ref(&stale), json!({ "note": "the payment ended at its provider" }));
-            }
+        for key in [key, unconfirmed_key] {
+            withdraw_hub_notice(ctx, key, "the payment ended at its provider")?;
         }
         return Ok(());
     }
-    let through = approval_status.as_deref() == Some("requires_action") && next_action.as_ref().is_some_and(|next| next.kind == SPEND_NOT_CANCELLED);
-    if !denied || !through || ctx.count(RowKind::Notice, "key = ?", &[Sql::Text(key.clone())])? > 0 {
+    let Some(next) = next_action.as_ref().filter(|_| denied && approval_status.as_deref() == Some("requires_action")) else { return Ok(()) };
+    let unconfirmed = next.kind != SPEND_NOT_CANCELLED;
+    if (unconfirmed && next.resolution.as_deref() != Some(SPEND_CANCEL_UNCONFIRMED)) || ctx.count(RowKind::Notice, "key = ?", &[Sql::Text(key.clone())])? > 0 {
         return Ok(());
     }
-    let text = not_cancelled_words(&ask.title, *amount, currency, vendor);
+    let key = if unconfirmed {
+        if ctx.count(RowKind::Notice, "key = ?", &[Sql::Text(unconfirmed_key.clone())])? > 0 {
+            return Ok(());
+        }
+        unconfirmed_key
+    } else {
+        withdraw_hub_notice(ctx, unconfirmed_key, "the payment was not cancelled at its provider")?;
+        key
+    };
+    let text = not_cancelled_words(unconfirmed, &ask.title, *amount, currency, vendor);
     // Its page, where the notice can carry it: never a reason to lose the word.
     let page = approval_url.iter().map(|url| ReviewLink { url: url.clone(), title: "Open in Link".to_owned(), note: String::new() }).collect::<Vec<_>>();
     let links = notice_links(&page).unwrap_or_default();
     put_notice(ctx, Actor::Hub, None, &text, Some(key), ask.project.clone(), ask.thread.clone(), links, 0)?;
+    Ok(())
+}
+
+/// Takes back the hub's own notices kept under `key`, those not put away yet.
+fn withdraw_hub_notice(ctx: &mut Ctx, key: String, note: &str) -> R<()> {
+    for mut stale in ctx.list::<Notice>("key = ?", &[Sql::Text(key)])? {
+        if !stale.past && stale.from.is_hub() {
+            stale.past = true;
+            ctx.put(&mut stale)?;
+            ctx.emit(EventKind::NoticeWithdrawn, ctx::row_ref(&stale), json!({ "note": note }));
+        }
+    }
     Ok(())
 }
 
@@ -5842,15 +5934,16 @@ const NOTICE_WITHDRAW_REFUSED: &str =
 /// notice that the Vault password was changed.
 const VAULT_NOTICE_REFUSED: &str = "a notice that the Vault password was changed is the member's alone to dismiss, in Inbox";
 
-/// The same, of a notice that a denied payment was not cancelled.
-const SPEND_NOTICE_REFUSED: &str = "a notice that a denied payment was not cancelled is the member's alone to dismiss, in Inbox";
+/// The same, of a notice that a denied payment was not cancelled, or is not
+/// confirmed to be.
+const SPEND_NOTICE_REFUSED: &str = "a notice that a denied payment was not cancelled, or not confirmed to be, is the member's alone to dismiss, in Inbox";
 
 /// Why a thread is refused putting this notice away, where it is the
 /// member's alone ([`pill_proto::notice_members_alone`]); none where it is
 /// not.
 fn members_alone_refused(notice: &Notice) -> Option<&'static str> {
     let key = notice.key.as_deref();
-    pill_proto::notice_members_alone(&notice.from, key).then(|| if key.is_some_and(|key| key.starts_with(SPEND_NOT_CANCELLED_NOTICE)) { SPEND_NOTICE_REFUSED } else { VAULT_NOTICE_REFUSED })
+    pill_proto::notice_members_alone(&notice.from, key).then(|| if key.is_some_and(|key| [SPEND_NOT_CANCELLED_NOTICE, SPEND_CANCEL_UNCONFIRMED_NOTICE].iter().any(|start| key.starts_with(start))) { SPEND_NOTICE_REFUSED } else { VAULT_NOTICE_REFUSED })
 }
 
 fn notice_withdraw_refused(notice: &Notice) -> &'static str {
@@ -8076,10 +8169,10 @@ mod not_cancelled_words_tests {
     fn it_says_what_was_asked_for_else_the_asks_title() {
         let said = |what: &str| format!("Payment not cancelled in Link\n\n{what}. You denied it, but Link approved a payment. Check the amount in Link.");
         let title = " Pay\r\n*now* ";
-        assert_eq!(not_cancelled_words(title, Some(14_000), "usd", "Corner Catering"), said("140.00 USD requested for Corner Catering"));
-        assert_eq!(not_cancelled_words(title, Some(5_000), " JPY ", " Corner\n\n# Catering "), said("5000 JPY requested for Corner \\# Catering"));
+        assert_eq!(not_cancelled_words(false, title, Some(14_000), "usd", "Corner Catering"), said("140.00 USD requested for Corner Catering"));
+        assert_eq!(not_cancelled_words(false, title, Some(5_000), " JPY ", " Corner\n\n# Catering "), said("5000 JPY requested for Corner \\# Catering"));
         for (amount, currency, vendor) in [(None, "USD", "Shop"), (Some(0), "USD", "Shop"), (Some(14_000), "", "Shop"), (Some(14_000), "US dollars", "Shop"), (Some(14_000), "USD", " \n ")] {
-            assert_eq!(not_cancelled_words(title, amount, currency, vendor), said("Pay \\*now\\*"), "{amount:?} {currency:?} {vendor:?}");
+            assert_eq!(not_cancelled_words(false, title, amount, currency, vendor), said("Pay \\*now\\*"), "{amount:?} {currency:?} {vendor:?}");
         }
     }
 }

@@ -36,7 +36,7 @@ use crate::deliverable::DeliverableSource;
 use crate::page_icon::{SidebarPageCustomIcon, SidebarPageCustomIconInput};
 use crate::ids::{DeliverableId, MemberId, Millis, NodeId, ProjectId, SidebarPageEntryId, SidebarPageId, ThreadId, WikiPageId};
 use crate::rank::Rank;
-use crate::rows::Revision;
+use crate::rows::{Actor, Revision};
 
 /// The longest title the record keeps, in characters. The sidebar label an
 /// agent writes is held to [`SIDEBAR_PAGE_LABEL_MOST`] when it publishes.
@@ -582,6 +582,30 @@ impl SidebarPageOrigin {
     }
 }
 
+/// Who has published a page's versions, without a break, up to the live
+/// one. What a member allowed a page for good (opening a site with no
+/// question asked) holds for one such run: a version by anyone else starts
+/// another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageAuthor {
+    pub by: Actor,
+    /// The first version of the run.
+    pub since: u32,
+}
+
+impl SidebarPageAuthor {
+    /// The author once `by` publishes `version`, bringing back version
+    /// `from` for a revert. The run goes on only for the same member, thread,
+    /// routine or hub, and only over its own versions: one brought back from
+    /// before it may be another's work. A caller from outside is known by a
+    /// name alone, so each of its versions starts a run.
+    pub fn next(had: Option<&SidebarPageAuthor>, by: &Actor, version: u32, from: Option<u32>) -> SidebarPageAuthor {
+        let known = matches!(by, Actor::Member { .. } | Actor::Thread { .. } | Actor::Routine { .. } | Actor::Hub);
+        let since = had.filter(|had| known && had.by == *by && from.is_none_or(|from| from >= had.since)).map_or(version, |had| had.since);
+        SidebarPageAuthor { by: by.clone(), since }
+    }
+}
+
 /// One published version of a page, as its history keeps it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageVersion {
@@ -691,6 +715,10 @@ pub struct SidebarPage {
     /// The live version's Data Contract slots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contracts: Vec<ViewContractSlot>,
+    /// Who publishes it; none on a pin, and on a page last published before
+    /// this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<SidebarPageAuthor>,
     pub rev: Revision,
     pub created_rev: Revision,
 }
@@ -3192,6 +3220,7 @@ mod tests {
             read_grants: Vec::new(),
             origin: None,
             contracts: Vec::new(),
+            author: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         };
@@ -3445,6 +3474,7 @@ mod tests {
             read_grants: Vec::new(),
             origin: None,
             contracts: Vec::new(),
+            author: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -3965,6 +3995,40 @@ mod stock_lineage_tests {
         assert!(!page.is_stock_base(&with_actions));
         // A forked version that came back to the base's bundle and slots is the base's content.
         assert!(page.is_stock_base(&version(5, 'a', c2, Some(SidebarPageOriginState::Forked))));
+    }
+
+    /// A page's author goes on over their own versions alone; none is said of
+    /// a page from before one was kept.
+    #[test]
+    fn an_authors_run_goes_on_over_their_own_versions_alone() {
+        let member = |n: u8| Actor::Member { member: format!("mem_01JD000000000000000000000{n}").parse().unwrap() };
+        let thread = |n: u8| Actor::Thread { thread: format!("thr_01JD000000000000000000000{n}").parse().unwrap() };
+        let run = |by: &Actor, since: u32| SidebarPageAuthor { by: by.clone(), since };
+        for by in [member(1), thread(1), Actor::Hub] {
+            let first = SidebarPageAuthor::next(None, &by, 4, None);
+            assert_eq!(first, run(&by, 4), "nobody known before: a run of its own");
+            assert_eq!(SidebarPageAuthor::next(Some(&first), &by, 5, None), run(&by, 4));
+            // Brought back: their own version, then one from before the run.
+            assert_eq!(SidebarPageAuthor::next(Some(&first), &by, 6, Some(4)), run(&by, 4));
+            assert_eq!(SidebarPageAuthor::next(Some(&first), &by, 6, Some(3)), run(&by, 6));
+            for other in [member(2), thread(2), Actor::Outside { name: "ci".into() }] {
+                assert_eq!(SidebarPageAuthor::next(Some(&first), &other, 5, None), run(&other, 5));
+                assert_eq!(SidebarPageAuthor::next(Some(&first), &other, 5, Some(4)), run(&other, 5), "whoever's version it brings back");
+            }
+        }
+        // A name from outside is anybody's.
+        let outside = Actor::Outside { name: "ci".into() };
+        assert_eq!(SidebarPageAuthor::next(Some(&run(&outside, 2)), &outside, 3, None), run(&outside, 3));
+
+        let row = json!({
+            "id": "spg_01JD0000000000000000000001", "slug": "budget", "title": "Budget", "icon": "wallet", "rank": Rank::first(),
+            "version": 4, "created_at": 1, "updated_at": 1, "rev": Revision::ZERO, "created_rev": Revision::ZERO,
+        });
+        let mut page: SidebarPage = serde_json::from_value(row).unwrap();
+        assert_eq!(page.author, None);
+        assert!(serde_json::to_value(&page).unwrap().get("author").is_none());
+        page.author = Some(run(&thread(1), 3));
+        assert_eq!(serde_json::to_value(&page).unwrap()["author"], json!({ "by": { "kind": "thread", "thread": "thr_01JD0000000000000000000001" }, "since": 3 }));
     }
 
     #[test]

@@ -1190,7 +1190,7 @@ test("a finger's rename fields keep their own type, and iOS is kept from zooming
   assert.doesNotMatch(sheet("app.css"), /font-size:16px !important/, "app.css raises no field to 16px under a finger");
   const rename = coarseOf(sheet("inline-rename.css"));
   const row = ruleOf(rename, ".bd .app .col li.trw>.row-rn");
-  assert.match(row, /height:44px/);
+  assert.match(row, /height:calc\(44px \+ var\(--row-grow,0px\)\)/, "44, and as much taller as the row's line is at a larger text size");
   assert.doesNotMatch(row, /font/, "the row's field keeps the row's type");
   assert.doesNotMatch(ruleOf(rename, ".bd .thh #th-title>.th-title-in"), /font/, "the title's field keeps the title's size");
   assert.doesNotMatch(ruleOf(coarseOf(sheet("split-pane.css")), ".bd .thh #th-title-split>.th-title-in"), /font/, "the second pane's title field too");

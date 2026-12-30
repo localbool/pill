@@ -345,6 +345,8 @@ pub fn specs() -> Vec<ToolSpec> {
     let num = |d: &str| json!({ "type": "number", "description": d });
     let int = |d: &str| json!({ "type": "integer", "description": d });
     let render = text("The render's id (`rnd_…`).");
+    // What a commit holds its file, and its base64, to.
+    let (file_mib, base64_mib) = (crate::deliverables::COMMIT_BYTES_MOST >> 20, crate::deliverables::COMMIT_BASE64_BYTES_MOST >> 20);
     let provider = json!({ "enum": ["runway", "elevenlabs", "replicate", "blender"] });
     let cost = json!({
         "provider": provider,
@@ -370,7 +372,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ("external_task_id", text("Provider task id.")),
         ("approved", json!({ "type": "boolean", "description": "The owner said yes to this cost." })),
         ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments run in the background (Replicate, Blender)." })),
-        ("output_file_path", text("Where `command` writes its output.")),
+        ("output_file_path", text(&format!("Where `command` writes its output (<={file_mib} MiB)."))),
         ("timeout_s", int("1 to 600, default 300; never retried.")),
     ] {
         start.insert(key.to_owned(), value);
@@ -394,7 +396,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         tool(
             UPDATE_TOOL,
-            "Report a render's progress, state, spend or output (e.g. from Runway's `get_task`). On `succeeded` with an output it is registered: a Deliverable, or a working asset beside its parent.",
+            &format!("Report a render's progress, state, spend or output (e.g. from Runway's `get_task`). On `succeeded` its one output (a file <={file_mib} MiB, or base64 <={base64_mib} MiB) is registered: a Deliverable, or a working asset beside its parent. For `batch_count` > 1, give the primary output or a bundle here, or none, and commit the others with `deliverable_commit`, this render as `render_job_id`."),
             json!({
                 "render": render,
                 "state": { "enum": ["running", "succeeded", "failed", "canceled", "timed_out"] },
@@ -403,8 +405,8 @@ pub fn specs() -> Vec<ToolSpec> {
                 "actual_usd": num("Dollars spent."),
                 "external_task_id": text("The provider's task id."),
                 "error": text("Why it failed, in a line."),
-                "output_file_path": text("Its output where you run."),
-                "output_bytes_base64": text("Its output, as base64 (6 MiB at most)."),
+                "output_file_path": text(&format!("Its output where you run (<={file_mib} MiB).")),
+                "output_bytes_base64": text(&format!("Its output, as base64 (<={base64_mib} MiB).")),
                 "output_name": text("Its output's file name."),
                 "media_type": text("Its output's type."),
             }),
@@ -918,6 +920,8 @@ async fn register_output(way: &WayIn, job: &MediaRenderJob, mut commit: Value) -
             way.media_renders
                 .change(&job.id, |job| {
                     job.deliverable_id = id.clone();
+                    // Registered now: why an earlier try was not is over.
+                    job.error = None;
                     if name.is_some() {
                         job.deliverable_name = name.clone();
                     }
@@ -1803,6 +1807,28 @@ mod tests {
         for spec in &specs {
             assert!(spec.description.ends_with('.'), "{}", spec.name);
             assert_eq!(spec.reads, !WRITE_TOOLS.contains(&spec.name.as_str()), "{}", spec.name);
+        }
+    }
+
+    /// A thread is told what an output may hold before it makes one, and how
+    /// a batch's others are registered; each tool within two kilobytes as
+    /// sent, none of its words past what is cut.
+    #[test]
+    fn media_render_tools_say_an_outputs_caps_and_a_batchs_way() {
+        let specs = specs();
+        for spec in &specs {
+            let sent = serde_json::to_vec(&json!({ "name": spec.name, "description": spec.description, "input": spec.input })).unwrap().len();
+            assert!(sent <= 2_048, "{} is {sent} B", spec.name);
+            assert!(spec.description.chars().count() <= crate::tools::TOOL_DESCRIPTION_CHARS, "{}", spec.name);
+        }
+        let of = |name: &str| specs.iter().find(|s| s.name == name).unwrap();
+        let said = |name: &str, field: &str| of(name).input["properties"][field]["description"].as_str().unwrap_or_default().to_owned();
+        for name in [START_TOOL, UPDATE_TOOL] {
+            assert!(said(name, "output_file_path").contains("<=64 MiB"), "{name}: {}", said(name, "output_file_path"));
+        }
+        assert!(said(UPDATE_TOOL, "output_bytes_base64").contains("<=6 MiB"));
+        for words in ["<=64 MiB", "<=6 MiB", "`batch_count` > 1", "`deliverable_commit`", "`render_job_id`"] {
+            assert!(of(UPDATE_TOOL).description.contains(words), "{words}: {}", of(UPDATE_TOOL).description);
         }
     }
 

@@ -46,6 +46,11 @@ use crate::scope::ThreadOffers;
 use crate::transcripts::Transcripts;
 use crate::way_in::WayIn;
 
+/// Whether a call has started its work, kept beside its task
+/// ([`crate::record::CALL_START`]): a command is begun by the record's
+/// writer as it takes it, never before.
+pub use crate::record::CallStart;
+
 /// How many answers are kept for calls that may be sent again.
 const KEEP: usize = 8_192;
 
@@ -416,7 +421,9 @@ fn clean_tree(schema: &Value) -> Value {
 /// One schema without what says nothing to a model: `$schema`, `title`,
 /// `"default": null`, an empty description, a number's Rust width and
 /// `type` beside a `const` of that type; and a value that may be null
-/// (`anyOf: [X, {"type": "null"}]`, X a plain schema) as X's type or null.
+/// (`anyOf: [X, {"type": "null"}]`, X a plain schema) as X's type or null,
+/// or, where X has a shape of its own, with X's words said by the place
+/// ([`said_by_its_place`]).
 fn clean(mut schema: serde_json::Map<String, Value>) -> Value {
     schema.remove("$schema");
     schema.remove("title");
@@ -453,6 +460,7 @@ fn clean(mut schema: serde_json::Map<String, Value>) -> Value {
             }
             break;
         }
+        said_by_its_place(&mut schema, keyword);
     }
     let empty = |value: &Value| match value {
         Value::String(text) => text.is_empty(),
@@ -505,7 +513,8 @@ fn words_of(schema: &serde_json::Map<String, Value>, keyword: &str) -> Option<Ve
 /// after the place's own description, as `` `word`: what it says `` each,
 /// within [`FIELD_DESCRIPTION_CHARS`]. Else the options stay as they are,
 /// each with its own words. Run on a compacted schema, every schema in it
-/// (its definitions too), once its descriptions are final.
+/// (its definitions too), once its descriptions are final. What an optional
+/// choice's options say is then its place's to say ([`said_by_its_place`]).
 fn words_as_enums(schema: &mut Value) {
     let Value::Object(map) = schema else { return };
     for (key, value) in map.iter_mut() {
@@ -519,6 +528,9 @@ fn words_as_enums(schema: &mut Value) {
                 other => words_as_enums(other),
             }
         }
+    }
+    for keyword in ["anyOf", "oneOf"] {
+        said_by_its_place(map, keyword);
     }
     for keyword in ["oneOf", "anyOf"] {
         let Some(words) = words_of(map, keyword) else { continue };
@@ -546,20 +558,46 @@ fn words_as_enums(schema: &mut Value) {
     }
 }
 
+/// Where the one option of two that is not `{"type": "null"}` is in `options`
+/// (either order). None for any other options.
+fn beside_null(options: &[Value]) -> Option<usize> {
+    let [a, b] = options else { return None };
+    let is_null = |v: &Value| v.as_object().is_some_and(|m| m.len() == 1 && m.get("type").and_then(Value::as_str) == Some("null"));
+    match (is_null(a), is_null(b)) {
+        (false, true) => Some(0),
+        (true, false) => Some(1),
+        _ => None,
+    }
+}
+
+/// For `anyOf: [X, {"type": "null"}]` (either order) that [`nullable`] left
+/// as it is (an optional struct: `job_start`'s `sandbox`): X's description
+/// moved to the place itself, after the place's own ([`merge_description`]).
+/// A harness that shows a field by its own `description` never reads one
+/// inside an option. Where the two do not fit [`FIELD_DESCRIPTION_CHARS`]
+/// together each stays where it is, so nothing either says is cut.
+fn said_by_its_place(schema: &mut serde_json::Map<String, Value>, keyword: &str) {
+    let Some(Value::Array(options)) = schema.get(keyword) else { return };
+    let Some(at) = beside_null(options) else { return };
+    let Some(def) = options[at].get("description").and_then(Value::as_str).filter(|def| !def.trim().is_empty()) else { return };
+    let site = schema.get("description").and_then(Value::as_str).unwrap_or_default();
+    let said = one_line(&merge_description(site, def));
+    if said.chars().count() > FIELD_DESCRIPTION_CHARS {
+        return;
+    }
+    if let Some(option) = schema.get_mut(keyword).and_then(|options| options.get_mut(at)).and_then(Value::as_object_mut) {
+        option.remove("description");
+    }
+    schema.insert("description".into(), Value::String(said));
+}
+
 /// For `anyOf: [X, {"type": "null"}]` (either order) where X is a plain
 /// schema of one type, with no enum or const that null would fall outside
 /// of and nothing the outer schema says too: X, its type made X's or
 /// null. None otherwise.
 fn nullable(schema: &serde_json::Map<String, Value>, keyword: &str) -> Option<serde_json::Map<String, Value>> {
     let Some(Value::Array(options)) = schema.get(keyword) else { return None };
-    let [a, b] = options.as_slice() else { return None };
-    let is_null = |v: &Value| v.as_object().is_some_and(|m| m.len() == 1 && m.get("type").and_then(Value::as_str) == Some("null"));
-    let other = match (is_null(a), is_null(b)) {
-        (false, true) => a,
-        (true, false) => b,
-        _ => return None,
-    };
-    let Value::Object(other) = other else { return None };
+    let Value::Object(other) = &options[beside_null(options)?] else { return None };
     let kind = other.get("type").and_then(Value::as_str)?;
     let plain = !other.contains_key("$ref") && !other.contains_key("enum") && !other.contains_key("const") && !other.keys().any(|key| SCHEMA_MAPS.contains(&key.as_str()) || SCHEMA_KEYS.contains(&key.as_str()));
     let clash = other.keys().any(|key| key != "description" && schema.contains_key(key));
@@ -924,12 +962,15 @@ fn read_description(read: &str, description: &str) -> String {
     }
 }
 
-/// A read's compacted input as its thread's tool shows it: `threads_index`
-/// shows its everyday filters alone ([`THREADS_INDEX_ADVERTISED`]), two of
-/// them as their words alone ([`THREADS_INDEX_FLATTENED`]) and `project` in
-/// one line ([`THREADS_INDEX_PROJECT_SAYS`]). Display only: what the hub reads is unchanged, a call being read by the read's own
-/// schema ([`argument_schemas`]).
-fn for_read_threads(read: &str, mut input: Value) -> Value {
+/// A read's input (`args`), compacted as its thread's tool shows it:
+/// `threads_index` shows its everyday filters alone
+/// ([`THREADS_INDEX_ADVERTISED`]), two of them as their words alone
+/// ([`THREADS_INDEX_FLATTENED`]) and `project` in one line
+/// ([`THREADS_INDEX_PROJECT_SAYS`]). Display only: what the hub reads is
+/// unchanged, a call being read by the read's own schema
+/// ([`argument_schemas`]).
+fn for_read_threads(read: &str, args: &Value) -> Value {
+    let mut input = compact_schema(args.clone());
     if read != "threads.index" {
         return input;
     }
@@ -938,7 +979,7 @@ fn for_read_threads(read: &str, mut input: Value) -> Value {
         properties.retain(|name, _| THREADS_INDEX_ADVERTISED.contains(&name.as_str()));
         for name in THREADS_INDEX_FLATTENED {
             if let Some(property) = properties.get_mut(*name) {
-                *property = words_alone(property, &defs);
+                *property = words_alone(property, &defs, args["properties"][*name].get("description"));
             }
         }
     }
@@ -952,8 +993,10 @@ fn for_read_threads(read: &str, mut input: Value) -> Value {
 
 /// A field that takes one of some words, as a string `enum` of every word
 /// it takes (each `const` or `enum` word anywhere in it, through `$ref`s to
-/// `defs`), with the field's own description and nothing each word says.
-fn words_alone(field: &Value, defs: &Value) -> Value {
+/// `defs`), with the field's own description (`own`, as written: a compacted
+/// field may say its type's too, [`said_by_its_place`]; its first paragraph
+/// alone, as every field's) and nothing each word or their type says.
+fn words_alone(field: &Value, defs: &Value, own: Option<&Value>) -> Value {
     fn gather(schema: &Value, defs: &Value, words: &mut Vec<Value>, seen: &mut HashSet<String>) {
         match schema {
             Value::Object(map) => {
@@ -994,8 +1037,8 @@ fn words_alone(field: &Value, defs: &Value) -> Value {
     let mut out = serde_json::Map::new();
     out.insert("type".into(), json!("string"));
     out.insert("enum".into(), Value::Array(words));
-    if let Some(said) = field.get("description").filter(|said| said.as_str().is_some_and(|said| !said.trim().is_empty())) {
-        out.insert("description".into(), said.clone());
+    if let Some(said) = own.and_then(Value::as_str).filter(|said| !said.trim().is_empty()) {
+        out.insert("description".into(), Value::String(first_paragraph(said)));
     }
     Value::Object(out)
 }
@@ -1925,7 +1968,7 @@ pub fn with_job_wait(input: &mut Value, tool: &str) {
         return;
     }
     let Some(properties) = input.as_object_mut().and_then(|schema| schema.get_mut("properties")).and_then(Value::as_object_mut) else { return };
-    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000 to 600000 ms (0, default: answer at once). Never stops it." }));
+    properties.insert("wait_ms".into(), json!({ "type": "integer", "description": "Wait up to this long for its end, 5000-600000 ms (0, default: answer at once). Never stops it." }));
 }
 
 /// Why a `job_start` that asked to wait was not waited on: the job is
@@ -2193,7 +2236,7 @@ fn sandbox_read_tools_from(reads: &[pill_proto::reads::ReadSpec]) -> Vec<(ToolSp
 
 /// A read as a tool.
 fn read_tool(spec: &pill_proto::reads::ReadSpec) -> (ToolSpec, &'static str) {
-    let mut input = without_own_description(for_read_threads(spec.name, compact_schema(spec.args.clone())));
+    let mut input = without_own_description(for_read_threads(spec.name, &spec.args));
     say_how_integrations_are_listed(&mut input);
     let tool = ToolSpec {
         name: tool_name(spec.name),
@@ -2927,13 +2970,15 @@ pub const WORKER_TOOLS: &[&str] = &[
     "files_recent",
     // And changed there (`crate::file_write`): written, edited, moved,
     // deleted and made, anywhere the machine's user may but never a key, a
-    // login or Pill's own state, what is replaced or deleted kept first;
-    // held from a thread that only reads (`READS_ONLY_HELD`).
+    // login or Pill's own state, what is replaced or deleted kept first; and
+    // a file of its own or one the hub keeps sent there, never through its
+    // context; held from a thread that only reads (`READS_ONLY_HELD`).
     crate::file_write::WRITE_TOOL,
     crate::file_write::EDIT_TOOL,
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
     "places_list",
     "places_targets",
     "sandboxes_list",
@@ -3301,6 +3346,7 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
     // Nor promotes a working asset, nor starts, tells or cancels a metered
     // render (NI-W7): it reads them (`media_render_status`).
     "deliverable_promote",
@@ -3339,6 +3385,7 @@ pub const VM_HELD: &[&str] = &[
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
     // Saved into a thread's folder on its machine (`crate::file_save`).
     crate::file_save::ATTACHMENT_SAVE,
     crate::file_save::FILES_SAVE_FROM_NODE,
@@ -3432,8 +3479,8 @@ pub fn held_to_vm(mut list: Vec<ToolSpec>) -> Vec<ToolSpec> {
 }
 
 /// Why a thread that only reads is refused `files_write_on_node`,
-/// `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node` or
-/// `files_mkdir_on_node`.
+/// `files_edit_on_node`, `files_move_on_node`, `files_delete_on_node`,
+/// `files_mkdir_on_node` or `files_send_to_node`.
 pub const FILES_WRITE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list, read, find and search files on the owner's machines, never write, edit, move, delete or make them; flag a change it needs to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `thread_rewind`.
@@ -3752,8 +3799,8 @@ pub const WIKI_REVIEW_DELEGATION_REFUSED: &str =
 /// browsed, found and searched as at once as its own disk's, wherever it
 /// is held them ([`allowed`] still decides).
 /// A file there written whole or edited is listed too
-/// (`files_write_on_node`, `files_edit_on_node`); moved, deleted and made
-/// ones are found with [`TOOL_FIND`].
+/// (`files_write_on_node`, `files_edit_on_node`); moved, deleted, made and
+/// sent ones are found with [`TOOL_FIND`].
 pub const SANDBOX_FILES_LISTED: &[&str] = &["files_read_from_node", "files_list_on_node", "files_find", "files_grep", crate::file_write::WRITE_TOOL, crate::file_write::EDIT_TOOL];
 
 /// The reads of [`SANDBOX_FILES_LISTED`], all a Hive Review of the wiki in a
@@ -3820,6 +3867,7 @@ pub const WIKI_REVIEW_UNREACHED: &[&str] = &[
     crate::file_write::MOVE_TOOL,
     crate::file_write::DELETE_TOOL,
     crate::file_write::MKDIR_TOOL,
+    crate::file_write::SEND_TOOL,
 ];
 
 /// Why a wiki review is refused a write of the owner's files, however it
@@ -6211,7 +6259,7 @@ fn asks_to_wait(args: &Value) -> bool {
 /// `integration_exec` (its `timeout_s`), a blocking `consult_model` or
 /// `thread_ask_peer`, a git handoff or origin call, a sign-in the hub runs,
 /// started or finished, a file carried to or from the thread's folder
-/// ([`SAVES_TO_FOLDER`], [`reads_from_folder`]), and a `board_read` or
+/// ([`carries_file`], [`reads_from_folder`]), and a `board_read` or
 /// `board_task_claim` (one naming no task) that asks to `wait`.
 fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = asks_to_wait(args);
@@ -6219,7 +6267,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
     match tool {
         crate::integrations::git_forge::SNAPSHOT_TOOL | crate::integrations::git_forge::REFRESH_TOOL => true,
         "recall_ask" | CHANNEL_SEND | "integration_exec" | crate::integrations::appdrop::PUBLISH_TOOL | crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        _ if SAVES_TO_FOLDER.contains(&tool) => true,
+        _ if carries_file(tool) => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -6476,6 +6524,13 @@ pub fn read_deadline_for(tool_wait_ms: Option<u64>) -> std::time::Duration {
 /// there a chunk at a time ([`crate::file_save`]).
 const SAVES_TO_FOLDER: [&str; 4] = [crate::file_save::ATTACHMENT_SAVE, crate::file_save::FILES_SAVE_FROM_NODE, crate::file_save::WIKI_ASSET_SAVE, crate::deliverables::SAVE];
 
+/// Whether `tool` carries a whole file of up to 64 MiB, whatever its
+/// arguments: into the thread's folder ([`SAVES_TO_FOLDER`]), or to a
+/// machine (`files_send_to_node`).
+fn carries_file(tool: &str) -> bool {
+    SAVES_TO_FOLDER.contains(&tool) || tool == crate::file_write::SEND_TOOL
+}
+
 /// How many lines of the call log tests read back.
 const CALL_LOG_KEPT: usize = 64;
 
@@ -6513,8 +6568,9 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         // An approved email or invite sent on the machine that keeps its
         // integration, as `integration_exec` runs there.
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
-        // A file carried into the thread's folder may take minutes.
-        _ if SAVES_TO_FOLDER.contains(&tool) => true,
+        // A file carried into the thread's folder, or to a machine, may
+        // take minutes.
+        _ if carries_file(tool) => true,
         // A sign-in the hub runs waits on its vendor as it starts (where to
         // sign in read, a client registered) and as its poll ends it (its
         // trade).
@@ -6538,7 +6594,7 @@ pub enum Held {
     /// A call that waits by design ([`long_poll`]).
     Waits,
     /// A call let in as a long one for the file it carries to or from the
-    /// thread's folder ([`reads_from_folder`], [`SAVES_TO_FOLDER`]): its time
+    /// thread's folder ([`reads_from_folder`], [`carries_file`]): its time
     /// is work, not waiting.
     CarriesFile,
 }
@@ -6547,7 +6603,7 @@ impl Held {
     pub fn of(tool: &str, arguments: &Value) -> Held {
         if !long_poll(tool, arguments) {
             Held::Short
-        } else if SAVES_TO_FOLDER.contains(&tool) || reads_from_folder(tool, arguments) {
+        } else if carries_file(tool) || reads_from_folder(tool, arguments) {
             Held::CarriesFile
         } else {
             Held::Waits
@@ -6960,10 +7016,11 @@ fn larger_jobs_note(provider: &pill_proto::SandboxProvider) -> Option<String> {
         ways.push(format!("`max_size` ({}; the largest is {}c/{}G)", names.join(", "), largest.vcpu, largest.ram_gb));
     }
     // A number with no ceiling now is refused until one is set.
-    for (most, now, field, unit) in [(res.max_vcpu, vcpu, "max_vcpu", ""), (res.max_ram_gb, ram, "max_ram_gb", " GiB")] {
-        if let Some(most) = most.filter(|most| now.is_none_or(|now| *most > now)) {
-            ways.push(format!("`{field}` (up to {most}{unit})"));
-        }
+    if let Some(most) = res.max_vcpu.filter(|most| vcpu.is_none_or(|now| *most > now)) {
+        ways.push(format!("`max_vcpu` (up to {most})"));
+    }
+    if let Some(most) = res.max_ram_gb.filter(|most| ram.is_none_or(|now| pill_proto::places::RamGb::gib(*most) > now)) {
+        ways.push(format!("`max_ram_gb` (up to {most} GiB)"));
     }
     if ways.is_empty() {
         return None;
@@ -7067,65 +7124,20 @@ fn calling_in(kept: &Kept, thread: &ThreadId, turn: u64, most: std::time::Durati
     node.chain(socket).min().is_some_and(|oldest| oldest.elapsed() < most)
 }
 
-/// Whether a call has started its work (a command sent to the record, a
-/// read that writes run, a consult asked), or was cancelled before it did.
-/// Until then it waits for its turn, its caller and its arguments checked,
-/// and nothing of it is done: a cancel from its node stops it there, a
-/// command too ([`Tools::cancel`]). The two race in one step: exactly one
-/// of [`CallStart::begin`] and [`CallStart::cancel_unstarted`] wins.
-#[derive(Debug, Default)]
-pub struct CallStart {
-    at: std::sync::atomic::AtomicU8,
-    /// It came over the link of its thread's cloud sandbox, or from the node
-    /// whose Isolated VM its thread's turn was sent to: read as it came in,
-    /// so what the call does is held as from there though its thread is
-    /// placed on a machine before it is done ([`pill_proto::Shown::KeptOff`]).
-    kept_off: bool,
-}
-
 impl CallStart {
-    const QUEUED: u8 = 0;
-    const STARTED: u8 = 1;
-    const CANCELLED: u8 = 2;
-
     /// A call just in from `node`, which runs its thread as `view` says.
     fn come_from(node: &NodeId, view: &crate::transcripts::ThreadView) -> CallStart {
         let over_a_link = view.node.as_ref() != Some(node);
-        CallStart { kept_off: over_a_link || view.sent_to_vm.as_deref() == Some(node), ..CallStart::default() }
+        CallStart::queued(over_a_link || view.sent_to_vm.as_deref() == Some(node))
     }
 
     /// What the call's `command` shows of where it came from: a View's
     /// publish alone is held by it.
     fn shown(&self, command: &str) -> pill_proto::Shown {
-        match self.kept_off && command == "sidebar_page.upsert" {
+        match self.is_kept_off() && command == "sidebar_page.upsert" {
             true => pill_proto::Shown::KeptOff { on: None },
             false => pill_proto::Shown::Unsaid,
         }
-    }
-
-    /// The call is about to do its work: true, and from now on it is let
-    /// finish; false if it was cancelled first, and it must do nothing.
-    pub fn begin(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        match self.at.compare_exchange(Self::QUEUED, Self::STARTED, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => true,
-            Err(now) => now == Self::STARTED,
-        }
-    }
-
-    /// Its node gave it up: true if it had not started (it never will, and
-    /// may be stopped where it stands), false if it had.
-    pub fn cancel_unstarted(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        match self.at.compare_exchange(Self::QUEUED, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => true,
-            Err(now) => now == Self::CANCELLED,
-        }
-    }
-
-    /// Whether it started its work.
-    pub fn started(&self) -> bool {
-        self.at.load(std::sync::atomic::Ordering::Acquire) == Self::STARTED
     }
 }
 
@@ -7491,7 +7503,8 @@ impl Catalog {
 
     /// The tools of a hub that does not offer cards of blocks
     /// ([`crate::cards::blocks::FEATURE`]): `card_create` says nothing of
-    /// them, and is as it was before there were any. What a call's arguments
+    /// them, nor it or `card_update` of the card kit, and both are as they
+    /// were before there were any. What a call's arguments
     /// are read against is as it was.
     pub fn without_card_blocks(mut self) -> Catalog {
         self.list.iter_mut().for_each(crate::cards::blocks::unsaid);
@@ -7717,7 +7730,7 @@ impl Tools {
         // A `tool_run` call is the tool it names, as a node's is (one of
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
-        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
@@ -8377,7 +8390,7 @@ impl Tools {
     /// Does a call once it is let in, timed (`timing`): a read that may be
     /// stopped is given the hub's deadline, and answers where it stalled if
     /// it passes; a command is never cut short. A slow call is logged.
-    async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &CallStart) -> Ran {
+    async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &Arc<CallStart>) -> Ran {
         let (_active, _) = Counted::enter(&self.active);
         let held = Held::of(&frame.tool, &frame.arguments);
         let long = held.long();
@@ -8398,8 +8411,10 @@ impl Tools {
             drop(turn);
             Ran { content, error, transient: false }
         };
+        // Its timing, and its start: a command it sends is begun by the
+        // record's writer as it takes it ([`crate::record::Record::apply`]).
         let ran = crate::record::CALL_TIMING
-            .scope(timing.clone(), async {
+            .scope(timing.clone(), crate::record::CALL_START.scope(start.clone(), async {
                 match deadline {
                     // From when the call came in: time it waited to be
                     // started at all counts against the deadline too. The
@@ -8419,7 +8434,7 @@ impl Tools {
                     }
                     None => (run.await, None),
                 }
-            })
+            }))
             .await;
         let (ran, stalled) = ran;
         let bytes = ran.content.len() + ran.error.as_ref().map_or(0, String::len);
@@ -8465,7 +8480,9 @@ impl Tools {
     /// answered; dropped with it is what it waited on: a Memory answer's
     /// job is stopped on the node running it (`asker`'s `CancelAsk`). So is
     /// any call that has not started its work ([`CallStart`]): a command
-    /// still waiting for its turn or being checked is never sent. A command
+    /// still waiting for its turn, being checked, or waiting in the record
+    /// writer's queue (`store_write_wait`) is never done, the writer
+    /// skipping it as it comes to it. A command
     /// that started (an `op_wait` too) is let finish as it would have, its
     /// answer kept (and sent, for nobody to read). Of a call answered
     /// already, whose answer is still on its way, nothing is let go
@@ -8495,6 +8512,12 @@ impl Tools {
         match kept.in_flight.get(&key).map(|call| stops_on_cancel(call.stoppable, &call.start)) {
             Some(true) => {
                 if let Some(call) = kept.in_flight.remove(&key) {
+                    // Nothing kept of it outlives it, told under the lock
+                    // as its end is: its task's own letting go
+                    // ([`Tools::answer`]) finds it gone.
+                    self.peer_waits.call_done(&cancel.thread, &cancel.call);
+                    self.consults.call_done(&cancel.thread, &cancel.call);
+                    self.ops.call_done(&cancel.thread, &cancel.call);
                     drop(kept);
                     let stood = stood(&call.timing);
                     let how = if call.stoppable { "it is stopped" } else { "not started yet, it is stopped and never done" };
@@ -8895,8 +8918,9 @@ impl Tools {
     /// does it: its answer, or its error and how that error bears on its
     /// arguments ([`ArgsWrong`]: not at all, their shape, or refused for
     /// what they asked).
-    /// Nothing of it is done before `start` lets it begin ([`begun`]): a
-    /// call its node gave up on before then is never done.
+    /// Nothing of it is done before `start` lets it begin ([`begun`]; a
+    /// command's by the record's writer, as it takes it): a call its node
+    /// gave up on before then is never done.
     async fn dispatch(&self, frame: &ToolCallFrame, caller: &AssistantCaller, start: &CallStart) -> (String, Option<String>, ArgsWrong) {
         // A tool held from a thread's list is refused when called anyway.
         // A sandbox's own tools are any thread's but a contact's, whatever
@@ -9202,17 +9226,21 @@ impl Tools {
         }
         // Its leases, once it may be called at all: each checked, then held
         // for this job alone, named in its `secrets` as `lease:<id>` before
-        // the record reads it, and taken only as the job starts.
+        // the record reads it, and taken only as the job starts. Holding
+        // them is the hub's own doing, begun first: such a call is let
+        // finish, never given up in the writer's queue with them held.
+        if !job_leases.is_empty() {
+            begun(start).await;
+        }
         let staged_by = match self.staged_on_heap(frame, key.as_deref(), &job_leases, &mut arguments).await {
             Ok(by) => by,
             Err(why) => return (String::new(), Some(why), ArgsWrong::None),
         };
-        // From here the call does its work: a read (one that writes too),
-        // or a command sent to the record. Given up on by its node before
-        // now, it does nothing.
-        begun(start).await;
         // A read changes nothing and tells nobody: answered from the record.
+        // From here it does its work (a read that writes, too): given up on
+        // by its node before now, it does nothing.
         if let Some(read) = read {
+            begun(start).await;
             let actor = Actor::Thread { thread: frame.thread.clone() };
             let with = crate::registry::ReadWith {
                 now: self.way.clock.now(),
@@ -9252,6 +9280,17 @@ impl Tools {
         // idempotency key, the change, so it is done once whatever call
         // asks for it again.
         let id = command_id(&frame.thread, &frame.call, command, key.as_deref());
+        // A command is not begun here. One known to stay cancellable while
+        // it waits ([`crate::way_in::CANCELLABLE_QUEUED`]) is begun by the
+        // record's writer as it takes it ([`crate::record::Record::apply`]),
+        // or by the hub before anything it does of it outside the record
+        // ([`crate::record::begin_call`]): given up on by its node while it
+        // is checked or waits in the writer's queue, it is never done. Any
+        // other is begun as it is sent ([`crate::way_in::WayIn::send`]).
+        // One given up on already watches for nothing.
+        if start.cancelled() {
+            std::future::pending::<()>().await;
+        }
         // A blocking peer question is watched for before it is sent: an
         // answer however quick is never missed.
         let watch = (frame.tool == "thread_ask_peer" && arguments["blocking"] == json!(true)).then(|| self.peer_waits.watch(&frame.thread, &frame.call));
@@ -9495,7 +9534,7 @@ impl Tools {
         let serial = self.serials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.kept().socket.insert(serial, SocketFlight { thread: thread.clone(), turn, since: std::time::Instant::now() });
         let _held = SocketCall { tools: self, serial };
-        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
@@ -10401,8 +10440,8 @@ pub(crate) mod tests {
         assert_eq!(differ, ["sidebar_page_update_meta", "sidebar_page_upsert"]);
     }
 
-    /// Where cards of blocks are not offered, `card_create` says nothing of
-    /// them and every other tool is as it was, as is what a call's arguments
+    /// Where cards of blocks and the card kit are not offered, `card_create`
+    /// and `card_update` say nothing of them and every other tool is as it was, as is what a call's arguments
     /// are read against; where they are, a thread that looks the tool up is
     /// told it whole, its worked examples too.
     #[test]
@@ -10412,10 +10451,10 @@ pub(crate) mod tests {
         assert_ne!(on.digest, off.digest);
         assert_eq!(on.list.len(), off.list.len());
         let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| with != without).map(|(with, _)| with.name.as_str()).collect();
-        assert_eq!(differ, [crate::cards::CREATE]);
+        assert_eq!(differ, [crate::cards::CREATE, crate::cards::UPDATE], "`kit` is said in both");
         let said = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == crate::cards::CREATE).cloned().unwrap();
         let without = serde_json::to_string(&said(&off)).unwrap();
-        for word in ["blocks", "metrics", "examples", "goal"] {
+        for word in ["blocks", "metrics", "examples", "goal", "kit", "pill-figure"] {
             assert!(!without.contains(word), "{word}: {without}");
         }
         // By name, as the cards rule has it named (`prompt::CARDS_RULE`).
@@ -11168,7 +11207,7 @@ pub(crate) mod tests {
             assert!(allowed(tool, &caller), "{tool}");
         }
         assert!(CONTACT_RUN_TOOLS.is_empty(), "no other run tool is a contact's");
-        for never in ["thread_handoff", "thread_fork", "thread_move", "thread_link", "thread_set_target", "thread_set_vm_network", "discussion_create", "item_file", "item_claim", "board_post", "board_read", "project_create", "places_list", "settings_set", "record_rows", "threads_search", "thread_find", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "files_write_on_node", "files_edit_on_node", "files_move_on_node", "files_delete_on_node", "files_mkdir_on_node", "job_start", "sandbox_destroy", "sandbox_preview", "ask_raise", "routine_create", "wake_set", "account_add", "assistant_contact_approve"] {
+        for never in ["thread_handoff", "thread_fork", "thread_move", "thread_link", "thread_set_target", "thread_set_vm_network", "discussion_create", "item_file", "item_claim", "board_post", "board_read", "project_create", "places_list", "settings_set", "record_rows", "threads_search", "thread_find", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "files_write_on_node", "files_edit_on_node", "files_move_on_node", "files_delete_on_node", "files_mkdir_on_node", "files_send_to_node", "job_start", "sandbox_destroy", "sandbox_preview", "ask_raise", "routine_create", "wake_set", "account_add", "assistant_contact_approve"] {
             assert!(!allowed(never, &caller), "{never} is never a contact's");
         }
         let mut others = vec![ContactCaller::default(), ContactCaller::from(trusted.caps), ContactCaller { caps: pill_proto::Capabilities { run_tools: false, ..trusted.caps }, ..trusted }];
@@ -11693,6 +11732,9 @@ pub(crate) mod tests {
         // Numbers too (modal.com).
         let note = larger_jobs_note(&provider("modal.com", json!({}))).expect("modal.com has larger sizes");
         assert!(note.contains("`max_size` (`large`, `xlarge`, `max`; the largest is 16c/32G) or `max_vcpu` (up to 16) or `max_ram_gb` (up to 32 GiB)"), "{note}");
+        // A default of a fraction of a GiB (E2B), said as it is.
+        let note = larger_jobs_note(&provider("e2b.dev", json!({}))).expect("e2b.dev has larger sizes");
+        assert!(note.contains("at most default · 2c/0.5G now") && note.contains("`max_size` (`small`, `medium`, `large`, `xlarge`; the largest is 8c/8G)"), "{note}");
         // Numbers alone, with no default said: they are set first.
         let note = larger_jobs_note(&provider("/opt/lab", json!({ "kind": "custom", "resources": { "max_vcpu": 32 } }))).expect("a ceiling to set");
         assert!(note.contains("at most default now") && note.contains("propose `max_vcpu` (up to 32) with") && !note.contains("max_size") && !note.contains("max_ram_gb"), "{note}");
@@ -11821,7 +11863,7 @@ pub(crate) mod tests {
         };
         let line = |tool: &str, args: &Value, times: &CallTimes, stalled| slow_call_line(tool, &thread, "c1", Held::of(tool, args), times, 10, 1, SLOW_CALL_MS, stalled);
         let uploads = folder_reads().into_iter().filter_map(|(tool, args, reads)| reads.then_some((tool, args)));
-        for (tool, args) in uploads.chain(SAVES_TO_FOLDER.map(|tool| (tool, json!({})))) {
+        for (tool, args) in uploads.chain(SAVES_TO_FOLDER.into_iter().chain([crate::file_write::SEND_TOOL]).map(|tool| (tool, json!({})))) {
             assert_eq!(Held::of(tool, &args), Held::CarriesFile, "{tool} {args}");
             assert!(long_poll(tool, &args), "{tool} {args}: let in with the long polls");
             let slow = line(tool, &args, &times, None).expect("a slow transfer");
@@ -12510,12 +12552,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Seamless writes (itm_01MAACFWKFTPW8V4DV1FPQD6JT): the five writes of
-    /// the owner's files are the hub's own tools, every tier's from the
+    /// Seamless writes (itm_01MAACFWKFTPW8V4DV1FPQD6JT): the writes of the
+    /// owner's files are the hub's own tools, every tier's from the
     /// worker up (never a contact's), none core; held from a thread that
     /// only reads, which is told why in their own words; a thread in a
     /// cloud sandbox is listed the write and the edit outright, and finds
-    /// the move, the delete and the folder with `tool_find`. Each is under
+    /// the move, the delete, the folder and the send with `tool_find`. Each is under
     /// 2 KB as sent, says it changes things, and has a label.
     #[test]
     fn the_owners_files_are_written_by_every_tier_but_a_reader_and_a_contact() {
@@ -12546,6 +12588,30 @@ pub(crate) mod tests {
             let (listed, _) = split(specs.clone(), &caller);
             assert!(listed.is_empty(), "none core: {:?}", listed.iter().map(|tool| &tool.name).collect::<Vec<_>>());
         }
+    }
+
+    /// `files_send_to_node`: a long call that carries a file, held from a
+    /// thread in an Isolated VM and a wiki review as every write is; in no
+    /// core list nor a sandbox's, and found with `tool_find` in the `files`
+    /// family by what it does, as `files_write_on_node` says of it.
+    #[test]
+    fn a_file_sent_to_a_machine_is_a_long_call_found_by_what_it_does() {
+        use crate::file_write::{SEND_TOOL, WRITE_TOOL};
+        assert!(VM_HELD.contains(&SEND_TOOL) && WIKI_REVIEW_UNREACHED.contains(&SEND_TOOL) && !SANDBOX_FILES_LISTED.contains(&SEND_TOOL));
+        for args in [json!({}), json!({ "node": "studio", "path": "/srv/a.bin", "from": "a.bin" })] {
+            assert!(waits_long(SEND_TOOL, &args) && long_poll(SEND_TOOL, &args));
+            assert_eq!(Held::of(SEND_TOOL, &args), Held::CarriesFile);
+        }
+        assert!(!long_poll(WRITE_TOOL, &json!({})), "a write inline stays short");
+        let (listed_now, unlisted) = split(held_to(all_registered(), &WORKER), &WORKER);
+        assert!(!listed_now.iter().any(|tool| tool.name == SEND_TOOL));
+        for (query, family) in [("send a file to a machine", None), ("send file", Some("files")), (SEND_TOOL, None)] {
+            let answer = find(&unlisted, &listed_now, query, family);
+            let names: Vec<&str> = answer["matches"].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).collect();
+            assert!(names.contains(&SEND_TOOL), "`{query}` finds {names:?}");
+        }
+        let specs = crate::file_write::agent_write_specs();
+        assert!(specs.iter().any(|tool| tool.name == WRITE_TOOL && tool.description.contains("`files_send_to_node`")));
     }
 
     /// WB-4A: a Hive Review of the wiki is listed its own core under the
@@ -12655,7 +12721,7 @@ pub(crate) mod tests {
         let lost: HashSet<&str> = theirs.iter().map(|tool| tool.name.as_str()).filter(|name| !review.iter().any(|tool| tool.name == *name)).collect();
         assert_eq!(lost, WIKI_REVIEW_HELD.iter().copied().chain(AGENT_WRITE_TOOLS).collect());
         for write in AGENT_WRITE_TOOLS {
-            let asked = write.trim_end_matches("_on_node");
+            let asked = write.trim_end_matches("_on_node").trim_end_matches("_to_node");
             let said = not_one_of(asked, &theirs, &hive);
             assert!(said.contains(&format!("`{write}`")), "the premise: any other Hive thread is told it: {said}");
             let said = not_one_of(asked, &review, &hive);
@@ -13689,6 +13755,84 @@ pub(crate) mod tests {
         assert_eq!(merge_description("A long one, said here.", "long one"), "A long one, said here.");
         assert_eq!(merge_description("long one", "A long one, its type's."), "A long one, its type's.");
         assert_eq!(merge_description(" Its own. ", "\nIts type.\n"), "Its own.\nIts type.");
+    }
+
+    /// An optional field with a shape of its own (`anyOf: [X, null]`, either
+    /// order) says X's words itself, after its own, and X no longer does;
+    /// the two that do not fit together stay where they are; an optional
+    /// choice's glosses, made last, are its place's too. Compacting again
+    /// changes nothing.
+    #[test]
+    fn an_optional_shape_is_described_by_its_field() {
+        let none = json!({ "type": "null" });
+        let shape = |said: &str| json!({ "type": "object", "description": said, "properties": { "a": { "type": "string" } } });
+        let bare = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
+        let long = "word ".repeat(25);
+        let out = compact_schema(json!({
+            "type": "object",
+            "properties": {
+                "silent": { "anyOf": [shape("What it is.\n\nFor maintainers."), none] },
+                "said": { "oneOf": [none, shape("What it is.")], "description": "Its own." },
+                "again": { "anyOf": [shape("Its own."), none], "description": "Its own. And more." },
+                "wordless": { "anyOf": [bare, none], "description": "Its own." },
+                "full": { "anyOf": [shape(&long), none], "description": format!("Its own, {long}") },
+                "over": { "anyOf": [shape(&format!("Its type's, {long}")), none], "description": format!("Its own, {long}") },
+                "choice": { "anyOf": [{ "oneOf": [{ "type": "string", "const": "a", "description": "A." }, { "type": "string", "const": "b" }], "description": "Which." }, none] },
+                "either": { "anyOf": [shape("One."), shape("Other.")] }
+            }
+        }));
+        let p = &out["properties"];
+        assert_eq!(p["silent"], json!({ "anyOf": [bare, none], "description": "What it is." }));
+        assert_eq!(p["said"], json!({ "oneOf": [none, bare], "description": "Its own. What it is." }));
+        assert_eq!(p["again"], json!({ "anyOf": [bare, none], "description": "Its own. And more." }), "never said twice");
+        assert_eq!(p["wordless"], json!({ "anyOf": [bare, none], "description": "Its own." }));
+        assert_eq!(p["full"], json!({ "anyOf": [bare, none], "description": format!("Its own, {}", long.trim()) }));
+        assert_eq!(p["over"], json!({ "anyOf": [shape(&format!("Its type's, {}", long.trim())), none], "description": format!("Its own, {}", long.trim()) }), "neither is cut");
+        assert_eq!(p["choice"], json!({ "anyOf": [{ "type": "string", "enum": ["a", "b"] }, none], "description": "Which. `a`: A." }));
+        assert_eq!(p["either"], json!({ "anyOf": [shape("One."), shape("Other.")] }), "a choice of shapes is each option's to say");
+        assert_eq!(compact_schema(out.clone()), out);
+    }
+
+    /// `job_start` says that no `.git` is sent wherever a model may read of
+    /// its sandbox: the tool, its `sandbox` field itself (Codex shows no
+    /// description inside an `anyOf`) and the `folder` in it, none of them
+    /// cut.
+    #[test]
+    fn job_start_says_no_git_is_sent_wherever_it_is_read() {
+        let catalog = Catalog::build(None);
+        let job = catalog.list.iter().find(|tool| tool.name == "job_start").expect("job_start is offered");
+        let sandbox = &job.input["properties"]["sandbox"];
+        let shape = &sandbox["anyOf"][0];
+        assert!(shape.get("description").is_none(), "said once, by the field: {shape}");
+        for (at, said, most, wants) in [
+            ("the tool", &json!(job.description), TOOL_DESCRIPTION_CHARS, "no `.git`"),
+            ("`sandbox`", &sandbox["description"], FIELD_DESCRIPTION_CHARS, "no `.git`"),
+            ("`sandbox.folder`", &shape["properties"]["folder"]["description"], FIELD_DESCRIPTION_CHARS, "Omits `.git`"),
+        ] {
+            let said = said.as_str().unwrap_or_else(|| panic!("{at} has no description: {}", job.input));
+            assert!(said.contains(wants), "{at}: {said}");
+            assert!(said.chars().count() <= most && !said.contains(['…', '\n']), "{at}: {} chars: {said}", said.chars().count());
+        }
+        // The variables that say the commit, by name: `PILL_JOB_GIT_*` alone
+        // had a caller guess one that is never set.
+        for (said, names) in [(&sandbox["description"], "`PILL_JOB_GIT_HEAD/TREE/DIRTY` set"), (&shape["properties"]["folder"]["description"], "`PILL_JOB_GIT_HEAD` set")] {
+            assert!(said.as_str().unwrap().contains(names), "{said}");
+        }
+    }
+
+    /// A field shown as its words alone says its own first paragraph, on one
+    /// line: what follows is for maintainers, never a model.
+    #[test]
+    fn words_alone_says_a_fields_first_paragraph_only() {
+        let defs = json!({ "Kind": { "oneOf": [{ "const": "a", "description": "The first." }, { "const": "b" }] } });
+        let field = json!({ "anyOf": [{ "$ref": "#/$defs/Kind" }, { "type": "null" }] });
+        let words = json!(["a", "b"]);
+        let own = json!("What it is,\non two lines.\n\nFor maintainers: how it works.\n\nAnd more.");
+        assert_eq!(words_alone(&field, &defs, Some(&own)), json!({ "type": "string", "enum": words, "description": "What it is, on two lines." }));
+        assert_eq!(words_alone(&field, &defs, Some(&json!("One line."))), json!({ "type": "string", "enum": words, "description": "One line." }));
+        for none in [None, Some(&json!(" \n\n "))] {
+            assert_eq!(words_alone(&field, &defs, none), json!({ "type": "string", "enum": words }));
+        }
     }
 
     /// A place that says one of its definition's keywords too keeps its
@@ -16277,6 +16421,9 @@ pub(crate) mod tests {
             assert_eq!(field["type"], "string", "{name}: {field}");
             assert!(field["enum"].as_array().is_some_and(|words| !words.is_empty()), "{name}: {field}");
         }
+        // The field's own words, none of its type's.
+        assert_eq!(index.input["properties"]["status"]["description"], "Default: `all`.");
+        assert_eq!(index.input["properties"]["relation"]["description"], "Relative to the calling thread.");
         assert_eq!(index.description, THREADS_INDEX_SAYS);
         for (at, piece) in THREADS_INDEX_SAYS.split('`').enumerate() {
             if at % 2 == 1 && piece != "thread_ask_peer" {
@@ -18000,7 +18147,7 @@ pub(crate) mod tests {
     /// ([`Tools::admit`]) and done as any call is.
     async fn direct_call(tools: &Tools, thread: &ThreadId, call: &str, tool: &str, arguments: Value) -> (String, Option<String>) {
         let frame = ToolCallFrame { call: call.into(), thread: thread.clone(), tool: tool.into(), arguments, at: 1_900_000_000_000 };
-        let Ran { content, error, .. } = Box::pin(tools.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        let Ran { content, error, .. } = Box::pin(tools.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         (content, error)
     }
 
@@ -18024,7 +18171,7 @@ pub(crate) mod tests {
         for why in writes(&thread).await {
             assert_ne!(why, FILES_WRITE_SEAT_UNREAD, "the premise: its row reads");
         }
-        assert_eq!(writes(&missing).await, [FILES_WRITE_SEAT_UNREAD; 5], "no such thread");
+        assert_eq!(writes(&missing).await, [FILES_WRITE_SEAT_UNREAD; crate::file_write::AGENT_WRITE_TOOLS.len()], "no such thread");
         {
             let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
             raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -18032,7 +18179,7 @@ pub(crate) mod tests {
         }
         let id = thread.clone();
         assert!(hub.record.read_fast(move |store| store.find::<pill_proto::Thread>(id.as_str())).await.is_err(), "the premise: its row no longer reads");
-        assert_eq!(writes(&thread).await, [FILES_WRITE_SEAT_UNREAD; 5], "its row unread");
+        assert_eq!(writes(&thread).await, [FILES_WRITE_SEAT_UNREAD; crate::file_write::AGENT_WRITE_TOOLS.len()], "its row unread");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

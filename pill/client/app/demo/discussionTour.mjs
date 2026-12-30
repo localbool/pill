@@ -23,6 +23,9 @@ export const TOUR_HELPERS = {
 /** The one that has finished, as the first answer says: asked for its finding, it says it and rests. */
 export const TOUR_FOUND = ["Trace failed batch 4471", "Say what broke the file, in a line."];
 
+/** A review at work on the Pull requests View's first one (demo/pull-requests.mjs), its turn held open as a helper's is. */
+export const TOUR_REVIEW = "Review the fix that keeps a draft when its tab closes.";
+
 const done = (label, category, tool_id, more = {}) => ({ kind: "action", label, state: "done", category, tool_id, ...more });
 const say = (block, text) => ({ block, wait_ms: 40, entry: { kind: "text", text } });
 const think = (block, text) => ({ block, wait_ms: 40, entry: { kind: "thinking", text } });
@@ -56,12 +59,14 @@ export function tourWork(text, member, lookup) {
   const n = TOUR.indexOf(t);
   const held = Object.entries(TOUR_HELPERS).find(([, words]) => words === t)?.[0];
   const found = t === TOUR_FOUND[1];
-  if (n < 0 && !held && !found) return null;
+  if (n < 0 && !held && !found && t !== TOUR_REVIEW) return null;
   const me = { block: "m", entry: { kind: "message", from: { kind: "member", member }, text: t } };
   const helper = (block, title, state) => {
     const id = lookup.thread(title);
     return id ? [{ block, wait_ms: 40, entry: { kind: "helper", thread: id, state } }] : [];
   };
+  if (t === TOUR_REVIEW)
+    return [me, read("r1", "packages/sync/src/drafts/autosave.ts", 96), say("w1", "The draft is written as the tab hides, before the browser can stop it. Next, what a reopened tab finds."), { block: "x1", open: true, wait_ms: 40, entry: { kind: "action", label: "Running the draft tests", state: "running", category: "run", tool_id: "exec" }, detail: { tool: "exec", input: { kind: "exec", command: "npm test -- drafts" } } }];
   if (found) return [me, say("w1", 'Line 88 is "Harbourline Trading & General Contracting LLC", 45 characters. The encoder pads to 35 but never truncates.')];
   if (held)
     return held.startsWith("Patch")

@@ -188,6 +188,235 @@ test("the help clock: counted from listening, anew from the page opened, looked 
   }
 });
 
+/** A page and its window, as the clock hears them: `hide`, `show`, `blur` and `focus` as a browser sends them. */
+function screen() {
+  const heard = { visibilitychange: new Set(), blur: new Set(), focus: new Set() };
+  const on = { addEventListener: (n, fn) => heard[n].add(fn), removeEventListener: (n, fn) => heard[n].delete(fn) };
+  const was = [globalThis.document, globalThis.window];
+  const doc = { ...on, hidden: false };
+  Object.assign(globalThis, { document: doc, window: { ...on } });
+  const say = (n) => [...heard[n]].forEach((fn) => fn());
+  return {
+    hide: () => ((doc.hidden = true), say("visibilitychange")),
+    show: () => ((doc.hidden = false), say("visibilitychange")),
+    blur: () => say("blur"),
+    focus: () => say("focus"),
+    listeners: () => Object.values(heard).reduce((n, all) => n + all.size, 0),
+    done: () => {
+      for (const [k, v] of [["document", was[0]], ["window", was[1]]]) v === undefined ? delete globalThis[k] : (globalThis[k] = v);
+    },
+  };
+}
+
+test("the help clock: back from the page it opened, it rings in a moment, however the browser says the member left", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const s = screen();
+  try {
+    let rung = 0;
+    const clock = C.helpClock(() => rung++);
+    const ways = {
+      "another tab": [() => s.hide(), () => s.show()],
+      "a window beside it": [() => s.blur(), () => s.focus()],
+      "both said": [() => (s.blur(), s.hide()), () => (s.show(), s.focus())],
+    };
+    for (const [how, [leave, back]] of Object.entries(ways)) {
+      const was = rung;
+      clock.again();
+      leave();
+      t.mock.timers.tick(6_000);
+      assert.equal(rung, was, `${how}: not while away`);
+      back();
+      t.mock.timers.tick(C.RETURN_HELP_MS - 1);
+      // Said twice, a moment apart: counted from the first.
+      s.focus();
+      assert.equal(rung, was, how);
+      t.mock.timers.tick(1);
+      assert.equal(rung, was + 1, how);
+      assert.equal(s.listeners(), 0, `${how}: rung, nothing is left listening`);
+      t.mock.timers.tick(C.HELP_AFTER_MS);
+      assert.equal(rung, was + 1, `${how}: once`);
+      clock.stop();
+    }
+  } finally {
+    s.done();
+  }
+});
+
+test("the help clock: a glance back is no return, and one that ended rings no more", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const s = screen();
+  try {
+    let rung = 0;
+    const clock = C.helpClock(() => rung++);
+    clock.again();
+    // A look at Pill on the way to a second factor.
+    s.hide();
+    s.show();
+    t.mock.timers.tick(C.RETURN_HELP_MS - 1);
+    s.hide();
+    t.mock.timers.tick(10_000);
+    assert.equal(rung, 0, "gone again before it was up");
+    s.show();
+    t.mock.timers.tick(C.RETURN_HELP_MS - 1);
+    assert.equal(rung, 0, "counted anew from the next return");
+    t.mock.timers.tick(1);
+    assert.equal(rung, 1);
+    // Caught as the member came back.
+    clock.stop();
+    clock.again();
+    s.hide();
+    s.show();
+    clock.stop();
+    assert.equal(s.listeners(), 0, "stopped, nothing is left listening");
+    t.mock.timers.tick(C.HELP_AFTER_MS);
+    assert.equal(rung, 1);
+    // The page opened again while its return was counted: counted from there.
+    clock.again();
+    s.hide();
+    s.show();
+    clock.again();
+    t.mock.timers.tick(C.RETURN_HELP_MS);
+    assert.equal(rung, 1);
+    clock.stop();
+    // Opened in a tab that was hidden already: coming back is a return.
+    s.hide();
+    clock.again();
+    s.show();
+    t.mock.timers.tick(C.RETURN_HELP_MS);
+    assert.equal(rung, 2);
+    // Rung, and begun anew (`bounces`): a return is waited for as at first.
+    clock.again(true);
+    s.blur();
+    s.focus();
+    t.mock.timers.tick(C.RETURN_HELP_MS);
+    assert.equal(rung, 3);
+    clock.stop();
+  } finally {
+    s.done();
+  }
+});
+
+test("the help clock: before its page is opened no coming and going counts, and its wait is as long as asked", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const s = screen();
+  try {
+    let rung = 0;
+    const clock = C.helpClock(() => rung++);
+    clock.begin();
+    for (let i = 0; i < 3; i++) (s.blur(), s.hide(), t.mock.timers.tick(1_000), s.show(), s.focus(), t.mock.timers.tick(C.RETURN_HELP_MS));
+    assert.equal(rung, 0, "nothing opened yet");
+    t.mock.timers.tick(C.HELP_AFTER_MS - 3 * (1_000 + C.RETURN_HELP_MS) - 1);
+    assert.equal(rung, 0);
+    t.mock.timers.tick(1);
+    assert.equal(rung, 1, "its minute is its own");
+    clock.stop();
+    // Opened for one sign-in says nothing of the next.
+    clock.again();
+    clock.stop();
+    clock.begin();
+    s.hide();
+    s.show();
+    t.mock.timers.tick(C.RETURN_HELP_MS);
+    assert.equal(rung, 1);
+    clock.stop();
+    clock.again(false, C.REMOTE_HELP_AFTER_MS);
+    t.mock.timers.tick(C.REMOTE_HELP_AFTER_MS - 1);
+    assert.equal(rung, 1);
+    t.mock.timers.tick(1);
+    assert.equal(rung, 2);
+    clock.stop();
+    assert.equal(s.listeners(), 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("Not working? comes sooner where only a machine of the member's listens, and never over a return caught here", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const turn = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  const s = screen();
+  try {
+    const after = (v, ms) => {
+      t.mock.timers.tick(ms - 1);
+      assert.equal(v.view().help, false, `${ms - 1} ms`);
+      t.mock.timers.tick(1);
+      assert.deepEqual([v.view().phase, v.view().help], ["listening", true], `${ms} ms`);
+    };
+    // A browser on another machine: what it lands on never loads there.
+    const web = () => signIn({ kind: "web", bridge: captureBridge({ none: true }) });
+    let w = web();
+    await w.go();
+    w.hears("listening");
+    A.pageOpened(w.account);
+    after(w, C.REMOTE_HELP_AFTER_MS);
+    await A.forgetCapture(w.account);
+    w = web();
+    await w.go();
+    w.hears("listening");
+    A.pageOpened(w.account);
+    s.hide();
+    t.mock.timers.tick(5_000);
+    s.show();
+    after(w, C.RETURN_HELP_MS);
+    await A.forgetCapture(w.account);
+    // This device listens, whatever the hub says of a machine: a minute, as ever.
+    const d = signIn();
+    let panel = A.holdAccount(d.account);
+    await d.go();
+    d.hears("listening");
+    A.pageOpened(d.account);
+    after(d, C.HELP_AFTER_MS);
+    await A.forgetCapture(d.account);
+    panel();
+    // A phone's app is to listen itself, from this press on: the machine that listens is not what it waits for.
+    const p = signIn({ kind: "ios", bridge: captureBridge({ opens: true }) });
+    await p.go();
+    p.hears("listening");
+    await A.openCaught(p.account, CODEX);
+    after(p, C.HELP_AFTER_MS);
+    await A.forgetCapture(p.account);
+    // Caught by the time the member is back, or a moment after: help is never offered.
+    const c = signIn();
+    panel = A.holdAccount(c.account);
+    await c.go();
+    A.pageOpened(c.account);
+    s.hide();
+    s.show();
+    t.mock.timers.tick(C.RETURN_HELP_MS - 1);
+    assert.equal(c.view().help, false);
+    c.bridge.caught("code=c&state=st-1");
+    for (const ms of [0, 1, C.HELP_AFTER_MS]) {
+      t.mock.timers.tick(ms);
+      await turn();
+      assert.deepEqual([c.view().phase, c.view().help], ["finishing", false]);
+    }
+    await A.forgetCapture(c.account);
+    panel();
+    assert.equal(s.listeners(), 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("a sign-in a machine listened for before this page loaded offers help at once, and changes nothing else", () => {
+  const web = signIn({ kind: "web", bridge: captureBridge({ none: true }) });
+  const at = (link) => A.accountCapture(web.account, link);
+  web.hears("starting");
+  assert.deepEqual([at().phase, at().help], ["starting", false]);
+  web.hears("listening");
+  assert.deepEqual([...stood(at()), at().help, at().port], ["listening", "Waiting for sign-in", true, 1455]);
+  assert.equal(at(CODEX).help, false, "its page is here: waited on from its start");
+  web.hears("none");
+  assert.deepEqual([at().phase, at().help], ["paste", false], "the link is asked for already");
+  // A phone's browser never comes back to that machine: the link is asked for there.
+  web.hears("listening");
+  G.touch = true;
+  assert.deepEqual([at().phase, at().help], ["paste", false]);
+  G.touch = false;
+});
+
 test("Not working? comes to an account's sign-in at 60 s, its panel drawn again meanwhile or not, and stays until it ends", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const turn = async () => {
@@ -1051,8 +1280,9 @@ async function loadTsx(rel, real, h, patch = (s) => s) {
 /**
  * `SignInPanel` of a Codex account whose sign-in waits, drawn again by `draw` as often as asked: what its form, its link
  * field, its token field, "Not working?" and the help were given. Its signals are plain, its effects run by `draw`.
+ * `sub`: its provider, if another.
  */
-async function panelOf({ link, on = true, answer = async () => ({ ok: true }) } = {}) {
+async function panelOf({ link, on = true, sub = "codex", answer = async () => ({ ok: true }) } = {}) {
   const account = `panel-${++names}`;
   Object.assign(G, { on, kind: "web", bridge: captureBridge({ none: true }).bridge, touch: false, hub: answer, sent: [] });
   const effects = [];
@@ -1103,7 +1333,7 @@ async function panelOf({ link, on = true, answer = async () => ({ ok: true }) } 
   );
   const opened = (page) => AUTH.setLinks({ [account]: { link: page } });
   if (link) opened(link);
-  const drawn = AUTH.SignInPanel({ account: { name: account }, sub: { id: "codex", name: "ChatGPT" }, row: { state: "waiting" } });
+  const drawn = AUTH.SignInPanel({ account: { name: account }, sub: { id: sub, name: "ChatGPT" }, row: { state: "waiting" } });
   const draw = () => {
     for (let i = 0; i < 3; i++) for (const e of effects) {
       const v = e.of();
@@ -1117,7 +1347,7 @@ async function panelOf({ link, on = true, answer = async () => ({ ok: true }) } 
     account,
     draw,
     opened,
-    hears: (state) => A.hearCapture({ account, state, port: 1455 }),
+    hears: (state, ...port) => A.hearCapture({ account, state, port: port.length ? port[0] : 1455 }),
     sent: (name) => G.sent.filter(([n]) => n === name).map(([, a]) => a),
     done: async () => {
       for (const e of effects) e.end?.();
@@ -1129,13 +1359,13 @@ async function panelOf({ link, on = true, answer = async () => ({ ok: true }) } 
 const turns = async () => {
   for (let i = 0; i < 400; i++) await Promise.resolve();
 };
-/** One that waits, "Not working?" pressed. */
+/** One that waits, "Not working?" pressed: there at once with no page here (`link`), which was loaded since. */
 async function askedFor(t, more) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const p = await panelOf(more);
   p.hears("listening");
-  assert.equal(p.draw().NotWorking.shown, false);
-  t.mock.timers.tick(C.HELP_AFTER_MS);
+  assert.equal(p.draw().NotWorking.shown, !more?.link);
+  if (more?.link) t.mock.timers.tick(C.HELP_AFTER_MS);
   assert.equal(p.draw().NotWorking.shown, true);
   p.draw().NotWorking.onClick();
   assert.equal(p.draw().KitSheet.open, true);
@@ -1146,13 +1376,41 @@ const NEXT = CODEX.replace("st-1", "st-2");
 
 test("a page loaded since has no page to open again: the help's button starts one new sign-in, whose page the panel then has", async (t) => {
   const p = await askedFor(t, { answer: async (name) => (name === "account.sign_in" ? { ok: true, output: { link: NEXT, lapses_at: Date.now() + 600_000 } } : { ok: true }) });
-  assert.equal(p.draw().PasteHelp.site, "", "none is known here");
+  assert.equal(p.draw().PasteHelp.site, "localhost:1455", "by its port and its provider's host");
   p.draw().PasteHelp.onOpen();
   await turns();
   assert.deepEqual(p.sent("account.sign_in"), [{ account: p.account }]);
   assert.equal(p.draw().KitSheet.open, false, "of the last one");
   assert.equal(p.draw().PasteHelp.site, "localhost:1455");
+  assert.equal(p.draw().NotWorking.shown, false, "the new one is waited on from its own start");
   await p.done();
+});
+
+test("a page loaded since holds a pasted link to where the sign-in comes back, and finishes with a right one", async (t) => {
+  const p = await askedFor(t);
+  const paste = async (link) => {
+    p.draw().PasteHelp.onInput(link);
+    p.draw().PasteHelp.onFinish();
+    await turns();
+  };
+  for (const other of ["http://localhost:1456/auth/callback?code=c&state=s", "https://auth.openai.com/oauth/authorize?code=c&state=s"]) {
+    await paste(other);
+    assert.equal(p.draw().PasteHelp.error, "That's a different link. It should start with localhost:1455.", other);
+  }
+  assert.deepEqual(p.sent("account.finish_sign_in"), []);
+  await paste(WHOLE);
+  assert.deepEqual(p.sent("account.finish_sign_in"), [{ account: p.account, pasted: WHOLE }]);
+  assert.deepEqual([p.draw().KitSheet.open, p.draw().PasteHelp.error], [false, ""]);
+  await p.done();
+});
+
+test("a page loaded since says the provider's own host, a plain loopback for one not known, and nothing with no port", async () => {
+  for (const [sub, port, site] of [["google-antigravity", 51121, "127.0.0.1:51121"], ["another", 5000, "127.0.0.1:5000"], ["codex", undefined, ""]]) {
+    const p = await panelOf({ sub });
+    p.hears("listening", port);
+    assert.equal(p.draw().PasteHelp.site, site, sub);
+    await p.done();
+  }
 });
 
 test("what is no whole link is never sent to the hub, which would keep it as the account's token; a token is, from its own field", async (t) => {

@@ -3,13 +3,14 @@
 // Calibri (with its bold), Caladea for Cambria, Liberation Mono for Courier New, the two Compatifont builds that carry
 // Arabic (from Mirza) beside the Latin: Arimo CF for Arial and Tinos CF for Times New Roman, and the two that carry
 // today's Word defaults: Intos CF for Aptos (the body, with its bold) and Intos Display CF for Aptos Display (the
-// headings). F-Office's own default source is a font CDN; it is never asked. Every address is checked to be this page's
+// headings), and Noto Symbols CF for the symbol fonts (Symbol, Webdings, Wingdings, Wingdings 2 and 3: Insert Symbol, and
+// a list's bullets), whose codes F-Office itself turns into the characters that font has. F-Office's own default source is a font CDN; it is never asked. Every address is checked to be this page's
 // own origin before it is fetched (and may not redirect), each file is fetched once per worker and kept as bytes, and
 // only what a layout misses is fetched: nothing before a document opens. Each document is laid out by a renderer made
 // empty for it (`foffice.worker.ts`), given from those bytes only what its own layout misses.
 //
 // Carlito, Caladea and Liberation Mono ship as lossless WOFF2 (every table kept, null transforms): F-Office draws them
-// pixel for pixel as the TTFs. The Compatifont twins (Celeborn CF, Arimo CF, Tinos CF, Intos CF, Intos Display CF) stay
+// pixel for pixel as the TTFs. The Compatifont twins (Celeborn CF, Arimo CF, Tinos CF, Intos CF, Intos Display CF, Noto Symbols CF) stay
 // TTF: F-Office knows those exact files (by their checksum) as twins that match the metrics, or have the layout, of
 // Calibri, Arial, Times New Roman, Aptos and Aptos Display and sets Word's advances with them; a WOFF2 rebuilds the file
 // in another table order, is not recognised, and is drawn as a plain face (an Arabic line drifts by a fifth of a point).
@@ -56,9 +57,10 @@ const TIMES: FaceFiles = { regular: "TinosCF-Regular.ttf" };
 const MONO: FaceFiles = { regular: "LiberationMono-Regular.woff2" };
 const APTOS: FaceFiles = { regular: "IntosCF-Regular.ttf", bold: "IntosCF-Bold.ttf" };
 const APTOS_DISPLAY: FaceFiles = { regular: "IntosDisplayCF-Regular.ttf" };
+const SYMBOLS: FaceFiles = { regular: "NotoSymbolsCF-Regular.ttf" };
 
 /** Every file of the pack. */
-export const OFFICE_FONT_FILES: readonly string[] = [...new Set([CALIBRI, CARLITO, CAMBRIA, ARIAL, TIMES, MONO, APTOS, APTOS_DISPLAY].flatMap((f) => Object.values(f)))];
+export const OFFICE_FONT_FILES: readonly string[] = [...new Set([CALIBRI, CARLITO, CAMBRIA, ARIAL, TIMES, MONO, APTOS, APTOS_DISPLAY, SYMBOLS].flatMap((f) => Object.values(f)))];
 
 /**
  * Word's families, by lower-cased name, and the files of the twin F-Office 0.14.0's registry pairs with each (and each
@@ -75,6 +77,7 @@ export const OFFICE_FONT_FAMILIES: ReadonlyMap<string, FaceFiles> = new Map<stri
   ...["courier new", "liberation mono"].map((f) => [f, MONO] as const),
   ...["aptos", "intos cf"].map((f) => [f, APTOS] as const),
   ...["aptos display", "intos display cf"].map((f) => [f, APTOS_DISPLAY] as const),
+  ...["symbol", "webdings", "wingdings", "wingdings 2", "wingdings 3", "noto symbols cf"].map((f) => [f, SYMBOLS] as const),
 ]);
 
 /**

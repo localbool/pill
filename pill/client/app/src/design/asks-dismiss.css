@@ -37,6 +37,9 @@
 
 /* ---------- The question ---------- */
 .akd-veil{position:fixed;inset:0;background:color-mix(in srgb,var(--scrim,#0A0A09) 58%,transparent);transition:opacity .2s ease-out}
+/* A ground of the other tone than its mode's name is dimmed by the page's own scrim, as Search is (app.css). */
+html[data-ground="ink"][data-mode="paper"] .akd-veil,
+html[data-ground="paper"][data-mode="ink"] .akd-veil{background:var(--u-scrim)}
 .akd-veil:is([data-starting-style],[data-ending-style]){opacity:0}
 .akd{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;box-sizing:border-box;width:min(480px,calc(100vw - 32px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 32px);margin:auto;padding:0;overflow:auto;border:0;border-radius:16px;background:var(--panel);--surf:var(--panel);--step:var(--control);color:var(--text);box-shadow:0 2px 4px var(--shade),0 24px 48px -16px var(--shade)} /* taste-skill-ignore: a dialog over the page */
 .akd::backdrop{background:transparent}

@@ -9,6 +9,7 @@ import { decodeText } from "../adapters/textEdit";
 import { codePointOffset, isRtlText, tableCellRangeOps } from "./officeOps";
 import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
+import { symbolChar } from "./symbolFonts";
 import "../../i18n/catalogs/en/deliverables";
 import { t } from "../../i18n/t";
 
@@ -48,6 +49,8 @@ export interface EngineRun {
   /** Formatting the person changed (`d`) and source properties `s` does not hold (`rp`): two runs differing in either are formatted apart. */
   d?: Record<string, unknown>;
   rp?: string;
+  /** A symbol font's character by its code (`w:sym`, Insert Symbol), in a run whose `t` is `ref`: no part of the text. */
+  sym?: { font?: string; char?: string };
 }
 
 /** A body block as the engine streams it (`docx:blocks`), loosely: the fields the editor reads. */
@@ -170,9 +173,54 @@ export function runCss(s: EngineRunStyle | undefined): string {
   return parts.join(";");
 }
 
-/** The runs drawn: text runs, a tracked deletion left out (it is not the document's text). */
-export function shownRuns(b: EngineDocBlock | null | undefined): { text: string; css: string }[] {
-  return (b?.runs ?? []).filter((r) => r.t === "text" && r.tc?.k !== "del" && r.text).map((r) => ({ text: r.text!, css: runCss(r.s) }));
+/**
+ * A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). `ins`: put
+ * in as a tracked change, as its own run says; the words round it do not tell.
+ */
+export interface DrawnSymbol {
+  char: string | null;
+  ins?: true;
+}
+
+/** A run drawn. One that is a symbol (`sym`) has no text: the words' offsets, copies and Find never meet it. */
+export interface DrawnRun {
+  text: string;
+  css: string;
+  sym?: DrawnSymbol;
+}
+
+/**
+ * The runs drawn: text runs and symbols, a tracked deletion left out (it is not the document's text). A symbol takes its
+ * run's look but not its font, a symbol font or one the page may not have: the stylesheet gives it the one that draws it.
+ */
+export function shownRuns(b: EngineDocBlock | null | undefined): DrawnRun[] {
+  return (b?.runs ?? []).flatMap((r): DrawnRun[] => {
+    if (r.tc?.k === "del") return [];
+    if (r.t === "ref" && r.sym) return [{ text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char), ...(r.tc?.k === "ins" ? { ins: true as const } : {}) } }];
+    return r.t === "text" && r.text ? [{ text: r.text, css: runCss(r.s) }] : [];
+  });
+}
+
+/** Whether a paragraph holds a symbol that is the document's (one struck is not): with no words it is still not empty. */
+export const holdsSymbol = (b: EngineDocBlock | null | undefined): boolean => !!b?.runs?.some((r) => r.t === "ref" && r.sym && r.tc?.k !== "del");
+
+/**
+ * The symbols alone, as the placeholder of the box their paragraph or cell opens in: seen until something is typed, and
+ * never its value. None where it holds none with a character.
+ */
+export const keptSymbols = (runs: readonly DrawnRun[]): string | undefined => runs.map((r) => (r.sym?.char ? `${r.sym.char}\uFE0E` : "")).join("") || undefined;
+
+/**
+ * A table cell's words with the symbols among them, by the cell's place; none where it holds no symbol, or where the
+ * engine's cell does not read as `text` (a merged row's cells stand at other places, an open box is ahead of it). Its
+ * words take no look of their own, as every cell's.
+ */
+export function cellSymbols(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string): DrawnRun[] {
+  const r = table?.rows?.[row];
+  const paras = r?.cells.length === cells ? (r.cells[col]?.blocks ?? []) : [];
+  if (!paras.some((p) => p.runs?.some((x) => x.sym))) return [];
+  const out = paras.flatMap((p, i) => [...(i ? [{ text: "\n", css: "" }] : []), ...shownRuns(p).map((x) => (x.sym ? x : { text: x.text, css: "" }))]);
+  return out.map((x) => x.text).join("") === text ? out : [];
 }
 
 export interface SelectionFormat {
@@ -1209,8 +1257,12 @@ export function stepIndent(currentPt: number, dir: 1 | -1): number {
   return Math.min(INDENT_MOST_PT, Math.max(0, next));
 }
 
-/** Whether a paragraph is drawn as a horizontal rule: `crates/office` says so, or an empty one the engine draws a bottom border under. */
+/**
+ * Whether a paragraph is drawn as a horizontal rule: `crates/office` says so, or an empty one the engine draws a bottom
+ * border under. Never one that holds a symbol, which neither counts among its words: the line would run through it.
+ */
 export function isRule(b: DocBlock | null | undefined, engine?: EngineDocBlock | null): boolean {
+  if (holdsSymbol(engine)) return false;
   if (ownFormat(b)?.horizontal_rule) return true;
   const edge = engine?.ps?.bBottom?.style;
   return !!b && b.text === "" && !!edge && edge !== "none" && edge !== "nil";
@@ -1920,9 +1972,7 @@ export function linkHeld(b: DocBlock | null | undefined, t: { from: number; to: 
 }
 
 /** A drawn piece of a paragraph, and the link it lies in (its safe address, or null where it may not be followed). */
-export interface LinkedPiece {
-  text: string;
-  css: string;
+export interface LinkedPiece extends DrawnRun {
   link?: { safe: string | null };
 }
 
@@ -1930,7 +1980,7 @@ export interface LinkedPiece {
  * The paragraph's drawn runs (or its plain text) cut at its links' edges, each piece in a link marked as one. Where the
  * pieces do not read as the paragraph's text, they are drawn as they are (no link is guessed at).
  */
-export function linkedPieces(runs: readonly { text: string; css: string }[], text: string, links: readonly Link16[]): LinkedPiece[] {
+export function linkedPieces(runs: readonly DrawnRun[], text: string, links: readonly Link16[]): LinkedPiece[] {
   const pieces = runs.length ? runs : [{ text, css: "" }];
   if (!links.length || pieces.map((p) => p.text).join("") !== text) return [...pieces];
   const cuts = new Set<number>();
@@ -1938,6 +1988,12 @@ export function linkedPieces(runs: readonly { text: string; css: string }[], tex
   const out: LinkedPiece[] = [];
   let at = 0;
   for (const p of pieces) {
+    if (p.sym) {
+      // In a link only with its words on both sides: at its edge, nothing says which side the symbol is on.
+      const link = links.find((l) => l.from < at && at < l.to);
+      out.push({ ...p, ...(link ? { link: { safe: link.safe } } : {}) });
+      continue;
+    }
     const end = at + p.text.length;
     const inner = [...cuts].filter((c) => c > at && c < end).sort((a, b) => a - b);
     let from = at;
@@ -1950,7 +2006,7 @@ export function linkedPieces(runs: readonly { text: string; css: string }[], tex
     }
     at = end;
   }
-  return out.filter((p) => p.text.length > 0);
+  return out.filter((p) => p.sym || p.text.length > 0);
 }
 
 // ------------------------------------------------------------------------------------------------ pictures (Track 5A)

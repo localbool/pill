@@ -10,6 +10,7 @@
 
 import type { BadgeOpts, HostApi, ConfirmOpts, SelectOpts, OpenTarget, DataQuery, DiscussBrief } from "../sidebar-pages/types";
 import type { MenuAnchor, MenuLine } from "../sidebar-pages/bridge";
+import { OPEN_URL, PRESS_MS } from "../sidebar-pages/types";
 import { read, send, the } from "../sync";
 import { toast } from "../kit/Toast";
 import { saveFileData } from "../files/download";
@@ -37,6 +38,12 @@ export interface HostDeps {
   confirm(opts: ConfirmOpts): Promise<boolean>;
   select(opts: SelectOpts): Promise<unknown>;
   open(target: OpenTarget): void;
+  /**
+   * A web page outside Pill (`pill.open` of kind `url`, its address checked by the bridge): whether the hub offers it now,
+   * and the screen's own way to it (`links.ts`), which answers whether it opened, and opens nothing before `pressed` says
+   * the browser has the press under way. Left out, or not offered, refused.
+   */
+  link?: { offered(): boolean; open(url: string, pressed: () => Promise<void>): Promise<boolean> };
   /**
    * A new discussion about what the View shows (`pill.discuss`): the screen opens Pill's own New discussion on the
    * View's project with the brief above the composer, never sent. Left out, a View that asks is told the host offers none.
@@ -226,6 +233,31 @@ export function userActive(): boolean {
   const ua = (globalThis.navigator as { userActivation?: { isActive?: boolean } } | undefined)?.userActivation;
   return !ua || ua.isActive === true;
 }
+
+/**
+ * `userActive` for a web page: a browser that does not say is no press here. An address carries what a View puts in it, so
+ * one is never opened on a guess.
+ */
+const surelyActive = (): boolean => userActive() && (globalThis.navigator as { userActivation?: unknown } | undefined)?.userActivation !== undefined;
+
+/**
+ * How long a web page waits for the browser's word of its press. Chromium runs a View's frame apart, and tells the app of a
+ * press in there by another way than the frame's port, in no set order: the bridge often hears of one first, by up to 77 ms
+ * measured. A finger's comes only as it lifts.
+ */
+const PRESS_LATE_MS = 500;
+
+/** Answers once the browser says a press is under way, and refuses the web page if it does not in time. */
+async function pressUnderWay(): Promise<void> {
+  const until = performance.now() + PRESS_LATE_MS;
+  while (!surelyActive()) {
+    if (performance.now() >= until) throw new Error("pill.open opens a web page only from a tap or a key press in the View");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+/** The refusal of a web page on a hub that does not offer them (`view_open_links`). */
+export const LINKS_UNSUPPORTED = "pill.open: this hub does not open web pages from Views yet";
 
 /** A badge as one word, so two that say the same are alike; none (or nothing to say) is "". */
 export function badgeSaid(b: BadgeOpts | null | undefined): string {
@@ -445,7 +477,11 @@ export function makeHost(d: HostDeps): HostApi {
     // Only in the moment of a tap or a key press (`userActive`): a View never fills the clipboard on its own.
     clipboard: { write: (text) => (userActive() ? copyText(text) : Promise.resolve(false)) },
     route: { get: () => d.route.get(), set: (p) => d.route.set(p), subscribe: (emit) => keep(d.route.subscribe(emit)) },
-    open: (target) => d.open(target),
+    open: (target) => {
+      if (target.kind !== OPEN_URL) return d.open(target);
+      if (!d.link?.offered()) throw Object.assign(new Error(LINKS_UNSUPPORTED), { code: "unsupported" });
+      return d.link.open(target.id, pressUnderWay);
+    },
     menu: (lines: MenuLine[], anchor?: MenuAnchor) => d.menu(lines, anchor),
     confirm: (opts) => d.confirm(opts),
     select: (opts) => d.select(opts),
@@ -466,9 +502,6 @@ export function makeHost(d: HostDeps): HostApi {
       : {}),
   };
 }
-
-/** The longest a browser counts a press as active (`navigator.userActivation`). */
-const PRESS_MS = 5000;
 
 /**
  * The host of an earlier version shown as a preview: what it draws comes from the same reads, and nothing it does is

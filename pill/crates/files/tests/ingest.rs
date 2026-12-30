@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, Cancel, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
+use pill_files::ingest::{class_of, image_dims, ingest, ingest_file, ingest_staged_file, make_media_preview, make_media_preview_with, make_preview, make_preview_using, Cancel, MediaPreview, safe_name, sniff, wants_media_preview, IngestError, IngestOptions, MAX_PIXELS, MEDIA_PREVIEW_MOST};
 use pill_proto::{AttachmentClass, AttachmentId, IdGen};
 use sha2::{Digest, Sha256};
 
@@ -946,6 +946,99 @@ fn real_heic_and_avif_files_are_read() {
         let bytes = std::fs::read(&preview.path).unwrap();
         assert_eq!(image_dims(&bytes, "image/jpeg"), Some((2000, 50)));
         assert!(preview.path.ends_with("IMG_0001-preview.jpg"));
+    }
+}
+
+/// The converters a machine may have, by the names they are looked for.
+#[cfg(unix)]
+const CONVERTERS: [&str; 4] = ["magick", "convert", "heif-convert", "ffmpeg"];
+
+/// `heic`'s preview made on a machine whose own converters are `own` (by
+/// name; any other fails), the hub's FFmpeg at `hubs`: its size in pixels.
+/// Made in a process of its own, since they are looked for on its `PATH`.
+#[cfg(unix)]
+fn preview_on_a_machine(s: &Scratch, heic: &[u8], own: &[(&str, String)], hubs: &Path) -> Option<(u32, u32)> {
+    let bin = s.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in CONVERTERS {
+        let body = own.iter().find(|(own, _)| *own == name).map_or("#!/bin/sh\nexit 1\n", |(_, body)| body);
+        script(&bin.join(name), body);
+    }
+    let photo = s.0.join("IMG_0001.heic");
+    std::fs::write(&photo, heic).unwrap();
+    let said = s.0.join("said");
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_preview_made_in_a_process_of_its_own", "--ignored"])
+        .env("PATH", &bin)
+        .env("PILL_TEST_PREVIEW_OF", &photo)
+        .env("PILL_TEST_PREVIEW_HUBS", hubs)
+        .env("PILL_TEST_PREVIEW_SAID", &said)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+    let bytes = std::fs::read(&said).ok()?;
+    image_dims(&bytes, "image/jpeg")
+}
+
+#[cfg(unix)]
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The other side of [`preview_on_a_machine`]; nothing by itself.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by the tests of a machine's converters, in a process of its own"]
+fn a_preview_made_in_a_process_of_its_own() {
+    let given = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let (Some(photo), Some(hubs), Some(said)) = (given("PILL_TEST_PREVIEW_OF"), given("PILL_TEST_PREVIEW_HUBS"), given("PILL_TEST_PREVIEW_SAID")) else { return };
+    let up = photo.with_file_name("uploads");
+    let meta = ingest_file(&photo, &opts(&up, 8 << 20, None)).unwrap();
+    if let Some(preview) = make_preview_using(&meta, &up, &|name| (name == "ffmpeg").then(|| hubs.clone())) {
+        assert_eq!((preview.purpose.as_str(), preview.mime.as_str()), ("preview", "image/jpeg"));
+        std::fs::copy(&preview.path, &said).unwrap();
+    }
+}
+
+/// A script that writes `picture` where FFmpeg is told to.
+#[cfg(unix)]
+fn writes(s: &Scratch, name: &str, picture: Vec<u8>) -> String {
+    let from = s.0.join(name);
+    std::fs::write(&from, picture).unwrap();
+    format!("for a; do last=$a; done\nexec /bin/cp '{}' \"${{last#file:}}\"\n", from.display())
+}
+
+/// Ubuntu 24.04's FFmpeg 6.1 makes an iPhone picture its first tile: the
+/// hub's own, which will not scale the tiles as it reads them, is tried
+/// after it, and makes the whole picture.
+#[cfg(unix)]
+#[test]
+fn a_machines_ffmpeg_that_makes_a_tile_never_hides_the_hubs() {
+    let photo = heif(b"heic", &[b"mif1", b"heic"], &[(1320, 2868)]);
+    for (name, own) in [("tile", Some(jpeg(512, 512))), ("fails", None)] {
+        let s = Scratch::new(name);
+        let own = own.map(|tile| ("ffmpeg", format!("#!/bin/sh\n{}", writes(&s, "tile.src", tile))));
+        let (full, small) = (writes(&s, "full.src", jpeg(1320, 2868)), writes(&s, "small.src", jpeg(921, 2000)));
+        let hubs = s.0.join("hubs-ffmpeg");
+        script(&hubs, &format!("#!/bin/sh\ncase \"$*\" in\n*'-f mov '*' -vf '*) exit 234;;\n*'-f mov '*) {full};;\nesac\n{small}"));
+        assert_eq!(preview_on_a_machine(&s, &photo, own.as_slice(), &hubs), Some((921, 2000)), "{name}");
+    }
+}
+
+/// The hub's pinned FFmpeg itself (`PILL_PINNED_FFMPEG`), on a real grid of
+/// tiles, after a machine's that makes a tile and one that fails.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs the pinned FFmpeg: run with PILL_PINNED_FFMPEG"]
+fn the_pinned_ffmpeg_makes_a_real_tiled_heic_whole() {
+    let pinned = std::env::var_os("PILL_PINNED_FFMPEG").map(PathBuf::from).expect("PILL_PINNED_FFMPEG");
+    let photo = include_bytes!("fixtures/grid-2400x60.heic");
+    for (name, own) in [("real-tile", Some(jpeg(512, 60))), ("real-fails", None)] {
+        let s = Scratch::new(name);
+        let own = own.map(|tile| ("ffmpeg", format!("#!/bin/sh\n{}", writes(&s, "tile.src", tile))));
+        assert_eq!(preview_on_a_machine(&s, photo, own.as_slice(), &pinned), Some((2000, 50)), "{name}");
     }
 }
 

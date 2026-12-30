@@ -764,7 +764,10 @@ impl FfmpegArchive {
 ///   PCM).
 /// - macOS x86_64 and arm64: Apple-notarized builds, `.zip`.
 ///
-/// Used only where the machine has no `ffmpeg` of its own on the `PATH`.
+/// For recordings, used only where the machine has no `ffmpeg` of its own on
+/// the `PATH`. For a HEIC or HEIF picture no converter on the machine makes a
+/// preview of, installed and used even where it has one: an `ffmpeg` before
+/// 7.1 reads an iPhone's picture as its first tile.
 pub fn ffmpeg_catalog() -> Vec<FfmpegArchive> {
     const MOTRIX: &str = "https://github.com/motrixapp/ffmpeg-static/releases/download/v9.0.2-motrix.8";
     let pin = |os: &str, arch: &str, platform: &str, format: ArchiveFormat, sha256: &str, bytes: u64| {

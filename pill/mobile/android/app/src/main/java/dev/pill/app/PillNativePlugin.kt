@@ -74,6 +74,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -146,16 +147,25 @@ private fun luminance(color: Int): Double {
     return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
 }
 
-/**
- * Whether the bars' icons are the dark ones over `ground`: the theme's own (dark on Light, white on Dark), unless they
- * would not read there (under 3:1, as `theme.ts`'s `wordsMode`): a member's own theme can be dark for Light. The page
- * says the readable mode itself, except on System, where it says the phone's scheme. iOS must leave the bar to that
- * scheme then, as pinning it would hide it from the page; these icons are apart from the web view's.
- */
-internal fun barIconsDark(light: Boolean, ground: Int): Boolean {
-    val l = luminance(ground) + 0.05
-    return if (light) l / 0.05 >= 3.0 else 1.05 / l < 3.0
+/** WCAG's contrast ratio of two opaque colors. */
+private fun contrast(a: Int, b: Int): Double {
+    val (x, y) = luminance(a) to luminance(b)
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
 }
+
+/** Each theme's own ink, Light's and Dark's, as `appearance/color.ts`'s `INK`: the two are kept the same. */
+private const val INK_ON_LIGHT = 0xFF121311.toInt()
+private const val INK_ON_DARK = 0xFFF4F4F1.toInt()
+
+/**
+ * Whether the bars' icons are the dark ones over `ground`: the theme's own (dark on Light, white on Dark), unless its ink
+ * would not read there (under 3:1, the measure of the page's `toneOf` in `appearance/color.ts`, so the bars and the page
+ * agree on every ground): a member's own theme can be dark for Light. The page says the readable mode itself, except on
+ * System, where it says the phone's scheme. iOS must leave the bar to that scheme then, as pinning it would hide it from
+ * the page; these icons are apart from the web view's.
+ */
+internal fun barIconsDark(light: Boolean, ground: Int): Boolean =
+    if (light) contrast(INK_ON_LIGHT, ground) >= 3.0 else contrast(INK_ON_DARK, ground) < 3.0
 
 /**
  * The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme, on the
@@ -506,6 +516,7 @@ class PillNativePlugin : Plugin() {
         if (key == HUB_TOKEN_KEY) {
             runCatching { vault.delete(KeystoreVault.SHARE_TARGETS) }
             runCatching { vault.delete(KeystoreVault.SHARE_RECENTS) }
+            forgetShareIcons()
             forgetPendingShare()
             // And a widget's Dictate not taken yet: this pairing's too.
             runCatching { vault.delete(KeystoreVault.SHARE_INTENT) }
@@ -954,7 +965,8 @@ class PillNativePlugin : Plugin() {
 
     /**
      * The destinations "Share to Pill" offers: the assistant's name and the open projects, as the page has them. Ids
-     * that are not safe ids, blank names and anything past 200 are dropped; `clear` forgets them (signed out).
+     * that are not safe ids, blank names and anything past 200 are dropped. `pictures`: the projects' pictures the page has
+     * not sent before, kept on disk while a project names them. `clear` forgets it all (signed out).
      */
     @PluginMethod
     fun syncShareTargets(call: PluginCall) {
@@ -962,13 +974,21 @@ class PillNativePlugin : Plugin() {
             if (call.getBoolean("clear", false) == true) {
                 vault.delete(KeystoreVault.SHARE_TARGETS)
                 vault.delete(KeystoreVault.SHARE_RECENTS)
+                forgetShareIcons()
                 forgetPendingShare()
                 runCatching { vault.delete(KeystoreVault.SHARE_INTENT) }
+                call.resolve(JSObject())
             } else {
                 val targets = SharePayloadStore.Targets.from(call.getString("assistantName"), call.getArray("projects"), System.currentTimeMillis())
                 vault.set(KeystoreVault.SHARE_TARGETS, targets.toJson().toString())
+                // The places are kept before this returns, so a sign-out right after forgets them; the pictures in turn on
+                // `fileIo`, where its forgetting them comes after. Answered once they are there: the page then counts them sent.
+                val pictures = call.getObject("pictures")
+                fileIo.execute {
+                    runCatching { SharePayloadStore.syncIcons(shareIcons, pictures, targets) }
+                    call.resolve(JSObject())
+                }
             }
-            call.resolve(JSObject())
         } catch (e: Exception) {
             call.reject("The share destinations could not be kept", "KEYCHAIN", e)
         }
@@ -989,6 +1009,14 @@ class PillNativePlugin : Plugin() {
     }
 
     private val shareInbox: File get() = SharePayloadStore.inboxRoot(context.cacheDir)
+
+    /** The projects' pictures the share sheet draws; written on `fileIo` only. */
+    private val shareIcons: File get() = SharePayloadStore.iconsRoot(context.noBackupFilesDir)
+
+    /** Signed out: the projects' pictures go (off the main thread, after any still being written). */
+    private fun forgetShareIcons() {
+        fileIo.execute { runCatching { SharePayloadStore.clearIcons(shareIcons) } }
+    }
 
     /** Signed out: a share still waiting is forgotten, and its staged files let go of (off the main thread). */
     private fun forgetPendingShare() {

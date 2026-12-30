@@ -2,7 +2,8 @@
 //! `security/vault-password-unlock`): one item for one use by one thread
 //! ([`Unlocks`]' leases), and Settings while it is open (its sessions);
 //! and the owner's commands that set, change, use and turn off the
-//! password (`vault.password_*`, `vault.settings_*`, `vault.unlock_for_ask`).
+//! password (`vault.password_*`, `vault.settings_*`, `vault.unlock_for_ask`,
+//! and `vault.replace_secret_for_ask`, which leaves no unlock behind it).
 //!
 //! All of it is in this process's memory alone: never in the record,
 //! `keys.db`, a transcript or a log. A restart, a changed password and the
@@ -785,7 +786,7 @@ fn lock_refused(why: String) -> Rejected {
 
 /// The password, or the recovery key, as a command carries one: exactly
 /// one of the two.
-fn proof_of(password: Option<pill_proto::dictation::PastedKey>, recovery: Option<pill_proto::dictation::PastedKey>) -> Result<Proof, Rejected> {
+pub(crate) fn proof_of(password: Option<pill_proto::dictation::PastedKey>, recovery: Option<pill_proto::dictation::PastedKey>) -> Result<Proof, Rejected> {
     match (password, recovery) {
         (Some(password), None) => Ok(Proof::Password(Zeroizing::new(password.into_inner()))),
         (None, Some(key)) => Ok(Proof::Recovery(Zeroizing::new(key.into_inner()))),
@@ -1109,6 +1110,7 @@ pub(crate) fn is_vault_password_command(command: &Command) -> bool {
             | Command::VaultSettingsUnlock(_)
             | Command::VaultSettingsLock(_)
             | Command::VaultUnlockForAsk(_)
+            | Command::VaultReplaceSecretForAsk(_)
     )
 }
 
@@ -1160,7 +1162,7 @@ pub(crate) struct UnlockTarget {
 
 /// Whether `part` was rewritten, or edited, after the revision its reader
 /// had of it (`seen`).
-fn rewritten_since(part: &pill_proto::ask::Part, seen: Option<pill_proto::Revision>) -> bool {
+pub(crate) fn rewritten_since(part: &pill_proto::ask::Part, seen: Option<pill_proto::Revision>) -> bool {
     seen.is_some_and(|seen| part.changed_rev() > seen)
 }
 
@@ -1183,6 +1185,9 @@ impl WayIn {
 
     async fn vault_password(&self, envelope: Envelope) -> Result<Applied, Rejected> {
         self.vault_owner_only(&envelope.actor).await?;
+        if matches!(envelope.command, Command::VaultReplaceSecretForAsk(_)) {
+            return self.replace_secret_for_ask(envelope).await;
+        }
         let Actor::Member { member } = envelope.actor else { return Err(Rejected::not_allowed(crate::vault::OWNER_ONLY)) };
         let now = self.clock.now();
         let output = match envelope.command {
@@ -2917,6 +2922,60 @@ mod tests {
         assert!(hub.record.is_demoted(), "the premise");
         hub.stop().await;
         assert_eq!(rows(), was);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A locked login's replacement whose lock changes once its password was
+    /// taken for checking is refused, with nothing written and the ask open;
+    /// and one that is made leaves no unlock behind, of a thread's or of
+    /// Settings.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_locked_logins_replacement_never_outlives_a_change_of_the_lock() {
+        let dir = scratch("replace-rekeyed");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let by = Actor::Member { member: owner };
+        let send = |name: &'static str, args: serde_json::Value| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move { way.send(by, None, name, args, vec![]).await }
+        };
+        let login = |password: &str, notes: &str| serde_json::json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"], "notes": notes }).to_string();
+        send("secret.save", serde_json::json!({ "name": "BANK", "kind": "password", "value": login("first-0123", "PIN hint") })).await.unwrap();
+        let parts = serde_json::json!([{ "id": "k", "kind": "secret", "name": "BANK", "what": "The bank's sign-in", "secret_kind": "password" }]);
+        let ask = match send("ask.raise", serde_json::json!({ "title": "A login", "parts": parts })).await.unwrap().output {
+            Output::Raised { ask } => ask.id,
+            other => panic!("{other:?}"),
+        };
+        let (lock, ..) = LockRow::make("a vault password", NOW).unwrap();
+        hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+        let typed = |text: &str| Proof::Password(Zeroizing::new(text.to_owned()));
+        let replace = |password: &str| send("vault.replace_secret_for_ask", serde_json::json!({ "ask": ask, "part": "k", "secret": login("second-0123", ""), "password": password }));
+        let Opened { lock, key } = hub.keys.vault_open(typed("a vault password"), NOW).await.unwrap();
+        let was = hub.keys.secret_names();
+
+        let (started, finish) = hub.keys.unlocks.hold_next_try();
+        let asked = tokio::spawn(replace("a vault password"));
+        started.await.unwrap();
+        let (next, _) = lock.rewrap(&key, "another password", false, NOW).unwrap();
+        hub.keys.vault_lock_change(&lock, &next, &key).unwrap();
+        finish.send(()).unwrap();
+        let refused = asked.await.unwrap().unwrap_err();
+        assert!(matches!(&refused, Rejected::Conflict { .. }) && refused.to_string().contains(LOCK_CHANGED), "{refused:?}");
+        assert_eq!(hub.keys.secret_names(), was, "nothing was written");
+        let id = ask.clone();
+        let row = hub.record.read(move |store| store.find::<Ask>(id.as_str())).await.unwrap().unwrap();
+        assert!(row.state == AskState::Open && row.parts[0].answer.is_none());
+
+        replace("another password").await.expect("written over");
+        assert_eq!(hub.keys.unlocks_unused(), 0, "no thread's unlock");
+        assert!(hub.keys.unlocks.state().sessions.is_empty(), "nor Settings'");
+        assert!(hub.keys.try_secret_raw("BANK").is_err_and(|why| is_vault_locked_err(&why)), "locked still");
+        let kept: serde_json::Value = serde_json::from_str(&hub.keys.open_vault_secret("BANK", &key).unwrap().unwrap().0).unwrap();
+        assert_eq!((kept["password"].as_str(), kept["notes"].as_str()), (Some("second-0123"), Some("PIN hint")));
+        hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
 

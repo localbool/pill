@@ -533,6 +533,78 @@ export function bootFrame(
     }
   }
 
+  // The member's own press, said as it is heard: what the app opens a web page for (`pill.open` of kind `url`), one each.
+  // The browser's own word that a press is under way (`navigator.userActivation`) counts one on Pill's bars and sheets
+  // too, so the app also asks for this. Capture listeners on the window, added before any of the Page's, one for each
+  // type (an event's `type` is a getter a Page can redefine; `isTrusted` is the event's own, which no script sets), what
+  // they read of it through getters taken now: a Page can neither make a press, nor be ahead of one, nor have one count
+  // twice. With no such getter, nothing it would tell apart counts.
+  //
+  // A pointer going down is a press, and so is a key: never one held down, nor one that presses nothing (Escape, a
+  // modifier or a lock on its own). A click is one only with neither behind it (a screen reader's). One made by a pointer
+  // says so (`detail`, how many clicks). One the browser makes of a key, or of another click (a label's, for its field),
+  // is heard in the same task as that key or click: `counted`, until a task after it. Never by the clock, which a Page
+  // that keeps the browser busy between a release and its click would run out.
+  //
+  // An `accesskey` is a key whose click is heard elsewhere. Chromium's comes in a task of its own after the `keydown`, held
+  // down one for each repeat: with a key `down` a click is that key's, until it is let go. Its `keyup` may be heard by the
+  // app instead (what it opened took the focus), so the click it made lets go of it too: a repeat puts it down again before
+  // its own. WebKit's comes just before the `keydown`, in one task: `clicked`, and the key is no press more. A modifier or a
+  // lock is never `down`: a screen reader's own chord holds them as it clicks. Firefox's comes with no key heard here at all
+  // where Pill itself has the focus, which a Page can hand back at each click: it says a key made it (`mozInputSource`), and
+  // that is a press on Pill, not in here.
+  let counted = false;
+  let clicked = false;
+  let down = false;
+  const repeatOf = getter(wobj.KeyboardEvent, "repeat");
+  const keyOf = getter(wobj.KeyboardEvent, "key");
+  const detailOf = getter(wobj.UIEvent, "detail");
+  const sourceOf = getter(wobj.MouseEvent, "mozInputSource");
+  const KEYBOARD = 6;
+  const holdKeys = { __proto__: null, Meta: 1, Control: 1, Alt: 1, Shift: 1, AltGraph: 1, CapsLock: 1, NumLock: 1, ScrollLock: 1, Fn: 1, FnLock: 1 } as unknown as Record<string, unknown>;
+  const uncount = () => void (counted = clicked = false);
+  const count = () => {
+    counted = true;
+    if (later) later(uncount, 0);
+  };
+  const press = () => {
+    if (picking) return;
+    try {
+      send({ t: "press" });
+    } catch {
+      /* the app is gone */
+    }
+  };
+  /** What a getter taken at boot says of an event; undefined where there is none, or the event is not of its kind. */
+  const said = (get: (() => unknown) | null, e: Event): unknown => {
+    try {
+      return get ? rapply(get, e, []) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const onPress = (type: string, fn: (e: Event) => void) => listen(win, type, (e) => void (e.isTrusted && fn(e)), { capture: true, passive: true });
+  onPress("pointerdown", () => (count(), press()));
+  onPress("keydown", (e) => {
+    count();
+    const key = said(keyOf, e);
+    if (typeof key === "string" && holdKeys[key]) return;
+    down = true;
+    if (!clicked && said(repeatOf, e) === false && typeof key === "string" && key !== "Escape") press();
+  });
+  // The click of an Enter comes with its `keypress`, a task after its `keydown`; a Space's, with its `keyup`.
+  onPress("keypress", count);
+  onPress("keyup", () => (count(), void (down = false)));
+  onPress("click", (e) => {
+    const made = said(detailOf, e) === 0;
+    const bare = made && !counted && !down && said(sourceOf, e) !== KEYBOARD;
+    count();
+    if (made) down = false;
+    if (!bare) return;
+    clicked = true;
+    press();
+  });
+
   // Pick: asked for by the app (Edit with agent), one element, never by the Page. While it is on, every press and
   // click is the app's: the Page's own listeners never see them.
   let picking = false;

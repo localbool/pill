@@ -238,6 +238,13 @@ pub struct ThreadView {
     /// ([`PendingRecovery::held`]), so a hub that stops before handing it
     /// loses none of it.
     pub pending_recovery: Option<Box<PendingRecovery>>,
+    /// The message from its queue the record's running turn was handed, not
+    /// known read by its harness yet, kept on disk ([`KeptInFlight`]): read
+    /// only against the turn that runs now, so it is of no later one.
+    /// Shared: a view is cloned whole at every look, and a message may be
+    /// long. Never told to anyone: it is the hub's own to read.
+    #[serde(skip)]
+    pub in_flight: Option<Arc<KeptInFlight>>,
     /// A same-harness handoff (Tier 0) was sent and has not settled done:
     /// its harness's session started fresh, so the next turn is owed the
     /// projected history again whatever its session now says it used
@@ -469,6 +476,23 @@ impl KeptRetry {
     }
 }
 
+/// The message from its queue a thread's running turn (`turn`) was handed,
+/// kept on disk until its harness is known to have read it, or the turn is
+/// over: a hub restarted meanwhile whose turn then fails unread holds it, runs
+/// it again or puts it back, as one that was up does (`Runner::in_flight`).
+/// `requeues`: how many times it was put back already. `since_seq`: the last
+/// piece of the thread's transcript as it was handed. Once its turn is held,
+/// it is kept with the hold instead ([`KeptRetry::unread`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptInFlight {
+    pub turn: String,
+    pub message: pill_proto::QueuedMessage,
+    #[serde(default)]
+    pub requeues: u8,
+    #[serde(default)]
+    pub since_seq: u64,
+}
+
 /// A change to what the hub knows of a thread that does not come from a
 /// piece.
 #[derive(Clone, Debug)]
@@ -525,6 +549,8 @@ pub enum Meta {
     /// A turn to take up again once its node is back
     /// ([`ThreadView::pending_recovery`]); `None` once it is.
     PendingRecovery(Option<Box<PendingRecovery>>),
+    /// [`ThreadView::in_flight`]; `None` once it is read, or its turn over.
+    InFlight(Option<Box<KeptInFlight>>),
     /// [`ThreadView::handoff_owed`].
     HandoffOwed(bool),
     /// [`ThreadView::handoff_swept`]: only ever raised.
@@ -1768,6 +1794,7 @@ CREATE TABLE IF NOT EXISTS thread (\
     sent_to_vm TEXT NOT NULL DEFAULT '',\
     handoff_swept INTEGER NOT NULL DEFAULT 0,\
     sent_silent TEXT NOT NULL DEFAULT '',\
+    in_flight TEXT NOT NULL DEFAULT '',\
     last_line_at INTEGER);\
 CREATE TABLE IF NOT EXISTS piece (\
     t INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,\
@@ -2834,7 +2861,7 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 18] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 19] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2853,6 +2880,7 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 18] = [
     ("ended_turn_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("adopted_turn", "TEXT NOT NULL DEFAULT ''"),
     ("sent_silent", "TEXT NOT NULL DEFAULT ''"),
+    ("in_flight", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -3092,7 +3120,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn, sent_silent FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn, sent_silent, in_flight FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -3117,6 +3145,9 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
             let ended_turn_id = TurnId::parse(&row.get::<_, String>(34)?).ok().filter(|_| ended_turn_seq == ended_seq);
             let adopted = serde_json::from_str::<AdoptedTurn>(&row.get::<_, String>(36)?).ok().map(Box::new);
             let pending_recovery = serde_json::from_str::<PendingRecovery>(&row.get::<_, String>(26)?).ok().map(Box::new);
+            // One that cannot be read is taken as none: its turn, failing
+            // unread, is told to carry on.
+            let in_flight = serde_json::from_str::<KeptInFlight>(&row.get::<_, String>(38)?).ok().map(Arc::new);
             // An opening kept on disk was sent after the last compaction.
             let opening_at = if opening.is_empty() { 0 } else { compacted_seq };
             Ok((
@@ -3160,6 +3191,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     ended_turn_id,
                     adopted,
                     pending_recovery,
+                    in_flight,
                     handoff_owed: row.get::<_, i64>(27)? != 0,
                     handoff_swept: row.get::<_, i64>(33)?.max(0) as u64,
                     last_host: Host::from_text(&row.get::<_, String>(28)?),
@@ -3932,6 +3964,7 @@ impl Transcripts {
             Meta::UserStopped(turn) => view.user_stopped_turn = turn.as_deref().map(Into::into),
             Meta::Adopted(adopted) => view.adopted = Some(Box::new(adopted.clone())),
             Meta::PendingRecovery(pending) => view.pending_recovery = pending.clone(),
+            Meta::InFlight(kept) => view.in_flight = kept.as_deref().cloned().map(Arc::new),
             Meta::HandoffOwed(owed) => view.handoff_owed = *owed,
             Meta::HandoffSwept(seq) => view.handoff_swept = view.handoff_swept.max(*seq),
             Meta::LastHost(host) => view.last_host = Some(host.clone()),
@@ -6749,6 +6782,10 @@ impl Writer {
                         Meta::PendingRecovery(pending) => {
                             let pending = pending.as_ref().and_then(|pending| serde_json::to_string(pending).ok()).unwrap_or_default();
                             ("UPDATE thread SET pending_recovery = ?1 WHERE id = ?2", pending.into())
+                        }
+                        Meta::InFlight(kept) => {
+                            let kept = kept.as_ref().and_then(|kept| serde_json::to_string(kept).ok()).unwrap_or_default();
+                            ("UPDATE thread SET in_flight = ?1 WHERE id = ?2", kept.into())
                         }
                         Meta::HandoffOwed(owed) => ("UPDATE thread SET handoff_owed = ?1 WHERE id = ?2", i64::from(*owed).into()),
                         Meta::HandoffSwept(seq) => ("UPDATE thread SET handoff_swept = MAX(handoff_swept, ?1) WHERE id = ?2", (*seq as i64).into()),
@@ -13551,6 +13588,40 @@ mod tests {
         // One kept before it said what was unread reads as none unread.
         let old: KeptRetry = serde_json::from_str(r#"{"turn":"trn_a","seq":5,"attempts":2,"since":1,"until":2}"#).unwrap();
         assert_eq!((old.unread.is_none(), old.requeues, old.streak_since()), (true, 0, 1), "its streak from its first hold");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The message a running turn was handed is kept across a restart, so a
+    /// turn that fails unread after one loses nothing; cleared, it is gone
+    /// after one too, and what cannot be read is taken as none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_message_a_turn_was_handed_is_kept_across_a_restart() {
+        let dir = scratch("kept-in-flight");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        hand(&store, &node, vec![mark(&thread, 1, started())]).await;
+        assert_eq!(store.view(&thread).unwrap().in_flight, None);
+        let message: pill_proto::QueuedMessage = serde_json::from_value(serde_json::json!({ "id": "m1", "text": "Count the files", "by": { "kind": "hub" }, "at": 1, "in_transcript": true })).unwrap();
+        let kept = KeptInFlight { turn: "trn_a".into(), message, requeues: 1, since_seq: 7 };
+        store.set_durable(&thread, Meta::InFlight(Some(Box::new(kept.clone())))).await;
+        assert_eq!(store.view(&thread).unwrap().in_flight.as_deref(), Some(&kept));
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        let view = store.view(&thread).unwrap();
+        assert_eq!((view.in_flight.as_deref(), view.retry.as_ref()), (Some(&kept), None), "kept across a restart, as no hold");
+        assert!(serde_json::to_value(&view).unwrap().get("in_flight").is_none(), "the hub's own alone");
+        store.set_durable(&thread, Meta::InFlight(None)).await;
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!(store.view(&thread).unwrap().in_flight, None, "cleared for good");
+        drop(store);
+        let conn = Connection::open(dir.join("transcripts.db")).unwrap();
+        conn.execute("UPDATE thread SET in_flight = '{\"turn\":\"trn_a\"}'", []).unwrap();
+        drop(conn);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        assert_eq!(store.view(&thread).unwrap().in_flight, None, "one with no message is none");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

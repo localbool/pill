@@ -2169,7 +2169,7 @@ async fn a_nudge_held_behind_a_hung_action_stops_the_turn_after_two_quiet_times(
     // the nudge behind the running command and says so.
     node.send(&quiet()).await;
     let nudge = node.until("the nudge", nudge_of).await;
-    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms() })).await;
+    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms(), returned: Vec::new() })).await;
 
     // Quiet again, the nudge held one quiet time: only the stuck-or-slow
     // check, undecided with no decision model. Nothing is stopped yet.
@@ -2246,7 +2246,7 @@ async fn a_slow_turn_is_never_stopped_for_silence_alone_and_progress_starts_the_
     assert_eq!(row(&mut client)["state"], "running");
 
     // Now its node holds the nudge: one quiet time held.
-    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms() })).await;
+    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms(), returned: Vec::new() })).await;
     node.send(&quiet_for(&tid, first, 7 * QUIET_MS)).await;
     never_stopped(&mut node, Duration::from_millis(400), "one quiet time held").await;
     // The turn makes progress (an action), and its node counts quiet from
@@ -2286,7 +2286,7 @@ async fn a_message_sent_to_a_hung_thread_does_not_put_its_stop_off() {
     let since = now_ms();
     node.send(&quiet_for(&tid, since, QUIET_MS)).await;
     let nudge = node.until("the nudge", nudge_of).await;
-    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms() })).await;
+    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms(), returned: Vec::new() })).await;
     node.send(&quiet_for(&tid, since, 2 * QUIET_MS)).await;
     wait("word that it could not be decided", QUICK, || undecided_said(&mut client).then_some(()));
     never_stopped(&mut node, Duration::from_millis(400), "one quiet time held").await;
@@ -2299,7 +2299,7 @@ async fn a_message_sent_to_a_hung_thread_does_not_put_its_stop_off() {
         ..text_piece(&tid, 4, 3, false, "")
     };
     piece(&mut node, asked).await;
-    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone(), "msg-from-a-peer".into()], at: now_ms() })).await;
+    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone(), "msg-from-a-peer".into()], at: now_ms(), returned: Vec::new() })).await;
     wait("the message, in the list", QUICK, || (row(&mut client)["last_seq"] == 4).then_some(()));
 
     // Quiet again, its node's last progress where it was: stopped.
@@ -2326,7 +2326,7 @@ async fn a_held_nudge_never_stops_a_turn_quiet_less_than_half_an_hour() {
     let since = now_ms();
     node.send(&quiet_for(&tid, since, minute)).await;
     let nudge = node.until("the nudge", nudge_of).await;
-    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms() })).await;
+    node.send(&NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: vec![nudge.clone()], at: now_ms(), returned: Vec::new() })).await;
     node.send(&quiet_for(&tid, since, 2 * minute)).await;
     wait("word that it could not be decided", QUICK, || undecided_said(&mut client).then_some(()));
     for minutes in [3, 4, 5, 10, 29] {
@@ -2880,4 +2880,137 @@ async fn a_thread_whose_role_only_reads_is_made_read_only_on_its_node() {
         seq += 2;
     }
     node.close().await;
+}
+
+/// N1 (#26382): a durable message of the hub's own its node held, its frame
+/// answered already, with no turn left to take it: the node hands it back
+/// on its held frame. The hub queues it in the thread, which runs it as a
+/// turn of its own, and tells the node it took it. Handed back again (the
+/// hub's word lost on the way), it is never queued twice, and the node is
+/// told again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_its_node_hands_back_with_no_turn_to_take_it_is_queued_once_and_runs() {
+    use pill_proto::wire::{HeldFrame, HeldReturned, ReturnedMessage};
+    let scratch = Scratch::new("held-returned");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_PROGRESS_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let thread = new_thread(&mut client, "Waits on an answer", json!({}));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Ask, then wait" }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    let create = node.until("the thread's making", create_of).await;
+    node.applied(&create.id).await;
+    take_turn(&mut node).await;
+    piece(&mut node, mark_piece(&tid, 1, started())).await;
+    piece(&mut node, mark_piece(&tid, 2, ended(TurnOutcome::Completed))).await;
+    client.at_rest(&thread, 0, QUICK);
+
+    let words = "[System message \u{2014} Ask was answered.] Go ahead.";
+    let handed_back = |at: i64| {
+        NodeFrame::Held(HeldFrame {
+            thread: tid.clone(),
+            messages: vec!["answered-1".into()],
+            at,
+            returned: vec![ReturnedMessage { id: "answered-1".into(), text: words.into() }],
+        })
+    };
+    let taken_of = |frame: &HubFrame| match frame {
+        HubFrame::HeldReturned(taken) => Some(taken.clone()),
+        _ => None,
+    };
+    node.send(&handed_back(now_ms())).await;
+    let taken = node.until("the hub's word that it took it", taken_of).await;
+    assert_eq!(taken, HeldReturned { thread: tid.clone(), messages: vec!["answered-1".into()] });
+    // Queued in the thread, it runs as a turn of its own, with its words.
+    let turn = node.until("the turn it runs in", turn_of).await;
+    assert!(turn.message.text.contains("Ask was answered"), "{}", turn.message.text);
+    node.applied(&turn.id).await;
+
+    // Handed back again: told again, queued no second time.
+    node.send(&handed_back(now_ms())).await;
+    let again = node.until("the hub's word again", taken_of).await;
+    assert_eq!(again.messages, vec!["answered-1".to_owned()]);
+    piece(&mut node, mark_piece(&tid, 3, started())).await;
+    piece(&mut node, mark_piece(&tid, 4, ended(TurnOutcome::Completed))).await;
+    client.at_rest(&thread, 2, QUICK);
+    let queued = |client: &mut Client| client.thread(&thread).0["queued"].as_array().cloned().unwrap_or_default();
+    let until = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < until {
+        assert!(queued(&mut client).is_empty(), "handed back twice, queued once");
+        match node.next(Duration::from_millis(100)).await {
+            Ok(HubFrame::StartTurn(turn)) => panic!("a second turn for the same message: {}", turn.message.text),
+            _ => continue,
+        }
+    }
+    let folded: Vec<Value> = client
+        .events()
+        .into_iter()
+        .filter(|e| e["kind"] == "thread.message_queued" && e["row"]["id"] == thread.as_str() && e["detail"]["folded"] == true)
+        .collect();
+    assert_eq!(folded.len(), 1, "{folded:?}");
+}
+
+/// N1 Step 4 (P1-2): only a node a message is the node's to hand back has
+/// it taken. Another machine handing back a message for a thread it neither
+/// holds nor last ran is refused: never told it was taken, nothing queued,
+/// and the hub says so. The thread's own node is taken, at most
+/// `MOST_RETURNED_PER_FRAME` a frame: the rest it says again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_threads_node_hands_messages_back_and_so_many_a_frame() {
+    use pill_proto::wire::{HeldFrame, ReturnedMessage};
+    let scratch = Scratch::new("held-returned-foreign");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TICK_MS", "100"), ("PILL_HUB_PROGRESS_MS", "100")]);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let (id, key) = hub.pair("the machine");
+    let (other_id, other_key) = hub.pair("another machine");
+    let thread = new_thread(&mut client, "Not yours", json!({}));
+    let tid = thread_id(&thread);
+    client.done("thread.send", json!({ "thread": thread, "text": "Start" }));
+    let (mut node, _) = StandIn::welcomed(&hub.address(), &id, &key).await;
+    let create = node.until("the thread's making", create_of).await;
+    node.applied(&create.id).await;
+    take_turn(&mut node).await;
+    piece(&mut node, mark_piece(&tid, 1, started())).await;
+    piece(&mut node, mark_piece(&tid, 2, ended(TurnOutcome::Completed))).await;
+    client.at_rest(&thread, 0, QUICK);
+
+    let handed_back = |ids: std::ops::Range<usize>| {
+        let returned: Vec<ReturnedMessage> = ids.map(|n| ReturnedMessage { id: format!("back-{n}"), text: format!("[System message] words {n}") }).collect();
+        NodeFrame::Held(HeldFrame { thread: tid.clone(), messages: returned.iter().map(|message| message.id.clone()).collect(), at: now_ms(), returned })
+    };
+    let queued = |client: &mut Client| {
+        client
+            .events()
+            .into_iter()
+            .filter(|e| e["kind"] == "thread.message_queued" && e["row"]["id"] == thread.as_str() && e["detail"]["folded"] == true)
+            .count()
+    };
+
+    // Another machine: refused, never told it was taken, nothing queued.
+    let (mut other, _) = StandIn::welcomed(&hub.address(), &other_id, &other_key).await;
+    other.send(&handed_back(0..1)).await;
+    wait("the refusal, said", QUICK, || hub.log_text().contains("handed back message back-0").then_some(()));
+    assert!(hub.log_text().contains("refused"), "{}", hub.log_tail());
+    let until = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < until {
+        if let Ok(HubFrame::HeldReturned(taken)) = other.next(Duration::from_millis(100)).await {
+            panic!("a foreign node was told it was taken: {taken:?}");
+        }
+    }
+    assert_eq!(queued(&mut client), 0, "nothing of a foreign node's is queued");
+
+    // The thread's own node: taken, at most so many a frame.
+    node.send(&handed_back(0..40)).await;
+    let taken = node
+        .until("the hub's word", |frame| match frame {
+            HubFrame::HeldReturned(taken) => Some(taken.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(taken.messages.len(), 32, "so many a frame: {taken:?}");
+    assert_eq!(taken.messages.first().map(String::as_str), Some("back-0"));
+    wait("each taken, queued", QUICK, || (queued(&mut client) == 32).then_some(()));
 }

@@ -28,7 +28,7 @@ const OFFICE = resolve(APP, "src/deliverables/office");
 const FONTS = resolve(OFFICE, "fonts");
 const J = JSON.stringify;
 
-const [P, F, C] = await loadMany(["deliverables/office/fofficeProtocol", "deliverables/office/officeFonts", "deliverables/office/fofficeClient"]);
+const [P, F, C, S] = await loadMany(["deliverables/office/fofficeProtocol", "deliverables/office/officeFonts", "deliverables/office/fofficeClient", "deliverables/office/symbolFonts"]);
 
 const code = (rel) =>
   saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, rel), "utf8"), { tr: "" }))
@@ -207,7 +207,7 @@ function readWoff2(b) {
   return { tables, data };
 }
 
-const LICENSES = ["OFL-Carlito.txt", "OFL-CelebornCF.txt", "OFL-Caladea.txt", "OFL-Liberation.txt", "OFL-ArimoCF.txt", "OFL-TinosCF.txt", "OFL-IntosCF.txt", "OFL-IntosDisplayCF.txt"];
+const LICENSES = ["OFL-Carlito.txt", "OFL-CelebornCF.txt", "OFL-Caladea.txt", "OFL-Liberation.txt", "OFL-ArimoCF.txt", "OFL-TinosCF.txt", "OFL-IntosCF.txt", "OFL-IntosDisplayCF.txt", "OFL-NotoSymbolsCF.txt"];
 
 describe("the Office font pack", () => {
   const ORIGIN = "https://hub.example";
@@ -388,7 +388,9 @@ describe("the Office font pack", () => {
     const boxed = ["font Tahoma is drawn with Caladea 1.001 as a fallback", "font Caladea is missing 30 glyphs in Arabic"];
     assert.deepEqual(F.officeFontPlan([need("Tahoma", ["Times New Roman", "Cambria"], ["regular"])], new Set([...base, "Caladea-Regular.woff2"]), boxed), ["TinosCF-Regular.ttf"], "drawn as boxes is not drawn");
     assert.deepEqual(F.officeFontPlan([need("Courier New", [], ["bold"])], base), ["LiberationMono-Regular.woff2"], "the nearest face the pack has");
-    assert.deepEqual(F.officeFontPlan([need("Wingdings", [], ["regular"])], base), [], "nothing to stand in: F-Office's own fallback");
+    for (const f of ["Symbol", "Webdings", "Wingdings", "Wingdings 2", "Wingdings 3"])
+      assert.deepEqual(F.officeFontPlan([need(f, ["Noto Symbols CF", "Cambria", "Times New Roman"], ["regular"])], base), ["NotoSymbolsCF-Regular.ttf"], `${f}: the one face with its symbols, never a text face`);
+    assert.deepEqual(F.officeFontPlan([need("Marlett", [], ["regular"])], base), [], "nothing to stand in: F-Office's own fallback");
     assert.deepEqual(F.officeFontPlan([need("Arial", [], ["regular"]), need("Arial", ["Times New Roman"], ["bold"])], base), ["ArimoCF-Regular.ttf"], "each file once");
     assert.deepEqual(F.officeFontPlan([need("Arial", [], ["regular"])], new Set([...base, "ArimoCF-Regular.ttf"])), [], "asking again after adding comes to an end");
     assert.deepEqual([...F.drawnFamilies(["font Arial is drawn with Arimo CF 7.06.1, which has its layout", "font Tahoma is drawn with Caladea as a fallback", "text in font Tahoma is not drawn"])], ["arial"]);
@@ -429,6 +431,7 @@ describe("the Office font pack", () => {
       ["IntosDisplayCF-Regular.ttf", "e61ea3feb16b943008ab5487e3d060493b608556729d27b5730c200616108b81"],
       ["CelebornCF-Regular.ttf", "31ea577e816abe33ac68a931c974bba166d1d9e6fe8ae4daf5429bd921b1fd16"],
       ["CelebornCF-Bold.ttf", "f92c62235d82751bb60c60fc36c3c31e1c9af1a3eee588283859be68bee6bb8c"],
+      ["NotoSymbolsCF-Regular.ttf", "991574542352b074d60df6aa973468405bf3eeff50f5e1d779ed8bc2d16c176a"],
     ]) {
       assert.ok(sums.some(([s, n]) => s === sum && n === f), `${f} is F-Office's own file`);
       assert.ok(sources.includes(sum), `${f}'s sha256 in SOURCES.txt`);
@@ -437,7 +440,7 @@ describe("the Office font pack", () => {
     // and say nothing (Arimo CF and Tinos CF did up to v0.3.0, compatifont/compatifont#98).
     const hex = (cps) => cps.map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
     const twins = files.filter((f) => f.endsWith(".ttf"));
-    assert.equal(twins.length, 7, `the Compatifont files: ${twins}`);
+    assert.equal(twins.length, 8, `the Compatifont files: ${twins}`);
     for (const file of twins) assert.equal(hex(blankDrawn(fontOf(readFileSync(join(FONTS, file))))), "", `${file}: no visible character drawn as an empty space`);
     for (const file of ["ArimoCF-Regular.ttf", "TinosCF-Regular.ttf"]) {
       const font = fontOf(readFileSync(join(FONTS, file)));
@@ -448,6 +451,18 @@ describe("the Office font pack", () => {
       }
       assert.equal(font.cmap.has(0xfdfd), false, `${file}: U+FDFD, which it has no drawing for, is not mapped (F-Office says it is missing)`);
     }
+    // Every symbol Edit draws (`symbolFonts.ts`) has a drawing in the font it draws them with: none is an empty box.
+    const symbols = fontOf(readFileSync(join(FONTS, "NotoSymbolsCF-Regular.ttf")));
+    let known = 0;
+    for (const font of ["Symbol", "Webdings", "Wingdings", "Wingdings 2", "Wingdings 3"])
+      for (let c = 0x21; c <= 0xff; c++) {
+        const char = S.symbolChar(font, (0xf000 + c).toString(16));
+        if (char === null) continue;
+        known += 1;
+        const gid = symbols.cmap.get(char.codePointAt(0)) ?? 0;
+        assert.ok(gid > 0 && symbols.bytes(gid) > 0, `${font} ${c.toString(16)}: ${hex([char.codePointAt(0)])} is drawn`);
+      }
+    assert.equal(known, 1055);
     // Calibri Light and Consolas have no twin in F-Office 0.14.0: said, not mapped.
     assert.match(sources, /Calibri Light: its registry pairs Celeborn CF 6\.27\.1 with Calibri 6\.27 only/);
     assert.match(sources, /Consolas: the registry names Consolas only/);
@@ -459,7 +474,7 @@ describe("the Office font pack", () => {
     assert.ok(raw <= 12 * 1024 * 1024, `raw ${raw}`);
     console.log(`font pack: ${files.length} files, ${raw} B (${files.map((f) => `${f} ${statSync(join(FONTS, f)).size}`).join(", ")})`);
     const notices = readFileSync(resolve(APP, "../../../THIRD_PARTY_NOTICES.md"), "utf8");
-    for (const word of ["`@f-office/core` 0.14.0", "core-0.14.0.tgz", "Carlito", "Celeborn CF", "Lato", "Caladea", "Liberation Mono", "Arimo CF", "Tinos CF", "Intos CF", "Intos Display CF", "Mirza", "Inter", "Noto", "Bitstream Vera", "Tavmjong Bah", "DejaVu"]) assert.ok(notices.includes(word), word);
+    for (const word of ["`@f-office/core` 0.14.0", "core-0.14.0.tgz", "Carlito", "Celeborn CF", "Lato", "Caladea", "Liberation Mono", "Arimo CF", "Tinos CF", "Intos CF", "Intos Display CF", "Noto Symbols CF", "dingbat-to-unicode", "Mirza", "Inter", "Noto", "Bitstream Vera", "Tavmjong Bah", "DejaVu"]) assert.ok(notices.includes(word), word);
   });
 });
 
@@ -666,7 +681,7 @@ describe("the sources", () => {
     assert.doesNotMatch(src, /scope\.location\.origin/);
     assert.match(code("fofficeProtocol.ts"), /scope\.postMessage\(\{ id, ok: true, result \}, transfer\)/, "pixels are transferred, not copied");
     assert.match(src, /if \(!sameOrigin\(url, origin\)\) return Promise\.reject[^\n]*\n\s*return ownFetch\(input, \{ \.\.\.initArg, redirect: "error" \}\);/, "this origin only, and no redirect");
-    for (const f of ["ArimoCF-Regular.ttf", "Caladea-Bold.woff2", "Caladea-Regular.woff2", "Carlito-Regular.woff2", "CelebornCF-Bold.ttf", "CelebornCF-Regular.ttf", "IntosCF-Bold.ttf", "IntosCF-Regular.ttf", "IntosDisplayCF-Regular.ttf", "LiberationMono-Regular.woff2", "TinosCF-Regular.ttf"]) assert.ok(src.includes(`./fonts/${f}?url`) && src.includes(`"${f}": `), `${f}: a hashed file of the build`);
+    for (const f of ["ArimoCF-Regular.ttf", "Caladea-Bold.woff2", "Caladea-Regular.woff2", "Carlito-Regular.woff2", "CelebornCF-Bold.ttf", "CelebornCF-Regular.ttf", "IntosCF-Bold.ttf", "IntosCF-Regular.ttf", "IntosDisplayCF-Regular.ttf", "LiberationMono-Regular.woff2", "NotoSymbolsCF-Regular.ttf", "TinosCF-Regular.ttf"]) assert.ok(src.includes(`./fonts/${f}?url`) && src.includes(`"${f}": `), `${f}: a hashed file of the build`);
     assert.doesNotMatch(src, /OffscreenCanvas|ImageBitmap|SharedArrayBuffer/);
   });
 
@@ -704,7 +719,7 @@ describe("the sources", () => {
     const w = readFileSync(join(DIST, "assets", worker[0]), "utf8");
     assert.ok(w.includes(wasm[0]), "the worker names its .wasm");
     // The fonts are hashed files (served immutable), named by the worker alone.
-    const fonts = assets.filter((a) => /^(Carlito-Regular|Caladea-Regular|Caladea-Bold|LiberationMono-Regular)-[\w-]+\.woff2$|^(ArimoCF-Regular|TinosCF-Regular|IntosCF-Regular|IntosCF-Bold|IntosDisplayCF-Regular|CelebornCF-Regular|CelebornCF-Bold)-[\w-]+\.ttf$/.test(a));
+    const fonts = assets.filter((a) => /^(Carlito-Regular|Caladea-Regular|Caladea-Bold|LiberationMono-Regular)-[\w-]+\.woff2$|^(ArimoCF-Regular|TinosCF-Regular|IntosCF-Regular|IntosCF-Bold|IntosDisplayCF-Regular|CelebornCF-Regular|CelebornCF-Bold|NotoSymbolsCF-Regular)-[\w-]+\.ttf$/.test(a));
     assert.equal(fonts.length, F.OFFICE_FONT_FILES.length, `the pack, hashed: ${fonts}`);
     for (const f of fonts) assert.ok(w.includes(f), `the worker names ${f}`);
     for (const f of first) for (const font of fonts) assert.ok(!readFileSync(join(DIST, f), "utf8").includes(font), `${f} names no font`);
@@ -1098,6 +1113,33 @@ describe("the pack in F-Office 0.14.0 itself", { skip: existsSync(FOFFICE_NODE) 
     assert.deepEqual(calibri.fetched, ["CelebornCF-Regular.ttf", "CelebornCF-Bold.ttf"], J(calibri));
     assert.deepEqual(calibri.added, ["CelebornCF-Bold.ttf", "CelebornCF-Regular.ttf"], J(calibri));
     assert.deepEqual(calibri.warnings, [CELEBORN], "its own faces, bold not synthetic");
+  });
+
+  test("Word's symbols (Insert Symbol) and a symbol font's bullets are drawn by their own twin, none as an empty box", async () => {
+    core ??= await import(FOFFICE_NODE);
+    await core.init();
+    const X = await import("./docx-fixture.mjs");
+    const doc = (body) => X.docxOf(`${body}${X.section(11906, 16838)}`, Buffer.alloc(0));
+    const r = renderer();
+    const tick = await r.open(doc(X.para(X.words("Shipped ") + X.symbol("Wingdings", "F0FC") + X.words(" on Friday")) + X.para(X.symbol("Wingdings", "F04A")) + X.para(X.symbol("Symbol", "F0B7"))), { ink: true });
+    assert.deepEqual(tick.added, ["CelebornCF-Regular.ttf", "NotoSymbolsCF-Regular.ttf"], "the words' twin and the symbols', no other");
+    assert.deepEqual(tick.needs, []);
+    for (const font of ["Symbol", "Wingdings"]) assert.ok(tick.warnings.includes(`font ${font} is drawn with Noto Symbols CF 1.00.1, which has its layout`), J(tick.warnings));
+    assert.equal(P.fontGaps(tick.warnings).length, 0, J(tick.warnings));
+    for (const char of ["\u2713", "\u263A", "\u2022"]) assert.ok(tick.inkOf(char).every((ink) => ink > 0) && tick.inkOf(char).length === 1, `${char} has ink`);
+    // Every code Edit knows a character for is drawn in Pages too, but the two F-Office 0.14.0 does not map (SOURCES.txt).
+    const unmapped = { Symbol: "F0A0", Wingdings: "F07F" };
+    for (const [font, code] of Object.entries(unmapped)) {
+      const one = await r.open(doc(X.para(X.symbol(font, code))));
+      assert.ok(one.warnings.some((w) => /^font Noto Symbols CF is missing 1 glyph/.test(w)), `${font} ${code}: once F-Office draws it, take it out of here: ${J(one.warnings)}`);
+    }
+    for (const font of ["Symbol", "Webdings", "Wingdings", "Wingdings 2", "Wingdings 3"]) {
+      const codes = Array.from({ length: 0xdf }, (_, i) => (0xf021 + i).toString(16).toUpperCase()).filter((c) => S.symbolChar(font, c) !== null && c !== unmapped[font]);
+      const all = await r.open(doc(codes.map((c) => X.para(X.words("A") + X.symbol(font, c))).join("")));
+      assert.ok(codes.length > 180, `${font}: ${codes.length}`);
+      assert.deepEqual(all.warnings.filter((w) => /missing|not drawn|fallback/.test(w)), [], font);
+    }
+    r.free();
   });
 
   test("Cambria, then Aptos: Intos CF, never Caladea as a fallback (S3)", async () => {

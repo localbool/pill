@@ -185,8 +185,8 @@ test("Assistant 1: the page's parts in order, each saving by itself, with no sav
   }
   assert.doesNotMatch(page, /SaveBar|stfa/, "each row saves by itself");
   assert.doesNotMatch(page, />\s*Fix\s*</, "no control reads Fix (ruling 2)");
-  assert.match(page, /const \{ args \} = resumeCheck\(\{ name: name\(\), plugin \}, settings\(\)\);\s*const out = await act\("channel\.check", args\);/, "Try again, and a page at fault, send channel.check with no secrets");
-  assert.match(page, /if \(channelState\(props\.c, health\(\)\)\.fault\) void check\(true\);/, "a page that opens at fault reads missing and invalid from the check");
+  assert.match(page, /const out = await act\("channel\.check", resumeCheck\(\{ name: name\(\), plugin: pluginId\(\) \}, now\)\.args\);/, "Try again, and a page at fault, send channel.check with no secrets");
+  assert.match(page, /fault: createMemo\(\(\) => faultOf\(props\.c, health\(\)\)\),/, "a page at fault, from its opening or since, reads missing and invalid from the check");
   assert.match(page, /if \(atFault\(\)\) void check\(false\);/, "a save on a channel at fault checks it again by itself");
   assert.match(page, /say\("The check did not pass\."\)/);
   assert.match(page, /const mendOff = \(\) => checking\(\) \|\| /);
@@ -252,7 +252,7 @@ test("Assistant 2: Attach a plugin and Create a plugin with an agent keep their 
   assert.doesNotMatch(attach, /"Not attached"/);
   assert.match(attach, /"Couldn't check it\. Try again\."/, "no answer, as shipped");
   assert.match(attach, /disabled=\{!ready\(\) \|\| attaching\(\)\}/, "Attach is off until it can be attached");
-  assert.match(attach, /const ready = \(\) => attachable\(props\.kind, current\(\), name\(\)\);/, "by its checks (sandboxes-sizing-ui.test.mjs runs `attachable`)");
+  assert.match(attach, /const ready = \(\) => attachable\(current\(\), name\(\)\);/, "by its checks (sandboxes-sizing-ui.test.mjs runs `attachable`)");
 });
 
 test("Channels and routines on the Channels tab: the list's two groups and their ways on, Sharing with cards on, no Plugins", () => {

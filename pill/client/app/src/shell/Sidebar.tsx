@@ -70,7 +70,7 @@ import { useWikiPages } from "../wiki/pages";
 import { freshness, wantsLook } from "../wiki/freshness";
 import "./sidebar-reorder.css";
 import "./health.css";
-import "../design/r5b-ops.css";
+import "../design/first-over-settings.css";
 import { useSync } from "./hub";
 import { lineMs, lowBandwidthRead } from "../lowBandwidth";
 import { leaveOther } from "./leave";

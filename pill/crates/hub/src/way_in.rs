@@ -502,6 +502,108 @@ const TRY_WITHIN: Duration = Duration::from_secs(30);
 /// awaits them.
 type OnHeap<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
+/// The commands a tool call may give up while they wait for the record's
+/// writer (`store_write_wait`), never applied then ([`crate::record::begin_call`]):
+/// each does nothing outside the record before the writer takes it, but
+/// checks and reads, or begins its call itself first where it does (an
+/// ask's files kept, `keep_ask_media`; a message's, `promote_files`; a
+/// deliverable's first revision, `first_revisions_before`). Every other
+/// command is begun as it is sent ([`WayIn::send`]), and is let finish once
+/// sent. A command is added here only once its way in is checked for such
+/// work.
+///
+/// The name sent is what is looked up here, not what the command becomes on
+/// its way in: a `thread.send` or a `thread.steer` whose words name a file is
+/// made a `thread.send_attached` (`carry_named_files`), so that one's whole
+/// way in ([`WayIn::fill_stored`]'s look-up of its kept files above all) runs
+/// before the call is begun, whichever of the three was sent.
+pub(crate) const CANCELLABLE_QUEUED: &[&str] = &[
+    "job.start",
+    // The hub's board keeps claims and rate in memory alone (`crate::board::send`).
+    "board.post",
+    "board.reply",
+    "board.post_many",
+    "board.edit",
+    "board.delete",
+    "board.label",
+    "board.react",
+    "board.task_create",
+    "board.task_plan",
+    "board.task_claim",
+    "board.task_renew",
+    "board.task_complete",
+    "board.task_fail",
+    "board.task_block",
+    "board.task_release",
+    "board.task_unblock",
+    "board.task_cancel",
+    "board.task_reopen",
+    "board.task_move",
+    "board.task_assign",
+    "board.schedule",
+    "board.schedule_cancel",
+    "board.watch",
+    "board.unwatch",
+    "board.mark_read",
+    "item.file",
+    "item.claim",
+    "item.renew",
+    "item.release",
+    "item.hold",
+    "item.wait",
+    "item.stuck",
+    "item.rank",
+    "item.park",
+    "item.resume",
+    "item.close",
+    "item.reopen",
+    "item.drop",
+    "item.move",
+    "item.set_scope",
+    "item.batch",
+    // Its files and wiki pictures, when it names any, kept once begun
+    // (`keep_ask_media`).
+    "ask.raise",
+    "ask.update",
+    "ask.withdraw",
+    // Never `thread.fork`: its conversation is copied first (`fork_first`).
+    "thread.create",
+    // The files any of these names where its thread runs, kept once begun
+    // (`promote_files`); those the hub keeps already only looked up
+    // (`fill_stored`).
+    "thread.send",
+    "thread.steer",
+    "thread.send_attached",
+    "thread.ask_peer",
+    "thread.answer_peer",
+    "thread.register",
+    "outcome.propose",
+    "outcome.close",
+    "wake.set",
+    "wake.cancel",
+    "wait.add",
+    "wait.remove",
+    "project.set_check_in_ledger",
+    "project.set_check_in_policy",
+    "project.set_description",
+    "notice.post",
+    "notice.withdraw",
+    "decision.record",
+    "note.add",
+    "outward.record",
+    "wiki.write",
+    "wiki.verify",
+    "wiki.flag_stale",
+    // A first revision, when one is made, made once begun
+    // (`first_revisions_before`).
+    "deliverable.pin",
+    "deliverable.note_add",
+    "deliverable.note_update",
+    // Its files are read, and it goes out, only once the record took it
+    // (`send_beside`).
+    "channel.send",
+];
+
 /// `Places::before`, on the heap: a large future, awaited only for a
 /// member's command, kept out of `apply_now`'s.
 fn places_before<'a>(places: &'a crate::places::Places, command: &'a mut Command) -> OnHeap<'a, Result<Option<crate::places::Minted>, Rejected>> {
@@ -724,6 +826,11 @@ impl WayIn {
         // a read the budget cuts short goes on, off the lane.
         let until = tokio::time::Instant::now() + crate::deliverables::INITIAL_BUDGET;
         let ids = crate::deliverables::initial_revisions_wanted(self, actor, command).await;
+        // A revision made: the hub's own doing, begun first
+        // ([`crate::record::begin_call`]).
+        if !ids.is_empty() {
+            crate::record::begin_call().await;
+        }
         let made = crate::deliverables::ensure_initial_revisions(self, actor, &ids, until).await;
         for (id, made) in ids.iter().zip(made) {
             if let Err(why) = made {
@@ -770,6 +877,15 @@ impl WayIn {
 
     /// [`WayIn::send`], from a sender who showed the hub `shown`.
     pub(crate) async fn send_shown(&self, shown: Shown, actor: Actor, id: Option<String>, name: &str, args: Value, expect: Vec<Expect>) -> Result<Applied, Rejected> {
+        // A tool call's command is begun here, before anything of it is
+        // done, unless it is one known to do nothing outside the record
+        // before the record's writer takes it, or to begin its call itself
+        // first where it does ([`CANCELLABLE_QUEUED`]): only those stay
+        // cancellable while they wait for the writer. Safe by default: a
+        // command added later is begun here until it is known to be one.
+        if !CANCELLABLE_QUEUED.contains(&name) {
+            crate::record::begin_call().await;
+        }
         // The board's commands pass the hub's board first: shaped, their
         // claims filled in, waited on (`crate::board`).
         // On the heap: the board's future holds `send_now`'s and its own
@@ -831,6 +947,9 @@ impl WayIn {
         if crate::integrations::UNRECORDED_COMMANDS.contains(&name) && !asked_of_member {
             // On the heap: a setup step's future is large, and `send_now`
             // is awaited for every command (`future_sizes`).
+            // The hub's own doing, never the record's: begun now, so a call
+            // its node gave up never does it ([`crate::record::begin_call`]).
+            crate::record::begin_call().await;
             let step = built_on_heap(|| crate::integrations::unrecorded(self, &actor, name, &args));
             if let Some(done) = step.await {
                 // A plugin approved or removed, a profile's secrets changed:
@@ -943,6 +1062,9 @@ impl WayIn {
     /// a named one must be kept already, and a local model must be on the
     /// hub's disk.
     async fn dictation(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+        // A key tried or kept: the hub's own doing, begun first
+        // ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         let dictation = self.places.dictation.clone();
         // The name a key was kept under, and what was kept there before.
         let mut kept_key: Option<(String, Before)> = None;
@@ -1053,7 +1175,85 @@ impl WayIn {
         // From reading what it holds through putting it back: two answers
         // told at once (two devices, or two asks for the same name) never put
         // back over each other.
-        self.one_secret(&name, Box::pin(self.keep_secret_held(envelope, pasted, saved, replace, &name))).await
+        self.one_secret(&name, Box::pin(self.keep_secret_held(envelope, pasted, saved, replace, &name, None))).await
+    }
+
+    /// `vault.replace_secret_for_ask` ([`crate::vault_unlock`], which let
+    /// only the owner this far), built on the heap by a plain function
+    /// (`engineering/hub-debug-stack-headroom`).
+    pub(crate) fn replace_secret_for_ask(&self, envelope: Envelope) -> OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(self.replace_secret_for_ask_unboxed(envelope))
+    }
+
+    /// A `secret` part answered with a login written over the one the Vault
+    /// password locks: [`WayIn::keep_secret_answer`]'s own way, with the
+    /// vault opened for this one write. What was typed is taken out first,
+    /// and the answer the record is told of is made here, so neither the
+    /// password nor the login is ever in one. Whether the ask's work reaches
+    /// what is kept is asked before the password is tried, so nothing of
+    /// what lies past a wall is told by how it is refused, nor a try spent
+    /// on it. No unlock is kept: the vault's key goes as soon as what the form
+    /// never shows of the login (its label, addresses, notes and TOTP key,
+    /// and a username left blank) is carried over. Call only through
+    /// `replace_secret_for_ask`.
+    async fn replace_secret_for_ask_unboxed(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+        use crate::vault_unlock as unlock;
+        let Command::VaultReplaceSecretForAsk(given) = &mut envelope.command else { unreachable!("only vault.replace_secret_for_ask is answered here") };
+        let pasted = match given.secret.take() {
+            Some(key) => pasted_secret(key.into_inner())?,
+            None => None,
+        };
+        let pasted = Some(pasted.ok_or_else(|| Rejected::invalid("the secret is empty"))?);
+        let proof = (given.password.take(), given.recovery_key.take());
+        let (ask, part, seen) = (given.ask.clone(), given.part.clone(), given.expect_rev);
+        let mut answer: pill_proto::command::AskAnswer =
+            serde_json::from_value(serde_json::json!({ "ask": ask, "part": part, "value": { "kind": "given" }, "through": "web" })).map_err(failed)?;
+        answer.expect_rev = seen;
+        envelope.command = Command::AskAnswer(answer);
+        // One answer to an ask at a time: a second screen's finds it
+        // answered, and tries no password.
+        let _turn = self.keys.unlocks.turn(&ask).await;
+        let Some((name, row, scope)) = self.secret_answer_part(&envelope, true, None).await? else {
+            return self.apply_now(envelope).await;
+        };
+        let asked = row.part(&part).filter(|asked| matches!(&asked.spec, pill_proto::PartSpec::Secret { secret_kind: Some(pill_proto::vault::SecretKind::Password), .. }));
+        let asked = asked.ok_or_else(|| Rejected::invalid("only a `secret` part asking for a login is answered with the Vault password: answer the ask itself"))?;
+        if unlock::rewritten_since(asked, seen) {
+            return Err(Rejected::conflict("the ask changed while it was being answered: answer it again"));
+        }
+        if !self.keys.vault_lock_on() {
+            return Err(Rejected::invalid(format!("{}: answer the ask itself", crate::keys::vault_lock::NOT_ON)));
+        }
+        let proof = unlock::proof_of(proof.0, proof.1)?;
+        let work = async {
+            let reach = secret_ask_reach(&self.record, &row, scope).await.map_err(failed)?;
+            let kept = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
+            if kept.is_some() {
+                self.kept_is_reached(&reach, &name).await?;
+            }
+            // Before the vault is held for the write: a try takes it itself,
+            // to be counted.
+            let opened = self.keys.vault_open(proof, self.clock.now()).await?;
+            self.keep_secret_held(envelope, pasted, None, true, &name, Some(opened)).await
+        };
+        let applied = self.one_secret(&name, Box::pin(work)).await?;
+        eprintln!("pill-hub: the owner kept `{name}` for ask {ask}, with the Vault password");
+        Ok(applied)
+    }
+
+    /// Refused unless the secret kept under `name` is one the ask's work
+    /// (`reach`) reaches, and, for a sealed compartment's, that project's
+    /// own. Said to the member answering, never to the asker, with no way
+    /// through.
+    async fn kept_is_reached(&self, reach: &SecretAskReach, name: &str) -> Result<(), Rejected> {
+        let its = self.keys.secret_owner(name);
+        let uses = reach.side_uses(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
+        if !reach.reaches_kept(its.as_ref(), &uses, name) {
+            return Err(Rejected::not_allowed(format!(
+                "`{name}` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"
+            )));
+        }
+        Ok(())
     }
 
     /// `work` on the secret under `name`, one at a time: everything that
@@ -1142,8 +1342,18 @@ impl WayIn {
 
     /// [`WayIn::keep_secret_answer`] under the lock on `name`: the ask read
     /// again, the value kept, the answer applied naming it, and what was
-    /// kept before put back if the record refuses it.
-    async fn keep_secret_held(&self, mut envelope: Envelope, pasted: Option<String>, saved: Option<String>, replace: bool, locked: &str) -> Result<Applied, Rejected> {
+    /// kept before put back if the record refuses it. `opened`: the vault,
+    /// where the owner gave its password with the answer
+    /// ([`WayIn::replace_secret_for_ask`]).
+    async fn keep_secret_held(
+        &self,
+        mut envelope: Envelope,
+        pasted: Option<zeroize::Zeroizing<String>>,
+        saved: Option<String>,
+        replace: bool,
+        locked: &str,
+        opened: Option<crate::vault_unlock::Opened>,
+    ) -> Result<Applied, Rejected> {
         let Some((name, ask, scope)) = self.secret_answer_part(&envelope, pasted.is_some(), saved.as_deref()).await? else {
             return self.apply_now(envelope).await;
         };
@@ -1176,11 +1386,16 @@ impl WayIn {
         // copies nothing of a write that may be put back. One that is being
         // copied already, or has moved, is written nothing.
         let mut same_key = Some(self.vault_writing().await?);
+        // The password it was opened with changed, or was turned off, since:
+        // it is held as it is from here on.
+        if opened.as_ref().is_some_and(|opened| self.keys.while_lock_is(opened.lock.lock_gen, || ()).is_none()) {
+            return Err(Rejected::conflict(crate::keys::vault_lock::LOCK_CHANGED));
+        }
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened;
         // but never where fields the ask's form does not show would go
-        // unseen (`unshown_kept_by_answer`).
+        // unseen (`unshown_kept_by_answer`), unless the password came with it.
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
             Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),
@@ -1205,16 +1420,9 @@ impl WayIn {
         // reaches it, and by a sealed compartment's work only when it is
         // that project's own: never across a wall either way (a sealed
         // project's own taken by an open ask, or a workspace's one taken
-        // into, or written over from, a sealed one). Said to the member
-        // answering, never to the asker, with no way through.
+        // into, or written over from, a sealed one).
         if prior.is_some() && !staged {
-            let its = self.keys.secret_owner(&name);
-            let uses = reach.side_uses(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
-            if !reach.reaches_kept(its.as_ref(), &uses, &name) {
-                return Err(Rejected::not_allowed(format!(
-                    "`{name}` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"
-                )));
-            }
+            self.kept_is_reached(&reach, &name).await?;
         }
         // A value pasted never writes over one kept unless the member said
         // so: a stale tab or another device never clobbers it unseen.
@@ -1249,7 +1457,6 @@ impl WayIn {
         }
         let mut undo = None;
         if let Some(value) = pasted {
-            let value = zeroize::Zeroizing::new(value);
             let now = self.clock.now();
             // A new one is kept for its owner in the same write; one written
             // over keeps the owner it had (none, or its own). A provider key
@@ -1273,10 +1480,12 @@ impl WayIn {
                 // The ask's form never shows what is kept, so the member
                 // cannot know what an answer leaves out would go: it stays.
                 match &prior {
-                    Some(Prior::Value(kept)) => self.unshown_kept_by_answer(&name, Some(kept), &mut parsed)?,
-                    Some(Prior::Locked) => self.unshown_kept_by_answer(&name, None, &mut parsed)?,
+                    Some(Prior::Value(kept)) => self.unshown_kept_by_answer(&name, Some(kept), None, &mut parsed)?,
+                    Some(Prior::Locked) => self.unshown_kept_by_answer(&name, None, opened.as_ref().map(|opened| &opened.key), &mut parsed)?,
                     None => {}
                 }
+                // The vault's key goes here, with nothing more to open.
+                drop(opened);
                 self.stale_policy_dropped(&name).await?;
                 let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
                 self.keys.put_typed_secret_over(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).and_then(|before| before.ok_or_else(|| "it was not written".to_owned()))
@@ -1400,6 +1609,9 @@ impl WayIn {
     /// credential name, and the row is written. The key is kept only once
     /// it has worked, and is let go again if the row is refused.
     async fn add_with_key(&self, mut envelope: Envelope, key: String) -> Result<Applied, Rejected> {
+        // A key tried or kept: the hub's own doing, begun first
+        // ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         if !matches!(envelope.actor, Actor::Member { .. }) {
             return Err(Rejected::MembersOnly { command: "account.add".into() });
         }
@@ -1595,6 +1807,7 @@ impl WayIn {
                     // it bounds of its data goes once it is done, as on
                     // every way such a step runs
                     // (`crate::integrations::unrecorded`).
+                    crate::record::begin_call().await;
                     let step = built_on_heap(|| crate::integrations::run_setup_step(self, &envelope.actor, &envelope.command));
                     let done = step.await;
                     // As his own screen's step: its MCP server is worked
@@ -1616,6 +1829,9 @@ impl WayIn {
                     // yes would be.
                     if let Some(auth) = self.thread_direct_auth(&thread, &envelope.command).await {
                         let member = Actor::Member { member: auth.member.clone() };
+                        // Run as him: the hub's own doing, begun first
+                        // ([`crate::record::begin_call`]).
+                        crate::record::begin_call().await;
                         let step = built_on_heap(|| crate::integrations::run_setup_step(self, &member, &envelope.command));
                         let done = step.await;
                         if done.is_ok() {
@@ -1653,6 +1869,7 @@ impl WayIn {
             return Err(refused);
         }
         if matches!(&envelope.command, Command::AskAnswer(answer) if answer.value.carries_secret()) {
+            crate::record::begin_call().await;
             return built_on_heap(|| self.keep_secret_answer(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // How a line's claim stands, polled by a thread: answered by the
@@ -1665,6 +1882,9 @@ impl WayIn {
         // fields, checked before any pasted secret is kept (out of line:
         // this frame is on every command's path, recursively).
         if matches!(envelope.command, Command::ChannelCheck(_) | Command::ChannelAdd(_) | Command::ChannelUpdate(_)) {
+            // A channel's provider asked, a pasted secret kept: the hub's
+            // own doing, begun first ([`crate::record::begin_call`]).
+            crate::record::begin_call().await;
             if let Some(done) = self.channel_first(&mut envelope).await? {
                 return Ok(Applying::Answered(Box::new(done)));
             }
@@ -1741,6 +1961,7 @@ impl WayIn {
             if update.capability_tier.is_some() {
                 let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await?;
                 if let Some((profile, key)) = narrowed {
+                    crate::record::begin_call().await;
                     return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key, fields_moved, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
                 }
             }
@@ -1778,17 +1999,20 @@ impl WayIn {
         // An MCP server tried on its host node by the hub, and what it
         // found kept: a caller's own finding is refused.
         if matches!(envelope.command, Command::McpServerTest(_)) {
+            crate::record::begin_call().await;
             return built_on_heap(|| self.mcp_server_test(envelope)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // An in-flight consult cancelled: the hub's own, never applied.
         if let Command::ConsultCancel(cancel) = &envelope.command {
             let cancel = cancel.clone();
+            crate::record::begin_call().await;
             return built_on_heap(|| self.consult_cancel(&envelope.actor, cancel)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A running consult paused (a client's Pause on its card): the
         // hub's own, never applied, and never a cancel.
         if let Command::ConsultPause(pause) = &envelope.command {
             let pause = pause.clone();
+            crate::record::begin_call().await;
             return built_on_heap(|| self.consult_pause(&envelope.actor, pause)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // An account added with its key from a client's line (Settings,
@@ -2055,6 +2279,9 @@ impl WayIn {
     /// place. Refused, every secret kept for it is let go again, and one it
     /// was put over is kept as it was.
     async fn keep_pasted(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+        // A key tried or kept: the hub's own doing, begun first
+        // ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         let mut kept: Vec<(String, Before)> = Vec::new();
         let provider = match &envelope.command {
             Command::ApiProviderAdd(add) => Some(add.name.trim().to_owned()),
@@ -2264,6 +2491,7 @@ impl WayIn {
             return Err(Rejected::invalid(format!("there is no channel {} this thread reaches", on.channel.trim())));
         }
         let applied = Applied { revision: self.record.revision(), events: Vec::new(), output: pill_proto::Output::Done, replayed: false };
+        crate::record::begin_call().await;
         Box::pin(self.pair_finish(on.channel.trim(), applied)).await
     }
 
@@ -2392,6 +2620,9 @@ impl WayIn {
     /// meanwhile (its line closed), so its key is never left kept beside the
     /// address before. A caller gone before its turn has changed nothing.
     async fn pill_router_keyed(&self, envelope: Envelope) -> Result<Applied, Rejected> {
+        // A key tried or kept: the hub's own doing, begun first
+        // ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         // A thread's (its key named, never given: `key_by_ref`) is asked of
         // the member by the record; his yes comes back here as him.
         if matches!(envelope.actor, Actor::Thread { .. }) {
@@ -3016,6 +3247,8 @@ impl WayIn {
             return Ok(None);
         }
         let dest: ThreadId = self.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id(self.clock.now());
+        // Copied once the call is begun ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         let copied = self.transcripts.fork_copy(&source.id, &dest, &source.versions, version, fork.upto).await.map_err(Rejected::invalid)?;
         fork.id = Some(dest.clone());
         // The version copied goes with it (hub-filled, so a fork told again
@@ -3780,6 +4013,11 @@ impl WayIn {
             envelope.expect.push(Expect { row: RowRef::new(RowKind::SignIn, account.clone()), rev: under_way.rev });
         }
         // A page's content is kept here; the record is given where.
+        // Kept, as a reader's text is, once the call is begun
+        // ([`crate::record::begin_call`]).
+        if matches!(envelope.command, Command::PageCreate(_) | Command::PageAddVersion(_) | Command::ConnectionMake(_) | Command::ConnectionUpdate(_)) {
+            crate::record::begin_call().await;
+        }
         self.keep_page(&mut envelope.command)?;
         // So is a reader's text.
         self.keep_reader(&mut envelope.command)?;
@@ -3807,6 +4045,7 @@ impl WayIn {
         // A new bundle smoke checked, new actions preflighted on their nodes,
         // before the record publishes them.
         if let Some(staged) = &staged {
+            crate::record::begin_call().await;
             crate::sidebar_page_actions::before_publish(self.page_actions.get(), &self.record, &envelope.actor, &envelope.shown, &envelope.command, staged).await?;
         }
         // So is a picture's.
@@ -3818,6 +4057,11 @@ impl WayIn {
         let promotion = self.keep_wiki_asset(&envelope.id.to_string(), &envelope.actor, &mut envelope.command).await?;
         // A skill's files: checked and kept by their hash, the record given
         // each file's path, hash, size and bit (`kept`), never the bytes.
+        // Kept, and an MCP server's secrets settled in the key store, once
+        // the call is begun ([`crate::record::begin_call`]).
+        if matches!(envelope.command, Command::SkillCreate(_) | Command::SkillPutFiles(_) | Command::McpServerAdd(_) | Command::McpServerUpdate(_)) {
+            crate::record::begin_call().await;
+        }
         let skill_id = envelope.id.to_string();
         built_on_heap(|| self.keep_skill_files(&skill_id, &envelope.actor, &mut envelope.command)).await?;
         // An MCP server's secrets named without a value pasted: each one
@@ -3860,6 +4104,11 @@ impl WayIn {
         // tools or install. Told again, the shape it may have been taken in
         // first is kept, should the record refuse this one as reused.
         let mut told_again_as = self.hydrate_harness_add(&envelope.id, &mut envelope.command).await?;
+        // An OpenCode config its runs through the gateway could not start
+        // on: refused now, not at the next run. On the heap (`future_sizes`).
+        if matches!(&envelope.command, Command::HarnessSet(_) | Command::HarnessAdd(_)) {
+            built_on_heap(|| self.refuse_unread_opencode_config(&envelope.id, &envelope.command)).await?;
+        }
         // A Codex config saved with nothing said of its remote feature
         // gates: switched off from this save on, not the hub's next start.
         // Told again, as above. On the heap (`future_sizes`).
@@ -3920,8 +4169,13 @@ impl WayIn {
                 if let Some(to) = moved {
                     return Err(Rejected::not_allowed(format!("the hub moved to {to}: this copy takes no more commands")));
                 }
+                // Minted, stopped or filled by the hub: begun first
+                // ([`crate::record::begin_call`]).
                 match &envelope.actor {
-                    Actor::Member { .. } => places_before(&self.places, &mut envelope.command).await?,
+                    Actor::Member { .. } => {
+                        crate::record::begin_call().await;
+                        places_before(&self.places, &mut envelope.command).await?
+                    }
                     // A server a thread attaches runs unasked where its
                     // integration profile lets it (`setting::by_thread`): its
                     // token is minted now, after what the hub fills is
@@ -3930,6 +4184,7 @@ impl WayIn {
                     // digest lets nothing in.
                     Actor::Thread { .. } if matches!(envelope.command, Command::AgentNodeAttach(_)) => {
                         blank_what_the_hub_fills(&mut envelope.command);
+                        crate::record::begin_call().await;
                         places_before(&self.places, &mut envelope.command).await?
                     }
                     // A thread's is done now only on the member's direct word,
@@ -3946,6 +4201,7 @@ impl WayIn {
                             // Said to the record, which weighs the word
                             // again: it may have come or gone since.
                             envelope.shown = Shown::HubActed;
+                            crate::record::begin_call().await;
                             places_before(&self.places, &mut envelope.command).await?
                         } else {
                             envelope.shown = Shown::HubHeldOff;
@@ -4342,6 +4598,9 @@ impl WayIn {
     /// renews it is dropped.
     async fn take_sign_in(&self, envelope: &mut Envelope) -> Result<Option<Handed>, Rejected> {
         let Command::AccountFinishSignIn(finish) = &mut envelope.command else { return Ok(None) };
+        // What was pasted handed to a sign-in the hub holds: begun first
+        // ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         let beside = crate::signed_in::Beside {
             refresh_token: finish.refresh_token.take(),
             expires_at: finish.expires_at.take(),
@@ -5313,6 +5572,8 @@ impl WayIn {
                     return Err(Rejected::invalid("a picture holds at most 1 MiB"));
                 }
                 let bytes = crate::pictures::base64_decode(data.trim()).map_err(Rejected::invalid)?;
+                // Kept once the call is begun ([`crate::record::begin_call`]).
+                crate::record::begin_call().await;
                 let (at, kind) = self.pictures.put(&bytes).map_err(Rejected::invalid)?;
                 upload.at = at;
                 upload.media_type = kind.to_owned();
@@ -5708,6 +5969,8 @@ impl WayIn {
         let size = bytes.len() as u64;
         let store = self.wiki_assets.clone();
         let place = at.clone();
+        // Written once the call is begun ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         if !(had && store.has(&at)) {
             tokio::task::spawn_blocking(move || store.put_at(&bytes, &place)).await.map_err(failed)?.map_err(Rejected::invalid)?;
         }
@@ -5898,6 +6161,8 @@ impl WayIn {
         if !matches!(actor, Actor::Member { .. }) {
             return Err(Rejected::MembersOnly { command: "attachment.upload".into() });
         }
+        // Kept once the call is begun ([`crate::record::begin_call`]).
+        crate::record::begin_call().await;
         upload.kept = None;
         let pieces = match upload.upload_id.as_deref() {
             Some(upload_id) => {
@@ -5968,21 +6233,26 @@ impl WayIn {
         let mime = upload.mime.clone();
         let now = self.clock.now();
         let uploads = stores.uploads.clone();
-        let kept = tokio::task::spawn_blocking(move || {
-            match pieces {
+        let dictation = self.places.dictation.clone();
+        let (had_pinned, kept) = tokio::task::spawn_blocking(move || {
+            let had_pinned = dictation.pinned_ffmpeg_in_place();
+            let kept = match pieces {
                 None => crate::attachments::keep_upload(&stores, &bytes, name.as_deref(), mime.as_deref(), now).map(|meta| crate::attachments::Piece::Kept(Box::new(meta))),
                 Some((upload_id, offset, done)) => crate::attachments::keep_piece(&stores, &upload_id, offset, &bytes, done, name.as_deref(), mime.as_deref(), now),
-            }
+            };
+            (had_pinned, kept)
         })
         .await
-        .map_err(failed)?
-        .map_err(Rejected::invalid)?;
-        match kept {
+        .map_err(failed)?;
+        match kept.map_err(Rejected::invalid)? {
             crate::attachments::Piece::Held { .. } => Ok(Some(Applied { revision: self.record.revision(), events: Vec::new(), output: pill_proto::Output::Done, replayed: false })),
             crate::attachments::Piece::Kept(kept) => {
                 // A clip's or recording's smaller copy, made in the
                 // background: this device's next command never waits on it.
                 crate::attachments::media_preview_later(&uploads, &kept);
+                // So is a HEIC's preview, where it waits on the hub's FFmpeg
+                // to be installed.
+                crate::attachments::heif_preview_later(&uploads, &kept, &self.places.dictation, had_pinned);
                 upload.kept = Some(*kept);
                 Ok(None)
             }
@@ -5994,6 +6264,12 @@ impl WayIn {
     /// the sender put in `stored` is replaced. One the hub does not keep,
     /// or the sender may not send (a thread of work sends the owner's
     /// files alone), is refused, the same way either way.
+    ///
+    /// Reached before the call is begun ([`crate::record::begin_call`]) for a
+    /// `thread.send_attached`, sent as one or made of a `thread.send` or a
+    /// `thread.steer` (`carry_named_files`), all of which stay cancellable
+    /// while they wait for the writer ([`CANCELLABLE_QUEUED`]): it only checks
+    /// and reads. Anything it is ever made to write begins the call first.
     async fn fill_stored(&self, actor: &Actor, command: &mut Command) -> Result<(), Rejected> {
         if matches!(command, Command::AskAnswer(_) | Command::AskAnswerMany(_) | Command::ThreadRespond(_) | Command::AskWithdraw(_)) {
             return self.fill_answer_files(actor, command).await;
@@ -8476,6 +8752,10 @@ impl WayIn {
                     want.path
                 )));
             }
+            // Kept once the call is begun ([`crate::record::begin_call`]):
+            // an ask that keeps no file, or is refused before it keeps one,
+            // stays cancellable while it waits for the writer.
+            crate::record::begin_call().await;
             let (keep_in, sender, made_in) = (stores.clone(), sender.clone(), thread.clone());
             let stored = tokio::task::spawn_blocking(move || crate::attachments::keep_ask_bytes(&keep_in, &bytes, Some(&name), declared.as_deref(), &sender, Some(&made_in), now, most)).await;
             let why = match stored {
@@ -8697,6 +8977,11 @@ impl WayIn {
         let (mut kept_now, mut kept) = (Vec::new(), Vec::new());
         let Some(stores) = self.stores.get() else { return Ok((kept_now, kept)) };
         let now = self.clock.now();
+        // Kept once the call is begun ([`crate::record::begin_call`]), as the
+        // files an ask names by their paths are.
+        if !assets.is_empty() {
+            crate::record::begin_call().await;
+        }
         for one in assets {
             let (store, keep_in, wanted) = (self.wiki_assets.clone(), stores.clone(), one.clone());
             let stored = tokio::task::spawn_blocking(move || {
@@ -9006,6 +9291,10 @@ impl WayIn {
             // Noted as made in the sending thread, as every file a thread
             // reads to keep is; kept in no project for a straddler.
             let (keep_in, keep_as, made_in) = (stores.clone(), self.keep_sender_of(actor, &sender).await, thread.clone());
+            // Kept once the call is begun ([`crate::record::begin_call`]): a
+            // message that keeps no file, or is refused before it keeps one,
+            // stays cancellable while it waits for the writer.
+            crate::record::begin_call().await;
             let kept = tokio::task::spawn_blocking(move || crate::attachments::keep_ask_bytes(&keep_in, &bytes, Some(&name), None, &keep_as, Some(&made_in), now, most)).await;
             let why = match kept {
                 Ok(Ok(meta)) => {
@@ -9816,6 +10105,24 @@ impl WayIn {
         Ok(again.then_some(Command::HarnessAdd(other)))
     }
 
+    /// A `harness.set` or `harness.add` that would leave OpenCode a config its
+    /// runs through the gateway cannot start on, refused
+    /// ([`crate::settings::opencode_config_refused`]). One told again under an
+    /// id the record took already is the record's to answer.
+    async fn refuse_unread_opencode_config(&self, id: &str, command: &Command) -> Result<(), Rejected> {
+        let name = match command {
+            Command::HarnessSet(set) => &set.harness,
+            Command::HarnessAdd(add) => &add.name,
+            _ => return Ok(()),
+        };
+        let (name, id) = (name.clone(), id.to_owned());
+        let (row, again) = self.record.read(move |store| Ok((store.find::<pill_proto::Harness>(&name)?, store.recorded(&id)?))).await.map_err(failed)?;
+        match crate::settings::opencode_config_refused(command, row.as_ref()) {
+            Some(why) if !again => Err(Rejected::invalid(why)),
+            _ => Ok(()),
+        }
+    }
+
     /// `harness.set` of Codex's config or its account's, its remote feature
     /// gates switched off where the one saved says nothing of them
     /// ([`crate::settings::switch_codex_gates_off`]); one that cannot be
@@ -10330,7 +10637,9 @@ fn unknown_wall_of(thread: &pill_proto::ThreadId) -> pill_proto::Reaching {
 /// or a line break caught at its ends is never part of a token); several
 /// lines kept exactly as pasted, their last line break too (a key file).
 /// Nothing but spaces is none. Never said in a refusal.
-fn pasted_secret(value: String) -> Result<Option<String>, Rejected> {
+fn pasted_secret(value: String) -> Result<Option<zeroize::Zeroizing<String>>, Rejected> {
+    // Wiped once it goes, whatever comes of the answer.
+    let value = zeroize::Zeroizing::new(value);
     if value.len() > pill_proto::ask::SECRET_VALUE_MOST {
         return Err(Rejected::invalid(format!("a secret is at most {} KiB", pill_proto::ask::SECRET_VALUE_MOST / 1024)));
     }
@@ -10340,7 +10649,7 @@ fn pasted_secret(value: String) -> Result<Option<String>, Rejected> {
     if value.trim().contains('\n') {
         return Ok(Some(value));
     }
-    Ok(Some(value.trim().to_owned()))
+    Ok(Some(value.trim().to_owned().into()))
 }
 
 /// What was kept under a name before an answer wrote over it: its value,
@@ -13050,6 +13359,8 @@ mod tests {
                 overflow_wait_s: None,
                 daily_minutes: None,
                 monthly_minutes: None,
+                routing: None,
+                pinned_for_s: None,
                 max_size: None,
                 max_vcpu: None,
                 max_ram_gb: None,
@@ -13098,6 +13409,8 @@ mod tests {
             serde_json::json!({ "max_vcpu": 16 }),
             serde_json::json!({ "max_ram_gb": 0 }),
             serde_json::json!({ "max_size": "large", "use_for_heavy_jobs": true }),
+            serde_json::json!({ "routing": "pinned_only", "pinned_for_s": 3600 }),
+            serde_json::json!({ "routing": "normal" }),
         ] {
             assert!(super::sizing_by_member_only(&thread, &of(asked.clone())).is_ok(), "{asked}");
         }
@@ -14603,6 +14916,31 @@ mod secret_drop_tripwire {
 }
 
 #[cfg(test)]
+mod cancellable_queued {
+    use super::CANCELLABLE_QUEUED;
+
+    /// Every command left cancellable in the writer's queue is one the
+    /// record knows, named once, and none the hub does itself before or
+    /// instead of the record (an integration's setup step, a sign-in's or
+    /// a fork's first work): a name that drifted would leave it begun
+    /// early, and one of those would leave work done for a call given up.
+    #[test]
+    fn every_cancellable_command_is_a_known_one_with_no_work_of_the_hubs_first() {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in CANCELLABLE_QUEUED {
+            assert!(pill_proto::COMMAND_NAMES.contains(name), "`{name}` is no command");
+            assert!(seen.insert(*name), "`{name}` is named twice");
+            assert!(!crate::integrations::UNRECORDED_COMMANDS.contains(name), "`{name}` is the hub's own step, never the record's");
+            assert!(!pill_proto::INTEGRATION_SETUP_ASKED.contains(name), "`{name}` is a setup step");
+        }
+        for never in ["thread.fork", "page.create", "page.add_version", "attachment.upload", "account.add", "account.finish_sign_in", "skill.create", "mcp_server.add", "wiki.asset_upload", "deliverable.commit_revision"] {
+            assert!(pill_proto::COMMAND_NAMES.contains(&never), "`{never}` is no command");
+            assert!(!CANCELLABLE_QUEUED.contains(&never), "`{never}` does work outside the record before it, and is begun as sent");
+        }
+    }
+}
+
+#[cfg(test)]
 mod future_sizes {
     //! The way in's large futures stay on the heap, and the ones that hold
     //! them stay small. Each is read off its function's type: nothing is
@@ -14731,6 +15069,69 @@ mod future_sizes {
     const DICTATION: usize = 3 * 1024; // 2336
     const SEND: usize = 3 * 1024; // 2576
     const SEND_NOW: usize = 3 * 1024; // 2416
+}
+
+/// A HEIC no converter here makes a preview of, uploaded while the hub's
+/// FFmpeg is not in place.
+#[cfg(all(test, unix))]
+mod heic_uploads {
+    use super::*;
+    use crate::dictation::tests::HeicFfmpeg;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    /// The upload is answered while the FFmpeg is still being fetched, and
+    /// so is the next one; each preview is made once it is in place, and a
+    /// message that names the file then carries it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_never_waits_on_the_ffmpeg_its_preview_needs() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-heic-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let ffmpeg = HeicFfmpeg::new("upload", true).await;
+        let fetching = ffmpeg.gate.acquire_many(HeicFfmpeg::GATE).await.unwrap();
+        hub.way.places.dictation.pin_ffmpeg(vec![ffmpeg.pin.clone()]);
+        let uploads = hub.way.stores.get().unwrap().uploads.clone();
+
+        let mut kept = Vec::new();
+        for n in 0..2 {
+            let args = json!({ "name": format!("IMG_{n}.heic"), "data": crate::pictures::base64_encode(&ffmpeg.heic) });
+            let command: Command = serde_json::from_value(json!({ "name": "attachment.upload", "args": args })).unwrap();
+            let sent = hub.way.apply(Envelope::new(format!("upload-{n}"), me.clone(), command));
+            // Well within what an install is waited on by those who do wait.
+            tokio::time::timeout(Duration::from_secs(10), sent).await.expect("answered while FFmpeg is fetched").unwrap();
+            let named = format!("IMG_{n}.heic");
+            let mut found = std::fs::read_dir(uploads.join(".index")).unwrap().flatten().filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                crate::attachments::recall(&uploads, &name.strip_suffix(".json")?.parse().ok()?)
+            });
+            kept.push(found.find(|meta| meta.name == named).expect("kept"));
+        }
+        assert!(kept.iter().all(|meta| meta.derivatives.is_empty()), "none made yet");
+
+        drop(fetching);
+        let ids: Vec<_> = kept.iter().map(|meta| meta.id.clone()).collect();
+        let sent = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let now = crate::attachments::kept_for(&uploads, &ids, &crate::attachments::Sender::Owner).unwrap();
+                if now.iter().all(|meta| !meta.derivatives.is_empty()) {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("made in the background");
+        assert!(sent.iter().all(|meta| meta.derivatives[0].purpose == pill_proto::wire::PREVIEW_VARIANT));
+        assert_eq!((ffmpeg.asked.load(Ordering::SeqCst), ffmpeg.ran()), (1, 2), "fetched once, each made once");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

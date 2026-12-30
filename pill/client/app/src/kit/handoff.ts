@@ -87,8 +87,6 @@ interface Left {
   verb: Verb;
   at: number;
   sideways: boolean;
-  /** How far along a Quick review stood, for its hairline to go on from. */
-  share: string;
 }
 let left: Left | null = null;
 let shown: { stage: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -124,7 +122,7 @@ function run(el: Element | null | undefined, frames: Keyframe[], ms: number, eas
 export function handOff(root: HTMLElement | null | undefined, verb: Verb, opts: { sideways?: boolean } = {}): void {
   left = null;
   if (!root?.isConnected || !plays("handoff") || reducedMotion() || document.visibilityState !== "visible") return;
-  left = { verb, at: now(), sideways: !!opts.sideways, share: root.querySelector<HTMLElement>(".rq-fill")?.style.transform ?? "" };
+  left = { verb, at: now(), sideways: !!opts.sideways };
   const { out } = paths(verb, isRtl(root), left.sideways);
   const article = root.querySelector<HTMLElement>(ARTICLE);
   if (!article || !out) return;
@@ -187,8 +185,5 @@ export function arriveFrom(root: HTMLElement | null | undefined): boolean {
   // A phone's title stands in the head, which stays: its words alone come up.
   const f = inFrames(from, wait);
   run(root.querySelector(":scope > .pgh .akv-t > bdi"), f.fade, f.ms);
-  // The counter and the hairline are the session's, not the ask's: they go on from where they stood.
-  const fill = root.querySelector<HTMLElement>(".rq-fill");
-  if (fill && l.share && fill.style.transform !== l.share) run(fill, [{ transform: l.share }, { transform: fill.style.transform }], IN_MS, COMES);
   return true;
 }

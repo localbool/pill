@@ -201,7 +201,9 @@ test("the High Contrast focus rings allowed are the Turn Scrubber's and the Deli
 test("guards the override relies on: no other `!important` focus ring, no @layer, no box-shadow focus ring", () => {
   const important = [], layers = [], shadows = [];
   for (const [sheet, css] of SHEETS) {
-    if (/@layer\b/.test(noComments(css))) layers.push(sheet);
+    // The card kit's sheet is on no page of the app's: it is built into the hub, for a mini-app's own page in its frame
+    // (tools/gen-card-kit.mjs), whose sheet is to win over it. Its rings are card-kit.test.mjs's.
+    if (/@layer\b/.test(noComments(css)) && sheet !== "cards2/kit/kit.css") layers.push(sheet);
     if (sheet === OFF) continue;
     for (const d of declarations(css)) {
       const focused = d.sels.filter((s) => FOCUS.test(s));

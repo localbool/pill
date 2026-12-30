@@ -440,6 +440,7 @@ async fn a_thread_never_sets_uses_or_looks_at_the_password() {
         ("vault.settings_unlock", json!({ "password": PASSWORD })),
         ("vault.settings_lock", json!({})),
         ("vault.unlock_for_ask", json!({ "ask": ask, "part": "u", "password": PASSWORD })),
+        ("vault.replace_secret_for_ask", json!({ "ask": ask, "part": "u", "secret": API_KEY, "password": PASSWORD })),
     ] {
         assert!(agent.cmd(name, args).is_err(), "{name} from a thread");
     }
@@ -2508,6 +2509,291 @@ async fn an_answer_never_writes_over_a_locked_secret_whose_kind_cannot_be_read()
     assert_eq!(db.execute("UPDATE secret_meta SET meta_json = ?1 WHERE name = 'BANK'", [&noted]).unwrap(), 1);
     h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
     assert_eq!(login_kept(&h, "BANK"), ["me", "first-0123", totp.as_str(), "PIN hint: the old house"]);
+    h.hub.stop().await;
+}
+
+/// The owner's answer to [`secret_part`] with the Vault password, or the
+/// recovery key, in the same step.
+fn replaced(ask: &str, value: &str, proof: (&str, &str)) -> Value {
+    json!({ "ask": ask, "part": "k", "secret": value, proof.0: proof.1 })
+}
+
+/// A locked login is written over from its ask with the password, or the
+/// recovery key, typed there: its notes and TOTP key stay, the vault stays
+/// locked, nothing is unlocked for the thread or for Settings, and nothing
+/// typed is written anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_with_the_password_writes_over_a_locked_login() {
+    let h = start_hub("vp-ask-replace").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let totp = bank_kept(&h).await;
+    let (recovery, token) = h.enable().await;
+    h.output("vault.settings_lock", json!({ "settings_token": token })).await;
+    for (proof, user, password) in [(("password", PASSWORD), "new-me", "second-0123"), (("recovery_key", recovery.as_str()), "newer-me", "third-0123")] {
+        let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+        let done = h.send("vault.replace_secret_for_ask", replaced(&ask, &form_login(user, password), proof)).await.expect("written over");
+        let row = h.client().ask_row(&ask);
+        assert_eq!(row["state"], "answered");
+        let given = row["parts"][0]["answer"]["value"].clone();
+        assert_eq!((given["kind"].as_str(), given["kept"].as_str(), given["how_kept"].as_str()), (Some("given"), Some("BANK"), Some("replaced")), "{given}");
+        let told = format!("{row} {}", serde_json::to_string(&done).unwrap());
+        for typed in [password, proof.1, SEED, "PIN hint"] {
+            assert!(!told.contains(typed), "told of it");
+        }
+        // Locked still, for the thread that asked, and for every screen.
+        assert!(h.hub.keys.vault_lock_on() && h.hub.keys.test_secret("BANK").is_none(), "locked still");
+        assert!(said(agent.cmd("secret.totp_code", json!({ "name": "BANK", "ask": ask }))).contains(LOCKED), "no unlock is given");
+        assert_eq!(h.output("vault.lock_status", json!({})).await["settings_unlocked"], false);
+        assert_eq!(h.list(None)["vault_locked"], true);
+        assert!(h.refused("secret.save", json!({ "name": "OTHER", "kind": "api_key", "value": API_KEY })).await.contains("Settings' Vault is locked"));
+        // Answered, it is not answered again, whatever the password.
+        assert!(h.send("vault.replace_secret_for_ask", replaced(&ask, &form_login(user, "never-0123"), ("password", "a wrong password"))).await.is_err());
+        for secret in [PASSWORD, recovery.as_str(), password, "never-0123", SEED, "PIN hint"] {
+            assert_eq!(on_disk(&h.data, secret), Vec::<String>::new(), "{secret} is on disk");
+        }
+    }
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(login_kept(&h, "BANK"), ["newer-me", "third-0123", totp.as_str(), "PIN hint: the old house"]);
+    // Off, there is nothing to open: the ask is answered as any other.
+    let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+    assert!(h.refused("vault.replace_secret_for_ask", replaced(&ask, &form_login("me", "never-0123"), ("password", PASSWORD))).await.contains("no Vault password is on"));
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    h.send("ask.answer", written_over(&ask, &form_login("me", "fourth-0123"))).await.expect("written over");
+    assert_eq!(login_kept(&h, "BANK"), ["me", "fourth-0123", totp.as_str(), "PIN hint: the old house"]);
+    h.hub.stop().await;
+}
+
+/// Opened with the password, a locked login keeps all that its ask's form
+/// never shows, as one that is not locked does: its label, every address, a
+/// username left blank, its notes and its TOTP key, whose issuer and account
+/// are in it. The vault stays locked, and nothing is unlocked by it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_login_written_over_with_the_password_keeps_all_its_form_never_shows() {
+    let h = start_hub("vp-ask-replace-keeps").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let (bank, app, new) = ("https://bank.example.com/", "https://app.bank.example.net/", "https://new.example.org/");
+    let totp = format!("otpauth://totp/Bank:me?secret={SEED}&issuer=Bank");
+    let value = json!({ "username": "me", "password": "first-0123", "urls": [bank, app], "totp_uri": totp, "notes": "PIN hint: the old house" });
+    h.send("secret.save", json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": value.to_string() })).await.expect("kept");
+    let (_, token) = h.enable().await;
+    h.output("vault.settings_lock", json!({ "settings_token": token })).await;
+    // As the ask's form sends it (`buildPayload`, client/sync/src/vault.ts).
+    let form = |username: &str, password: &str, url: &str| json!({ "v": 1, "kind": "password", "username": username, "password": password, "url": url }).to_string();
+
+    // One it has already is not kept twice; a new one goes first.
+    for (username, password, url, name, urls) in [
+        ("", "second-0123", "", "me", json!([bank, app])),
+        ("", "third-0123", app, "me", json!([app, bank])),
+        ("other", "fourth-0123", new, "other", json!([new, app, bank])),
+    ] {
+        let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+        h.send("vault.replace_secret_for_ask", replaced(&ask, &form(username, password, url), ("password", PASSWORD))).await.expect("written over");
+        assert_eq!(h.client().ask_row(&ask)["state"], "answered");
+        assert!(h.hub.keys.vault_lock_on() && h.hub.keys.test_secret("BANK").is_none(), "locked still");
+        assert!(said(agent.cmd("secret.totp_code", json!({ "name": "BANK", "ask": ask }))).contains(LOCKED), "no unlock is given");
+        assert_eq!(h.output("vault.lock_status", json!({})).await["settings_unlocked"], false);
+        assert_eq!(h.hub.keys.secret_typed("BANK").unwrap().label.as_deref(), Some("Bank"));
+
+        h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+        let kept = sealed_as(&h, "BANK");
+        assert_eq!((&kept["username"], &kept["password"], &kept["urls"]), (&json!(name), &json!(password), &urls));
+        assert_eq!((&kept["totp_uri"], &kept["notes"]), (&json!(totp), &json!("PIN hint: the old house")));
+        let told = listed(&h.list(None), "BANK");
+        assert_eq!((&told["label"], &told["meta"]["urls"], &told["meta"]["has_totp"]), (&json!("Bank"), &urls, &json!(true)), "{told}");
+        let (_, token) = h.enable().await;
+        h.output("vault.settings_lock", json!({ "settings_token": token })).await;
+    }
+    h.hub.stop().await;
+}
+
+/// The right password writes nothing over a locked login that has no room
+/// for the address given, or that opens and is no login: refused, the ask
+/// left open and what is kept left as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_login_that_cannot_keep_what_it_has_is_not_written_over() {
+    let h = start_hub("vp-ask-replace-full").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let urls: Vec<String> = (0..32).map(|i| format!("https://site{i}.example.com/")).collect();
+    let full = json!({ "username": "me", "password": "first-0123", "urls": urls }).to_string();
+    let form = json!({ "username": "me", "password": "never-0123", "url": "https://one-more.example.com" }).to_string();
+    for (damaged, words) in [(false, "at most 32 urls"), (true, "could not be read")] {
+        h.send("secret.save", json!({ "name": "BANK", "kind": "password", "value": full, "replace": true })).await.expect("kept");
+        if damaged {
+            sealed_beneath(&h, "BANK", "no login");
+        }
+        let first = h.hub.keys.test_secret("BANK").unwrap().0;
+        h.enable().await;
+        let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+        let refused = h.send("vault.replace_secret_for_ask", replaced(&ask, &form, ("password", PASSWORD))).await.expect_err("never written over");
+        assert!(why(&refused).contains(words), "{refused:?}");
+        assert_eq!(h.client().ask_row(&ask)["state"], "open");
+        assert!(h.hub.keys.test_secret("BANK").is_none(), "locked still");
+        h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+        assert_eq!(h.hub.keys.test_secret("BANK").unwrap().0, first, "nothing was written");
+    }
+    h.hub.stop().await;
+}
+
+/// The same id sent again (its first answer was lost) is told the first
+/// answer, and writes nothing more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_logins_replacement_sent_again_is_made_once() {
+    let h = start_hub("vp-ask-replace-again").await;
+    let (_, thread) = h.project_and_thread();
+    bank_kept(&h).await;
+    h.enable().await;
+    let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
+    let version = || h.hub.keys.secret_names().into_iter().find(|(name, _)| name == "BANK").expect("kept").1;
+    let was = version();
+    let again = || h.hub.way.send(Actor::Member { member: h.owner.clone() }, Some("replace-once".into()), "vault.replace_secret_for_ask", replaced(&ask, &form_login("me", "second-0123"), ("password", PASSWORD)), vec![]);
+    assert!(!again().await.expect("written over").replayed);
+    let now = version();
+    assert_ne!(now, was);
+    assert!(again().await.expect("told again").replayed);
+    assert_eq!(version(), now, "written once");
+    h.hub.stop().await;
+}
+
+/// A wrong password leaves the ask open and the login as it was, to be tried
+/// again; and is one count with every other way in, held to the same wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wrong_password_writes_over_no_locked_login() {
+    let h = start_hub("vp-ask-replace-wrong").await;
+    let (_, thread) = h.project_and_thread();
+    let totp = bank_kept(&h).await;
+    let (recovery, _) = h.enable().await;
+    let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
+    let names = h.hub.keys.secret_names();
+    let login = form_login("me", "second-0123");
+    let bad_key = recovery.replacen("PRK1-", "PRK1-ZZZZ-", 1);
+    assert_eq!(h.refused("vault.replace_secret_for_ask", replaced(&ask, &login, ("password", "a wrong password"))).await, "that is not the Vault password");
+    assert_eq!(h.refused("vault.replace_secret_for_ask", replaced(&ask, &login, ("recovery_key", &bad_key))).await, "that is not the recovery key");
+    // One of the two, never both or neither: no try of either.
+    let mut both = replaced(&ask, &login, ("password", PASSWORD));
+    both["recovery_key"] = json!(recovery);
+    assert!(h.refused("vault.replace_secret_for_ask", both).await.contains("not both"));
+    assert!(h.refused("vault.replace_secret_for_ask", json!({ "ask": ask, "part": "k", "secret": login })).await.contains("give the Vault password"));
+    assert!(h.refused("vault.replace_secret_for_ask", json!({ "ask": ask, "part": "k", "password": PASSWORD })).await.contains("the secret is empty"));
+    for _ in 0..3 {
+        assert_eq!(h.refused("vault.settings_unlock", json!({ "password": "a wrong password" })).await, "that is not the Vault password");
+    }
+    assert!(h.refused("vault.replace_secret_for_ask", replaced(&ask, &login, ("password", PASSWORD))).await.contains("try again in 1 seconds"), "the right one waits too");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    assert_eq!(h.hub.keys.secret_names(), names, "nothing was written, no version included");
+    h.clock.advance(1_000);
+    h.send("vault.replace_secret_for_ask", replaced(&ask, &login, ("password", PASSWORD))).await.expect("the same ask, tried again");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(login_kept(&h, "BANK"), ["me", "second-0123", totp.as_str(), "PIN hint: the old house"]);
+    h.hub.stop().await;
+}
+
+/// The owner's alone, and an answer to a part asking for a login alone, as
+/// it was read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_login_is_written_over_by_its_owner_for_a_logins_part_alone() {
+    use pill_proto::{IdGen, Member, MemberRole, Revision};
+    let h = start_hub("vp-ask-replace-owner").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    bank_kept(&h).await;
+    h.enable().await;
+    let mut agent = h.thread(&thread);
+    let names = h.hub.keys.secret_names();
+    let login = form_login("me", "never-0123");
+    let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+
+    let bea: MemberId = IdGen::new().id(2);
+    let row = Member { id: bea.clone(), name: "Bea".into(), role: MemberRole::Member, revoked: false, whats_new_seen: None, ui_prefs: None, notification_prefs: None, in_app_read_at: None, rev: Revision(1), created_rev: Revision(1) };
+    let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![row.id.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+    let hers = h.hub.way.send(Actor::Member { member: bea }, None, "vault.replace_secret_for_ask", replaced(&ask, &login, ("password", PASSWORD)), vec![]).await.expect_err("no owner");
+    assert!(why(&hers).contains("the vault is the owner's"), "{hers:?}");
+    assert!(agent.cmd("vault.replace_secret_for_ask", replaced(&ask, &login, ("password", PASSWORD))).is_err(), "nor the thread that asked");
+
+    // Another part takes no password with its answer, nor is one tried.
+    let key = raise(&mut agent, secret_part("DEPLOY_KEY", "api_key")).unwrap();
+    assert!(h.refused("vault.replace_secret_for_ask", replaced(&key, API_KEY, ("password", "a wrong password"))).await.contains("asking for a login"));
+    let unlock = raise(&mut agent, unlock_part("OPS_TOTP", "totp")).unwrap();
+    assert!(h.refused("vault.replace_secret_for_ask", json!({ "ask": unlock, "part": "u", "secret": login, "password": PASSWORD })).await.contains("only a `secret` part"));
+    // Nor one read before it was rewritten.
+    let mut stale = replaced(&ask, &login, ("password", "a wrong password"));
+    stale["expect_rev"] = h.client().ask_row(&ask)["rev"].clone();
+    assert!(stale["expect_rev"].is_u64(), "the premise: {stale}");
+    let mut plainer = secret_part("BANK", "password");
+    plainer["what"] = json!("The bank's own sign-in");
+    agent.cmd("ask.update", json!({ "ask": ask, "reason": "Said plainer.", "replace_parts": [plainer] })).expect("rewritten");
+    assert!(h.refused("vault.replace_secret_for_ask", stale).await.contains("changed while it was being answered"));
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    assert_eq!(h.hub.keys.secret_names(), names, "nothing was written");
+    h.hub.stop().await;
+}
+
+/// A login kept for another project's work is refused before the password is
+/// looked at, in the same words whatever it is: no try is spent, and nothing
+/// told of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_login_past_the_asks_reach_is_refused_before_the_password() {
+    let h = start_hub("vp-ask-replace-wall").await;
+    let (_, thread) = h.project_and_thread();
+    let elsewhere = h.client().created("project.create", json!({ "name": "Elsewhere" }));
+    let login = json!({ "username": "them", "password": "theirs-0123", "urls": ["https://bank.example.com"], "notes": "PIN hint" }).to_string();
+    for (name, kind, value) in [("THEIR_LOGIN", "password", login.as_str()), ("THEIR_KEY", "api_key", API_KEY)] {
+        h.send("secret.save", json!({ "name": name, "kind": kind, "value": value, "owner": format!("project:{elsewhere}") })).await.expect("kept");
+    }
+    h.enable().await;
+    let mut agent = h.thread(&thread);
+    let names = h.hub.keys.secret_names();
+    for name in ["THEIR_LOGIN", "THEIR_KEY"] {
+        let ask = raise(&mut agent, secret_part(name, "password")).unwrap();
+        // More than the tries there are: none is spent.
+        for given in ["a wrong password", "a wrong password", "a wrong password", PASSWORD] {
+            let refused = h.refused("vault.replace_secret_for_ask", replaced(&ask, &form_login("me", "never-0123"), ("password", given))).await;
+            assert_eq!(refused, format!("`{name}` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"));
+        }
+        assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    }
+    assert_eq!(h.hub.keys.secret_names(), names, "nothing was written");
+    h.output("vault.settings_unlock", json!({ "password": PASSWORD })).await;
+    h.hub.stop().await;
+}
+
+/// What is noted of the login not read, it is refused as failed with
+/// nothing written: the same answer sent again once it reads keeps the notes
+/// and TOTP key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_login_that_cannot_be_read_is_never_written_over_with_the_password() {
+    let h = start_hub("vp-ask-replace-unread").await;
+    let (_, thread) = h.project_and_thread();
+    let totp = bank_kept(&h).await;
+    h.enable().await;
+    let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
+    let answer = replaced(&ask, &form_login("me", "second-0123"), ("password", PASSWORD));
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let names = h.hub.keys.secret_names();
+    // What is noted of it, then its sealed value, each unreadable for a while.
+    let noted: String = db.query_row("SELECT meta_json FROM secret_meta WHERE name = 'BANK'", [], |row| row.get(0)).unwrap();
+    let sealed: Vec<u8> = db.query_row("SELECT value FROM secret WHERE name = 'BANK'", [], |row| row.get(0)).unwrap();
+    let mut torn = sealed.clone();
+    *torn.last_mut().unwrap() ^= 1;
+    for of_its_value in [false, true] {
+        let changed = if of_its_value { db.execute("UPDATE secret SET value = ?1 WHERE name = 'BANK'", [&torn]) } else { db.execute("UPDATE secret_meta SET meta_json = x'00' WHERE name = 'BANK'", []) };
+        assert_eq!(changed.unwrap(), 1);
+        // Read, and does not open: no other try will do, so it is said to be so.
+        let refused = h.refused("vault.replace_secret_for_ask", answer.clone()).await;
+        assert_eq!(refused.contains("keep this one under a new name"), of_its_value, "{refused}");
+        assert_eq!(h.client().ask_row(&ask)["state"], "open");
+        assert_eq!(h.hub.keys.secret_names(), names, "nothing was written, its version included");
+        let changed = if of_its_value { db.execute("UPDATE secret SET value = ?1 WHERE name = 'BANK'", [&sealed]) } else { db.execute("UPDATE secret_meta SET meta_json = ?1 WHERE name = 'BANK'", [&noted]) };
+        assert_eq!(changed.unwrap(), 1);
+    }
+    h.send("vault.replace_secret_for_ask", answer).await.expect("written over");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(login_kept(&h, "BANK"), ["me", "second-0123", totp.as_str(), "PIN hint: the old house"]);
     h.hub.stop().await;
 }
 

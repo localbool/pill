@@ -119,6 +119,13 @@ test("lint: every stock View needs kit 2 and passes under either kit", () => {
   }
 });
 
+test("lint: the page the guide starts an agent from passes, and needs kit 3", () => {
+  const hub = readFileSync(resolve(HERE, "../../../crates/hub/src/sidebar_pages.rs"), "utf8");
+  const html = /pub const GUIDE_SKELETON: &str = r#"([^]*?)"#;/.exec(hub)[1];
+  assert.deepEqual(lintPage(html), []);
+  assert.equal(kitNeeded(html), 3);
+});
+
 test("lint: undeclared-port holds a literal slot to a slot's syntax, and to the declared slots when given", () => {
   const ports = (html, declaredSlots) => lintPage(html, declaredSlots ? { declaredSlots } : {}).filter((x) => x.rule === "undeclared-port").map((x) => x.excerpt);
   const page = (call) => `<main class="u-page"><h2>A</h2></main><script>pill.ready(); ${call}</script>`;
@@ -127,6 +134,15 @@ test("lint: undeclared-port holds a literal slot to a slot's syntax, and to the 
   assert.deepEqual(ports(page("pill.contract.call('ledger', 'list');"), ["limits"]), ['pill.contract.call("ledger")']);
   assert.deepEqual(ports(page("pill.contract.call('ledger', 'list');"), ["ledger"]), []);
   assert.deepEqual(ports(page("pill.contract.call(`led${x}`, 'list');"), ["ledger"]), [], "a template with a hole is no literal");
+});
+
+// The hub's linter reads the same cases (`addresses_and_system_colors_are_refused_as_the_app_refuses_them`).
+test("lint: an address is refused where a Page loads or calls it, and passed where it opens it through Pill", () => {
+  const has = (html, rule) => lintPage(html).some((x) => x.rule === rule);
+  const said = (name) => FIX.urls.find((f) => f.name === name).refused;
+  assert.deepEqual(["a web page opened through Pill", "window.open", "a request opened"].map(said), [false, true, true]);
+  for (const f of FIX.urls) assert.equal(has(f.html, "external-url"), f.refused, f.name);
+  for (const f of FIX.system_colors) assert.equal(has(`<style>.a { color: ${f.value}; }</style>`, "raw-color"), f.refused, f.value);
 });
 
 test("lint: the good fixtures pass clean; size is checked; lines are counted", () => {
@@ -239,9 +255,19 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     // Menus of anything, anchors and rules that are none, and one that is with no menu ever taken out.
     "menus and anchors": "<script>" + fill('a.menu ;, anchor ; ( "-" ;') + "</script>",
     "menus never closed": '<script>["-", 1];' + fill("{ menu ") + "</script>",
+    // A scheme, and an `open`, each before a comment with no end, and an address on the line after each `open(`.
+    "schemes before comments": "<script>" + fill('src"https:"/*') + "</script>",
+    "schemes in calls of concat": "<script>" + fill('src"https:"./*') + "</script>",
+    "opens before comments": "<script>pill;" + fill('open/*"https:"') + "</script>",
+    "opens over lines": "<script>pill;" + fill('with open/**/(\n"//"') + "</script>",
     // Comments before nothing, with no end, and one after another.
     "comments and rules": "<script>" + fill('*/{ // {\n"-" /*') + "</script>",
     "comments with no end": "<script>" + fill('/* {"-"') + "</script>",
+    // Addresses: many called, many only said, and calls with no end.
+    "addresses said": "<script>" + fill('"https://a.b" ') + "</script>",
+    "addresses opened": "<script>" + fill('pill.open("https://a.b") ') + "</script>",
+    "opens and no address": "<script>" + fill('pill.open(".open(') + "</script>",
+    "pictures with no end": "<style>.a{b:" + fill("image-set('") + "</style>",
     "comments in a row": "<script>" + fill("/**/ //\n") + "{ anchor</script>",
   };
   for (const [name, html] of Object.entries(cases)) {

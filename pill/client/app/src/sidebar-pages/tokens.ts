@@ -4,7 +4,7 @@
 
 import { activeLocale } from "../i18n/store";
 import { cjkTail } from "../viz/cjkFonts";
-import { autoFix, contrast, fromLch, lineTint, mix, oklch, withAlpha } from "../appearance/color";
+import { contrast, fixEither, fromLch, lineTint, mix, oklch, toneOf, withAlpha } from "../appearance/color";
 import { fontPx } from "../appearance/typeScale";
 import type { AccentFill, Hex, Palette, Shade } from "../appearance/types";
 import type { ThemeState } from "./types";
@@ -120,13 +120,15 @@ const PILL_OWN = new Set(["pill", "true-black", "high-contrast"]);
  * Kit 3's inks and tints for a palette (wiki `architecture/sidebar-pages/kit-3-workbench/tokens` §2). A hue is a meaning:
  * each ink is the palette's own colour for it, moved in lightness alone until it reads (4.5, High Contrast 7) on the
  * ground, a panel, a step and its own tint. `--u-ok` is among them for kit 3 alone (kit.css takes it from `--u-added`,
- * the same colour): a Page of kit 1 or 2 keeps its own, so `colorsFor` leaves it out.
+ * the same colour): a Page of kit 1 or 2 keeps its own, so `colorsFor` leaves it out. All of it goes by the ground's own
+ * tone, never the mode's name: a member's theme may have a dark ground for its Light.
  */
 export function semanticFor(p: Palette, shade: Shade, s: Surfaces): Record<string, Hex> {
   const m = p[shade];
+  const tone = toneOf(s.ground, shade);
   const need = p.id === "high-contrast" ? 7 : 4.5;
-  // Amber, never orange: the palette's yellow, its hue held to 84 or more on Dark and 72 on Light.
-  const floor = PILL_OWN.has(p.id) ? 102 : shade === "dark" ? 84 : 72;
+  // Amber, never orange: the palette's yellow, its hue held to 84 or more on a dark ground and 72 on a light one.
+  const floor = PILL_OWN.has(p.id) ? 102 : tone === "dark" ? 84 : 72;
   const [yl, yc, yh] = oklch(m.renamed);
   const warn = yh >= floor && yh <= 112 ? m.renamed : fromLch(yl, Math.max(yc, 0.09), floor);
   // Purple: the palette's own nearest hue 300 (285 to 325, and no grey); with none, its blue turned to 300. In Pill's own
@@ -141,11 +143,11 @@ export function semanticFor(p: Palette, shade: Shade, s: Surfaces): Record<strin
   // `info` is `modified`, never the terminal's blue: Dracula's is purple, and would read as `merged`.
   const from = { ok: m.added, warn, info: m.modified, merged, added: m.added, deleted: m.deleted };
   const given: Record<string, Hex | null> = { ok: m.tint_added, added: m.tint_added, deleted: m.tint_deleted };
-  const out: Record<string, Hex> = { "--u-tint-fault": lineTint(s.panel, s.fault, shade) };
+  const out: Record<string, Hex> = { "--u-tint-fault": lineTint(s.panel, s.fault, tone) };
   for (const [k, c] of Object.entries(from)) {
-    const tint = given[k] ?? lineTint(s.panel, c, shade);
+    const tint = given[k] ?? lineTint(s.panel, c, tone);
     out[`--u-tint-${k}`] = tint;
-    out[`--u-${k}`] = autoFix(c, shade, [s.ground, s.panel, s.step, tint].map((bg) => [bg, need] as const)) ?? s.text;
+    out[`--u-${k}`] = fixEither(c, tone, [s.ground, s.panel, s.step, tint].map((bg) => [bg, need] as const)) ?? s.text;
   }
   // The third ink: the second stepped toward the ground, 1% at a time, for as long as it reads on the ground and a panel.
   let text3 = s.text2;
@@ -159,7 +161,7 @@ export function semanticFor(p: Palette, shade: Shade, s: Surfaces): Record<strin
   return out;
 }
 
-/** Each palette's, worked out once a mode: `autoFix` walks up to 400 steps, and a push comes with every resize. */
+/** Each palette's, worked out once a mode: `fixEither` walks up to 400 steps each way, and a push comes with every resize. */
 const worked = new WeakMap<Palette, Partial<Record<Shade, Record<string, Hex>>>>();
 function semanticOf(p: Palette, shade: Shade): Record<string, Hex> {
   const kept = worked.get(p) ?? {};
@@ -187,7 +189,7 @@ export function colorsFor(mode: "dark" | "light", palette?: Palette | null, acce
       "--u-fault": p.fault,
       "--u-ok": p.added,
       "--u-focus": p.text,
-      "--u-select": withAlpha(p.text, mode === "dark" ? 0.22 : 0.18),
+      "--u-select": withAlpha(p.text, toneOf(p.ground, mode) === "dark" ? 0.22 : 0.18),
       ...semanticOf(palette, mode),
     });
   }

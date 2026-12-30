@@ -291,7 +291,7 @@ async function startDemo() {
     });
     demo.on("exit", (c) => (clearTimeout(t), rej(new Error(`the demo stopped (${c}): ${log.slice(-3000)}`))));
   });
-  const { seedDeliverables, registerKept, workbook, workbookOf } = await import("../deliverables-seed.mjs");
+  const { cmd, hubRead, seedDeliverables, registerKept, workbook, workbookOf } = await import("../deliverables-seed.mjs");
   const hub = join(dir, "hub");
   // For pictures, the thread's title as a person writes it.
   const file = seedDeliverables(hub, { plain: !!SHOTS });
@@ -317,6 +317,9 @@ async function startDemo() {
   const wideList = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 wide list.xlsx", mime, bytes: withHead(pane + cols, lists("D2:D40")) });
   const wideKeys = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 wide keys.xlsx", mime, bytes: withHead(cols, lists("D2:D40")) });
   const hung = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 lists.xlsx", mime, bytes: withHead("", `<autoFilter ref="A1:R40"/>${lists("B2:R40")}`) });
+  // One of those lists' cells with a note too (E14), its marker beside the button.
+  const told = hubRead(hub, "deliverables.get", { deliverable: hung });
+  cmd(hub, "deliverable.note_add", { deliverable: hung, revision: told.head?.id ?? told.deliverable?.head_revision, selector: { kind: "cells", sheet_name: "Summary", range: "E14" }, body: "Check E14 against the October actuals.", send: true }, file.thread);
   // A long sheet and a short one, for what shrinks the grid under a reveal: a zoom out, and Find's jump onto the other.
   const rowsOf = (n, name) => Array.from({ length: n }, (_, r) => Array.from({ length: 8 }, (_, c) => (c === 0 ? `${name} ${r + 1}` : (r * 37 + c * 101) % 9000)));
   const tall = registerKept(hub, { project: file.project, thread: file.thread, name: "Q4 ledger.xlsx", mime, bytes: workbookOf({ Long: rowsOf(200, "Entry"), Short: rowsOf(30, "Total") }) });
@@ -587,22 +590,11 @@ const launchFor = (pw, engine, view) => {
 
 /** The harness's own code, its boxes read by `__box` (INIT); the app's are its own to read. */
 const mine = (expr) => expr.replaceAll(".getBoundingClientRect()", ".__box()");
-/**
- * A browser with no popovers of its own, as iOS 16: the calls gone, and what the attribute hides shown, as there it is only
- * an attribute. ui-sdk then draws a cell's list in the page's body.
- */
-const NO_POPOVER = `(() => {
-  for (const f of ['showPopover', 'hidePopover', 'togglePopover']) delete HTMLElement.prototype[f];
-  const s = new CSSStyleSheet();
-  s.replaceSync('@layer no-popover { [popover]:not([hidden]) { display: block } }');
-  document.adoptedStyleSheets = [s];
-})()`;
-async function openPage(browser, view, scheme = "dark", popovers = true) {
+async function openPage(browser, view, scheme = "dark") {
   // Firefox has no `isMobile` to ask for: its coarse pointer is the browser's own setting (`launchFor`).
   const mobile = browser.browserType().name() === "firefox" ? {} : { isMobile: view.coarse };
   const ctx = await browser.newContext({ viewport: { width: view.width, height: view.height }, deviceScaleFactor: view.dsf, hasTouch: view.coarse, ...mobile, ...(view.ua ? { userAgent: view.ua } : {}), colorScheme: scheme });
   await ctx.addInitScript(INIT);
-  if (!popovers) await ctx.addInitScript(NO_POPOVER);
   const page = await ctx.newPage();
   const errors = [];
   // WebKit's ResizeObserver loop notice is no error: the late callbacks run on the next frame (sheet-select-fill-e2e.mjs).
@@ -1785,14 +1777,14 @@ async function zoomed(browser, view, demo, scheme, steps, prefix) {
     }
 }
 
-/** Whether to look with the browser's popovers and, in WebKit, without them. */
-const APART = (browser) => (browser.browserType().name() === "webkit" ? [false, true] : [false]);
 /** In the page: until what `el` finds is the same element at the same place for half a second (a slow page's redraw, a sheet still rising). */
 const still = (el) => `for (let last = null, was = '', n = 0, i = 0; n < 5 && i < 200; i++) { const e = ${el}, b = e?.getBoundingClientRect(), now = b ? [b.left, b.top, b.width, b.height].map(Math.round).join() : ''; n = e && e === last && now === was ? n + 1 : 0; last = e; was = now; await sleep(100); await frame(); }`;
 /**
  * `btn` pressed, always for real: every point of its face in the window is its own to press (the fill handle's 13px box at
- * the cell's corner aside), or this says what lies over it. Under a finger the fill handle beside a list button keeps a 44px
- * area of its own, down from the cell's foot (itm_01MAVKEGWZ5709XBEAGM39DXNC: it lay over the button's middle).
+ * the cell's corner aside), or this says what lies over it. Under a finger the fill handle beside a list button keeps its
+ * 44px area but for the cell's own quarter, where the button is (itm_01MAVKEGWZ5709XBEAGM39DXNC: it lay over the button's
+ * middle), and the cell below keeps the rest of its height, right under the handle too (itm_01MAZZRMCXVZ6Y13MQJJX8HHS1: it had
+ * none of it there).
  */
 async function openFrom(p, page, btn) {
   await page(still(btn));
@@ -1804,14 +1796,21 @@ async function openFrom(p, page, btn) {
       if (x > 0 && y > 0 && x < innerWidth && y < Math.min(innerHeight, v.bottom) && !own(x, y) && !e.contains(h)) over.push([i, j, String(h?.className)].join(' '));
     }
     if (f && matchMedia('(pointer:coarse)').matches) {
-      const [cx, foot, z] = [(fb.left + fb.right) / 2, cell.getBoundingClientRect().bottom, fb.width / 13];
-      for (const [dx, dy] of [[0, 0], [0, 20], [0, 38], [-18, 10], [18, 10], [-18, 38], [18, 38]]) {
-        const [x, y] = [cx + dx * z, foot + dy * z];
-        if (x < Math.min(innerWidth, v.right) - 1 && y < Math.min(innerHeight, v.bottom) - 1 && document.elementFromPoint(x, y)?.closest('.dlv-fill-handle') !== f) handle.push([dx, dy, String(document.elementFromPoint(x, y)?.className)].join(' '));
+      // From the handle's middle; end: the way the row runs on.
+      const [cx, cy, z, end] = [(fb.left + fb.right) / 2, (fb.top + fb.bottom) / 2, fb.width / 13, getComputedStyle(cell).direction === 'rtl' ? -1 : 1];
+      const seen = (x, y) => x > v.left + 1 && x < Math.min(innerWidth, v.right) - 1 && y < Math.min(innerHeight, v.bottom) - 1;
+      for (const [dx, dy] of [[0, 0], [0, 20], [-20, 4], [-20, 20], [20, 4], [20, 20], [20, -4], [20, -20], [4, -20]]) {
+        const [x, y] = [cx + end * dx * z, cy + dy * z];
+        if (seen(x, y) && document.elementFromPoint(x, y)?.closest('.dlv-fill-handle') !== f) handle.push([dx, dy, String(document.elementFromPoint(x, y)?.className)].join(' '));
+      }
+      const [r, c] = cell.dataset.cell.split(':').map(Number), next = td((r + cell.rowSpan) + ':' + c), nb = next?.getBoundingClientRect();
+      if (nb) for (const dx of [-20, -11, -3]) {
+        const [x, y] = [cx + end * dx * z, nb.bottom - 6 * z];
+        if (seen(x, y) && document.elementFromPoint(x, y)?.closest('td') !== next) handle.push(['below', dx, String(document.elementFromPoint(x, y)?.className)].join(' '));
       }
     }
     return { x: b.left + b.width / 2, y: b.top + b.height / 2, over, handle };`);
-  if (over.length || handle.length) throw new Error(`${over.length ? `the button is covered at ${over.join(", ")}` : ""}${handle.length ? ` the fill handle's own area is not its own at ${handle.join(", ")}` : ""}`);
+  if (over.length || handle.length) throw new Error(`${over.length ? `the button is covered at ${over.join(", ")}` : ""}${handle.length ? ` the fill handle's area, or the cell's below it, is not its own at ${handle.join(", ")}` : ""}`);
   await p.page.mouse.click(x, y);
 }
 /**
@@ -1819,17 +1818,17 @@ async function openFrom(p, page, btn) {
  * button, in the middle of the grid, at its right edge and at its foot. Each hangs by its button (`gap`, a filter's 4px and
  * a cell's 6px, at the zoom it is drawn at) with its edge on the button's (`off`, px), or as far along as keeps it 8px in
  * from the window's side, and shows whole in the window. A cell's stands 1px or more clear of the ring round the cell
- * (`ring`, px), except with no popovers. `drawn`: the page finds it where its box says, so the box read is where it is. On
- * a phone the filter list is a sheet from the foot, the screen's width, drawn in the page's body (`apart`) too. Then another column's
+ * (`ring`, px). `drawn`: the page finds it where its box says, so the box read is where it is. On a phone the filter list is
+ * a sheet from the foot, the screen's width. Under a finger, a tap right below the fill handle then picks the cell there
+ * (`below`), left to right and right to left. Then another column's
  * button pressed with the first's list open (a phone's sheet over it shut first), and right after it: the list takes that
- * column's name and values, hangs from its button, and filters it alone. In WebKit all of it again with no popovers
- * (`apart`), as iOS 16 draws them.
+ * column's name and values, hangs from its button, and filters it alone.
  */
 async function hangs(browser, view, demo, scheme, steps, prefix) {
   if (STEPS.length && !STEPS.includes("hung")) return;
-  for (const [pct, apart] of ZOOMS.flatMap((z) => APART(browser).map((a) => [z, a]))) {
-    const p = await openPage(browser, view, scheme, !apart);
-    const at = `${prefix}hung${pct}${apart ? "-apart" : ""}`;
+  for (const pct of ZOOMS) {
+    const p = await openPage(browser, view, scheme);
+    const at = `${prefix}hung${pct}`;
     try {
       await openExpanded(p, demo, scheme, demo.file.hung);
       await p.until(`!!document.querySelector(${J(`${EXPANDED} .dlv-filter-btn`)})`, 15_000);
@@ -1850,16 +1849,26 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
           const want = Math.max(8, Math.min(${end ? "b.right - m.width" : "b.left"}, W - m.width - 8)), R = (v) => Math.round(v * 10) / 10;
           const s = getComputedStyle(e), faced = /^rgb\\(/.test(s.backgroundColor) && parseFloat(s.borderTopLeftRadius) >= 8;
           return { sheet: e.matches('.pksh'), faced, drawn, gap: R(m.top >= b.bottom - 1 ? m.top - b.bottom : b.top - m.bottom), clear: ring ? R(m.top >= b.bottom - 1 ? m.top - ring.bottom : ring.top - m.bottom) : null, off: R(m.left - want), moved: want !== (${end ? "b.right - m.width" : "b.left"}), whole: m.left >= 0 && m.top >= 0 && m.right <= W + 0.5 && m.bottom <= H + 0.5, foot: Math.abs(m.bottom - H) <= 1 && Math.abs(m.width - W) <= 1, button: [b.left, b.top, b.right, b.bottom].map(R).join(','), box: [m.left, m.top, m.right, m.bottom].map(R).join(','), window: W + 'x' + H };`);
-        if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${browser.browserType().name()}-${view.id}-${scheme}-${name}-${pct}${apart ? "-apart" : ""}-${LABEL}.png`) });
+        if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${browser.browserType().name()}-${view.id}-${scheme}-${name}-${pct}-${LABEL}.png`) });
         const z = pct / 100, from = end ? 6 : 4;
-        // Its own surface, opaque and round: drawn in the page's body it had none, and the cells read through it.
-        const ok = !words.some((w) => /=false$/.test(w)) && x.faced && x.drawn && x.whole && (x.sheet ? x.foot : x.gap >= from * Math.min(z, 1) - 1 && x.gap <= from * Math.max(z, 1) + 1 && (!end || apart || (x.clear !== null && x.clear >= 1)) && Math.abs(x.off) <= (x.moved ? 6 : 2));
+        // Its own surface, opaque and round.
+        const ok = !words.some((w) => /=false$/.test(w)) && x.faced && x.drawn && x.whole && (x.sheet ? x.foot : x.gap >= from * Math.min(z, 1) - 1 && x.gap <= from * Math.max(z, 1) + 1 && (!end || (x.clear !== null && x.clear >= 1)) && Math.abs(x.off) <= (x.moved ? 6 : 2));
         steps[`${at}-${name}`] = [`inView=${ok}`, `gap=${x.gap}`, ...(end ? [`ring=${x.clear}`] : []), `off=${x.off}`, `faced=${x.faced}`, `drawn=${x.drawn}`, `whole=${x.whole}`, `button=${x.button}`, `box=${x.box}`, `window=${x.window}`, ...(x.sheet ? ["sheet"] : []), ...words];
-        if (apart && sel === ".dlv-list-menu" && (await page(`return !!wrap().querySelector(${J(sel)})`))) throw new Error("the list is drawn in the grid, not apart");
         if (more) return;
         await p.page.keyboard.press("Escape");
         await shut(sel);
         await page(`await rest()`);
+      };
+      // A finger on the cell below, right under the fill handle and its area: that cell is picked, and nothing is filled.
+      const tapBelow = async (k, way = "") => {
+        const [r, c] = k.split(":").map(Number), next = `${r + 1}:${c}`;
+        const [x, y] = await page(`const f = td(${J(k)}).querySelector('.dlv-fill-handle').getBoundingClientRect(), b = td(${J(next)}).getBoundingClientRect(), rtl = getComputedStyle(td(${J(k)})).direction === 'rtl'; return [(f.left + f.right) / 2 + (rtl ? 6 : -6), b.bottom - 6 * ${pct / 100}]`);
+        const shoot = async (what) => { if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${browser.browserType().name()}-${view.id}-${scheme}-${what}${way}-${pct}-${LABEL}.png`) }); };
+        await shoot("handle-beside-list");
+        await p.page.touchscreen.tap(x, y);
+        const picked = await page(`await rest(); await sleep(200); return [...wrap().querySelectorAll('td[aria-selected=true]')].map((e) => e.dataset.cell).join()`);
+        await shoot("cell-below-picked");
+        steps[`${at}-below${way}`] = [`inView=${picked === next}`, `picked=${picked}`, `asked=${next}`];
       };
       const heads = `[...wrap().querySelectorAll('thead th[data-col] .dlv-filter-btn')].filter((e) => { const b = e.getBoundingClientRect(); return b.left >= port().left + 40 && b.right <= port().right - 2; })`;
       await page(`wrap().scrollTo(0, 0); await rest()`);
@@ -1870,6 +1879,23 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
         await p.until(`!!window.__sheet.td(${J(k)}).querySelector('.dlv-list-btn')`, 8000);
         if (dx !== undefined) await page(`const b = td(${J(k)}).getBoundingClientRect(), v = port(); wrap().scrollBy(${dx} * (b.right - v.right + 6), ${dy} * (b.bottom - v.bottom + 6)); await rest();`);
         await look(`list-${name}`, `td(${J(k)}).querySelector('.dlv-list-btn')`, ".dlv-list-menu", true);
+        if (!view.coarse || name !== "middle") continue;
+        await tapBelow(k);
+        // A noted cell's (E14): its marker's area beside the button's.
+        await p.page.mouse.click(...(await page(`return middle('13:4')`)));
+        await p.until(`!!window.__sheet.td('13:4').querySelector('.dlv-list-btn') && !!window.__sheet.td('13:4').querySelector('.dlv-marker')`, 20_000);
+        await look("list-noted", `td('13:4').querySelector('.dlv-list-btn')`, ".dlv-list-menu", true);
+        await tapBelow("13:4", "-noted");
+        // The same right to left, where the button and the handle are at the cell's left end.
+        await page(`wrap().setAttribute('dir', 'rtl'); await rest(); td(${J(k)}).scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); await rest();`);
+        await p.page.mouse.click(...(await page(`const b = td(${J(k)}).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]`)));
+        await p.until(`!!window.__sheet.td(${J(k)}).querySelector('.dlv-list-btn')`, 8000);
+        await openFrom(p, page, `td(${J(k)}).querySelector('.dlv-list-btn')`);
+        await p.until(`!!document.querySelector('.dlv-list-menu')`, 8000);
+        await p.page.keyboard.press("Escape");
+        await shut(".dlv-list-menu");
+        await tapBelow(k, "-rtl");
+        await page(`wrap().removeAttribute('dir'); await rest();`);
       }
       await page(`wrap().scrollTo(0, 0); await rest()`);
       const col = (i) => page(`const e = ${heads}[${i}].closest('th'); return [e.dataset.col, String.fromCharCode(65 + Number(e.dataset.col))]`);
@@ -1921,8 +1947,7 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
 }
 
 /**
- * A cell's list opened by Alt+ArrowDown, beside its thread and at each of `ZOOMS` Expanded (in WebKit with no popovers too,
- * `apart`): the focus is in it, on its first value; ArrowDown, End and Home go through it; Escape gives the focus back to the
+ * A cell's list opened by Alt+ArrowDown, beside its thread and at each of `ZOOMS` Expanded: the focus is in it, on its first value; ArrowDown, End and Home go through it; Escape gives the focus back to the
  * cell; Enter takes a value, and the list opened again has the focus on that one. The list shows whole, 8px in from the
  * window's sides, its end on the button's, or where the button is out of sight on the end of what shows of the cell. The grid
  * stays through all of it for a cell wider than the room, from its start, its far end or neither in sight, and one that fits
@@ -1935,15 +1960,15 @@ async function listKeys(browser, view, demo, scheme, steps, prefix) {
   const SLOW = 60_000;
   // The list's 8px from the window's side, which WebKit 18 draws at the grid's zoom.
   const edge = (pct) => 8 * (browser.browserType().name() === "webkit" && parseInt(browser.version(), 10) <= 18 ? Math.max(pct / 100, 1) : 1) + 1;
-  const ways = [...(view.id === "desktop" || view.id === "ipad" ? [[".dlp", 100, false]] : []), ...ZOOMS.flatMap((z) => APART(browser).map((a) => [EXPANDED, z, a]))];
+  const ways = [...(view.id === "desktop" || view.id === "ipad" ? [[".dlp", 100]] : []), ...ZOOMS.map((z) => [EXPANDED, z])];
   // Each cell reached with a key from the one before it, then scrolled: its end `inset` px in from the scroller's, or out of sight.
   const wide = [["start", 5], ["far", 8, 30], ["neither", 11, -60], ["away", 14, "away"]];
   const books = [["wide", demo.file.wideKeys, 3, wide], ["wide-frozen", demo.file.wideList, 3, wide], ["plain", demo.file.hung, 6, [["whole", 12], ["cut", 15, -30], ["away", 18, "away"]]]];
-  for (const [root, pct, apart] of ways) for (const [book, file, c, cells] of books) {
+  for (const [root, pct] of ways) for (const [book, file, c, cells] of books) {
     // A phone's panes leave no room at 150%.
     if (book === "wide-frozen" && pct !== 100) continue;
-    const p = await openPage(browser, view, scheme, !apart);
-    const at = `${prefix}keys${root === EXPANDED ? pct : "-beside"}-${book}${apart ? "-apart" : ""}`;
+    const p = await openPage(browser, view, scheme);
+    const at = `${prefix}keys${root === EXPANDED ? pct : "-beside"}-${book}`;
     try {
       if (root === EXPANDED) await openExpanded(p, demo, scheme, file);
       else await openFile(p, demo, true, file, scheme);
@@ -1987,15 +2012,14 @@ async function listKeys(browser, view, demo, scheme, steps, prefix) {
         const x = await page(`
           const m = ${list}, b = m.getBoundingClientRect(), c = td(${J(k)}).getBoundingClientRect(), h = td(${J(k)}).querySelector('.dlv-list-btn').getBoundingClientRect(), g = td(${J(k)}).querySelector('.dlv-sel')?.getBoundingClientRect(), v = port(), W = innerWidth, H = innerHeight;
           const y = b.top + b.height / 2, R = Math.round;
-          return { at: at()[0], whole: b.left >= 5 && b.right <= W - 7 && b.top >= 0 && b.bottom <= H, gap: b.top >= h.bottom - 1 ? b.top - h.bottom : h.top - b.bottom, clear: g ? (b.top >= h.bottom - 1 ? b.top - g.bottom : g.top - b.bottom) : null, off: b.right - Math.min(h.right, v.right, W - 8), left: b.left, drawn: [b.left + 4, b.right - 4].every((x) => m.contains(document.elementFromPoint(x, y))), shows: c.right > v.left && c.left < v.right && c.top >= v.top - 1 && c.bottom <= v.bottom + 1, cell: c.left >= v.left - 1 && c.right <= v.right + 1, apart: !wrap().contains(m), box: [b.left, b.top, b.right, b.bottom].map(R).join(), button: [h.left, h.top, h.right, h.bottom].map(R).join(), window: W + 'x' + H };`);
+          return { at: at()[0], whole: b.left >= 5 && b.right <= W - 7 && b.top >= 0 && b.bottom <= H, gap: b.top >= h.bottom - 1 ? b.top - h.bottom : h.top - b.bottom, clear: g ? (b.top >= h.bottom - 1 ? b.top - g.bottom : g.top - b.bottom) : null, off: b.right - Math.min(h.right, v.right, W - 8), left: b.left, drawn: [b.left + 4, b.right - 4].every((x) => m.contains(document.elementFromPoint(x, y))), shows: c.right > v.left && c.left < v.right && c.top >= v.top - 1 && c.bottom <= v.bottom + 1, cell: c.left >= v.left - 1 && c.right <= v.right + 1, box: [b.left, b.top, b.right, b.bottom].map(R).join(), button: [h.left, h.top, h.right, h.bottom].map(R).join(), window: W + 'x' + H };`);
         if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${browser.browserType().name()}-${view.id}-${scheme}-${at}-${name}-${LABEL}.png`) });
         want("whole in the window", x.whole && x.drawn, x);
         // Held in from the window's left side where it is wider than what shows of the cell.
         want("by the cell", Math.abs(x.off) <= 6 || (x.left <= edge(pct) && x.off > 0), x);
         // 6px over or under the button at the zoom it is drawn at, as `hangs` has it.
         want("over or under its button", x.gap >= 6 * Math.min(pct / 100, 1) - 1 && x.gap <= 6 * Math.max(pct / 100, 1) + 1, x);
-        want("clear of the cell's ring", apart || (x.clear !== null && x.clear >= 1), x);
-        want("drawn apart", x.apart === apart, x.apart);
+        want("clear of the cell's ring", x.clear !== null && x.clear >= 1, x);
         want("the cell shows", x.shows && (wider || x.cell), x);
         if (wider && inset !== "away") want("the grid stays", Math.abs(x.at - from) <= STAYS, x.at - from);
         const go = async (key, value) => (await p.page.keyboard.press(key), want(key, (await on()) === value, await on()));
@@ -2079,61 +2103,59 @@ async function listFast(browser, view, demo, scheme, steps, prefix) {
  * A cell's list opened by Alt+ArrowDown or by its button, then closed by a press (a tap, on a touch screen) on another
  * cell, on the sheet's foot past its tabs, or on the formula bar. The focus is on a cell again, the grid where it was, and
  * an arrow moves the selection at once (#83585 P2: the focus was on nothing, and no key did anything). The bar pressed has
- * the focus itself, and an arrow leaves the selection. In WebKit with no popovers too (`apart`).
+ * the focus itself, and an arrow leaves the selection.
  */
 async function listAway(browser, view, demo, scheme, steps, prefix) {
   if (STEPS.length && !STEPS.includes("away")) return;
-  for (const apart of APART(browser)) {
-    const p = await openPage(browser, view, scheme, !apart);
-    const at = `${prefix}away${apart ? "-apart" : ""}`;
-    try {
-      await openExpanded(p, demo, scheme, demo.file.hung);
-      await p.run(DRIVE(EXPANDED));
-      const page = (code) => p.run(`(async () => { const { wrap, td, frame, sleep, rest, port, at, middle } = window.__sheet; ${code} })()`);
-      const list = `[...document.querySelectorAll('.dlv-list-menu')].find((e) => e.getClientRects().length)`;
-      const press = (x, y) => (view.coarse ? p.page.touchscreen.tap(x, y) : p.page.mouse.click(x, y));
-      const root = `document.querySelector(${J(EXPANDED)})`;
-      const targets = {
-        cell: `const b = td('12:4').getBoundingClientRect(); return [b.left + 12, b.top + b.height / 2]`,
-        foot: `const f = ${root}.querySelector('.dlv-sheet-foot').getBoundingClientRect(), t = [...${root}.querySelectorAll('.dlv-sheet-foot .dlv-tab')].at(-1).getBoundingClientRect(); return [Math.min(t.right + 12, f.right - 4), f.top + f.height / 2]`,
-        bar: `const b = ${root}.querySelector('.dlv-formula input.dlv-input').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]`,
-      };
-      for (const how of ["key", "button"]) for (const [what, where] of Object.entries(targets)) {
-        await p.page.mouse.click(...(await page(`return middle('9:3')`)));
-        await p.until(`!!window.__sheet.td('9:3').querySelector('.dlv-list-btn') && document.activeElement === window.__sheet.td('9:3')`, 60_000);
-        await page(still(`td('9:3').querySelector('.dlv-list-btn')`));
-        if (how === "key") {
-          await p.page.keyboard.press("Alt+ArrowDown");
-          await p.until(`document.activeElement?.closest('.dlv-list-menu [role^=menuitem]')`, 60_000);
-        } else await openFrom(p, page, `td('9:3').querySelector('.dlv-list-btn')`);
-        await p.until(`!!${list}`, 60_000);
-        await page(still(list));
-        const from = await page(`return at()`);
-        const [x, y] = await page(where);
-        const under = await page(`return !!document.elementFromPoint(${x}, ${y})?.closest('.dlv-list-menu')`);
-        if (under) throw new Error(`${how} ${what}: the list lies over what is pressed`);
-        await press(x, y);
-        await p.until(`!${list}`, 60_000);
-        const read = `(() => { const a = document.activeElement; return [a?.dataset?.cell ?? null, a?.className ?? a?.tagName ?? null, [...document.querySelectorAll(${J(`${EXPANDED} td[aria-selected=true]`)})].map((e) => e.dataset.cell).join()]; })()`;
-        await page(`await rest(); await sleep(300);`);
-        const [cell, on, picked] = await p.run(read), to = await page(`return at()`);
-        const bar = /dlv-input/.test(on ?? "");
-        let ok = (what === "bar" ? bar && picked === "9:3" : cell !== null && cell === picked) && to[0] === from[0] && to[1] === from[1], after = null;
-        if (ok) {
-          const [r, c] = picked.split(":").map(Number);
-          await p.page.keyboard.press("ArrowDown");
-          await page(`await rest(); await sleep(200);`);
-          after = await p.run(read);
-          ok = bar ? J(after) === J([null, on, picked]) : after[0] === `${r + 1}:${c}` && after[2] === after[0];
-        }
-        steps[`${at}-${how}-${what}`] = [`inView=${ok}`, `focus=${bar ? "the bar" : (cell ?? on)}`, `picked=${picked}`, `then=${after?.[2] ?? ""}`, ...(ok ? [] : [`scroll=${from}>${to}`, `after=${J(after)}`])];
+  const p = await openPage(browser, view, scheme);
+  const at = `${prefix}away`;
+  try {
+    await openExpanded(p, demo, scheme, demo.file.hung);
+    await p.run(DRIVE(EXPANDED));
+    const page = (code) => p.run(`(async () => { const { wrap, td, frame, sleep, rest, port, at, middle } = window.__sheet; ${code} })()`);
+    const list = `[...document.querySelectorAll('.dlv-list-menu')].find((e) => e.getClientRects().length)`;
+    const press = (x, y) => (view.coarse ? p.page.touchscreen.tap(x, y) : p.page.mouse.click(x, y));
+    const root = `document.querySelector(${J(EXPANDED)})`;
+    const targets = {
+      cell: `const b = td('12:4').getBoundingClientRect(); return [b.left + 12, b.top + b.height / 2]`,
+      foot: `const f = ${root}.querySelector('.dlv-sheet-foot').getBoundingClientRect(), t = [...${root}.querySelectorAll('.dlv-sheet-foot .dlv-tab')].at(-1).getBoundingClientRect(); return [Math.min(t.right + 12, f.right - 4), f.top + f.height / 2]`,
+      bar: `const b = ${root}.querySelector('.dlv-formula input.dlv-input').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]`,
+    };
+    for (const how of ["key", "button"]) for (const [what, where] of Object.entries(targets)) {
+      await p.page.mouse.click(...(await page(`return middle('9:3')`)));
+      await p.until(`!!window.__sheet.td('9:3').querySelector('.dlv-list-btn') && document.activeElement === window.__sheet.td('9:3')`, 60_000);
+      await page(still(`td('9:3').querySelector('.dlv-list-btn')`));
+      if (how === "key") {
+        await p.page.keyboard.press("Alt+ArrowDown");
+        await p.until(`document.activeElement?.closest('.dlv-list-menu [role^=menuitem]')`, 60_000);
+      } else await openFrom(p, page, `td('9:3').querySelector('.dlv-list-btn')`);
+      await p.until(`!!${list}`, 60_000);
+      await page(still(list));
+      const from = await page(`return at()`);
+      const [x, y] = await page(where);
+      const under = await page(`return !!document.elementFromPoint(${x}, ${y})?.closest('.dlv-list-menu')`);
+      if (under) throw new Error(`${how} ${what}: the list lies over what is pressed`);
+      await press(x, y);
+      await p.until(`!${list}`, 60_000);
+      const read = `(() => { const a = document.activeElement; return [a?.dataset?.cell ?? null, a?.className ?? a?.tagName ?? null, [...document.querySelectorAll(${J(`${EXPANDED} td[aria-selected=true]`)})].map((e) => e.dataset.cell).join()]; })()`;
+      await page(`await rest(); await sleep(300);`);
+      const [cell, on, picked] = await p.run(read), to = await page(`return at()`);
+      const bar = /dlv-input/.test(on ?? "");
+      let ok = (what === "bar" ? bar && picked === "9:3" : cell !== null && cell === picked) && to[0] === from[0] && to[1] === from[1], after = null;
+      if (ok) {
+        const [r, c] = picked.split(":").map(Number);
+        await p.page.keyboard.press("ArrowDown");
+        await page(`await rest(); await sleep(200);`);
+        after = await p.run(read);
+        ok = bar ? J(after) === J([null, on, picked]) : after[0] === `${r + 1}:${c}` && after[2] === after[0];
       }
-      if (p.errors.length) throw new Error(p.errors[0]);
-    } catch (e) {
-      steps[`${at}-error`] = [String(e?.message ?? e).slice(0, 300)];
-    } finally {
-      await p.ctx.close();
+      steps[`${at}-${how}-${what}`] = [`inView=${ok}`, `focus=${bar ? "the bar" : (cell ?? on)}`, `picked=${picked}`, `then=${after?.[2] ?? ""}`, ...(ok ? [] : [`scroll=${from}>${to}`, `after=${J(after)}`])];
     }
+    if (p.errors.length) throw new Error(p.errors[0]);
+  } catch (e) {
+    steps[`${at}-error`] = [String(e?.message ?? e).slice(0, 300)];
+  } finally {
+    await p.ctx.close();
   }
 }
 

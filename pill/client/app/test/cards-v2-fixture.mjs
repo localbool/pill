@@ -1,16 +1,10 @@
 // The stand-in cards the second design's pictures draw (`architecture/pill-link-cards/design-v2`): the first templates'
 // own data, unchanged, to show a card already sent takes the new design; and cards composed of blocks. All made up.
 
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { BRIDGE, DAY, HERO, POLICY, id, now, pub, view } from "./cards-fixture.mjs";
+import { BRIDGE, DAY, HERO, POLICY, id, now, pub, view, withKit } from "./cards-fixture.mjs";
 
 /** What a stand-in hub says beside its cards for them to be drawn in the second design (`cardsData.ts`). */
 export const V2 = ["cards_ux_v2"];
-
-const here = dirname(fileURLToPath(import.meta.url));
-const file = (p) => readFileSync(resolve(here, p));
 
 /** A walk that looks like a market's, the same each run, from `from` to `to`. */
 export function walk(n, from, to, rough, seed, step) {
@@ -24,12 +18,9 @@ export function walk(n, from, to, rough, seed, step) {
 const H = 3_600_000;
 const card = (n, title, template, data, more = {}, subtitle = "", summary = "") => ({ card: view(n, "structured", template, title, more), content: { kind: "structured", template, title, subtitle, summary, data } });
 
-/** The mini-app's page as the hub would hand it over: its policy, its bridge, Pill's card kit, then the agent's own few lines. */
+/** A mini-app made with `kit: 1`, as the hub hands it over: an agent's own few lines, and Pill's card kit before them. */
 export function savings() {
-  const kit = file("../dist-kit/kit.js").toString().replace(/<\/script/gi, "<\\/script");
-  const css = file("../src/cards2/kit/kit.css").toString();
-  const font = `@font-face{font-family:"Instrument Sans";src:url(data:font/woff2;base64,${file("../public/fonts/InstrumentSans-latin.woff2").toString("base64")}) format("woff2");font-weight:400 700}`;
-  return `<!doctype html><html><head>${POLICY}${BRIDGE}<style>${font}${css}</style><script>${kit}</script></head><body class="stack">
+  return withKit(`<!doctype html><html><head><title>Savings plan</title></head><body class="stack">
 <div><pill-figure id="end" currency="AED" value="0"></pill-figure></div>
 <div class="key"><span><i style="--k:var(--blue)"></i>Paid in <b class="num" id="in"></b></span><span><i style="--k:var(--teal)"></i>Growth <b class="num" id="up"></b></span></div>
 <pill-chart id="c" height="132"></pill-chart>
@@ -43,7 +34,7 @@ for(var i=0;i<=years*12;i++){if(i){v=v*(1+r)+m}if(i%(years/5*3)===0){paid.push(i
 $('c').series=[{name:'Paid in',values:paid,hue:'blue'},{name:'Growth',values:grown,hue:'teal'}];$('c').labels=names;
 $('end').value=Math.round(v);$('in').textContent=f(years*12*m);$('up').textContent=f(v-years*12*m);$('mo').textContent='AED '+f(m);$('ro').textContent=(+$('r').value).toFixed(1)+'%'}
 document.addEventListener('input',draw);document.addEventListener('change',draw);draw();
-</script></body></html>`;
+</script></body></html>`);
 }
 
 export function cardsV2(project = null, thread = "thr_stand_in") {
@@ -58,7 +49,7 @@ export function cardsV2(project = null, thread = "thr_stand_in") {
     card(7, "Groceries for Friday", "list", { items: [{ text: "Labneh", done: true }, { text: "Za'atar bread", done: true, value: "AED 9" }, { text: "Medjool dates", value: "AED 32" }, { text: "Cucumbers", note: "Small Persian ones" }, { text: "Halloumi" }, { text: "Mint" }, { text: "Pomegranate" }] }),
     card(8, "EK 003", "blocks", { blocks: [{ type: "route", from: { code: "DXB", name: "Dubai", time: "14:20", note: "Terminal 3" }, to: { code: "LHR", name: "London", time: "18:35", note: "Terminal 3" }, done: 0.62, via: "2h 51m left" }, { type: "facts", items: [{ label: "Seat", value: "14A" }, { label: "Bag belt", value: "7" }, { label: "Arrives", value: "12 min early", tone: "up" }] }] }, {}, "On time"),
     card(9, "Where for Thursday's team lunch?", "blocks", { blocks: [{ type: "choice", action: "vote", picked: "tresind", options: [{ id: "zuma", label: "Zuma", votes: 4 }, { id: "tresind", label: "Trèsind", votes: 3 }, { id: "bait", label: "Bait Maryam", votes: 2 }] }] }, {}, "Closes Wednesday 18:00"),
-    { card: view(10, "interactive_html", null, "Savings plan"), content: { kind: "interactive_html", title: "Savings plan", caption: "", subcaption: "", summary: "", page: savings() } },
+    { card: view(10, "interactive_html", null, "Savings plan"), content: { kind: "interactive_html", title: "Savings plan", caption: "", subcaption: "", summary: "", page: savings(), kit: 1 } },
     card(11, "Cloud costs", "breakdown", { kind: "bar", currency: "USD", decimals: 0, total_label: "November", items: [{ label: "Compute", value: 1840 }, { label: "Database", value: 1120 }, { label: "Bandwidth", value: 610 }, { label: "Storage", value: 430 }, { label: "Logs", value: 260 }, { label: "Other", value: 145 }] }),
     card(12, "Brent crude", "price", { value: 71.38, currency: "USD", decimals: 2, range: "1W", series: { "1D": { points: walk(64, 72.1, 71.38, 0.2, 7, 420_000), prev: 72.1 }, "1W": { points: walk(60, 74.2, 71.38, 0.35, 41, 2.8 * H), prev: 74.2 }, "1M": { points: walk(66, 73.0, 71.38, 0.7, 13, 11 * H) } } }),
     { card: view(13, "preview", "accounting", "Q4 P&L, draft"), content: { kind: "preview", preview: "accounting", title: "Q4 P&L, draft", description: "AED, unaudited", table: { columns: ["", "Oct", "Nov", "Dec"], rows: [["Revenue", 128400, 131950, 142300], ["Cost of sales", -51200, -52780, -55010], ["Gross profit", 77200, 79170, 87290], ["Operating costs", -40310, -41120, -44800], ["Net", 36890, 38050, 42490]], total: 5 } } },

@@ -45,7 +45,7 @@ export function decimalsFor(lead: number, rest: readonly number[], asked: number
 }
 const SIGN: Record<string, string> = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹" };
 /** A currency's sign, set against the figure, or its code, set apart from it. */
-export const signOf = (currency: string): { sign: string; code: string } => (SIGN[currency] ? { sign: SIGN[currency]!, code: "" } : { sign: "", code: currency });
+export const signOf = (currency: string): { sign: string; code: string } => (Object.hasOwn(SIGN, currency) ? { sign: SIGN[currency]!, code: "" } : { sign: "", code: currency });
 /** The currency whose sign leads the words ("$1.2M", "-€3"), "" for none: said with none, their line's points have it too. */
 export const ledBy = (words: string): string => Object.keys(SIGN).find((c) => words.replace(/^[-\u2212]/, "").startsWith(SIGN[c]!)) ?? "";
 /** From here up a figure is written as a power of ten: its digits are past what a number holds, and past any card. */
@@ -58,3 +58,10 @@ export const said = (n: Num, v = n.value): string => {
   const { sign, code } = signOf(n.currency);
   return `${code ? `${code} ` : ""}${v < 0 ? "\u2212" : ""}${sign}${digits(v, n.decimals)}${n.scale ?? ""}${n.unit ? (n.unit === "%" ? "%" : ` ${n.unit}`) : ""}`;
 };
+/** How wide a figure is drawn, a little over: its digits and what stands between them and its small words, in its own ems
+ *  (`big`); and those words, its code and unit, in theirs (`small`), as they stop shrinking at 11px and it does not. */
+export function ems(at: { code: string; text: string; unit: string }): { big: number; small: number } {
+  const wide = [...at.text].reduce((w, c) => w + (/[.,:' ]/.test(c) ? 0.3 : /[MW@%]/.test(c) ? 0.98 : /[A-Zmw]/.test(c) ? 0.8 : c > "\u2e7f" ? 1.05 : 0.64), 0);
+  const words = (t: string) => [...t].slice(0, 8).reduce((w, c) => w + (/[MW@%]/.test(c) ? 0.95 : /[A-Zmw]/.test(c) ? 0.76 : c > "\u2e7f" ? 1.05 : 0.6), 0);
+  return { big: wide + (at.code ? 0.2 : 0) + (at.unit ? 0.16 : 0), small: words(at.code) + words(at.unit) };
+}

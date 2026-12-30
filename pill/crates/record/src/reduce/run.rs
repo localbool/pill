@@ -1510,7 +1510,9 @@ pub(crate) fn thread_send(ctx: &mut Ctx, a: &ThreadText) -> R<Output> {
 /// checked before it comes back, so a refused one leaves it settled. A
 /// thread of an archived project stays settled, as with Restore. Anyone
 /// else (a thread, a routine, a contact, the hub) is refused as before:
-/// only the member brings a settled thread back. The one exception is
+/// only the member brings a settled thread back here (a card's action
+/// brings back an auto-settled one before it comes to this:
+/// [`card_action`]). The one exception is
 /// another thread writing to an archived hidden Hive check-in: its message
 /// goes to a live Hive worker of that scope instead, marked as sent to the
 /// earlier one ([`reroute_to_live_check_in`]).
@@ -2413,10 +2415,12 @@ struct LetGo {
 /// let read, nor the member's word it took while kept there
 /// (`direct::moved`). A target that isolates it (a VM, a sandbox) is never one of
 /// these, and stays. One running there now refuses the move instead (`what`
-/// says which), in the words [`super::reach::settle_strands`] refuses with:
-/// its turn would go on there as another project's.
+/// says which), in the words [`super::reach::settle_strands`] refuses with,
+/// a thread the refusal answers named only those it sees
+/// ([`super::reach::InTheWay`]): its turn would go on there as another
+/// project's.
 fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo>> {
-    let mut running = Vec::new();
+    let mut running = super::reach::InTheWay::new(ctx)?;
     let mut freed = Vec::new();
     for id in super::reach::threads_under(ctx, moved)? {
         let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
@@ -2432,7 +2436,7 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
         let node = row.node.as_ref().map(refused).transpose()?.unwrap_or(false);
         if node && row.state == ThreadState::Running {
             let title = if row.title.is_empty() { row.id.to_string() } else { format!("{} ({})", row.title, row.id) };
-            running.push(format!("the thread {title} through its Agent-Managed server"));
+            running.thread(ctx, &row, format!("the thread {title} through its Agent-Managed server"))?;
             continue;
         }
         let target = target.as_ref().map(refused).transpose()?.unwrap_or(false);
@@ -2447,6 +2451,7 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
             freed.push((kept, LetGo { thread: id, node, target, paths }));
         }
     }
+    let running = running.words();
     if !running.is_empty() {
         return conflict(format!("{what} would leave out {}, running there now: let it finish or move it first", running.join(", ")));
     }
@@ -6285,7 +6290,7 @@ fn prune_stale_helper(ctx: &mut Ctx, parent: &ThreadId, id: &ThreadId) -> R<()> 
 /// it settled ([`check_settled_helper`]); one that never ran, holding no
 /// claim the hub starts it on, will never run: its parent waits on it no
 /// more ([`helper_cancelled`]).
-fn queue_emptied_at_rest(ctx: &mut Ctx, row: &Thread) -> R<()> {
+pub(crate) fn queue_emptied_at_rest(ctx: &mut Ctx, row: &Thread) -> R<()> {
     if still_to_run(row) || row.state == ThreadState::Archived {
         return Ok(());
     }
@@ -6431,12 +6436,15 @@ struct HelperReport {
 }
 
 impl HelperReport {
-    /// A helper's last turn, as its parent is told of it.
+    /// A helper's last turn, as its parent is told of it: why it failed only
+    /// as that parent may be told it (`why_told`).
     fn of(ctx: &Ctx, helper: &Thread) -> R<Self> {
-        let (how, reason) = helper
-            .last_turn
-            .as_ref()
-            .map_or((HowEnded::Completed, None), |last| (last.how, last.reason.clone()));
+        let how = helper.last_turn.as_ref().map_or(HowEnded::Completed, |last| last.how);
+        // Said of a failed turn alone ([`HelperReport::line`]).
+        let reason = match how {
+            HowEnded::Failed => super::why_told::last_turn_to(ctx, waited_parent_of(helper).map(|(parent, _)| parent), helper),
+            _ => None,
+        };
         Ok(HelperReport {
             id: helper.id.clone(),
             title: helper.title.clone(),
@@ -7646,6 +7654,15 @@ const PEER_LABEL_CHARS: usize = 80;
 /// Nor any in a contact's conversation, whose messages are each told under
 /// bounds of their own.
 fn eligible_peer_coalesce(row: &Thread, m: &QueuedMessage) -> bool {
+    plain_peer_message(row, m) && m.coalesced_ids.is_empty() && !m.in_transcript
+}
+
+/// Whether `m`, in `row`'s queue, is only what another thread sent it, on
+/// its own or taken together with others' ([`coalesce_peers`]), shown
+/// already or not: none of what [`eligible_peer_coalesce`] says means more
+/// than its words. What an item's worker lets go of once the item is
+/// settled is such a message (`hub::prune_settled_backlog`).
+pub(crate) fn plain_peer_message(row: &Thread, m: &QueuedMessage) -> bool {
     !row.contact_conversation()
         && matches!(&m.by, Actor::Thread { thread } if *thread != row.id)
         && pill_proto::is_ulid(&m.id)
@@ -7658,8 +7675,6 @@ fn eligible_peer_coalesce(row: &Thread, m: &QueuedMessage) -> bool {
         && row.cut_for.as_ref().and_then(|cut| cut.message.as_deref()) != Some(m.id.as_str())
         && !row.versions.iter().any(|v| v.message.as_deref() == Some(m.id.as_str()))
         && m.job_ended.is_empty()
-        && m.coalesced_ids.is_empty()
-        && !m.in_transcript
         && !m.tells_opened_file()
 }
 
@@ -8850,7 +8865,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // Auto-settled with its parent, and so not settled by anyone: a new task
     // brings it back first.
     // Not in an archived project, though: it stays settled with its project.
-    let helper = if helper.state == ThreadState::Archived && settled_with_parent(ctx, &helper.id)? && !project_is_archived(ctx, &helper)? {
+    let helper = if helper.state == ThreadState::Archived && settled_with_parent(ctx.conn, &helper.id)? && !project_is_archived(ctx.conn, &helper)? {
         revive_settled(ctx, helper, "brought back for a new task from its parent")?
     } else {
         helper
@@ -9891,16 +9906,15 @@ pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str)
 /// Whether an archived thread was last settled as an idle helper with its
 /// auto-settled parent ([`AUTO_SETTLED_WITH_PARENT`]), as its history's
 /// latest `thread.archived` or `thread.unarchived` says.
-fn settled_with_parent(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
-    Ok(settle_reason(ctx, thread)?.as_deref() == Some(AUTO_SETTLED_WITH_PARENT))
+fn settled_with_parent(conn: &rusqlite::Connection, thread: &ThreadId) -> R<bool> {
+    Ok(settle_reason(conn, thread)?.as_deref() == Some(AUTO_SETTLED_WITH_PARENT))
 }
 
 /// The reason its history's latest `thread.archived` or `thread.unarchived`
 /// gives, if any: one archived or brought back by hand gives none.
-fn settle_reason(ctx: &Ctx, thread: &ThreadId) -> R<Option<String>> {
+fn settle_reason(conn: &rusqlite::Connection, thread: &ThreadId) -> R<Option<String>> {
     use rusqlite::OptionalExtension;
-    let reason: Option<String> = ctx
-        .conn
+    let reason: Option<String> = conn
         .prepare_cached(
             "SELECT json_extract(detail, '$.reason') FROM events \
              WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4) ORDER BY seq DESC LIMIT 1",
@@ -9921,7 +9935,7 @@ fn settle_reason(ctx: &Ctx, thread: &ThreadId) -> R<Option<String>> {
 /// ([`revive_auto_settled`]). One archived by hand, in an archived
 /// project, or under an ancestor that can't come back, stays settled.
 pub(crate) fn revivable(ctx: &Ctx, row: &Thread) -> R<bool> {
-    Ok(revive_root(ctx, row)?.is_some())
+    Ok(revive_root(ctx.conn, row)?.is_some())
 }
 
 /// Where bringing back an archived thread starts, so it is never brought
@@ -9932,8 +9946,8 @@ pub(crate) fn revivable(ctx: &Ctx, row: &Thread) -> R<bool> {
 /// is live. `None` when the chain is broken: a link missing, not a helper,
 /// archived by hand, or in an archived project (each link is checked, so
 /// [`revive_helpers_settled_with`] from the root reaches the thread).
-fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
-    if row.state != ThreadState::Archived || project_is_archived(ctx, row)? {
+fn revive_root(conn: &rusqlite::Connection, row: &Thread) -> R<Option<Thread>> {
+    if row.state != ThreadState::Archived || project_is_archived(conn, row)? {
         return Ok(None);
     }
     let mut current = row.clone();
@@ -9942,7 +9956,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
         if !seen.insert(current.id.clone()) {
             return Ok(None);
         }
-        match settle_reason(ctx, &current.id)?.as_deref() {
+        match settle_reason(conn, &current.id)?.as_deref() {
             Some(AUTO_SETTLED) => return Ok(Some(current)),
             Some(AUTO_SETTLED_WITH_PARENT) => {}
             _ => return Ok(None),
@@ -9950,7 +9964,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
         let Some(under) = current.parent.as_ref().filter(|under| under.parent_as == ParentAs::Helper) else {
             return Ok(None);
         };
-        let Some(parent) = ctx.get::<Thread>(under.thread.as_str())? else {
+        let Some(parent) = ctx::get::<Thread>(conn, under.thread.as_str())? else {
             return Ok(None);
         };
         if parent.state != ThreadState::Archived {
@@ -9958,7 +9972,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
             // settles with that parent again in time.
             return Ok(Some(current));
         }
-        if project_is_archived(ctx, &parent)? {
+        if project_is_archived(conn, &parent)? {
             return Ok(None);
         }
         current = parent;
@@ -9973,7 +9987,7 @@ fn revive_root(ctx: &Ctx, row: &Thread) -> R<Option<Thread>> {
 /// as that ancestor's helpers settled with it all do. `None`, and nothing
 /// changed, for one that is not.
 pub(crate) fn revive_auto_settled(ctx: &mut Ctx, row: Thread, why: &str) -> R<Option<Thread>> {
-    let Some(root) = revive_root(ctx, &row)? else {
+    let Some(root) = revive_root(ctx.conn, &row)? else {
         return Ok(None);
     };
     let root = revive_settled(ctx, root, why)?;
@@ -9985,11 +9999,36 @@ pub(crate) fn revive_auto_settled(ctx: &mut Ctx, row: Thread, why: &str) -> R<Op
     Ok(Some(target).filter(|t| t.state != ThreadState::Archived))
 }
 
+/// Whether [`card_action`] would reach `thread`: it is there and its
+/// project is not archived, and, where it is settled, the hub settled it by
+/// itself ([`revivable`]). Asked before a card's viewer is told the action
+/// was taken, so the two are one rule.
+pub(crate) fn takes_card_actions(conn: &rusqlite::Connection, thread: &ThreadId) -> R<bool> {
+    let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
+    if row.state == ThreadState::Archived {
+        return Ok(revive_root(conn, &row)?.is_some());
+    }
+    Ok(!crate::derive::project_archived(conn, &row)?)
+}
+
+/// `hub.card_action`: what a card's viewers sent, queued for its thread as
+/// the hub's `thread.send` is. A thread the hub auto-settled comes back for
+/// it, as for a late agent-to-agent message ([`revive_auto_settled`]): no
+/// one settled it, and its card still stands. Any other archived thread is
+/// left as it is, and [`thread_send`] refuses it.
+pub(crate) fn card_action(ctx: &mut Ctx, a: &CardActionTold) -> R<Output> {
+    let row: Thread = ctx.need(a.thread.as_str())?;
+    if row.state == ThreadState::Archived {
+        revive_auto_settled(ctx, row, "brought back for a card's action")?;
+    }
+    thread_send(ctx, &ThreadText { thread: a.thread.clone(), text: a.text.clone(), mentions: Vec::new(), execution_target: None, draft: None })
+}
+
 /// Whether the thread is in a project that is archived (or gone): a helper
 /// auto-settled with its parent is not brought back into one.
-fn project_is_archived(ctx: &Ctx, thread: &Thread) -> R<bool> {
+fn project_is_archived(conn: &rusqlite::Connection, thread: &Thread) -> R<bool> {
     match &thread.project {
-        Some(project) => Ok(ctx.get::<Project>(project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived)),
+        Some(project) => Ok(ctx::get::<Project>(conn, project.as_str())?.is_none_or(|p| p.state == ProjectState::Archived)),
         None => Ok(false),
     }
 }
@@ -10015,7 +10054,7 @@ fn revive_helpers_settled_with(ctx: &mut Ctx, parent: &ThreadId) -> R<()> {
     while let Some(at) = next.pop() {
         let helpers = ctx.list::<Thread>(SETTLED_HELPERS, &[Sql::Text(at.to_string())])?;
         for helper in helpers {
-            if !settled_with_parent(ctx, &helper.id)? || project_is_archived(ctx, &helper)? {
+            if !settled_with_parent(ctx.conn, &helper.id)? || project_is_archived(ctx.conn, &helper)? {
                 continue;
             }
             let helper = revive_settled(ctx, helper, "brought back with its parent")?;
@@ -10542,7 +10581,7 @@ pub(crate) fn turn_end(ctx: &mut Ctx, a: &TurnEnd) -> R<Output> {
 /// like any other. Of the asks raised in it, those that block the thread
 /// (so the turn wanted again can start) and its harness's own requests
 /// (the process or call that waited on them is gone) are withdrawn, saying
-/// why the turn was cut; a non-blocking ask of pill's (the agent's
+/// that the turn was cut; a non-blocking ask of pill's (the agent's
 /// `ask_raise(blocking: false)`, or one the record raised for it: a
 /// proposed routine, outcome, setting, role, memory) stays open, its
 /// answer still told to the thread. A withdrawn blocking ask a Hive thread
@@ -10574,10 +10613,10 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
         "thread = ? AND state = 'open'",
         &[Sql::Text(a.thread.to_string())],
     )?;
-    // Why, on one line and kept short: the reason is said whole on the
-    // turn's own row.
-    let why_cut: String = a.reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
-    let note = format!("the turn it was asked in was cut short ({why_cut})");
+    // Not why: threads of other projects may read the ask, and the reason may
+    // name where the turn ran. It is on the thread's own row, told as each
+    // reader may be told it.
+    let note = CUT_SHORT;
     // Waiting in the queue for a resource, it wants no turn until it has it
     // (below): no carry-on runs soon, so nothing is held for one.
     let who = Runner::Thread {
@@ -10595,9 +10634,9 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
         let held = resource_wait.is_none() && hub::reserve_for_cut(ctx, &ask, &a.thread)?;
         if held {
             cut_held.extend(ask.item.clone());
-            hub::withdraw_ask_for_cut(ctx, &mut ask, &note)?;
+            hub::withdraw_ask_for_cut(ctx, &mut ask, note)?;
         } else {
-            hub::withdraw_ask(ctx, &mut ask, &note, None)?;
+            hub::withdraw_ask(ctx, &mut ask, note, None)?;
             // Left to Hive within the cut itself, as its reaction would: the
             // cut turn's freed slot is weighed first, and must not start the
             // item over the ask it lost.
@@ -10718,6 +10757,10 @@ pub(crate) fn nudged(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// What is said of an ask withdrawn with the turn it was raised in. A hub
+/// from before said why after it, in brackets.
+pub const CUT_SHORT: &str = "the turn it was asked in was cut short";
+
 /// What a screen says of an item whose thread went quiet.
 pub const QUIET: &str = "The thread working on it went quiet after it was nudged";
 
@@ -10753,9 +10796,11 @@ pub(crate) fn stuck(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
             continue;
         }
         // The run that held it is fenced off: a late Done or Failed from it
-        // never overwrites what the next holder does.
+        // never overwrites what the next holder does. The verdict, which says
+        // what the turn was doing, is its thread's own: threads of other
+        // projects read the item.
         if let Some(claim) = &item.claim {
-            item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: verdict.clone() });
+            item.fenced = Some(Fenced { thread: claim.thread.clone(), epoch: claim.epoch, why: QUIET.into() });
         }
         hub::clear_claim(ctx, &mut item, ClaimEndReason::Stopped);
         item.stuck = Some(StuckSaid {
@@ -11726,6 +11771,17 @@ fn may_choose_target(ctx: &Ctx, row: &Thread, command: &str) -> R<()> {
     own_or_member(ctx, row, command)
 }
 
+/// What a thread ran on before a handoff, as `thread.handed_off` says it in
+/// `from`. Its `source` is there only where it had chosen one: a detail with
+/// none reads as those written before it was said.
+fn handed_from(row: &Thread) -> serde_json::Value {
+    let mut from = json!({ "model": row.model, "harness": row.harness, "effort": row.effort, "speed": row.speed, "place": row.pinned_place });
+    if let Some(source) = &row.source {
+        from["source"] = json!(source);
+    }
+    from
+}
+
 /// The thread as the turn that takes the head of its queue runs it, when
 /// that message names a target the thread is not on: a copy of the row
 /// moved there ([`retarget`], checked again now, as what it names may be
@@ -11747,8 +11803,8 @@ pub(crate) fn head_retarget(ctx: &Ctx, row: &Thread) -> R<Option<(Thread, serde_
         return Ok(None);
     }
     let detail = json!({
-        "from": { "model": row.model, "harness": row.harness, "effort": row.effort, "speed": row.speed, "place": row.pinned_place },
-        "to": { "model": moved.model, "harness": moved.harness, "effort": moved.effort, "speed": moved.speed, "place": moved.pinned_place },
+        "from": handed_from(row),
+        "to": { "model": moved.model, "harness": moved.harness, "effort": moved.effort, "speed": moved.speed, "place": moved.pinned_place, "source": moved.source },
         "by": Actor::Hub,
         "message": head.id,
     });
@@ -11870,7 +11926,7 @@ pub(crate) fn thread_handoff(ctx: &mut Ctx, a: &ThreadHandoff) -> R<Output> {
     may_choose_speed(ctx, a.speed.as_deref(), "thread.handoff")?;
     between_turns(&row, "hand it off")?;
     let was = row.clone();
-    let from = json!({ "model": row.model, "harness": row.harness, "effort": row.effort, "speed": row.speed, "place": row.pinned_place });
+    let from = handed_from(&row);
     let was_harness = row.harness.clone();
     let was_model = row.model.clone();
     let mut changed = retarget(ctx, &mut row, a.model.as_ref(), a.harness.as_ref(), a.effort.as_deref(), a.speed.as_deref())?;

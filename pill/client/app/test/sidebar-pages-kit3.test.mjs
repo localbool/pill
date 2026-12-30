@@ -171,7 +171,9 @@ test("isolation: each rule of kit 3 is on a class it adds or under html[data-kit
       assert.ok(own || quiet, `${s} { ${body.slice(0, 80)} }: would draw on an older View`);
     }
   }
-  assert.ok(!KIT3.includes(":has("), "no new :has()");
+  // One thing alone asks what a page holds: a phone's open detail, whose page is the frame's height, as a filling split's is before kit 3.
+  const asks = rules.flatMap(([sel]) => each(sel)).filter((s) => s.includes(":has("));
+  assert.ok(asks.length === 3 && asks.every((s) => s.startsWith('html[data-frame="phone"]') && s.includes('.u-split[data-show="detail"]')), `no new :has(): ${asks}`);
   for (const c of KIT3_CLASSES) assert.ok(!classes(BEFORE).has(c), `.${c} was the kit's before`);
 });
 
@@ -202,6 +204,15 @@ test("motion and High Contrast: what turns stands still when asked; what a tone 
   for (const c of ["u-group-t", "u-agent", "u-file"]) assert.match(forced, new RegExp(`\\.${c}\\b[^{]*\\{ border: 1px solid CanvasText; \\}`), c);
   assert.match(forced, /html\[data-kit="3"\] :is\([^)]*\) \[data-unseen\] \{[^}]*border: 1px solid CanvasText;/);
   assert.match(forced, /\.u-wrow\[aria-selected="true"\] \{[^}]*2px solid Highlight/);
+});
+
+test("hairlines: kit 3's are the theme's own rule, so High Contrast's are seen; the default themes' stay as quiet as they were", () => {
+  const said = rulesOf(KIT3).find(([, b]) => /^--_hair:/.test(b));
+  assert.equal(said[0], 'html[data-kit="3"]');
+  const share = Number(/var\(--u-rule\) (\d+)%, transparent/.exec(said[1])[1]) / 100;
+  const drawn = (name) => { const { t } = MODES.find((m) => m.name === name); return C.contrast(C.mix(t["--u-ground"], t["--u-rule"], share), t["--u-ground"]); };
+  assert.ok(drawn("high-contrast dark") >= 3 && drawn("high-contrast light") >= 2.7, `${drawn("high-contrast dark")} ${drawn("high-contrast light")}`);
+  for (const name of ["pill dark", "pill light"]) assert.ok(drawn(name) > 1.1 && drawn(name) < 1.35, `${name}: ${drawn(name)}`);
 });
 
 /** A frame booted on a stand-in DOM with `cfg` over the usual: its document, its `window.pill`, and the calls it sent. */

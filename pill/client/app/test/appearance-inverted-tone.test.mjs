@@ -13,6 +13,7 @@ const P = await load("appearance/palettes.ts");
 const S = await load("appearance/sheet.ts");
 const R = await load("appearance/themeRows.ts");
 const I = await load("appearance/importExport.ts");
+const V = await load("sidebar-pages/tokens.ts");
 const { ansiFor } = await load("appearance/terminalColors.ts");
 const { contrast, luminance, oklch } = C;
 
@@ -35,6 +36,11 @@ test("a ground's tone is its mode's wherever the mode's ink reads on it, so ever
   assert.deepEqual([C.toneOf("#10141F", "light"), C.toneOf("#10141F", "dark"), C.toneOf("#FBF7EF", "dark"), C.toneOf("#FBF7EF", "light")], ["dark", "dark", "light", "light"]);
   // In the middle, where both inks read, the mode's own name says.
   assert.deepEqual([C.toneOf("#7A7A7A", "dark"), C.toneOf("#7A7A7A", "light")], ["dark", "light"]);
+  // At the edge by Pill's own two inks, where white and black would still say 3:1: these greys were once dark to the page's
+  // wordmark and light to its colors.
+  for (const v of ["5A", "5D", "60"]) assert.equal(C.toneOf(`#${v.repeat(3)}`, "light"), "dark", v);
+  for (const v of ["8E", "91", "94"]) assert.equal(C.toneOf(`#${v.repeat(3)}`, "dark"), "light", v);
+  assert.deepEqual([C.toneOf("#616161", "light"), C.toneOf("#8D8D8D", "dark")], ["light", "dark"]);
   for (const p of P.PALETTES) for (const shade of ["dark", "light"]) for (const on of ["ground", "panel"]) assert.equal(C.toneOf(p[shade][on], shade), shade, `${p.id} ${shade} ${on}`);
 });
 
@@ -158,6 +164,70 @@ test("an import, Adjusted, leaves the page its tone: Pill's own file, and VS Cod
   }
 });
 
+test("a VS Code file said to be the other mode's: the surfaces it leaves out, or says, step as its page does", () => {
+  for (const [what, c, shade, tone] of INVERTED) {
+    const lighter = (a, b) => luminance(a) > luminance(b);
+    const read = (colors, type = shade) => {
+      const got = I.importTheme(JSON.stringify({ type, colors: { "editor.background": c.ground, ...colors } }));
+      assert.ok(got.ok && got.filled === (type === "dark" ? "light" : "dark"), `${what}: it goes in the mode the file says`);
+      return got;
+    };
+    // Nothing but its page said: each surface is a step that can be seen, lighter on a dark page and deeper on a light one.
+    const bare = read({}).original[shade];
+    for (const [k, under] of [["panel", c.ground], ["float", bare.panel]]) {
+      assert.ok(contrast(bare[k], under) >= 1.12 && lighter(bare[k], under) === (tone === "dark"), `${what}: ${k} ${bare[k]} on ${under}`);
+    }
+    assert.equal(bare.control, bare.float, what);
+    assert.ok(contrast(bare.text, c.ground) >= 7, `${what}: the text it does not say reads: ${bare.text}`);
+    // What it says is taken where it steps the page's way, and passed over where it steps the mode's name's.
+    const says = { "editorWidget.background": c.panel, "dropdown.background": c.control };
+    const said = read(says).original[shade];
+    assert.deepEqual([said.panel, said.float], [c.panel, c.control], what);
+    const wrong = C.mix(c.ground, tone === "dark" ? "#000000" : "#FFFFFF", 0.9);
+    assert.equal(read({ "editorWidget.background": wrong }).original[shade].panel, bare.panel, what);
+    // The same file under its true name comes to the same colors.
+    for (const colors of [{}, says]) assert.deepEqual(read(colors).original[shade], read(colors, tone).original[tone], what);
+  }
+});
+
+test("a View's meanings keep their hues and read, on a page of the other tone than its mode's name", () => {
+  // The palette's own hue for each, moved in lightness alone; amber is never orange, and purple is purple in all of them.
+  const OWN = { ok: "added", info: "modified", added: "added", deleted: "deleted" };
+  const HUES = { warn: [70, 112], merged: [280, 330] };
+  const apart = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+  each((p, shade, tone, at) => {
+    const m = p[shade];
+    const s = { ground: m.ground, panel: m.panel, step: m.float, text: m.text, text2: m.text_muted, fault: m.fault };
+    const said = V.semanticFor(p, shade, s);
+    for (const k of [...Object.keys(OWN), ...Object.keys(HUES)]) {
+      const [ink, tint] = [said[`--u-${k}`], said[`--u-tint-${k}`]];
+      const [, chroma, h] = oklch(ink);
+      assert.ok(chroma >= 0.04 && (OWN[k] ? apart(h, oklch(m[OWN[k]])[2]) <= 8 : h >= HUES[k][0] && h <= HUES[k][1]), `${at}: ${k} ${ink} at ${h.toFixed(0)}`);
+      for (const bg of [m.ground, m.panel, m.float, tint]) assert.ok(contrast(ink, bg) >= 4.5, `${at}: ${k} ${ink} on ${bg}`);
+      assert.ok(contrast(tint, m.panel) >= 1.17 && luminance(tint) > luminance(m.panel) === (tone === "dark"), `${at}: ${k}'s tint ${tint}`);
+    }
+    // All of what a View is given is the same in either mode: the ground says, never the name.
+    assert.deepEqual(V.colorsFor(shade, p), V.colorsFor(tone, p), at);
+  });
+});
+
+test("on a panel in the middle, every tint steps the ground's way: none lighter where another is deeper", () => {
+  // Each panel's own two inks both read on it, so the mode's name once turned a change's tint and never a warning's.
+  for (const [ground, panel] of [["#2E3440", "#6B7280"], ["#5A515C", "#675E69"]]) {
+    assert.deepEqual([C.toneOf(ground, "light"), C.toneOf(panel, "light"), C.toneOf(panel, "dark")], ["dark", "light", "dark"], `${panel} on ${ground} is such a one`);
+    for (const base of BASES) {
+      const p = own({ ground, panel, control: panel, text: "#FFFFFF", text_muted: "#F0F0F0" }, base);
+      const m = p.light;
+      const said = V.semanticFor(p, "light", { ground, panel, step: m.float, text: m.text, text2: m.text_muted, fault: m.fault });
+      for (const k of ["ok", "added", "deleted", "warn", "fault", "info", "merged"]) {
+        const tint = said[`--u-tint-${k}`];
+        assert.ok(contrast(tint, panel) >= 1.17 && luminance(tint) > luminance(panel), `${panel}, from ${base ?? "none"}: ${k}'s tint ${tint}`);
+      }
+      assert.deepEqual([m.tint_added, m.tint_deleted], [p.dark.tint_added, p.dark.tint_deleted], `${panel}, from ${base ?? "none"}: as in Dark`);
+    }
+  }
+});
+
 test("any theme at all: Fix all keeps its page's tone, and holds an ordinary one's surfaces as its mode always did", () => {
   const rnd = random(20261230);
   let turned = 0;
@@ -199,12 +269,12 @@ test("any theme at all: its shade is never lighter than its page, and a fault th
 
 test("the page's stylesheet: what goes by a theme's ground is said only where that is not its mode's tone", () => {
   // The kit's parts in the kit's file, the app's own beside their own rules (unified-tokens.test.mjs holds the first).
-  const css = ["unified", "places", "app"].map((f) => readFileSync(new URL(`../src/design/${f}.css`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")).join("\n");
-  const rules = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]).filter(([sel, body]) => sel.includes("data-ground") && /--_sheet-edge:|--shade:|box-shadow:|var\(--u-scrim\)/.test(body) && !sel.includes(".u-toast"));
-  assert.equal(rules.length, 9, "every one is there");
+  const css = ["unified", "places", "app", "asks-dismiss"].map((f) => readFileSync(new URL(`../src/design/${f}.css`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")).join("\n");
+  const rules = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]).filter(([sel, body]) => sel.includes("data-ground") && /--_sheet-edge:|--shade:|box-shadow:|var\(--u-scrim\)|color-scheme:/.test(body) && !sel.includes(".u-toast"));
+  assert.equal(rules.length, 13, "every one is there");
   // A selector's commas, never one inside `:is(…)`.
   const heads = rules.flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
-  assert.equal(heads.length, 16);
+  assert.equal(heads.length, 26);
   for (const s of heads) {
     const [, ground, mode] = /^html\[data-ground="(ink|paper)"\]\[data-mode="(ink|paper)"\]/.exec(s) ?? [];
     assert.ok(ground && mode && ground !== mode, `${s}: a ground and the other mode`);
@@ -217,6 +287,21 @@ test("the page's stylesheet: what goes by a theme's ground is said only where th
     assert.match(of("ink", part), /box-shadow: ?inset 0 0 0 1px var\(--u-rule\), ?var\(--u-shadow-window\)/, part);
     assert.match(of("paper", part), /box-shadow: ?var\(--u-shadow-window\)/, part);
   }
-  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil"]) assert.match(of(ground, part), /background: ?var\(--u-scrim\)/, `${ground} ${part}`);
+  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil", ".dlw", ".ab-veil", ".akd-veil"]) assert.match(of(ground, part), /background: ?var\(--u-scrim\)/, `${ground} ${part}`);
+  // A dialog with a veil of its own is dimmed by that alone: its native backdrop has no tone, in any theme.
+  for (const dialog of [".ab-dlg", ".akd"]) {
+    const backdrops = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].filter(([, sel]) => sel.includes(`${dialog}::backdrop`)).map(([, sel, body]) => [sel.trim(), body.trim()]);
+    assert.deepEqual(backdrops, [[`${dialog}::backdrop`, "background:transparent"]], dialog);
+  }
+  // The browser's own parts take the ground's tone, on every element whose mode says one (app.css).
+  const scheme = (sel) => rules.filter(([, body]) => /color-scheme:/.test(body)).filter(([list]) => list.split(",").some((x) => x.trim() === sel)).map(([, body]) => body.trim());
+  for (const [ground, mode, want] of [["ink", "paper", "dark"], ["paper", "ink", "light"]])
+    for (const on of ["", " body", ` .scr[data-mode="${mode}"]`]) assert.deepEqual(scheme(`html[data-ground="${ground}"][data-mode="${mode}"]${on}`), [`color-scheme:${want}`], `${ground}${on}`);
   for (const ground of ["ink", "paper"]) assert.match(of(ground, ".s10h"), /--shade: ?var\(--u-shade\)/, ground);
+});
+
+test("a mini-app's frame takes the scheme of the page round it, never one by the mode's name", () => {
+  const css = readFileSync(new URL("../src/design/cards.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const said = [...css.matchAll(/([^{};]+)\{([^{}]*color-scheme:[^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), /color-scheme:\s*([^;]+);/.exec(body)[1]]);
+  assert.deepEqual(said, [[".iac-frame iframe", "inherit"]]);
 });

@@ -1112,6 +1112,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubJobObserved(_)
         | Command::HubSandboxDestroying(_)
         | Command::HubCancelPeer(_)
+        | Command::HubCardAction(_)
         | Command::HubPeerObserved(_)
         | Command::HubPeerReading(_)
         | Command::PageAddVersion(_)
@@ -1276,6 +1277,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubFleetAutoStart(_)
         | Command::HubSandboxCounted(_)
         | Command::HubSandboxDescribed(_)
+        | Command::HubSandboxRoutingExpire(_)
         | Command::HubSandboxStatus(_)
         | Command::HubLeaseWait(_)
         | Command::HubTurnSandboxWait(_)
@@ -1434,6 +1436,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::VaultSettingsUnlock(_)
         | Command::VaultSettingsLock(_)
         | Command::VaultUnlockForAsk(_)
+        | Command::VaultReplaceSecretForAsk(_)
         | Command::HubVaultLock(_)
         | Command::ItemSetScope(_)
         | Command::ItemBatch(_)
@@ -1853,6 +1856,14 @@ impl Viewer {
     /// resource it names is kept for a sealed compartment: then by work
     /// that resource covers alone, as `routine::ask_in_reach` sets routines
     /// off.
+    ///
+    /// A thread an ask of a project names keeps the ask from whom it did
+    /// once it is removed: it is read as it was kept (`registry::any_thread`),
+    /// its wall and whose conversation it was with it, whether it went in
+    /// this change or long before. So is the thread that owed an item the ask
+    /// names, where it was removed since the ask was raised
+    /// ([`owner_since_removed`]): the item alone is its project's from then
+    /// on (`sees_item`), and an ask raised about it after is too.
     pub(crate) fn sees_ask(&self, ctx: &Ctx, ask: &Ask) -> R<bool> {
         if let Some(project) = &ask.project {
             if !self.sees_project(ctx, project)? {
@@ -1861,14 +1872,15 @@ impl Viewer {
         }
         let threads = ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref()));
         for thread in threads {
-            match ctx.get::<Thread>(thread.as_str())? {
-                Some(other) => {
-                    if !self.sees_other(ctx, &other)? {
-                        return Ok(false);
-                    }
-                }
+            let other = match ctx.get::<Thread>(thread.as_str())? {
                 None if ask.project.is_none() => return Ok(false),
-                None => {}
+                None => super::registry::any_thread(ctx.conn, thread.as_str())?,
+                there => there,
+            };
+            if let Some(other) = other {
+                if !self.sees_other(ctx, &other)? {
+                    return Ok(false);
+                }
             }
         }
         for item in ask_items(ask) {
@@ -1876,6 +1888,11 @@ impl Viewer {
                 Some(item) => {
                     if !self.sees_item(ctx, &item)? {
                         return Ok(false);
+                    }
+                    if let Some(owner) = owner_since_removed(ctx, ask, &item)? {
+                        if !self.sees_other(ctx, &owner)? {
+                            return Ok(false);
+                        }
                     }
                 }
                 None if ask.project.is_none() => return Ok(false),
@@ -3104,6 +3121,65 @@ pub(crate) fn ask_items(ask: &Ask) -> impl Iterator<Item = &ItemId> {
         .chain(ask.parts.iter().filter_map(|p| draft_then(&p.spec)))
 }
 
+/// The thread that owes `item`, an item `ask` names, where it was removed
+/// after the ask was raised: its row as it was kept. None while it is there,
+/// and none for one removed before: the item was its project's alone by the
+/// time the ask was raised about it.
+pub(crate) fn owner_since_removed(ctx: &Ctx, ask: &Ask, item: &Item) -> R<Option<Thread>> {
+    let Some(owner) = &item.thread else { return Ok(None) };
+    super::registry::removed_since(ctx.conn, owner.as_str(), raised_rev(ctx, ask))
+}
+
+/// Whether a removed owner of an item keeps an ask about it from any work,
+/// so that an item moved between `projects` (none: no project) goes on
+/// naming it ([`owner_since_removed`]). It does unless open work sees the
+/// thread as it was kept, and the work of both projects does
+/// ([`Viewer::sees_other`]): one wholly or partly behind a sealed wall keeps
+/// it wherever the item goes, as does one held from work (the owner's
+/// assistant's conversation, a contact's), and an open one whose item was in
+/// a sealed project, or goes into one. One still there, or that the record
+/// never had, keeps nothing.
+pub(crate) fn removed_owner_keeps(ctx: &Ctx, owner: &ThreadId, projects: [Option<&ProjectId>; 2]) -> R<bool> {
+    let Some(gone) = super::registry::removed_since(ctx.conn, owner.as_str(), Revision::ZERO)? else { return Ok(false) };
+    for work in [None].into_iter().chain(projects) {
+        if !Viewer::work(ctx, work)?.sees_other(ctx, &gone)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The revision an ask was raised at: this change's for one being raised in
+/// it, which has none yet.
+fn raised_rev(ctx: &Ctx, ask: &Ask) -> Revision {
+    if ask.created_rev == Revision::ZERO {
+        ctx.rev
+    } else {
+        ask.created_rev
+    }
+}
+
+/// Whether an ask names something only the record weighs, past the project,
+/// threads and items the hub's reads weigh by their own sight
+/// (`pill_hub::reads::ask_seen`): a setting or sign-in part
+/// ([`names_by_parts`]), a raiser other than the thread it is on, or an item
+/// whose owner was removed since it was raised ([`owner_since_removed`]).
+/// The hub then goes by [`Viewer::sees_ask`] too
+/// (`SqliteStore::asks_kept_from`): what that comes to weigh besides is
+/// named here, once.
+pub(crate) fn names_past_hub_sight(ctx: &Ctx, ask: &Ask) -> R<bool> {
+    if names_by_parts(ask) || matches!(&ask.raised.by, Actor::Thread { thread } if ask.thread.as_ref() != Some(thread)) {
+        return Ok(true);
+    }
+    let raised = raised_rev(ctx, ask);
+    for item in ask_items(ask) {
+        if super::registry::owner_removed_since(ctx.conn, item.as_str(), raised)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `project`'s Hive sees the whole of `ask`, as a Hive thread of it
 /// would before any is picked or opened: the project's own work
 /// (`reach::of_work`) reading it as a routine of the project reads it
@@ -3126,7 +3202,9 @@ pub(crate) fn hive_sees_ask(ctx: &Ctx, project: &ProjectId, ask: &Ask) -> R<bool
 /// that raised it, of each merged draft's thread and of the thread that
 /// owes each of its items (as a reach reads it, `reach::reaching`: a
 /// helper outside projects is its nearest project's work, and every
-/// parent's project up to its root counts too), or any a setting it
+/// parent's project up to its root counts too; one removed is read as it
+/// was kept, an item's owner only when it went after the ask was raised:
+/// [`owner_since_removed`]), or any a setting it
 /// changes names (the project it is about, the targets of it, a row of a
 /// project it names, the work of a thread it names, a resource kept for
 /// one: an account, a place, a connection, a Git account or a line), or
@@ -3188,8 +3266,13 @@ fn ask_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Option
                 if item.project.is_none() && item.thread.is_none() && !open()? {
                     return Ok(true);
                 }
+                // An owner gone before the ask was raised is no side of it.
+                if let Some(owner) = &item.thread {
+                    if ctx.exists(RowKind::Thread, owner.as_str())? || owner_since_removed(ctx, ask, &item)?.is_some() {
+                        named.threads.push(owner.clone());
+                    }
+                }
                 named.projects.extend(item.project);
-                named.threads.extend(item.thread);
             }
             None if ask.project.is_none() => return Ok(true),
             None => {}
@@ -3205,22 +3288,10 @@ fn ask_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Option
     Ok(!placed && !any_live_side && !any_sealed_resource && !open()?)
 }
 
-/// Whether what an ask's setting and sign-in parts name alone is across a
-/// sealed wall from `mine` (`ask_sealed_for`'s check of its parts, never
-/// its own project, threads or items): a setting's project, the projects
-/// it targets, a named row's projects, its thread, a reach target, a
-/// place or a connection; a sign-in's connection or account. The hub's
-/// reads hold such an ask back with it (`pill_hub::reads::ask_seen`),
-/// which decide the rest by the caller's sight.
-pub(crate) fn ask_parts_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Option<&ProjectId>, ask: &Ask) -> R<bool> {
-    let named = parts_named(ctx, ask)?;
-    Ok(named_sealed_for(ctx, mine, me, own, named)?.sealed)
-}
-
-/// Whether an ask has a part [`ask_parts_sealed_for`] reads: a setting's
-/// change or a sign-in. The hub's reads skip the record's check of parts
-/// only for an ask this says has none (`pill_record::ask_names_by_parts`),
-/// so a part kind the check comes to weigh is named here, once.
+/// Whether an ask has a part [`parts_named`] reads: a setting's change or a
+/// sign-in. The hub's reads skip the record's check of an ask's parts only
+/// where this says it has none ([`names_past_hub_sight`]), so a part kind
+/// the check comes to weigh is named here, once.
 pub fn names_by_parts(ask: &Ask) -> bool {
     ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::Connect { .. } | PartSpec::Change { of: Some(ChangeOf::Setting { .. }), .. }))
 }
@@ -3254,9 +3325,20 @@ fn named_sealed_for(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, own: Opti
     // viewer does not see (`sees_thread`, both ways: an open thread outside
     // projects from sealed work, too) keeps the ask from it outright. The
     // viewer's own thread is never sealed from it, but still places the ask.
+    // One removed is read as it was kept: its projects place the ask and its
+    // wall stands, as while it was there, but it is no live side of it. Only
+    // one the record never had is passed over.
     for thread in &threads {
-        let Some(other) = ctx.get::<Thread>(thread.as_str())? else { continue };
-        any_live_side = true;
+        let other = match ctx.get::<Thread>(thread.as_str())? {
+            Some(there) => {
+                any_live_side = true;
+                there
+            }
+            None => match super::registry::any_thread(ctx.conn, thread.as_str())? {
+                Some(gone) => gone,
+                None => continue,
+            },
+        };
         if Some(thread) == me {
             continue;
         }
@@ -4316,14 +4398,32 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // would show him an empty `Name:`. A thread that wants the plugin's
         // own name leaves `name` out.
         Command::SandboxProviderAdd(a) => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
-        // A channel plugin's name is no provider's.
-        Command::PluginAttach(a) if a.kind == PluginAttachKind::Sandbox => a.name.as_deref().map_or(Ok(()), super::places::provider_named),
+        // A channel plugin's is held to the same, called a plugin's.
+        Command::PluginAttach(a) => a.name.as_deref().map_or(Ok(()), match a.kind {
+            PluginAttachKind::Sandbox => super::places::provider_named,
+            PluginAttachKind::Channel => super::channel::plugin_name_plain,
+        }),
+        // What its ask's title says: the name, the version and what it asks
+        // for that it did not before. An update or a removal names the plugin
+        // by its id, as sent, there or not; an install keeps the id it gives,
+        // so that one is held to more.
+        Command::PluginInstall(a) => {
+            super::channel::plugin_id_new(a.id.trim())?;
+            super::channel::plugin_name_plain(&a.name)?;
+            super::channel::plugin_said_plain(&a.version, &a.permissions)
+        }
+        Command::PluginUpdate(a) => {
+            super::channel::plugin_id_plain(&a.plugin)?;
+            super::channel::plugin_said_plain(&a.version, &a.permissions)
+        }
+        Command::PluginRemove(a) => super::channel::plugin_id_plain(&a.plugin),
         // The name first: it is the thread's own words, and says nothing of
         // the provider. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
         // another.
         Command::SandboxProviderUpdate(a) => {
             a.name.as_deref().map_or(Ok(()), super::places::provider_named)?;
+            super::places::routing_asked(a)?;
             super::places::linux_sizing_checked(ctx, mine, a)
         }
         Command::NodeSetSkills(a) => super::upkeep::node_set_skills_checked(a),
@@ -8717,9 +8817,113 @@ mod tests {
                 assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
             }
         }
-        // A channel plugin's name is not a provider's.
-        let channel = s.send(&inside, "plugin.attach", json!({ "kind": "channel", "path": "/opt/plugins/chat", "name": "" }));
-        assert!(matches!(channel, Ok(Output::Raised { .. })), "{channel:?}");
+    }
+
+    /// A channel plugin's name is held to the same as a thread proposes to
+    /// attach or install it, and refused as a plugin's: what turns round or
+    /// breaks text never reaches the ask the member reads.
+    #[test]
+    fn a_bad_channel_plugin_name_is_refused_to_a_thread_and_never_asked() {
+        let mut s = Sizing::new();
+        let inside = s.inside.clone();
+        let named = |name: Option<&str>| {
+            let mut attach = json!({ "kind": "channel", "path": "/opt/plugins/chat" });
+            if let Some(name) = name {
+                attach["name"] = json!(name);
+            }
+            let install = json!({ "id": "dev.example.chat", "name": name.unwrap_or("Chat"), "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:9f2a", "source": { "kind": "file", "path": "/opt/plugins/chat" }, "package": "/opt/plugins/chat" });
+            [("plugin.attach", attach), ("plugin.install", install)]
+        };
+        for (bad, why) in [
+            ("", "the plugin's name"),
+            ("  ", "the plugin's name"),
+            ("Chat\u{202E}ti\nforged", "the plugin's name holds a control or invisible character"),
+            ("Chat\u{3164}", "the plugin's name holds a control or invisible character"),
+            (" \u{200D} ", "the plugin's name shows nothing"),
+        ] {
+            for (command, args) in named(Some(bad)) {
+                match s.send(&inside, command, args) {
+                    Err(Rejected::Invalid { reason }) => assert!(reason.contains(why), "{command} {bad:?}: {reason}"),
+                    other => panic!("{command} {bad:?}: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
+        for name in [Some("Chat \u{1F468}\u{200D}\u{1F4BB}"), None] {
+            for (command, args) in named(name) {
+                let sent = s.send(&inside, command, args);
+                assert!(matches!(sent, Ok(Output::Raised { .. })), "{command} {name:?}: {sent:?}");
+            }
+        }
+    }
+
+    /// What an ask to install or update a plugin says in its title beside the
+    /// name (the version, the plugin's id, what it newly asks to reach and
+    /// read) is plain text too: refused to a thread now, never asked.
+    #[test]
+    fn a_plugin_asks_title_never_holds_what_would_forge_or_turn_it() {
+        let mut s = Sizing::new();
+        let inside = s.inside.clone();
+        let install = json!({ "id": "dev.example.chat", "name": "Chat", "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:9f2a", "source": { "kind": "file", "path": "/opt/plugins/chat" }, "package": "/opt/plugins/chat" });
+        let update = json!({ "plugin": "dev.example.chat", "version": "1.1.0", "manifest_hash": "sha256:9f2b", "package": "/opt/plugins/chat" });
+        let commands = [("plugin.install", &install), ("plugin.update", &update)];
+        let mut refused = |command: &str, args: Value, why: &str| match s.send(&inside, command, args.clone()) {
+            Err(Rejected::Invalid { reason }) => {
+                assert!(reason.contains(why), "{command} {args}: {reason}");
+                assert!(reason.chars().all(pill_proto::places::sandbox_provider_name_takes), "{reason:?}");
+            }
+            other => panic!("{command} {args}: {other:?}"),
+        };
+        let over = format!("1.0.0+{}", "a".repeat(pill_proto::places::PLUGIN_VERSION_MOST));
+        for (command, args) in commands {
+            for version in ["", "  ", "1", "1.0.0 ", "1.0.0\nApproved: yes", "1.0.0\u{202E}x", "1.0.0-\u{200B}", "1.0.0\t", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0+a+b", over.as_str()] {
+                let mut args = args.clone();
+                args["version"] = json!(version);
+                refused(command, args, "the plugin's version");
+            }
+            for (field, what) in [("network", "a host it may reach"), ("files", "a file it may read")] {
+                for bad in ["", "ok.example\nforged", "ok.example\u{202E}x"] {
+                    let mut args = args.clone();
+                    args["permissions"] = json!({ field: [bad] });
+                    refused(command, args, what);
+                }
+            }
+        }
+        for id in ["", "dev.example.chat\nforged", "dev.example.\u{202E}chat", "dev.example.\u{0}chat", "dev.example.\u{1B}[2Kchat", "dev.example.\u{200B}chat", "dev.example.chat\u{FEFF}"] {
+            let mut args = update.clone();
+            args["plugin"] = json!(id);
+            refused("plugin.update", args, "the plugin's id");
+            refused("plugin.remove", json!({ "plugin": id }), "the plugin's id");
+            let mut args = install.clone();
+            args["id"] = json!(id);
+            refused("plugin.install", args, "the plugin's id");
+        }
+        // One it would bring in is held to reverse-DNS too: none that reads
+        // as another.
+        for id in ["dev.example.ch\u{200D}at", "dev.example.ch\u{200C}at", "dev.example.chat\u{FE0F}", "dev.example.chat\u{E0100}", "Dev.example.chat", "dev..chat", "chat"] {
+            let mut args = install.clone();
+            args["id"] = json!(id);
+            refused("plugin.install", args, "the plugin's id is not reverse-DNS");
+        }
+        assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
+        match s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.chat" })) {
+            Ok(Output::Raised { ask }) => assert!(ask.title.contains("dev.example.chat"), "{}", ask.title),
+            other => panic!("{other:?}"),
+        }
+        // One there from before that rule may still be asked to be removed.
+        let kept = s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.ch\u{200D}at" }));
+        assert!(matches!(kept, Ok(Output::Raised { .. })), "{kept:?}");
+        for (command, args) in commands {
+            for version in ["1.0.0-rc.1+build.5", "2026.01.05"] {
+                let mut args = args.clone();
+                args["version"] = json!(version);
+                args["permissions"] = json!({ "network": ["api.example.com", "*.example.com"], "files": ["~/Library/Café notes"] });
+                match s.send(&inside, command, args) {
+                    Ok(Output::Raised { ask }) => assert!(ask.title.contains(version), "{}", ask.title),
+                    other => panic!("{command} {version}: {other:?}"),
+                }
+            }
+        }
     }
 
     /// The member's yes to a sandbox provider's Linux ceilings is held to
@@ -8905,6 +9109,8 @@ mod tests {
             ("overflow_wait_s", json!(90)),
             ("daily_minutes", json!(0)),
             ("monthly_minutes", json!(0)),
+            ("routing", json!("normal")),
+            ("pinned_for_s", json!(0)),
         ] {
             let mut args = json!({ "max_size": "small" });
             args[field] = value;
@@ -11018,6 +11224,31 @@ mod tests {
             .unwrap()
     }
 
+    /// What `command` is refused with, done as the member and read by the
+    /// owner's assistant thread (`Ctx::read_by`). Nothing of it is kept.
+    fn read_by_the_assistant(fleet: &mut super::super::plain::fleet::Fleet, command: &Command) -> Option<Rejected> {
+        let member = fleet.member.clone();
+        fleet
+            .store
+            .in_test_ctx(member, |ctx| {
+                ctx.read_by = super::super::assistant::ensure_assistant_thread(ctx, None)?;
+                assert!(ctx.read_by.is_some(), "the owner's assistant");
+                match super::super::run(ctx, command) {
+                    Ok(_) => Ok(None),
+                    Err(Stop::No(why)) => Ok(Some(why)),
+                    Err(other) => Err(other),
+                }
+            })
+            .unwrap()
+    }
+
+    /// The assistant's yes to a wall's change (`ask::moves_wall`): never its
+    /// to give, whatever stands in the way, and told nothing of that.
+    fn assert_walls_are_the_members(why: Option<Rejected>, at: &str) {
+        let reason = "a wall's change is the member's own to answer: the owner answers this himself, in the app";
+        assert_eq!(why, Some(Rejected::NotAllowed { reason: reason.into() }), "{at}");
+    }
+
     /// What stands in the way of a setting the owner's assistant thread says
     /// yes to for the member is named to it as to any thread, by what it
     /// sees; the member's own yes is told each. What it may approve is the
@@ -11110,7 +11341,8 @@ mod tests {
     /// A compartment the assistant says yes to removing or sealing for the
     /// member, still in use: its yes is refused by the name of nothing it is
     /// not told of, neither a project, its work nor a resource. The member's
-    /// own yes is told each.
+    /// own yes is told each. Sealing one is a wall's change, not its to answer
+    /// at all, and is worded by its sight even so.
     #[test]
     fn a_yes_on_a_compartment_names_to_the_assistant_only_what_it_is_told_of() {
         use super::super::plain::fleet::Fleet;
@@ -11149,7 +11381,13 @@ mod tests {
             let why = why.unwrap_or_else(|| panic!("{name}: made")).to_string();
             assert!(secrets.iter().all(|secret| why.contains(secret)), "{name}, to the member: {why}");
             assert_eq!(left.state, AskState::Open, "{name}");
-            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command));
+            let (why, left) = yes_by(&mut fleet, &ask, None, Some(command.clone()));
+            let why = if name == "compartment.update" {
+                assert_walls_are_the_members(why, name);
+                read_by_the_assistant(&mut fleet, &command)
+            } else {
+                why
+            };
             assert_eq!(why, Some(Rejected::Conflict { reason: told.into() }), "{name}, to the assistant");
             assert_eq!(left.state, AskState::Open, "{name}");
         }

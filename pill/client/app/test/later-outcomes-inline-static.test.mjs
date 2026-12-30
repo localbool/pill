@@ -66,10 +66,10 @@ test("sidebar: Later's outcomes in the one list after the ranked ones, counted i
   assert.ok(row.indexOf("OUTCOME_DRAG") < 0 || row.indexOf("OUTCOME_DRAG") > row.indexOf("</li>"), "never the ranks' order drag");
   const css = source("shell/sidebar-reorder.css");
   assert.ok(css.includes(".ord li.og:not(.og-later)>.row{padding-inline-start:44px}"), "no grip's room on a later row");
-  assert.match(css, /\.ord li\.og-later>\.og-tag\{position:absolute;inset-inline-end:8px;top:4px;height:24px;padding:0 4px;[^}]*color:var\(--text-2\);pointer-events:none;user-select:none\}/);
+  assert.match(css, /\.ord li\.og-later>\.og-tag\{position:absolute;inset-inline-end:8px;top:calc\(4px \+ var\(--row-grow,0px\)\/2\);height:24px;padding:0 4px;[^}]*color:var\(--text-2\);pointer-events:none;user-select:none\}/);
   const ux = source("design/sidebar-ux.css");
-  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:44px}"));
-  assert.ok(ux.includes(".bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:44px;inset-inline-end:12px}"));
+  assert.ok(ux.includes(".bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:calc(44px + var(--row-grow,0px))}"));
+  assert.ok(ux.includes(".bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:calc(44px + var(--row-grow,0px));inset-inline-end:12px}"));
 });
 
 test("the lists that hold Later's outcomes are named for what they are, never as ranked or ordered throughout", () => {

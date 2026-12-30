@@ -54,6 +54,8 @@ test("each kind's content is read whole: a template's data, a mini-app's page, a
   const s = readContent({ kind: "structured", template: "stat", title: "Weight", data: { value: 81.4 } });
   assert.deepEqual([s.template, s.data.value, s.subtitle], ["stat", 81.4, ""]);
   const m = readContent({ kind: "interactive_html", title: "Poll", page: "<p>hi</p>" });
+  assert.equal(m.kit, false);
+  assert.deepEqual([1, 2, "1", true].map((kit) => readContent({ kind: "interactive_html", title: "Loan", page: "<p>hi</p>", kit }).kit), [true, false, false, false]);
   assert.equal(m.page, "<p>hi</p>");
   const t = readContent({ kind: "preview", preview: "accounting", title: "Q3", table: { columns: ["Line", "AED"], rows: [["Revenue", 128400]], total: 1 } });
   assert.deepEqual(t.table, { columns: ["Line", "AED"], rows: [["Revenue", 128400]], total: 1 });
@@ -276,7 +278,7 @@ test("a mini-app's frame posts only an action (a JSON object) or its height; it 
   // a channel of its own, handed the page once it is ready, emptied when the bubble goes.
   assert.doesNotMatch(card, /\bsrcdoc=/, "no srcdoc frame");
   assert.match(card, /src=\{frameSrc\(m\.channel\)\}/);
-  assert.match(card, /handDoc\(el, m\.channel, m\.page, window/);
+  assert.match(card, /props\.kit \? sansFont\(\)\.then\(\(rule\) => afterPolicy\(afterKit\(m\.page, css\), rule\)\) : m\.page;\s*(?:\/\/[^\n]*\s*)*unhand = handDoc\(el, m\.channel, page, window/, "a page of the card kit's with the app's typeface and theme, any other as it came");
   assert.match(card, /emptyFrame\(frame\)/);
   assert.match(card, /e\.source !== frame\.contentWindow/, "a message is heard only from its own frame");
   // R2 M3/M4: a frame stays for the same page (held by its text), and frames load as they near the view.
@@ -451,6 +453,7 @@ test("a finger's targets are 44px, the ledger has no rules, and a card's strip i
   for (const sel of [".iac-card-b {", ".iac-frame-more {", ".iac-q-tabs button {"]) assert.ok(coarse.includes(sel), sel);
   assert.match(coarse, /\.iac-card-b \{[^}]*min-height: 44px;[^}]*min-width: 44px;/);
   assert.match(coarse, /\.iac-frame-more \{[^}]*width: 44px;[^}]*height: 44px;/);
+  assert.ok(css.lastIndexOf(".iac-frame-more {\n    width: 44px") > css.lastIndexOf("width: 28px"), "said after the size by a mouse, or that one wins");
   assert.match(coarse, /\.iac-q-tabs button \{[^}]*min-height: 44px;[^}]*min-width: 44px;/);
   assert.match(css, /html\[data-u-at="desk"\] \.pjp \.shl-r \{[^}]*border-top: 0;/);
   // The pill geometry rule (#45421): depth by flat tone steps, no rings or box lines on the card, its frame, table,

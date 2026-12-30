@@ -25,6 +25,9 @@ import { badgeSourceFor, prefsOf } from "../settings/notificationsModel";
 import { draftOf, keepDraft, newDraftKey } from "../drafts";
 import { useModel } from "../model";
 import { startPlaces } from "./newTarget";
+import { shownIcon } from "../craft/capsules";
+import { awaitPicture, pictureInMemory, warmPicture } from "../pictures";
+import { createShareTargetSync, shareThumbnail } from "../platform/shareTargetSync";
 import { chatInUse, chatOnScreen, inAppLinkHash, inAppOn } from "../chat/inApp";
 import { heldHub } from "./link";
 import { selfDevice } from "../settings/deviceState";
@@ -248,13 +251,21 @@ function openIntent(intent: PendingAppIntent, trusted: boolean, isLocked: () => 
 /** The places the native share sheet and Shortcuts offer: the Assistant's name and each open project, in order. */
 export function shareTargetsOf(projects: ReadonlyArray<{ id?: unknown; name?: unknown; icon?: unknown; state?: unknown }>, assistantName: string): ShareTargets {
   const open = startPlaces(projects, "").filter((p): p is typeof p & { id: string } => p.id !== null);
-  return { assistantName: assistantName.trim() || ASSISTANT_NAME, projects: open.map((p) => ({ id: p.id, name: p.name, ...glyphOf(p.icon) })) };
+  return { assistantName: assistantName.trim() || ASSISTANT_NAME, projects: open.map((p) => ({ id: p.id, name: p.name, ...shareIconOf(p.icon) })) };
 }
 
-/** A project's glyph for the native share sheet, when its icon is a built-in one: its name only, never its hue. */
-function glyphOf(icon: unknown): { glyph?: string } {
-  const i = icon as { kind?: unknown; glyph?: unknown } | null | undefined;
-  return i && typeof i === "object" && i.kind === "glyph" && typeof i.glyph === "string" && i.glyph ? { glyph: i.glyph } : {};
+/** Where a picture is kept: a hash of its bytes (`pictures.ts`). */
+const PICTURE_AT = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * A project's icon for the native share sheet, as the app shows it (`shownIcon`: no capsule while capsules are off): a
+ * built-in glyph's or a capsule's name, never its hue, or where its picture is kept. Nothing: the sheet draws its letter.
+ */
+function shareIconOf(icon: unknown): { glyph?: string; picture?: string } {
+  const i = shownIcon(icon) as { kind?: unknown; glyph?: unknown; at?: unknown } | null | undefined;
+  if (!i || typeof i !== "object") return {};
+  if (i.kind === "picture") return typeof i.at === "string" && PICTURE_AT.test(i.at) ? { picture: i.at } : {};
+  return i.kind === "glyph" && typeof i.glyph === "string" && i.glyph ? { glyph: i.glyph } : {};
 }
 
 // A web notification's tap opens its screen through the router too (`platform/web.ts`).
@@ -404,20 +415,23 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
   // The Home Screen widgets' snapshot, kept current (iOS and Android only).
   useWidgetSync(platform);
   const m = useModel();
-  // The places the native share sheet and Shortcuts offer, kept in step with the open projects (sent only on a change);
-  // forgotten, with anything handed off and not yet taken, once this screen is signed out.
-  if (platform.share.syncTargets) {
+  // The places the native share sheet and Shortcuts offer, kept in step with the open projects (sent only on a change),
+  // their pictures after them as they are read; forgotten, with anything handed off and not yet taken, once this screen
+  // is signed out.
+  const syncTargets = platform.share.syncTargets;
+  if (syncTargets) {
+    const places = createShareTargetSync({ sync: (targets) => syncTargets(targets), inMemory: pictureInMemory, warm: warmPicture, whenRead: awaitPicture, thumbnail: shareThumbnail });
     let sent = "";
     createEffect(
-      () => (status()?.member ? JSON.stringify(shareTargetsOf(m.projects(), str(m.workspace()?.assistant_name))) : ""),
+      () => (status()?.member && !status()?.signedOut ? JSON.stringify(shareTargetsOf(m.projects(), str(m.workspace()?.assistant_name))) : ""),
       (json) => {
         if (json === sent) return;
         const was = sent;
         sent = json;
-        if (json) void platform.share.syncTargets?.(JSON.parse(json) as ShareTargets);
+        if (json) places.set(JSON.parse(json) as ShareTargets);
         else if (was) {
           clearShareHandoffs();
-          void platform.share.syncTargets?.(null);
+          places.clear();
         }
       },
     );

@@ -76,7 +76,7 @@ import { createPinned } from "./steady";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { copyText } from "../clipboard";
 import { CaptureStatus, NotWorking, PasteHelp, helpTitle } from "./CaptureStatus";
-import { accountCapture, captureOffered, followFinish, forgetCapture, holdAccount, openCaught, opensHere, pageOpened, startCaught } from "./accountCapture";
+import { PROVIDER_PORTS, accountCapture, captureOffered, followFinish, forgetCapture, holdAccount, openCaught, opensHere, pageOpened, startCaught } from "./accountCapture";
 import type { StartedSignIn } from "./accountCapture";
 import { finishedElsewhere, linkMiss, linkRefused, loopbackOf, offersHelp, openPage } from "./oauthCapture";
 import { LEASED_WORDS, accountProviderOf, hadSignIn, isAiLabSignIn, isApiProvider, isLeased, isSignIn, onOffArgs, providerLabel, providerNames, providerOf, scopedHarnesses, signInOf, signInSteps, signOutWords, signedIn, speaks } from "./harnessAuth";
@@ -538,7 +538,16 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
     if (paste() && tokenUrl().trim()) args.token_url = tokenUrl().trim();
     await hand(args, landedOn);
   };
-  const wrongWith = (back: string) => linkMiss(back, loopbackOf(link()?.link)?.redirect);
+  /** Where its link comes back to. With no page here (loaded since), by the port listened on and the provider's own host. */
+  const comesBack = (): { site: string; redirect?: string } => {
+    const at = loopbackOf(link()?.link);
+    if (at) return { site: `${at.host}:${at.port}`, redirect: at.redirect };
+    const port = link() ? undefined : capture().port;
+    if (!port) return { site: "" };
+    const site = `${PROVIDER_PORTS[props.sub?.id ?? ""]?.host ?? "127.0.0.1"}:${port}`;
+    return { site, redirect: `http://${site}/` };
+  };
+  const wrongWith = (back: string) => linkMiss(back, comesBack().redirect);
   /** The link pasted over the panel: what is plainly wrong with it is said at once, the rest is the hub's to say. */
   const finishLink = async () => {
     if (busy()) return;
@@ -789,7 +798,7 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
         }
       >
         <PasteHelp
-          site={((at) => (at ? `${at.host}:${at.port}` : ""))(loopbackOf(link()?.link))}
+          site={comesBack().site}
           value={linkBack()}
           onInput={(v) => {
             setLinkBack(v);

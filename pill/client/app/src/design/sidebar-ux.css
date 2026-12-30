@@ -66,7 +66,11 @@
    rows, fold heads, New discussion, a project's menu and an outcome's grip. */
 @media (pointer:coarse){
   .bd .app.r27:not(.phn)>.rail button{width:44px;height:44px}
-  .bd .app.r27:not(.phn)>.sh .ib{width:44px;height:44px}
+  /* The head's are painted 36 inside their 44, as the composer's are: at 44 a filled circle stood half a pixel from the
+     window's top edge. A clear 4px border keeps the fill off it (4.5px clear above and below in the 45px bar) and the
+     press keeps all 44. The two boxes meet edge to edge, so their circles stand 8px apart. */
+  .bd .app.r27:not(.phn)>.sh{gap:0}
+  .bd .app.r27:not(.phn)>.sh .ib{box-sizing:border-box;width:44px;height:44px;border:4px solid transparent;background-clip:padding-box}
   .bd .app.r27:not(.phn)>.sft .wsb{height:44px}
   .bd .app.r27:not(.phn)>.sft .hm{min-width:44px;height:44px}
   .bd .app.r27:not(.phn)>.sft .hm:not(:has(.fw2)){width:44px}
@@ -75,7 +79,7 @@
      words, count, mark, Draft and time share one middle (22) and a wrapped row's first line keeps it (two lines: 64).
      With the desktop's 6px the words sat on the 44's middle and what the row ends with on the 6px line, 6px high. */
   .bd .app.r27:not(.phn)>.col li>.row:has(>.one),
-  .bd .app.r27:not(.phn) .srl li>.row:has(>.one){min-height:44px;padding-block:12px}
+  .bd .app.r27:not(.phn) .srl li>.row:has(>.one){min-height:44px;padding-block:calc(12px + var(--row-lead,0px))}
   .bd .app.r27:not(.phn)>.col .fh{height:44px}
   /* A fold's head row (Working, Snoozed, Settled under Discussions; Settled under Outcomes) takes the button's 44, as
      the phone's does: at 32 the 44px button stood 6px out of it above and below, over the head's New discussion and the
@@ -83,6 +87,12 @@
   .bd .app.r27:not(.phn)>.col .tfl>.cl{height:44px}
   .bd .app.r27:not(.phn)>.col .add{width:44px;height:44px}
   .bd .app.r27:not(.phn)>.col .pj .ib{width:44px;height:44px}
+}
+/* Windows' High Contrast draws a clear border in the button's own ink: the 4px one round each of the head's circles would
+   stand as a thick ring. Opted out, it stays clear, as tablet-touch.css's do; the circle, whose fill is then the page's,
+   is told by a hairline inside it, at rest, pointed at, pressed or open. */
+@media (pointer:coarse) and (forced-colors:active){
+  .bd .app.r27:not(.phn)>.sh .ib{--step:ButtonFace;--text:ButtonText;--text-2:ButtonText;forced-color-adjust:none;color:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
 }
 /* Health with no words beside its mark is 32px and never runs past the column (8px inside its edge at 1440, on it at
    834, where a mouse's strip lies over its last 6px), so it sits above the strip: its last 6px stay Health's. A Health
@@ -105,8 +115,8 @@
 .bd .app.r27:not(.phn)>.sh>.wmk::before{content:none;display:block;width:32px;height:calc(120px * 331.4 / 1011.07);background:url("./pill-dev-mascot-small.svg") center/contain no-repeat}
 .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk>svg{display:none}
 .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt212"])>.wmk::before{content:""}
-/* Under a finger every button is 44 (above), 12 more than the mouse's: the lockup, search and New thread need 228, so the
-   buddy takes over below 236 (a step set for the 136 link and kept: 8px to spare). */
+/* Under a finger every button is 44 (above), 12 more than the mouse's, with no gap: the lockup, search and New thread
+   need 220, so the buddy takes over below 236 (a step set for the 136 link and a 4px gap, and kept: 16px to spare). */
 @media (pointer:coarse){
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk>svg{display:none}
   .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])>.wmk::before{content:""}
@@ -204,30 +214,32 @@ html[data-ground="paper"] .wmk.wmk > svg:first-child {
 }
 
 /* ------------------------------------------------------------------ threads in the member's order */
-/* When it last took a turn, on the row's first line at its right; the row's actions take its place on hover. */
-.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);display:flex;align-items:center;height:32px;font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
+/* When it last took a turn, on the row's first line at its right; the row's actions take its place on hover. Each box
+   here is as tall as a one-line row, so its middle is the first line's: 32 or a finger's 44, and `--row-grow` more as a
+   larger text size makes that line taller (board9c.css). */
+.bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);display:flex;align-items:center;height:calc(32px + var(--row-grow,0px));font:var(--t-time);color:var(--text-2);white-space:nowrap;pointer-events:none}
 .bd .app .col li.trw:has(>.tr-at)>.row{padding-inline-end:48px}
 .bd .app .col li.trw:is(:hover,:focus-within,[data-sw])>.tr-at{visibility:hidden}
-.bd .app.phn .col li.trw>.tr-at{height:44px}
+.bd .app.phn .col li.trw>.tr-at{height:calc(44px + var(--row-grow,0px))}
 /* A row is 44px to a finger (a coarse pointer's, as on an iPad, and the phone's): its first line's middle is 22px from
    its top, so the time, the snooze's wake time and the row's actions stand 44px tall from its top too, on that line, on
    a one-line row and a wrapped one alike. A snoozed row's wake time stands on the first line as the time does, never
    the middle of a wrapped row. */
-.bd .app .col li.trw>.wk{bottom:auto;height:32px}
+.bd .app .col li.trw>.wk{bottom:auto;height:calc(32px + var(--row-grow,0px))}
 .bd .app.r27:not(.phn)>.col li.trw>.wk{inset-inline-end:var(--side-in)}
-.bd .app.phn .col li.trw>.wk{height:44px}
+.bd .app.phn .col li.trw>.wk{height:calc(44px + var(--row-grow,0px))}
 /* A phone-width window under a mouse (a narrow desktop or PWA window) shows the actions on hover: as tall as the row,
    their faces 28px on its first line as everywhere (never a phone's 44px button, whose circle would pass the row's round
    corner), each pressed over the whole 44. */
-.bd .app.phn .col li.trw>.ra{height:44px}
+.bd .app.phn .col li.trw>.ra{height:calc(44px + var(--row-grow,0px))}
 .bd .app.phn .col li.trw:not([data-sw])>.ra>.ib{min-height:28px}
 @media (pointer:fine){
   .bd .app.phn .col li.trw:not([data-sw])>.ra>:is(.row-more,.stl){position:relative}
   .bd .app.phn .col li.trw:not([data-sw])>.ra>:is(.row-more,.stl)::before{content:"";position:absolute;inset:-8px 0}
 }
 @media (pointer:coarse){
-  .bd .app .col li.trw>:is(.tr-at,.wk){height:44px}
-  .bd .app .col li.trw>.ra,.bd .app .col li.ndr>.ndx{height:44px}
+  .bd .app .col li.trw>:is(.tr-at,.wk){height:calc(44px + var(--row-grow,0px))}
+  .bd .app .col li.trw>.ra,.bd .app .col li.ndr>.ndx{height:calc(44px + var(--row-grow,0px))}
 }
 
 /* Pinned: the pinned rows stand first, with a rule under the last of them where unpinned ones follow. */
@@ -333,13 +345,9 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
 /* A short window (844x390: a phone on its side, a Stage Manager window) and a window the on-screen keyboard shortens
    (data-u-kb, shell/viewport.ts) keep the gutter alone: a landscape phone's thin home indicator (21px of safe area)
    or the keys below already clear the composer, and gutter and safe area stacked (37px, 36 on an iPad with the keys up)
-   is room the turns need. With the thread's Terminal open there the foot is 0: the Terminal keeps its 160px floor
-   (canvas.css) and the turns are already down to their own padding (about 31px), so any foot put the composer under
-   the window's edge (16px did by 15, 16 + 21 would by 36). The Terminal's rule outranks the gutter's in every pairing
-   (kb with the Terminal, 0,8,1; a short window's, 0,7,0, after the gutter's 0,6,0 here). */
+   is room the turns need. */
 @media (max-height:500px){
   .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
-  .bd .app.r27:not(.phn)>.th>.term~.cmp{padding-bottom:0}
 }
 /* The phone's frame (`phone()`, route.ts: 600px wide or less, or a finger on a screen with a phone's short side, a
    phone on its side included) is as wide as the window: board9c's own `.phn` is 328px wide, and its 600px rule never
@@ -349,18 +357,8 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
 .bd .app.r27.phn{box-sizing:border-box;max-width:none;width:100%}
 .bd .app.r27.phn.side{padding-left:calc(12px + var(--u-safe-l));padding-right:calc(12px + var(--u-safe-r))}
 .bd .app.r27.phn.phn:not(.side){padding-left:var(--u-safe-l);padding-right:var(--u-safe-r)}
-/* A short phone window (a phone on its side, 390px tall) with the thread's Terminal open: the phone's head (85px), the
-   desk's band (44), the Terminal and the composer's 44px controls fit only with the Terminal's floor at 120px, not
-   canvas.css's 160, and no foot under the composer, as the desk's short window keeps none (above). Without them the
-   composer ended 47px under the window's edge. The Terminal still grows to what it asks for, to its own ceiling, where
-   there is room. Not in board9c.css: that board's rules stop at the thread (its `@scope`). */
-@media (max-height:500px){
-  .bd .app.r27.phn>.th>.term{min-height:120px;margin-bottom:0}
-  .bd .app.r27.phn>.th>.term~.cmp{padding-top:4px;padding-bottom:0}
-}
-/* On its side, with the Terminal closed, the composer keeps the gutter alone under it, as the desk's short window does
-   (above): a landscape phone's thin home indicator (21px) already clears it, and the two stacked are room the turns
-   need. The Terminal's own foot (0, above) outranks it. */
+/* A phone on its side: the composer keeps the gutter alone under it, as the desk's short window does (above): a
+   landscape phone's thin home indicator (21px) already clears it, and the two stacked are room the turns need. */
 @media (max-height:500px) and (orientation:landscape){
   .bd .app.r27.phn>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
 }
@@ -374,7 +372,6 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.sft{padding-bottom:calc(
    area stacked over the bar. The phone's dock and safe area answer to data-u-kb and to the native app's bar
    (data-u-kb-bar="native"), never to a bar read off the web's viewport. */
 html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.cmp{padding-bottom:var(--u-gutter,16px)}
-html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{padding-bottom:0}
 /* A thread's column (its messages, its composer; its head spans the pane, app.css) keeps the gutter from the pane's
    edges too: centred at 768 (board9a), it met them once the pane was under 800 (an iPad beside the sidebar), and the
    composer ran to the window's edge. With the lineage beside the pane (thread-lineage.css), the same floor on both sides of the
@@ -407,18 +404,21 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    `--side-tray` a row's 28px buttons (its actions, Discard, a settled Outcome's copy) from its end: their glyphs end on E;
    `--row-zone`  what a thread's row keeps past that room for its time or its mark
                  (wider in Chinese: cjk.css);
-   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: six of its type's own size
-                 (78), so it grows with the text. The widest (`Wed 00:00`) is 69 of it, `周三 09:00` 66;
+   `--wake-zone` the same of a snoozed one, for the day and hour it wakes, in any language: 78, the widest
+                 (`Wed 00:00`, 69 of it; `周三 09:00`, 66) growing with the text and the gap before it staying a gap, so
+                 at the largest text a title keeps the room. A device's own face is wider than ours: more of it by the
+                 letter, less by the gap;
    `--fold-gap`, `--fold-in` a fold's rows: their boxes in from the rail, and their words in from the box;
    `--ra-foot`   the foot of a thread's first line, from its row's top (6 or 12, and 20): as far down as the ground behind
                  the row's actions goes, however tall they are to a finger. */
-.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(6 * var(--u-fs-13,13px));--fold-gap:4px}
+.bd .app.r27>.col{--row-r:16px;--row-zone:36px;--wake-zone:calc(4.9 * var(--u-fs-13,13px) + 14px);--fold-gap:4px}
+html[data-u-font=system] .bd .app.r27>.col{--wake-zone:calc(5.4 * var(--u-fs-13,13px) + 9px)}
 .bd .app.r27:not(.phn)>.col{--side-in:16px;--side-e:var(--side-in);--side-tray:calc(var(--side-in) - 8px);--fold-in:16px}
 .bd .app.r27.phn>.col{--row-r:22px;--side-in:8px;--side-e:16px;--fold-in:8px}
 @media (pointer:coarse){.bd .app.r27>.col{--row-r:22px}}
-.bd .app.r27>.col{--ra-foot:26px}
-.bd .app.r27.phn>.col{--ra-foot:32px}
-@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:32px}}
+.bd .app.r27>.col{--ra-foot:calc(26px + var(--row-grow,0px))}
+.bd .app.r27.phn>.col{--ra-foot:calc(32px + var(--row-grow,0px))}
+@media (pointer:coarse){.bd .app.r27>.col{--ra-foot:calc(32px + var(--row-grow,0px))}}
 .bd .app.r27>.col li>.row,
 .bd .app.r27>.col .tfl>.cl>.fh{border-radius:var(--row-r)}
 /* A two-line title breaks into even lines, never one word alone on its second; past two it is cut as before. The style
@@ -519,7 +519,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    the first 20px line under the row's 6px (their middle, 16). Its own size, place and backdrop, over copy-id.css's
    finger's 44px (an iPad's trackpad is `pointer:coarse` too). */
 .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{box-sizing:border-box;inset-inline-end:var(--ogh-end);min-width:var(--og-tag-w)}
-.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:2px;inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}
+.bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:calc(2px + var(--row-grow,0px)/2);inset-inline:auto var(--side-tray);width:24px;height:28px;transform:none;background:var(--control-g)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:var(--rank)}
 .bd .app.r27:not(.phn)>.col ol.ord li.og.og-later.cpw>.cpr{inset-inline-end:calc(var(--ogh-end) + var(--og-tag-w) + var(--cpr-gap))}
 .bd .app.r27:not(.phn)>.col .og-pg>.og-less{padding-inline-end:var(--side-in)}
@@ -529,15 +529,15 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
    row 44px and put a wrapped row's first line on that same middle (22): two lines are 64px. A one-digit rank is
    narrower than the 44px: it keeps to the end, on the one end edge with "Later" and the counts, as on the phone. */
 @media (any-hover:none),(pointer:coarse){
-  .bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{top:0;height:44px;min-width:var(--ogh-touch-w);justify-content:flex-end}
-  .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:44px}
-  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:12px}
+  .bd .app.r27:not(.phn)>.col ol.ord li.og>.ogh{top:0;height:calc(44px + var(--row-grow,0px));min-width:var(--ogh-touch-w);justify-content:flex-end}
+  .bd .app.r27:not(.phn)>.col ol.ord li.og-later>.og-tag{top:0;height:calc(44px + var(--row-grow,0px))}
+  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li.cpw)>.row{padding-block:calc(12px + var(--row-lead,0px))}
 }
 /* An iPad's trackpad: the 28px copy on that first line's middle (8 + 14 = 22), `--cpr-gap` before the rank's box,
    which a one-digit rank fills out to the finger's 44 (12 + 44 + 4 = 60). "Later" keeps its 56 (the heavier rule
    above). */
 @media (any-hover:hover) and (pointer:coarse){
-  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:8px}
+  .bd .app.r27:not(.phn)>.col :is(ol.ord li.og,.tfl li).cpw>.cpr{top:calc(8px + var(--row-grow,0px)/2)}
   .bd .app.r27:not(.phn)>.col ol.ord li.og.cpw>.cpr{inset-inline-end:max(var(--rank),calc(var(--ogh-end) + var(--ogh-touch-w) + var(--cpr-gap)))}
 }
 
@@ -557,6 +557,14 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27:not(.phn)>.col li.trw>.row>.mk{grid-column:4}
 .bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}
 .bd .app.r27:not(.phn)>.col li.trw:is(:hover,:focus-within,[data-sw]):not(:has(>.tr-at,>.wk))>.row>.mk{visibility:hidden}
+/* A snoozed row's Draft gives way to its title: under the wake time, on the second line, ending where it does, in the
+   room the row keeps there anyway (so its track is none, and the title runs to the wake zone as in every row of the
+   fold). A title of one line stays on the first, and the row is two lines tall. Twice the class: over the phone's track
+   for Draft (below) too. Swiped or swept, it goes with the wake time, and takes no line. */
+.bd .app.r27>.col li.trw.trw:has(>.wk)>.row>.dft{grid-column:5;justify-self:end;margin-block-start:var(--u-ls-20,20px);margin-inline:0 calc(0px - var(--wake-zone))}
+.bd .app.r27>.col li.trw:has(>.wk)>.row>.one{align-self:start}
+.bd .app.r27>.col li.trw[data-sw]:has(>.wk)>.row>.dft{position:absolute;opacity:0}
+.bd .app.r27>.col li.trw.swept:has(>.wk)>.row>.dft{opacity:0}
 /* A running thread whose cloud sandbox is being updated: its download mark where the running ring stands, in the quiet
    ink of a wait and as still as one (slot-wait.css): only a ring that moves is a turn running. */
 .bd .app .mk.mk-upd{color:var(--text-2)}
@@ -658,7 +666,7 @@ html:is([data-u-kb],[data-u-kb-bar]) .bd .app.r27:not(.phn)>.th>.term~.cmp{paddi
 .bd .app.r27.phn>.col ol.ord[data-digits="3"]{--rank:70px}
 .bd .app.r27.phn>.col ol.ord li.og>.ogh{inset-inline:auto 12px;padding:0 4px;justify-content:flex-end}
 /* A later outcome's "Later" ends on the ranks' edge and stands in their 44px on the first line. */
-.bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:44px;inset-inline-end:12px}
+.bd .app.r27.phn>.col ol.ord li.og-later>.og-tag{top:0;height:calc(44px + var(--row-grow,0px));inset-inline-end:12px}
 /* An Outcome's title wraps to two lines (board9c.css): its row grows to hold them, over the phone's 44px row (app.css),
    keeping 44px and 12px above and below (board9c.css), so a wrapped row is 64px with its first line's middle at 22. */
 .bd .app.r27.phn>.col ol.ord li.og>.row,.bd .app.r27.phn>.col .tfl li.cpw>.row{height:auto}

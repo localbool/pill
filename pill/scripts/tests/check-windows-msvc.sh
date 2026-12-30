@@ -104,6 +104,8 @@ case "$me $*" in
     echo "clang is $(command -v clang), CARGO_HOME $CARGO_HOME, auto-install ${RUSTUP_AUTO_INSTALL:-on}" >>"$BOX/log"
     mkdir -p "$XWIN_CACHE_DIR/xwin"
     printf 'Microsoft.VC.%s.CRT.x64.Desktop\nWin11SDK_%s_headers\n' "$XWIN_CRT_VERSION" "$XWIN_SDK_VERSION" >"$XWIN_CACHE_DIR/xwin/DONE"
+    # Another SDK beside the pinned one, then more than a pipe holds.
+    [ -z "${OTHER_SDK:-}" ] || awk -v sdk="$XWIN_SDK_VERSION" 'BEGIN { print "Win11SDK_10.0.11111_headers"; for (i = 0; i < 20000; i++) print "Win11SDK_" sdk "_libs_" i }' >>"$XWIN_CACHE_DIR/xwin/DONE"
     [ -z "${DIRTY:-}" ] || echo changed >>"$DIRTY" ;;
   *) exit 101 ;;
 esac
@@ -202,6 +204,12 @@ has "no rustup: --clippy lints the engine, its tests too" "$log" "xwin clippy --
 has "no rustup: apt-install.sh is asked for Clang 19" "$log" "clang-19"
 quiet "no rustup"
 has "no rustup: rustup-init is heard on stderr" "$tmp/$c/err" "rustup-init talks on stdout"
+
+run OTHER_SDK=1 --
+exits "another SDK unpacked beside the pinned one: exit 1" 1
+has "another SDK unpacked beside the pinned one: says so" "$tmp/$c/err" "cargo-xwin unpacked another CRT or SDK"
+run --
+exits "the pinned ones alone again: green" 0
 
 # 2. The same box again: rustup is there now, by ~/.cargo/env.
 run -- --clippy

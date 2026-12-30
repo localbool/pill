@@ -6,6 +6,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 import org.json.JSONArray
@@ -15,7 +16,7 @@ import org.json.JSONObject
  * What "Share to Pill" keeps for the app to take, and the rules both sides of it follow (Wave N6, the same as iOS's
  * `ShareFileStore` and `PendingShare`): the pending share's JSON (`share.pending`), the synced destinations
  * (`share.targets`), and the files staged on disk under `cacheDir/pill-share-inbox/<batchId>/<fileId>-<name>`, never in
- * the vault. Pure Kotlin and `org.json`: no android.* imports, so all of it is tested on the JVM.
+ * the vault; and the projects' pictures, on disk too (`noBackupFilesDir/pill-share-icons/<64 hex>`). Pure Kotlin and `org.json`: no android.* imports, so all of it is tested on the JVM.
  */
 object SharePayloadStore {
     /** The folder under `cacheDir` the staged files live in. */
@@ -225,8 +226,11 @@ object SharePayloadStore {
         }
     }
 
-    /** One project a share may go to; `glyph`, its built-in glyph (one of `GLYPHS`), or null for its letter. */
-    data class Target(val id: String, val name: String, val glyph: String? = null)
+    /**
+     * One project a share may go to; `glyph`, its built-in glyph (one of `GLYPHS`) or capsule (`CAPSULES`); `picture`, where
+     * its picture is kept (`sha256:<64 hex>`), its bytes on disk (`keepIcons`). Neither, or the picture not there: its letter.
+     */
+    data class Target(val id: String, val name: String, val glyph: String? = null, val picture: String? = null)
 
     /** The 22 project glyphs the app draws (`GLYPH_DRAWINGS`, client/app/src/ui.tsx): the only names kept. */
     val GLYPHS: Set<String> = setOf(
@@ -234,11 +238,19 @@ object SharePayloadStore {
         "bolt", "flag", "book", "box", "chart", "code", "bag", "leaf", "mountain", "briefcase", "calendar",
     )
 
+    /** The capsules a project's icon can be (`CAPSULES`, client/app/src/craft/capsules.ts), drawn in full colour. */
+    val CAPSULES: Set<String> = setOf(
+        "capsule_moss", "capsule_porcelain", "capsule_cobalt", "capsule_butter", "capsule_ink", "capsule_lilac", "capsule_plum", "capsule_celadon",
+    )
+
     /** The destinations the app last synced (`share.targets`). */
     data class Targets(val assistantName: String, val projects: List<Target>, val updatedAt: Long) {
         fun toJson(): JSONObject {
             val list = JSONArray()
-            for (p in projects) list.put(JSONObject().put("id", p.id).put("name", p.name).apply { p.glyph?.let { put("glyph", it) } })
+            for (p in projects) list.put(JSONObject().put("id", p.id).put("name", p.name).apply {
+                p.glyph?.let { put("glyph", it) }
+                p.picture?.let { put("picture", it) }
+            })
             return JSONObject().put("assistantName", assistantName).put("projects", list).put("updatedAt", updatedAt)
         }
 
@@ -261,8 +273,9 @@ object SharePayloadStore {
                         val n = (p.opt("name") as? String)?.trim()?.take(MAX_TARGET_NAME) ?: ""
                         if (!isSafeId(id) || n.isEmpty() || !seen.add(id!!)) continue
                         // A glyph this build cannot draw (or none, or not a string) leaves the letter.
-                        val glyph = (p.opt("glyph") as? String)?.takeIf { it in GLYPHS }
-                        out.add(Target(id, n, glyph))
+                        val glyph = (p.opt("glyph") as? String)?.takeIf { it in GLYPHS || it in CAPSULES }
+                        val picture = (p.opt("picture") as? String)?.takeIf { iconName(it) != null }
+                        out.add(Target(id, n, glyph, picture))
                     }
                 }
                 return Targets(name, out, updatedAt)
@@ -275,6 +288,74 @@ object SharePayloadStore {
                 return from(o.opt("assistantName") as? String, o.optJSONArray("projects"), o.optLong("updatedAt", 0L))
             }
         }
+    }
+
+    // ------------------------------------------------------------------------------------------ projects' pictures
+
+    /** The folder under `noBackupFilesDir` the projects' pictures live in. */
+    const val ICONS = "pill-share-icons"
+
+    /** The most bytes one picture may hold, and the most taken in one call: one for each project kept. */
+    const val MAX_ICON_BYTES = 64 * 1024
+    const val MAX_ICONS = MAX_TARGETS
+
+    private val PICTURE = Regex("sha256:([0-9a-f]{64})")
+
+    fun iconsRoot(noBackupFilesDir: File): File = File(noBackupFilesDir, ICONS)
+
+    /** A picture's file name: the 64 hex digits of `sha256:<64 hex>`, in lower case; null for anything else. */
+    fun iconName(picture: String?): String? = picture?.let { PICTURE.matchEntire(it)?.groupValues?.get(1) }
+
+    /**
+     * Keeps the pictures given (base64, by `sha256:<64 hex>`) that `targets` name, and forgets every other one there. One
+     * that is not a small picture is left out; the rest are still kept. Each is written whole or not at all: the share
+     * sheet may be reading it.
+     */
+    fun syncIcons(root: File, pictures: JSONObject?, targets: Targets) {
+        val named = targets.projects.mapNotNullTo(LinkedHashSet()) { it.picture }
+        if (pictures != null) {
+            for (picture in named.filter { pictures.has(it) }.take(MAX_ICONS)) {
+                val name = iconName(picture) ?: continue
+                val bytes = decodeIcon(pictures.opt(picture) as? String) ?: continue
+                try {
+                    if (!root.isDirectory && !root.mkdirs()) break
+                    val part = File(root, "$name.part")
+                    part.writeBytes(bytes)
+                    if (!part.renameTo(File(root, name))) part.delete()
+                } catch (_: IOException) {
+                    // Not kept (the disk is full): the letter shows.
+                }
+            }
+        }
+        val keep = named.mapNotNullTo(HashSet()) { iconName(it) }
+        root.listFiles()?.forEach { if (it.name !in keep) it.deleteRecursively() }
+    }
+
+    /** Where a project's picture is, when it is there. */
+    fun iconFile(root: File, picture: String?): File? = iconName(picture)?.let { File(root, it) }?.takeIf { it.isFile }
+
+    /** Signed out: every picture goes, and the folder. */
+    fun clearIcons(root: File) {
+        root.deleteRecursively()
+    }
+
+    /** The bytes of a picture as it was sent: base64 of 1 to `MAX_ICON_BYTES`, a PNG, JPEG, GIF or WebP by its first bytes. */
+    fun decodeIcon(base64: String?): ByteArray? {
+        // Too long is refused before it is decoded.
+        if (base64 == null || base64.length > (MAX_ICON_BYTES + 2) / 3 * 4) return null
+        val bytes = try {
+            Base64.getDecoder().decode(base64)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return bytes.takeIf { it.size in 1..MAX_ICON_BYTES && isRaster(it) }
+    }
+
+    private fun isRaster(b: ByteArray): Boolean {
+        fun has(at: Int, vararg want: Int) = b.size >= at + want.size && want.indices.all { b[at + it] == want[it].toByte() }
+        fun says(at: Int, want: String) = has(at, *IntArray(want.length) { want[it].code })
+        return has(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) || has(0, 0xFF, 0xD8, 0xFF) ||
+            says(0, "GIF87a") || says(0, "GIF89a") || (says(0, "RIFF") && says(8, "WEBP"))
     }
 
     // --------------------------------------------------------------------------------------- recents and the grid

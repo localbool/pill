@@ -383,9 +383,11 @@ impl Inner {
         let mut notes = Vec::new();
         for part in std::mem::take(&mut received.parts) {
             let wanted = Wanted { channel, media_ref: &part.media_ref, declared_mime: part.mime.as_deref(), name: part.name.as_deref() };
+            let had_pinned = self.has_pinned_ffmpeg();
             match fetch_and_store(&host, wanted, &staging, root, self.stores.ids(), most, owner == crate::attachments::OWNER, true, runs_at.clone(), self.clock.now()).await {
                 Ok(meta) => {
                     crate::attachments::own(root, &meta.id, owner);
+                    let meta = self.with_heif_preview(root, meta, had_pinned).await;
                     // A clip's or recording's smaller copy, made in the
                     // background: the batch never waits on it.
                     crate::attachments::media_preview_later(root, &meta);
@@ -408,6 +410,22 @@ impl Inner {
                 received.text.push('\n');
             }
             received.text.push_str(&note);
+        }
+    }
+
+    /// Whether the hub's pinned FFmpeg is in place, asked before a file is
+    /// stored ([`Self::with_heif_preview`]).
+    fn has_pinned_ffmpeg(&self) -> bool {
+        self.dictation.get().is_some_and(|dictation| dictation.pinned_ffmpeg_in_place())
+    }
+
+    /// A HEIC just stored under `root` with the preview only the hub's
+    /// pinned FFmpeg could make ([`crate::attachments::with_heif_preview`]);
+    /// any other file as it was.
+    async fn with_heif_preview(&self, root: &Path, meta: AttachmentMeta, had_pinned: bool) -> AttachmentMeta {
+        match self.dictation.get() {
+            Some(dictation) => crate::attachments::with_heif_preview(root, meta, dictation, had_pinned).await,
+            None => meta,
         }
     }
 
@@ -670,7 +688,9 @@ impl Inner {
         let host = self.host().ok_or("no channels run here")?;
         let most = self.most_bytes(&host, &row.line);
         let wanted = Wanted { channel: &row.line, media_ref: &kept.media_ref, declared_mime: kept.mime.as_deref(), name: kept.name.as_deref() };
+        let had_pinned = self.has_pinned_ffmpeg();
         let meta = fetch_and_store(&host, wanted, &self.staging(&row.line), &self.stores.quarantine, self.stores.ids(), most, false, false, None, self.clock.now()).await?;
+        let meta = self.with_heif_preview(&self.stores.quarantine, meta, had_pinned).await;
         let revealed = RequestRevealed { request: id, message: message.to_owned(), part, attachment: meta.id.clone() };
         self.record.hub(format!("assistant-revealed:{request}:{message}:{part}"), Command::HubAssistantRevealed(revealed)).await.map(|_| ()).map_err(|err| err.to_string())
     }
@@ -725,9 +745,11 @@ impl Inner {
             let Some(media_ref) = part["media_ref"].as_str() else { continue };
             let (Some(message), Some(n)) = (part["message"].as_str(), part["part"].as_u64()) else { continue };
             let wanted = Wanted { channel: line, media_ref, declared_mime: part["mime"].as_str(), name: part["name"].as_str() };
+            let had_pinned = self.has_pinned_ffmpeg();
             match fetch_and_store(&host, wanted, &self.staging(line), &root, self.stores.ids(), most, owners, true, runs_at.clone(), self.clock.now()).await {
                 Ok(meta) => {
                     crate::attachments::own(&root, &meta.id, &owner_of_released);
+                    let meta = self.with_heif_preview(&root, meta, had_pinned).await;
                     crate::attachments::media_preview_later(&root, &meta);
                     // Told to the record, which puts it on the conversation.
                     let attached = AssistantAttached { request: request.clone(), message: message.to_owned(), part: n as u32, attachment: meta };
@@ -1524,18 +1546,22 @@ pub const ATTACH_PROBE_WITHIN: Duration = Duration::from_secs(60);
 
 /// Checks a channel plugin a member built before it is attached: where it
 /// is, its manifest (its fields, its protocol, its secrets and settings,
-/// its icon), its program (inside its folder and runnable, or a program on
-/// the hub's `PATH`), and the conformance probe run against a stand-in hub
-/// within [`ATTACH_PROBE_WITHIN`]. With every check passed, the package.
-pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidation, Option<Package>) {
+/// its icon), its name (plain text on one line, as a sandbox provider's:
+/// its own, or the one `given` to attach it under), its program (inside its
+/// folder and runnable, or a program on the hub's `PATH`), and the
+/// conformance probe run against a stand-in hub within
+/// [`ATTACH_PROBE_WITHIN`]. With every check passed, the package.
+pub async fn validate_plugin(path: &str, given: Option<&str>) -> (pill_proto::places::PluginValidation, Option<Package>) {
     use pill_proto::places::{PluginAttachKind, PluginCheck, PluginValidation};
+    let given = given.map(str::trim).filter(|n| !n.is_empty());
     let mut v = PluginValidation { kind: Some(PluginAttachKind::Channel), path: path.to_owned(), ..PluginValidation::default() };
     let check = |v: &mut PluginValidation, name: &str, ok: bool, detail: String| v.checks.push(PluginCheck { name: name.into(), ok, detail });
     let finish = |mut v: PluginValidation, package: Option<Package>| {
         crate::sandboxes::plain_checks(&mut v.checks);
         v.ok = !v.checks.is_empty() && v.checks.iter().all(|c| c.ok) && package.is_some();
         v.summary = match v.failed().first() {
-            None if v.ok => format!("{} can be attached", v.name.as_deref().map(crate::sandboxes::shown_name).unwrap_or_else(|| "the plugin".into())),
+            // By the name it would be attached under.
+            None if v.ok => format!("{} can be attached", given.map(str::to_owned).or_else(|| v.name.as_deref().map(crate::sandboxes::shown_name)).unwrap_or_else(|| "the plugin".into())),
             None => "the plugin was not checked whole".into(),
             Some(c) => format!("{}: {}", c.name, c.detail),
         };
@@ -1553,6 +1579,10 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
             return finish(v, None);
         }
     };
+    if let Some(Err(why)) = given.map(|name| pill_proto::places::check_plain_name("the plugin's name", name)) {
+        check(&mut v, "name", false, why);
+        return finish(v, None);
+    }
     let package = match Package::open(&dir) {
         Ok(package) => package,
         Err(why) => {
@@ -1575,6 +1605,12 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
         wrong.push(pill_proto::integrations_exec::reserved_id_refused());
     }
     check(&mut v, "manifest", wrong.is_empty(), if wrong.is_empty() { format!("{} {} ({})", crate::sandboxes::shown_name(&m.name), m.version, m.id) } else { wrong.join("; ") });
+    // Held to a sandbox provider's rule, as it is shown and said in the same
+    // places, unless another is given. An empty one is the manifest's fault,
+    // said above.
+    if !m.name.trim().is_empty() {
+        v.checks.extend(crate::sandboxes::own_name_check("its manifest", "plugin", &m.name, given));
+    }
     let command = m.run.command.trim();
     let program = if command.contains('/') {
         pill_proto::places::program_in(&dir, command).and_then(|p| crate::sandboxes::inside_folder(&dir, &p)).and_then(|p| {
@@ -1596,10 +1632,12 @@ pub async fn validate_plugin(path: &str) -> (pill_proto::places::PluginValidatio
             return finish(v, None);
         }
     }
-    if !v.checks.iter().all(|c| c.ok) {
+    // A bad name alone does not stop it, as with a sandbox plugin: the rest
+    // is checked too, as it can still be attached under another.
+    if !v.checks.iter().all(|c| c.ok || c.name == "name") {
         return finish(v, None);
     }
-    let probed = tokio::time::timeout(ATTACH_PROBE_WITHIN, pill_plugin::conformance::run(&dir, pill_plugin::conformance::Options::default())).await;
+    let probed = tokio::time::timeout(ATTACH_PROBE_WITHIN, pill_plugin::conformance::run(&dir, pill_plugin::conformance::Options { name_checked: true, ..Default::default() })).await;
     match probed {
         Ok(report) if report.checks.is_empty() => check(&mut v, "probe", false, "the conformance probe found nothing to check".into()),
         Ok(report) => {
@@ -1622,6 +1660,48 @@ pub fn canonical_name(name: &str) -> (String, Option<String>) {
     }
 }
 
+/// A manifest with each of the words a setup screen shows (never a name, a
+/// value or a pattern it is read by) put on one line, with what would not
+/// be seen written out ([`pill_proto::places::escape_unseen_line`]): a
+/// plugin's own words never turn round, hide or forge a line of the screen
+/// they are on. Words to copy keep their lines and tabs, the rest written out
+/// so ([`pill_proto::places::escape_unseen_copy`]): what is copied is what is
+/// seen.
+fn plain_manifest(mut m: pill_plugin::manifest::Manifest) -> pill_plugin::manifest::Manifest {
+    use pill_proto::places::{escape_unseen_copy, escape_unseen_line};
+    let line = |text: &mut String| *text = escape_unseen_line(text);
+    let maybe = |text: &mut Option<String>| *text = text.take().map(|t| escape_unseen_line(&t));
+    let copied = |text: &mut Option<String>| *text = text.take().map(|t| escape_unseen_copy(&t));
+    maybe(&mut m.setup_note);
+    maybe(&mut m.summary);
+    for step in &mut m.setup_steps {
+        line(&mut step.text);
+        copied(&mut step.copy);
+    }
+    for tip in &mut m.tips {
+        line(&mut tip.title);
+        line(&mut tip.text);
+        copied(&mut tip.copy);
+    }
+    if let Some(pairing) = &mut m.pairing {
+        maybe(&mut pairing.hint);
+    }
+    for field in &mut m.auth {
+        line(&mut field.label);
+        maybe(&mut field.hint);
+        maybe(&mut field.placeholder);
+    }
+    for setting in &mut m.settings {
+        line(&mut setting.label);
+        maybe(&mut setting.hint);
+        maybe(&mut setting.placeholder);
+        for option in &mut setting.options {
+            line(&mut option.label);
+        }
+    }
+    m
+}
+
 /// The channel plugins a channel can be added with: one entry a provider
 /// of a channel, by its canonical name and the provider it goes through
 /// (`iMessage` by Sendblue, by Linq and by Photon are three entries, each
@@ -1635,8 +1715,12 @@ pub fn canonical_name(name: &str) -> (String, Option<String>) {
 /// hand folded into it (newest first, then by id), with the channels of
 /// `channels` that run on it, so a member can find and remove one the
 /// picker never offers. Only the channels passed in are named: a caller
-/// passes the ones the reader may see.
+/// passes the ones the reader may see. A plugin's name and version are
+/// served as [`crate::sandboxes::shown_name`] says them: one attached before
+/// they were checked may hold anything. So may the words of its manifest,
+/// which no check reads for it: [`plain_manifest`].
 pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
+    use crate::sandboxes::shown_name;
     // Each entry: its canonical name, its provider, whether pill.dev ships
     // it, the plugin offered, and every plugin folded into it (itself
     // included), so a channel added with one that is not offered is still
@@ -1687,7 +1771,7 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
         .map(|Entry { name, via, plugin, folded, .. }| {
             let package = Package::open(std::path::Path::new(&plugin.package)).ok();
             let icon = package.as_ref().and_then(|p| icon_svg(&p.dir, &p.manifest.icon));
-            let manifest = package.map(|p| p.manifest);
+            let manifest = package.map(|p| plain_manifest(p.manifest));
             let runs_on = |c: &Channel| c.plugin.as_deref().is_some_and(|id| folded.iter().any(|p| p.id == id));
             let using: Vec<&str> = channels.iter().filter(|&c| runs_on(c)).map(|c| c.name.as_str()).collect();
             let setting_up: Vec<&str> = channels.iter().filter(|&c| c.setting_up && runs_on(c)).map(|c| c.name.as_str()).collect();
@@ -1700,7 +1784,7 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
                 .filter(|p| p.source != PluginSource::BuiltIn)
                 .map(|p| {
                     let on: Vec<&str> = channels.iter().filter(|c| c.plugin.as_deref() == Some(p.id.as_str())).map(|c| c.name.as_str()).collect();
-                    json!({ "id": p.id, "name": p.name, "version": p.version, "channels": on })
+                    json!({ "id": p.id, "name": shown_name(&p.name), "version": shown_name(&p.version), "channels": on })
                 })
                 .collect();
             let line_setting = manifest.as_ref().and_then(|m| m.capabilities.line_setting.clone());
@@ -1717,10 +1801,10 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
             };
             let mut entry = json!({
                 "id": plugin.id,
-                "name": name,
-                "via": via,
-                "plugin_name": plugin.name,
-                "version": plugin.version,
+                "name": shown_name(&name),
+                "via": via.as_deref().map(shown_name),
+                "plugin_name": shown_name(&plugin.name),
+                "version": shown_name(&plugin.version),
                 "built_in": plugin.source == PluginSource::BuiltIn,
                 // Where a member signs up with the provider and finds its
                 // keys, from the installed package's manifest.
@@ -1762,7 +1846,10 @@ pub fn catalog(plugins: &[Plugin], channels: &[Channel]) -> Vec<Value> {
 /// `pill-plugin.json`), of `kind` or of every kind, built in or not, for a
 /// picker: each once by its id (the first folder wins), by name. Whether a
 /// channel plugin is installed, and whether a cloud sandbox uses a sandbox
-/// plugin, by its id or its folder.
+/// plugin, by its id or its folder. No manifest here is checked yet, so its
+/// name and version are said as [`crate::sandboxes::shown_name`] says them,
+/// and its `setup_note` is put on one line with what would not be seen
+/// written out.
 pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAttachKind>, plugins: &[Plugin], providers: &[pill_proto::places::SandboxProvider]) -> Vec<Value> {
     let mut found: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1789,13 +1876,13 @@ pub fn available(folders: &[PathBuf], kind: Option<pill_proto::places::PluginAtt
             let resources = if of_kind == "sandbox" { manifest_resources(&manifest) } else { None };
             found.push(json!({
                 "id": id,
-                "name": if name.is_empty() { id.clone() } else { name },
-                "version": version,
+                "name": crate::sandboxes::shown_name(if name.is_empty() { &id } else { &name }),
+                "version": crate::sandboxes::shown_name(&version),
                 "kind": of_kind,
                 "path": path,
                 "built_in": manifest.get("built_in").and_then(Value::as_bool).unwrap_or(false),
                 "setup_url": manifest.get("setup_url").and_then(Value::as_str).filter(|url| pill_plugin::manifest::check_setup_url(url).is_ok()),
-                "setup_note": manifest.get("setup_note").and_then(Value::as_str),
+                "setup_note": manifest.get("setup_note").and_then(Value::as_str).map(pill_proto::places::escape_unseen_line),
                 "installed": installed,
                 "attached": attached,
             }));
@@ -2615,7 +2702,7 @@ mod tests {
             manifest["id"] = json!(id);
             manifest["run"]["command"] = json!("pill-no-such-program-27644");
             std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
-            let (v, package) = validate_plugin(&dir.display().to_string()).await;
+            let (v, package) = validate_plugin(&dir.display().to_string(), None).await;
             assert!(!v.ok && package.is_none(), "{id}: no program to run either way");
             let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
             assert_eq!(checked.detail.contains(&pill_proto::integrations_exec::reserved_id_refused()), reserved, "{id}: {}", checked.detail);
@@ -2626,18 +2713,19 @@ mod tests {
         }
     }
 
-    /// A channel plugin's own name, which nothing refuses, is said in its
-    /// checks written out where it would forge, turn round or hide a line,
-    /// and as it is otherwise. (The program is one no machine has, so no
-    /// probe runs.)
+    /// A channel plugin's own name is one a provider may have, else its
+    /// check fails, unless a good one is given to attach it under; a bad one
+    /// given is refused before anything is read. Its own is said in its checks written out where it would
+    /// forge, turn round or hide a line, and as it is otherwise. (The
+    /// program is one no machine has, so no probe runs.)
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_channel_plugins_own_name_is_said_in_plain_text() {
         let template = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/template-channel");
-        for (at, (name, said)) in [
-            ("Example channel", "Example channel"),
-            (" Lab \u{1F468}\u{200D}\u{1F4BB} ", "Lab \u{1F468}\u{200D}\u{1F4BB}"),
-            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine"),
-            ("\u{200D}", "\\u{200d}"),
+        for (at, (name, said, refused)) in [
+            ("Example channel", "Example channel", None),
+            (" Lab \u{1F468}\u{200D}\u{1F4BB} ", "Lab \u{1F468}\u{200D}\u{1F4BB}", None),
+            ("Lab\u{202E}ved\nprogram: fine", "Lab\\u{202e}ved\\u{a}program: fine", Some("the plugin's name holds a control or invisible character")),
+            ("\u{200D}", "\\u{200d}", Some("the plugin's name shows nothing")),
         ]
         .into_iter()
         .enumerate()
@@ -2652,10 +2740,34 @@ mod tests {
             manifest["name"] = json!(name);
             manifest["run"]["command"] = json!("pill-no-such-program\u{202E}");
             std::fs::write(dir.join("pill-plugin.json"), manifest.to_string()).unwrap();
-            let (v, _) = validate_plugin(&dir.display().to_string()).await;
+            let path = dir.display().to_string();
+            let (v, _) = validate_plugin(&path, None).await;
             let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
             assert_eq!((checked.ok, checked.detail.as_str()), (true, format!("{said} 0.1.0 (dev.example.channel)").as_str()), "{name:?}");
-            assert!(v.summary.starts_with("program: `pill-no-such-program\\u{202e}` is not on the hub's PATH"), "{name:?}: {}", v.summary);
+            let program = v.checks.iter().find(|c| c.name == "program").expect("its program is checked, whatever its name");
+            assert!(program.detail.starts_with("`pill-no-such-program\\u{202e}` is not on the hub's PATH"), "{name:?}: {}", program.detail);
+            let named: Vec<_> = v.checks.iter().filter(|c| c.name == "name").collect();
+            match refused {
+                None => assert!(named.is_empty() && v.summary.starts_with("program: "), "{name:?}: {v:?}"),
+                Some(why) => {
+                    assert!(named.len() == 1 && !named[0].ok && named[0].detail.starts_with(&format!("its manifest gives {said}: ")) && named[0].detail.contains(why), "{name:?}: {v:?}");
+                    assert!(v.summary.starts_with("name: "), "{name:?}: {}", v.summary);
+                }
+            }
+            // Another given: its own no longer matters, and which is used is
+            // said only where its own is put aside. A blank one is none.
+            let (v, _) = validate_plugin(&path, Some(" Mine ")).await;
+            let named: Vec<_> = v.checks.iter().filter(|c| c.name == "name").map(|c| (c.ok, c.detail.clone())).collect();
+            let used = refused.map(|_| (true, format!("its manifest gives {said}, which no plugin may be named: Mine is used")));
+            assert_eq!(named, Vec::from_iter(used), "{name:?}");
+            assert!(v.summary.starts_with("program: "), "{name:?}: {}", v.summary);
+            let (v, _) = validate_plugin(&path, Some("  ")).await;
+            assert_eq!(v.checks.iter().any(|c| c.name == "name" && !c.ok), refused.is_some(), "{name:?}: {v:?}");
+            for (given, why) in [("Mi\u{202E}ne\nx", "the plugin's name holds a control or invisible character"), ("\u{200D}", "the plugin's name shows nothing")] {
+                let (v, package) = validate_plugin(&path, Some(given)).await;
+                assert!(!v.ok && package.is_none() && v.checks.len() == 1, "{name:?} as {given:?}: {v:?}");
+                assert!(v.checks[0].name == "name" && v.checks[0].detail.starts_with(why), "{name:?} as {given:?}: {v:?}");
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -3136,6 +3248,70 @@ mod tests {
         serde_json::from_value(json!({ "id": id, "name": name, "version": "1.0.0", "kind": "channel", "manifest_hash": "sha256:00", "source": source, "package": package, "rev": rev, "created_rev": rev })).unwrap()
     }
 
+    /// A plugin attached before names were checked may be named anything:
+    /// the catalog says it in plain text, folded or not, and any other name
+    /// as it is.
+    #[test]
+    fn the_catalog_says_a_plugins_name_in_plain_text() {
+        let plugins = [
+            plugin("dev.example.bad", "Lab\u{202E}ved\nx (By\u{200B}me)", false, 9, "/nowhere"),
+            plugin("dev.example.bad.old", "Lab\u{202E}ved\nx (By\u{200B}me)", false, 2, "/nowhere"),
+            plugin("dev.example.blank", "\u{200D}", false, 3, "/nowhere"),
+            plugin("dev.example.good", "Chat \u{1F468}\u{200D}\u{1F4BB} (می\u{200C}خواهم)", false, 4, "/nowhere"),
+        ];
+        let listed = catalog(&plugins, &[]);
+        let by = |id: &str| listed.iter().find(|p| p["id"] == id).unwrap_or_else(|| panic!("{id}: {listed:?}"));
+        let bad = by("dev.example.bad");
+        assert_eq!((&bad["name"], &bad["via"], &bad["plugin_name"]), (&json!("Lab\\u{202e}ved\\u{a}x"), &json!("By\\u{200b}me"), &json!("Lab\\u{202e}ved\\u{a}x (By\\u{200b}me)")));
+        assert_eq!(bad["folded_plugins"], json!([{ "id": "dev.example.bad.old", "name": "Lab\\u{202e}ved\\u{a}x (By\\u{200b}me)", "version": "1.0.0", "channels": [] }]));
+        let blank = by("dev.example.blank");
+        assert_eq!((&blank["name"], &blank["via"], &blank["plugin_name"]), (&json!("\\u{200d}"), &json!(null), &json!("\\u{200d}")));
+        let good = by("dev.example.good");
+        assert_eq!((&good["name"], &good["via"], &good["plugin_name"]), (&json!("Chat \u{1F468}\u{200D}\u{1F4BB}"), &json!("می\u{200C}خواهم"), &json!("Chat \u{1F468}\u{200D}\u{1F4BB} (می\u{200C}خواهم)")));
+    }
+
+    /// The words of an attached package's manifest are served in plain text,
+    /// each on one line, and what is read by the hub or the app (a name, a
+    /// value, a pattern) as it is; ordinary words are untouched, as every
+    /// one of what pill.dev ships is.
+    #[test]
+    fn the_catalog_says_a_manifests_words_in_plain_text() {
+        let dir = std::env::temp_dir().join(format!("pill-catalog-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/linq");
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(shipped.join(pill_plugin::manifest::FILE)).unwrap()).unwrap();
+        const BAD: &str = " Safe\u{202E}ti\n\tforged\u{200B} ";
+        const SAID: &str = "Safe\\u{202e}ti forged\\u{200b}";
+        const FINE: &str = "Café 沙箱, می\u{200C}خواهم \u{2601}\u{FE0F}  `code`";
+        manifest["setup_note"] = json!(BAD);
+        manifest["summary"] = json!(BAD);
+        manifest["setup_steps"] = json!([{ "text": BAD, "copy": "/new\u{202E}bot\n\t/next\ta" }, { "text": FINE }]);
+        manifest["tips"] = json!([{ "title": BAD, "text": BAD, "copy": "/set\u{200B}" }, { "title": FINE, "text": FINE, "copy": FINE }]);
+        manifest["pairing"] = json!({ "mode": "none", "hint": BAD });
+        manifest["auth"] = json!([{ "name": "api_token", "kind": "secret", "label": BAD, "hint": BAD, "placeholder": BAD, "pattern": "\\S+" }]);
+        manifest["settings"] = json!([{ "name": "plan", "label": BAD, "hint": BAD, "placeholder": BAD, "default": "auto", "options": [{ "value": "auto", "label": BAD }] }]);
+        std::fs::write(dir.join(pill_plugin::manifest::FILE), manifest.to_string()).unwrap();
+        let mut old = plugin("dev.example.words", "Words", false, 2, &dir.display().to_string());
+        old.version = "1\u{202E}0\n".into();
+        let listed = catalog(&[old], &[]);
+        let e = &listed[0];
+        assert_eq!((&e["setup_note"], &e["summary"], &e["pairing"]["hint"], &e["version"]), (&json!(SAID), &json!(SAID), &json!(SAID), &json!("1\\u{202e}0")));
+        assert_eq!(e["setup_steps"], json!([{ "text": SAID, "copy": "/new\\u{202e}bot\n\t/next\ta" }, { "text": FINE }]));
+        assert_eq!(e["tips"], json!([{ "title": SAID, "text": SAID, "copy": "/set\\u{200b}" }, { "title": FINE, "text": FINE, "copy": FINE }]));
+        let auth = &e["auth"][0];
+        assert_eq!((&auth["name"], &auth["label"], &auth["hint"], &auth["placeholder"], &auth["pattern"]), (&json!("api_token"), &json!(SAID), &json!(SAID), &json!(SAID), &json!("\\S+")));
+        let setting = &e["settings"][0];
+        assert_eq!((&setting["name"], &setting["label"], &setting["hint"], &setting["placeholder"], &setting["default"]), (&json!("plan"), &json!(SAID), &json!(SAID), &json!(SAID), &json!("auto")));
+        assert_eq!(setting["options"], json!([{ "value": "auto", "label": SAID }]));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in ["sendblue", "linq", "photon", "telegram", "whatsapp"] {
+            let dir = shipped.with_file_name(name);
+            let m = Package::open(&dir).unwrap_or_else(|why| panic!("{name}: {why}")).manifest;
+            assert_eq!(plain_manifest(m.clone()), m, "{name}");
+        }
+    }
+
     #[test]
     fn the_catalog_folds_an_unused_duplicate_and_says_how_a_plugin_holds_a_burst() {
         let sendblue = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/sendblue").display().to_string();
@@ -3501,6 +3677,31 @@ mod available_tests {
         assert_eq!(sandboxes[0]["path"], root.join("box").display().to_string());
         assert_eq!((sandboxes[0]["installed"].as_bool(), sandboxes[0]["attached"].as_bool()), (Some(false), Some(false)));
         assert!(sandboxes[0].get("resources").is_none(), "none said, none shown: {sandboxes:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A listed plugin's setup note is one line of plain text, whatever its
+    /// manifest, which nothing has checked, holds.
+    #[test]
+    fn a_listed_plugins_setup_note_is_one_line_of_plain_text() {
+        let root = std::env::temp_dir().join(format!("pill-available-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (at, (note, said)) in [
+            ("Make a key, می\u{200C}خواهم \u{2601}\u{FE0F}.", "Make a key, می\u{200C}خواهم \u{2601}\u{FE0F}."),
+            ("Make a key.\n\tThen paste it.\n", "Make a key. Then paste it."),
+            ("Safe\u{202E}ti\u{200B}\u{1B}[2K", "Safe\\u{202e}ti\\u{200b}\\u{1b}[2K"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = root.join(at.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(pill_plugin::manifest::FILE), serde_json::json!({ "id": "dev.example.note", "name": "No\u{202E}te", "version": "1.0.0\u{200B}", "kind": "channel", "setup_note": note }).to_string()).unwrap();
+            let listed = available(std::slice::from_ref(&root), None, &[], &[]);
+            assert_eq!(listed[0]["setup_note"], said, "{note:?}");
+            assert_eq!((&listed[0]["name"], &listed[0]["version"]), (&serde_json::json!("No\\u{202e}te"), &serde_json::json!("1.0.0\\u{200b}")));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

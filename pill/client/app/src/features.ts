@@ -44,6 +44,7 @@ export const PRODUCT_FEATURE_IDS = [
   "vault_sync_dashlane",
   "vault_lease",
   "vault_password",
+  "vault_ask_replace_unlock",
   "agent_vault_writes",
   "vault_login_anywhere",
   "disk_retention_ui",
@@ -100,11 +101,13 @@ export const PRODUCT_FEATURE_IDS = [
   "cards_ux_v2",
   "antigravity_verification",
   "views_kit_3",
+  "view_open_links",
   "asks_notices_ux_v2",
   "low_bandwidth_mode",
   "vault_card_save",
   "sandbox_screens",
   "web_token_hardening",
+  "sandbox_provider_pinned_only",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -132,7 +135,7 @@ capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
 chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
-// And those that tell the Terminal's screen from a thread's Terminal drawer.
+// And those that lead to the Terminal's screen, or draw it.
 terminalOfferedBy(() => hasFeature("terminal"));
 // And what words a View's briefs: the kit an agent makes it with, and the shapes it may start from.
 kit3OfferedBy(() => hasFeature("views_kit_3"));

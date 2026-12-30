@@ -2681,6 +2681,29 @@ fn the_fullest_plugin_ask_fits_what_a_part_shows() {
     assert!(!words.contains("(truncated)"));
 }
 
+/// A uv install says the Python its manifest pins, on a line of its own
+/// under what it installs, and nothing of it where none is pinned.
+#[test]
+fn a_plugins_ask_says_the_python_its_install_pins() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    for (python, said) in [
+        (None, "Python package weatherdesk-mcp==1.4.2, with uv\nHeld to:\n  mcp<2"),
+        (Some(""), "Python package weatherdesk-mcp==1.4.2, with uv\nHeld to:\n  mcp<2"),
+        (Some("3.13"), "Python package weatherdesk-mcp==1.4.2, with uv\nPython:\n  3.13\nHeld to:\n  mcp<2"),
+        (Some("3.1\u{202E}3"), "Python package weatherdesk-mcp==1.4.2, with uv\nPython:\n  3.1\\u{202e}3\nHeld to:\n  mcp<2"),
+    ] {
+        let install = PluginInstallPlan { strategy: "uv".into(), version: Some("1.4.2".into()), package: Some("weatherdesk-mcp".into()), constraints: words_of(&["mcp<2"]), python: python.map(Into::into), ..PluginInstallPlan::default() };
+        let run = PluginExecution { install: Some(install), ..everything() };
+        for command in [plugin_add(&studio, preview(&studio, run.clone())), plugin_approve(preview(&studio, run.clone()))] {
+            let (_, after, blocks, _) = asked(&mut w, &home, command);
+            assert_eq!(fact_of(&blocks, "What it runs", "Installs"), Some(said));
+            assert!(after.contains(said), "{after}");
+        }
+    }
+}
+
 /// A plugin's long arguments are said once, however many triggers and setup
 /// steps it has: its ask grows no faster than its manifest, even where every
 /// character is said as an escape.

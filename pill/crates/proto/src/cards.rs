@@ -64,6 +64,8 @@ pub const CARD_TOKEN_BYTES: usize = 16;
 /// hub's check (`pill_hub::cards::blocks`) and by the app's own reader
 /// (`client/app/test/cards-v2-parity.test.mjs`), so the two never drift.
 pub const BLOCKS_CASES: &str = include_str!("card_blocks_cases.json");
+/// The card kit there is: what a page made with `kit: 1` is given.
+pub const CARD_KIT: u8 = 1;
 /// The longest accent colour (`#rrggbb`).
 pub const CARD_ACCENT_MOST: usize = 7;
 
@@ -295,6 +297,11 @@ pub enum CardPayload {
         /// them. With none, its public page wakes no thread.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         actions: Vec<String>,
+        /// Pill's card kit goes into its page ([`CARD_KIT`]). Last, and left
+        /// out when it has none: a card kept before there was one keeps its
+        /// bytes, which approvals are bound to, and its look.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kit: Option<u8>,
     },
     Preview {
         preview: PreviewKind,
@@ -331,6 +338,12 @@ impl CardPayload {
             CardPayload::Structured { actions, action_schema, .. } | CardPayload::InteractiveHtml { actions, action_schema, .. } => Some((actions, action_schema.as_ref())),
             CardPayload::Preview { .. } => None,
         }
+    }
+
+    /// Whether Pill's card kit goes into its page: only one made to have it,
+    /// of the kit there is.
+    pub fn has_kit(&self) -> bool {
+        matches!(self, CardPayload::InteractiveHtml { kit: Some(CARD_KIT), .. })
     }
 
     /// The template or the preview's kind, if any.
@@ -581,6 +594,10 @@ pub struct CardCreate {
     /// An interactive card's page, as a kept file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_attachment: Option<AttachmentId>,
+    /// `1`: the page is given Pill's card kit (its look, a figure, a chart,
+    /// tabs). Offered where the hub says `feat:cards_ux_v2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assets: Vec<CardAsset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,6 +662,9 @@ pub struct CardUpdate {
     pub html: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_attachment: Option<AttachmentId>,
+    /// `1`: its page is given Pill's card kit from now, as when it is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Vec<CardAsset>>,
     /// An interactive or structured card's declared actions, replaced;
@@ -818,6 +838,25 @@ mod tests {
         assert_eq!(serde_json::to_string(&read).unwrap(), some);
         let preview: CardPayload = serde_json::from_value(serde_json::json!({ "kind": "preview", "preview": "data", "title": "Q3", "source": { "kind": "inline", "data": {} } })).unwrap();
         assert_eq!(preview.actions(), None);
+    }
+
+    /// A page's kit is written after all it had before, and not at all where
+    /// it has none, however that was said; and only the kit there is goes in.
+    #[test]
+    fn a_pages_kit_is_written_only_where_it_has_one() {
+        let bare = r#"{"kind":"interactive_html","title":"Poll","html":"att_01JD0000000000000000000001","action_schema":{"type":"object"},"actions":["vote"]}"#;
+        assert!(include_str!("card_payloads_kept.txt").contains(bare), "the page kept before");
+        for body in [bare.to_owned(), format!(r#"{},"kit":null}}"#, bare.trim_end_matches('}'))] {
+            let read: CardPayload = serde_json::from_str(&body).unwrap();
+            assert!(!read.has_kit());
+            assert_eq!(serde_json::to_string(&read).unwrap(), bare);
+        }
+        for (kit, has) in [(1, true), (0, false), (2, false)] {
+            let with = format!(r#"{},"kit":{kit}}}"#, bare.trim_end_matches('}'));
+            let read: CardPayload = serde_json::from_str(&with).unwrap();
+            assert_eq!(read.has_kit(), has, "{kit}");
+            assert_eq!(serde_json::to_string(&read).unwrap(), with);
+        }
     }
 
     /// PC-4's delivery rule: a native app card only where the line sends
