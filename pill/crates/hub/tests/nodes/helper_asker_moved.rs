@@ -308,7 +308,8 @@ async fn a_machine_its_thread_left_is_told_no_for_a_helper_it_holds_the_token_of
     assert_eq!(checks(&mut w.mac.1, &beside, &resting, "read").await, Ok(()), "the premise");
     w.patch("r_thread", resting.as_str(), &json!({ "title": 7 })).await;
     let unread = checks(&mut w.mac.1, &beside, &resting, "unread").await.expect_err("it could not be read");
-    assert!(unread.contains("could not be read"), "{unread}");
+    // Said as the thread is looked for, before leave is weighed, which reads it too.
+    assert!(unread.starts_with("the thread asked for could not be read: "), "{unread}");
     w.hub.stop().await;
 }
 
