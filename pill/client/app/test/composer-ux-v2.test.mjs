@@ -14,6 +14,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openAppWithRoom } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
+import { addChain } from "./failover-world.mjs";
 import { load } from "./ts.mjs";
 
 const J = JSON.stringify;
@@ -244,6 +245,10 @@ async function tap(app, sel) {
   await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
   await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 }
+async function click(app, sel) {
+  const p = await app.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 });
+}
 /** Keeps back what the @ list reads (its threads, which the rest waits on), until `letGo`: the lists as asked for by it alone. */
 const holdReads = (app) =>
   app.run(`(() => {
@@ -324,8 +329,7 @@ test("on a hub that does not offer it: @ lists tags alone, no @ button under a f
         await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
         await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
       } else {
-        const p = await app.run(`(() => { const r = document.querySelector('.cmp .sendc .stp').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-        for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...p, button: "left", clickCount: 1 });
+        await click(app, ".cmp .sendc .stp");
       }
       await app.until(`(${stops}).length > 0`, 3_000).catch(say(app, `window.__sent`));
       assert.deepEqual(await app.run(stops), ["thread.interrupt"], how);
@@ -856,6 +860,321 @@ test("a phone's row while a turn runs: Steer by its word, each button a finger's
     await app.until(`(${ends}).join() === 'Stop'`, 5_000);
     await sleep(300);
     assert.ok((await app.run(look.replace(`f.querySelector('.snd-st > .snd-l').getBoundingClientRect()`, "{ width: 0 }").replace(`!!f.querySelector('.snd-st > .ic').getClientRects().length`, "false").replace(/gaps: .*/, ""))).chip.includes("Sonnet 5.5"), "the name is back with the room");
+  } finally {
+    await app.close();
+  }
+});
+
+/**
+ * Lets a test hold a thread as the page has it. `__keep(id, as)`: its row stays as it is, with `as` over it, whatever the
+ * hub says from then on; `__still(id)`: its transcript stays too. The stand-in's turn ends in some twenty seconds; held,
+ * it runs on the page for as long as its row of controls is read. Asked for before the thread is opened.
+ */
+const holdThreads = (app) =>
+  app.run(`(() => {
+    const p = __pill.the(), row = p.row.bind(p), watchRow = p.watchRow.bind(p), watchThread = p.watchThread.bind(p);
+    const kept = new Map(), still = new Set(), hears = new Set();
+    p.row = (kind, key) => (kind === 'thread' && kept.get(key)) || row(kind, key);
+    p.watchRow = (kind, key, fn) => {
+      if (kind !== 'thread') return watchRow(kind, key, fn);
+      const h = { key, fn }, stop = watchRow(kind, key, (r) => { if (!kept.has(key)) fn(r); });
+      hears.add(h);
+      return () => (hears.delete(h), stop());
+    };
+    p.watchThread = (t, fn, limit) => watchThread(t, (w) => { if (!still.has(t)) fn(w); }, limit);
+    window.__keep = (key, as) => { const r = { ...p.row('thread', key), ...as }; kept.set(key, r); for (const h of [...hears]) if (h.key === key) h.fn(r); return true; };
+    window.__still = (key) => (still.add(key), true);
+    return true;
+  })()`);
+
+/**
+ * The composer's row of controls as drawn: each button that acts on the turn, and the microphone, with what is under a
+ * press at five points across it when that is not itself, and the widest any chip goes into it; which chips there are,
+ * and by what; and the room the pane has.
+ */
+const ACTS = `(() => {
+  const f = ${FORM}, bar = f.querySelector(':scope > .comp-bar'), th = f.closest('.th'), pad = getComputedStyle(th);
+  const drawn = (e) => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 2;
+  const n = (x) => Math.round(x * 10) / 10;
+  const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; };
+  const chip = bar.querySelector('.comp-r > .u-mp-chip'), place = bar.querySelector('.comp-r > .u-mp-place'), at = bar.querySelector('.tools > .comp-at'), steer = bar.querySelector('.sendc > .snd-st');
+  const chips = [chip, place, at].filter(drawn).map((e) => [e, box(e)]);
+  const acts = { Microphone: ':scope > .vb > button', Stop: '.sendc > .stp', Queue: '.sendc > .btn.snd-w', Steer: '.sendc > .snd-st', Send: '.sendc > .snd:not(.snd-w)' };
+  const on = Object.entries(acts).map(([name, sel]) => [name, bar.querySelector(sel)]).filter(([, e]) => drawn(e)).map(([name, e]) => {
+    const b = box(e), under = [0.1, 0.3, 0.5, 0.7, 0.9].map((x) => document.elementFromPoint(b.l + (b.r - b.l) * x, (b.t + b.b) / 2)).filter((hit) => !e.contains(hit)).map((hit) => (hit?.closest('button') ?? hit)?.className ?? 'nothing');
+    return { name, l: n(b.l), r: n(b.r), h: n(b.b - b.t), under, into: n(Math.max(0, ...chips.map(([, c]) => Math.min(b.r, c.r) - Math.max(b.l, c.l)))) };
+  });
+  return {
+    room: n(th.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight)), phone: !!f.closest('.phn'), end: n(box(bar).r), on,
+    model: drawn(chip) ? (drawn(chip.querySelector('.u-mp-chip-n')) ? 'name' : 'mark') : null, place: drawn(place) ? (drawn(place.querySelector('.u-mp-place-n')) ? 'name' : 'mark') : null, at: drawn(at),
+    steer: drawn(steer) ? [drawn(steer.querySelector('.snd-l')) && 'word', drawn(steer.querySelector('.ic')) && 'arrow'].filter(Boolean).join() : null,
+  };
+})()`;
+
+/** What `seen` reads once it has stopped moving: a row's chips are fitted a frame or two after its pane's width changes. */
+async function unmoved(app, seen) {
+  let was = "";
+  for (let i = 0; i < 40; i++) {
+    await sleep(80);
+    const now = J(await app.run(seen));
+    if (now === was) break;
+    was = now;
+  }
+  return JSON.parse(was);
+}
+
+/** What a row with words or a reference to send shows beside Stop and Queue, by the room its pane has. */
+function gives({ room, phone }, home) {
+  const steer = home && room >= 360 && room < 390 ? "arrow" : room < 500 ? "word" : "word,arrow";
+  return { model: home && room >= 360, place: room >= (home ? 480 : 390) && !phone, steer, at: false };
+}
+
+test("a turn runs in a pane of any width: no chip over Stop, Queue, Steer, Send or the microphone, with words, a reference alone, nothing typed, or Stop beside Send; a press on Stop stops it", { timeout: 600_000 }, async (t) => {
+  const app = await appOn("none,composer_ux_v2", { signal: t.signal });
+  let chain = null;
+  try {
+    await app.until(offered, 30_000);
+    chain = addChain(app.hub);
+    const project = app.world.projects[0], studio = `node:${rows(app.hub, "node").find((n) => n.name === "Studio server").id}`;
+    // The model and the count of failovers are put on the row as the page has it: set at the hub, the turn would wait for
+    // an account that runs the one, or for a sandbox.
+    const astra = { model: "GPT 6.3 Astra", effort: "high", harness: "codex" }, count = { target: "sandbox:auto" };
+    const ROWS = [
+      ["Home, a place", null, astra],
+      ["Home, a failover count", null, { ...astra, ...count }],
+      ["Home, no model picked, a failover count", null, count],
+      ["a project's place", project, {}],
+    ];
+    const MOUSE = [[620, 900], [700, 900], [1440, 900]];
+    const TOUCH = [[320, 844], [360, 844], [390, 844], [430, 844], [615, 1000], [664, 1000], [674, 1000], [700, 1000], [744, 1133], [810, 1080], [834, 1194]];
+    /** A thread with a turn running in it, on screen. */
+    const begin = async (title, project) => {
+      const id = made(app, "thread.create", { title, project, harness: "claude-code" });
+      made(app, "thread.set_target", { thread: id, target: studio });
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
+      await app.until(`location.hash.includes(${J(id)}) && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg')`, 20_000);
+      made(app, "thread.send", { thread: id, text: "show me live work" });
+      await app.until(`(${ends}).includes('Stop') && __pill.the().row('thread', ${J(id)})?.state === 'running'`, 40_000).catch(say(app, `[${ends}, __pill.the().row('thread', ${J(id)})]`));
+      return id;
+    };
+    const size = async (touch, width, height) => {
+      if (touch) return finger(app, width, height);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      await app.until(`innerWidth === ${width}`, 10_000);
+    };
+    const settled = () => unmoved(app, ACTS);
+    const wrong = [];
+    let read = 0;
+    const sweep = async (touch, row, state) => {
+      const home = row.startsWith("Home"), sends = state === "words" || state === "a reference";
+      for (const [width, height] of touch ? TOUCH : MOUSE) {
+        await size(touch, width, height);
+        const m = await settled(), where = `${width} ${touch ? "touch" : "mouse"}, ${row}, ${state}`;
+        const bad = (why) => wrong.push(`${where}: ${why}`);
+        read++;
+        const names = m.on.map((b) => b.name).join();
+        const want = { "nothing typed": "Microphone,Stop", "Stop beside Send": "Microphone,Stop,Send" }[state] ?? "Microphone,Stop,Queue,Steer";
+        if (names !== want) bad(`${names} drawn, not ${want}`);
+        for (const b of m.on) {
+          if (touch && b.h < 43.9) bad(`${b.name} is ${b.h} tall`);
+          // Known, and its own task: under a finger, with no model picked and nothing typed, the chips touch the microphone.
+          if (b.name === "Microphone" && row.includes("no model") && state === "nothing typed" && touch && m.room < 390) continue;
+          if (b.under.length) bad(`${b.name} is under ${b.under.join(" and ")}`);
+          if (b.into > 1) bad(`a chip goes ${b.into} into ${b.name}`);
+        }
+        if (m.on.length && m.on.at(-1).r > m.end + 0.5) bad(`${m.on.at(-1).name} ends ${m.on.at(-1).r - m.end} past the row`);
+        if (!sends) continue;
+        const has = { model: !!m.model, place: !!m.place, steer: m.steer, at: m.at }, should = gives(m, home);
+        if (J(has) !== J(should)) bad(`in ${m.room}: ${J(has)}, not ${J(should)}`);
+        // By its name wherever there is room for it: a finger's row, with a model picked or a plain place.
+        if (touch && row === "Home, a place" && m.room >= 360 && m.room < 480 && m.model !== (m.room < 430 ? "mark" : "name")) bad(`in ${m.room} the model is its ${m.model}`);
+        if (touch && row === "a project's place" && m.room >= 430 && !m.phone && m.place !== "name") bad(`in ${m.room} the place is its ${m.place}`);
+        const [mic, stop] = ["Microphone", "Stop"].map((name) => m.on.find((b) => b.name === name));
+        if (m.room < 360 && mic && stop && stop.l - mic.r > 4) bad(`the microphone is ${stop.l - mic.r} from Stop`);
+      }
+    };
+
+    // A mouse first: a Chrome that had touch loses the mouse its launch flags gave it.
+    for (const touch of [false, true]) {
+      if (touch) {
+        step("a finger, a window of 615: a press on Stop with words typed stops the turn");
+        await finger(app, 615, 1000);
+        await app.run(`__keep(${J(await begin("Stopped by a finger", null))}, ${J({ ...astra, state: "running" })})`);
+        await words(app, "Leave out the excess, I know it already");
+        await app.until(`(${ends}).join() === 'Stop,Queue,Steer'`, 5_000).catch(say(app, ends));
+        await settled();
+        await listen(app);
+        await tap(app, ".cmp .sendc .stp");
+        await sleep(500);
+        const asked = await app.run(`window.__told.map(([n]) => n).filter((n) => n === 'thread.interrupt')`);
+        if (J(asked) !== J(["thread.interrupt"])) wrong.push(`615 touch, a press on Stop: asked ${J(asked)}, ${await app.run(`document.querySelector('.pkp.plp') ? 'and opened Where it runs' : 'and opened nothing'`)}`);
+        await key(app, "Escape");
+      } else await holdThreads(app);
+      for (const [row, at, as] of ROWS) {
+        step(`${touch ? "a finger" : "a mouse"}: ${row}`);
+        await size(touch, touch ? 834 : 1440, touch ? 1194 : 900);
+        const id = await begin(`${row}, ${touch ? "a finger" : "a mouse"}`, at);
+        // The turn run ahead of the queue: the record says queued while it streams, so Stop stands beside Send.
+        await app.run(`__keep(${J(id)}, ${J({ ...as, state: "queued", queued: [] })})`);
+        await words(app, "");
+        await app.until(`(${ends}).join() === 'Stop,Send'`, 10_000).catch(say(app, ends));
+        await app.run(`__still(${J(id)})`);
+        if (as.target) await app.until(`!!document.querySelector('.cmp .u-mp-place .u-mp-place-b')`, 15_000);
+        await sweep(touch, row, "Stop beside Send");
+        await app.run(`__keep(${J(id)}, { state: "running" })`);
+        await app.until(`(${ends}).join() === 'Stop'`, 5_000).catch(say(app, ends));
+        await sweep(touch, row, "nothing typed");
+        await words(app, "Leave out the excess, I know it already");
+        await app.until(`(${ends}).join() === 'Stop,Queue,Steer'`, 5_000).catch(say(app, ends));
+        await sweep(touch, row, "words");
+        await words(app, "");
+        await app.until(`(${ends}).join() === 'Stop'`, 5_000).catch(say(app, ends));
+        await app.run(`__pill.drafts.ref(${J(id)}, ${J({ kind: "thread", id: app.world.threads[0], title: "Supplier quotes" })}).then(() => true)`);
+        await app.until(`${FORM}.classList.contains('comp-has') && (${ends}).join() === 'Stop,Queue,Steer'`, 5_000).catch(say(app, ends));
+        await sweep(touch, row, "a reference");
+      }
+    }
+    assert.equal(read, ROWS.length * 4 * (MOUSE.length + TOUCH.length), "every row, state and width read");
+    assert.equal(wrong.length, 0, `${wrong.length} wrong:\n${wrong.join("\n")}`);
+  } finally {
+    chain?.done();
+    await app.close();
+  }
+});
+
+/**
+ * The model picker, or Where it runs, as it is open on screen: its box, whether it is what is seen over all of it, whether
+ * it has the focus; the composer's shape (from the first of its parts drawn) and the chip it opens from, if that is drawn.
+ */
+const PICKER = `(() => {
+  const p = document.querySelector('.u-mp[data-open], .pkp.plp[data-open]'), f = ${FORM};
+  if (!p) return null;
+  const n = Math.round, box = (e) => { const b = e.getBoundingClientRect(); return { l: n(b.left), r: n(b.right), t: n(b.top), b: n(b.bottom) }; };
+  const b = p.getBoundingClientRect(), part = [...f.parentElement.children].find((e) => e.matches('.qs,.brc,.acs,.cmp-up,.cmp-ed,form') && e.getClientRects().length);
+  const chip = f.querySelector(p.matches('.u-mp') ? '.comp-r > .u-mp-chip' : '.comp-r > .u-mp-place');
+  const seen = [0.1, 0.5, 0.9].every((x) => [0.1, 0.5, 0.9].every((y) => p.contains(document.elementFromPoint(b.left + b.width * x, b.top + b.height * y))));
+  return { what: p.matches('.u-mp') ? 'model' : 'place', ...box(p), seen, focus: p.contains(document.activeElement), shape: { ...box(part), r: box(f).r }, chip: chip?.getClientRects().length ? box(chip) : null };
+})()`;
+
+test("a turn runs in a narrow pane: /model opens over the composer once its chip has stepped out, in its own pane, with the focus; a picker already open stays; a phone's is its sheet", { timeout: 600_000 }, async (t) => {
+  const app = await appOn("none,composer_superpowers,composer_ux_v2", { signal: t.signal });
+  try {
+    await app.until(offered, 30_000);
+    await holdThreads(app);
+    const studio = `node:${rows(app.hub, "node").find((n) => n.name === "Studio server").id}`, astra = { model: "GPT 6.3 Astra", effort: "high", harness: "codex" };
+    const WORDS = "Leave out the excess, I know it already";
+    const begin = async (title, project, as) => {
+      const id = made(app, "thread.create", { title, project, harness: "claude-code" });
+      made(app, "thread.set_target", { thread: id, target: studio });
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
+      await app.until(`location.hash.includes(${J(id)}) && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg')`, 20_000);
+      made(app, "thread.send", { thread: id, text: "show me live work" });
+      await app.until(`(${ends}).includes('Stop') && __pill.the().row('thread', ${J(id)})?.state === 'running'`, 40_000).catch(say(app, ends));
+      await app.run(`(__keep(${J(id)}, ${J({ ...as, state: "running", queued: [] })}), __still(${J(id)}))`);
+      return id;
+    };
+    const size = async (touch, width, height) => {
+      if (touch) return finger(app, width, height);
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+      await app.until(`innerWidth === ${width}`, 10_000);
+    };
+    const wrong = [];
+    let read = 0;
+    /** Reads the open picker and says what is wrong with it; `on`: what it is to stand on. */
+    const look = async (where, on) => {
+      read++;
+      const m = await unmoved(app, PICKER), bad = (why) => wrong.push(`${where}: ${why}, ${J(m)}`);
+      if (!m) return bad(`nothing is open, the focus on ${await app.run("document.activeElement?.outerHTML.slice(0, 120)")}`);
+      if (!m.seen) bad("it is not what is seen where it stands");
+      if (!m.focus) bad("it has not the focus");
+      const H = await app.run("innerHeight"), W = await app.run("innerWidth");
+      if (on === "sheet") {
+        if (m.l !== 0 || m.r !== W || Math.abs(m.b - H) > 1) bad(`it is no sheet from the foot of ${W} by ${H}`);
+        return;
+      }
+      if (!!m.chip !== (on === "chip")) return bad(`its chip is ${m.chip ? "" : "not "}drawn`);
+      const base = m.chip ?? m.shape, gap = m.what === "model" ? 4 : 8;
+      if (Math.abs(base.t - m.b - gap) > 1) bad(`it ends ${base.t - m.b} over its ${on}, not ${gap}`);
+      if (on === "composer" && (Math.abs(m.l - base.l) > 1 || m.r > base.r + 1)) bad("it is not lined up with the composer, inside its ends");
+      if (m.t < 0) bad("it runs off the top");
+    };
+    const shut = async (where, want, has = `document.activeElement === ${M}`) => {
+      await key(app, "Escape");
+      // Gone, its way out done: until then a phone's sheet keeps the page behind it from being pressed.
+      await app.until(`!document.querySelector('.u-mp, .pkp.plp') && !${FORM}.closest('[inert]')`, 5_000).catch(say(app, PICKER));
+      await app.until(has, 3_000).catch(async () => wrong.push(`${where}: closed, the focus is wrong: ${await app.run("document.activeElement?.outerHTML.slice(0, 120)")}`));
+      if ((await value(app)).trim() !== want) wrong.push(`${where}: closed, the words are ${J(await value(app))}`);
+    };
+    const slash = async () => {
+      await app.run(`(${M}.focus(), true)`);
+      await app.send("Input.insertText", { text: (await value(app)) ? " /mod" : "/mod" });
+      await app.until(`${listOpen} && (${names}).length > 0`, 10_000).catch(say(app, `${M}.value`));
+      await key(app, "Enter");
+      await app.until(`!!document.querySelector('.u-mp[data-open], .pkp.plp[data-open]')`, 5_000).catch(() => {});
+    };
+    const project = app.world.projects[0];
+    const HOME = ["Home", null, astra], WORK = ["a project", project, {}];
+    // A mouse first: a Chrome that had touch loses the mouse its launch flags gave it.
+    for (const touch of [false, true]) {
+      for (const [name, at, as] of [HOME, WORK]) {
+        step(`${touch ? "a finger" : "a mouse"}: ${name}`);
+        const sizes = touch ? [[615, 1000], ...(at ? [[664, 1000]] : []), [320, 844]] : [[620, 900], ...(at ? [[664, 900]] : [])];
+        await size(touch, touch ? 834 : 1440, touch ? 1194 : 900);
+        const id = await begin(`${name}, ${touch ? "a finger" : "a mouse"}`, at, as);
+        const running = (state) => app.run(`__keep(${J(id)}, ${J({ state })})`);
+        for (const [width, height] of sizes) {
+          const phone = width < 600, where = (state) => `${width} ${touch ? "touch" : "mouse"}, ${name}, ${state}`;
+          await size(touch, width, height);
+          await words(app, "");
+          await slash();
+          await look(where("nothing else typed"), phone ? "sheet" : "chip");
+          await shut(where("nothing else typed"), "");
+          await words(app, WORDS);
+          await app.until(`(${ends}).join() === 'Stop,Queue,Steer'`, 5_000).catch(say(app, ends));
+          await slash();
+          await look(where("words"), phone ? "sheet" : "composer");
+          await shut(where("words"), WORDS);
+          // Opened from its chip while nothing ran: the chip steps out under it as a turn starts.
+          await running("asleep");
+          await app.until(`(${ends}).join() === 'Send'`, 5_000).catch(say(app, ends));
+          await unmoved(app, ACTS);
+          await (touch ? tap : click)(app, `.cmp .comp-r > ${at ? ".u-mp-place" : ".u-mp-chip"}`);
+          await look(where("words, opened with nothing running"), phone ? "sheet" : "chip");
+          await running("running");
+          await app.until(`(${ends}).join() === 'Stop,Queue,Steer'`, 5_000).catch(say(app, ends));
+          await look(where("words, already open as the turn starts"), phone ? "sheet" : "composer");
+          const stood = await app.run(PICKER);
+          await running("asleep");
+          await app.until(`(${ends}).join() === 'Send'`, 5_000).catch(say(app, ends));
+          const now = await unmoved(app, PICKER);
+          if (!now || now.l !== stood?.l || now.b !== stood?.b) wrong.push(`${where("words, the turn over")}: it moved from ${J(stood)} to ${J(now)}`);
+          await running("running");
+          // A mouse's keys go back to the words, never to the microphone; a finger's keyboard stays down.
+          await shut(where("words, already open as the turn starts"), WORDS, touch ? `${FORM}.contains(document.activeElement) && document.activeElement !== ${M}` : undefined);
+          // The chips are back where they fit, though their row was there all along.
+          await words(app, "");
+          await app.until(`(${ends}).join() === 'Stop'`, 5_000).catch(say(app, ends));
+          const back = await unmoved(app, ACTS);
+          await size(touch, width + 100, height);
+          await unmoved(app, ACTS);
+          await size(touch, width, height);
+          const fresh = await unmoved(app, ACTS);
+          if (J(back) !== J(fresh)) wrong.push(`${where("words cleared")}: ${J(back)}, not ${J(fresh)}`);
+        }
+        await app.run(`__pill.drafts.ref(${J(id)}, ${J({ kind: "thread", id: app.world.threads[0], title: "Supplier quotes" })}).then(() => true)`);
+        await app.until(`${FORM}.classList.contains('comp-has') && (${ends}).join() === 'Stop,Queue,Steer'`, 5_000).catch(say(app, ends));
+        for (const [width, height] of sizes) {
+          const where = `${width} ${touch ? "touch" : "mouse"}, ${name}, a reference`;
+          await size(touch, width, height);
+          await slash();
+          await look(where, width < 600 ? "sheet" : "composer");
+          await shut(where, "");
+        }
+      }
+    }
+    // Five looks at each size: one with nothing else typed, three with words, one with a reference.
+    assert.equal(read, 5 * (1 + 2 + 2 + 3), "every size and state read");
+    assert.equal(wrong.length, 0, `${wrong.length} wrong:\n${wrong.join("\n")}`);
   } finally {
     await app.close();
   }

@@ -21,7 +21,7 @@ import { Ic, cap, str } from "../ui";
 import { useRow } from "../sync";
 import { useTargets } from "../settings/useTargets";
 import type { TargetScope } from "../settings/useTargets";
-import { ModelPicker } from "../kit/ModelPicker";
+import { ModelPicker, standWidth, stoodAway, useStand } from "../kit/ModelPicker";
 import { readValue, sameValue } from "../kit/modelPick";
 import type { PickRow, PickValue } from "../kit/modelPick";
 import { isOn, serves } from "./modelHarnesses";
@@ -141,16 +141,17 @@ function useHold(open: () => boolean, id: string): void {
  * `side`: where the popovers open: `top` from a composer's chip (one that places work, `where`), else `bottom`.
  * `onClose`: told whenever the open model picker (or the place or lock popover) closes (Escape, a press outside, a pick that ends it, its Close), but
  *   not when the picker is unmounted while open (an unmount says no close), as when the work turns place-only
- *   (`modelless`) under an open picker.
+ *   (`modelless`) under an open picker. `away`: the focus has no chip to go back to (`stoodAway`).
  * `only`: the models it may offer at all (Dictation's cleanup: only models an account serves).
  * `harnesses`: the harnesses it may offer them under (a system job's: only those that run it bare, `runsBare`).
+ * `stand`: what an open picker stands on while its chip is not drawn (`useStand`): a composer's own box.
  * `modelless`: only where it runs (a project's threads talk to the hive). `placeless`: only the model.
  * `allowSpeed`: whether a speed may be picked (left out, yes); false where the hub takes none (a cleanup's model).
  * `allowSource`: whether the source may be picked (left out, no): only a thread's and a role's commands take one.
  * `revert`: counts the picks refused: each puts an open model picker back on `value` (`ModelPicker`).
  * `heading`: where a pick on its way to the hub takes it: a pick back to `value` is then a change, and that pick again none.
  */
-export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: () => void; opener?: (open: () => boolean) => void }): JSX.Element {
+export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: (away: boolean) => void; opener?: (open: () => boolean) => void; stand?: () => HTMLElement | null | undefined }): JSX.Element {
   const m = useModel();
   // Targets only for a picker that places work; the others never read them.
   const targets = untrack(() => props.where && !props.placeless) ? useTargets(() => ({ project: props.where?.project ?? null, thread: props.where?.thread ?? null, fresh: props.where?.fresh === true })) : () => null;
@@ -329,6 +330,9 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   const [popOpen, setPopOpen] = createSignal(false);
   // On a phone the place popover is a sheet over the page: the page behind holds still under it too.
   useHold(() => popOpen() && phone(), hold);
+  // The chip that says where it runs, locked or not: one at a time.
+  const placeEl = () => document.querySelector<HTMLElement>(`[data-pkline="${hold}"]`);
+  const popStand = useStand(popOpen, placeEl, () => props.stand?.());
   // The place chip shown: where there is a choice, beside the model's (or alone). A chip that goes while its popover
   // is open takes the open state (and the page hold) with it, and does not open again by itself should it come back.
   // A thread bound to an Agent-Managed server stays there: never a choice of where, its server said in a pill instead.
@@ -498,6 +502,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   );
   // On a phone the lock's popover is a sheet over the page, as the place chip's is: the page behind holds still.
   const lockHold = `${hold}l`;
+  const lockStand = useStand(lockOpen, placeEl, () => props.stand?.());
   useHold(() => lockOpen() && phone(), lockHold);
   const whyLocked = (kind: string) => t(kind === "vm" ? "composer.place.vmStays" : "composer.place.byContact");
   // Read through `l`, never once: its words follow the rows as they come (the machine's name once its row is in).
@@ -506,7 +511,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // `title`: an Isolated VM's says its badge in full, any other's only while part of its name is not drawn; never on a
   // phone, where a press opens the sheet that says it.
   const lockedChip = (l: () => MobilityLock) => (
-    <Popover open={lockOpen()} onOpenChange={(o: boolean) => (setLockOpen(o), !o && props.onClose?.())}>
+    <Popover open={lockOpen()} onOpenChange={(o: boolean, why?: { reason: string }) => (setLockOpen(o), !o && props.onClose?.(stoodAway(lockStand, why)))}>
       <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} data-vm={l().machine ? "" : undefined} aria-label={t("composer.place.locked", { place: targetSaid(l().label), why: whyLocked(l().kind) })} title={(l().machine || lockCut()) && !phone() ? targetSaid(l().label) : undefined}>
         <Ic i="i-lock" class="u-ic" />
         <span class="u-mp-place-n pkcm">{l().machine ?? targetSaid(l().label)}</span>
@@ -514,7 +519,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
           <VmBadge />
         </Show>
       </PopoverTrigger>
-      <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} aria-label={t("composer.place.where")} data-pkhold={lockHold}>
+      <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} anchor={lockStand()} style={standWidth(lockStand())} aria-label={t("composer.place.where")} data-pkhold={lockHold}>
         <div class="pkr">
           <div class="pkpl">
             <p class="pkh">{t("composer.place.where")}</p>
@@ -538,7 +543,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   );
   const placeChip = () => (
     <Show when={!managed() && showPlaceChoice()} fallback={<Show when={managed()?.agentManaged ? managed() : null}>{(l) => <AgentManagedPill at={l().agentManaged!} detail={l().detail} chip />}</Show>}>
-      <Popover open={popOpen()} onOpenChange={(o: boolean) => (setPopOpen(o), !o && props.onClose?.())}>
+      <Popover open={popOpen()} onOpenChange={(o: boolean, why?: { reason: string }) => (setPopOpen(o), !o && props.onClose?.(stoodAway(popStand, why)))}>
         {/* The kit's chip (spec 7.2: named "Where it runs:" and the place), as tall and spaced as the model's beside it. */}
         <PopoverTrigger class="u-btn u-mp-place pkc plc" data-pkline={hold} data-vm={placeVm() ? "" : undefined} aria-label={props.modelless && typeof props.label === "string" && props.label ? props.label : placeSaid()} title={placeChain() || (placeVm() && !phone()) ? placeSaid() : undefined}>
           {/* Its mark, for a composer's row too narrow for its name (composer-next.css). */}
@@ -550,7 +555,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
           <Show when={placeChain()}>{(c) => <FailoverBadge count={c().count} />}</Show>
           <Ic i="i-down" class="u-ic" />
         </PopoverTrigger>
-        <PopoverContent class={phone() ? "pkp upop pksh plp" : "pkp upop plp"} side={side()} align="start" sideOffset={8} collisionPadding={8} aria-label={whereWord()} data-pkhold={hold}>
+        <PopoverContent class={phone() ? "pkp upop pksh plp" : "pkp upop plp"} side={side()} align="start" sideOffset={8} collisionPadding={8} anchor={popStand()} style={standWidth(popStand())} aria-label={whereWord()} data-pkhold={hold}>
           <div class="pkr">
             <div class="pkpl">
               <p class="pkh">{whereWord()}</p>
@@ -578,6 +583,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
       <Show when={!props.modelless}>
         <ModelPicker
           opener={(open) => (openModel = open)}
+          stand={() => props.stand?.()}
           rows={rows}
           ready={d.ready}
           settled={d.settled}

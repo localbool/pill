@@ -209,9 +209,12 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** Where it opens: under the control unless it sits low on the screen, as a composer's chip does ("top"). */
   side?: "top" | "bottom";
-  onClose?: () => void;
+  /** `away`: its chip had stepped out and nothing else took the focus, so the focus has no chip to go back to. */
+  onClose?: (away: boolean) => void;
   /** Handed the picker's own open, for a caller that opens it without a press on its chip (the composer's `/model`). */
   opener?: (open: () => boolean) => void;
+  /** What it stands on while its chip is not drawn (`useStand`). */
+  stand?: () => HTMLElement | null | undefined;
   class?: string;
   /** A harness's own picture (`harness.set_icon`), by its id: on the chip, the strip, the rows and the dock. */
   iconOf?: IconOf;
@@ -248,6 +251,41 @@ function ChipSource(props: { name: string }): JSX.Element {
 
 /** Whether a view chosen on the strip is still there: Favourites always is, a harness's while it has rows. */
 const hasView = (rows: readonly PickRow[], view: string): boolean => view === FAVS || rows.some((r) => r.harness === view);
+
+const drawn = (el: HTMLElement | null | undefined) => !!el?.getClientRects().length;
+
+/**
+ * What an open popover stands on when its chip is not drawn, as a narrow composer's is not while there is something to
+ * send: `other()`, the composer itself. Undefined while the chip is drawn (it stands on that), and for a phone's sheet,
+ * which stands on nothing. A chip that steps out under an open popover hands it over; it then stays there until it
+ * closes, so it never moves back under the pointer.
+ */
+export function useStand(open: () => boolean, chip: () => HTMLElement | null | undefined, other: () => HTMLElement | null | undefined): () => HTMLElement | undefined {
+  const [gone, setGone] = createSignal<boolean | null>(null, { ownedWrite: true });
+  createEffect(open, (o) => {
+    const el = o ? chip() : null;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let first = true;
+    // Told once as it starts, the page laid out, then whenever the chip's box changes: one no longer drawn has none.
+    const seen = new ResizeObserver(() => {
+      if (first || !drawn(el)) setGone(!drawn(el));
+      first = false;
+    });
+    seen.observe(el);
+    return () => (seen.disconnect(), setGone(null));
+  });
+  // Kept while it goes: it leaves from where it stood.
+  return createMemo((was?: HTMLElement): HTMLElement | undefined => {
+    if (!open()) return was;
+    return !phone() && (gone() ?? !drawn(chip())) ? (untrack(other) ?? undefined) : undefined;
+  });
+}
+
+/** Never wider than what it stands on, so it stays in its own pane. On its chip, its own sheet's width. */
+export const standWidth = (stand: HTMLElement | undefined) => ({ "max-width": stand ? `${stand.offsetWidth}px` : undefined });
+
+/** Whether a popover that closes leaves the focus no chip to go back to: it stood on something else, and the focus did not go elsewhere. */
+export const stoodAway = (stand: () => HTMLElement | undefined, why?: { reason: string }): boolean => !!untrack(stand) && why?.reason !== "outside-press" && why?.reason !== "focus-out";
 
 /** The chip that opens the picker, and the picker. */
 export function ModelPicker(props: ModelPickerProps): JSX.Element {
@@ -287,6 +325,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const chipIcon = () => props.iconOf?.(face().row?.harness ?? value().harness) ?? null;
   const boxLabel = () => (typeof props.label === "string" ? props.label : props.label ? face().label : W.title);
   let box: HTMLElement | undefined;
+  let chip: HTMLElement | undefined;
+  const stand = useStand(open, () => chip, () => props.stand?.());
   // The view the panel shows: the one it opens on (PickPanel's own `openingView`), then each the strip picks. And
   // what its dock holds (the chosen model's efforts, speeds or second harness): the box holds the dock's room only then.
   let at: string | null = null;
@@ -329,7 +369,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     });
     seen.observe(el);
   };
-  const shut = (o: boolean) => {
+  const shut = (o: boolean, why?: { reason: string }) => {
     const change = openChange(untrack(open), o);
     if (!change) return;
     if (change === "open") {
@@ -345,7 +385,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
       take();
     }
     setOpen(o);
-    if (change === "close") props.onClose?.();
+    if (change === "close") props.onClose?.(stoodAway(stand, why));
   };
   // Opened by its caller (`/model`): as a press on its chip would, never while it is turned off.
   untrack(() => props.opener)?.(() => {
@@ -381,6 +421,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         aria-label={face().label}
         aria-haspopup="dialog"
         disabled={props.disabled}
+        ref={(el: HTMLElement) => (chip = el)}
       >
         <Show when={value().model && (markIdOf(chipHarness()) || chipIcon())}>
           <HarnessMark harness={chipHarness()} icon={chipIcon()} />
@@ -408,6 +449,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
         align="start"
         sideOffset={4}
         collisionPadding={8}
+        anchor={stand()}
+        style={standWidth(stand())}
         initialFocus={phone() ? "content" : ".u-mp-q"}
         aria-label={boxLabel()}
         ref={(el: HTMLElement) => {

@@ -511,7 +511,7 @@ test("perf: the open work grows with the rows, not with rows times rows (2,400 r
 
 test("every screen's picker is the kit's: thread/Picker.tsx mounts ModelPicker and no modal list of its own", () => {
   const picker = read("thread/Picker.tsx");
-  assert.match(picker, /import \{ ModelPicker \} from "\.\.\/kit\/ModelPicker";/);
+  assert.match(picker, /import \{ ModelPicker(?:, \w+)* \} from "\.\.\/kit\/ModelPicker";/);
   assert.doesNotMatch(picker, /@ui-sdk\/solid\/dialog|@ui-sdk\/solid\/segmented-control|<Dialog\b|<SegmentedControl\b/, "no legacy model modal");
   // What every screen gives the picker reaches it.
   for (const prop of ["rows={rows}", "ready={d.ready}", "index={d.index}", "favs={d.favs}", "iconOf={d.iconOf}", "none={props.none}", "clear={props.clear}", "label={props.label}", "onClose={props.onClose}", "side={side()}"])
@@ -582,8 +582,8 @@ test("onClose is told once for every close and never for an unmount", () => {
   assert.equal(told, 2, "two closes, told twice");
   // The part itself: onClose is called in one place only, behind the transition, and no cleanup calls it.
   const mp = read("kit/ModelPicker.tsx");
-  assert.equal(mp.match(/props\.onClose\?\.\(\)/g)?.length, 1, "one call of onClose");
-  assert.match(mp, /if \(change === "close"\) props\.onClose\?\.\(\);/);
+  assert.equal(mp.match(/props\.onClose\?\.\(/g)?.length, 1, "one call of onClose");
+  assert.match(mp, /if \(change === "close"\) props\.onClose\?\.\(stoodAway\(stand, why\)\);/);
   assert.doesNotMatch(mp, /onCleanup\([^)]*onClose/, "an unmount says no close");
 });
 

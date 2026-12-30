@@ -197,19 +197,31 @@
 @media (pointer:coarse){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{width:auto;padding-inline:10px 14px;border-inline:0;border-radius:18px/22px}}
 /* As far from Queue, and from the row's end, as each button with a clear edge of its own is. */
 @media (pointer:coarse) and (min-height:501px){.bd .app.r27:not(.phn) form.comp>.comp-bar>.sendc>.snd-st{margin-inline:4px}}
-/* Under a finger the @ button steps out for Queue and Steer. A phone's Steer is its word, as Queue beside it is, with no
-   arrow; and where it runs waits while there are words to steer or queue (the model stays: one picked for the next turn
-   is what Queue sends to). Where a model's chip shares a row too narrow for both, Steer is its arrow. */
-.bd form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.tools>.comp-at{display:none}
+/* While a turn runs, Stop is never under a chip: what stands beside it says what gives way, and the pane says how much
+   room there is, never the window (shell/viewport.ts `PANE_TOKENS`). */
+.bd form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])),:has(>.comp-bar>.sendc>.snd:not(.snd-w)))>.comp-bar>.tools>.comp-at,
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp.comp-run:has(>.comp-bar>.comp-r>.u-mp-place>.u-mp-place-b)>.comp-bar>.tools>.comp-at{display:none}
+/* A narrow pane's Steer is its word, as Queue beside it is, with no arrow. Narrower, beside a model's chip, its arrow; with
+   that chip gone too (under 360), its word again. */
 .bd .phn form.comp>.comp-bar>.sendc>.ib.tn.snd-st{width:auto;margin-inline:4px;padding-inline:14px;border-inline:0;border-radius:18px/22px}
-.bd .phn form.comp>.comp-bar>.sendc>.snd-st>.ic{display:none}
-@media (max-width:389px){
-  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{position:relative;width:44px;margin-inline:0;padding:0;border-inline:4px solid transparent;border-radius:999px}
-  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.ic{display:block}
-  .bd .phn form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-}
-.bd .phn form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.comp-r>.u-mp-place{display:none}
-@media (max-width:359px){.bd .phn form.comp.comp-run:has(.rte:not([data-empty]))>.comp-bar>.comp-r{display:none}}
+.bd .app.r27>.th[data-pw~="le499.98"]>.cmp>form.comp>.comp-bar>.sendc>.ib.tn.snd-st{padding-inline:14px}
+.bd .phn form.comp>.comp-bar>.sendc>.snd-st>.ic,.bd .app.r27>.th[data-pw~="le499.98"]>.cmp>form.comp>.comp-bar>.sendc>.snd-st>.ic{display:none}
+.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{position:relative;width:32px;margin-inline:0;padding:0;border-radius:999px}
+.bd .app.r27.phn>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{width:44px;border-inline:4px solid transparent}
+@media (pointer:coarse){.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.ib.tn.snd-st{width:44px;border-inline:4px solid transparent}}
+.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.ic{display:block}
+.bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+/* Where it runs waits while there are words or a reference to send: on a phone, beside a model in a pane as narrow as
+   one, and alone in a narrower one. The model stays: one picked for the next turn is what Queue sends to. Beside Send it
+   waits on the narrowest, and a little before that with its count. At the least there are the buttons alone. The chips step
+   out, never the row they are in: an open picker is drawn there too, and stands on the composer (kit/ModelPicker.tsx
+   `useStand`). */
+.bd .phn form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>.u-mp-place,
+.bd .app.r27>.th[data-pw~="le479.98"]>.cmp>form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>.u-mp-chip~.u-mp-place,
+.bd .app.r27>.th[data-pw~="le389.98"]>.cmp>form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>.u-mp-place,
+.bd .app.r27>.th[data-pw~="le389.98"]>.cmp>form.comp.comp-run:has(>.comp-bar>.sendc>.snd:not(.snd-w))>.comp-bar>.comp-r>.u-mp-place:has(>.u-mp-place-b),
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp.comp-run:has(>.comp-bar>.sendc>.snd:not(.snd-w))>.comp-bar>.comp-r>.u-mp-place,
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp.comp-run:is(.comp-has,:has(.rte:not([data-empty])))>.comp-bar>.comp-r>:is(.u-mp-chip,.vcd-pill,.exl-chip){display:none}
 
 /* ------------------------------------------------------------ C6: editing a queued message says so */
 .bd .app.r27 .cmp-editing>.qs{display:none}
