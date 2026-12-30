@@ -114,6 +114,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "i18n_chinese", stage: "Redpill" },
     { id: "view_references", stage: "Stable" },
     { id: "antigravity_verification", stage: "Stable" },
+    { id: "views_kit_3", stage: "Redpill" },
     { id: "asks_notices_ux_v2", stage: "Stable" },
     { id: "vault_card_save", stage: "Redpill" },
   ]);
