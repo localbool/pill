@@ -2373,7 +2373,49 @@ async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_
             list["sandbox_jobs"] = status;
         }
     }
+    // Last, over all of the above: the member's and the hub's stay whole.
+    if matches!(actor, Actor::Thread { .. }) {
+        slim_places_list_for_thread(&mut list);
+    }
     Ok(list)
+}
+
+/// Leaves out of a thread's `places.list` what no agent reads, so it fits
+/// in one tool result: where each skill comes from and where the
+/// computer-use driver was found (paths on the member's machines), the
+/// settings a machine runs under where they are the ones it was set to, and
+/// what is unset (`null` alone, never `false`, `0` or an empty value) at the
+/// top and of each sandbox provider's jobs.
+fn slim_places_list_for_thread(list: &mut Value) {
+    fn rows<'a>(of: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+        of.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
+    }
+    fn unsourced(row: &mut Value) {
+        for skill in rows(row, "skills").filter_map(Value::as_object_mut) {
+            skill.remove("from");
+        }
+    }
+    rows(list, "places").for_each(unsourced);
+    rows(list, "nodes").for_each(unsourced);
+    list.get_mut("hub_node").into_iter().for_each(unsourced);
+    for machine in rows(list, "machines") {
+        let Some(computer_use) = machine.get_mut("computer_use").and_then(Value::as_object_mut) else { continue };
+        let set = computer_use.get("settings").cloned();
+        let Some(status) = computer_use.get_mut("status").and_then(Value::as_object_mut) else { continue };
+        status.remove("binary");
+        // Kept where they differ: the machine does not run as it was set.
+        if status.get("settings") == set.as_ref() {
+            status.remove("settings");
+        }
+    }
+    if let Some(jobs) = list.get_mut("sandbox_jobs") {
+        for provider in rows(jobs, "providers").filter_map(Value::as_object_mut) {
+            provider.retain(|_, value| !value.is_null());
+        }
+    }
+    if let Some(list) = list.as_object_mut() {
+        list.retain(|_, value| !value.is_null());
+    }
 }
 
 /// `agent_node.list`, for [`read_here`].
@@ -3437,6 +3479,75 @@ mod future_sizes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread's `places.list` leaves out where skills and the desktop's
+    /// driver are kept, the settings a machine runs under where they are the
+    /// ones it was set to, and what is unset: nothing else.
+    #[test]
+    fn a_threads_places_list_leaves_out_paths_repeats_and_nulls_alone() {
+        let skills = json!([
+            { "name": "every", "from": "/Users/someone/skills/every", "on": true },
+            { "name": "off", "from": "", "on": false, "projects": ["prj_a"] },
+        ]);
+        let slim_skills = json!([{ "name": "every", "on": true }, { "name": "off", "on": false, "projects": ["prj_a"] }]);
+        let mcp = json!([{ "name": "a-server", "from": "kept", "on": true }]);
+        let place = |skills: &Value| json!({ "id": "plc_a", "skills": skills, "mcp_servers": mcp, "region": null, "at_once": 0 });
+        let set = json!({ "enabled": true, "pip_fps": 5 });
+        let differs = json!({ "enabled": false, "pip_fps": 5 });
+        let status = |settings: &Value| json!({ "available": true, "running": false, "binary": "/Applications/Pill.app/cua-driver", "driver_version": "0.9.1", "bundle_identity": "dev.pill", "host_app_name": "Pill", "lease": {}, "settings": settings });
+        let mut list = json!({
+            "rev": 7,
+            "hub": null,
+            "connection": null,
+            "hub_state": false,
+            "hub_host": "",
+            "count": 0,
+            "agent_managed_sandboxes": [],
+            "routing": {},
+            "hub_node": place(&skills),
+            "places": [place(&skills), { "id": "plc_none" }],
+            "nodes": [{ "id": "nod_a", "skills": skills, "carries": null }],
+            "machines": [
+                { "id": "nod_same", "vm_reach": null, "computer_use": { "settings": set, "status": status(&set) } },
+                { "id": "nod_differs", "computer_use": { "settings": set, "status": status(&differs) } },
+                { "id": "nod_silent", "computer_use": { "settings": set, "status": null } },
+            ],
+            "sandbox_jobs": { "max": null, "providers": [{ "id": "sbx_a", "cooling_s": null, "daily_minutes": null, "monthly_minutes": 0, "over_budget": false, "overflow": "", "held": [], "by": {} }] },
+        });
+        slim_places_list_for_thread(&mut list);
+
+        let told = |settings: Option<&Value>| {
+            let mut said = json!({ "available": true, "running": false, "driver_version": "0.9.1", "bundle_identity": "dev.pill", "host_app_name": "Pill", "lease": {} });
+            if let Some(settings) = settings {
+                said["settings"] = settings.clone();
+            }
+            said
+        };
+        assert_eq!(
+            list,
+            json!({
+                "rev": 7,
+                "hub_state": false,
+                "hub_host": "",
+                "count": 0,
+                "agent_managed_sandboxes": [],
+                "routing": {},
+                "hub_node": place(&slim_skills),
+                "places": [place(&slim_skills), { "id": "plc_none" }],
+                "nodes": [{ "id": "nod_a", "skills": slim_skills, "carries": null }],
+                "machines": [
+                    { "id": "nod_same", "vm_reach": null, "computer_use": { "settings": set, "status": told(None) } },
+                    { "id": "nod_differs", "computer_use": { "settings": set, "status": told(Some(&differs)) } },
+                    { "id": "nod_silent", "computer_use": { "settings": set, "status": null } },
+                ],
+                "sandbox_jobs": { "max": null, "providers": [{ "id": "sbx_a", "monthly_minutes": 0, "over_budget": false, "overflow": "", "held": [], "by": {} }] },
+            })
+        );
+        // A list with none of these is left as it is.
+        let mut bare = json!({ "rev": 1 });
+        slim_places_list_for_thread(&mut bare);
+        assert_eq!(bare, json!({ "rev": 1 }));
+    }
 
     /// The parity ratchet's own reads (TP-4 Step 4 F5): every read [`read`]
     /// and [`read_here`] answer is declared in `pill_proto::reads` (one of the
