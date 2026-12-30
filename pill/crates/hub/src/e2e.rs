@@ -17,11 +17,18 @@
 //! [`crate::relay::UNAUTH_TUNNEL_TIMEOUT`] (`PILL_HUB_RELAY_UNAUTH_MS`) in
 //! all to upgrade, finish the handshake and send its first frame, and at most
 //! [`crate::relay::UNAUTH_TUNNEL_LIMIT`] (`PILL_HUB_RELAY_UNAUTH_LIMIT`)
-//! streams may be proving themselves at once; the rest are turned away
-//! before the upgrade (503). One refused is waited for a moment as it leaves,
-//! so it hears why, with at most [`crate::relay::LEAVING_LIMIT`] others. A hub demoted by a move takes none.
+//! streams from elsewhere may be proving themselves at once, a quarter of them
+//! from one address, and as many again from this machine. They are counted as
+//! every connection not known yet is ([`crate::knocks`]): with no slot free,
+//! one that has had its [`crate::knocks::GRACE`] gives its own to the newcomer
+//! and loses its socket, however far it got; while none has, the newcomer is
+//! turned away before the upgrade (503). A stream is as soon put out when its
+//! place among all the screens not signed in is given away. One refused is
+//! waited for a moment as it leaves, so it hears why, with at most
+//! [`crate::relay::LEAVING_LIMIT`] others. A hub demoted by a move takes none.
 
-use std::sync::Arc;
+use std::net::IpAddr;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use pill_link_client::{accept_direct, DirectOptions, HubIdentity};
@@ -29,15 +36,39 @@ use pill_sync::DirectLine;
 use tokio::net::TcpStream;
 use tokio::sync::{watch, Semaphore};
 
+use crate::knocks::{Knocks, Place, Room, Turn};
 use crate::relay::{handshake_then_bridge, Bridging, Counts, Limits, LEAVING_LIMIT};
 
 /// The path a screen opens a direct end-to-end stream on, exactly.
 pub const PATH: &str = "/e2e";
 
+/// The slots of `limit` streams: one address elsewhere has a quarter of them
+/// at most (one at least), and this machine, where a proxy is every screen
+/// behind it, has as many of its own.
+fn room(limit: usize) -> Room {
+    let limit = limit.max(1);
+    Room { each: limit.div_ceil(4), elsewhere: limit, here: limit }
+}
+
+/// What the feed lets go of once it knows a stream's screen: its place among
+/// all those not signed in. Its slot here is kept until the feed welcomes it,
+/// but no longer given to another. The feed asks before it welcomes, so a slot
+/// already gone is a stream that ended, or was put out: it is not let in.
+struct Proving {
+    place: Place,
+    slot: Weak<Place>,
+}
+
+impl pill_sync::Held for Proving {
+    fn let_in(self: Box<Self>) -> bool {
+        self.slot.upgrade().is_some_and(|slot| slot.stays()) && self.place.let_in()
+    }
+}
+
 /// The hub's end of direct end-to-end streams.
 pub struct Direct {
     identity: Arc<HubIdentity>,
-    slots: Arc<Semaphore>,
+    slots: Knocks,
     /// Places for refused screens waited for as they leave.
     leaving: Arc<Semaphore>,
     unauth: Duration,
@@ -51,7 +82,7 @@ impl Direct {
     /// relay's streams have them. `demoted` turning true stops it taking
     /// streams.
     pub fn new(identity: Arc<HubIdentity>, unauth: Duration, unauth_limit: usize, demoted: watch::Receiver<bool>) -> Arc<Direct> {
-        Arc::new(Direct { identity, slots: Arc::new(Semaphore::new(unauth_limit.max(1))), leaving: Arc::new(Semaphore::new(LEAVING_LIMIT)), unauth, limits: Limits::default(), counts: Arc::new(Counts::default()), demoted })
+        Arc::new(Direct { identity, slots: Knocks::new("screens proving themselves on /e2e", room(unauth_limit)), leaving: Arc::new(Semaphore::new(LEAVING_LIMIT)), unauth, limits: Limits::default(), counts: Arc::new(Counts::default()), demoted })
     }
 
     /// The hub's Ed25519 key, as a welcome names it (43 characters of
@@ -61,13 +92,15 @@ impl Direct {
     }
 
     /// Takes one connection whose head (still unread) asked to upgrade to
-    /// [`PATH`]: the handshake, then the feed, through `serve`.
-    pub async fn serve(self: Arc<Self>, mut stream: TcpStream, serve: impl FnOnce(DirectLine)) {
+    /// [`PATH`] from `peer`: the handshake, then the feed, through `serve`,
+    /// which is given what the feed holds until it knows the screen. `place`
+    /// is its place among the screens not signed in yet, kept for `turn`.
+    pub async fn serve(self: Arc<Self>, mut stream: TcpStream, peer: IpAddr, (place, mut turn): (Place, Turn), serve: impl FnOnce(DirectLine, Box<dyn pill_sync::Held>)) {
         if *self.demoted.borrow() {
             let _ = crate::front::take_head(&mut stream).await;
             return crate::front::respond(&mut stream, 404, "text/plain", &[], b"", false).await;
         }
-        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+        let Some((slot, mut slot_turn)) = self.slots.enter(peer) else {
             let _ = crate::front::take_head(&mut stream).await;
             return crate::front::respond(&mut stream, 503, "text/plain", &[("retry-after", "1")], b"too many screens connecting: try again shortly", false).await;
         };
@@ -79,7 +112,172 @@ impl Direct {
         // close rather than `accept_direct`'s 4008.
         let deadline = crate::relay::deadline_after(self.unauth);
         let options = DirectOptions { handshake_timeout: self.unauth, max_message: self.limits.before };
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone(), leaving: Some(self.leaving.clone()) };
-        handshake_then_bridge(accept_direct(stream, &self.identity, options), serve, bridging).await;
+        let slot = Arc::new(slot);
+        let held = Box::new(Proving { place, slot: Arc::downgrade(&slot) });
+        let over = Box::pin(async move {
+            tokio::select! {
+                () = turn.is_over() => {}
+                () = slot_turn.is_over() => {}
+            }
+        });
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over, counts: self.counts.clone(), leaving: Some(self.leaving.clone()) };
+        handshake_then_bridge(accept_direct(stream, &self.identity, options), move |line| serve(line, held), bridging).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use pill_link_client::{connect_device_url, DeviceOptions, SecureStream};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::knocks::{GRACE, SCREENS};
+    use crate::relay::{UNAUTH_TUNNEL_LIMIT, UNAUTH_TUNNEL_TIMEOUT};
+
+    /// Long enough for anything that is due at once, and well short of what a
+    /// stream has to prove itself or a close to be taken.
+    const SOON: Duration = Duration::from_secs(2);
+    const UPGRADE: &[u8] = b"GET /e2e HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+
+    type Served = (DirectLine, Box<dyn pill_sync::Held>);
+
+    /// The direct streams of a hub, each taken as if from an address the test
+    /// names.
+    struct Taking {
+        direct: Arc<Direct>,
+        screens: Knocks,
+        listener: TcpListener,
+        url: String,
+        serve: mpsc::UnboundedSender<Served>,
+        served: mpsc::UnboundedReceiver<Served>,
+    }
+
+    impl Taking {
+        async fn new(limit: usize, screens: Room) -> Taking {
+            let (_, demoted) = watch::channel(false);
+            let direct = Direct::new(Arc::new(HubIdentity::generate()), UNAUTH_TUNNEL_TIMEOUT, limit, demoted);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}{PATH}", listener.local_addr().unwrap());
+            let (serve, served) = mpsc::unbounded_channel();
+            Taking { direct, screens: Knocks::new("tests", screens), listener, url, serve, served }
+        }
+
+        /// Takes the connection being dialed as one from `from`.
+        async fn take(&self, from: IpAddr) {
+            let (stream, _) = self.listener.accept().await.unwrap();
+            let knock = self.screens.enter(from).expect("a place among the screens");
+            let serve = self.serve.clone();
+            tokio::spawn(self.direct.clone().serve(stream, from, knock, move |line, held| drop(serve.send((line, held)))));
+        }
+
+        /// A connection that asks to upgrade and says nothing after, and what
+        /// it was answered.
+        async fn silent(&self, from: IpAddr) -> (TcpStream, String) {
+            let dial = async {
+                let mut stream = TcpStream::connect(self.listener.local_addr().unwrap()).await.unwrap();
+                stream.write_all(UPGRADE).await.unwrap();
+                stream
+            };
+            let (mut stream, ()) = tokio::join!(dial, self.take(from));
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(tokio::time::timeout(SOON, stream.read_u8()).await.expect("answered").unwrap());
+            }
+            let status = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_owned();
+            (stream, status)
+        }
+
+        /// A screen that knows the hub's key and finishes the handshake.
+        async fn screen(&self, from: IpAddr) -> Result<SecureStream, String> {
+            let key = self.direct.identity.hub_key();
+            let (screen, ()) = tokio::join!(connect_device_url(&self.url, &key, DeviceOptions { handshake_timeout: SOON, ..DeviceOptions::default() }), self.take(from));
+            screen.map_err(|err| err.to_string())
+        }
+
+        /// One that says its first frame too, which the feed has yet to check.
+        async fn said(&mut self, from: IpAddr) -> (SecureStream, Served) {
+            let mut screen = self.screen(from).await.unwrap();
+            screen.send(b"hello").await.unwrap();
+            let mut served = tokio::time::timeout(SOON, self.served.recv()).await.expect("the feed has it").unwrap();
+            assert_eq!(served.0.recv().await.as_deref(), Some(&b"hello"[..]));
+            (screen, served)
+        }
+    }
+
+    fn from(n: u8) -> IpAddr {
+        Ipv4Addr::new(192, 0, 2, n).into()
+    }
+
+    async fn is_cut(stream: &mut TcpStream) -> bool {
+        tokio::time::timeout(SOON, stream.read_to_end(&mut Vec::new())).await.is_ok()
+    }
+
+    async fn is_over(screen: &mut SecureStream) -> bool {
+        matches!(tokio::time::timeout(SOON, screen.recv()).await, Ok(Ok(None) | Err(_)))
+    }
+
+    /// Streams that say nothing, as many as one address may have, keep nobody
+    /// at another out, nor a proxy on this machine.
+    #[tokio::test]
+    async fn one_address_never_has_every_slot() {
+        let hub = Taking::new(UNAUTH_TUNNEL_LIMIT, SCREENS).await;
+        let mut silent = Vec::new();
+        for n in 0..UNAUTH_TUNNEL_LIMIT {
+            let (stream, status) = hub.silent(from(1)).await;
+            assert_eq!(status, if n < UNAUTH_TUNNEL_LIMIT / 4 { "101" } else { "503" }, "its stream {n}");
+            silent.push(stream);
+        }
+        hub.screen(from(2)).await.expect("another address has room at once");
+        hub.screen(Ipv4Addr::LOCALHOST.into()).await.expect("and so has this machine");
+    }
+
+    /// Every slot taken, from as many addresses as it takes: past their grace
+    /// they give way to a newcomer, at whatever stage they went quiet, and lose
+    /// their sockets at once. One the feed knows stays, and is still counted.
+    #[tokio::test]
+    async fn with_no_slot_free_the_stale_give_way_at_every_stage_but_never_one_known() {
+        let mut hub = Taking::new(4, SCREENS).await;
+        let (mut known, (mut known_line, held)) = hub.said(from(1)).await;
+        assert!(held.let_in());
+        let (mut upgraded, status) = hub.silent(from(2)).await;
+        assert_eq!(status, "101");
+        let mut shaken = hub.screen(from(3)).await.unwrap();
+        let (mut said, (mut line, held)) = hub.said(from(4)).await;
+        assert_eq!(hub.silent(from(5)).await.1, "503", "each has its grace");
+
+        tokio::time::sleep(GRACE).await;
+        let first = hub.screen(from(5)).await.expect("the oldest gives way");
+        assert!(is_cut(&mut upgraded).await, "one that never said hello");
+        let second = hub.screen(from(6)).await.expect("and the next");
+        assert!(is_over(&mut shaken).await, "one that never sent its first frame");
+        let third = hub.screen(from(7)).await.expect("and the next");
+        assert!(is_over(&mut said).await, "one the feed had not checked yet");
+        assert!(tokio::time::timeout(SOON, line.recv()).await.expect("the feed's line ends too").is_none());
+        assert!(!held.let_in(), "put out, it is not let in");
+
+        assert_eq!(hub.silent(from(8)).await.1, "503", "the one known is still counted");
+        known_line.send(&b"well"[..]).await.unwrap();
+        assert_eq!(tokio::time::timeout(SOON, known.recv()).await.unwrap().unwrap().as_deref(), Some(&b"well"[..]), "and goes on");
+        drop((first, second, third));
+    }
+
+    /// A stream whose place among the screens not signed in is given to another
+    /// ends then, at whatever stage, though there are slots to spare.
+    #[tokio::test]
+    async fn a_stream_put_out_among_the_screens_loses_its_socket_at_every_stage() {
+        let mut hub = Taking::new(UNAUTH_TUNNEL_LIMIT, Room { each: 3, elsewhere: 3, here: 3 }).await;
+        let (mut upgraded, _) = hub.silent(from(1)).await;
+        let mut shaken = hub.screen(from(1)).await.unwrap();
+        let (mut said, (_line, held)) = hub.said(from(1)).await;
+        tokio::time::sleep(GRACE).await;
+        let _taken: Vec<_> = (0..3).map(|_| hub.screens.enter(from(2)).expect("the oldest gives way")).collect();
+        assert!(is_cut(&mut upgraded).await, "one that never said hello");
+        assert!(is_over(&mut shaken).await, "one that never sent its first frame");
+        assert!(is_over(&mut said).await, "one the feed had not checked yet");
+        assert!(!held.let_in());
     }
 }

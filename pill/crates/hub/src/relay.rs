@@ -41,7 +41,9 @@
 //!   file streamed to whoever holds the link, once (or as many times as
 //!   it allows), never end to end encrypted either.
 
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -634,7 +636,7 @@ impl Relay {
     /// `deadline`, set as it was taken, bounds the handshake and the first
     /// frame together.
     async fn tunnel(self: Arc<Self>, pending: PendingStream, clients: Arc<Clients>, slot: OwnedSemaphorePermit, deadline: tokio::time::Instant) {
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone(), leaving: None };
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: self.counts.clone(), leaving: None };
         handshake_then_bridge(pending.handshake(), |line| clients.serve_channel(line, None), bridging).await;
     }
 }
@@ -774,6 +776,10 @@ fn rand_u16() -> u16 {
     u16::from_le_bytes(bytes)
 }
 
+/// When a screen still proving itself is put out for another
+/// ([`Bridging::over`]).
+pub(crate) type Over = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// What a bridge is given beside its stream and the feed.
 pub(crate) struct Bridging {
     /// When the screen must have sent its first frame by: the same
@@ -781,9 +787,12 @@ pub(crate) struct Bridging {
     /// [`UNAUTH_TUNNEL_TIMEOUT`] (or the hub's own bound).
     pub deadline: tokio::time::Instant,
     pub limits: Limits,
-    /// A slot for a screen proving itself: given back once the feed
-    /// welcomes it (or the bridge ends).
-    pub slot: Option<OwnedSemaphorePermit>,
+    /// A slot for a screen proving itself: given back, by dropping it, once
+    /// the feed welcomes it (or the bridge ends).
+    pub slot: Option<Box<dyn Send>>,
+    /// Ends once the screen's time is up before that: what it held was given
+    /// to another, and its socket goes at once. Never, for one that is known.
+    pub over: Over,
     pub counts: Arc<Counts>,
     /// For a stream with a socket of its own, which is waited for as it
     /// leaves: the places for screens never welcomed ([`LEAVING_LIMIT`]).
@@ -835,13 +844,19 @@ fn close_reason(code: u16, reason: &str) -> String {
 
 /// Waits for `handshake` until `bridging.deadline`, then [`bridge`]s the
 /// stream it gives, whose first frame must come by that same deadline. A
-/// handshake that fails or is not done in time ends here, and the slot in
-/// `bridging` is given back with it.
-pub(crate) async fn handshake_then_bridge<H>(handshake: H, serve: impl FnOnce(DirectLine), bridging: Bridging)
+/// handshake that fails, is not done in time or is put out
+/// (`bridging.over`) ends here, and the slot in `bridging` is given back with
+/// it.
+pub(crate) async fn handshake_then_bridge<H>(handshake: H, serve: impl FnOnce(DirectLine), mut bridging: Bridging)
 where
-    H: std::future::Future<Output = Result<SecureStream, pill_link_client::ClientError>>,
+    H: Future<Output = Result<SecureStream, pill_link_client::ClientError>>,
 {
-    let Ok(Ok(stream)) = tokio::time::timeout_at(bridging.deadline, handshake).await else { return };
+    let stream = tokio::select! {
+        biased;
+        () = &mut bridging.over => return,
+        done = tokio::time::timeout_at(bridging.deadline, handshake) => done,
+    };
+    let Ok(Ok(stream)) = stream else { return };
     bridge(stream, serve, bridging).await;
 }
 
@@ -872,15 +887,26 @@ where
 /// with one of the few places there are for that. A screen that has not taken
 /// the close 5 s after it was sent loses its socket then, welcomed or not.
 ///
+/// One put out for another before the feed knows it ([`Bridging::over`]) is
+/// told nothing: its line ends, and its socket goes at once.
+///
 /// A screen never welcomed has no socket left once this ends, however it
 /// ends: its slot, or its place as it leaves, counts the socket until then,
 /// and with neither it is dropped at once.
 pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
-    let Bridging { deadline, limits, mut slot, counts, leaving } = bridging;
+    let Bridging { deadline, limits, mut slot, mut over, counts, leaving } = bridging;
     let (mut to_screen, mut from_screen) = stream.split();
     from_screen.set_max_message(limits.before);
     // A frame already waiting is not taken past the deadline either.
-    let first = if tokio::time::Instant::now() >= deadline { None } else { tokio::time::timeout_at(deadline, from_screen.recv()).await.ok() };
+    let first = if tokio::time::Instant::now() >= deadline {
+        None
+    } else {
+        tokio::select! {
+            biased;
+            () = &mut over => return from_screen.let_go().await,
+            first = tokio::time::timeout_at(deadline, from_screen.recv()) => first.ok(),
+        }
+    };
     let first = match first {
         Some(Ok(Some(first))) => first,
         Some(_) => return from_screen.let_go().await,
@@ -991,6 +1017,7 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
         _ = up => None,
         leaves = down => leaves,
         _ = overdue => None,
+        () = over => None,
     };
     // The line ends here, for the feed too; only the screen may be left.
     drop((line_open, to_feed, from_feed));
@@ -1006,7 +1033,6 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine),
 
 #[cfg(test)]
 mod tests {
-    use std::pin::Pin;
     use std::task::{Context, Poll};
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1169,7 +1195,7 @@ mod tests {
     /// A bridging of a direct stream, with one of `slots` taken, due by
     /// `deadline`.
     fn bridging(deadline: tokio::time::Instant, slots: &Arc<Semaphore>) -> Bridging {
-        Bridging { deadline, limits: Limits::default(), slot: Some(slots.clone().try_acquire_owned().unwrap()), counts: Arc::new(Counts::default()), leaving: Some(Arc::new(Semaphore::new(LEAVING_LIMIT))) }
+        Bridging { deadline, limits: Limits::default(), slot: Some(Box::new(slots.clone().try_acquire_owned().unwrap())), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: Some(Arc::new(Semaphore::new(LEAVING_LIMIT))) }
     }
 
     /// A local address a device can open one direct stream to.
@@ -1779,7 +1805,7 @@ mod tests {
         let mut refused = Vec::new();
         for _ in 0..SLOTS {
             let slot = soon(slots.clone().acquire_owned()).await.unwrap();
-            let bridging = Bridging { deadline: deadline_after(Duration::from_secs(20)), limits: Limits::default(), slot: Some(slot), counts: Arc::new(Counts::default()), leaving: Some(leaving.clone()) };
+            let bridging = Bridging { deadline: deadline_after(Duration::from_secs(20)), limits: Limits::default(), slot: Some(Box::new(slot)), over: Box::pin(std::future::pending()), counts: Arc::new(Counts::default()), leaving: Some(leaving.clone()) };
             let (hub, mut wire) = Counted::new(&open);
             let key = identity.clone();
             let handled = tokio::spawn(async move { handshake_then_bridge(accept_direct(hub, &key, DirectOptions::default()), drop, bridging).await });

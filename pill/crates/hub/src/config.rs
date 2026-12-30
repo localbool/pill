@@ -315,7 +315,8 @@ pub struct Config {
     pub relay_unauth_ms: Option<u64>,
     /// How many screens may be proving themselves through the relay at
     /// once (`PILL_HUB_RELAY_UNAUTH_LIMIT`); more are turned away at once.
-    /// Left out: 32.
+    /// Straight to the hub as many again, a quarter of them from one address,
+    /// and as many from this machine ([`crate::e2e`]). Left out: 32.
     pub relay_unauth_limit: Option<u64>,
     /// The address a node on another machine dials (`PILL_HUB_NODES_URL`),
     /// as a join command names it. Left out: the tailnet's host and the
