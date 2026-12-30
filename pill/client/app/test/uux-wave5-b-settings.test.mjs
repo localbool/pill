@@ -247,7 +247,12 @@ test("a harness's own switch for each model: gated on the hub's record of settin
   const byKey = { models: { "gpt-6": { enabled: true, tier_kinds: ["api"] } } };
   assert.deepEqual(["muse", "pi"].map((h) => F.sourceModelOn({ mode: "pill_router" }, "gpt-6", byKey, h)), [false, true]);
   // Muse Code's are picked in the Add models sheet on pill-router too, and those off by default are listed to turn on.
-  assert.match(H, /const picks = \(\) => picksModels\(\) && \(\(props\.auth\.mode === "api" && !!props\.auth\.provider\) \|\| \(props\.auth\.mode === "pill_router" && harnessId\(props\.harness\) === "muse"\)\) && runnable\(/);
+  assert.match(H, /const picks = \(\) => picksModels\(\) && \(\(props\.auth\.mode === "api" && !!props\.auth\.provider\) \|\| \(onRouter\(\) && routedTo\(props\.harness, props\.d\.pillRouter\(\)\)\.length > 0\)\) && runnable\(/);
+  assert.match(H, /const onRouter = \(\) => props\.auth\.mode === "pill_router" && harnessId\(props\.harness\) === "muse";/);
+  // Each says how it is paid for, the switch described by it, only where the listed ones differ.
+  assert.match(H, /return new Set\(\[\.\.\.by\.values\(\)\]\.flat\(\)\)\.size > 1 \? by : new Map/);
+  assert.match(H, /<span id=\{kinds\}>\s*<EntryMeta e=\{\{ origins: origins\(\), caps: \[\], context: "", available: true \}\} \/>\s*<\/span>\s*<\/Show>\s*<SwitchSays /);
+  assert.match(H, /describedBy=\{\[origins\(\)\.length \? kinds : "", switches\.why\(str\(m\(\)\.name\)\) \? said : ""\]/);
   assert.match(H, /\|\| offByDefault\(m, props\.harness, props\.d\.accounts\(\), props\.auth, props\.d\.pillRouter\(\)\) \|\|/);
   assert.equal(F.sourceModelOn({ mode: "account", account: { catalog: { models: { "opus-5": { enabled: false } } } } }, "opus-5", null, "pi"), false);
   assert.equal(F.sourceModelOn({ mode: "account", account: {} }, "sonnet-5", null, "pi"), true);

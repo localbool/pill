@@ -8152,6 +8152,10 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
         // One that waited for a cloud sandbox's room may run elsewhere now.
         | E::SandboxProviderRemoved
         | E::HubNodeSet => ctx.room = true,
+        // A model pill-router serves again, or routes otherwise (a
+        // subscription back behind it): a turn held as its harness could
+        // not run it may start. A look like the last makes no room.
+        E::PillRouterSynced if ["available_again", "routing_changed"].iter().any(|key| event.detail[*key].as_array().is_some_and(|models| !models.is_empty())) => ctx.room = true,
         _ => {}
     }
     claim_over(ctx, event)

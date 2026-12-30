@@ -1221,14 +1221,18 @@ fn sign_in_model_default(account: &Account, model: &str) -> bool {
 
 /// Whether pill-router's model `m` is on for `harness` until the harness
 /// says otherwise ([`Routing::harness_models`]): the member's switch of it
-/// there ([`PillRouterModel::enabled`]) and, for Muse Code, a subscription
-/// behind it ([`PillRouterModel::subscription_backed`]), so one served by
-/// API key alone is billed only once it is turned on. A pill-router that
-/// says no model's tiers (one from before `tier_kinds`) leaves the switch
-/// to decide. `pr` is all of pill-router, never some of its models: whether
-/// it says any tier is read across them.
+/// there ([`PillRouterModel::enabled`]) and, for Muse Code, either a
+/// subscription among the tiers pill-router says it has
+/// ([`PillRouterModel::subscription_backed`]) or Meta's own family, which
+/// Muse Code runs wherever it is served. Any other (another maker's, or of
+/// no maker's family: GLM) served by API key alone waits to be turned on. This goes by the tiers said, never by which
+/// of them a request ends up on: a model with both may still be served, and
+/// billed, by the key. A pill-router that says no model's tiers (one from
+/// before `tier_kinds`) leaves the switch to decide. `pr` is all of
+/// pill-router, never some of its models: whether it says any tier is read
+/// across them.
 pub fn pill_router_model_default_for(pr: &PillRouter, harness: &str, m: &PillRouterModel) -> bool {
-    m.enabled && (harness_id(harness) != "muse" || m.subscription_backed() || pr.models.values().all(|x| x.tier_kinds.is_empty()))
+    m.enabled && (harness_id(harness) != "muse" || m.subscription_backed() || crate::catalog::model_family(&m.id) == Some("muse") || pr.models.values().all(|x| x.tier_kinds.is_empty()))
 }
 
 /// Whether `model` is on for `harness` on `source`: the harness's own word
@@ -3517,9 +3521,10 @@ mod tests {
     }
 
     /// What pill-router serves Muse Code on an API key alone is off for it
-    /// until it is turned on; on a subscription, on. Every other harness goes
-    /// by the member's switch, and so does Muse Code on a pill-router that
-    /// says no model's tiers.
+    /// until it is turned on; on a subscription, on, and so is Meta's own
+    /// however it is served. Every other harness goes by the member's
+    /// switch, and so does Muse Code on a pill-router that says no model's
+    /// tiers.
     #[test]
     fn muse_code_has_pill_routers_subscription_models_on_and_its_api_ones_off() {
         use PillRouterWire::*;
@@ -3549,6 +3554,15 @@ mod tests {
         assert_eq!(on(&pr, "muse", &routing), ["gpt-api", "gpt-both"]);
         assert!(model_runs_in_on(&bare_row("gpt-api"), "muse", &routing, &[], Some(&pr)));
         routing.harness_models.clear();
+        // Meta's own on an API key alone: on beside another maker's that is
+        // off, until Muse Code or the member turns it off.
+        let mut metas = router_of(vec![tiered("muse-spark-1.3", &wires, &named, &["api"]), tiered("gpt-6-mini", &wires, &named, &["api"]), tiered("glm-5.3", &wires, &named, &["api"]), tiered("gpt-6-sol", &wires, &named, &["subscription"])]);
+        assert_eq!(on(&metas, "muse", &routing), ["gpt-6-sol", "muse-spark-1.3"]);
+        routing.harness_models.insert("muse".into(), BTreeMap::from([(SOURCE_PILL_ROUTER.to_owned(), BTreeMap::from([("muse-spark-1.3".to_owned(), false)]))]));
+        assert_eq!(on(&metas, "muse", &routing), ["gpt-6-sol"]);
+        routing.harness_models.clear();
+        metas.models.get_mut("muse-spark-1.3").unwrap().enabled = false;
+        assert_eq!(on(&metas, "muse", &routing), ["gpt-6-sol"]);
         // The member's switch off there: off for all.
         pr.models.get_mut("gpt-sub").unwrap().enabled = false;
         assert_eq!(on(&pr, "muse", &routing), ["gpt-both"]);

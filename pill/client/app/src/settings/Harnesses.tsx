@@ -37,7 +37,7 @@ import { SetupWait } from "../kit/States";
 import { Code } from "../kit/Code";
 import { Row as LRow, Sec } from "../kit/Row";
 import { Toggle } from "../kit/Field";
-import { couldRun, hiddenFromHarness, nativeBound, offByDefault, pillRouterModelDefaultFor, sourceKey } from "../thread/modelHarnesses";
+import { couldRun, hiddenFromHarness, nativeBound, offByDefault, pillRouterModelDefaultFor, routedModel, sourceKey } from "../thread/modelHarnesses";
 import { PillRouterConnectPage, PillRouterHarnessPanel, PillRouterPage, usePillRouter } from "./PillRouter";
 import { BankedRows } from "./Resets";
 import { Confirm } from "./Overlay";
@@ -57,6 +57,9 @@ import { connectProvider } from "./connectProvider";
 import { customWhere } from "./addProvider";
 import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { VirtualRows, createFind } from "./virtualList";
+import { EntryMeta } from "./EntryMeta";
+import { originsOf, routedTo } from "./addModels";
+import type { Origin } from "./addModels";
 import type { Added } from "./addProvider";
 import { routingRead, sourcesOn } from "./sourcesOn";
 import "../i18n/catalogs/en/fleet";
@@ -1455,9 +1458,22 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
   // On an API provider a model goes by the name the provider's own list gives it, as in the Add models sheet.
   const labels = createMemo(() => (props.auth.mode === "api" && props.auth.provider ? modelLabels(catalogOf(props.auth.provider).models) : new Map<string, string>()));
   const labelOf = (m: Row) => labels().get(str(m.name)) || str(m.label) || str(m.name);
-  // Its models are picked from what the provider lists, or pill-router names Muse Code for: the way back to that sheet,
-  // whatever is on.
-  const picks = () => picksModels() && ((props.auth.mode === "api" && !!props.auth.provider) || (props.auth.mode === "pill_router" && harnessId(props.harness) === "muse")) && runnable(props.auth, props.d.pillRouter());
+  // Muse Code on pill-router: what it is named for, some of it off until it is turned on.
+  const onRouter = () => props.auth.mode === "pill_router" && harnessId(props.harness) === "muse";
+  // Its models are picked from what the provider lists, or pill-router names Muse Code for (none: nothing to add): the
+  // way back to that sheet, whatever is on.
+  const picks = () => picksModels() && ((props.auth.mode === "api" && !!props.auth.provider) || (onRouter() && routedTo(props.harness, props.d.pillRouter()).length > 0)) && runnable(props.auth, props.d.pillRouter());
+  // How each is paid for, which is what has one on or off by default for Muse Code on pill-router: said only where they
+  // differ, as the sheet does.
+  const paid = createMemo(() => {
+    const by = new Map<string, Origin[]>();
+    if (!onRouter()) return by;
+    for (const m of listed()) {
+      const routed = routedModel(props.d.pillRouter(), str(m.name));
+      if (routed) by.set(str(m.name), originsOf(routed));
+    }
+    return new Set([...by.values()].flat()).size > 1 ? by : new Map<string, Origin[]>();
+  });
   /** Each model on or off by the hub's word, whatever is pressed since. */
   const enabled = createMemo(() => new Map(listed().map((m) => [str(m.name), harnessModelOn(words()[str(m.name)], sourceModelOn(props.auth, str(m.name), props.d.pillRouter(), props.harness))] as const)));
   const on = (m: Row) => switches.on(str(m.name), enabled().get(str(m.name)) ?? false);
@@ -1504,13 +1520,24 @@ function HarnessModels(props: { harness: string; auth: Auth; d: ReturnType<typeo
             <VirtualRows each={shown()} by={(m) => str(m.name)}>
               {(m) => {
                 const said = uid("hms");
+                const kinds = uid("hmp");
+                const origins = () => paid().get(str(m().name)) ?? [];
                 return (
                   <li data-model={str(m().name)}>
                     <Toggle
                       label={labelOf(m())}
                       hint={labelOf(m()) !== str(m().name) ? str(m().name) : undefined}
-                      note={<SwitchSays of={switches} model={str(m().name)} id={said} />}
-                      describedBy={switches.why(str(m().name)) ? said : undefined}
+                      note={
+                        <>
+                          <Show when={origins().length}>
+                            <span id={kinds}>
+                              <EntryMeta e={{ origins: origins(), caps: [], context: "", available: true }} />
+                            </span>
+                          </Show>
+                          <SwitchSays of={switches} model={str(m().name)} id={said} />
+                        </>
+                      }
+                      describedBy={[origins().length ? kinds : "", switches.why(str(m().name)) ? said : ""].filter(Boolean).join(" ") || undefined}
                       checked={on(m())}
                       onChange={(v) => set(m(), v)}
                     />

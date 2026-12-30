@@ -944,6 +944,12 @@ test("Muse Code on pill-router runs what it is named for, whatever maker's: subs
   const waits = (h, pr = PR) => rows.filter((r) => M.offByDefault(r, h, [], authOf(h), pr)).map((r) => r.name);
   assert.deepEqual(waits("muse"), ["gpt-api"]);
   assert.deepEqual([waits("codex"), waits("opencode"), waits("muse", old), waits("muse", { ...PR, enabled: false })], [[], [], [], []]);
+  // Meta's own on an API key alone is on; another maker's, or one of no maker's family, waits.
+  const mixed = [{ id: "muse-spark-1.3", wires, harnesses: mine, tier_kinds: ["api"] }, { id: "gpt-6-mini", wires, harnesses: mine, tier_kinds: ["api"] }, { id: "glm-5.3", wires, harnesses: mine, tier_kinds: ["api"] }, list[0]];
+  assert.deepEqual(mixed.filter((m) => M.pillRouterModelDefaultFor(router(mixed), "muse", m)).map((m) => m.id), ["muse-spark-1.3", "gpt-sub"]);
+  assert.deepEqual(mixed.filter((m) => M.offByDefault(routedRow(m.id), "muse", [], authOf("muse"), router(mixed))).map((m) => m.id), ["gpt-6-mini", "glm-5.3"]);
+  // A row named with space around it is still the one pill-router routes.
+  assert.ok(M.offByDefault(routedRow(" gpt-api "), "muse", [], authOf("muse"), PR));
   // On its own account, none of them, pill-router connected or not.
   const own = discoveredSignIn("Muse", "muse", ["muse-spark-1.3"]);
   const onOwn = { muse: { mode: "account" } };

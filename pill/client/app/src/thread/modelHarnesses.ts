@@ -62,7 +62,7 @@ export const servedOn = (model: Row, accounts: readonly Row[]) => accounts.some(
 const authAccount = (auth: Auth): Row | null => (auth.mode === "account" ? auth.account : auth.mode === "api" ? auth.provider : null);
 
 /** One model pill-router routes, as the workspace row keeps it (`pill_router.models`, by canonical id). */
-function routedModel(pillRouter: Row | null, model: string): Row | null {
+export function routedModel(pillRouter: Row | null, model: string): Row | null {
   const m = ((pillRouter?.models ?? {}) as Record<string, Row>)[model.trim()];
   return m && typeof m === "object" ? m : null;
 }
@@ -130,12 +130,13 @@ export function pillRouterServes(pillRouter: Row | null, model: string, harness:
 
 /**
  * Whether pill-router's model is on for a harness until the harness says otherwise (the hub's
- * `pill_router_model_default_for`): the member's switch of it there and, for Muse Code, a subscription behind it, so one
- * served by API key alone waits to be turned on. A pill-router that says no model's tiers leaves the switch to decide.
+ * `pill_router_model_default_for`): the member's switch of it there and, for Muse Code, a subscription among its tiers
+ * or Meta's own family, so any other served by API key alone waits to be turned on. A pill-router that says no model's
+ * tiers leaves the switch to decide.
  */
 export function pillRouterModelDefaultFor(pillRouter: Row | null, harness: string, m: Row): boolean {
   if (m.enabled === false) return false;
-  if (harnessId(harness) !== "muse" || tierKinds(m).includes("subscription")) return true;
+  if (harnessId(harness) !== "muse" || tierKinds(m).includes("subscription") || modelFamily(str(m.id)) === "muse") return true;
   return Object.values((pillRouter?.models ?? {}) as Record<string, Row>).every((x) => !x || typeof x !== "object" || !tierKinds(x).length);
 }
 
@@ -414,7 +415,7 @@ export function offByDefault(model: Row, harness: string, accounts: readonly Row
   const name = str(model.name);
   const m = auth.mode === "pill_router" ? routedModel(pillRouter, name) : null;
   if (!m || m.enabled === false || pillRouterModelDefaultFor(pillRouter, harness, m)) return false;
-  return couldRun(model, [harness], accounts, () => auth, pillRouter, { harness_models: { [harness]: { pill_router: { [name]: true } } } }).length > 0;
+  return couldRun(model, [harness], accounts, () => auth, pillRouter, { harness_models: { [harness]: { pill_router: { [str(m.id) || name.trim()]: true } } } }).length > 0;
 }
 
 /** One source of a harness on several: how it gets in there, and the source as `source` names it on the wire. */

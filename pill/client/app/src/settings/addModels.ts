@@ -52,6 +52,10 @@ export const BATCH_MOST = 500;
 export const PROVIDER_MOST = 200;
 
 const ORIGIN: Readonly<Record<string, Origin>> = { api: "API", subscription: "Subscription" };
+/** How a model pill-router routes is paid for, as its tiers say it. */
+export const originsOf = (m: Row): Origin[] => tierKinds(m).map((k) => ORIGIN[k]!);
+/** What pill-router routes that a harness could have on: all the sheet lists of it, on or off there. */
+export const routedTo = (harness: string, pillRouter: Row | null): Row[] => pillRouterModels(pillRouter).filter((m) => pillRouterRunsIn(harness, m) && speaksWith(harness, m));
 
 function routedCaps(m: Row): Cap[] {
   const takes = ((m.input as Row | undefined)?.modalities as unknown[] | undefined) ?? [];
@@ -98,11 +102,8 @@ export function harnessEntries(i: EntriesInput): AddEntry[] {
     const from = wayWords(auth, i);
     const make = (model: string, on: boolean, rest: Pick<AddEntry, "id" | "label" | "origins" | "caps" | "context" | "available">): AddEntry => ({ key: entryKey(source, model), source, from, model, on: harnessModelOverride(i.routing, i.harness, source, model) ?? on, ...rest });
     if (auth.mode === "pill_router") {
-      const all = pillRouterModels(i.pillRouter);
       return inOrder(
-        all
-          .filter((m) => pillRouterRunsIn(i.harness, m) && speaksWith(i.harness, m))
-          .map((m) => make(str(m.id), pillRouterModelDefaultFor(i.pillRouter, i.harness, m), { label: str(m.id), origins: tierKinds(m).map((k) => ORIGIN[k]!), caps: routedCaps(m), context: contextOf(rows.get(str(m.id))), available: m.available !== false })),
+        routedTo(i.harness, i.pillRouter).map((m) => make(str(m.id), pillRouterModelDefaultFor(i.pillRouter, i.harness, m), { label: str(m.id), origins: originsOf(m), caps: routedCaps(m), context: contextOf(rows.get(str(m.id))), available: m.available !== false })),
       );
     }
     const account = auth.mode === "account" ? auth.account : auth.mode === "api" ? auth.provider : null;
@@ -136,10 +137,10 @@ export function routerApiEntries(pillRouter: Row | null, models: readonly Row[])
   const all = pillRouterModels(pillRouter);
   return inOrder(
     all.flatMap((m) => {
-      const kinds = tierKinds(m);
-      if (!kinds.includes("api")) return [];
+      const origins = originsOf(m);
+      if (!origins.includes("API")) return [];
       const model = str(m.id);
-      return [{ key: entryKey("pill_router", model), source: "pill_router", from: "pill-router", model, label: model, origins: kinds.map((k) => ORIGIN[k]!), caps: routedCaps(m), context: contextOf(rows.get(model)), available: m.available !== false, on: m.enabled !== false }];
+      return [{ key: entryKey("pill_router", model), source: "pill_router", from: "pill-router", model, label: model, origins, caps: routedCaps(m), context: contextOf(rows.get(model)), available: m.available !== false, on: m.enabled !== false }];
     }),
   );
 }

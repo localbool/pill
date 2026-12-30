@@ -141,11 +141,15 @@ pub fn table_of(harness: &Harness) -> HarnessSettings {
 /// name: a harness speaks one format for one model. The workspace's
 /// pill-router, while it is connected and on and a harness that reaches it
 /// through the gateway is put on it (`routing`: the gateway's views of it are
-/// made for those alone), serves each model the member left on in the
-/// format of its first HTTP wire ([`pill_proto::PillRouterModel::format`]);
-/// with none on it, it tells no harness anything.
+/// made for those alone), serves each model the member left on, or one of
+/// those harnesses turned on for itself alone, in the format pill-router's
+/// own rule gives it ([`pill_proto::PillRouterModel::format`]: Messages or
+/// Responses before chat completions, but chat completions where every
+/// upstream behind it speaks nothing else); with none on it, it tells no
+/// harness anything.
 pub fn formats_of(accounts: &[Account], models: &[Model], pill_router: Option<&pill_proto::PillRouter>, routing: &pill_proto::Routing) -> BTreeMap<String, String> {
-    let pill_router = pill_router.filter(|_| !pill_proto::api::pill_router_gateway_harnesses(routing).is_empty());
+    let on_it = pill_proto::api::pill_router_gateway_harnesses(routing);
+    let pill_router = pill_router.filter(|_| !on_it.is_empty());
     let mut spoken: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for account in accounts.iter().filter(|a| !a.serves.own_turns()) {
         let format = pill_proto::request_format(&account.format);
@@ -157,7 +161,8 @@ pub fn formats_of(accounts: &[Account], models: &[Model], pill_router: Option<&p
         }
     }
     if let Some(pr) = pill_router.filter(|pr| pr.enabled) {
-        for model in pr.models.values().filter(|m| m.enabled) {
+        let served = |id: &str| on_it.iter().any(|harness| pill_proto::api::pill_router_serves_for(Some(pr), id, harness, routing));
+        for model in pr.models.values().filter(|m| m.enabled || served(&m.id)) {
             if let Some(format) = model.format() {
                 spoken.entry(model.id.clone()).or_default().insert(format.to_owned());
             }
@@ -797,6 +802,27 @@ mod tests {
             let formats = formats_of(&[], &[], Some(&pr), &routing);
             assert_eq!((formats["glm-5"].as_str(), formats["mixed"].as_str()), ("chat", "messages"), "{harness}");
         }
+    }
+
+    /// A model the member has off on pill-router and a harness has on for
+    /// itself is told its format as any other (its node would send it
+    /// Messages, told none); no harness's word, or off it, is told none.
+    #[test]
+    fn a_model_on_for_one_harness_alone_is_told_its_format() {
+        let chat = serde_json::json!({ "kind": "api", "provider": "api:openai_chat", "dialect": "openai_chat", "source": "static" });
+        let pr: pill_proto::PillRouter = serde_json::from_value(serde_json::json!({ "url": "http://127.0.0.1:8317", "models": { "glm-5": { "id": "glm-5", "enabled": false, "wires": ["openai_responses", "openai_chat"], "tier_kinds": ["api"], "input": { "modalities": ["text"], "tiers": [chat] } } } })).unwrap();
+        assert!(!pr.models["glm-5"].enabled);
+        let mut routing = pill_proto::Routing::default();
+        routing.harnesses.insert("pi".into(), pill_proto::api::HarnessAuth { mode: pill_proto::api::AuthMode::PillRouter, provider: None });
+        let told = |routing: &pill_proto::Routing| formats_of(&[], &[], Some(&pr), routing).get("glm-5").cloned();
+        assert_eq!(told(&routing), None, "off for all");
+        let mut word = |harness: &str, on: bool| {
+            routing.harness_models = BTreeMap::from([(harness.to_owned(), BTreeMap::from([(pill_proto::api::SOURCE_PILL_ROUTER.to_owned(), BTreeMap::from([("glm-5".to_owned(), on)]))]))]);
+            told(&routing)
+        };
+        assert_eq!(word("pi", true).as_deref(), Some("chat"));
+        assert_eq!(word("pi", false), None);
+        assert_eq!(word("opencode", true), None, "a harness not on pill-router");
     }
 
     /// An API provider's harness keeps the format its provider serves a

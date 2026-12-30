@@ -861,6 +861,40 @@ fn muse_code_toggles_its_own_models_on_its_nodes_sign_in_and_the_hubs() {
     assert!(runs(&mut w, "muse-wonder-1.0", "muse"));
 }
 
+/// Muse Code's own sign-in is Meta's alone, a model its catalog lists with
+/// no row of its own as much as one with: what an API provider may give
+/// Muse Code never reaches it there.
+#[test]
+fn muse_code_on_its_own_sign_in_refuses_another_makers_model_with_no_row() {
+    let mut w = World::new();
+    w.harness("muse");
+    w.ok(
+        w.member(),
+        Command::AccountAdd(AccountAdd {
+            name: "Muse".into(),
+            provider: "muse".into(),
+            kind: AccountKind::SignIn,
+            plan: String::new(),
+            format: "responses".into(),
+            address: "https://api.meta.ai".into(),
+            credential: String::new(),
+            key_in: None,
+            models: ["muse-spark-1.3", "gpt-6-sol", "claude-opus-5-5"].iter().map(|m| ((*m).to_owned(), String::new())).collect(),
+            billed_by_use: false,
+            serves: Serves::Any,
+            key: None,
+        }),
+    );
+    for model in ["muse-spark-1.3", "gpt-6-sol", "claude-opus-5-5"] {
+        assert!(w.store.find::<Model>(model).unwrap().is_none(), "{model}: no row");
+    }
+    for model in ["gpt-6-sol", "claude-opus-5-5"] {
+        assert!(invalid(w.refused(w.member(), set_model("muse", Some("account"), model, true))).contains("cannot run"), "{model}");
+    }
+    w.ok(w.member(), set_model("muse", Some("account"), "muse-spark-1.3", false));
+    w.ok(w.member(), set_model("muse", Some("account"), "muse-spark-1.3", true));
+}
+
 fn responses(id: &str, enabled: bool) -> PillRouterModel {
     PillRouterModel { wires: vec![PillRouterWire::OpenaiResponses], ..routed(id, enabled) }
 }

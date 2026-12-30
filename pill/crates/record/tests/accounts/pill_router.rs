@@ -245,14 +245,14 @@ fn synced_models_keep_the_members_choices_and_survive_an_outage() {
 
 /// What a look says changed since the last one that answered, only where it
 /// did: that it says what it serves now (`capabilities_gained`), and the
-/// models it served then and serves now by other harnesses, aliases or wires
-/// (`routing_changed`). Never a list in another order, a look like the last,
+/// models it served then and serves now by other harnesses, aliases, wires or
+/// tiers (`routing_changed`). Never a list in another order, a look like the last,
 /// one that failed, nor what `recovered` or `available_again` says already.
 #[test]
 fn a_look_says_what_pill_router_routes_otherwise_only_as_it_changes() {
     let mut w = World::new();
     w.ok(w.member(), connect(URL, false));
-    let two = |id: &str| PillRouterModel { aliases: vec!["one".into(), "two".into()], wires: vec![PillRouterWire::OpenaiChat, PillRouterWire::OpenaiResponses], harnesses: vec!["codex".into(), "opencode".into()], ..model(id) };
+    let two = |id: &str| PillRouterModel { aliases: vec!["one".into(), "two".into()], wires: vec![PillRouterWire::OpenaiChat, PillRouterWire::OpenaiResponses], harnesses: vec!["codex".into(), "opencode".into()], tier_kinds: vec!["subscription".into(), "api".into()], ..model(id) };
     let mut look = |ok: bool, capabilities: bool, models: Vec<PillRouterModel>| {
         let Command::HubPillRouterSynced(mut said) = synced(ok, &[]) else { unreachable!() };
         said.status.capabilities_endpoint = capabilities;
@@ -277,16 +277,19 @@ fn a_look_says_what_pill_router_routes_otherwise_only_as_it_changes() {
     turned.aliases.reverse();
     turned.wires.reverse();
     turned.harnesses.reverse();
+    turned.tier_kinds.reverse();
     assert_eq!(look(true, true, vec![other(), turned]), (None, None), "in another order");
 
-    // Other harnesses, aliases or wires, each by itself; more or fewer.
-    let changed: [fn(&mut PillRouterModel); 6] = [
+    // Other harnesses, aliases, wires or tiers, each by itself; more or fewer.
+    let changed: [fn(&mut PillRouterModel); 8] = [
         |m| m.harnesses.push("codex-security".into()),
         |m| m.harnesses.truncate(1),
         |m| m.aliases.push("sol".into()),
         |m| m.aliases.clear(),
         |m| m.wires.push(PillRouterWire::Anthropic),
         |m| m.wires.truncate(1),
+        |m| m.tier_kinds.retain(|k| k == "api"),
+        |m| m.tier_kinds.clear(),
     ];
     for (n, change) in changed.into_iter().enumerate() {
         let mut other_now = two("gpt-6-sol");
@@ -1025,6 +1028,47 @@ fn muse_code_on_pill_router_runs_what_it_is_named_for_subscriptions_first() {
         assert!(thread_on(&mut w, model, "muse").is_err(), "{model}: Meta's alone on its own account");
     }
     thread_on(&mut w, "muse-spark-1.3", "muse").expect("its own");
+}
+
+/// Muse Code's turn on a model whose subscription lapses waits, as the model
+/// goes off for it, and starts by itself with the look that has the
+/// subscription back; so it does where the look between them failed or had
+/// the model unavailable. A look like the last starts nothing, nor does one
+/// that still has it on an API key alone.
+#[test]
+fn a_turn_held_as_a_subscription_lapsed_starts_as_it_is_back() {
+    let wires = [PillRouterWire::OpenaiResponses];
+    let sol = |kinds: &[&str]| tiered("gpt-6-sol", &wires, &["codex", "muse"], kinds);
+    let other = || tiered("gpt-6-luna", &wires, &["codex", "muse"], &["subscription"]);
+    let both = || synced_with(vec![sol(&["subscription", "api"]), other()]);
+    let by_key = || synced_with(vec![sol(&["api"]), other()]);
+    let failed = || synced(false, &[]);
+    let away = || synced_with(vec![PillRouterModel { available: false, ..sol(&["api"]) }, other()]);
+    let started = |applied: &Applied| events_of(&applied.events, EventKind::TurnStarted).len();
+    for (between, detail) in [(None, "routing_changed"), (Some(failed()), "available_again"), (Some(away()), "available_again")] {
+        let mut w = World::new();
+        w.harness("muse");
+        w.ok(w.member(), connect(URL, false));
+        w.hub(both()).unwrap();
+        w.ok(w.member(), set_auth("muse", AuthMode::PillRouter, None));
+        let thread: ThreadId = made(&thread_on(&mut w, "gpt-6-sol", "muse").expect("on a subscription: on"));
+        let state = |w: &World| w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().state;
+        // The subscription lapses: on an API key alone, off for Muse Code.
+        let applied = w.hub(by_key()).unwrap();
+        assert_eq!(events_of(&applied.events, EventKind::PillRouterSynced)[0].detail["routing_changed"], serde_json::json!(["gpt-6-sol"]));
+        let wanted = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        assert!(matches!(&wanted.output, Output::Queued { waits_for: Capacity::Model { model }, .. } if model == "gpt-6-sol"), "{:?}", wanted.output);
+        assert_eq!(started(&w.hub(by_key()).unwrap()), 0, "a look like the last");
+        if let Some(look) = between {
+            assert_eq!(started(&w.hub(look).unwrap()), 0);
+        }
+        assert_eq!(state(&w), ThreadState::Queued);
+        // Signed in again: it starts with that look, nothing else done.
+        let back = w.hub(both()).unwrap();
+        let said = &events_of(&back.events, EventKind::PillRouterSynced)[0].detail;
+        assert!(said[detail].as_array().is_some_and(|models| models.contains(&serde_json::json!("gpt-6-sol"))), "{said}");
+        assert_eq!((started(&back), state(&w)), (1, ThreadState::Running), "{detail}");
+    }
 }
 
 /// Whether pill-router says any model's tiers is read across every model it
