@@ -748,6 +748,11 @@ impl Fans {
         self.running.values().any(|fan| fan.listens(routine))
     }
 
+    /// The triggers ([`trigger_key`]) whose seat `routine` listens in.
+    fn listened(&self, routine: &RoutineId) -> Vec<String> {
+        self.seats.iter().filter(|(_, seat)| seat.routines.contains(routine)).map(|(key, _)| trigger_key(key)).collect()
+    }
+
     /// Whether what `routine` kept may still be on its node for another
     /// watcher to go on from.
     fn handed_on(&self, routine: &RoutineId) -> bool {
@@ -1036,11 +1041,23 @@ impl Fans {
 enum TriggerPlaced {
     /// To its machine.
     Sent(Box<Wanted>),
-    /// Nowhere yet: why, the node it waits for, and what it is of.
-    Wait(String, Option<NodeId>, String),
+    /// Nowhere yet: why, the node it waits for, and the triggers
+    /// ([`watch_key`]) whose place is kept for it.
+    Wait(String, Option<NodeId>, Vec<String>),
     /// Nowhere until something changes (its grant, its manifest, its
     /// machine's pairing): why.
     Refused(String),
+}
+
+/// What a live routine's place may do with its integration trigger's profile
+/// now ([`trigger_uses_of`]).
+enum TriggerUse {
+    /// Given it.
+    Given(Box<crate::integrations::RoutineUse>),
+    /// Not given it: its owner's to change.
+    NotGiven,
+    /// Whether it is could not be read: why.
+    Unreadable(String),
 }
 
 /// An integration trigger's fingerprint: the routine's trigger and the run
@@ -2150,15 +2167,18 @@ impl Worker {
                     self.said_broken.remove(&routine.id);
                     continue;
                 }
-                let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).and_then(Option::as_ref), &rows, &connected).await;
+                let placed = self.place_trigger(routine, trigger, uses.get(&routine.id).unwrap_or(&TriggerUse::NotGiven), &rows, &connected).await;
                 match placed {
                     TriggerPlaced::Sent(wanted) => {
                         self.said_waiting.remove(&routine.id);
                         self.said_broken.remove(&routine.id);
                         listening.push(*wanted);
                     }
-                    TriggerPlaced::Wait(why, node, key) => {
-                        held.insert(key);
+                    TriggerPlaced::Wait(why, node, keys) => {
+                        held.extend(keys);
+                        // What was said of it before stands no more: said
+                        // again, should it come back.
+                        self.said_broken.remove(&routine.id);
                         if self.said_waiting.get(&routine.id) != Some(&why) {
                             self.said_waiting.insert(routine.id.clone(), why.clone());
                             waits.push((routine.id.clone(), node, why));
@@ -2166,7 +2186,10 @@ impl Worker {
                     }
                     // Not given, not in the catalog, refused by its manifest:
                     // it waits, said once, and runs again once that changes.
-                    TriggerPlaced::Refused(why) => broken.push((routine.id.clone(), None, format!("its integration trigger does not run: {why}"))),
+                    TriggerPlaced::Refused(why) => {
+                        self.said_waiting.remove(&routine.id);
+                        broken.push((routine.id.clone(), None, format!("its integration trigger does not run: {why}")));
+                    }
                 }
                 continue;
             }
@@ -2304,7 +2327,8 @@ impl Worker {
         true
     }
 
-    /// Has the subscriptions looked at again by `at`.
+    /// Has the subscriptions, and the routines' triggers, looked at again by
+    /// `at`.
     fn look_by(&mut self, at: Millis) {
         self.next_look = Some(self.next_look.map_or(at, |next| next.min(at)));
     }
@@ -3209,7 +3233,7 @@ impl Worker {
     /// What each live integration trigger's place may do with its profile
     /// now, read at once ([`trigger_uses_of`]); none when the record could
     /// not be read (then nothing changes this time).
-    async fn trigger_uses(&self, routines: &[pill_proto::Routine], rows: &Rows) -> Option<HashMap<RoutineId, Option<crate::integrations::RoutineUse>>> {
+    async fn trigger_uses(&self, routines: &[pill_proto::Routine], rows: &Rows) -> Option<HashMap<RoutineId, TriggerUse>> {
         let asked: Vec<(RoutineId, Scope, String, String)> = routines
             .iter()
             .filter(|r| r.state == RoutineState::On && not_live(r, rows).is_none())
@@ -3231,9 +3255,21 @@ impl Worker {
     /// Where a live routine's integration trigger runs now: on the node
     /// that keeps its profile, as the catalog's manifest and its place's
     /// access plan it, while that node is here and runs triggers held in
-    /// its own sandbox.
-    async fn place_trigger(&mut self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: Option<&crate::integrations::RoutineUse>, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
-        let Some(used) = used else { return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()) };
+    /// its own sandbox. Where what it may use could not be read it waits, its
+    /// place in what it listens to kept, and is looked at again soon.
+    async fn place_trigger(&mut self, routine: &pill_proto::Routine, trigger: &IntegrationTriggerWatch, used: &TriggerUse, rows: &Rows, connected: &[(NodeId, NodeNow)]) -> TriggerPlaced {
+        let used = match used {
+            TriggerUse::Given(used) => used,
+            TriggerUse::NotGiven => return TriggerPlaced::Refused(crate::integrations::ROUTINE_NOT_GIVEN.to_owned()),
+            TriggerUse::Unreadable(err) => {
+                self.look_by(self.clock.now() + TELL_AGAIN_MS);
+                let why = format!("what its place may use of {} could not be read: {err}", trigger.integration_id);
+                if self.said_waiting.get(&routine.id) != Some(&why) {
+                    eprintln!("pill-hub: routines: {}'s integration trigger waits: {why}", routine.id);
+                }
+                return TriggerPlaced::Wait(why, None, self.fans.listened(&routine.id));
+            }
+        };
         // The built-ins and the owner's approved plugins: a routine is never
         // set off one in test.
         let known = self.plugins.for_agents();
@@ -3253,10 +3289,10 @@ impl Worker {
         let key = watch_key(&host, &run, used.profile.as_ref());
         match host_state(&host, connected.iter().find(|(id, _)| id == &host).map(|(_, now)| now), paired.map_or("", |n| n.os.as_str()), &run, false, self.tools.is_some()) {
             HostState::Ready => {}
-            HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), key),
+            HostState::Away(why) | HostState::Unable(why) => return TriggerPlaced::Wait(why, Some(host), vec![key]),
         }
         if let Some(why) = self.waits_for_wipe(&host, &run, used.profile.as_ref()).await {
-            return TriggerPlaced::Wait(why.into(), Some(host), key);
+            return TriggerPlaced::Wait(why.into(), Some(host), vec![key]);
         }
         let fingerprint = trigger_fingerprint(trigger, &run);
         let spec = RoutineWatchSpec {
@@ -3747,18 +3783,15 @@ fn sync_digest(watches: &[RoutineWatchSpec]) -> String {
 
 /// What the place of each routine `asked` (its scope, integration and
 /// profile) may do with that profile now. One whose integration's own rows do
-/// not read is given nothing, said in the hub's log: its trigger waits, as one
-/// not given does, and no other routine's does for it. Any other error is the
-/// whole's.
-fn trigger_uses_of(store: &pill_record::SqliteStore, asked: Vec<(RoutineId, Scope, String, String)>, now: Millis) -> Result<HashMap<RoutineId, Option<crate::integrations::RoutineUse>>, pill_record::StoreError> {
+/// not read is told apart from one not given it: its trigger waits, and no
+/// other routine's does for it. Any other error is the whole's.
+fn trigger_uses_of(store: &pill_record::SqliteStore, asked: Vec<(RoutineId, Scope, String, String)>, now: Millis) -> Result<HashMap<RoutineId, TriggerUse>, pill_record::StoreError> {
     let mut out = HashMap::new();
     for (id, scope, integration, profile) in asked {
         let used = match crate::integrations::routine_use(store, &scope, &integration, &profile, None, now) {
-            Ok(used) => used,
-            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => {
-                eprintln!("pill-hub: routines: {id}'s integration trigger does not run, as what the record holds of {integration} could not be read: {err}");
-                None
-            }
+            Ok(Some(used)) => TriggerUse::Given(Box::new(used)),
+            Ok(None) => TriggerUse::NotGiven,
+            Err(err) if crate::mcp_proxy::is_unreadable_row_error(&err) => TriggerUse::Unreadable(err.to_string()),
             Err(err) => return Err(err),
         };
         out.insert(id, used);
@@ -5154,8 +5187,8 @@ mod tests {
     }
 
     /// Each routine's integration trigger is given what its place may use past
-    /// another's whose integration does not read: that one alone is given
-    /// nothing. A gate's call is planned past another integration's connection
+    /// another's whose integration does not read: that one alone is told
+    /// apart as not read, never as not given. A gate's call is planned past another integration's connection
     /// too. A store that does not answer gives none of them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_routines_trigger_and_its_gates_call_are_read_past_another_integrations_rows() {
@@ -5178,9 +5211,13 @@ mod tests {
         let given = async || {
             let uses = worker.trigger_uses(&routines, &rows).await?;
             assert_eq!(uses.len(), 2, "each is answered for");
-            Some(["github", "wacli"].map(|of| uses[&made[of]].as_ref().map(|used| used.profile.as_ref().unwrap().slug.clone())))
+            Some(["github", "wacli"].map(|of| match &uses[&made[of]] {
+                TriggerUse::Given(used) => used.profile.as_ref().unwrap().slug.clone(),
+                TriggerUse::NotGiven => "not given".to_owned(),
+                TriggerUse::Unreadable(_) => "unreadable".to_owned(),
+            }))
         };
-        let work = || Some("work".to_owned());
+        let (work, unreadable) = (|| "work".to_owned(), || "unreadable".to_owned());
         assert_eq!(given().await, Some([work(), work()]), "the premise");
         let polls = async || {
             let (scope, at) = (Scope::Project { project: w.project.clone() }, pill_proto::EffectiveRuntime::Node { node: w.node.clone() });
@@ -5190,14 +5227,97 @@ mod tests {
         assert_eq!(polls().await.unwrap(), Some(true), "the premise");
         for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
             let (uses, poll) = w.spoiled(table, "wacli", async { (given().await, polls().await) }).await;
-            assert_eq!((uses, poll.unwrap()), (Some([work(), None]), Some(true)), "WhatsApp's {table}");
+            assert_eq!((uses, poll.unwrap()), (Some([work(), unreadable()]), Some(true)), "WhatsApp's {table}");
             let (uses, poll) = w.spoiled(table, "github", async { (given().await, polls().await) }).await;
-            assert_eq!(uses, Some([None, work()]), "GitHub's {table}");
+            assert_eq!(uses, Some([unreadable(), work()]), "GitHub's {table}");
             assert!(poll.is_err(), "its own {table}");
             let (uses, poll) = w.without(table, async { (given().await, polls().await) }).await;
             assert!(uses.is_none() && poll.is_err(), "no {table}: {uses:?}");
             assert_eq!(given().await, Some([work(), work()]), "{table}: read again");
         }
         w.end().await;
+    }
+
+    /// A routine whose integration does not read waits, on still, and says so
+    /// as that, never as one not given its profile; it is looked at again
+    /// soon, and another's goes on as it was. Each reason is said again as
+    /// what holds it changes back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_routine_whose_integration_does_not_read_waits_and_is_never_said_not_given() {
+        use crate::integrations::tests::{Unread, UnreadHub};
+        use crate::integrations::ROUTINE_NOT_GIVEN;
+        let w = UnreadHub::new("trigger-waits-unread", &["github", "wacli"]).await;
+        let mut made: Vec<RoutineId> = Vec::new();
+        for (integration, trigger) in [("github", "prs.opened"), ("wacli", "messages.new")] {
+            let routine = serde_json::json!({
+                "scope": { "kind": "project", "project": w.project },
+                "name": integration,
+                "when": { "kind": "integration_trigger", "integration_id": integration, "profile_id": "work", "trigger_id": trigger },
+                "does": { "kind": "turn", "text": "Look." },
+            });
+            made.push(w.owner(&format!("routine-{integration}"), "routine.create", routine).await.parse().unwrap());
+        }
+        let hub = &w.hub;
+        let mut worker = Worker::new(hub.record.clone(), hub.nodes.clone(), hub.keys.clone(), hub.way.clock.clone(), hub.record.revision());
+        let now = hub.way.clock.now();
+        let given = async |id: &str, all: bool| {
+            let access = serde_json::json!({ "place": { "kind": "project", "project": w.project }, "integration_id": "github", "all_profiles": all, "max_capability_tier": "standard" });
+            w.owner(id, "integration.set_access", access).await;
+        };
+        // What each waits for as this worker has it, by GitHub's then
+        // WhatsApp's, and when it looks again.
+        let looks = async |worker: &mut Worker| {
+            assert!(worker.work_out().await, "the record is read");
+            let why = [0, 1].map(|n| worker.said_waiting.get(&made[n]).or_else(|| worker.said_broken.get(&made[n])).cloned().unwrap_or_default());
+            (why, worker.next_look)
+        };
+        // What its row says, and whether it is on.
+        let row = async || {
+            let id = made[0].clone();
+            let row = hub.record.read(move |store| store.find::<pill_proto::Routine>(id.as_str())).await.unwrap().unwrap();
+            let said = match row.watch.map(|watch| watch.status) {
+                Some(pill_proto::RoutineWatchStatus::Waiting { reason, .. }) => reason,
+                other => panic!("{other:?}"),
+            };
+            (row.state, said)
+        };
+        // Its machine is not here: what each waits for otherwise.
+        let ([away, others], looked) = looks(&mut worker).await;
+        assert!(!away.is_empty() && !others.is_empty() && looked.is_none(), "the premise: {away} {others}");
+        assert_eq!(row().await, (RoutineState::On, away.clone()), "the premise");
+        for table in [Unread::CONNECTIONS, Unread::PROFILES, Unread::POLICIES] {
+            let ([why, other], looked) = w.spoiled(table, "github", looks(&mut worker)).await;
+            assert!(why.contains("could not be read") && !why.contains(ROUTINE_NOT_GIVEN), "{table}: {why}");
+            assert_eq!((other, looked), (others.clone(), Some(now + TELL_AGAIN_MS)), "{table}: the other's as it was, and looked at again");
+            assert_eq!(row().await, (RoutineState::On, why), "{table}");
+            assert_eq!(looks(&mut worker).await, ([away.clone(), others.clone()], None), "{table}: read again");
+            assert_eq!(row().await, (RoutineState::On, away.clone()), "{table}: read again");
+        }
+
+        // Not given it, then not read, then not given it once more.
+        given("access-none", false).await;
+        for turn in 0..2 {
+            let ([why, _], looked) = looks(&mut worker).await;
+            assert!(why.contains(ROUTINE_NOT_GIVEN) && looked.is_none(), "{turn}: {why}");
+            assert_eq!(row().await, (RoutineState::On, why), "{turn}");
+            // Its profiles are read before what its place is given.
+            let ([why, _], _) = w.spoiled(Unread::PROFILES, "github", looks(&mut worker)).await;
+            assert!(why.contains("could not be read"), "{turn}: {why}");
+            assert_eq!(row().await, (RoutineState::On, why), "{turn}");
+        }
+        w.end().await;
+    }
+
+    /// One that only waits keeps its place in what it listens to: a seat kept
+    /// beside another's is named by its trigger's own key, as the rest are.
+    #[test]
+    fn what_a_routine_listens_in_is_named_by_its_triggers_own_key() {
+        let mut t = Table::default();
+        t.listen(&[Rtn(R1, ""), Rtn(R2, "")]);
+        let key = t.fans.seats.keys().next().unwrap().clone();
+        assert_eq!((t.fans.listened(&id(R1)), t.fans.listened(&id(R3))), (vec![trigger_key(&key)], Vec::new()));
+        let seat = t.fans.seats.remove(&key).unwrap();
+        t.fans.seats.insert(side_key(&key, &seat.id), seat);
+        assert_eq!(t.fans.listened(&id(R2)), [trigger_key(&key)]);
     }
 }

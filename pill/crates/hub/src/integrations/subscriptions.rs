@@ -1412,10 +1412,11 @@ mod tests {
         use crate::integrations::tests::{Unread, UnreadHub};
         let w = UnreadHub::new("subscribed-past", &["github", "docker"]).await;
         let subscribes = async || call(&w.hub.way, &w.thread, SUBSCRIBE_TOOL, &json!({ "integration": "github", "trigger": "prs.opened" })).await.map(|said| (said["profile"].clone(), said["status"].clone()));
+        // Read once, before any row is spoiled: an error below is `standing`'s.
+        let profile = w.hub.record.read(|store| store.integration_profiles_of("github")).await.unwrap().remove(0).id;
         let stands = async || {
-            let thread = w.thread.clone();
+            let (thread, profile) = (w.thread.clone(), profile.clone());
             let standing = move |store: &SqliteStore| {
-                let profile = store.integration_profiles_of("github")?.remove(0).id;
                 standing(store, crate::integrations::catalog().get("github"), &thread, "github", Some(profile.as_str()), 1_900_000_000_000)
             };
             matches!(w.hub.record.read(standing).await, Ok(Standing::Given(_)))
