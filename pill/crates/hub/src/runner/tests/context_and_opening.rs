@@ -1611,7 +1611,7 @@ fn heavy_jobs_ride_in_the_opening_said_again_only_when_they_change_and_a_discuss
     };
     let mac = node(&mut store, "Mac", 1);
     let in_boat = node(&mut store, "bt-1f2e", 2);
-    let heavy_on = |store: &SqliteStore, on: &NodeId| heavy_jobs_rules_of(store, &row(store, &task), on).unwrap();
+    let heavy_on = |store: &SqliteStore, on: &NodeId| heavy_jobs_rules_of(store, &row(store, &task), on, false).unwrap();
     // What a turn of the task on `on` is sent, given the digest its node has.
     let sent = |store: &SqliteStore, on: &NodeId, had: &str| {
         let opening = with_static_rules(opening_of(store, &row(store, &task), None, now).unwrap(), None, heavy_on(store, on));
@@ -1734,10 +1734,10 @@ fn a_provider_set_aside_and_given_back_changes_no_byte_of_what_threads_are_told(
     // its opening is sent, or not sent again, by.
     let told = |store: &SqliteStore| {
         let row = store.find::<Thread>(thread.as_str()).unwrap().unwrap();
-        let rules = heavy_jobs_rules_of(store, &row, &mac).unwrap();
+        let rules = heavy_jobs_rules_of(store, &row, &mac, true).unwrap();
         let opening = with_static_rules(opening_of(store, &row, None, 1_800_000_000_000).unwrap(), None, rules.clone());
         let providers = workspace(store).sandbox_providers;
-        (rules, pill_proto::places::heavy_jobs_rule(&providers), pill_proto::places::heavy_jobs_rule_for(&providers, None), opening_to_send(opening, "", RegistryNote::WithOpening).1)
+        (rules, pill_proto::places::heavy_jobs_rule(&providers), pill_proto::places::heavy_jobs_rule_for(&providers, None, true), opening_to_send(opening, "", RegistryNote::WithOpening).1)
     };
     let before = told(&store);
     assert!(before.0.len() == 1 && before.1.as_ref() == before.0.first(), "the premise: it is told {before:?}");
@@ -1791,7 +1791,7 @@ fn the_heavy_jobs_rule_names_only_providers_in_the_threads_reach() {
     let (in_web, in_ops) = (talk(&mut store, &web), talk(&mut store, &ops));
     let mac: NodeId = made(send(&mut store, Command::NodePair(NodePair { id: None, name: "Mac".into(), public_key: format!("sha256:{}", "01".repeat(32)) }))).parse().unwrap();
     let row = |store: &SqliteStore, id: &ThreadId| store.find::<Thread>(id.as_str()).unwrap().unwrap();
-    let rules = |store: &SqliteStore, id: &ThreadId| heavy_jobs_rules_of(store, &row(store, id), &mac).unwrap();
+    let rules = |store: &SqliteStore, id: &ThreadId| heavy_jobs_rules_of(store, &row(store, id), &mac, false).unwrap();
     let sent = |store: &SqliteStore, id: &ThreadId, had: &str| {
         let opening = with_static_rules(opening_of(store, &row(store, id), None, now).unwrap(), None, rules(store, id));
         opening_to_send(opening, had, RegistryNote::WithOpening)
@@ -1806,6 +1806,12 @@ fn the_heavy_jobs_rule_names_only_providers_in_the_threads_reach() {
     let (insta, boat) = (providers(&store)[0].id.clone(), providers(&store)[1].id.clone());
     send(&mut store, Command::SandboxProviderUpdate(SandboxProviderUpdate { provider: insta.clone(), name: None, credential: None, key: None, use_for_heavy_jobs: None, max_sandboxes: None, max_threads: None, max_jobs: None, overflow: None, overflow_wait_s: None, daily_minutes: None, monthly_minutes: None, routing: None, pinned_for_s: None, max_size: None, max_vcpu: None, max_ram_gb: None, allow_gpu: None, max_gpu: None, allow_macos: Some(true), allow_windows: None, default_image: None }));
     let whole = pill_proto::places::heavy_jobs_rule(&providers(&store)).unwrap();
+    // Windows, allowed, is said only by a hub that offers it: else no word.
+    let mut allows = |store: &mut SqliteStore, windows: bool| send(store, serde_json::from_value(serde_json::json!({ "name": "sandbox_provider.update", "args": { "provider": insta, "allow_windows": windows } })).unwrap());
+    allows(&mut store, true);
+    let said = |screens: bool| heavy_jobs_rules_of(&store, &row(&store, &in_web), &mac, screens).unwrap();
+    assert!(said(true)[0].contains("os: \"windows\"") && !said(false)[0].contains("indows"), "{:?}", said(false));
+    allows(&mut store, false);
     assert!(whole.contains("`instabox.sh` (with automatic failover to `boat.dev`)") && whole.contains(insta.as_str()), "{whole}");
     // No reach set: every thread's rule is the workspace's, as before.
     assert_eq!(rules(&store, &in_web), std::slice::from_ref(&whole));

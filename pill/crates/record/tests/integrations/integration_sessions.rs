@@ -228,6 +228,36 @@ fn integration_session_vault_lock_by_the_hub_reaps_at_its_time() {
     assert!(refused.to_string().contains("not this vault's"), "{refused}");
 }
 
+/// A sandbox's screen has one live session: who drives it is one row's word.
+#[test]
+fn a_sandbox_has_one_screen_at_a_time() {
+    let mut w = World::new();
+    let ids = ["ise_01JD0000000000000000000021", "ise_01JD0000000000000000000022", "ise_01JD0000000000000000000023"];
+    let on = |id: &str, provider: &str, sandbox: &str| IntegrationSessionUpsert {
+        live_url: None,
+        provider_session_id: sandbox.into(),
+        sandbox_provider: Some(provider.parse().unwrap()),
+        ..upsert(id, IntegrationSessionKind::SandboxDesktop, "sandbox-screens", None)
+    };
+    let (one, other) = ("sbx_01JD0000000000000000000001", "sbx_01JD0000000000000000000002");
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[0], one, "m_1")));
+    let refused = w.refused(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+    assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains("has a screen already")), "{refused:?}");
+    // The same one again, another sandbox, and one of its name elsewhere.
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[0], one, "m_1")));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_2")));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[2], other, "m_1")));
+    // Nor does one become another's.
+    let refused = w.refused(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+    assert!(matches!(refused, Rejected::Conflict { .. }), "{refused:?}");
+    // Owing its stop it is there still; stopped, it is not.
+    let end = |state| Command::HubIntegrationSessionStop(IntegrationSessionEnd { session_id: ids[0].parse().unwrap(), state, reason: Some(IntegrationSessionStopReason::Manual), error: None });
+    w.ok(Actor::Hub, end(IntegrationSessionState::Stopping));
+    w.refused(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+    w.ok(Actor::Hub, end(IntegrationSessionState::Stopped));
+    w.ok(Actor::Hub, Command::HubIntegrationSessionUpsert(on(ids[1], one, "m_1")));
+}
+
 /// A cloud sandbox's screen keeps what it runs, how it is shown and who
 /// drives it; seen again, each given is taken and each left out is kept.
 #[test]

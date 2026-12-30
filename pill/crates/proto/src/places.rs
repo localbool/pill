@@ -2109,7 +2109,7 @@ pub(crate) fn name_in_rule(name: &str) -> String {
 /// take heavy jobs. None while none does. Every provider's, whoever it
 /// reaches: a thread is told [`heavy_jobs_rule_for`].
 pub fn heavy_jobs_rule(providers: &[SandboxProvider]) -> Option<String> {
-    heavy_jobs_rule_for(providers, None)
+    heavy_jobs_rule_for(providers, None, true)
 }
 
 /// As [`heavy_jobs_rule`], for work that reaches as `reaching` (none: the
@@ -2117,8 +2117,10 @@ pub fn heavy_jobs_rule(providers: &[SandboxProvider]) -> Option<String> {
 /// jobs run on (`sandbox_jobs::job_providers_for`) are named, sized or
 /// listed with their GPUs, macOS and ids. One whose reach leaves the work
 /// out ([`crate::targets::provider_covers`]) is never said, as if it took
-/// no heavy jobs; with none left, nothing is.
-pub fn heavy_jobs_rule_for(providers: &[SandboxProvider], reaching: Option<&crate::rows::Reaching>) -> Option<String> {
+/// no heavy jobs; with none left, nothing is. `screens`: whether the hub
+/// offers [`crate::sandbox_jobs::SANDBOX_SCREENS_FEATURE`]; where it does not,
+/// a job on Windows is refused, so nothing is said of one.
+pub fn heavy_jobs_rule_for(providers: &[SandboxProvider], reaching: Option<&crate::rows::Reaching>, screens: bool) -> Option<String> {
     let mut heavy = heavy_job_sandboxes(providers);
     heavy.retain(|p| crate::targets::provider_covers(reaching, p));
     let names: Vec<String> = heavy.iter().map(|p| format!("`{}`", name_in_rule(&p.name))).collect();
@@ -2138,7 +2140,7 @@ then end your turn (or do other work): Pill wakes you once when it finishes, wit
 check out the commit you want (a `git worktree` will do) before you start it (`PILL_JOB_GIT_HEAD`, `PILL_JOB_GIT_TREE`, `PILL_JOB_GIT_DIRTY` say which it was). Never run background `Bash(sleep ...)` timers or fixed-interval polling wakes to wait on a job. \
 Do not run it here, and do not fall back to here when it is slow. Only quick commands (reading files, git, \
 one small test, a short script) stay local. If it cannot run there, stop and say why instead of running it here.{}",
-        sizing_said(&heavy)
+        sizing_said(&heavy, screens)
     ))
 }
 
@@ -2146,7 +2148,7 @@ one small test, a short script) stay local. If it cannot run there, stop and say
 /// for the same settings, so a turn's prompt cache holds): each heavy-job
 /// provider's max job size, and the GPUs a job may ask for where one
 /// allows them. Nothing while none names a size.
-fn sizing_said(heavy: &[&SandboxProvider]) -> String {
+fn sizing_said(heavy: &[&SandboxProvider], screens: bool) -> String {
     let sized: Vec<String> = heavy.iter().filter(|p| p.effective_resources().sizes_linux()).map(|p| format!("`{}` {}", name_in_rule(&p.name), p.max_job_words())).collect();
     let mut said = String::new();
     if !sized.is_empty() {
@@ -2164,7 +2166,9 @@ fn sizing_said(heavy: &[&SandboxProvider]) -> String {
     }
     said.push_str(&templates_said(heavy));
     said.push_str(&macos_said(heavy));
-    said.push_str(&windows_said(heavy));
+    if screens {
+        said.push_str(&windows_said(heavy));
+    }
     said
 }
 
@@ -4056,27 +4060,27 @@ mod tests {
         let whole = heavy_jobs_rule(&all).unwrap();
         assert!(whole.contains("the cloud sandbox `Secret Lab` (with automatic failover to `Secret Mac`, `boat.dev`)"), "{whole}");
         assert!(whole.contains(" GPU heavy jobs: `Secret Lab`") && whole.contains(" macOS sandboxes: `Secret Mac` (`sbx_01JD0000000000000000000007`"), "{whole}");
-        assert_eq!(heavy_jobs_rule_for(&all, None).as_ref(), Some(&whole));
-        assert_eq!(heavy_jobs_rule_for(&all, Some(&mine)).as_ref(), Some(&whole));
+        assert_eq!(heavy_jobs_rule_for(&all, None, true).as_ref(), Some(&whole));
+        assert_eq!(heavy_jobs_rule_for(&all, Some(&mine), true).as_ref(), Some(&whole));
         // Out of reach: the rule of a workspace that never had them, so no
         // name, id, size, GPU or macOS of theirs is in it.
-        let told = heavy_jobs_rule_for(&all, Some(&other)).unwrap();
+        let told = heavy_jobs_rule_for(&all, Some(&other), true).unwrap();
         assert_eq!(Some(&told), heavy_jobs_rule(std::slice::from_ref(&boat)).as_ref());
         assert!(told.starts_with("Heavy jobs run on the cloud sandbox `boat.dev`, never on the machine"), "{told}");
         assert!(!told.contains("Secret") && !told.contains("sbx_") && !told.contains("macOS") && !told.contains("GPU heavy jobs") && !told.contains("failover"), "{told}");
         // The Mac alone out of reach: only what is said of it goes.
         let mut open_lab = lab.clone();
         open_lab.reach = None;
-        assert_eq!(heavy_jobs_rule_for(&[open_lab.clone(), mac.clone(), boat.clone()], Some(&other)), heavy_jobs_rule(&[open_lab, boat]));
+        assert_eq!(heavy_jobs_rule_for(&[open_lab.clone(), mac.clone(), boat.clone()], Some(&other), true), heavy_jobs_rule(&[open_lab, boat]));
         // None in reach: nothing is said, naming none.
-        assert_eq!(heavy_jobs_rule_for(&[lab, mac], Some(&other)), None);
+        assert_eq!(heavy_jobs_rule_for(&[lab, mac], Some(&other), true), None);
         // A sealed compartment's work: a reach of every project stops at the
         // seal; a provider with no reach of its own is still told.
         let sealed = work(P1, true);
         let everywhere = SandboxProvider { name: "All open".into(), reach: Some(Reach::everywhere()), ..integrated("e2b.dev", true) };
-        assert_eq!(heavy_jobs_rule_for(std::slice::from_ref(&everywhere), Some(&sealed)), None);
+        assert_eq!(heavy_jobs_rule_for(std::slice::from_ref(&everywhere), Some(&sealed), true), None);
         let unset = integrated("boat.dev", true);
-        assert_eq!(heavy_jobs_rule_for(&[everywhere, unset.clone()], Some(&sealed)), heavy_jobs_rule(&[unset]));
+        assert_eq!(heavy_jobs_rule_for(&[everywhere, unset.clone()], Some(&sealed), true), heavy_jobs_rule(&[unset]));
     }
 
     /// A plugin with macOS sandboxes alone is never asked a Linux job

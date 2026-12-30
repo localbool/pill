@@ -2578,6 +2578,7 @@ impl Hub {
         let on_local_flag = local_node_on.clone();
         let on_runner = tx.clone();
         let on_downloads = way.downloads.clone();
+        let on_screens = way.screens_vnc.clone();
         tasks.push(tokio::spawn(async move {
             if demotion.wait_for(|demoted| *demoted).await.is_err() {
                 return;
@@ -2585,6 +2586,8 @@ impl Hub {
             // No download link outlives the hub that made it here, nor
             // does a download under way through its relay.
             on_downloads.clear();
+            // Nor a ticket to a cloud sandbox's screen, nor one carried now.
+            on_screens.clear();
             // No page is offered this machine's host proof from here on:
             // cleared before anything below that may take a while (this
             // machine's node stop and the channels' stop are both awaited),

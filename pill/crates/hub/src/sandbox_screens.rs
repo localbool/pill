@@ -20,7 +20,10 @@
 //!   once their yes has made it, a start naming it is one it was made for
 //!   ([`MADE_FOR`]). The session is kept before the screen is
 //!   started, so from then on the sandbox is destroyed with it whatever
-//!   becomes of the hub; before then, its time to live ends or stops it.
+//!   becomes of the hub. One nobody was asked about is never kept past its
+//!   screen, whoever asks ([`Job::for_screen`], the hub's own word), and is
+//!   destroyed where no screen has it ([`let_go_unused`]): a hub that stopped
+//!   before its session was kept, or a destroy its provider did not take.
 //! - **One gate.** While a person drives a screen, on any OS, only looking
 //!   goes on ([`LOOKS`]): [`crate::integrations::sessions::Sessions::screen_input`].
 //! - **Shown** by VNC through the hub where the provider has it, else in the
@@ -39,7 +42,7 @@ use pill_proto::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::integrations::sessions::{InputRefused, ScreenOpened, ScreenSaid, Sessions, Teardown, PROVIDER_GONE};
+use crate::integrations::sessions::{InputRefused, ScreenOpened, ScreenSaid, Sessions, StartRefused, Teardown, PROVIDER_GONE};
 use crate::sandboxes::{ScreenActed, ScreenControl};
 use crate::way_in::WayIn;
 
@@ -63,8 +66,14 @@ pub const ACTIONS: [&str; 15] =
 pub const SANDBOX_TTL_S: u32 = 4_500;
 /// How the command of the job that makes one begins (it does nothing: the
 /// sandbox is all it is for), as the member reads it where they are asked.
-/// A sandbox its thread's job of this name kept goes with its screen.
+/// One their yes made, which its thread's job of this name kept, goes with
+/// its screen unless the thread says otherwise: it is theirs to have kept.
+/// Nothing else hangs on these words, which any job may have.
 const MADE_FOR: &str = ": make a cloud sandbox for a screen, ";
+/// How long after its job ended a sandbox made for a screen has to have one,
+/// before it is taken for left behind: whoever made it opens its session
+/// within moments.
+const LEFT_AFTER_MS: Millis = 120_000;
 /// How long the job that makes it may run, and is waited for.
 const MAKE_JOB_S: u32 = 600;
 const MADE_WITHIN: Duration = Duration::from_secs(480);
@@ -82,6 +91,7 @@ const SIDE: std::ops::RangeInclusive<u32> = 320..=7_680;
 /// Why a person's hold refuses the agent.
 pub const HUMAN_IN_CONTROL: &str = r#"{"code":"human_in_control","message":"a person is in control of this screen: your input is held back until they hand it back. Looking goes on (`screenshot`, `list_windows`, `accessibility_tree`)"}"#;
 const CUT_OFF: &str = r#"{"code":"human_in_control","message":"a person took the screen over while this was being done: it may or may not have been done. Take a `screenshot` once they hand it back"}"#;
+const STOP_HELD: &str = r#"{"code":"human_in_control","message":"a person is in control of this screen: it is not stopped until they hand it back. They may stop it themselves"}"#;
 const ENDED: &str = "that screen is no longer running: start one with `sandbox_screen_start`";
 
 /// Why a job's sandbox is not made where the hub does not offer [`FEATURE`]:
@@ -156,12 +166,12 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: STOP.to_owned(),
-            description: "Stop a screen `sandbox_screen_start` started. A sandbox made for it is destroyed with it; `destroy_sandbox: false` keeps it until its time runs out.".to_owned(),
+            description: "Stop a screen `sandbox_screen_start` started. A sandbox made for it is destroyed with it. Refused as `human_in_control` while the member drives it.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {
                     "session_id": text("As `sandbox_screen_start` answered."),
-                    "destroy_sandbox": { "type": "boolean", "description": "Default: true for a sandbox made for the screen, else false." },
+                    "destroy_sandbox": { "type": "boolean", "description": "Default: true for a sandbox made for the screen, else false. False is refused for one made with nobody asked." },
                 },
                 "required": ["session_id"],
             })),
@@ -313,27 +323,29 @@ async fn start(way: &WayIn, thread: &ThreadId, call: &str, asked: StartArgs) -> 
         }
     };
     // From here on its session answers for it: stopped, with the sandbox
-    // made for it, wherever this ends short.
-    match Box::pin(started(way, sessions, &host, row.clone(), (asked.width, asked.height), asked.stream_mode)).await {
-        Ok(answer) => Ok(answer),
-        Err(why) => {
-            // One that ran already goes on as it was.
-            if row.live_stream_mode.is_none() {
-                sessions.finish(row.id.clone(), IntegrationSessionStopReason::ProviderClosed).await;
-            }
-            Err(why)
-        }
+    // made for it, wherever this ends short. In its turn: never beside a
+    // person who has it, nor another start.
+    let (host, size, mode) = (&host, (asked.width, asked.height), asked.stream_mode);
+    let mut answer = match Box::pin(sessions.screen_starting(&row.id, |row| started(way, sessions, host, row, size, mode))).await {
+        Ok(answer) => answer,
+        Err(StartRefused::HumanInControl) => return Err(HUMAN_IN_CONTROL.into()),
+        Err(StartRefused::Ended) => return Err("the screen was stopped as it started: start one again".into()),
+        Err(StartRefused::Failed(why)) => return Err(why),
+    };
+    // A screen just started may draw nothing yet: never why it is stopped.
+    match look(way, &host.provider, &row).await {
+        Ok(acted) => show(sessions, &row, &acted, "Started the screen", None, &mut answer).await,
+        Err(why) => answer["note"] = json!(format!("no first screenshot could be taken ({why}): take one with `sandbox_screen_action`")),
     }
+    Ok(answer)
 }
 
-/// The screen started in `host`, how it is shown settled, and a first
-/// picture taken: the start's answer.
+/// The screen started in `host`, and how it is shown settled: the start's
+/// answer, but for a picture.
 async fn started(way: &WayIn, sessions: &Sessions, host: &Host, row: IntegrationSessionRow, size: (Option<u32>, Option<u32>), asked: Option<LiveStreamMode>) -> Result<Value, String> {
     let sandboxes = &way.places.sandboxes;
     let now = sandboxes.screen_start(&host.provider, &host.sandbox, row.sandbox_os, size).await.map_err(|e| e.said())?;
     sessions.screen_control_said(&row.id, ScreenControl { controller: now.controller, agent_pausable: now.agent_pausable });
-    // Started again while a person had it through the hub: still theirs.
-    let controller = if row.controller == Some(ScreenController::Human) { None } else { Some(now.controller) };
     let caps = host.provider.effective_capabilities();
     let mut mode = match asked {
         Some(LiveStreamMode::Vnc) if !caps.screen_vnc => return Err(format!("{} does not show its screens by VNC: leave out `stream_mode`", host.provider.name)),
@@ -351,7 +363,7 @@ async fn started(way: &WayIn, sessions: &Sessions, host: &Host, row: Integration
             mode = if caps.screen_vnc { LiveStreamMode::Vnc } else { LiveStreamMode::Frames };
         }
     }
-    let said = ScreenSaid { os: Some(now.os), mode: Some(mode), size: now.width.zip(now.height), controller, made: None };
+    let said = ScreenSaid { os: Some(now.os), mode: Some(mode), size: now.width.zip(now.height), controller: Some(now.controller), made: None };
     sessions.screen_said(&row, said).await?;
     let mut answer = json!({
         "session_id": row.id,
@@ -359,16 +371,11 @@ async fn started(way: &WayIn, sessions: &Sessions, host: &Host, row: Integration
         "provider": host.provider.id,
         "os": now.os,
         "live_stream_mode": mode,
-        "controller": controller.unwrap_or(ScreenController::Human),
+        "controller": now.controller,
         "sandbox_made": row.sandbox_made == Some(true),
     });
     if let Some((width, height)) = now.width.zip(now.height) {
         (answer["width"], answer["height"]) = (json!(width), json!(height));
-    }
-    // A screen just started may draw nothing yet: never why it is stopped.
-    match look(way, &host.provider, &row).await {
-        Ok(acted) => show(sessions, &row, &acted, "Started the screen", None, &mut answer).await,
-        Err(why) => answer["note"] = json!(format!("no first screenshot could be taken ({why}): take one with `sandbox_screen_action`")),
     }
     Ok(answer)
 }
@@ -405,8 +412,20 @@ async fn given(way: &WayIn, thread: &ThreadId, sandbox: &str, provider: Option<&
     if way.places.sandbox_links()?.and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some_and(|of| of != *thread) {
         return Err(format!("`{sandbox}` is another thread's own cloud sandbox"));
     }
-    let made = job.thread == *thread && job.command.starts_with(MADE_FOR);
+    let hubs = for_screen(way, &provider.id, sandbox).await?;
+    if hubs && job.thread != *thread {
+        return Err(format!("`{sandbox}` was made for a screen of another thread's"));
+    }
+    let made = hubs || (job.thread == *thread && job.command.starts_with(MADE_FOR));
     Ok(Host { provider, sandbox: sandbox.to_owned(), os: runs, made, expires_at: job.sandbox_expires_at() })
+}
+
+/// Whether the hub made `sandbox` for a screen with nobody asked
+/// ([`Job::for_screen`]).
+async fn for_screen(way: &WayIn, provider: &SandboxProviderId, sandbox: &str) -> Result<bool, String> {
+    let (on, id) = (provider.clone(), sandbox.to_owned());
+    let read = way.record.read(move |store| Ok(store.kept_sandbox_jobs(&id)?.iter().any(|job| job.for_screen && job.kept_sandbox(&on, &id))));
+    read.await.map_err(|err| err.to_string())
 }
 
 /// The job that makes a screen's sandbox on `provider`.
@@ -558,11 +577,42 @@ async fn destroy(way: &WayIn, provider: &SandboxProvider, sandbox: &str) -> Resu
     Ok(done["was_there"].as_bool() != Some(false))
 }
 
-/// [`destroy`], where nothing more can be done of a failure than say it:
-/// its time to live ends or stops it.
+/// [`destroy`], a failure said and no more: tried again until it is done
+/// ([`let_go_unused`]).
 async fn let_go(way: &WayIn, provider: &SandboxProvider, sandbox: &str) {
     if let Err(why) = destroy(way, provider, sandbox).await {
-        eprintln!("pill-hub: `{sandbox}`, made for a screen, was not destroyed (its time to live ends or stops it): {}", pill_proto::session_error(&why));
+        eprintln!("pill-hub: `{sandbox}`, made for a screen, was not destroyed (tried again in a while): {}", pill_proto::session_error(&why));
+    }
+}
+
+/// Destroys each sandbox the hub made for a screen that no screen has, once
+/// its job is over a while: its hub stopped before its session was kept, or
+/// its provider did not take its destroy. As the hub starts, then on the
+/// reaper's looks, until each is gone.
+pub(crate) async fn let_go_unused(way: &WayIn) {
+    let now = way.record.now();
+    let read = way.record.read(|store| {
+        let jobs = store.sandboxes_kept_for_screens()?;
+        if jobs.is_empty() {
+            return Ok(Default::default());
+        }
+        Ok((jobs, store.live_integration_sessions()?, store.find::<Workspace>(WORKSPACE_KEY)?.map(|ws| ws.sandbox_providers).unwrap_or_default()))
+    });
+    let (jobs, live, providers): (Vec<Job>, Vec<IntegrationSessionRow>, Vec<SandboxProvider>) = match read.await {
+        Ok(read) => read,
+        Err(err) => return eprintln!("pill-hub: the sandboxes made for screens were not read: {err}"),
+    };
+    for job in jobs {
+        if !job.state.ended() || job.ended.is_none_or(|ended| now.saturating_sub(ended) < LEFT_AFTER_MS) {
+            continue;
+        }
+        let Some(sandbox) = job.sandbox_id.as_deref() else { continue };
+        let Some(provider) = job.placement.as_ref().and_then(|placed| providers.iter().find(|p| p.id == placed.provider)) else { continue };
+        // A screen's own to stop, or to try again: its session does.
+        if live.iter().any(|row| row.sandbox_provider.as_ref() == Some(&provider.id) && row.provider_session_id == sandbox) {
+            continue;
+        }
+        let_go(way, provider, sandbox).await;
     }
 }
 
@@ -697,7 +747,9 @@ async fn act(way: &WayIn, thread: &ThreadId, asked: ActionArgs) -> Result<Value,
     let acted = if looks {
         send.await
     } else {
-        match sessions.screen_input(&row.id, send).await {
+        // Taken over at the provider itself: held back here from now on.
+        let theirs = |acted: &Result<ScreenActed, crate::sandboxes::PluginError>| acted.as_ref().is_ok_and(|acted| acted.human_in_control);
+        match sessions.screen_input_told(&row.id, send, theirs).await {
             Ok(acted) => acted,
             Err(InputRefused::HumanInControl) => return Err(HUMAN_IN_CONTROL.into()),
             Err(InputRefused::CutOff) => return Err(CUT_OFF.into()),
@@ -715,8 +767,6 @@ async fn act(way: &WayIn, thread: &ThreadId, asked: ActionArgs) -> Result<Value,
         Err(e) => return Err(e.said()),
     };
     if acted.human_in_control {
-        // Taken over at the provider itself: held back here from now on.
-        sessions.human_elsewhere(&row.id).await;
         return Err(HUMAN_IN_CONTROL.into());
     }
     if !acted.ok {
@@ -768,12 +818,37 @@ async fn stop(way: &WayIn, thread: &ThreadId, asked: StopArgs) -> Result<Value, 
     if row.state.ended() {
         return Ok(json!({ "session_id": row.id, "stopped": true, "sandbox": row.provider_session_id, "note": "it was stopped already" }));
     }
+    // Never from under a person who drives it; nor does one take it over
+    // until this is done.
+    let Some(_turn) = sessions.turn_to_stop(&row.id).await else { return Err(STOP_HELD.into()) };
     if destroys != made {
+        if !destroys {
+            // Kept with nobody asked, as it would go with its screen.
+            let hubs = match &provider {
+                Some(on) => for_screen(way, on, &row.provider_session_id).await?,
+                None => true,
+            };
+            if hubs {
+                return Err(format!("`{}` was made for this screen and goes with it: leave out `destroy_sandbox`. For one that outlasts its screen, start the screen in a `sandbox` a job of yours kept", row.provider_session_id));
+            }
+        }
         if destroys {
             // Only one a job of its own kept is its to destroy: never a
             // thread's own cloud sandbox.
             let (who, id, on) = (Actor::Thread { thread: thread.clone() }, row.provider_session_id.clone(), provider.clone());
-            way.record.read(move |store| crate::board::kept_sandbox_for(store, &who, &id, on.as_ref())).await.map_err(|err| err.to_string())??;
+            // Nor from under a job in it, or the thread that keeps it while
+            // that works, as `sandbox_destroy` weighs it.
+            let now = way.record.now();
+            let weighed = way.record.read(move |store| {
+                let (kept, job) = match crate::board::kept_sandbox_for(store, &who, &id, on.as_ref())? {
+                    Ok(kept) => kept,
+                    Err(why) => return Ok(Some(why)),
+                };
+                crate::board::kept_destroy_refusal(store, &who, &kept.id, &id, &job, now)
+            });
+            if let Some(why) = weighed.await.map_err(|err| err.to_string())? {
+                return Err(why);
+            }
             if let Some(on) = &provider {
                 if way.places.sandbox_links()?.and_then(|links| links.bound_thread(on, &row.provider_session_id)).is_some() {
                     return Err(format!("`{}` is a thread's own cloud sandbox: it is never destroyed here", row.provider_session_id));

@@ -108,6 +108,8 @@ pub const HEARTBEAT_EVERY_MS: Millis = 10_000;
 /// handed back: time to fetch a code from another app, never an agent held
 /// back for a page long closed.
 pub const HUMAN_AWAY_MS: Millis = 60_000;
+/// How often sandboxes made for screens that no screen has are looked for.
+const LEFT_LOOK_MS: Millis = 60_000;
 /// How long a take over waits for what the agent is doing on the screen to
 /// end by itself before it is cut off.
 const LAST_ACTION_GRACE: Duration = Duration::from_secs(3);
@@ -443,8 +445,10 @@ struct Live {
     /// each input of the agent's while it is done, for writing as control
     /// changes hands: so none is under way once a person has the screen.
     turn: Arc<tokio::sync::RwLock<()>>,
-    /// Cuts off the input under way, for a take over that waited enough.
-    cut: tokio::sync::watch::Sender<u64>,
+    /// How many changes of control waited enough for what is under way, and
+    /// wait still ([`Cutting`]): while any does, what holds `turn` is cut off.
+    /// A state and no signal, so it is never missed, whenever it is looked at.
+    cut: Arc<tokio::sync::watch::Sender<usize>>,
     /// Tells the screen's VNC connections to end; its sender dropped (the
     /// session forgotten) ends them too.
     ending: tokio::sync::watch::Sender<u64>,
@@ -458,6 +462,33 @@ struct Live {
     /// The provider said it never holds its agent back itself: a takeover
     /// there is nothing to renew.
     unpausable: bool,
+    /// The addresses of its viewer were to end as it was handed back, and the
+    /// provider did not end them: one that takes input may live. Asked again
+    /// on each look until it does.
+    revoke_owed: bool,
+}
+
+/// A change of control that waited long enough: what holds the screen's turn
+/// is cut off while this is held.
+struct Cutting(Arc<tokio::sync::watch::Sender<usize>>);
+
+impl Cutting {
+    fn new(cut: Arc<tokio::sync::watch::Sender<usize>>) -> Cutting {
+        cut.send_modify(|n| *n += 1);
+        Cutting(cut)
+    }
+}
+
+/// Waits until a change of control waits on whoever holds the turn, or the
+/// session is forgotten.
+async fn cut_off(cut: &mut tokio::sync::watch::Receiver<usize>) {
+    let _ = cut.wait_for(|waiting| *waiting > 0).await;
+}
+
+impl Drop for Cutting {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// How many times in a row a cloud browser's live view is looked up for the
@@ -542,6 +573,10 @@ pub trait ScreenProvider: Send + Sync + 'static {
     fn stream<'a>(&'a self, session: &'a IntegrationSessionRow, view_only: bool) -> BoxFuture<'a, Result<Zeroizing<String>, String>>;
     /// Ends every such address made.
     fn revoke<'a>(&'a self, session: &'a IntegrationSessionRow) -> BoxFuture<'a, Result<(), String>>;
+    /// Destroys what sandboxes made for a screen no screen has.
+    fn let_go_unused<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// A cloud sandbox's screen to keep a session of ([`Sessions::screen_opened`]).
@@ -578,6 +613,16 @@ pub enum InputRefused {
     Ended,
     /// A person took over while it was being done: it may have been.
     CutOff,
+}
+
+/// Why a screen was not started again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartRefused {
+    /// A person drives it, or takes it over now: it is left as they have it.
+    HumanInControl,
+    /// It runs no more.
+    Ended,
+    Failed(String),
 }
 
 /// Why a screen's VNC was not opened here.
@@ -673,6 +718,12 @@ pub struct Sessions {
     screens: OnceLock<Arc<dyn ScreenProvider>>,
     run_cloud: OnceLock<tokio::sync::mpsc::UnboundedSender<RunCloudCall>>,
     browser_use_cloud: OnceLock<tokio::sync::mpsc::UnboundedSender<RunCloudCall>>,
+    /// One screen's session is opened at a time: two starts of one sandbox
+    /// are one session.
+    opening: tokio::sync::Mutex<()>,
+    /// When sandboxes left behind by their screens were last looked for; held
+    /// while they are let go of.
+    left_looked: tokio::sync::Mutex<Option<Millis>>,
     hints: Mutex<Vec<Hint>>,
     woken: tokio::sync::Notify,
     ids: Mutex<IdGen>,
@@ -757,6 +808,8 @@ impl Sessions {
             screens: OnceLock::new(),
             run_cloud: OnceLock::new(),
             browser_use_cloud: OnceLock::new(),
+            opening: tokio::sync::Mutex::default(),
+            left_looked: tokio::sync::Mutex::default(),
             hints: Mutex::default(),
             woken: tokio::sync::Notify::new(),
             ids: Mutex::new(IdGen::new()),
@@ -1437,6 +1490,8 @@ impl Sessions {
     async fn pass(self: &Arc<Self>, under_way: &Detached) {
         let sessions = self.clone();
         under_way.spawn(async move { sessions.tend_screens().await });
+        let sessions = self.clone();
+        under_way.spawn(async move { sessions.let_go_unused().await });
         for (id, reason) in self.due().await {
             if self.stopping_now(&id) {
                 continue;
@@ -1444,6 +1499,18 @@ impl Sessions {
             let sessions = self.clone();
             under_way.spawn(async move { sessions.finish(id, reason).await });
         }
+    }
+
+    /// Has what was made for a screen and none has destroyed, once at a time
+    /// and at most every [`LEFT_LOOK_MS`].
+    async fn let_go_unused(&self) {
+        let (Some(screens), Ok(mut looked)) = (self.screens.get().cloned(), self.left_looked.try_lock()) else { return };
+        let now = self.clock.now();
+        if looked.is_some_and(|at| now.saturating_sub(at).unsigned_abs() < LEFT_LOOK_MS.unsigned_abs()) {
+            return;
+        }
+        *looked = Some(now);
+        screens.let_go_unused().await;
     }
 
     async fn hinted(self: &Arc<Self>, under_way: &Detached) {
@@ -1494,12 +1561,16 @@ impl Sessions {
         if provider_session_id(sandbox) != sandbox {
             return Err(format!("a session cannot be kept of a sandbox called `{}`", sandbox.escape_debug()));
         }
+        // Looked for and kept as one: the record refuses a second all the same.
+        let _one = self.opening.lock().await;
         // Owing a stop too: its sandbox is on its way out.
         let held = self.rows().await.into_iter().find(|row| row.sandbox_provider.as_ref() == Some(provider) && row.provider_session_id == sandbox);
         let known = match held {
             Some(row) if row.state != IntegrationSessionState::Active => return Err(format!("the screen of `{sandbox}` is being stopped: start one in a new sandbox")),
             Some(row) if row.thread_id.as_ref() != Some(thread) => return Err(format!("another thread has the screen of `{sandbox}`")),
             Some(row) if row.kind != kind => return Err(format!("`{sandbox}` has a screen of another kind running (`{}`): stop it first", row.id)),
+            // Nothing of it changes under them: weighed again as it starts.
+            Some(row) if row.controller == Some(ScreenController::Human) => return Err(crate::sandbox_screens::HUMAN_IN_CONTROL.into()),
             held => held,
         };
         let id = known.as_ref().map_or_else(|| self.new_id(), |row| row.id.clone());
@@ -1582,6 +1653,8 @@ impl Sessions {
 
     /// Notes how a provider's screens change hands, and whether a person
     /// has this one by its own word (never through the hub).
+    /// Said as it starts, never while a person has it through the hub: theirs
+    /// is renewed and handed back here.
     pub fn screen_control_said(&self, id: &IntegrationSessionId, control: ScreenControl) {
         let mut live = self.live();
         let entry = live.entry(id.clone()).or_default();
@@ -1605,29 +1678,109 @@ impl Sessions {
         Ok(())
     }
 
+    /// A screen's turn, and what says that whoever holds it is cut off.
+    fn turn_of(&self, id: &IntegrationSessionId) -> (Arc<tokio::sync::RwLock<()>>, Arc<tokio::sync::watch::Sender<usize>>) {
+        let mut live = self.live();
+        let entry = live.entry(id.clone()).or_default();
+        (entry.turn.clone(), entry.cut.clone())
+    }
+
+    /// A screen's turn to change who drives it, with nothing of the agent's
+    /// under way: that has [`LAST_ACTION_GRACE`] to end by itself, then is
+    /// cut off. Its place in the queue is kept throughout, so nothing asked
+    /// after it goes first.
+    async fn turn_to_change(&self, id: &IntegrationSessionId) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        let (turn, cut) = self.turn_of(id);
+        let write = turn.write_owned();
+        tokio::pin!(write);
+        tokio::select! {
+            biased;
+            turn = &mut write => return turn,
+            () = tokio::time::sleep(LAST_ACTION_GRACE) => {}
+        }
+        let _cutting = Cutting::new(cut);
+        write.await
+    }
+
     /// Does one input of the agent's on a screen, only while the agent
     /// drives it: refused while a person does, and cut off where one takes
     /// over and it does not end soon by itself. Control never changes hands
     /// while it runs.
     pub async fn screen_input<T>(&self, id: &IntegrationSessionId, act: impl Future<Output = T>) -> Result<T, InputRefused> {
-        let (turn, mut cut) = {
-            let mut live = self.live();
-            let entry = live.entry(id.clone()).or_default();
-            (entry.turn.clone(), entry.cut.subscribe())
-        };
+        self.screen_input_told(id, act, |_| false).await
+    }
+
+    /// [`Sessions::screen_input`]; where what came of it says a person has
+    /// the screen at its provider (`theirs`), it is theirs here too, before
+    /// control may change hands again: so no old word undoes a hand back.
+    pub async fn screen_input_told<T>(&self, id: &IntegrationSessionId, act: impl Future<Output = T>, theirs: impl FnOnce(&T) -> bool) -> Result<T, InputRefused> {
+        let (turn, cut) = self.turn_of(id);
         let _turn = turn.read().await;
+        // Its own sender let go of: a session forgotten meanwhile cuts it off.
+        let mut waited_for = cut.subscribe();
+        drop(cut);
         // Read once it has its turn: a take over it waited behind is seen.
         let row = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active);
         let Some(row) = row.filter(|_| !self.stopping_now(id)) else { return Err(InputRefused::Ended) };
-        if row.controller == Some(ScreenController::Human) {
+        // Theirs, or about to be: not sent.
+        if row.controller == Some(ScreenController::Human) || *waited_for.borrow() > 0 {
             return Err(InputRefused::HumanInControl);
         }
-        cut.borrow_and_update();
-        tokio::select! {
+        let done = tokio::select! {
             biased;
-            done = act => Ok(done),
-            _ = cut.changed() => Err(InputRefused::CutOff),
+            done = act => done,
+            () = cut_off(&mut waited_for) => return Err(InputRefused::CutOff),
+        };
+        if theirs(&done) {
+            self.human_elsewhere(&row).await;
         }
+        Ok(done)
+    }
+
+    /// Starts a screen, or one that runs again, by `work`, given its row as it
+    /// is then: never while a person has it, and let go of where one takes it
+    /// over meanwhile. One that never ran and does not start is stopped.
+    pub async fn screen_starting<T, F>(&self, id: &IntegrationSessionId, work: impl FnOnce(IntegrationSessionRow) -> F) -> Result<T, StartRefused>
+    where
+        F: Future<Output = Result<T, String>>,
+    {
+        let (turn, cut) = self.turn_of(id);
+        let _turn = turn.write_owned().await;
+        let mut waited_for = cut.subscribe();
+        drop(cut);
+        let Some(row) = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(id)) else {
+            if self.row(id).await.is_none_or(|row| row.state.ended()) {
+                self.live().remove(id);
+            }
+            return Err(StartRefused::Ended);
+        };
+        if row.controller == Some(ScreenController::Human) || *waited_for.borrow() > 0 {
+            return Err(StartRefused::HumanInControl);
+        }
+        let never_ran = row.live_stream_mode.is_none();
+        let done = tokio::select! {
+            biased;
+            done = work(row) => done,
+            () = cut_off(&mut waited_for) => return Err(StartRefused::HumanInControl),
+        };
+        match done {
+            Ok(done) => Ok(done),
+            Err(why) => {
+                // One that ran already goes on as it was.
+                if never_ran {
+                    self.finish(id.clone(), IntegrationSessionStopReason::ProviderClosed).await;
+                }
+                Err(StartRefused::Failed(why))
+            }
+        }
+    }
+
+    /// The agent's own turn to stop a screen: none while a person drives it,
+    /// nor may one take it over while this is held.
+    pub async fn turn_to_stop(&self, id: &IntegrationSessionId) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+        let turn = self.turn_of(id).0.read_owned().await;
+        let theirs = self.row(id).await.is_some_and(|row| row.state == IntegrationSessionState::Active && row.controller == Some(ScreenController::Human));
+        (!theirs).then_some(turn)
     }
 
     /// Gives a running screen to the member, or back to the agent (the
@@ -1640,16 +1793,11 @@ impl Sessions {
     /// given an address that takes input; handed back, every address ends
     /// and a view-only one is made.
     pub async fn takeover(&self, id: &IntegrationSessionId, to: ScreenController) -> Result<(), String> {
-        let turn = self.live().entry(id.clone()).or_default().turn.clone();
-        let _turn = match tokio::time::timeout(LAST_ACTION_GRACE, turn.write()).await {
-            Ok(turn) => turn,
-            Err(_) => {
-                if let Some(live) = self.live().get(id) {
-                    live.cut.send_modify(|n| *n += 1);
-                }
-                turn.write().await
-            }
-        };
+        // One that never ran is not theirs to take, nor its start to cut off.
+        if to == ScreenController::Human && self.row(id).await.is_some_and(|row| row.kind.sandbox_screen() && row.state == IntegrationSessionState::Active && row.live_stream_mode.is_none()) {
+            return Err("the screen is still starting: try again in a moment".into());
+        }
+        let _turn = self.turn_to_change(id).await;
         let row = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(id));
         let Some(row) = row else {
             // Never an entry left for a session that is not there.
@@ -1721,9 +1869,13 @@ impl Sessions {
         // The address that takes input first: the agent never drives beside
         // it.
         if framed {
-            match screens.revoke(row).await {
+            let ended = screens.revoke(row).await;
+            if anyway || ended.is_ok() {
+                self.live().entry(row.id.clone()).or_default().revoke_owed = ended.is_err();
+            }
+            match ended {
                 Ok(()) => {}
-                Err(why) if anyway => eprintln!("pill-hub: the addresses of a screen's viewer were not ended: {}", session_error(&why)),
+                Err(why) if anyway => eprintln!("pill-hub: the addresses of a screen's viewer were not ended (asked again on each look): {}", session_error(&why)),
                 Err(why) => return Err(why),
             }
         }
@@ -1740,35 +1892,33 @@ impl Sessions {
                 return Err(why);
             }
         }
-        let mut mode = None;
-        if framed {
-            if let Err(why) = self.screen_streamed(row, true).await {
-                // The ended address is shown to nobody: its pictures alone.
-                eprintln!("pill-hub: a screen is shown as pictures alone: {}", session_error(&why));
-                self.wipe_live_view(&row.id);
-                mode = Some(LiveStreamMode::Frames);
-            }
-        }
+        let mode = if framed { self.view_only_again(row).await } else { None };
         if let Some(live) = self.live().get_mut(&row.id) {
             live.elsewhere = false;
         }
         self.screen_said(row, ScreenSaid { controller: Some(ScreenController::Agent), mode, ..ScreenSaid::default() }).await
     }
 
-    /// A person took the screen over at its provider, by what it just said:
-    /// theirs in the row too, and the agent held back, until the provider
-    /// says otherwise.
-    pub async fn human_elsewhere(&self, id: &IntegrationSessionId) {
-        let Some(row) = self.row(id).await.filter(|row| row.state == IntegrationSessionState::Active) else { return };
-        if row.controller == Some(ScreenController::Human) {
-            return;
-        }
+    /// A framed screen whose every address ended, shown by a view-only one
+    /// again; else as pictures alone, which is given back to be written: the
+    /// ended address is shown to nobody.
+    async fn view_only_again(&self, row: &IntegrationSessionRow) -> Option<LiveStreamMode> {
+        let why = self.screen_streamed(row, true).await.err()?;
+        eprintln!("pill-hub: a screen is shown as pictures alone: {}", session_error(&why));
+        self.wipe_live_view(&row.id);
+        Some(LiveStreamMode::Frames)
+    }
+
+    /// A person took the screen over at its provider, by what it just said of
+    /// an input of the agent's, whose turn is still held: theirs in the row
+    /// too, and the agent held back, until the provider says otherwise.
+    async fn human_elsewhere(&self, row: &IntegrationSessionRow) {
         {
             let mut live = self.live();
-            let entry = live.entry(id.clone()).or_default();
+            let entry = live.entry(row.id.clone()).or_default();
             (entry.elsewhere, entry.unpausable) = (true, false);
         }
-        if let Err(err) = self.screen_said(&row, ScreenSaid { controller: Some(ScreenController::Human), ..ScreenSaid::default() }).await {
+        if let Err(err) = self.screen_said(row, ScreenSaid { controller: Some(ScreenController::Human), ..ScreenSaid::default() }).await {
             eprintln!("pill-hub: who drives a screen was not kept: {err}");
         }
     }
@@ -1815,29 +1965,34 @@ impl Sessions {
     /// Each running screen a person has: renewed at the provider while they
     /// are there, handed back once nobody was for [`HUMAN_AWAY_MS`]. One a
     /// person took at the provider itself is only looked at, and the
-    /// agent's again once the provider says so.
+    /// agent's again once the provider says so. And each handed back whose
+    /// viewer's addresses were not ended: asked again.
     pub async fn tend_screens(&self) {
         let Some(screens) = self.screens.get().cloned() else { return };
-        let taken = self.rows().await.into_iter().filter(human_has).map(|row| self.tend_screen(screens.as_ref(), row));
-        futures_util::future::join_all(taken).await;
+        let owed: HashSet<IntegrationSessionId> = self.live().iter().filter(|(_, live)| live.revoke_owed).map(|(id, _)| id.clone()).collect();
+        let tended = self.rows().await.into_iter().filter(|row| human_has(row) || (row.state == IntegrationSessionState::Active && owed.contains(&row.id)));
+        futures_util::future::join_all(tended.map(|row| self.tend_screen(screens.as_ref(), row))).await;
     }
 
     async fn tend_screen(&self, screens: &dyn ScreenProvider, row: IntegrationSessionRow) {
-        let now = self.clock.now();
+        // Control is changing hands now: the next look.
+        let Ok(_turn) = self.turn_of(&row.id).0.try_write_owned() else { return };
+        // As it is now, not as it was listed.
+        let Some(row) = self.row(&row.id).await.filter(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(&row.id)) else { return };
+        if !human_has(&row) {
+            return self.revoke_again(screens, &row).await;
+        }
         let there = self.someone_there(&row);
-        let (away, elsewhere, renews, turn) = {
+        let now = self.clock.now();
+        let (away, elsewhere, renews) = {
             let mut live = self.live();
             let entry = live.entry(row.id.clone()).or_default();
             if there || entry.there_at.is_none() {
                 // Not known of this hub's life: from now.
                 entry.there_at = Some(now);
             }
-            (now.saturating_sub(entry.there_at.unwrap_or(now)) >= HUMAN_AWAY_MS, entry.elsewhere, !entry.unpausable, entry.turn.clone())
+            (now.saturating_sub(entry.there_at.unwrap_or(now)) >= HUMAN_AWAY_MS, entry.elsewhere, !entry.unpausable)
         };
-        // Control is changing hands now: the next look.
-        let Ok(_turn) = turn.try_write() else { return };
-        // As it is now, not as it was listed.
-        let Some(row) = self.row(&row.id).await.filter(|row| human_has(row) && !self.stopping_now(&row.id)) else { return };
         if elsewhere {
             match screens.look(&row).await {
                 Ok(control) if control.controller == ScreenController::Agent => {
@@ -1866,6 +2021,28 @@ impl Sessions {
                 }
                 Err(why) => eprintln!("pill-hub: a person's hold of a screen was not renewed at its provider: {}", session_error(&why)),
             }
+        }
+    }
+
+    /// The addresses of a screen's viewer that were not ended as the agent got
+    /// it back, asked to be again; ended, it is shown by a new view-only one.
+    async fn revoke_again(&self, screens: &dyn ScreenProvider, row: &IntegrationSessionRow) {
+        if !self.live().get(&row.id).is_some_and(|live| live.revoke_owed) {
+            return;
+        }
+        if let Err(why) = screens.revoke(row).await {
+            eprintln!("pill-hub: the addresses of a screen's viewer were not ended yet: {}", session_error(&why));
+            return;
+        }
+        if let Some(live) = self.live().get_mut(&row.id) {
+            live.revoke_owed = false;
+        }
+        if row.live_stream_mode != Some(LiveStreamMode::Iframe) {
+            return;
+        }
+        let mode = self.view_only_again(row).await;
+        if let Err(err) = self.screen_said(row, ScreenSaid { mode, ..ScreenSaid::default() }).await {
+            eprintln!("pill-hub: how a screen is shown was not kept: {err}");
         }
     }
 
@@ -2875,6 +3052,14 @@ impl ScreenProvider for HubTeardown {
             let way = self.way.upgrade().ok_or("the hub is stopping")?;
             let provider = crate::sandbox_screens::provider_of(&way, session).await?;
             way.places.sandboxes.screen_stream_revoke(&provider, &session.provider_session_id).await.map_err(|e| e.message)
+        })
+    }
+
+    fn let_go_unused<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(way) = self.way.upgrade() {
+                crate::sandbox_screens::let_go_unused(&way).await;
+            }
         })
     }
 }

@@ -40,7 +40,8 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkY
 /// given on stdin; `created`; `destroyed`), files that change what it does:
 /// `human`: a person drives the screen by its own word; `action-says`: what
 /// the next input answers instead (then gone); `vnc-url`; `vnc-says`: the
-/// whole of `screen-vnc`'s answer instead; `create-fails`; `start-fails`.
+/// whole of `screen-vnc`'s answer instead; `create-fails`; `start-fails`;
+/// `destroy-fails`.
 const PLUGIN: &str = r#"#!/bin/sh
 c="$1"; shift
 if [ "$c" = describe ]; then
@@ -56,7 +57,8 @@ create)
   n="m_$$"; mkdir -p "$root/$n"; echo "{\"id\":\"$n\",\"state\":\"running\"}" ;;
 status) [ -d "$root/$2" ] || gone; echo "{\"id\":\"$2\",\"state\":\"running\"}" ;;
 exec) shift; id="$1"; shift; [ -d "$root/$id" ] || gone; cd "$root/$id" && HOME="$root/$id" TMPDIR="$root/$id" "$@" ;;
-destroy) echo "$2" >> "$here/destroyed"; [ -d "$root/$2" ] || gone; rm -rf "$root/$2"; echo "{\"id\":\"$2\",\"state\":\"destroyed\"}" ;;
+destroy) [ -f "$here/destroy-fails" ] && { echo "$2" >> "$here/refused"; echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; }
+  echo "$2" >> "$here/destroyed"; [ -d "$root/$2" ] || gone; rm -rf "$root/$2"; echo "{\"id\":\"$2\",\"state\":\"destroyed\"}" ;;
 count) echo '{"active":0}' ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
 screen-*)
@@ -183,6 +185,20 @@ impl World {
         let job = self.approved(answer["ask"].as_str().unwrap()).await;
         args["sandbox"] = json!(job.sandbox_id.ok_or(job.log.unwrap_or_default())?);
         self.call("sandbox_screen_start", args).await
+    }
+
+    /// A sandbox a job of the thread's kept, running `command` to make it.
+    async fn kept(&mut self, command: &str) -> String {
+        let job = self.client.created("job.start", json!({ "thread": self.thread, "command": command, "sandbox": { "keep": true, "ttl_s": 7200, "upload": false } }));
+        let until = tokio::time::Instant::now() + WITHIN;
+        loop {
+            let row = self.jobs().await.into_iter().find(|row| row.id.as_str() == job).unwrap();
+            if row.state.ended() {
+                return row.sandbox_id.expect("kept");
+            }
+            assert!(tokio::time::Instant::now() < until, "{row:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// The job the member's yes to `ask` starts, once it ended.
@@ -336,13 +352,18 @@ async fn a_screen_is_made_driven_and_gone_with_its_sandbox() {
         assert!(refused.contains("no screen this thread started") || refused.contains("no sandbox a job of yours kept"), "{tool}: {refused}");
     }
 
+    // Nobody was asked to keep it: it is never kept past its screen.
+    let refused = w.call("sandbox_screen_stop", json!({ "session_id": id, "destroy_sandbox": false })).await.unwrap_err();
+    assert!(refused.contains("goes with it"), "{refused}");
+    let row = w.session(&id).await;
+    assert_eq!((row.state, row.sandbox_made), (IntegrationSessionState::Active, Some(true)), "as it was");
     let stopped = w.call("sandbox_screen_stop", json!({ "session_id": id })).await.unwrap();
     assert_eq!((&stopped["stopped"], &stopped["sandbox_destroyed"]), (&json!(true), &json!(true)), "{stopped}");
     assert_eq!(w.lines("destroyed"), [sandbox]);
     let row = w.session(&id).await;
     assert_eq!((row.state, row.stop_reason), (IntegrationSessionState::Stopped, Some(IntegrationSessionStopReason::Manual)));
     let jobs = w.jobs().await;
-    assert!(jobs.len() == 1 && jobs[0].sandbox_destroyed && jobs[0].notify_thread.is_none(), "{jobs:?}");
+    assert!(jobs.len() == 1 && jobs[0].for_screen && jobs[0].sandbox_destroyed && jobs[0].notify_thread.is_none(), "{jobs:?}");
     let refused = w.call("sandbox_screen_action", json!({ "session_id": id, "action": "screenshot" })).await.unwrap_err();
     assert!(refused.contains("no longer running"), "{refused}");
     w.hub.stop().await;
@@ -362,9 +383,15 @@ async fn a_screen_goes_unasked_by_the_hubs_word_alone_and_never_past_a_threads_a
     let asked = w.call("sandbox_screen_start", json!({})).await.unwrap();
     assert!(asked["status"] == "asked" && asked["note"].as_str().unwrap().contains("`sandbox`"), "{asked}");
     assert!(w.lines("created").is_empty() && w.jobs().await.is_empty(), "nothing made before the member's yes");
-    let sandbox = w.approved(asked["ask"].as_str().unwrap()).await.sandbox_id.expect("made");
+    let job = w.approved(asked["ask"].as_str().unwrap()).await;
+    assert!(!job.for_screen, "the member's yes, not the hub's own accord");
+    let sandbox = job.sandbox_id.expect("made");
     let (id, started) = w.screen(json!({ "sandbox": sandbox })).await;
     assert_eq!(started["sandbox_made"], true, "{started}");
+    // The member said it may be kept: so it may outlast its screen.
+    w.call("sandbox_screen_stop", json!({ "session_id": id, "destroy_sandbox": false })).await.unwrap();
+    assert!(w.lines("destroyed").is_empty());
+    let (id, _) = w.screen(json!({ "sandbox": sandbox })).await;
     w.call("sandbox_screen_stop", json!({ "session_id": id })).await.unwrap();
     assert_eq!(w.lines("destroyed"), [sandbox]);
     w.hub.stop().await;
@@ -391,6 +418,10 @@ async fn an_agent_is_held_back_while_a_person_drives_and_never_sends_twice() {
         assert!(refused.contains("\"code\":\"human_in_control\""), "{args}: {refused}");
     }
     assert_eq!(sent(&w), 0, "never sent");
+    // Nor stopped from under them, by the agent; they may stop it.
+    let refused = w.call("sandbox_screen_stop", json!({ "session_id": id })).await.unwrap_err();
+    assert!(refused.contains("\"code\":\"human_in_control\""), "{refused}");
+    assert!(w.session(&id).await.state == IntegrationSessionState::Active && w.lines("destroyed").is_empty());
     for looks in ["screenshot", "accessibility_tree", "list_windows"] {
         w.call("sandbox_screen_action", json!({ "session_id": id, "action": looks })).await.unwrap_or_else(|why| panic!("{looks}: {why}"));
     }
@@ -420,6 +451,65 @@ async fn an_agent_is_held_back_while_a_person_drives_and_never_sends_twice() {
     // An address that is none a browser opens is refused before it is sent.
     let refused = w.call("sandbox_screen_action", json!({ "session_id": id, "action": "open_url", "url": "file:///etc/passwd" })).await.unwrap_err();
     assert!(refused.contains("http:// or https://"), "{refused}");
+    w.hub.stop().await;
+}
+
+/// A screen started again while a person has it is left as they have it,
+/// however it is asked to be shown; and two starts of one sandbox at once are
+/// one screen, held by one person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_is_never_a_way_past_a_person_who_has_the_screen() {
+    let mut w = world("screens-held").await;
+    let seen = provider_vnc(&w).await;
+    for mode in ["vnc", "iframe"] {
+        let sandbox = w.kept("true").await;
+        let (id, _) = w.screen(json!({ "sandbox": sandbox, "stream_mode": mode })).await;
+        let mut watching = if mode == "vnc" { Some(w.vnc_with(&id).await.expect("opened")) } else { None };
+        w.takeover(&id, "human").await.unwrap();
+        let (calls, view) = (w.lines("calls"), w.hub.way.sessions().unwrap().live_view_url(&id));
+        for args in [json!({}), json!({ "stream_mode": "frames" }), json!({ "stream_mode": "iframe" }), json!({ "stream_mode": "vnc", "label": "Mine" })] {
+            let mut args = args;
+            args["sandbox"] = json!(sandbox);
+            let refused = w.call("sandbox_screen_start", args.clone()).await.unwrap_err();
+            assert!(refused.contains("\"code\":\"human_in_control\""), "{mode} {args}: {refused}");
+        }
+        let row = w.session(&id).await;
+        assert_eq!((row.controller, row.live_stream_mode.map(|mode| mode.as_str()), row.label.as_str()), (Some(ScreenController::Human), Some(mode), "Linux Desktop"));
+        assert_eq!((w.lines("calls"), w.hub.way.sessions().unwrap().live_view_url(&id)), (calls, view), "{mode}: nothing asked of the provider");
+        if let Some(app) = &mut watching {
+            assert_eq!(next(app).await.unwrap(), b"RFB 003.008\n");
+            app.send(Message::Binary(b"still here".to_vec())).await.unwrap();
+            assert_eq!(next(app).await.unwrap(), b"<still here");
+        }
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let sandbox = w.kept("true").await;
+    let start = |call: &'static str| Box::pin(w.hub.tools.call_as_thread(&w.thread, call, "sandbox_screen_start", json!({ "sandbox": sandbox })));
+    let (one, two) = tokio::join!(start("at-once-1"), start("at-once-2"));
+    let session = |(said, why): (String, Option<String>)| serde_json::from_str::<Value>(&said).unwrap_or_else(|_| panic!("{why:?}"))["session_id"].clone();
+    let (one, two) = (session(one), session(two));
+    assert_eq!(one, two);
+    let live = w.hub.record.read(|store| store.live_integration_sessions()).await.unwrap();
+    assert_eq!(live.iter().filter(|row| row.provider_session_id == sandbox).count(), 1);
+    w.hub.stop().await;
+}
+
+/// A sandbox with a job in it is not destroyed from under it by the way of
+/// its screen, as `sandbox_destroy` would not: the screen goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_in_use_is_not_destroyed_by_stopping_its_screen() {
+    let mut w = world("screens-in-use").await;
+    let sandbox = w.kept("true").await;
+    let (id, _) = w.screen(json!({ "sandbox": sandbox })).await;
+    let job = w.client.created("job.start", json!({ "thread": w.thread, "command": "sleep 600", "sandbox": { "sandbox": sandbox, "upload": false } }));
+    let refused = w.call("sandbox_screen_stop", json!({ "session_id": id, "destroy_sandbox": true })).await.unwrap_err();
+    assert!(refused.contains(&job) || refused.contains("in use"), "{refused}");
+    let row = w.session(&id).await;
+    assert_eq!((row.state, row.sandbox_made), (IntegrationSessionState::Active, Some(false)));
+    assert!(w.lines("destroyed").is_empty());
+    w.call("sandbox_screen_stop", json!({ "session_id": id })).await.unwrap();
+    w.client.done("job.stop", json!({ "job": job }));
     w.hub.stop().await;
 }
 
@@ -470,18 +560,7 @@ async fn windows_is_made_only_once_allowed_and_nothing_is_where_screens_are_not_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sandbox_is_destroyed_only_where_it_was_made_for_the_screen() {
     let mut w = world("screens-kept").await;
-    let kept = w.client.created("job.start", json!({ "thread": w.thread, "command": "true", "sandbox": { "keep": true, "ttl_s": 7200, "upload": false } }));
-    let sandbox = {
-        let until = tokio::time::Instant::now() + WITHIN;
-        loop {
-            let job = w.jobs().await.into_iter().find(|job| job.id.as_str() == kept).unwrap();
-            if job.state.ended() {
-                break job.sandbox_id.expect("kept");
-            }
-            assert!(tokio::time::Instant::now() < until, "{job:?}");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
+    let sandbox = w.kept("true").await;
     let (id, started) = w.screen(json!({ "sandbox": sandbox, "stream_mode": "iframe" })).await;
     assert_eq!((&started["sandbox_made"], &started["live_stream_mode"]), (&json!(false), &json!("iframe")));
     assert!(w.lines("calls").iter().any(|c| c.starts_with("screen-stream ") && c.contains("--view-only")), "{:?}", w.lines("calls"));
@@ -528,6 +607,48 @@ async fn a_hub_started_again_still_destroys_what_it_made() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     hub.stop().await;
+    drop(scratch);
+}
+
+/// A sandbox the hub made for a screen that no screen has (it stopped before
+/// the session was kept, or a destroy was not taken) is destroyed as it
+/// starts again, and tried again where the provider refuses. One a job kept
+/// is left, whatever its words are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_no_screen_has_is_destroyed_by_the_hub_that_finds_it() {
+    let mut w = world("screens-left").await;
+    let (left, started) = w.screen(json!({})).await;
+    let left_sandbox = started["sandbox"].as_str().unwrap().to_owned();
+    let words = w.jobs().await[0].command.clone();
+    let kept = w.kept(&words).await;
+    // As if its session had never been kept: ended, with nothing torn down.
+    let ended = pill_proto::IntegrationSessionEnd { session_id: left, state: IntegrationSessionState::Stopped, reason: Some(IntegrationSessionStopReason::Manual), error: None };
+    w.hub.record.hub("test-left", pill_proto::Command::HubIntegrationSessionStop(ended)).await.unwrap();
+    w.told("destroy-fails", "");
+    let World { scratch, here, hub, client, .. } = w;
+    let config = (*hub.config).clone();
+    drop(client);
+    hub.stop().await;
+    let lines = |file: &str| std::fs::read_to_string(here.join(file)).unwrap_or_default().lines().map(str::to_owned).collect::<Vec<_>>();
+    let mut at = now_ms();
+    for (file, fails) in [("refused", true), ("destroyed", false)] {
+        if !fails {
+            std::fs::remove_file(here.join("destroy-fails")).unwrap();
+        }
+        at += 180_000;
+        let mut config = config.clone();
+        config.clients = Some("127.0.0.1:0".into());
+        let hub = Hub::start(config, Arc::new(ManualClock::at(at))).await.unwrap();
+        let until = tokio::time::Instant::now() + WITHIN;
+        while !lines(file).contains(&left_sandbox) {
+            assert!(tokio::time::Instant::now() < until, "{file}: {:?}", lines(file));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let jobs = hub.record.read(|store| store.all::<Job>()).await.unwrap();
+        assert!(!jobs.iter().any(|job| job.sandbox_id.as_deref() == Some(kept.as_str()) && (job.for_screen || job.sandbox_destroyed)));
+        hub.stop().await;
+    }
+    assert!(!lines("destroyed").contains(&kept) && !lines("refused").contains(&kept), "a job's own, though of the same words");
     drop(scratch);
 }
 

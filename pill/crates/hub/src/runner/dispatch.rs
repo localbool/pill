@@ -3829,9 +3829,10 @@ impl Runner {
         // with its own words, as two reads did.
         let start = {
             let (of, on, wanted) = (row.clone(), node.clone(), runs.model.clone());
+            let screens = self.tools.way().offers_feature(crate::sandbox_screens::FEATURE);
             self.record
                 .read_fast(move |store| {
-                    let heavy_jobs = match heavy_jobs_rules_of(store, &of, &on) {
+                    let heavy_jobs = match heavy_jobs_rules_of(store, &of, &on, screens) {
                         Ok(rules) => rules,
                         Err(err) => return Ok(Err(StartRead::HeavyJobs(err.to_string()))),
                     };

@@ -30,7 +30,8 @@
 //!   stream of bytes, so an end-to-end stream is given a large message in
 //!   parts ([`PART_MOST`]).
 //! - **How it ends.** With the session's stop, a screen shown another way
-//!   ([`CLOSED_ENDED`]), either side gone ([`CLOSED_LOST`]), a device's
+//!   ([`CLOSED_ENDED`]), either side gone, or silent for [`SILENT_MOST`]
+//!   though asked whether it is there ([`CLOSED_LOST`]), a device's
 //!   access revoked or the hub stopping ([`CLOSED_ACCESS`]).
 //!
 //! While one is open a person is there: what keeps their turn at the screen
@@ -75,6 +76,10 @@ const DIAL_WITHIN: Duration = Duration::from_secs(10);
 /// How often each side is asked whether it is there: a still screen says
 /// nothing by itself, and a middlebox lets go of a quiet line.
 const PING_EVERY: Duration = Duration::from_secs(25);
+/// How long an end may say nothing at all, an answer to those among it, and
+/// how long it may take none of what it is sent: it is gone then, though its
+/// connection was never closed. As long as the feed gives a screen.
+const SILENT_MOST: Duration = Duration::from_secs(75);
 /// How long an end is waited for to be told.
 const CLOSE_WITHIN: Duration = Duration::from_secs(2);
 /// The largest message taken from the provider (a whole raw frame of a 4K
@@ -256,7 +261,7 @@ impl Vnc {
         }
         let config = WebSocketConfig { max_message_size: Some(FROM_PERSON_MOST), max_frame_size: Some(FROM_PERSON_MOST), ..Default::default() };
         let (to_person, from_person) = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await.split();
-        relay(to_person, from_person, opened).await;
+        relay(to_person, from_person, Some(SILENT_MOST), opened).await;
     }
 
     /// Carries a screen's VNC on an end-to-end stream's line in memory, as its
@@ -290,7 +295,7 @@ impl Vnc {
             Ok(Some(say))
         });
         let from_person = futures_util::stream::unfold(hear, |mut hear| async move { hear.recv().await.map(|message| (Ok::<_, Infallible>(Message::Binary(message)), hear)) });
-        relay(Box::pin(to_person), Box::pin(from_person), opened).await;
+        relay(Box::pin(to_person), Box::pin(from_person), None, opened).await;
     }
 
     /// Opens a running screen's VNC at its provider for whoever holds
@@ -371,6 +376,7 @@ async fn dial(at: ScreenVnc, loopback: bool) -> Result<Upstream, String> {
     }
     let tcp = tcp.ok_or_else(|| format!("{host} could not be reached"))?;
     let _ = tcp.set_nodelay(true);
+    crate::clients::keep_alive(&tcp);
     let stream: Box<dyn Line> = if secure {
         let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| format!("{host} is not a name TLS can check"))?;
         let tls = tokio::time::timeout(DIAL_WITHIN, crate::sandbox_links::tls()?.connect(name, tcp)).await.map_err(|_| format!("TLS to {host} was too slow"))?.map_err(|_| format!("TLS to {host} failed"))?;
@@ -404,8 +410,9 @@ async fn dial(at: ScreenVnc, loopback: bool) -> Result<Upstream, String> {
 }
 
 /// Passes each binary message on, both ways, until either side ends, the
-/// session does or access changes; then both are told.
-async fn relay<T, F, E>(mut to_person: T, mut from_person: F, opened: Opened)
+/// session does or access changes; then both are told. `silent`: how long the
+/// person's end may say nothing; none for a stream that sees to that itself.
+async fn relay<T, F, E>(mut to_person: T, mut from_person: F, silent: Option<Duration>, opened: Opened)
 where
     T: futures_util::Sink<Message> + Unpin,
     F: futures_util::Stream<Item = Result<Message, E>> + Unpin,
@@ -417,29 +424,50 @@ where
         () = seat.over() => (CLOSED_ENDED, "the screen was stopped"),
         _ = cleared.changed() => (CLOSED_ACCESS, "access changed"),
         // Which end broke does not matter to one that is gone.
-        () = pass(&mut from_person, &mut to_screen) => (CLOSED_LOST, "the screen's VNC was lost"),
-        () = pass(&mut from_screen, &mut to_person) => (CLOSED_LOST, "the screen's VNC was lost"),
+        () = pass(&mut from_person, &mut to_screen, silent) => (CLOSED_LOST, "the screen's VNC was lost"),
+        () = pass(&mut from_screen, &mut to_person, Some(SILENT_MOST)) => (CLOSED_LOST, "the screen's VNC was lost"),
     };
     let said = Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: why.into() }));
     let _ = tokio::time::timeout(CLOSE_WITHIN, async { tokio::join!(to_person.send(said), to_screen.send(Message::Close(None))) }).await;
 }
 
-/// One way of [`relay`], with a ping to where it goes while nothing does.
-async fn pass<F, T, E>(from: &mut F, to: &mut T)
+/// One way of [`relay`]: ended as `from` closes or says nothing for `silent`,
+/// or as `to` takes nothing for [`SILENT_MOST`]. `to` is asked whether it is
+/// there every [`PING_EVERY`], whatever else it is sent: its answer is heard
+/// by the way that reads it.
+async fn pass<F, T, E>(from: &mut F, to: &mut T, silent: Option<Duration>)
 where
     F: futures_util::Stream<Item = Result<Message, E>> + Unpin,
     T: futures_util::Sink<Message> + Unpin,
 {
+    let mut ask = tokio::time::Instant::now() + PING_EVERY;
+    let mut heard = tokio::time::Instant::now();
     loop {
-        let message = match tokio::time::timeout(PING_EVERY, from.next()).await {
-            Ok(Some(Ok(Message::Binary(bytes)))) => Message::Binary(bytes),
-            Ok(Some(Ok(Message::Close(_))) | None | Some(Err(_))) => return,
-            // A ping is answered by the socket itself; RFB is never text.
-            Ok(Some(Ok(_))) => continue,
-            Err(_) => Message::Ping(Vec::new()),
+        let gone = silent.map(|silent| heard + silent);
+        // What came in while `to` was slow is read before it counts as
+        // silent: a wait that is over is looked at last.
+        let message = tokio::select! {
+            biased;
+            got = from.next() => {
+                heard = tokio::time::Instant::now();
+                match got {
+                    Some(Ok(Message::Binary(bytes))) => Some(Message::Binary(bytes)),
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    // A ping is answered by the socket itself; RFB is never
+                    // text.
+                    Some(Ok(_)) => None,
+                }
+            }
+            () = tokio::time::sleep_until(gone.unwrap_or(ask)), if gone.is_some() => return,
+            () = tokio::time::sleep_until(ask) => None,
         };
-        if to.send(message).await.is_err() {
-            return;
+        for message in message.into_iter().chain((tokio::time::Instant::now() >= ask).then(|| Message::Ping(Vec::new()))) {
+            if matches!(message, Message::Ping(_)) {
+                ask = tokio::time::Instant::now() + PING_EVERY;
+            }
+            if !matches!(tokio::time::timeout(SILENT_MOST, to.send(message)).await, Ok(Ok(()))) {
+                return;
+            }
         }
     }
 }
@@ -504,5 +532,52 @@ mod tests {
         keep("d", Instant::now());
         vnc.clear();
         assert_eq!(vnc.spend("d", &mine), None, "gone as access changes");
+    }
+
+    /// Never read nor written: what a gone end's connection looks like.
+    fn quiet() -> impl futures_util::Stream<Item = Result<Message, String>> + Unpin {
+        futures_util::stream::pending()
+    }
+
+    fn sent() -> (impl futures_util::Sink<Message, Error = String> + Unpin, tokio::sync::mpsc::UnboundedReceiver<Message>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Box::pin(futures_util::sink::unfold(tx, |tx, message| async move { tx.send(message).map_err(|_| "gone".to_owned()).map(|()| tx) })), rx)
+    }
+
+    /// An end that says nothing is gone after [`SILENT_MOST`], one that only
+    /// answers what it is asked is there, and one that takes nothing is gone:
+    /// none holds a person's place at a screen. A stream that sees to itself
+    /// is left to.
+    #[tokio::test(start_paused = true)]
+    async fn an_end_that_is_gone_is_let_go_of_and_one_that_answers_is_not() {
+        let began = tokio::time::Instant::now();
+        let (mut to, mut asked) = sent();
+        pass(&mut quiet(), &mut to, Some(SILENT_MOST)).await;
+        assert_eq!(began.elapsed(), SILENT_MOST);
+        let pings = std::iter::from_fn(|| asked.try_recv().ok()).filter(|message| matches!(message, Message::Ping(_))).count();
+        assert!((2..=3).contains(&pings), "the other end is asked meanwhile: {pings}");
+
+        // Answers alone, for ten minutes: there. And asked all the while,
+        // though it is sent a frame every second.
+        let every = |secs: u64, what: Message| futures_util::stream::unfold(what, move |what| async move {
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            Some((Ok::<_, String>(what.clone()), what))
+        });
+        let (mut to, _kept) = sent();
+        let answers = tokio::time::timeout(Duration::from_secs(600), pass(&mut Box::pin(every(25, Message::Pong(Vec::new()))), &mut to, Some(SILENT_MOST))).await;
+        assert!(answers.is_err(), "still carried");
+        let (mut to, mut asked) = sent();
+        let _ = tokio::time::timeout(Duration::from_secs(100), pass(&mut Box::pin(every(1, Message::Binary(vec![1]))), &mut to, Some(SILENT_MOST))).await;
+        let pings = std::iter::from_fn(|| asked.try_recv().ok()).filter(|message| matches!(message, Message::Ping(_))).count();
+        assert!((3..=4).contains(&pings), "{pings}");
+
+        // One that takes nothing it is sent.
+        let began = tokio::time::Instant::now();
+        let mut stuck = Box::pin(futures_util::sink::unfold((), |(), _: Message| std::future::pending::<Result<(), String>>()));
+        pass(&mut Box::pin(every(1, Message::Binary(vec![1]))), &mut stuck, Some(SILENT_MOST)).await;
+        assert_eq!(began.elapsed(), Duration::from_secs(1) + SILENT_MOST);
+
+        let (mut to, _kept) = sent();
+        assert!(tokio::time::timeout(Duration::from_secs(600), pass(&mut quiet(), &mut to, None)).await.is_err(), "its own to see to");
     }
 }

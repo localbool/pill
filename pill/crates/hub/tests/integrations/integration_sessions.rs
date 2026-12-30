@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use pill_hub::clock::{Clock, ManualClock};
 use pill_hub::integrations::sessions::{
-    InputRefused, LiveViewAsked, LiveViewRefresh, LiveViewSource, NoSeat, SavedPictures, ScreenOpened, ScreenProvider, ScreenSaid, SessionConfig, SessionTeardown, Sessions, Started, Teardown, HUMAN_AWAY_MS, LIVE_VIEW_REFRESH_EVERY_MS, LOOKUP_EVERY_MS, NODE_GONE,
+    InputRefused, LiveViewAsked, LiveViewRefresh, LiveViewSource, NoSeat, SavedPictures, ScreenOpened, ScreenProvider, ScreenSaid, SessionConfig, SessionTeardown, Sessions, StartRefused, Started, Teardown, HUMAN_AWAY_MS, LIVE_VIEW_REFRESH_EVERY_MS, LOOKUP_EVERY_MS, NODE_GONE,
 };
 use pill_hub::mcp_proxy::RemotePlan;
 use pill_hub::record::Record;
@@ -1503,11 +1503,13 @@ struct Screens {
     /// Who it says drives it, asked with nothing changed.
     drives: Mutex<ScreenController>,
     streams: AtomicUsize,
+    /// How often it was asked to let go of what no screen has.
+    looked: AtomicUsize,
 }
 
 impl Screens {
     fn new(pausable: bool) -> Arc<Screens> {
-        Arc::new(Screens { asked: Mutex::default(), pausable, fails: Mutex::default(), drives: Mutex::new(ScreenController::Agent), streams: AtomicUsize::new(0) })
+        Arc::new(Screens { asked: Mutex::default(), pausable, fails: Mutex::default(), drives: Mutex::new(ScreenController::Agent), streams: AtomicUsize::new(0), looked: AtomicUsize::new(0) })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -1550,16 +1552,22 @@ impl ScreenProvider for Screens {
     fn revoke<'a>(&'a self, _session: &'a IntegrationSessionRow) -> Answer<'a, ()> {
         Box::pin(async move { self.note("revoke".into()) })
     }
+
+    fn let_go_unused<'a>(&'a self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            self.looked.fetch_add(1, Ordering::SeqCst);
+        })
+    }
 }
 
-fn provider() -> SandboxProviderId {
+fn provider_id() -> SandboxProviderId {
     "sbx_01JD0000000000000000000001".parse().unwrap()
 }
 
 /// A running screen on `os` of a thread's, shown by `mode`.
 async fn screen(sessions: &Sessions, thread: &ThreadId, sandbox: &str, os: SandboxOs, mode: LiveStreamMode) -> IntegrationSessionId {
     let kind = if os == SandboxOs::Android { IntegrationSessionKind::SandboxAndroid } else { IntegrationSessionKind::SandboxDesktop };
-    let provider = provider();
+    let provider = provider_id();
     let row = sessions.screen_opened(ScreenOpened { kind, thread, provider: &provider, sandbox, label: "A screen", os, made: true, expires_at: None }).await.unwrap();
     sessions.screen_said(&row, ScreenSaid { mode: Some(mode), size: Some((1280, 800)), ..ScreenSaid::default() }).await.unwrap();
     row.id
@@ -1608,30 +1616,209 @@ async fn integration_session_a_screens_control_gate_is_one_on_every_os() {
 
 /// A person who takes over while the agent is at it is never beside it: a
 /// take over waits a little for what is under way, then cuts it off.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn integration_session_a_take_over_never_lands_beside_the_agents_input() {
     let w = world("screen-cut");
     let sessions = w.supervise(config(), Mock::answering(Vec::new()));
     sessions.set_screens(Screens::new(true));
     let thread = w.thread("Drive it").await;
     let id = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    // One `takes` long, and when it is under way.
     let input = |takes: Duration| {
         let (sessions, id) = (sessions.clone(), id.clone());
-        tokio::spawn(async move { sessions.screen_input(&id, tokio::time::sleep(takes)).await })
+        let (began, begun) = tokio::sync::oneshot::channel();
+        let act = async move {
+            let _ = began.send(());
+            tokio::time::sleep(takes).await;
+        };
+        (tokio::spawn(async move { sessions.screen_input(&id, act).await }), begun)
     };
     // One that ends soon ends by itself.
-    let quick = input(Duration::from_millis(500));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (quick, begun) = input(Duration::from_millis(300));
+    begun.await.expect("sent");
     sessions.takeover(&id, ScreenController::Human).await.unwrap();
     assert_eq!(quick.await.unwrap(), Ok(()));
     sessions.takeover(&id, ScreenController::Agent).await.unwrap();
-    // One that does not is cut off, and is over before control changes.
-    let slow = input(Duration::from_secs(600));
+    // One that does not is cut off.
+    let (slow, begun) = input(Duration::from_secs(600));
+    begun.await.expect("sent");
+    sessions.takeover(&id, ScreenController::Human).await.unwrap();
+    assert_eq!(slow.await.unwrap(), Err(InputRefused::CutOff));
+    // One asked since is refused.
+    assert_eq!(sessions.screen_input(&id, async {}).await, Err(InputRefused::HumanInControl));
+}
+
+/// A take over keeps its place while it cuts off what is under way: every
+/// input there then is cut off, and none asked after it is ever sent, however
+/// many overlap; nor is any cut left for one after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_session_no_input_asked_after_a_take_over_goes_before_it() {
+    let w = world("screen-overlap");
+    let sessions = w.supervise(config(), Mock::answering(Vec::new()));
+    sessions.set_screens(Screens::new(true));
+    let thread = w.thread("Drive it").await;
+    let id = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    let sent = Arc::new(AtomicUsize::new(0));
+    // One that never ends by itself.
+    let input = || {
+        let (sessions, id, sent) = (sessions.clone(), id.clone(), sent.clone());
+        tokio::spawn(async move {
+            let act = async move {
+                sent.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            };
+            sessions.screen_input(&id, act).await
+        })
+    };
+    for round in 0..2 {
+        let under_way = [input(), input()];
+        while sent.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let taking = {
+            let (sessions, id) = (sessions.clone(), id.clone());
+            tokio::spawn(async move {
+                let began = std::time::Instant::now();
+                (sessions.takeover(&id, ScreenController::Human).await, began.elapsed())
+            })
+        };
+        // Asked while the take over waits, and still there as it cuts.
+        let mut after = Vec::new();
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            after.push(input());
+        }
+        let (taken, took) = taking.await.unwrap();
+        taken.unwrap();
+        assert!((3_000..10_000).contains(&took.as_millis()), "{round}: its grace, and behind nothing asked since: {took:?}");
+        for cut in under_way {
+            assert_eq!(cut.await.unwrap(), Err(InputRefused::CutOff), "{round}");
+        }
+        for late in after {
+            assert_eq!(late.await.unwrap(), Err(InputRefused::HumanInControl), "{round}");
+        }
+        assert_eq!(sent.swap(0, Ordering::SeqCst), 2, "{round}: none of those asked since was sent");
+        sessions.takeover(&id, ScreenController::Agent).await.unwrap();
+    }
+    assert_eq!(sessions.screen_input(&id, async { 1 }).await, Ok(1), "nothing left of the cuts");
+}
+
+/// What an input heard of a person at the provider is weighed before control
+/// changes hands again: a hand back asked meanwhile stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_session_an_old_word_of_a_person_never_undoes_a_hand_back() {
+    let w = world("screen-stale");
+    let sessions = w.supervise(config(), Mock::answering(Vec::new()));
+    let provider = Screens::new(true);
+    sessions.set_screens(provider.clone());
+    let thread = w.thread("Drive it").await;
+    let id = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    let (says, said) = tokio::sync::oneshot::channel::<()>();
+    let heard = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.screen_input_told(&id, async { said.await.unwrap() }, |()| true).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let back = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.takeover(&id, ScreenController::Agent).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    says.send(()).unwrap();
+    assert_eq!(heard.await.unwrap(), Ok(()));
+    back.await.unwrap().unwrap();
+    assert_eq!((provider.asked(), control_of(&w.session(&id).await)), (vec!["agent".to_owned()], AGENTS), "handed back after it was heard");
+}
+
+/// Started again, a screen is never taken from a person who has it, whatever
+/// is asked of it; one who takes it over meanwhile has it, and the start is
+/// let go of. One that never ran is not taken over, and stops if it fails.
+#[tokio::test(start_paused = true)]
+async fn integration_session_a_start_never_takes_a_screen_from_a_person() {
+    let w = world("screen-start-held");
+    let sessions = w.supervise(config(), Mock::answering(vec![Ok(Teardown::Stopped)]));
+    let provider = Screens::new(true);
+    sessions.set_screens(provider.clone());
+    let thread = w.thread("Drive it").await;
+    let id = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    let (mut seat, _) = sessions.viewer(&id).await.map_err(|refused| format!("{refused:?}")).unwrap();
+    sessions.takeover(&id, ScreenController::Human).await.unwrap();
+    provider.asked();
+    let ran = AtomicUsize::new(0);
+    let again = sessions.screen_starting(&id, |_| async { Ok(ran.fetch_add(1, Ordering::SeqCst)) }).await;
+    assert_eq!((again, ran.load(Ordering::SeqCst)), (Err(StartRefused::HumanInControl), 0));
+    let on = provider_id();
+    let opened = |sandbox: &'static str| ScreenOpened { kind: IntegrationSessionKind::SandboxDesktop, thread: &thread, provider: &on, sandbox, label: "Again", os: SandboxOs::Linux, made: true, expires_at: None };
+    assert!(sessions.screen_opened(opened("m_1")).await.unwrap_err().contains("human_in_control"));
+    assert_eq!((w.session(&id).await.label.as_str(), control_of(&w.session(&id).await)), ("A screen", PERSONS));
+    assert!(tokio::time::timeout(Duration::from_secs(5), seat.over()).await.is_err(), "their VNC goes on");
+    // Theirs still: renewed, and handed back once they are gone.
+    sessions.tend_screens().await;
+    assert_eq!(provider.asked(), ["human"]);
+    sessions.takeover(&id, ScreenController::Agent).await.unwrap();
+
+    let starting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.screen_starting(&id, |_| std::future::pending::<Result<(), String>>()).await })
+    };
     tokio::time::sleep(Duration::from_millis(50)).await;
     sessions.takeover(&id, ScreenController::Human).await.unwrap();
-    assert!(slow.is_finished() || tokio::time::timeout(Duration::from_millis(1), slow).await.unwrap().unwrap() == Err(InputRefused::CutOff));
-    // One asked meanwhile waited behind the person, and is refused.
-    assert_eq!(input(Duration::from_millis(1)).await.unwrap(), Err(InputRefused::HumanInControl));
+    assert_eq!(starting.await.unwrap(), Err(StartRefused::HumanInControl));
+    assert_eq!(control_of(&w.session(&id).await), PERSONS);
+
+    let fresh = sessions.screen_opened(opened("m_2")).await.unwrap().id;
+    assert!(sessions.takeover(&fresh, ScreenController::Human).await.unwrap_err().contains("still starting"));
+    let failed = sessions.screen_starting(&fresh, |_| async { Err::<(), _>("no desktop".to_owned()) }).await;
+    assert_eq!(failed, Err(StartRefused::Failed("no desktop".into())));
+    assert_eq!(w.session(&fresh).await.state, IntegrationSessionState::Stopped, "it never ran");
+    assert_eq!(sessions.screen_starting(&fresh, |_| async { Ok(()) }).await, Err(StartRefused::Ended));
+}
+
+/// Two starts of one sandbox at once are one session, with one word on who
+/// drives it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_session_two_starts_of_one_sandbox_are_one_session() {
+    let w = world("screen-twice");
+    let sessions = w.supervise(config(), Mock::answering(Vec::new()));
+    sessions.set_screens(Screens::new(true));
+    let thread = w.thread("Drive it").await;
+    let on = provider_id();
+    for n in 0..20 {
+        let sandbox = format!("m_{n}");
+        let open = || sessions.screen_opened(ScreenOpened { kind: IntegrationSessionKind::SandboxDesktop, thread: &thread, provider: &on, sandbox: &sandbox, label: "A screen", os: SandboxOs::Linux, made: true, expires_at: None });
+        let (one, two, three) = tokio::join!(open(), open(), open());
+        let (one, two, three) = (one.unwrap(), two.unwrap(), three.unwrap());
+        assert!(one.id == two.id && two.id == three.id, "{n}: {} {} {}", one.id, two.id, three.id);
+        assert_eq!((one.sandbox_made, three.sandbox_made), (Some(true), Some(true)));
+    }
+    assert_eq!(w.sessions().await.len(), 20);
+}
+
+/// What was made for screens and none has is looked for as the supervisor
+/// starts, then about once a minute, not on every look.
+#[tokio::test]
+async fn integration_session_what_no_screen_has_is_looked_for_again_and_again() {
+    let w = world("screen-left");
+    let sessions = w.supervise(config(), Mock::answering(Vec::new()));
+    let provider = Screens::new(true);
+    sessions.set_screens(provider.clone());
+    let task = sessions.start();
+    let looked = |n: usize| {
+        let provider = provider.clone();
+        async move {
+            let until = tokio::time::Instant::now() + Duration::from_secs(20);
+            while provider.looked.load(Ordering::SeqCst) < n {
+                assert!(tokio::time::Instant::now() < until, "looked for {n} times");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    looked(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(provider.looked.load(Ordering::SeqCst), 1, "not on every look");
+    w.clock.advance(MINUTE);
+    looked(2).await;
+    task.abort();
 }
 
 /// C2: a take over its provider refuses changes nothing; a hand back it
@@ -1763,7 +1950,7 @@ async fn integration_session_control_taken_at_the_provider_is_followed() {
     sessions.set_screens(provider.clone());
     let thread = w.thread("Drive it").await;
     let id = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
-    sessions.human_elsewhere(&id).await;
+    assert_eq!(sessions.screen_input_told(&id, async {}, |()| true).await, Ok(()));
     assert_eq!(control_of(&w.session(&id).await), PERSONS);
     assert_eq!(sessions.screen_input(&id, async {}).await, Err(InputRefused::HumanInControl));
     *provider.drives.lock().unwrap() = ScreenController::Human;
@@ -1814,6 +2001,25 @@ async fn integration_session_a_framed_screen_is_view_only_but_for_the_person_who
     assert!(sessions.takeover(&id2, ScreenController::Human).await.is_err());
     assert_eq!((provider.asked().contains(&"agent".to_owned()), control_of(&w.session(&id2).await)), (true, AGENTS));
 
+    // Handed back by itself with the addresses not ended: asked again on each
+    // look until they are, then shown by a new view-only one.
+    let id3 = screen(&sessions, &thread, "m_3", SandboxOs::Linux, LiveStreamMode::Iframe).await;
+    *provider.fails.lock().unwrap() = None;
+    sessions.takeover(&id3, ScreenController::Human).await.unwrap();
+    sessions.tend_screens().await;
+    w.clock.advance(HUMAN_AWAY_MS);
+    provider.asked();
+    *provider.fails.lock().unwrap() = Some("revoke");
+    sessions.tend_screens().await;
+    assert_eq!((provider.asked(), control_of(&w.session(&id3).await)), (["revoke", "agent", "stream view-only"].map(str::to_owned).to_vec(), AGENTS));
+    sessions.tend_screens().await;
+    assert_eq!(provider.asked(), ["revoke"], "again, while it is refused");
+    *provider.fails.lock().unwrap() = None;
+    sessions.tend_screens().await;
+    assert_eq!(provider.asked(), ["revoke", "stream view-only"], "ended, and shown by one made since");
+    sessions.tend_screens().await;
+    assert!(provider.asked().is_empty(), "once");
+
     let written = w.record.read(|store| Ok(serde_json::to_string(&store.all::<IntegrationSessionRow>()?).unwrap())).await.unwrap();
     assert!(!written.contains("token") && !written.contains("dashboard.instabox.sh"), "{written}");
 }
@@ -1863,7 +2069,7 @@ async fn integration_session_a_sandboxs_screen_is_one_session_of_one_thread() {
     let (mine, other) = (w.thread("Mine").await, w.thread("Other").await);
     let id = screen(&sessions, &mine, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
     assert_eq!(screen(&sessions, &mine, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await, id);
-    let provider = provider();
+    let provider = provider_id();
     let ask = |thread, sandbox| ScreenOpened { kind: IntegrationSessionKind::SandboxDesktop, thread, provider: &provider, sandbox, label: "x", os: SandboxOs::Linux, made: false, expires_at: None };
     assert!(sessions.screen_opened(ask(&other, "m_1")).await.unwrap_err().contains("another thread"));
     // An id the record would keep otherwise is no sandbox's to find again.

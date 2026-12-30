@@ -4441,6 +4441,7 @@ mod tests {
             ("feed::JOBS_PAST_HELD", crate::feed::JOBS_PAST_HELD.to_owned(), Some("SEARCH r_job USING INDEX r_job_j0 (<expr>=? AND <expr>>?)")),
             ("job::pushed_out", list(&crate::reduce::job::pushed_out()), None),
             ("job::KEPT_SANDBOX", list(crate::reduce::job::KEPT_SANDBOX), None),
+            ("job::KEPT_FOR_SCREENS", list(crate::reduce::job::KEPT_FOR_SCREENS), None),
             ("run::OPEN_JOBS_OF_A_THREAD", list(crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
             ("its count", format!("SELECT COUNT(*) FROM r_job WHERE gone = 0 AND ({})", crate::reduce::run::OPEN_JOBS_OF_A_THREAD), None),
             ("auto_settle::active_jobs_held_sql", crate::reduce::auto_settle::active_jobs_held_sql(), Some(by_active)),
@@ -4472,6 +4473,7 @@ mod tests {
         let own = [
             ("job::pushed_out", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("job::KEPT_SANDBOX", "SEARCH r_job USING INDEX r_job_j1 (<expr>=?)"),
+            ("job::KEPT_FOR_SCREENS", "SEARCH r_job USING INDEX r_job_j1 (<expr>>?)"),
             ("run::OPEN_JOBS_OF_A_THREAD", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("its count", "SEARCH r_job USING INDEX r_job_j0 (<expr>=?)"),
             ("check_in_ops::live_job_of_thread_sql", by_active),

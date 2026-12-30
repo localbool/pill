@@ -9,7 +9,8 @@
 //!   already and still active takes its label, address and activity again.
 //!   A metered session's end is held to an hour from its start
 //!   (`INTEGRATION_SESSION_HARD_TTL_MS`); a vault's is its own time, at
-//!   most a day.
+//!   most a day. A cloud sandbox has one screen at a time: a second session
+//!   of one still running, or owing a stop, is refused.
 //! - `hub.integration_session_heartbeat`: something was done with it: its
 //!   idle time starts again, and its screenshots are counted.
 //! - `integration.session_stop`: the member's Stop: `stopping` at once (a
@@ -24,7 +25,7 @@
 use pill_proto::*;
 use serde_json::json;
 
-use crate::ctx::{self, invalid, Ctx, R};
+use crate::ctx::{self, conflict, invalid, Ctx, R};
 
 fn skipped(reason: &str) -> R<Output> {
     Ok(Output::Skipped { reason: reason.into() })
@@ -48,6 +49,17 @@ fn keep_given<T: PartialEq>(kept: &mut Option<T>, given: Option<T>) -> bool {
     changed
 }
 
+/// Refuses a second live session of one cloud sandbox's screen: who drives it
+/// is one row's word, and each input is weighed by that row alone.
+fn one_screen(ctx: &Ctx, of: &IntegrationSessionId, on: Option<&SandboxProviderId>, sandbox: &str) -> R<()> {
+    let Some(on) = on else { return Ok(()) };
+    let live = ctx.list::<IntegrationSessionRow>("state IN ('active', 'stopping', 'teardown_failed')", &[])?;
+    match live.iter().find(|row| row.id != *of && row.sandbox_provider.as_ref() == Some(on) && row.provider_session_id == sandbox) {
+        Some(row) => conflict(format!("`{sandbox}` has a screen already (`{}`)", row.id)),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
     if pill_proto::integration_id_check(&a.integration_id).is_err() {
         return invalid(format!("`{}` is no integration's id", a.integration_id));
@@ -61,6 +73,11 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
         }
         if row.kind != a.kind || row.integration_id != a.integration_id {
             return invalid("a session keeps its kind and integration");
+        }
+        let on = a.sandbox_provider.as_ref().or(row.sandbox_provider.as_ref());
+        let sandbox = if provider.is_empty() { &row.provider_session_id } else { &provider };
+        if on != row.sandbox_provider.as_ref() || *sandbox != row.provider_session_id {
+            one_screen(ctx, &row.id, on, sandbox)?;
         }
         let mut changed = false;
         if !label.is_empty() && label != row.label {
@@ -118,6 +135,7 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &IntegrationSessionUpsert) -> R<Output> {
         }
         Some(until.min(ctx.now.saturating_add(millis(INTEGRATION_VAULT_UNLOCK_MOST_MS))))
     };
+    one_screen(ctx, &a.session_id, a.sandbox_provider.as_ref(), &provider)?;
     let id = ctx.new_id(RowKind::IntegrationSession, &Some(a.session_id.clone()))?;
     let label = if label.is_empty() { default_label(a.kind).to_owned() } else { label };
     let mut row = IntegrationSessionRow {

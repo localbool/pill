@@ -1109,8 +1109,13 @@ impl Front {
             }
         }
         // A screen's VNC is a WebSocket ([`crate::screen_vnc`]): asked as a
-        // plain request, never the app's own page.
+        // plain request, never the app's own page; and told to nobody it is
+        // not carried to in the clear, as a file's stream is.
         if crate::screen_vnc::is_path(path) {
+            if !peer.is_some_and(crate::file_stream::allowed_peer) {
+                crate::file_stream::not_found(stream, false, head_only).await;
+                return Ok(());
+            }
             return write_response(stream, 426, "text/plain", &[("upgrade", "websocket"), ("cache-control", "no-store")], b"", head_only, keep_alive).await;
         }
         let public = PUBLIC_JSON.contains(&path);
@@ -2154,6 +2159,17 @@ mod tests {
         for path in ["/assets/a.js", "/assets/a.css", "/healthz", "/pill.json", "/whats-new.json", "/assets/missing.js"] {
             let (head, _) = asked(&front, &get("GET", path)).await;
             assert_eq!(policies(&head), ["frame-ancestors 'self'"], "{path}: {head}");
+        }
+        // Where a screen's VNC is is told to nobody it is not carried to.
+        for (peer, status) in [(Some("127.0.0.1"), "426"), (Some("100.100.7.7"), "426"), (Some("192.168.1.9"), "404"), (Some("203.0.113.9"), "404"), (None, "404")] {
+            let (mut client, mut server) = tokio::io::duplex(64 * 1024);
+            client.write_all(get("GET", "/api/integration-sessions/ise_01JD0000000000000000000001/vnc").as_bytes()).await.unwrap();
+            let _ = client.shutdown().await;
+            front.answer_from(&mut server, peer.map(|ip| ip.parse().unwrap()), None).await;
+            drop(server);
+            let mut head = String::new();
+            client.read_to_string(&mut head).await.unwrap();
+            assert!(head.starts_with(&format!("HTTP/1.1 {status} ")) && head.contains("upgrade: websocket") == (status == "426"), "{peer:?}: {head}");
         }
         let (head, body) = asked(&front, &get("GET", "/healthz")).await;
         assert!((head.starts_with("http/1.1 200 ") || head.starts_with("http/1.1 503 ")) && has(&head, "access-control-allow-origin: *"), "{head}");

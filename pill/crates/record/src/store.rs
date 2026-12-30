@@ -3047,6 +3047,13 @@ impl SqliteStore {
         Ok(ctx::list::<pill_proto::Job>(&self.conn, crate::reduce::job::KEPT_SANDBOX, &[Sql::Text(sandbox.to_owned())])?)
     }
 
+    /// The jobs that made a sandbox for a screen of the hub's own accord
+    /// (`Job::for_screen`), not said destroyed yet: whose the hub destroys
+    /// once no screen has it.
+    pub fn sandboxes_kept_for_screens(&self) -> Result<Vec<pill_proto::Job>, StoreError> {
+        Ok(ctx::list::<pill_proto::Job>(&self.conn, crate::reduce::job::KEPT_FOR_SCREENS, &[])?)
+    }
+
     /// The milliseconds left, at `now`, of the sandbox `sandbox` jobs kept
     /// on `provider` for a bounded time, as `job`, taken already, is held to
     /// it: by the keepers `job.start` weighs for who asked for it

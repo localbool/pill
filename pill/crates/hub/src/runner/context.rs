@@ -3075,8 +3075,9 @@ pub(super) fn as_a_reader_sees(transcripts: &Transcripts, thread: &mut Thread) {
 /// never run on (`sandbox_jobs::job_providers_for`), is never named; with
 /// none in reach nothing is said. A thread that runs in such a sandbox
 /// already (its node is that provider's sandbox) is not told it: the
-/// machine it runs on is where heavy jobs go.
-pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &NodeId) -> Result<Vec<String>, StoreError> {
+/// machine it runs on is where heavy jobs go. `screens`: whether the hub
+/// offers sandboxes' screens, and Windows with them.
+pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &NodeId, screens: bool) -> Result<Vec<String>, StoreError> {
     let Some(workspace) = store.find::<Workspace>(WORKSPACE_KEY)? else { return Ok(Vec::new()) };
     let providers = &workspace.sandbox_providers;
     let in_one = store
@@ -3087,7 +3088,7 @@ pub(crate) fn heavy_jobs_rules_of(store: &SqliteStore, row: &Thread, node: &Node
         return Ok(Vec::new());
     }
     let reaching = crate::reach::reaching(store, row)?;
-    Ok(pill_proto::places::heavy_jobs_rule_for(providers, Some(&reaching)).into_iter().collect())
+    Ok(pill_proto::places::heavy_jobs_rule_for(providers, Some(&reaching), screens).into_iter().collect())
 }
 
 /// What a thread whose last message came in on a channel is told: nothing

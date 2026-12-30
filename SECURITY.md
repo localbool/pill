@@ -393,8 +393,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
 - **A cloud sandbox's screen.** Only while a thread runs one, with a sandbox provider you set up whose
   sandboxes have screens (instabox.sh), and only on a hub told to offer them. A thread that names no sandbox
   is made one, without asking you unless its approvals ask first: it lives 75 minutes at most, and the hub
-  destroys it with the screen (were the hub not there to, instabox.sh stops it then, its files kept). A custom
-  plugin's is always asked. The hub asks the provider,
+  destroys it with the screen, never keeping it past that. Were the hub not there to, instabox.sh stops it at
+  that time, its files kept, and the hub destroys it once it is back. A custom plugin's is always asked. The hub asks the provider,
   through its plugin, to start the screen and to do each thing the thread asks on it, and gets its pictures
   back. You watch it over VNC through your hub: the hub opens one WebSocket to the address the plugin names,
   with that provider's key put in by the hub, and passes the bytes on. It opens it to a public `wss://`

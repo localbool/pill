@@ -1252,6 +1252,11 @@ fn kept_sandbox_jobs(ctx: &Ctx, sandbox: &JobSandbox, id: &str) -> R<Vec<Job>> {
 /// The jobs whose kept sandbox is `?`, as a condition `ctx::list` reads.
 pub(crate) const KEPT_SANDBOX: &str = "json_extract(body, '$.sandbox_id') = ?";
 
+/// The jobs that made a screen's sandbox for the hub ([`Job::for_screen`]),
+/// not said destroyed: read through the index on the sandboxes kept, never
+/// every job.
+pub(crate) const KEPT_FOR_SCREENS: &str = "json_extract(body, '$.sandbox_id') > '' AND json_extract(body, '$.for_screen') = 1 AND json_extract(body, '$.sandbox_destroyed') IS NOT 1";
+
 /// Whether `caller` owns the sandbox `id` a job kept, to run in it again
 /// unasked: a job of its own made and kept it, or, as its project's Hive,
 /// a job of a thread in its project that it sees did ([`keeper_visible`]);
@@ -1777,6 +1782,9 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
     // folder it runs in when named: read once, for a retry and the job.
     let node = remote.as_ref().map(|n| n.id.clone());
     let folder = a.folder.as_deref().map(str::trim).map(str::to_owned);
+    // The hub's own word as it starts one, never read from what was sent; one
+    // a yes starts later was asked for, and is the member's to have kept.
+    let for_screen = ctx.shown == pill_proto::Shown::ForScreen && approved.is_none() && sandbox.as_ref().is_some_and(|s| s.keep);
     // A thread's blind retry of the job it just started (its call timed
     // out while the record kept it): the job, still queued or running,
     // comes back, and nothing is written or told again.
@@ -1800,6 +1808,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
                 && job.notify_on_end == notify_on_end
                 && job.notify_thread == notify_thread
                 && job.from_routine == from_routine
+                && job.for_screen == for_screen
         };
         if let Some(job) = recent_jobs(ctx, &thread.id)?.into_iter().find(same) {
             return Ok(created(&job));
@@ -1864,6 +1873,7 @@ pub(crate) fn start_with(ctx: &mut Ctx, a: &JobStart, minted: Option<JobId>, app
         sandbox_id: None,
         sandbox_destroyed: false,
         sandbox_destroying: None,
+        for_screen,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
         directed_by,

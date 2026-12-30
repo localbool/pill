@@ -2389,7 +2389,7 @@ const _: () = assert!(KEEPALIVE_IDLE.as_secs() + KEEPALIVE_INTERVAL.as_secs() * 
 /// A probe only asks whether the other end's kernel is there: a reader
 /// that is alive but not reading (a paused `<video>`, a paused download
 /// of `/files/stream/<ticket>`) answers it and keeps its connection.
-fn keep_alive(stream: &tokio::net::TcpStream) {
+pub(crate) fn keep_alive(stream: &tokio::net::TcpStream) {
     let socket = socket2::SockRef::from(stream);
     let probes = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE).with_interval(KEEPALIVE_INTERVAL);
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd"))]
@@ -2404,7 +2404,8 @@ fn keep_alive(stream: &tokio::net::TcpStream) {
 /// while the feed was still sending to it would else hold on for the
 /// kernel's quarter of an hour of retries.
 ///
-/// Never on the address's other connections: with a user timeout, Linux
+/// And a cloud sandbox screen's VNC, which reads as steadily. Never on the
+/// address's other connections: with a user timeout, Linux
 /// also drops a peer that is alive but keeps its window shut that long,
 /// and a paused `<video>` or download (`/files/stream/<ticket>`) is
 /// exactly that. A feed line has the feed's own pings besides. A screen
@@ -2498,6 +2499,9 @@ impl Clients {
                             // a stop.
                             if crate::screen_vnc::is_path(&head.path) {
                                 let peer = crate::file_stream::peer_taken_on(remote.ip(), stream.local_addr().ok().map(|addr| addr.ip()));
+                                // It reads all it is sent as it comes, as an
+                                // end-to-end stream does.
+                                give_up_unacknowledged(&stream);
                                 return answers.spawn(async move { vnc.serve(stream, peer, Some((place, turn))).await });
                             }
                             // A screen's end-to-end stream straight to the
