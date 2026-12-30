@@ -314,6 +314,10 @@ pub(super) struct Runner {
     /// The user message each delivery carries, by its `turn/start` command
     /// id: named on its `Steered` confirmation.
     delivery_messages: HashMap<String, String>,
+    /// Prompts not sent, their model refused while a turn ran: the error of
+    /// each and its user message, said once that turn is over
+    /// ([`Self::say_refused`]).
+    refused: VecDeque<(String, Option<String>)>,
     /// The first user message of the opening prompt is not a delivery.
     initial_message: bool,
     seen_messages: HashSet<String>,
@@ -408,6 +412,7 @@ impl Runner {
             pending: HashMap::new(),
             deliveries: VecDeque::new(),
             delivery_messages: HashMap::new(),
+            refused: VecDeque::new(),
             initial_message: true,
             seen_messages: HashSet::new(),
             input: None,
@@ -1102,6 +1107,7 @@ impl Runner {
         }
         let mut open = !self.read_only;
         loop {
+            self.say_refused().await?;
             if self.over() || !open && self.active.is_none() && self.pending.is_empty() {
                 return Ok(());
             }
@@ -1482,9 +1488,11 @@ impl Runner {
         }
         if let Some(error) = refused {
             // As a prompt Muse refused: the turn it would have started ends
-            // with the error; one still running goes on, on its own model.
+            // with the error; one still running goes on first, on its own
+            // model.
             if self.active.is_some() {
-                return self.note(error).await;
+                self.refused.push_back((error, steer.message_id));
+                return Ok(());
             }
             self.begin(command_id());
             self.error = Some(error);
@@ -1500,6 +1508,27 @@ impl Runner {
         if self.active.is_none() {
             // Idle: this prompt starts the next turn, under its own id.
             self.begin(turn);
+        }
+        Ok(())
+    }
+
+    /// With no turn running, nor one a sent prompt may yet start: each prompt
+    /// whose model was refused while one ran gets a turn of its own, which
+    /// ends with the error. The host holds the prompt as accepted until it is
+    /// named in a `Steered`, and the thread as working with it.
+    async fn say_refused(&mut self) -> Result<(), HarnessError> {
+        while !self.over() && self.active.is_none() && self.deliveries.is_empty() {
+            let Some((error, message_id)) = self.refused.pop_front() else {
+                break;
+            };
+            let turn = command_id();
+            if let Some(message_id) = message_id {
+                self.delivery_messages.insert(turn.clone(), message_id);
+            }
+            self.begin(turn.clone());
+            self.steered(&turn).await?;
+            self.error = Some(error);
+            self.end(DoneStatus::Errored).await?;
         }
         Ok(())
     }
@@ -2117,6 +2146,10 @@ impl Runner {
         let deliveries = std::mem::take(&mut self.deliveries);
         let waiting = carried_deliveries(status, deliveries, |delivery| self.unanswered(delivery));
         self.deliveries = waiting;
+        if status == DoneStatus::Interrupted {
+            // Cancelled with it, as every prompt the host still holds.
+            self.refused.clear();
+        }
         // Deliveries dropped unconfirmed (refused, unqueued, retracted,
         // settled, stopped) take their message ids with them.
         let carried = &self.deliveries;

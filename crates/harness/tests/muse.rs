@@ -857,33 +857,55 @@ async fn a_steer_whose_model_switch_is_never_answered_is_not_sent() {
     assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
 }
 
-/// A prompt whose model is refused while a turn runs is said not to be sent,
-/// and that turn goes on to its own end.
-#[tokio::test]
-async fn a_steer_with_a_refused_model_leaves_the_running_turn_be() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut first = request(dir.path(), "steer-model-refused-running", "one");
+/// A run whose first turn is under way as "two" comes with a model Muse
+/// refuses, in `scenario`.
+async fn refused_while_running(dir: &Path, scenario: &str) -> (Events, Controls) {
+    let mut first = request(dir, scenario, "one");
     first.model = Some("gpt-5.6-luna".into());
     let mut next = first.clone();
     next.model = Some("glm-5.3-flash".into());
     let (run, controls) = controls(vec![]);
-    let mut stream = harness().run(first, run).await.unwrap();
-    until_sent(dir.path(), "turn/start", 1).await;
+    let stream = harness().run(first, run).await.unwrap();
+    until_sent(dir, "turn/start", 1).await;
     let mut steer = SteerMessage::text("two");
+    steer.message_id = Some("m-two".into());
     steer.config = Some(Box::new(next));
     controls.steer.send(steer).await.unwrap();
-    let events = turn(&mut stream).await;
-    let notes: Vec<&str> = events
-        .iter()
-        .filter_map(|e| match e {
-            AgentEvent::Error { message } => Some(message.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(notes.len(), 1, "{events:?}");
-    assert!(notes[0].contains("glm-5.3-flash (unsupported_route"), "{notes:?}");
-    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Steered { .. })), "{events:?}");
-    assert_eq!((done(&events).0, text(&events)), (DoneStatus::Completed, "One.".to_owned()), "{events:?}");
+    (stream, controls)
+}
+
+/// A prompt whose model is refused while a turn runs is not sent: that turn
+/// goes on to its own end, and the prompt's then ends with the error, named so
+/// the host no longer holds it.
+#[tokio::test]
+async fn a_steer_with_a_refused_model_ends_after_the_running_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = refused_while_running(dir.path(), "steer-model-refused-running").await;
+    let first = turn(&mut stream).await;
+    assert_eq!((done(&first).0, text(&first)), (DoneStatus::Completed, "One.".to_owned()), "{first:?}");
+    assert!(!first.iter().any(|e| matches!(e, AgentEvent::Steered { .. } | AgentEvent::Error { .. })), "{first:?}");
+    let second = turn(&mut stream).await;
+    let [AgentEvent::Steered { message_id, .. }, AgentEvent::Done { .. }] = &second[..] else {
+        panic!("{second:?}");
+    };
+    assert_eq!(message_id.as_deref(), Some("m-two"));
+    let (status, error, session) = done(&second);
+    assert_eq!(status, DoneStatus::Errored);
+    assert!(error.unwrap().contains("glm-5.3-flash (unsupported_route"), "{second:?}");
+    assert!(session.is_some(), "the session is kept");
+    ends(stream, controls).await;
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
+}
+
+/// Stopped, the running turn takes it along: the host cancels what it holds.
+#[tokio::test]
+async fn a_steer_with_a_refused_model_goes_with_a_stopped_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = refused_while_running(dir.path(), "steer-model-refused-stopped").await;
+    until_sent(dir.path(), "session/setModel", 1).await;
+    controls.turn.stop_turn();
+    let first = turn(&mut stream).await;
+    assert_eq!(done(&first).0, DoneStatus::Interrupted, "{first:?}");
     ends(stream, controls).await;
     assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
 }
