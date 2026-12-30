@@ -7689,7 +7689,7 @@ mod digest_read_tests {
 
     use pill_proto::command::{Command, Envelope};
     use pill_proto::reads::CheckInStateArgs;
-    use pill_proto::{Actor, ItemId, Output, ProjectId, ProjectRole, Role, Scope};
+    use pill_proto::{Actor, ItemId, Output, ProjectId, ProjectRole, Role, Scope, ThreadId};
     use rusqlite::{ffi, Connection};
     use serde_json::json;
 
@@ -7861,21 +7861,50 @@ mod digest_read_tests {
 
     /// The ledger read alone looks up what it names by key: no table
     /// scanned, and none of the project's items, asks or threads listed.
+    /// Its ledger takes every way there: an ask raised by a thread about an
+    /// item it owes, a hold on that item, and one its close releases; and
+    /// so for a caller who does not see that thread, told of none of them.
     #[test]
     fn the_ledger_alone_is_read_by_key() {
         let (mut store, project, ready) = scene();
-        let owner = store.all::<pill_proto::Member>().unwrap().remove(0).id;
-        let command: Command = serde_json::from_value(json!({ "name": "project.set_check_in_ledger", "args": {
-            "project": project, "commitments": ["Ship the kit by Friday"], "upsert_holds": [{ "item": ready, "reason": "the proofs first", "recheck_condition": "the proofs are back" }],
-        } }))
-        .unwrap();
-        store.apply(&Envelope::new("ledger", Actor::Member { member: owner }, command), 3_000).unwrap();
-        for caller in [None, Some(&(|_: &pill_proto::ThreadId| true) as &dyn Fn(&pill_proto::ThreadId) -> bool)] {
-            let (digest, whole) = read(&store, &project);
+        let owner = Actor::Member { member: store.all::<pill_proto::Member>().unwrap().remove(0).id };
+        let mut sent = 0;
+        let mut did = |store: &mut SqliteStore, actor: &Actor, name: &str, args: serde_json::Value| -> Output {
+            sent += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|e| panic!("{name}: {e}"));
+            store.apply(&Envelope::new(format!("ledger{sent}"), actor.clone(), command), 3_000).unwrap_or_else(|e| panic!("{name}: {e:?}")).output
+        };
+        let Output::Created { row: desk } = did(&mut store, &owner, "thread.create", json!({ "project": project, "title": "Proofs desk" })) else { panic!("no thread made") };
+        let desk: ThreadId = desk.id.parse().unwrap();
+        let Output::Filed { item: owed, .. } = did(&mut store, &owner, "item.file", json!({ "thread": desk, "title": "Check the proofs", "auto_dispatch": false })) else { panic!("no item filed") };
+        let mut part = pill_proto::PartKind::Approve.example();
+        part["id"] = "p1".into();
+        let Output::Raised { ask } = did(&mut store, &Actor::Thread { thread: desk.clone() }, "ask.raise", json!({ "thread": desk, "item": owed, "title": "Print them?", "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." })) else { panic!("no ask raised") };
+        did(&mut store, &owner, "project.set_check_in_ledger", json!({
+            "project": project, "commitments": ["Ship the kit by Friday"], "pending_asks": [{ "ask": ask.id }],
+            "upsert_holds": [
+                { "item": ready, "reason": "the proofs first", "recheck_condition": "the proofs are back", "release_item": owed },
+                { "item": owed, "reason": "the paper is late", "recheck_condition": "the paper is here" },
+            ],
+        }));
+        let (digest, whole) = read(&store, &project);
+        let everyone = |_: &ThreadId| true;
+        let blind = |thread: &ThreadId| *thread != desk;
+        let callers: [(Option<&dyn Fn(&ThreadId) -> bool>, bool); 3] = [(None, true), (Some(&everyone), true), (Some(&blind), false)];
+        for (caller, sees) in callers {
+            ran(store.test_conn());
             let ledger = store.check_in_ledger_filtered(&project, 100_000_000, caller).unwrap();
             let ran = ran(store.test_conn());
-            assert_eq!((ledger.holds.len(), &ledger), (1, &digest.ledger));
-            assert!(!ran.is_empty() && ran.len() * 4 < whole.len(), "{} statements, the whole digest {}", ran.len(), whole.len());
+            let holds: Vec<_> = ledger.holds.iter().map(|hold| (&hold.item, hold.release_item.as_ref())).collect();
+            if sees {
+                assert_eq!((holds, ledger.pending_asks.len(), &ledger), (vec![(&ready, Some(&owed)), (&owed, None)], 1, &digest.ledger));
+            } else {
+                assert_eq!((holds, ledger.pending_asks.len(), ledger.commitments.len()), (vec![(&ready, None)], 0, 1), "what the desk owes and asks is not told");
+            }
+            assert!(ran.len() * 4 < whole.len(), "{} statements, the whole digest {}", ran.len(), whole.len());
+            for table in ["r_item", "r_ask", "r_thread"] {
+                assert!(ran.keys().any(|sql| sql.contains(&format!("FROM {table} "))), "the premise: {table} is read, {ran:?}");
+            }
             for sql in ran.keys() {
                 assert!(scans(store.test_conn(), sql).is_empty(), "{sql}");
                 let listed = ["r_item", "r_ask", "r_thread"].iter().any(|table| sql.contains(&format!("FROM {table} "))) && !sql.contains("id = ?");
