@@ -20,6 +20,9 @@
 //!   that is refused; stderr past it is dropped.
 //! - Anything it printed of a secret it was given is redacted, from stdout,
 //!   stderr and the error it answered; an answer that held one is dropped.
+//! - One that says it stays running (v1.7 `capabilities.daemon`) is run once
+//!   instead and asked over its stdin (`crate::sandbox_daemon`), given and
+//!   held to the same; one command per call is what it falls back to.
 //! - A sandbox's id is never taken for an option: it comes after `--`, and
 //!   one that starts with `-` or holds a line break, a control character or
 //!   one that does not show is refused ([`sandbox_id`]). `destroy` alone
@@ -104,6 +107,63 @@ pub struct ThreadSandboxMade {
     /// Whether it says it runs already.
     pub running: bool,
     pub endpoint: Option<SandboxEndpoint>,
+    /// Why there is no `endpoint` though one was asked for (v1.7), in the
+    /// plugin's words, where it says: the sandbox is made all the same.
+    pub endpoint_error: Option<String>,
+}
+
+/// How an archive given to [`Sandboxes::upload_tar`] is compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TarCompression {
+    None,
+    Gzip,
+    Zstd,
+}
+
+impl TarCompression {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            TarCompression::None => "none",
+            TarCompression::Gzip => "gzip",
+            TarCompression::Zstd => "zstd",
+        }
+    }
+}
+
+/// An archive on the hub's disk to unpack in a sandbox (v1.7 `upload_tar`).
+#[derive(Clone, Copy, Debug)]
+pub struct TarUpload<'a> {
+    /// The caller's own: only read, and its to remove once the call ends.
+    pub archive: &'a Path,
+    /// The folder it is unpacked under, by its full path in the sandbox,
+    /// made if it is not there.
+    pub dest: &'a str,
+    pub compression: TarCompression,
+    /// The archive's SHA-256 in hex, checked there where it is given.
+    pub sha256: Option<&'a str>,
+}
+
+/// What `upload_tar` said it did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TarUploaded {
+    /// The archive's bytes, as they were read.
+    pub bytes: u64,
+    /// How long its unpack took there, where the plugin says.
+    pub extract: Option<Duration>,
+}
+
+/// Whether an archive may be unpacked under `dest` (v1.7 `upload_tar`): a
+/// full path, with no `..`, nothing a shell opens up (`~`) and no control
+/// character.
+fn tar_dest_ok(dest: &str) -> bool {
+    dest.starts_with('/') && !dest.chars().any(char::is_control) && !dest.split('/').any(|part| part == "..")
+}
+
+/// What an `upload-tar` call's answer says.
+fn tar_uploaded(called: Called) -> Result<TarUploaded, PluginError> {
+    let out = answer_err(called, "upload-tar")?;
+    let bytes = out["bytes_uploaded"].as_u64().ok_or_else(|| PluginError::transport("upload-tar: no `bytes_uploaded` number".into()))?;
+    Ok(TarUploaded { bytes, extract: out["extract_ms"].as_u64().map(Duration::from_millis) })
 }
 
 /// What `endpoint-revoke` (v1.4) did: no private link to the port made
@@ -207,6 +267,12 @@ pub struct Described {
     /// A `resume` of a running sandbox moves the time its provider stops it
     /// at on (v1.5 `capabilities.renew`).
     pub renews: bool,
+    /// It stays running and takes its commands on its stdin (v1.7
+    /// `capabilities.daemon`): how it is asked then (`crate::sandbox_daemon`).
+    pub daemon: bool,
+    /// It unpacks an archive into a sandbox in one call (v1.7
+    /// `capabilities.upload_tar`, [`Sandboxes::upload_tar`]).
+    pub upload_tar: bool,
 }
 
 /// The optional options of `create` a plugin may say it takes. A heavy job
@@ -216,8 +282,10 @@ pub struct Described {
 /// snapshots (one it does not keep, or `snapshots: false`), v1.2 `size`,
 /// `vcpu`, `ram_gb` and `gpu` when it asks them, and v1.3 `os` for a macOS
 /// job ([`JobRun::create_args`]); a thread's sandbox as it asks
-/// ([`thread_create_args`]), never sized, never macOS and never ephemeral.
-pub const CREATE_OPTIONS: [&str; 12] = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral"];
+/// ([`thread_create_args`]), never sized, never macOS and never ephemeral,
+/// with v1.7 `endpoint_port` where its caller names the port it dials
+/// ([`Sandboxes::create_thread_sandbox_ready`]).
+pub const CREATE_OPTIONS: [&str; 13] = ["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral", "endpoint_port"];
 
 /// The environment variable a long v1.1 call is told its time in, so the
 /// plugin answers before the hub stops waiting.
@@ -303,6 +371,8 @@ pub struct Sandboxes {
     /// How long a sighting of a pause is kept: [`PROVIDER_PAUSE_TTL`],
     /// shorter in a test alone.
     pause_ttl: Duration,
+    /// The plugins that stay running, and ended with it.
+    daemons: Arc<crate::sandbox_daemon::DaemonPool>,
 }
 
 /// A provider seen paused by its operator: its words (secrets redacted)
@@ -725,7 +795,7 @@ fn told_plain(text: &str, hidden: &[&str]) -> String {
 
 /// Redacts every secret in a JSON value's text and keys; true when one
 /// was there.
-fn scrub(value: &mut Value, hidden: &[&str]) -> bool {
+pub(crate) fn scrub(value: &mut Value, hidden: &[&str]) -> bool {
     let holds = |text: &str| hidden.iter().any(|s| text.contains(s));
     match value {
         Value::String(text) if holds(text) => {
@@ -782,7 +852,7 @@ impl Group {
         Group { id, start: id.and_then(started) }
     }
 
-    fn kill(&mut self) {
+    pub(crate) fn kill(&mut self) {
         #[cfg(unix)]
         if let Some(group) = self.id.take() {
             // A number is not given out again while a process is left in the
@@ -877,14 +947,12 @@ pub async fn describe_watching(program: &Path, watch: &[String], within: Duratio
     call_watching(program, &["describe"], watch, within).await.and_then(|c| answer(c, "describe")).and_then(|o| described(&o)).map_err(|why| pill_proto::places::escape_unseen(&why))
 }
 
-/// Runs one command of a plugin: [`call_env`]'s, given `secrets` and
-/// `plain`, with `watch` looked for and redacted beside `secrets` but never
-/// given.
-async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)], plain: &[(&str, String)], watch: &[String], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
-    let shown = program.display();
-    let what = args.first().copied().unwrap_or("");
+/// Starts a plugin's program: with the hub's baseline environment, `plain`
+/// and `secrets` and nothing else, in a process group of its own (killed as
+/// what is answered with it is dropped), its stdin given where `asked`.
+pub(crate) async fn start_plugin(program: &Path, args: &[&str], secrets: &[(String, String)], plain: &[(&str, String)], asked: bool) -> Result<(tokio::process::Child, Group), String> {
     let mut command = tokio::process::Command::new(program);
-    let input = if stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() };
+    let input = if asked { std::process::Stdio::piped() } else { std::process::Stdio::null() };
     command.args(args).env_clear().stdin(input).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     for name in BASELINE {
         if let Some(value) = std::env::var_os(name) {
@@ -902,16 +970,54 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
     // A program just written can be busy for a moment, while another
     // thread's child still holds it open for writing until it execs.
     let mut tries = 0;
-    let mut child = loop {
+    let child = loop {
         match command.spawn() {
             Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && tries < 10 => {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            spawned => break spawned.map_err(|err| format!("{shown} could not be run: {err}"))?,
+            spawned => break spawned.map_err(|err| format!("{} could not be run: {err}", program.display()))?,
         }
     };
-    let mut group = Group::of(child.id());
+    let group = Group::of(child.id());
+    Ok((child, group))
+}
+
+/// What a plugin printed, read as every answer of one is, however it was
+/// asked: each of `hidden` redacted from it, its last line's JSON as its
+/// answer, and whether any was there (written another way in its JSON too).
+pub(crate) fn read_answer(out: &[u8], err: &[u8], code: Option<i32>, hidden: &[&str]) -> Called {
+    let (stdout, stderr) = (String::from_utf8_lossy(out), String::from_utf8_lossy(err));
+    let mut leaked = hidden.iter().any(|s| stdout.contains(s) || stderr.contains(s));
+    let (stdout, stderr) = (redact(&stdout, hidden), redact(&stderr, hidden));
+    let mut parsed = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty()).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null);
+    // Written another way in JSON (`\u…`), it is a secret still.
+    leaked |= scrub(&mut parsed, hidden);
+    Called { code, out: parsed, stdout, stderr, leaked }
+}
+
+/// Which of `values` are looked for in what a plugin prints: one of fewer
+/// than 4 characters is in any text.
+pub(crate) fn looked_for(values: &[String]) -> Vec<&str> {
+    values.iter().map(String::as_str).filter(|v| v.len() >= 4).collect()
+}
+
+/// Why an answer longer than [`OUTPUT_MOST`] is refused.
+pub(crate) fn printed_too_much(program: &Path, what: &str) -> String {
+    format!("{} {what} printed more than {} MiB", program.display(), OUTPUT_MOST / (1024 * 1024))
+}
+
+/// Why a call its plugin did not answer in time failed.
+pub(crate) fn unanswered(program: &Path, what: &str, within: Duration) -> String {
+    format!("{} {what} did not answer within {} s", program.display(), within.as_secs())
+}
+
+/// Runs one command of a plugin: [`call_env`]'s, given `secrets` and
+/// `plain`, with `watch` looked for and redacted beside `secrets` but never
+/// given.
+async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)], plain: &[(&str, String)], watch: &[String], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
+    let what = args.first().copied().unwrap_or("");
+    let (mut child, mut group) = start_plugin(program, args, secrets, plain, stdin.is_some()).await?;
     // Written while its output is read, so neither waits on the other; a
     // plugin that stops reading ends the write, and the call goes on.
     if let (Some(bytes), Some(mut to)) = (stdin, child.stdin.take()) {
@@ -931,7 +1037,7 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
     while status.is_none() || got.is_none() {
         tokio::select! {
             exited = child.wait(), if status.is_none() => {
-                status = Some(exited.map_err(|err| format!("{shown}: {err}"))?);
+                status = Some(exited.map_err(|err| format!("{}: {err}", program.display()))?);
                 after = Some(Box::pin(tokio::time::sleep(AFTER_EXIT)));
             }
             read = &mut reads, if got.is_none() => got = Some(read),
@@ -942,25 +1048,18 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
             }
             _ = &mut deadline => {
                 group.kill();
-                return Err(format!("{shown} {what} did not answer within {} s", within.as_secs()));
+                return Err(unanswered(program, what, within));
             }
         }
     }
     group.kill();
     let (status, ((out, out_over), (err, _))) = (status.expect("exited"), got.expect("read"));
     if out_over {
-        return Err(format!("{shown} {what} printed more than {} MiB", OUTPUT_MOST / (1024 * 1024)));
+        return Err(printed_too_much(program, what));
     }
     let mut values = hidden_values(secrets);
     values.extend(watch.iter().cloned());
-    let hidden: Vec<&str> = values.iter().map(String::as_str).filter(|v| v.len() >= 4).collect();
-    let (stdout, stderr) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
-    let mut leaked = hidden.iter().any(|s| stdout.contains(s) || stderr.contains(s));
-    let (stdout, stderr) = (redact(&stdout, &hidden), redact(&stderr, &hidden));
-    let mut parsed = stdout.lines().rev().map(str::trim).find(|l| !l.is_empty()).and_then(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null);
-    // Written another way in JSON (`\u…`), it is a secret still.
-    leaked |= scrub(&mut parsed, &hidden);
-    Ok(Called { code: status.code(), out: parsed, stdout, stderr, leaked })
+    Ok(read_answer(&out, &err, status.code(), &looked_for(&values)))
 }
 
 /// Why a call of a plugin did not give an answer: the plugin's own error
@@ -1018,6 +1117,18 @@ fn image_said(out: &Value) -> Option<String> {
     }
     let said = pill_proto::places::escape_unseen(said);
     (said.chars().count() <= pill_proto::sandbox_jobs::SANDBOX_IMAGE_MOST).then_some(said)
+}
+
+/// Why a `create` that was asked for an address gives none (v1.7
+/// `endpoint_error`), on one line, with no key in it: none where it does not
+/// say.
+fn endpoint_error(out: &Value) -> Option<String> {
+    let said = |key: &str| out["endpoint_error"][key].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let words = match (said("code"), said("message")) {
+        (Some(code), Some(message)) => format!("{code}: {message}"),
+        (code, message) => code.or(message)?.to_owned(),
+    };
+    Some(pill_proto::places::escape_unseen_line(&redact_token(&words)))
 }
 
 impl PluginError {
@@ -1127,7 +1238,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
     let create: Vec<String> = match &out["create"] {
         Value::Null => Vec::new(),
         Value::Array(list) => list.iter().filter_map(Value::as_str).filter(|o| CREATE_OPTIONS.contains(o)).map(str::to_owned).collect(),
-        _ => return Err("`create` is a list of the options `create` takes (project, ttl, from, inbound, isolated, size, vcpu, ram_gb, gpu, os, job, ephemeral)".into()),
+        _ => return Err("`create` is a list of the options `create` takes (project, ttl, from, inbound, isolated, size, vcpu, ram_gb, gpu, os, job, ephemeral, endpoint_port)".into()),
     };
     // v1.1, beside `fields` so a v1 hub never refuses it: what its sandboxes
     // can do for threads. A v1 plugin says nothing, and runs jobs alone.
@@ -1171,6 +1282,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
     };
     let binds_all = flag("bind_all_interfaces")?;
     let renews = flag("renew")?;
+    let (daemon, upload_tar) = (flag("daemon")?, flag("upload_tar")?);
     // v1.2, beside `fields` too: its sizes and GPUs. Left out by an older
     // plugin: none, and a job asks no size of it.
     let resources = match &out["resources"] {
@@ -1178,7 +1290,7 @@ pub fn described(out: &Value) -> Result<Described, String> {
         said @ Value::Object(_) => serde_json::from_value::<SandboxResources>(said.clone()).map_err(|err| format!("`resources` is its sizes, ceilings, GPUs, Macs and templates (sizes, max_vcpu, max_ram_gb, default_vcpu, default_ram_gb, gpus, macos, templates): {err}"))?.sanitized(),
         _ => return Err("`resources` is an object of its sizes, ceilings, GPUs and Macs".into()),
     };
-    Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all, renews })
+    Ok(Described { name, secrets, fields, setup_url, tier, create, capabilities, resources, binds_all, renews, daemon, upload_tar })
 }
 
 /// How long `warm save` may take, as the spec has it.
@@ -1588,7 +1700,7 @@ fn coded(called: Called, what: &str) -> Result<Value, (Option<String>, String)> 
 
 impl Sandboxes {
     pub fn new(keys: Arc<Keys>) -> Sandboxes {
-        Sandboxes { keys, described: Mutex::default(), undescribed: Mutex::default(), lists: Mutex::default(), pushes: crate::sandbox_bin::PushLimiter::default(), paused: Mutex::default(), unpaused: tokio::sync::watch::Sender::new(HashMap::new()), pause_ttl: PROVIDER_PAUSE_TTL }
+        Sandboxes { keys, described: Mutex::default(), undescribed: Mutex::default(), lists: Mutex::default(), pushes: crate::sandbox_bin::PushLimiter::default(), paused: Mutex::default(), unpaused: tokio::sync::watch::Sender::new(HashMap::new()), pause_ttl: PROVIDER_PAUSE_TTL, daemons: Arc::default() }
     }
 
     /// Why a provider is taken as paused by its operator now, when it was
@@ -1909,7 +2021,10 @@ impl Sandboxes {
     /// its kept secret, as [`secret_env`] gives it.
     async fn env(&self, provider: &SandboxProvider) -> Result<(PathBuf, Vec<(String, String)>), String> {
         let program = program_of(provider)?;
-        let Some(name) = provider.credential.as_deref().filter(|c| !c.is_empty()) else { return Ok((program, Vec::new())) };
+        let Some(name) = provider.credential.as_deref().filter(|c| !c.is_empty()) else {
+            self.note_daemon(provider, &program, &[]);
+            return Ok((program, Vec::new()));
+        };
         let (value, _) = self.keys.secret(name).ok_or_else(|| format!("no secret is kept under `{name}`"))?;
         let known = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&program).cloned();
         let declared = match known {
@@ -1922,7 +2037,27 @@ impl Sandboxes {
                 Err(_) => Vec::new(),
             },
         };
-        Ok((program, secret_env(&declared, &value)))
+        let env = secret_env(&declared, &value);
+        self.note_daemon(provider, &program, &env);
+        Ok((program, env))
+    }
+
+    /// Notes how a provider's plugin is asked now ([`DaemonPool::note`]), as
+    /// its last `describe` said it and with the secret it is given: every
+    /// call after this one, a job's too, is asked so. One that described
+    /// itself to nobody yet runs once per command, as a v1 plugin does.
+    ///
+    /// [`DaemonPool::note`]: crate::sandbox_daemon::DaemonPool::note
+    fn note_daemon(&self, provider: &SandboxProvider, program: &Path, env: &[(String, String)]) {
+        let takes = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(program).map(crate::sandbox_daemon::Takes::of).unwrap_or_default();
+        self.daemons.note(provider.id.as_str(), program, env, takes);
+    }
+
+    /// Runs one command of a provider's plugin, given `env`
+    /// ([`Sandboxes::env`]): by its daemon where it keeps one.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(&self, provider: &SandboxProvider, program: &Path, args: &[&str], env: &[(String, String)], plain: &[(&str, String)], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
+        crate::sandbox_daemon::call(provider.id.as_str(), program, args, env, plain, within, stdin).await
     }
 
     /// The program a provider's job runs through, its environment, as any
@@ -1940,6 +2075,7 @@ impl Sandboxes {
                 Err(_) => Vec::new(),
             },
         };
+        self.note_daemon(provider, &program, &env);
         Ok((program, env, create))
     }
 
@@ -1957,6 +2093,7 @@ impl Sandboxes {
                 d.create
             }
         };
+        self.note_daemon(provider, &program, &env);
         Ok((program, env, create))
     }
 
@@ -1981,7 +2118,8 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
         let within = WARM_SAVE_WITHIN;
-        let called = call_env(&program, &["warm", "save", "--name", name, "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within + Duration::from_secs(10), None)
+        let called = self
+            .ask(provider, &program, &["warm", "save", "--name", name, "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within + Duration::from_secs(10), None)
             .await
             .map_err(|why| redact_token(&why))?;
         self.forget_lists(provider);
@@ -2016,7 +2154,7 @@ impl Sandboxes {
     pub(crate) async fn destroy_gone_ok_fast(&self, provider: &SandboxProvider, sandbox: &str) -> Result<bool, String> {
         let sandbox = sandbox_id_let_go(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, &["destroy", "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
+        let called = self.ask(provider, &program, &["destroy", "--", sandbox], &env, &[], CALL_WITHIN, None).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
         match coded(called?, "destroy") {
             Ok(_) => Ok(true),
@@ -2055,7 +2193,7 @@ impl Sandboxes {
     /// says it started from (`image` in its answer, optional), so a thread
     /// that named one is never left on another.
     pub async fn create_thread_sandbox_said(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<(String, Option<String>), PluginError> {
-        self.create_thread_sandbox_out(provider, asked).await.map(|(id, out)| (id, image_said(&out)))
+        self.create_thread_sandbox_at(provider, asked, None).await.map(|(id, out)| (id, image_said(&out)))
     }
 
     /// As [`Sandboxes::create_thread_sandbox_said`], with what else the
@@ -2065,6 +2203,11 @@ impl Sandboxes {
     /// address is held to all [`Sandboxes::private_endpoint`]'s is: one that
     /// is not is none said, never a refusal, and is asked for as before.
     /// Nothing is made where `port` could never be reached.
+    ///
+    /// A plugin that takes `endpoint_port` (v1.7) is told `port`, so it
+    /// opens the address as it makes the sandbox. One that could not says why
+    /// ([`ThreadSandboxMade::endpoint_error`]): the sandbox is made all the
+    /// same, and is never lost for it.
     pub async fn create_thread_sandbox_ready(&self, provider: &SandboxProvider, asked: &ThreadSandbox, port: u16, loopback_http: bool) -> Result<ThreadSandboxMade, PluginError> {
         let refused = |why: String| PluginError { code: None, message: why, transport: false, leaked: false };
         if !provider.supports_threads() {
@@ -2073,14 +2216,17 @@ impl Sandboxes {
         if port == 0 {
             return Err(refused("a port is 1 to 65535".into()));
         }
-        let (id, out) = self.create_thread_sandbox_out(provider, asked).await?;
+        let (id, out) = self.create_thread_sandbox_at(provider, asked, Some(port)).await?;
         let said = &out["endpoint"];
         let endpoint = (said["port"].as_u64() == Some(u64::from(port))).then(|| self.endpoint_said(provider, said, loopback_http).ok()).flatten();
-        Ok(ThreadSandboxMade { id, image: image_said(&out), running: out["state"].as_str() == Some("running"), endpoint })
+        let endpoint_error = endpoint.is_none().then(|| endpoint_error(&out)).flatten();
+        Ok(ThreadSandboxMade { id, image: image_said(&out), running: out["state"].as_str() == Some("running"), endpoint, endpoint_error })
     }
 
-    /// Makes a thread's sandbox: its id, and the plugin's whole answer.
-    async fn create_thread_sandbox_out(&self, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<(String, Value), PluginError> {
+    /// Makes a thread's sandbox: its id, and the plugin's whole answer. With
+    /// `endpoint_port`, a plugin that takes one is asked for that port's
+    /// private address too.
+    async fn create_thread_sandbox_at(&self, provider: &SandboxProvider, asked: &ThreadSandbox, endpoint_port: Option<u16>) -> Result<(String, Value), PluginError> {
         // A size's name is no base: a thread's sandbox is always of the
         // provider's base size, and its plugin would read it as a size.
         if let Some(image) = asked.image.as_deref().filter(|i| *i != pill_proto::sandbox_jobs::SANDBOX_IMAGE_DEFAULT && provider.names_size(i)) {
@@ -2092,11 +2238,14 @@ impl Sandboxes {
         let (program, env, takes) = self.thread_env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
         // It cannot make one as asked (isolated, closed): another may.
         let refused = |why: String| PluginError { code: None, message: why, transport: false, leaked: false };
-        let args = thread_create_args(asked, &takes).map_err(|why| refused(format!("{}: {why}", provider.name)))?;
+        let mut args = thread_create_args(asked, &takes).map_err(|why| refused(format!("{}: {why}", provider.name)))?;
+        if let Some(port) = endpoint_port.filter(|_| takes.iter().any(|t| t == "endpoint_port")) {
+            args.extend(["--endpoint-port".into(), port.to_string()]);
+        }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let within = THREAD_CREATE_WITHIN;
         // Not run, or no answer in time: the provider, not the ask.
-        let called = call_env(&program, &args, &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        let called = self.ask(provider, &program, &args, &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
         let out = match answer_err(called, "create").map_err(|e| PluginError { message: redact_token(&e.message), ..e }).map_err(|e| base_refused(e, asked.image.as_deref())) {
             Ok(out) => {
                 self.clear_provider_paused(provider.id.as_str());
@@ -2294,7 +2443,7 @@ impl Sandboxes {
         }
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let called = call_env(&program, &["resume", "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| redact_token(&why))?;
+        let called = self.ask(provider, &program, &["resume", "--", sandbox], &env, &[(TIMEOUT_VAR, within.as_secs().to_string())], within, None).await.map_err(|why| redact_token(&why))?;
         self.forget_lists(provider);
         let warned = called.stderr.clone();
         let said = coded(called, "resume");
@@ -2316,7 +2465,7 @@ impl Sandboxes {
     pub async fn status(&self, provider: &SandboxProvider, sandbox: &str) -> Result<String, String> {
         let sandbox = sandbox_id(sandbox)?;
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, &["status", "--", sandbox], &env, CALL_WITHIN).await?;
+        let called = self.ask(provider, &program, &["status", "--", sandbox], &env, &[], CALL_WITHIN, None).await?;
         match coded(called, "status") {
             Ok(out) => Ok(out["state"].as_str().unwrap_or("running").to_owned()),
             Err((Some(code), _)) if is_not_found(&code) => Ok("not_found".into()),
@@ -2331,13 +2480,38 @@ impl Sandboxes {
         let (program, env) = self.env(provider).await?;
         let mut args = vec!["exec", "--", sandbox];
         args.extend_from_slice(command);
-        let called = call_env(&program, &args, &env, &timed(within), within, stdin).await.map_err(|why| redact_token(&why))?;
+        let called = self.ask(provider, &program, &args, &env, &timed(within), within, stdin).await.map_err(|why| redact_token(&why))?;
         Ok((called.code, called.stdout, called.stderr))
+    }
+
+    /// Whether a provider's plugin unpacks an archive into a sandbox in one
+    /// call (v1.7 `capabilities.upload_tar`), as its `describe` said last
+    /// (asked now if it never was).
+    pub async fn takes_tar(&self, provider: &SandboxProvider) -> bool {
+        self.thread_env(provider).await.is_ok_and(|(program, env, _)| crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar)
+    }
+
+    /// Unpacks an archive on the hub's disk under a folder of a sandbox, in
+    /// one call (v1.7 `upload_tar`), within `within`. `unsupported`, with
+    /// nothing run, of a plugin that does not say it can: what is sent is
+    /// then the caller's to send another way.
+    pub async fn upload_tar(&self, provider: &SandboxProvider, sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<TarUploaded, PluginError> {
+        let refused = |code: &str, message: String| PluginError { code: Some(code.into()), message, transport: false, leaked: false };
+        let sandbox = sandbox_id(sandbox).map_err(|why| refused("invalid_input", why))?;
+        let (program, env, _) = self.thread_env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        if !crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar {
+            return Err(refused("unsupported", format!("{} takes no archive whole (`upload-tar`)", provider.name)));
+        }
+        if !tar_dest_ok(tar.dest) {
+            return Err(refused("invalid_input", "an archive is unpacked under a full path in the sandbox, with no `..`".into()));
+        }
+        let called = crate::sandbox_daemon::upload_tar(provider.id.as_str(), &program, &env, sandbox, tar, within).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
+        tar_uploaded(called).map_err(|e| PluginError { message: redact_token(&e.message), ..e })
     }
 
     async fn run(&self, provider: &SandboxProvider, args: &[&str]) -> Result<Value, String> {
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, args, &env, CALL_WITHIN).await?;
+        let called = self.ask(provider, &program, args, &env, &[], CALL_WITHIN, None).await?;
         answer(called, args.first().copied().unwrap_or(""))
     }
 
@@ -2507,7 +2681,7 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox)?;
         let action = if kill { "kill" } else { "stop" };
         let (program, env) = self.env(provider).await?;
-        let called = call(&program, &[action, "--", sandbox], &env, CALL_WITHIN).await.map_err(|why| redact_token(&why));
+        let called = self.ask(provider, &program, &[action, "--", sandbox], &env, &[], CALL_WITHIN, None).await.map_err(|why| redact_token(&why));
         self.forget_lists(provider);
         stop_outcome(coded(called?, action))
     }
@@ -4184,6 +4358,13 @@ impl JobRun {
             return *within;
         }
         self.look_every * LOOKS_FAIL_FOR
+    }
+
+    /// Runs one command of its provider's plugin, by the plugin's daemon
+    /// where the hub keeps one for it (`crate::sandbox_daemon`), given `plain`
+    /// beside its secrets.
+    async fn ask(&self, args: &[&str], plain: &[(&str, String)], within: Duration, stdin: Option<Vec<u8>>) -> Result<Called, String> {
+        crate::sandbox_daemon::call(&self.provider_id, &self.program, args, &self.env, plain, within, stdin).await
     }
 
     fn dir(&self) -> String {
@@ -7449,13 +7630,16 @@ struct SetupTiming<'a> {
     /// about then.
     started: Option<Duration>,
     unpack: Option<Duration>,
+    /// Its folder was unpacked as it was sent ([`send_tar`]), before its
+    /// command's start, not by it.
+    unpacked_first: bool,
     said: bool,
 }
 
 impl<'a> SetupTiming<'a> {
     fn begin(run: &'a JobRun, id: &str, made: bool) -> SetupTiming<'a> {
         let create = made.then(|| create_took(&run.provider_id, id)).flatten();
-        SetupTiming { run, create, began: Instant::now(), running: None, upload: None, sent_any: false, upload_bytes: 0, chunks: 0, started: None, unpack: None, said: false }
+        SetupTiming { run, create, began: Instant::now(), running: None, upload: None, sent_any: false, upload_bytes: 0, chunks: 0, started: None, unpack: None, unpacked_first: false, said: false }
     }
 
     /// A look's word of its unpack ([`UNPACK_TIMES`]), if it has one: the
@@ -7498,7 +7682,8 @@ impl<'a> SetupTiming<'a> {
     fn line(&self, outcome: &str) -> String {
         let ms = |took: Option<Duration>| took.map_or_else(|| "-".to_owned(), |took| took.as_millis().to_string());
         let since = match (self.started, self.unpack) {
-            (Some(started), Some(unpack)) => started.saturating_add(unpack),
+            (Some(started), Some(unpack)) if !self.unpacked_first => started.saturating_add(unpack),
+            (Some(started), Some(_)) => started,
             (Some(started), None) if outcome == "ready" => started,
             _ => self.began.elapsed(),
         };
@@ -7566,7 +7751,7 @@ fn first_line_told(why: &str, hidden: &[&str]) -> String {
 /// A job's sandbox's state as its plugin says it (`status`): `starting`,
 /// `running` or `stopped`, or `not_found` when it is gone.
 async fn job_sandbox_state(run: &JobRun, id: &str) -> Result<String, String> {
-    let called = call(&run.program, &["status", "--", id], &run.env, CALL_WITHIN).await?;
+    let called = run.ask(&["status", "--", id], &[], CALL_WITHIN, None).await?;
     match coded(called, "status") {
         Ok(out) => Ok(out["state"].as_str().unwrap_or("").to_owned()),
         Err((Some(code), _)) if is_not_found(&code) => Ok("not_found".into()),
@@ -7988,6 +8173,17 @@ struct Upload<'a> {
     started: std::sync::OnceLock<u64>,
 }
 
+impl Upload<'_> {
+    /// Notes that the sandbox's work folder may hold, from now on, what was
+    /// noted there and what this folder adds ([`Ledger::note_upload_start`]):
+    /// once, right before anything in it is changed.
+    fn note_start(&self, run: &JobRun, id: &str) {
+        if let Some(started) = self.ledger.note_upload_start(&run.provider_id, id, &self.curr, self.seen_gen) {
+            let _ = self.started.set(started);
+        }
+    }
+}
+
 /// A sandbox asked of a provider for a job, or for a thread to run in
 /// (`create`), its answer not known to have come: a sandbox may have been
 /// made that nothing else notes.
@@ -8266,7 +8462,7 @@ pub async fn create_sandbox_said(run: &JobRun) -> Result<(String, Option<String>
     let args = run.create_args().map_err(|why| refused(PluginError { code: Some("unsupported".into()), message: why, transport: false, leaked: false }))?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let asked = Instant::now();
-    let called = call(&run.program, &args, &run.env, CREATE_WITHIN).await.map_err(PluginError::transport)?;
+    let called = run.ask(&args, &[], CREATE_WITHIN, None).await.map_err(PluginError::transport)?;
     let took = asked.elapsed();
     let out = answer_err(called, "create").map_err(refused).map_err(|e| base_refused(e, Some(run.effective_image())))?;
     let id = out["id"].as_str().ok_or_else(|| PluginError::transport("create: the plugin gave no sandbox `id`".into()))?;
@@ -8506,7 +8702,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     // destroyed lazily stops billing no later. One whose files could not
     // be brought back had exited already.
     if may_run && !matches!(came, Came::Exited(..) | Came::PullFailed(_)) {
-        let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
+        let _ = run.ask(&["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     }
     // A sandbox made for it that failed before its start was asked is
     // destroyed, even one the job was to keep: nothing of it ran, and a
@@ -8526,7 +8722,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
     if run.asked.destroys() || broken_before_start {
         let mut gone = Err(String::new());
         for _ in 0..2 {
-            gone = call(&run.program, &["destroy", "--", id], &run.env, CALL_WITHIN).await.and_then(|c| answer(c, "destroy")).map(|_| ());
+            gone = run.ask(&["destroy", "--", id], &[], CALL_WITHIN, None).await.and_then(|c| answer(c, "destroy")).map(|_| ());
             if gone.is_ok() {
                 break;
             }
@@ -8557,7 +8753,7 @@ async fn finish_in(run: &JobRun, id: &str, made: bool, phase: StartPhase, mut ca
             }
         }
         if may_run && matches!(came, Came::Exited(..) | Came::PullFailed(_)) {
-            let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
+            let _ = run.ask(&["exec", "--", id, "sh", "-c", end_line(&run.dir()).as_str()], &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
         }
         say(kept_line(run, id, made));
     }
@@ -8750,7 +8946,7 @@ async fn pull_back(run: &JobRun, id: &str, stop: &mut tokio::sync::watch::Receiv
     }
     let clean = format!("rm -f -- {a} {a}.list {a}.list.bad", a = sh_quote(&archive));
     let got = pull_back_into(run, id, &pull.paths, &archive, to, started, times, stop, hidden, say).await;
-    let _ = call_env(&run.program, &["exec", "--", id, "sh", "-c", clean.as_str()], &run.env, &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
+    let _ = run.ask(&["exec", "--", id, "sh", "-c", clean.as_str()], &timed(EXEC_WITHIN), EXEC_WITHIN, None).await;
     if got.is_err() {
         let _ = tokio::fs::remove_file(to).await;
     }
@@ -9250,7 +9446,7 @@ async fn job_exec(run: &JobRun, id: &str, script: String, stdin: Option<Vec<u8>>
     let mut all: Vec<String> = vec!["exec".into(), "--".into(), id.to_owned(), "sh".into(), "-c".into(), script, "pill".into()];
     all.extend(args);
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
-    call_env(&run.program, &all, &run.env, &timed(within), within, stdin).await
+    run.ask(&all, &timed(within), within, stdin).await
 }
 
 /// The moment between two `status` looks before a job's command starts
@@ -9311,6 +9507,103 @@ async fn send_upload(run: &JobRun, id: &str, folder: &Path, sent: &str, prune: O
     Ok(())
 }
 
+/// What a plugin that takes archives whole says of one it will not unpack,
+/// or of the call itself, that the folder's pieces get past ([`send_tar`]):
+/// `exec` is asked of every plugin, and the sandbox's own `tar` makes what an
+/// `upload_tar` must refuse (a link that leads out of the folder).
+const TAR_PASSED_OVER: &[&str] = &["unsupported", "unknown_command", "unsafe_archive"];
+
+/// Waits for `step` of an upload, let go of as the job is stopped, or as the
+/// upload (or the job) runs out of time.
+async fn paced<T>(step: impl std::future::Future<Output = T>, what: &str, stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>) -> Result<T, Came> {
+    tokio::select! {
+        biased;
+        () = stop_asked(stop) => Err(Came::Halted(Halt::Stopped)),
+        () = tokio::time::sleep_until(pace.ends) => Err(pace.ran_out(what, until)),
+        came = step => Ok(came),
+    }
+}
+
+/// Sends a job's folder in one call, unpacked in the work folder (where
+/// `exec` runs) as it arrives (v1.7 `upload_tar`): how that went, or none
+/// where it is to be sent in pieces instead ([`send_upload`]). That is when
+/// its plugin takes no archive whole, says it cannot take this one
+/// ([`TAR_PASSED_OVER`]), or what comes before it could not be done here: an
+/// unpack over what is there already leaves the same files.
+///
+/// The work folder is changed before the command's start is asked, so what it
+/// may hold is noted first (`noted`, [`Upload::note_start`]), and the files
+/// an earlier folder left there are removed before the archive is unpacked,
+/// as [`unpack_first`] does. A failure that may pass is tried again as a
+/// piece's is ([`upload_part`]).
+#[allow(clippy::too_many_arguments)]
+async fn send_tar(run: &JobRun, id: &str, folder: &Path, size: Option<u64>, upload: Option<&Upload<'_>>, noted: &mut bool, hidden: &[&str], stop: &mut tokio::sync::watch::Receiver<bool>, until: tokio::time::Instant, pace: &UploadPace<'_>) -> Result<Option<TarUploaded>, Came> {
+    const WHAT: &str = "sending the folder";
+    let prune = upload.and_then(|u| u.prune.as_deref());
+    let takes = crate::sandbox_daemon::takes(&run.provider_id, &run.program, &run.env).upload_tar;
+    // In a sandbox that outlives the job, only what can be noted first.
+    let notable = upload.is_some() || run.asked.destroys();
+    let Some(size) = size.filter(|_| takes && notable && prune.is_none_or(|script| script.len() <= UPLOAD_PIECE)) else { return Ok(None) };
+    let asked = paced(job_exec(run, id, "pwd -P".into(), None, EXEC_WITHIN, Vec::new()), WHAT, stop, until, pace).await?;
+    let dest = match &asked {
+        Ok(called) if called.code == Some(0) => called.stdout.trim_end_matches('\n').to_owned(),
+        _ => return Ok(None),
+    };
+    if !tar_dest_ok(&dest) {
+        return Ok(None);
+    }
+    if let Some(upload) = upload {
+        upload.note_start(run, id);
+        *noted = true;
+    }
+    if let Some(script) = prune {
+        // Run only once it is there whole: one cut short on its way would
+        // leave some of what is to go.
+        let line = "mkdir -p \"$(dirname \"$1\")\" && cat > \"$1\" && [ \"$(wc -c < \"$1\")\" -eq \"$2\" ] && sh \"$1\" > /dev/null 2>&1 < /dev/null; r=$?; rm -f \"$1\"; exit $r";
+        let args = vec![format!("{}.now", run.prune()), script.len().to_string()];
+        let pruned = paced(job_exec(run, id, line.into(), Some(script.as_bytes().to_vec()), EXEC_WITHIN, args), WHAT, stop, until, pace).await?;
+        if !pruned.is_ok_and(|called| called.code == Some(0)) {
+            return Ok(None);
+        }
+    }
+    let tar = TarUpload { archive: folder, dest: &dest, compression: TarCompression::Gzip, sha256: None };
+    let mut tries = 1u32;
+    loop {
+        let seen = pace.now().retries;
+        let within = pace.ends.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(1));
+        let called = paced(crate::sandbox_daemon::upload_tar(&run.provider_id, &run.program, &run.env, id, &tar, within), WHAT, stop, until, pace).await?;
+        let (why, transient) = match called {
+            Ok(called) if called.code == Some(0) && !called.leaked => match tar_uploaded(called) {
+                Ok(done) if done.bytes == size => {
+                    (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: sent the folder ({:.1} MiB)\n", size as f64 / (1024.0 * 1024.0)));
+                    return Ok(Some(done));
+                }
+                Ok(done) => (format!("{WHAT}: {} of its {size} bytes arrived", done.bytes), true),
+                Err(e) => (format!("{WHAT}: {}", e.message), false),
+            },
+            Ok(called) if called.leaked && called.code == Some(0) => (format!("{WHAT}: the plugin printed its secret back: its answer was dropped"), false),
+            Ok(called) if plugin_error_code(&called).is_some_and(|code| TAR_PASSED_OVER.contains(&code.as_str())) => return Ok(None),
+            Ok(called) => (said(WHAT, &called, hidden), Trouble::of_called(&called).transient()),
+            Err(why) => (format!("{WHAT}: {why}"), Trouble::of_unanswered(&why).transient()),
+        };
+        if tries >= UPLOAD_PART_TRIES || !transient {
+            let why = if tries > 1 { format!("{why} (tried {tries} times)") } else { why };
+            return Err(if transient { Came::transient_failed(why) } else { Came::failed(why) });
+        }
+        let pause = (run.look_every.max(Duration::from_millis(10)) * 2 * tries).min(Duration::from_secs(5));
+        if let Err(retries) = pace.again(seen) {
+            return Err(Came::transient_failed(format!("{why} (too many transient upload retries: {retries})")));
+        }
+        // Too little of the job's own time left, as for a piece.
+        if pace.fails_over && until.saturating_duration_since(tokio::time::Instant::now()) < pause + UPLOAD_PART_WITHIN {
+            return Err(Came::transient_failed(format!("{why} (too little time left to send it again)")));
+        }
+        (pace.printed)(pill_proto::wire::JobStream::Stderr, format!("sandbox: {}; trying again ({} of {UPLOAD_PART_TRIES})\n", first_line_told(&why, hidden), tries + 1));
+        paced(tokio::time::sleep(pause), WHAT, stop, until, pace).await?;
+        tries += 1;
+    }
+}
+
 /// From a sandbox there to how its command ended: running, sent the
 /// folder, started, and looked at until it exited. How far it got
 /// ([`StartPhase`]): once its start was asked it may run, and is ended when
@@ -9346,7 +9639,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     loop {
         // How a look that failed failed: one its sandbox only did not
         // answer is told from one refused ([`Trouble`]).
-        let (looked, trouble) = match halting(call(&run.program, &["status", "--", id], &run.env, CALL_WITHIN), stop, until).await {
+        let (looked, trouble) = match halting(run.ask(&["status", "--", id], &[], CALL_WITHIN, None), stop, until).await {
             Ok(Ok(called)) => {
                 let trouble = Trouble::of_called(&called);
                 (answer(called, "status"), trouble)
@@ -9363,7 +9656,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
             // and is never asked again.
             Ok("running") if keeps_alive && !ttl_extended && keep_alive_tries < 2 => {
                 keep_alive_tries += 1;
-                let kept = match halting(call_env(&run.program, &["resume", "--", id], &run.env, &resume_env(CALL_WITHIN), CALL_WITHIN, None), stop, until).await {
+                let kept = match halting(run.ask(&["resume", "--", id], &resume_env(CALL_WITHIN), CALL_WITHIN, None), stop, until).await {
                     Ok(called) => called.and_then(|c| answer(c, "resume")),
                     Err(halt) => return (StartPhase::BeforeStart, Came::Halted(halt)),
                 };
@@ -9385,7 +9678,7 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
                 woken = true;
                 printed(JobStream::Stderr, format!("sandbox: {} is stopped; waking it (running processes, /tmp, and provider-excluded caches like ~/.cache may reset)\n", told_plain(id, hidden)));
                 let within = RESUME_WITHIN;
-                let resumed = match halting(call_env(&run.program, &["resume", "--", id], &run.env, &resume_env(within), within, None), stop, until).await {
+                let resumed = match halting(run.ask(&["resume", "--", id], &resume_env(within), within, None), stop, until).await {
                     Ok(called) => called.and_then(|c| answer(c, "resume")),
                     Err(halt) => return (StartPhase::BeforeStart, Came::Halted(halt)),
                 };
@@ -9442,22 +9735,41 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     // size ([`JobRun::upload_within`]), never past the job's. A sandbox the
     // job was given that stalls past it fails early all the same, said so,
     // though it never fails over ([`UploadPace::fails_over`]).
-    let sent = run.folder.as_ref().map(|_| run.sent());
+    //
+    // A plugin that takes an archive whole (v1.7 `upload_tar`) is given it
+    // in one call instead, unpacked in the work folder before the start is
+    // asked: nothing is left for the start to unpack ([`send_tar`]).
+    let mut sent = run.folder.as_ref().map(|_| run.sent());
     let prune_script = upload.and_then(|u| u.prune.as_ref());
-    let prune = prune_script.map(|_| run.prune());
-    if let (Some(folder), Some(sent)) = (&run.folder, &sent) {
+    let mut prune = prune_script.map(|_| run.prune());
+    // Whether what the work folder may hold from here on is noted already.
+    let mut noted = false;
+    if let (Some(folder), Some(to)) = (&run.folder, sent.clone()) {
         let began = Instant::now();
         let size = tokio::fs::metadata(folder).await.ok().map(|m| m.len());
         let budget = run.upload_within(size.unwrap_or(0) + prune_script.map_or(0, |s| s.len() as u64));
         let pace = UploadPace::begin(run, made, budget, until, size, printed);
-        let came = send_upload(run, id, folder, sent, prune_script.zip(prune.as_ref()), hidden, stop, until, &pace).await;
-        timing.upload = Some(began.elapsed());
-        (timing.sent_any, timing.upload_bytes, timing.chunks) = {
-            let now = pace.now();
-            (now.tried, now.bytes, now.pieces)
-        };
-        if let Err(came) = came {
-            return (StartPhase::BeforeStart, came);
+        let whole = send_tar(run, id, folder, size, upload, &mut noted, hidden, stop, until, &pace).await;
+        if let Ok(Some(tar)) = whole {
+            let took = began.elapsed();
+            // Told apart where the plugin does; never more than all of it.
+            timing.unpack = tar.extract.map(|unpack| unpack.min(took));
+            timing.upload = Some(took.saturating_sub(timing.unpack.unwrap_or_default()));
+            (timing.unpacked_first, timing.upload_bytes, timing.chunks) = (true, tar.bytes, 1);
+            (sent, prune) = (None, None);
+        } else {
+            let came = match whole {
+                Err(came) => Err(came),
+                Ok(_) => send_upload(run, id, folder, &to, prune_script.zip(prune.as_ref()), hidden, stop, until, &pace).await,
+            };
+            timing.upload = Some(began.elapsed());
+            (timing.sent_any, timing.upload_bytes, timing.chunks) = {
+                let now = pace.now();
+                (now.tried, now.bytes, now.pieces)
+            };
+            if let Err(came) = came {
+                return (StartPhase::BeforeStart, came);
+            }
         }
     }
     // From its start on, the work folder may hold what was there before
@@ -9465,10 +9777,8 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
     // that restarts (or a start never confirmed) never forgets a file.
     // Its end narrows what is noted only when nothing was noted since its
     // prune was computed ([`Ledger::note_upload_start`]).
-    if let Some(upload) = upload {
-        if let Some(started) = upload.ledger.note_upload_start(&run.provider_id, id, &upload.curr, upload.seen_gen) {
-            let _ = upload.started.set(started);
-        }
+    if let Some(upload) = upload.filter(|_| !noted) {
+        upload.note_start(run, id);
     }
     // Stopped, or out of time, by now (as the last of its folder was sent):
     // let go here, its start never asked, so the sandbox about to be
@@ -9508,8 +9818,8 @@ async fn drive(run: &JobRun, id: &str, made: bool, printed: &(dyn Fn(pill_proto:
         Err(halt) => return (StartPhase::StartAsked, Came::Halted(halt)),
     };
     timing.started = Some(timing.began.elapsed());
-    // Sent no folder: nothing is unpacked, and its command runs.
-    if run.folder.is_none() {
+    // Sent no folder, or one unpacked already: its command runs.
+    if sent.is_none() {
         timing.say("ready");
     }
     match upload {
@@ -10108,6 +10418,11 @@ pub async fn conformance(program: &std::path::Path, env: &[(String, String)]) ->
             }
             Err(why) => push(&format!("{name} (not declared)"), false, why),
         }
+    }
+    // One that says it stays running does, and answers there.
+    if d.daemon {
+        let answers = crate::sandbox_daemon::check(program, env).await;
+        push("daemon", answers.is_ok(), answers.err().unwrap_or_else(|| "ready, and answers `ping`".into()));
     }
     // An error is JSON, never a bare trace.
     match read(vec!["pill-conformance-unknown"]).await {
@@ -11359,7 +11674,7 @@ esac
         // A describe naming it keeps it.
         let d = described(&json!({ "api": 1, "name": "boat.dev", "create": ["ttl", "ephemeral", "never"], "fields": {} })).unwrap();
         assert_eq!(d.create, ["ttl", "ephemeral"]);
-        assert!(described(&json!({ "api": 1, "name": "X", "create": "ephemeral", "fields": {} })).unwrap_err().contains("job, ephemeral)"));
+        assert!(described(&json!({ "api": 1, "name": "X", "create": "ephemeral", "fields": {} })).unwrap_err().contains("job, ephemeral, endpoint_port)"));
     }
 
     /// A sandbox asked for is noted before it is, and until its answer is
@@ -20151,5 +20466,209 @@ esac
         assert_eq!(gone, ["sb-doomed", "sb-orphan"]);
         assert_eq!(ledger.all().iter().map(|l| l.sandbox.as_str()).collect::<Vec<_>>(), ["sb-live"]);
         assert!(dir.0.join("boxes/sb-live").is_dir());
+    }
+
+    /// v1.7 says it stays running and takes an archive whole; an older plugin
+    /// says neither, and anything but true or false is refused.
+    #[test]
+    fn a_describe_answer_may_say_it_takes_a_daemon_and_archives() {
+        let with = |capabilities: Value| described(&json!({ "api": 1, "name": "Lab", "fields": {}, "create": ["endpoint_port", "colour"], "capabilities": capabilities }));
+        let d = with(json!({ "endpoint": true, "daemon": true, "upload_tar": true })).unwrap();
+        assert!(d.daemon && d.upload_tar && d.create == ["endpoint_port"]);
+        for before in [Value::Null, json!({}), json!({ "endpoint": true, "renew": true }), json!({ "daemon": null, "upload_tar": false })] {
+            let d = with(before.clone()).unwrap();
+            assert!(!d.daemon && !d.upload_tar, "{before}");
+        }
+        for (name, wrong) in [("daemon", json!("yes")), ("upload_tar", json!(1)), ("daemon", json!({})), ("upload_tar", json!(["gzip"]))] {
+            assert_eq!(with(json!({ name: wrong })).unwrap_err(), format!("`capabilities.{name}` is true or false"));
+        }
+    }
+
+    #[test]
+    fn an_archive_goes_under_a_full_path_alone() {
+        for ok in ["/", "/workspace", "/workspace/my repo", "/root/.pill/bin", "/a/..b"] {
+            assert!(tar_dest_ok(ok), "{ok}");
+        }
+        for bad in ["", "workspace", "~/x", "./x", "/a/../b", "/..", "/a\nb"] {
+            assert!(!tar_dest_ok(bad), "{bad:?}");
+        }
+    }
+
+    /// The v1.7 stand-in, its provider, and a hub's `Sandboxes` that read
+    /// what it says of itself; `daemon` and `upload_tar` as it is to say.
+    #[cfg(target_os = "linux")]
+    async fn lab(daemon: bool, upload_tar: bool) -> (tempdir::Dir, PathBuf, Sandboxes, SandboxProvider) {
+        let (dir, plugin) = script("pill-sandbox-lab", crate::sandbox_daemon::tests::PLUGIN);
+        let says = json!({ "api": 1, "name": "Lab", "fields": { "active_count": true, "live_sandboxes": true }, "create": ["endpoint_port"], "capabilities": { "endpoint": true, "daemon": daemon, "upload_tar": upload_tar } });
+        std::fs::write(dir.0.join("describes"), says.to_string()).unwrap();
+        let keys = Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap();
+        keys.put_secret("sandbox:lab", SECRET, 1).unwrap();
+        let sandboxes = Sandboxes::new(Arc::new(keys));
+        let provider = SandboxProvider { credential: Some("sandbox:lab".into()), capabilities: SandboxCapabilities { endpoint: true, ..Default::default() }, fields: SandboxFields { active_count: true, live_sandboxes: true, ..Default::default() }, ..mock_provider(&plugin) };
+        sandboxes.describe_provider(&provider).await.unwrap();
+        (dir, plugin, sandboxes, provider)
+    }
+
+    /// A job of the stand-in's provider, as the hub makes one.
+    #[cfg(target_os = "linux")]
+    async fn lab_job(sandboxes: &Sandboxes, provider: &SandboxProvider, command: &str, asked: pill_proto::JobSandbox) -> JobRun {
+        let (program, env, create) = sandboxes.job_env(provider).await.unwrap();
+        JobRun { env, create, ..job_run(&program, command, asked) }
+    }
+
+    /// A thread's sandbox is made with its server's address where the
+    /// plugin takes the port, told it as it is run and in its daemon alike;
+    /// one whose address could not be opened is made all the same, and says
+    /// why with no key in it. A plugin that takes none is told none.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_sandbox_is_made_with_its_address_and_never_lost_for_it() {
+        for daemon in [true, false] {
+            let (dir, _, sandboxes, provider) = lab(daemon, false).await;
+            let asked = ThreadSandbox { thread: "thr_1".into(), ..ThreadSandbox::default() };
+            let made = sandboxes.create_thread_sandbox_ready(&provider, &asked, 41932, false).await.unwrap();
+            assert_eq!((made.running, made.endpoint.as_ref().map(|e| e.url.as_str()), &made.endpoint_error), (true, Some("https://sb.example/?_token=k3y"), &None), "daemon {daemon}");
+            std::fs::write(dir.0.join("endpoint-fails"), "").unwrap();
+            let made = sandboxes.create_thread_sandbox_ready(&provider, &asked, 41932, false).await.unwrap();
+            assert_eq!(lines(&dir.0.join("made")).last(), Some(&made.id));
+            assert_eq!((made.running, made.endpoint.is_none(), made.endpoint_error.as_deref()), (true, true, Some("network: no way to https://sb.example/?_token=[redacted] in")));
+            // Asked for no address, or of a plugin that takes no port.
+            sandboxes.create_thread_sandbox(&provider, &asked).await.unwrap();
+            let without = std::fs::read_to_string(dir.0.join("describes")).unwrap().replace("\"endpoint_port\"", "");
+            std::fs::write(dir.0.join("describes"), without).unwrap();
+            sandboxes.describe_provider(&provider).await.unwrap();
+            let made = sandboxes.create_thread_sandbox_ready(&provider, &asked, 41932, false).await.unwrap();
+            assert!(made.endpoint.is_none() && made.endpoint_error.is_none());
+            let told: Vec<Value> = lines(&dir.0.join("creates")).iter().map(|l| serde_json::from_str::<Value>(l).unwrap()["endpoint_port"].clone()).collect();
+            assert_eq!(told, [json!(41932), json!(41932), Value::Null, Value::Null], "daemon {daemon}");
+            assert_eq!((lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).len()), if daemon { (1, 0) } else { (0, 4) });
+        }
+    }
+
+    /// Every call of a provider's plugin goes to its one daemon, and says
+    /// what it says run per command.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_providers_calls_say_the_same_of_its_daemon() {
+        for daemon in [true, false] {
+            let (dir, _, sandboxes, provider) = lab(daemon, true).await;
+            std::fs::create_dir_all(dir.0.join("boxes/sb-1")).unwrap();
+            assert_eq!(sandboxes.status(&provider, "sb-1").await, Ok("running".into()));
+            assert_eq!(sandboxes.status(&provider, "sb-2").await, Ok("not_found".into()));
+            assert_eq!(sandboxes.count(&provider).await, Ok(1));
+            assert_eq!(sandboxes.member_items(&provider).await.unwrap().0.len(), 1);
+            let ran = sandboxes.exec_in(&provider, "sb-1", &["sh", "-c", "cat; echo err >&2; exit 4"], Some(b"in".to_vec()), Duration::from_secs(20)).await.unwrap();
+            assert_eq!(ran, (Some(4), "in".into(), "err\n".into()));
+            assert!(sandboxes.stop(&provider, "sb-1", false).await.unwrap_err().contains("not here"));
+            let tar = small_archive(&dir.0);
+            let dest = dir.0.join("boxes/sb-1/sub").to_string_lossy().into_owned();
+            let upload = TarUpload { archive: &tar, dest: &dest, compression: TarCompression::Gzip, sha256: None };
+            assert!(sandboxes.takes_tar(&provider).await);
+            let done = sandboxes.upload_tar(&provider, "sb-1", &upload, Duration::from_secs(20)).await.unwrap();
+            assert_eq!(done, TarUploaded { bytes: std::fs::metadata(&tar).unwrap().len(), extract: Some(Duration::from_millis(5)) });
+            assert_eq!(std::fs::read_to_string(dir.0.join("boxes/sb-1/sub/hello.txt")).unwrap(), "hello\n");
+            let nowhere = sandboxes.upload_tar(&provider, "sb-1", &TarUpload { dest: "~/x", ..upload }, Duration::from_secs(20)).await.unwrap_err();
+            assert_eq!(nowhere.code.as_deref(), Some("invalid_input"));
+            assert_eq!(sandboxes.destroy_gone_ok(&provider, "sb-1").await, Ok(true));
+            let (started, cli) = (lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).len());
+            assert_eq!((started, cli == 0), if daemon { (1, true) } else { (0, false) });
+        }
+        // One that says it takes none is never asked.
+        let (dir, _, sandboxes, provider) = lab(true, false).await;
+        let tar = small_archive(&dir.0);
+        let upload = TarUpload { archive: &tar, dest: "/workspace", compression: TarCompression::Gzip, sha256: None };
+        assert!(!sandboxes.takes_tar(&provider).await);
+        assert_eq!(sandboxes.upload_tar(&provider, "sb-1", &upload, Duration::from_secs(20)).await.unwrap_err().code.as_deref(), Some("unsupported"));
+        assert!(lines(&dir.0.join("tars")).is_empty());
+    }
+
+    /// A job's folder goes in one call where the plugin takes one, unpacked
+    /// before its command starts, and the times said of it say so. Refused
+    /// there, or not taken, it goes in pieces as before.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_jobs_folder_goes_whole_where_its_plugin_takes_it_so() {
+        for (daemon, says) in [(true, None), (false, None), (true, Some("unsupported")), (false, Some("unsafe_archive"))] {
+            let (dir, _, sandboxes, provider) = lab(daemon, true).await;
+            if let Some(says) = says {
+                std::fs::write(dir.0.join("tar-says"), says).unwrap();
+            }
+            let archive = noisy_archive(&dir.0, "big", 3 * UPLOAD_PIECE);
+            let size = std::fs::metadata(&archive).unwrap().len();
+            let command = format!("cmp big.bin {} && echo same", sh_quote(&dir.0.join("big-src/big.bin").to_string_lossy()));
+            let mut run = lab_job(&sandboxes, &provider, &command, pill_proto::JobSandbox::default()).await;
+            run.folder = Some(archive.clone());
+            let (end, seen) = run_seen(&run, no_stop(), None).await;
+            assert_eq!((end.state, seen.text(Stdout).as_str()), (JobState::Done, "same\n"), "{:?} {}", end.reason, seen.all());
+            assert_eq!(seen.text(Stderr).matches("sent the folder").count(), 1, "{}", seen.all());
+            let said = &timings_of(&run)[0];
+            assert_eq!((&said["outcome"], &said["upload_bytes"]), (&json!("ready"), &json!(size)));
+            if says.is_none() {
+                assert_eq!((&said["chunks"], &said["unpack_ms"]), (&json!(1), &json!(5)), "{said}");
+            } else {
+                assert_eq!(said["chunks"], json!(size.div_ceil(UPLOAD_PIECE as u64)), "{said}");
+            }
+            let ms = |field: &str| said[field].as_u64().unwrap_or_else(|| panic!("{field}: {said}"));
+            assert!(ms("total_ms") + 3 >= ms("create_ms") + ms("running_ms") + ms("upload_ms") + ms("unpack_ms"), "{said}");
+            assert_eq!((lines(&dir.0.join("tars")).len(), left_of(&run)), (1, Vec::<String>::new()));
+            assert_eq!(lines(&dir.0.join("destroyed")).len(), 1);
+            assert_eq!((lines(&dir.0.join("started")).len(), lines(&dir.0.join("cli")).is_empty()), if daemon { (1, true) } else { (0, false) });
+            assert!(archive.exists() && std::fs::read_dir(&dir.0).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".staged")));
+        }
+    }
+
+    /// Sent whole into a sandbox that outlives its jobs, a folder leaves
+    /// there what it holds and nothing an earlier one did: a file that became
+    /// a folder too. What it may hold is noted before it is changed.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_sent_whole_into_a_kept_sandbox_removes_what_it_no_longer_holds() {
+        let (dir, _, sandboxes, provider) = lab(true, true).await;
+        let kept = dir.0.join("boxes/sb-kept");
+        std::fs::create_dir_all(&kept).unwrap();
+        let ledger = Ledger::new(dir.0.join("sandbox-jobs.json"));
+        let named = pill_proto::JobSandbox { sandbox: Some("sb-kept".into()), ..pill_proto::JobSandbox::default() };
+        let pack = |name: &str, files: &[&str]| {
+            let src = dir.0.join(format!("{name}-src"));
+            for file in files {
+                std::fs::create_dir_all(src.join(file).parent().unwrap()).unwrap();
+                std::fs::write(src.join(file), name).unwrap();
+            }
+            let archive = dir.0.join(format!("{name}.tgz"));
+            assert!(std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&src).args(files).status().unwrap().success());
+            archive
+        };
+        let noted = || ledger.upload_manifest(provider.id.as_str(), "sb-kept").map(|files| files.into_iter().collect::<Vec<_>>());
+        for (archive, holds) in [(pack("one", &["a", "gone/b", "turns"]), vec!["a", "gone/", "gone/b", "turns"]), (pack("two", &["a", "turns/c"]), vec!["a", "turns/", "turns/c"])] {
+            let mut run = lab_job(&sandboxes, &provider, "true", named.clone()).await;
+            run.folder = Some(archive);
+            let (end, seen) = run_seen(&run, no_stop(), Some(&ledger)).await;
+            assert_eq!(end.state, JobState::Done, "{:?} {}", end.reason, seen.all());
+            assert_eq!(tree(&kept), holds);
+            assert_eq!(noted().unwrap(), holds.into_iter().filter(|f| !f.ends_with('/')).collect::<Vec<_>>());
+        }
+        assert_eq!(lines(&dir.0.join("tars")).len(), 2, "both went whole");
+        // One that fails once it was begun narrows nothing that was noted.
+        std::fs::write(dir.0.join("tar-says"), "disk_full").unwrap();
+        let mut run = lab_job(&sandboxes, &provider, "true", named).await;
+        run.folder = Some(pack("three", &["d"]));
+        let (end, _) = run_seen(&run, no_stop(), Some(&ledger)).await;
+        assert!(end.state == JobState::Failed && end.reason.unwrap().contains("sending the folder"));
+        assert_eq!(noted().unwrap(), ["a", "d", "turns/c"]);
+    }
+
+    /// `plugin test` starts the daemon of a plugin that says it has one.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn conformance_asks_a_daemon_whether_it_answers() {
+        let (dir, plugin, _sandboxes, _) = lab(true, true).await;
+        let env = secret_env(&[], SECRET);
+        let of = |checks: Vec<Check>| checks.into_iter().find(|c| c.name == "daemon").map(|c| (c.ok, c.said));
+        assert_eq!(of(conformance(&plugin, &env).await), Some((true, "ready, and answers `ping`".into())));
+        std::fs::write(dir.0.join("no-daemon"), "").unwrap();
+        let (ok, why) = of(conformance(&plugin, &env).await).unwrap();
+        assert!(!ok && why.contains("exited 4") && !why.contains(SECRET), "{why}");
+        let (_dir, plugin, _sandboxes, _) = lab(false, false).await;
+        assert_eq!(of(conformance(&plugin, &env).await), None);
     }
 }

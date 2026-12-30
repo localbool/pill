@@ -133,7 +133,7 @@ The shared form, with what it declares before it runs:
   (`active_count`, `live_sandboxes`, `owning_thread`, `image`, `age`,
   `resources`, `stop_action`, `warm_bases`). `create` lists the options
   `create` takes (`project`, `ttl`, `from`, `inbound`, `isolated`, `size`,
-  `vcpu`, `ram_gb`, `gpu`, `os`, `job`, `ephemeral`).
+  `vcpu`, `ram_gb`, `gpu`, `os`, `job`, `ephemeral`, `endpoint_port`).
   `endpoint` and `resume` are the v1.1 thread-sandbox commands.
   `closed_inbound` is its most closed inbound mode; naming one means
   `create` takes `inbound`. `describe` stays the truth at run time.

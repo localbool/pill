@@ -15,7 +15,8 @@
 //! - [`untar`]: a work tree unpacked under one folder and nowhere else.
 //! - [`http`]: a provider's REST API over rustls (`ring`) and hyper.
 //! - [`protocol`]: `describe`'s, `endpoint`'s and the screens' answers as
-//!   types, v1.2 resources and header-authenticated endpoints included.
+//!   types, v1.2 resources and header-authenticated endpoints included, and
+//!   v1.7's daemon frames and archive uploads.
 //! - [`util`]: environment, times, names and idempotency keys.
 //! - `testing` (feature `testing`): a stand-in API with faults on demand,
 //!   a runner that fails on any printed secret, and conformance checks.
@@ -38,6 +39,8 @@ pub use fail::{codes, finish, json_panics, Done, Fail};
 pub use http::{segment, Api, ApiError, Auth, Method, Provider};
 pub use protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, EndpointRevokeAnswer, Fields, RamGb, SizeTier};
 pub use protocol::{ScreenActionAnswer, ScreenActionRequest, ScreenStartAnswer, ScreenStopAnswer, ScreenStreamAnswer, ScreenStreamRevokeAnswer, ScreenTakeoverAnswer, ScreenVncAnswer};
+pub use protocol::{upload_dest, CreateAnswer, ErrorAnswer, UploadTarAnswer, UploadTarCompression, UploadTarRequest};
+pub use protocol::{DaemonCancel, DaemonReady, DaemonRequest, DaemonResponse, ExecAnswer, ExecRequest, DAEMON_MAX_LINE_BYTES, DAEMON_METHODS, DAEMON_PROTOCOL};
 pub use redact::{has_url_token, redact, redact_bytes, redact_secrets, redact_url_tokens};
 pub use util::epoch_s;
 

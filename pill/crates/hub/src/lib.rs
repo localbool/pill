@@ -139,6 +139,7 @@ pub mod models_dev;
 pub mod sandboxes;
 pub mod sandbox_screens;
 pub mod screen_vnc;
+mod sandbox_daemon;
 pub mod secret_leases;
 pub mod sandbox_git;
 pub mod sandbox_bin;

@@ -9533,7 +9533,8 @@
               "gpu",
               "os",
               "job",
-              "ephemeral"
+              "ephemeral",
+              "endpoint_port"
             ]
           }
         },

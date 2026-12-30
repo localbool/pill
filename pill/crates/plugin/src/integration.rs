@@ -4876,7 +4876,7 @@ pub const SANDBOX_FIELDS: &[&str] = &["active_count", "live_sandboxes", "owning_
 /// What a sandbox provider's `create` may take (`SandboxCapabilities`): the
 /// hub's own `CREATE_OPTIONS` (`crates/hub/src/sandboxes.rs`), held to it by
 /// `tests/schema_validation.rs`.
-pub const SANDBOX_CREATE: &[&str] = &["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral"];
+pub const SANDBOX_CREATE: &[&str] = &["project", "ttl", "from", "inbound", "isolated", "size", "vcpu", "ram_gb", "gpu", "os", "job", "ephemeral", "endpoint_port"];
 
 /// How a place plugin's program starts, from the package's folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

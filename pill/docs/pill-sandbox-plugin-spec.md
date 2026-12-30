@@ -1,7 +1,8 @@
-# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3, v1.4, v1.5 and v1.6 additions)
+# Pill Sandbox Plugin API, v1 (with the v1.1, v1.2, v1.3, v1.4, v1.5, v1.6 and v1.7 additions)
 
 A sandbox provider is a CLI plugin. pill runs it as a child process, one
-command per call, and reads one JSON object from its stdout. Exit 0 means
+command per call, and reads one JSON object from its stdout (a plugin may
+also stay running: "v1.7: a daemon, archives and inline endpoints"). Exit 0 means
 success. Any other exit code is an error, with
 `{"error": {"code": "...", "message": "..."}}` on stdout.
 
@@ -218,7 +219,8 @@ A thread's sandbox (`capabilities.endpoint: true`) is made with the same
   object, as `endpoint` answers it, with its `port`:
   `{"url": "https://...", "port": 41932, "public": false, "headers": {}}`.
   It is held to the same checks: `https://`, `"public": false`, and headers
-  `endpoint` may give. One that fails a check, names another port, or is not
+  `endpoint` may give. A plugin that takes `endpoint_port` (v1.7) is told
+  the port; another answers for the one it knows. One that fails a check, names another port, or is not
   an object (a string cannot say that it is private) is passed over, and
   `endpoint` is called as before. Give one only if it answers once a server
   listens on that port: pill waits on it, and calls `endpoint` for any later
@@ -237,7 +239,9 @@ passes over it for a short while and sends jobs elsewhere, or asks again).
 pill uses only the required commands:
 
 1. `create`, then `status` until the sandbox is `running`.
-2. The thread's folder, packed on the thread's machine (what Git keeps, or
+2. (A plugin that says `upload_tar`, v1.7, is given the folder whole
+   instead of what follows, unpacked before the command starts.)
+   The thread's folder, packed on the thread's machine (what Git keeps, or
    all but `.git`, `target` and `node_modules`; never folders that hold
    keys or logins), read by the hub a piece at a time and checked by its
    size and SHA-256. It is sent as base64 on `exec`'s stdin, in pieces of
@@ -1035,6 +1039,173 @@ fields, as one JSON object of them.
 | blaxel.ai | `pill-sandbox-blaxel` | `api_key`, `workspace`, `region`? | yes (`0.0.0.0`) | yes | — | — |
 | morph.so | `pill-sandbox-morph` | `api_key` | — | yes | — | — |
 
+## v1.7: a daemon, archives and inline endpoints
+
+Three additions that spare time as a sandbox is made: a plugin that stays
+running, an archive unpacked in one call, and a sandbox's address given as it
+is made. Each is optional and declared on its own. `api` stays `1`: a v1.6
+hub ignores what it does not know, and a v1.7 hub asks a plugin that declares
+none of it exactly what a v1.6 hub does.
+
+```jsonc
+{
+  "create": ["project", "ttl", "from", "endpoint_port"],
+  "capabilities": { "endpoint": true, "resume": true, "daemon": true, "upload_tar": true }
+}
+```
+
+`capabilities.daemon` and `capabilities.upload_tar` are true or false, and
+left out when false. Name `endpoint_port` in `create` only with
+`capabilities.endpoint`. The types are in `pill-sandbox-sdk`'s `protocol`.
+
+### `create --endpoint-port <p>`
+
+Asks `create` for the private address of port `<p>` too, as
+`endpoint -- <id> --port <p>` would give it, in its answer's `endpoint`
+(see [Creating a thread's sandbox](#creating-a-threads-sandbox)).
+
+**A sandbox made is always answered.** Once it has an id, `create` succeeds
+with `id` and `state`, whatever became of the address:
+
+- it runs, but the address could not be opened: leave `endpoint` out, and say
+  why in `endpoint_error` if you can:
+  `{"id": "...", "state": "running", "endpoint_error": {"code": "...", "message": "..."}}`;
+- it still starts as the call's time runs out: `"state": "starting"`, with no
+  `endpoint`.
+
+pill keeps the sandbox either way, and asks `endpoint` for the address
+later. Never fail `create` for its address: nothing would know of the sandbox.
+
+### `upload-tar`
+
+| Capability | Command | Output |
+| --- | --- | --- |
+| `upload_tar` | `upload-tar -- <id> --dest <dir> [--compression none\|gzip\|zstd] [--file <path>] [--sha256 <hex>]` | `{"bytes_uploaded": 0, "extract_ms": 0}` |
+
+Unpacks a tar archive under `<dir>` in the sandbox.
+
+- **The archive** is the file `--file` names on the hub's machine, else what
+  comes on stdin, raw. Open the file to read only: it is pill's, and pill
+  removes it. `--compression` is `none` when left out.
+- **`--dest`** is a full path in the sandbox (`/workspace`,
+  `/root/.pill/bin`): never relative, never with `~` or `..`
+  (`invalid_input`). Make it, with every folder above it, if it is not there.
+- **Nothing lands outside `<dir>`.** An entry named from `/` or with `..`,
+  one written through a link, a link whose target leaves `<dir>`, a device
+  and a FIFO are never made. An archive that holds one fails with
+  `unsafe_archive`; never leave the entry out and answer as if it were
+  unpacked whole. pill then sends a job's folder in pieces, as in v1.
+- Files belong to the user `exec` runs as, and keep their modes. A file that is there
+  already is replaced; nothing else in `<dir>` is touched.
+- The call gets `PILL_SANDBOX_TIMEOUT_S`, more for a larger archive, and
+  answers 3 seconds before that time runs out.
+- With `--sha256`, the archive's SHA-256 as it is sent (compressed) is
+  checked before the call succeeds.
+- `bytes_uploaded` is the archive's size as it was read (compressed): pill
+  holds it to the archive's own. `extract_ms` (optional) is how long the unpack
+  took in the sandbox. Other keys, such as your own times, are ignored.
+
+pill sends a job's folder so, into the folder `exec` runs in, before the
+job's command starts. A failure that may pass (`network`, `timeout`,
+`rate_limited`, ...) is asked again, three times in all: unpacking the same
+archive again must be harmless.
+
+### `daemon`
+
+`pill-sandbox-<name> daemon` stays running and takes commands on its stdin.
+pill starts one for each provider, with the environment and secret any
+command is given, and starts another when the secret or the program changes.
+`describe` is still run as a command, given no secret. **Every command must go
+on working when run by itself:** pill runs them so whenever the daemon does not
+start, and a hub before v1.7 always does.
+
+**Lines.** Each side writes one JSON object per line, in UTF-8, ended by
+`\n`. A line is 16 MiB (16,777,216 bytes) at most without its `\n`,
+either way. pill runs what would be longer as a command, and ends a daemon that
+writes a longer one. Nothing else goes to stdout. Notes go to stderr, with no
+secret in them: pill logs them, a few a minute.
+
+**Start.** Once it can take requests, and within 5 seconds, the daemon writes
+
+```json
+{"ready": true, "api": 1, "protocol": "1.7"}
+```
+
+One that cannot (a bad key, a missing variable) exits non-zero before that, at
+once. pill then runs its commands one by one, and tries a daemon again later,
+less often each time.
+
+**Requests.**
+
+```json
+{"id": 42, "method": "status", "params": {"sandbox_id": "sb-1"}, "timeout_ms": 30000}
+{"id": 42, "ok": true, "result": {"id": "sb-1", "state": "running"}}
+{"id": 43, "ok": false, "error": {"code": "not_found", "message": "no such sandbox"}}
+```
+
+- `id` is an unsigned 64-bit integer, larger with each request. Take many at
+  once, and answer each as it is done, in any order.
+- **Every `id` is answered exactly once**, whatever becomes of it.
+- `timeout_ms` is the time the request has, in place of
+  `PILL_SANDBOX_TIMEOUT_S`: answer 3 seconds before it runs out, as a command
+  does.
+- `result` is what the command prints, and `error` its `error`, with the same
+  codes. What a command exits with is not said.
+
+| `method` | `params` (optional ones with `?`) |
+| --- | --- |
+| `ping` | none; the `result` is `{}` |
+| `create` | the options of `create` by their names there: `image`, `thread`, `project`?, `ttl`?, `from`?, `inbound`?, `isolated`?, `size`?, `vcpu`?, `ram_gb`?, `gpu`?, `os`?, `job`?, `ephemeral`?, `endpoint_port`?. `ttl`, `vcpu`, `ram_gb` and `endpoint_port` are numbers, `isolated` and `ephemeral` are `true` |
+| `status`, `stop`, `kill`, `destroy` | `sandbox_id` |
+| `resume` | `sandbox_id`, `ttl_s`? (in place of `PILL_SANDBOX_TTL_S`) |
+| `exec` | `sandbox_id`, `command` (a list: the program and its arguments), `stdin_b64`? |
+| `endpoint`, `endpoint_revoke` | `sandbox_id`, `port`, `public`? |
+| `upload_tar` | `sandbox_id`, `dest`, `compression`, `source_path`, `sha256`? |
+| `sync` | `sandbox_id`, `to` |
+| `count` | none |
+| `list`, `warm_list` | `cursor`? |
+| `warm_save` | `name`, `sandbox_id` |
+| `warm_delete` | `name` or `id` |
+
+A method for a command you do not declare fails with `unsupported`, and one
+you do not know with `unknown_command`. Ignore a parameter you do not know.
+
+- **`exec`** answers once the command ended:
+  `{"exit_code": 0, "stdout_b64": "...", "stderr_b64": "..."}`, in standard
+  base64, 4 MiB of each stream at most before it is encoded. A command that ran is
+  `"ok": true` whatever it exited with. `"ok": false` says it could not be run.
+- **`upload_tar`**'s `source_path` is a file on the hub's machine, there until
+  the request is answered. Open it to read only; pill removes it.
+- `"stream": true` in `exec`'s `params`, and frames
+  `{"id": 42, "stream": "stdout" | "stderr", "data_b64": "..."}` before its
+  answer, are kept for a later version: pill asks for none, and passes over any.
+
+**Cancelling.** pill lets go of a request with a line that has no `id` of its
+own, and so no answer:
+
+```json
+{"method": "cancel", "params": {"id": 42}}
+```
+
+The request cancelled is still answered, once and soon: with the error code
+`cancelled`, or with its result if it was done by then. A `cancel` of one
+answered already, or never asked, does nothing. A **`create` whose sandbox has
+its id** is answered with it, never `cancelled`:
+`{"id": 42, "ok": true, "result": {"id": "sb-1", "state": "starting"}}`. pill
+then keeps it, or destroys it when nobody waits for it any more. A daemon that
+leaves a cancelled request unanswered for 3 seconds is sent a `ping`, and
+ended when that goes unanswered too.
+
+**Ending.** Exit when stdin ends. pill kills the daemon's whole process group
+as it lets it go: when the hub stops, the secret or program changes, or nothing
+was asked of it for 10 minutes. When a daemon ends with requests unanswered,
+pill runs by themselves those that are the same done twice (reads, `endpoint`, `resume`,
+`stop`, `kill`, `destroy`, `upload_tar`), and fails the others.
+
+**Secrets.** As for a command: pill redacts any it finds in an answer, in
+whatever way JSON or `exec`'s base64 writes it, and drops an answer that holds
+one.
+
 ## Conformance: `pill-hub plugin test`
 
 `pill-hub plugin test ./pill-sandbox-<name>` must pass before the plugin is
@@ -1050,6 +1221,8 @@ added. It checks that:
    even though it is given none.
 6. `name`, as `describe` gives it, is one a provider may have: plain text on
    one line, with at least one character that shows.
+7. A plugin that declares `capabilities.daemon` (v1.7) starts one that says
+   it is ready within 5 seconds and answers `ping`.
 
 It gives the plugin its secret as the hub does: `PILL_SANDBOX_CREDENTIAL`
 from the shell when set, else made from the variables the plugin declares
