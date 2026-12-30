@@ -1954,13 +1954,21 @@ impl SandboxLinks {
             // One noted on a machine is that machine's. One that has left it
             // again is not bound here any more ([`SandboxLinks::unbind_helper`]):
             // `last_host` does not say so, as a run its parent's agent starts
-            // over the link never notes it. Nor is one its own sandbox's link
-            // runs another's. What is left of either (noted before links let
-            // go of theirs, or by a hub stopped as it did) goes now, as does
-            // what is left of a link that is gone. Not of one still going: its
-            // helpers' turns end with it ([`SandboxLinks::forget_helpers`]).
-            let on_machine = transcripts.view(&helper).is_some_and(|view| view.node.is_some());
-            if on_machine || own.contains(&helper) {
+            // over the link never notes it. Nor is one whose last turn the
+            // hub sent was taken in its own sandbox another's: no run of it
+            // is let over another link then. A sandbox of its own that took
+            // none yet says nothing: it may have been made for a message that
+            // waits still, or was cancelled, while its parent's agent runs it
+            // over this link. One handed there, not taken yet, is noted as it
+            // is found ([`SandboxLinks::prepare_recovering`]). What is left
+            // of the others (noted before links let go of theirs, or by a hub
+            // stopped as it did) goes now, as does what is left of a link
+            // that is gone. Not of one still going: its helpers' turns end
+            // with it ([`SandboxLinks::forget_helpers`]).
+            let view = transcripts.view(&helper);
+            let on_machine = view.as_ref().is_some_and(|view| view.node.is_some());
+            let ran_in_own = view.is_some_and(|view| matches!((&view.last_host, &view.link), (Some(crate::transcripts::Host::Sandbox(on)), Some(link)) if on == link));
+            if on_machine || own.contains(&helper) && (ran_in_own || !links.contains(&link)) {
                 store.remove_helper(&helper);
             } else if links.contains(&link) {
                 transcripts.set(&helper, Meta::Link(Some(link)));

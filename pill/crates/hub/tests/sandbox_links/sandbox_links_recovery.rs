@@ -56,8 +56,8 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// `create` noted in `created-args`. `down` beside it: every call but
 /// `describe`, `list` and `count` fails as unavailable, or with the error
 /// `down` holds when it holds one, after the seconds `slow` holds when it
-/// is there (and the sandbox server refuses every link). Every call is
-/// noted in `calls`.
+/// is there (and the sandbox server refuses every link). `hold` beside it:
+/// a `create` makes nothing until it is gone. Every call is noted in `calls`.
 const PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); root="$here/boxes"; mkdir -p "$root"
 c="$1"; shift
@@ -69,7 +69,7 @@ case "$c" in
 describe)
   echo "{\"api\":1,\"name\":\"Mock Cloud\",\"create\":[\"project\",\"ttl\",\"from\",\"inbound\",\"isolated\"],\"fields\":{\"live_sandboxes\":true,\"stop_action\":true},\"capabilities\":{\"endpoint\":true,\"resume\":true}}" ;;
 create)
-  sleep 0.2
+  sleep 0.2; while [ -f "$here/hold" ]; do sleep 0.05; done
   echo "$*" >> "$here/created-args"
   n="sb-$$"; mkdir "$root/$n"; echo running > "$root/$n/state"
   echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
@@ -3724,19 +3724,25 @@ async fn a_link_helpers_pieces_lost_to_a_rollback_are_sent_again() {
 /// there.
 async fn helper_over(s: &Setup, conn: &mut Conn, thread: &ThreadId) -> ThreadId {
     let helper: ThreadId = IdGen::new().id(now_ms());
+    run_over(s, conn, thread, &helper, 1).await;
+    helper
+}
+
+/// Leave for a run of `helper`, `thread`'s helper, asked for over `conn`, and
+/// its turn begun there at piece `seq`.
+async fn run_over(s: &Setup, conn: &mut Conn, thread: &ThreadId, helper: &ThreadId, seq: u64) {
     let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None, in_vm: None };
     conn.send(&NodeFrame::Helper(asked)).await;
     let granted = conn
         .until("the helper's leave", |f| match f {
-            HubFrame::HelperGranted(g) if g.helper == helper || g.thread == helper => Some(Ok(())),
-            HubFrame::HelperRefused(r) if r.helper == helper => Some(Err(r.reason.clone())),
+            HubFrame::HelperGranted(g) if &g.helper == helper || &g.thread == helper => Some(Ok(())),
+            HubFrame::HelperRefused(r) if &r.helper == helper => Some(Err(r.reason.clone())),
             _ => None,
         })
         .await;
     assert_eq!(granted, Ok(()));
-    conn.send(&NodeFrame::Entry(mark_piece(&helper, 1, started()))).await;
-    wait_for("the helper's turn to be open", || s.hub.transcripts.view(&helper).is_some_and(|v| v.turn_open)).await;
-    helper
+    conn.send(&NodeFrame::Entry(mark_piece(helper, seq, started()))).await;
+    wait_for("the helper's turn to be open", || s.hub.transcripts.view(helper).is_some_and(|v| v.turn_open && v.started_seq == seq)).await;
 }
 
 /// `thread`, at rest, sent on to the machine `id`, its turn begun there. Its
@@ -4009,7 +4015,8 @@ async fn stays_its_parents(s: &Setup, conn: &mut Conn, own_conn: &mut Conn, help
 /// link (made or woken for a transfer, dialled again for a terminal as its
 /// link drops, then as the hub restarts), never takes it from that link. A
 /// turn of the helper's own, sent to its sandbox once that run is over, runs
-/// there.
+/// there. The helper last ran on a machine as the hub restarts; for one that
+/// never did, see [`a_helper_run_again_while_its_own_sandbox_is_made`].
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_helpers_own_sandbox_reached_again_never_takes_it_off_its_parents_link() {
     let mut s = setup("sbx-helper-own-terminal", |_| {}).await;
@@ -4061,6 +4068,79 @@ async fn a_helpers_own_sandbox_reached_again_never_takes_it_off_its_parents_link
     s.member.at_rest(helper.as_str(), last - 1, WITHIN);
     let view = s.hub.transcripts.view(&helper).unwrap();
     assert_eq!((view.link, view.last_seq), (Some(own), last), "its own sandbox's now");
+}
+
+/// A helper that never ran but over its parent's link is sent a message in a
+/// sandbox of its own, and run again over that link by its parent's agent
+/// while the sandbox is made: the message waits, or was `cancelled` first. It
+/// is its parent's link's still as the hub restarts, known so by the leave it
+/// was given alone, and its own sandbox neither is reached for that run nor
+/// takes it. A turn of its own then runs in its own sandbox.
+async fn a_helper_run_again_while_its_own_sandbox_is_made(name: &str, cancelled: bool) {
+    let mut s = setup(name, |_| {}).await;
+    let thread = s.thread("With a helper");
+    let (mut conn, _) = s.turn_open(&thread, "Start").await;
+    let (link, sandbox) = (s.link(&thread), conn.sandbox.clone());
+    let helper = helper_over(&s, &mut conn, &thread).await;
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 2, ended(TurnOutcome::Completed)))).await;
+    s.member.at_rest(helper.as_str(), 1, WITHIN);
+
+    let creates = s.creates();
+    std::fs::write(s.here.join("hold"), "").unwrap();
+    s.member.done("thread.set_target", json!({ "thread": helper, "target": format!("sandbox:{}", s.provider.id) }));
+    s.member.done("thread.send", json!({ "thread": helper, "text": "On your own" }));
+    wait_for("its own sandbox being made", || s.creates() > creates).await;
+    if cancelled {
+        let queued = s.member.thread(helper.as_str()).0["queued"][0]["id"].clone();
+        s.member.done("thread.queued_cancel", json!({ "thread": helper, "message": queued }));
+    }
+    run_over(&s, &mut conn, &thread, &helper, 3).await;
+    std::fs::remove_file(s.here.join("hold")).unwrap();
+    let own_conn = s.dialled().await;
+    let (own, own_sandbox) = (s.link(&helper), own_conn.sandbox.clone());
+    let links = s.hub.sandbox_links.clone();
+    wait_for("its own sandbox linked", || links.live(&helper).is_some()).await;
+    drop(links);
+    let view = s.hub.transcripts.view(&helper).unwrap();
+    assert_eq!((view.last_host, view.link, view.turn_open), (None, Some(link.clone()), true), "the premise: run over its parent's link alone");
+    std::fs::write(s.here.join("live"), format!("{thread}\n{helper}")).unwrap();
+
+    s.kept.push(own_conn);
+    let mut s = s.restart_keeping(conn).await;
+    assert_eq!(s.hub.sandbox_links.helper_link(&helper), Some(link.clone()), "its parent's helper still");
+    let mut conn = s.dialled().await;
+    assert_eq!(conn.sandbox, sandbox, "its parent's");
+    assert!(tokio::time::timeout(Duration::from_secs(2), s.conns.recv()).await.is_err(), "its own sandbox is not reached");
+
+    let (links, id, provider) = (s.hub.sandbox_links.clone(), helper.clone(), s.provider.clone());
+    let reached = tokio::spawn(async move { links.ensure_ready(&id, std::slice::from_ref(&provider), EnsureOpts::default()).await });
+    let mut own_conn = s.dialled().await;
+    assert_eq!((reached.await.unwrap(), &own_conn.sandbox), (Ok(own.clone()), &own_sandbox), "its own, reached for something else");
+    stays_its_parents(&s, &mut conn, &mut own_conn, &helper, &link, 4).await;
+
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 5, ended(TurnOutcome::Completed)))).await;
+    if cancelled {
+        s.member.at_rest(helper.as_str(), 4, WITHIN);
+        s.member.done("thread.send", json!({ "thread": helper, "text": "On your own" }));
+    }
+    let turn = own_conn.handed(&helper).await;
+    assert_eq!(turn.message.text, "On your own");
+    own_conn.send(&NodeFrame::Applied(Applied { id: turn.id, ok: true, error: None, stopped: false, rotated: false })).await;
+    own_conn.send(&NodeFrame::Entry(mark_piece(&helper, 6, started()))).await;
+    let last = own_conn.finish(&helper, 6).await;
+    s.member.at_rest(helper.as_str(), last - 1, WITHIN);
+    let view = s.hub.transcripts.view(&helper).unwrap();
+    assert_eq!((view.link, view.last_seq), (Some(own), last), "its own sandbox's now");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_run_again_before_its_queued_message_stays_on_its_parents_link_after_a_restart() {
+    a_helper_run_again_while_its_own_sandbox_is_made("sbx-helper-again-queued", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_run_again_after_its_message_was_cancelled_stays_on_its_parents_link_after_a_restart() {
+    a_helper_run_again_while_its_own_sandbox_is_made("sbx-helper-again-cancelled", true).await;
 }
 
 /// A sandbox made in place of one found gone takes over the thread left on
@@ -4144,6 +4224,34 @@ async fn a_former_helper_handed_back_in_its_own_sandbox_is_its_own_after_a_resta
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_former_helper_handed_back_in_a_sandbox_made_first_is_its_own_after_a_restart() {
     a_former_helper_handed_back("sbx-former-helper-last", false).await;
+}
+
+/// So is one whose very first turn of its own was handed in its sandbox, where
+/// it ran nowhere else since it was a helper: nothing says it took a turn
+/// anywhere, and still it is its own sandbox's before any is reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_former_helper_handed_its_first_turn_is_its_own_sandboxs_after_a_restart() {
+    let mut s = setup("sbx-former-helper-new", |_| {}).await;
+    let (parent, thread) = (s.thread("Its parent once"), s.thread("Once its helper"));
+    let parent_conn = s.linked(&parent).await;
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Back" }));
+    let mut conn = s.dialled().await;
+    let first = conn.handed(&thread).await;
+    let (sandbox, own) = (conn.sandbox.clone(), s.link(&thread));
+    s.hub.sandbox_links.bind_helper(&thread, &s.link(&parent));
+    let view = s.hub.transcripts.view(&thread).unwrap();
+    assert_eq!((view.last_host, view.link), (None, Some(own.clone())), "the premise: handed there, not taken yet");
+
+    s.kept.push(parent_conn);
+    let mut s = s.restart_keeping(conn).await;
+    assert_eq!(s.hub.sandbox_links.helper_link(&thread), None, "no helper any more");
+    assert_eq!(s.hub.transcripts.view(&thread).unwrap().link, Some(own));
+    let mut conn = s.dialled().await;
+    assert_eq!(conn.sandbox, sandbox, "its own");
+    let (again, last) = conn.run(&thread).await;
+    assert_eq!(again.id, first.id, "the same turn");
+    ended_back(&mut s, &thread, last).await;
+    assert!(tokio::time::timeout(Duration::from_secs(2), s.conns.recv()).await.is_err(), "its parent's is not reached");
 }
 
 /// What is left of a helper noted on a sandbox's link that no longer runs it
