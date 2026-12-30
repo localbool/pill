@@ -3703,6 +3703,24 @@ print('accepted', flush=True)";
         }
         assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the hub was asked");
 
+        // The app's and a peer's go on as they were, by position too.
+        for caller in [Caller::Local, Caller::Peer { device: None }] {
+            for (method, params) in [
+                (methods::QUEUE_COMMAND, json!([to, { "kind": "steer", "prompt": "hi" }])),
+                (methods::QUEUE_MESSAGE, json!([to, "hi"])),
+            ] {
+                let answer = with_caller(caller.clone(), door.handle(method, params.clone())).await;
+                assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == "reached"), "{caller:?} {params}: {:?}", answer.err());
+                assert_eq!(std::mem::take(&mut *reached.0.lock().unwrap()), [method], "{caller:?} {params}");
+            }
+        }
+        // An agent's call with nothing to say sends null: it goes on.
+        for chat in [Some(asker.chat.clone()), None] {
+            let answer = with_caller(Caller::Agent { chat: chat.clone() }, door.handle(methods::LIST_HARNESSES, Value::Null)).await;
+            assert!(matches!(&answer, Err(RpcError::Failed(why)) if why == "reached"), "{chat:?}: {:?}", answer.err());
+            assert_eq!(std::mem::take(&mut *reached.0.lock().unwrap()), [methods::LIST_HARNESSES], "{chat:?}");
+        }
+
         let named = [
             (methods::QUEUE_COMMAND, json!({ "chatId": to, "command": { "kind": "run", "messageId": "m", "request": request } })),
             (methods::QUEUE_MESSAGE, json!({ "chatId": to, "text": "hi" })),

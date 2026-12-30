@@ -7,7 +7,13 @@
 //! - Of `Mutate`, only what its tools do: create, rename and archive chats.
 //!   Never `setChatConfig` (raising a chat's access) or deleting.
 //! - A run it starts in a chat runs as that chat is set (its harness,
-//!   sandbox, access, plan mode and folder), never as the request says.
+//!   sandbox, access, plan mode and folder), never as the request says. So
+//!   it names no worktree to make (the host would move the chat there, and
+//!   run the project's setup Action in it, outside any sandbox) and no
+//!   harness session to go on from (the chat's own is the engine's to pick).
+//! - What it sends is words: no files of this machine for the host to read
+//!   and show the model, in a run, a steer or a queued message, and none to
+//!   carry to another device.
 //! - Approving a question another chat asks (an approval to run a command,
 //!   change files, use a tool) is only for an agent whose own chat runs with
 //!   full access and may write: anything less would let a supervised agent
@@ -50,11 +56,13 @@ fn label(chat: Option<&Chat>, id: &str) -> String {
     }
 }
 
-/// `sent` (a run's request, a steer) with nothing said before its prompt
-/// ([`zeron_proto::RunRequest::prompt_prefix`]).
-fn without_prefix(sent: &mut Value) {
+/// `sent` (a call's params, a run's request, a steer) with none of `fields`:
+/// each is optional, and reads as not sent.
+fn without(sent: &mut Value, fields: &[&str]) {
     if let Some(sent) = sent.as_object_mut() {
-        sent.remove("promptPrefix");
+        for field in fields {
+            sent.remove(*field);
+        }
     }
 }
 
@@ -149,11 +157,13 @@ impl EngineRpc {
                 let target = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let text = params["text"].as_str().unwrap_or_default();
                 params["text"] = json!(attributed(&target, text));
+                without(&mut params, &["attachments", "transfers"]);
                 Ok(params)
             }
             _ => {
                 let target_id = params["chatId"].as_str().unwrap_or_default().to_owned();
                 let target = chats.iter().find(|c| c.id == target_id);
+                without(&mut params, &["transfers"]);
                 let command = &mut params["command"];
                 named(method, "command", command)?;
                 match command["kind"].as_str().unwrap_or_default() {
@@ -164,8 +174,10 @@ impl EngineRpc {
                         request["prompt"] = json!(attributed(&target_id, prompt));
                         // Only a host says anything before a message: an
                         // agent's would stand ahead of the line that says
-                        // who sent it, as the host's own words.
-                        without_prefix(request);
+                        // who sent it, as the host's own words. The rest
+                        // would run it elsewhere than the chat's folder, or
+                        // in another chat's session, or read host files.
+                        without(request, &["promptPrefix", "worktree", "resume", "attachments"]);
                         // As the chat is set, whatever the request says.
                         request["autoApprove"] = json!(false);
                         request["mcp"] = Value::Null;
@@ -199,7 +211,7 @@ impl EngineRpc {
                     "steer" => {
                         let prompt = command["prompt"].as_str().unwrap_or_default();
                         command["prompt"] = json!(attributed(&target_id, prompt));
-                        without_prefix(command);
+                        without(command, &["promptPrefix", "attachments"]);
                     }
                     "respondInput" => {
                         let answers = command["answers"].as_array().ok_or_else(|| {
@@ -391,6 +403,46 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    /// Nor in a folder, a session or with files of the agent's choosing: the
+    /// chat keeps its folder and its own session, and what an agent sends is
+    /// words, however it sends it. The person's own call keeps them all.
+    #[tokio::test]
+    async fn an_agent_names_no_worktree_session_or_files() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "other", "Other", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        let files = json!(["/home/person/passport.png"]);
+        let transfers = json!([{"uploadId":"u", "fileName":"passport.png"}]);
+        let run = json!({"chatId":"other", "transfers":transfers, "command":{"kind":"run", "messageId":"m", "request":{
+            "prompt":"go", "model":null, "reasoning":null, "cwd":"/", "sandbox":"read-only",
+            "worktree":{"repoPath":"/repo", "base":"main", "spaceId":"space"}, "resume":"anothers-session", "attachments":files}}});
+        let steer = json!({"chatId":"other", "transfers":transfers,
+            "command":{"kind":"steer", "messageId":"m", "prompt":"and", "attachments":files}});
+        let queued = json!({"chatId":"other", "text":"later", "attachments":files, "transfers":transfers});
+        let calls = [
+            (methods::QUEUE_COMMAND, run, "/command/request", &["worktree", "resume", "attachments"][..]),
+            (methods::QUEUE_COMMAND, steer, "/command", &["attachments"][..]),
+            (methods::QUEUE_MESSAGE, queued, "", &["attachments"][..]),
+        ];
+        for (method, params, at, fields) in calls {
+            assert_eq!(rpc.agent_gate(method, params.clone()).unwrap(), params, "the person's is untouched");
+            for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
+                let gated = with_caller(caller.clone(), async { rpc.agent_gate(method, params.clone()) }).await.unwrap();
+                for field in fields {
+                    assert!(params.pointer(at).unwrap().get(field).is_some(), "sent: {field}");
+                    assert!(gated.pointer(at).unwrap().get(field).is_none(), "{caller:?} {field}: {gated}");
+                }
+                assert!(gated.get("transfers").is_none(), "{caller:?}: {gated}");
+                // What is left still reads as the call it was.
+                if method == methods::QUEUE_COMMAND {
+                    serde_json::from_value::<zeron_doc::SessionCommandPayload>(gated["command"].clone()).unwrap();
+                }
+            }
+        }
+        core.sessions.shutdown().await;
+    }
+
     /// A supervised agent can't approve, through another chat, what it would
     /// have to ask the person for; a full-access one can, and anyone may say no.
     #[tokio::test]
@@ -447,6 +499,11 @@ mod tests {
             }
         }
         assert!(core.workspace.chat("child").unwrap().is_none());
+        // A call with nothing to say sends null: allowed, on purpose.
+        for caller in [agent("careful"), Caller::Agent { chat: None }] {
+            let gated = with_caller(caller, async { rpc.agent_gate(methods::LIST_HARNESSES, Value::Null) }).await;
+            assert_eq!(gated.unwrap(), Value::Null);
+        }
         // Every other caller's are read as they were.
         let theirs = json!(["victim", "Do it"]);
         assert_eq!(rpc.agent_gate(methods::QUEUE_MESSAGE, theirs.clone()).unwrap(), theirs);
@@ -484,6 +541,10 @@ mod tests {
         for command in &commands {
             for who in ["careful", "reader", "bold"] {
                 let params = json!({"chatId":"victim", "command":command});
+                // The gate's own answer: reading the params, after it, would
+                // refuse some of these in the same words.
+                let gated = with_caller(agent(who), async { rpc.agent_gate(methods::QUEUE_COMMAND, params.clone()) }).await;
+                assert!(matches!(gated, Err(RpcError::BadParams(_))), "{who} {command}: {gated:?}");
                 let refused = with_caller(agent(who), rpc.handle(methods::QUEUE_COMMAND, params)).await;
                 assert!(matches!(refused, Err(RpcError::BadParams(_))), "{who} {command}: {:?}", refused.err());
             }
