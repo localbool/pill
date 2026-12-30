@@ -784,6 +784,35 @@ async fn vnc_goes_over_an_end_to_end_stream_by_its_first_message() {
     w.hub.stop().await;
 }
 
+/// A screen's VNC open on `/e2e` holds none of its slots, though the feed
+/// never welcomes it: with room for one stream to prove itself, another is
+/// taken at once, and a third puts that one out, never the VNC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vnc_over_an_end_to_end_stream_holds_no_slot_and_is_never_put_out() {
+    use pill_link_client::{connect_device_url, DeviceOptions, HubKey};
+    let mut w = world_with("screens-vnc-slot", |config| config.relay_unauth_limit = Some(1)).await;
+    provider_vnc(&w).await;
+    let (id, _) = w.screen(json!({})).await;
+    let ws = w.client.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }))["row"].clone();
+    let key = HubKey::parse(ws["connection"]["relay"]["hub_key"].as_str().expect("the hub's key")).unwrap();
+    let url = format!("ws://{}/e2e", w.address());
+    let ticket = w.ticket(&id);
+    let hello = json!({ "t": "session_vnc", "session_id": id, "ticket": ticket["ticket"] }).to_string();
+    let mut app = connect_device_url(&url, &key, DeviceOptions::default()).await.unwrap();
+    app.send(hello.as_bytes()).await.unwrap();
+    assert_eq!(tokio::time::timeout(WITHIN, app.recv()).await.unwrap().unwrap().unwrap(), b"RFB 003.008\n");
+
+    let mut silent = connect_device_url(&url, &key, DeviceOptions::default()).await.expect("the one slot is free");
+    assert!(connect_device_url(&url, &key, DeviceOptions::default()).await.is_err(), "and taken now");
+    // Past the grace every one of them has.
+    tokio::time::sleep(pill_hub::knocks::GRACE + Duration::from_millis(100)).await;
+    let _next = connect_device_url(&url, &key, DeviceOptions::default()).await.expect("the one that says nothing gives way");
+    assert!(matches!(tokio::time::timeout(WITHIN, silent.recv()).await, Ok(Ok(None) | Err(_))), "it is put out");
+    app.send(b"still here").await.unwrap();
+    assert_eq!(tokio::time::timeout(WITHIN, app.recv()).await.unwrap().unwrap().unwrap(), b"<still here");
+    w.hub.stop().await;
+}
+
 /// A provider that carries no more screens (its HTTP 429) is told apart from
 /// one that failed, by a close a page can read: its viewer goes to pictures
 /// at once and does not try again. Any other refusal stays what it was.

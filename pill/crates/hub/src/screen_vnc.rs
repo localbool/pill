@@ -577,6 +577,43 @@ mod tests {
         assert_eq!(vnc.spend("d", &mine), None, "gone as access changes");
     }
 
+    /// What an end-to-end stream holds until it is known (`/e2e`'s slot among
+    /// it) is let go of as its ticket is taken, before its bridge is told; one
+    /// put out by then is told no, and one with no good ticket never lets go
+    /// of it as a known one does.
+    #[tokio::test]
+    async fn a_ticket_lets_go_of_what_an_end_to_end_stream_holds() {
+        struct Holds(bool, Arc<Mutex<Vec<&'static str>>>);
+        impl pill_sync::Held for Holds {
+            fn let_in(self: Box<Self>) -> bool {
+                self.1.lock().unwrap().push("let in");
+                self.0
+            }
+        }
+        impl Drop for Holds {
+            fn drop(&mut self) {
+                self.1.lock().unwrap().push("gone");
+            }
+        }
+        let vnc = Vnc::new(false);
+        let session: IntegrationSessionId = ID.parse().unwrap();
+        // No hub is behind it, so one let in is closed right after, as 4503.
+        for (good, still_in, code) in [(true, true, 4503), (true, false, 4503), (false, true, CLOSED_ACCESS)] {
+            let ticket = "ef".repeat(32);
+            if good {
+                vnc.held().insert(ticket.clone(), Grant { session: session.clone(), by: Actor::Hub, made: Instant::now() });
+            }
+            let hello = asked_in(json!({ "t": "session_vnc", "session_id": ID, "ticket": ticket }).to_string().as_bytes()).unwrap();
+            let (line, _to_hub, mut from_hub) = DirectLine::new(1 << 10);
+            let (let_in, told) = oneshot::channel();
+            let did = Arc::new(Mutex::new(Vec::new()));
+            vnc.clone().serve_line(line, LineAsked { hello, let_in }, Some(Box::new(Holds(still_in, did.clone())))).await;
+            assert_eq!(*did.lock().unwrap(), if good { vec!["let in", "gone"] } else { vec!["gone"] });
+            assert_eq!(told.await.is_ok(), good && still_in, "its bridge, good ticket: {good}, still in: {still_in}");
+            assert!(matches!(from_hub.recv().await, Some(pill_sync::DirectMessage::Close(why, _)) if why == code), "{code}");
+        }
+    }
+
     /// Never read nor written: what a gone end's connection looks like.
     fn quiet() -> impl futures_util::Stream<Item = Result<Message, String>> + Unpin {
         futures_util::stream::pending()
