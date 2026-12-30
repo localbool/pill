@@ -27,7 +27,7 @@ import { dirname, join, resolve } from "node:path";
 import { eventsSince, madeId, readTranscript, startHub, textOfKind, kindOf, waitNodeOnline } from "./lib/hub.mjs";
 import { createIsolationGuard } from "./lib/isolation.mjs";
 import { onAbort, runCommand, sleep } from "./lib/proc.mjs";
-import { PROMPT, USAGE, candidateModels, judgeTurn, parseArgs, pooled } from "./lib/release-smoke.mjs";
+import { PROMPT, USAGE, candidateModels, judgeTurn, lastFailure, modelsRun, parseArgs, pooled, wrongModel } from "./lib/release-smoke.mjs";
 import { assertNotProtected, scrubEnv } from "./lib/sandbox.mjs";
 
 let opts;
@@ -173,7 +173,7 @@ let hub = null;
 
 /** One live turn of `harness` on `model`, in a thread of its own. */
 async function turn(harness, model) {
-  const row = { model, thread: null, elapsed_ms: null, ended: null, reply: null, pass: false, why: null };
+  const row = { model, ran: [], thread: null, elapsed_ms: null, ended: null, reply: null, pass: false, why: null };
   const started = Date.now();
   try {
     const made = await hub.cmd("thread.create", { title: `Hi ${harness}`, harness, model });
@@ -188,7 +188,12 @@ async function turn(harness, model) {
     const { entries } = await readTranscript(hub, row.thread);
     row.reply = textOfKind(entries).trim().slice(0, 400);
     const actions = [...new Set(entries.filter((e) => kindOf(e) === "action").map((e) => e.block))];
+    row.ran = modelsRun(entries);
     Object.assign(row, judgeTurn({ ended: row.ended, reply: row.reply, actions }));
+    const wrong = row.ran.length || row.pass ? wrongModel(harness, model, row.ran) : null;
+    if (wrong) Object.assign(row, { pass: false, why: [wrong, row.why].filter(Boolean).join("; ") });
+    const failure = row.ended ? null : lastFailure(entries);
+    if (failure) row.why += `; its last try failed: ${failure.slice(0, 400)}`;
     if (!row.pass) row.last_entries = entries.slice(-8);
   } catch (err) {
     row.why = String(err.message || err).slice(0, 1000);

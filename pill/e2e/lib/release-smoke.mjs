@@ -108,6 +108,28 @@ export async function pooled(list, width, work) {
 /** Whether a reply is the one asked for: HI alone, whatever its case, quotes or end mark. */
 export const saidHi = (text) => /^["'`*]*hi["'`*]*[.!]?["'`*]*$/i.test(String(text ?? "").trim());
 
+/** The models a thread's turns started on, as each harness said it (the transcript's `started` marks). */
+export const modelsRun = (entries) => [...new Set(entries.filter((e) => e.turn?.mark === "started" && e.turn.model).map((e) => e.turn.model))];
+
+/** Why the newest failed try of a turn failed: the hub tries again after some failures, so a turn can fail for a while without ending. */
+export const lastFailure = (entries) => entries.findLast((e) => e.turn?.mark === "ended" && e.turn.error)?.turn.error ?? null;
+
+/** OpenCode is given its model in its settings, and its driver names none as it starts. */
+const NAMES_NO_MODEL = ["opencode"];
+/** Antigravity takes the effort in the model's name (`gemini-4-neon` runs as `gemini-4-neon-high`). */
+const EFFORT = /^-(minimal|low|medium|high|xhigh|max)$/;
+const sameModel = (harness, asked, ran) => ran === asked || (harness === "antigravity" && ran.startsWith(asked) && EFFORT.test(ran.slice(asked.length)));
+
+/**
+ * Why a completed turn did not run the model asked, or null: a harness that
+ * quietly took another one (`ran`, what it said it ran) has not run it.
+ */
+export function wrongModel(harness, asked, ran) {
+  const other = ran.find((m) => !sameModel(harness, asked, m));
+  if (other) return `it ran ${other}, not ${asked}`;
+  return ran.length || NAMES_NO_MODEL.includes(harness) ? null : "it did not say which model it ran";
+}
+
 /** A turn's verdict from how the hub says it ended and what it replied. */
 export function judgeTurn({ ended, reply, actions = [] }) {
   if (!ended) return { pass: false, why: "the turn did not end in time" };

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { ROUTER_HARNESSES, candidateModels, judgeTurn, parseArgs, pooled, saidHi } from "../lib/release-smoke.mjs";
+import { ROUTER_HARNESSES, candidateModels, judgeTurn, lastFailure, modelsRun, parseArgs, pooled, saidHi, wrongModel } from "../lib/release-smoke.mjs";
 
 const path = (p) => fileURLToPath(new URL(p, import.meta.url));
 const NEEDED = ["--hub", "h", "--node", "n", "--router", "http://127.0.0.1:8317"];
@@ -102,4 +102,26 @@ test("a turn passes only when it completed, said HI and called nothing", () => {
   assert.match(judgeTurn({ ended: done, reply: " " }).why, /no reply/);
   assert.match(judgeTurn({ ended: done, reply: "Hello" }).why, /not HI/);
   assert.match(judgeTurn({ ended: done, reply: "HI", actions: [4] }).why, /1 tool$/);
+});
+
+test("a harness that ran another model than the one asked is caught", () => {
+  const mark = (turn) => ({ entry: null, turn });
+  const entries = [{ entry: { kind: "message" }, turn: null }, mark({ mark: "started", model: "gpt-5.6-luna" }), { entry: { kind: "text", text: "HI" } }, mark({ mark: "ended", error: null })];
+  assert.deepEqual(modelsRun(entries), ["gpt-5.6-luna"]);
+  assert.deepEqual(modelsRun([mark({ mark: "started", model: "" })]), []);
+  assert.equal(wrongModel("muse", "gpt-5.6-luna", ["gpt-5.6-luna"]), null);
+  assert.equal(wrongModel("muse", "glm-5.3-flash", ["gpt-5.6-luna"]), "it ran gpt-5.6-luna, not glm-5.3-flash");
+  assert.equal(wrongModel("codex", "gpt-6-luna", ["gpt-6-luna", "gpt-6-sol"]), "it ran gpt-6-sol, not gpt-6-luna");
+  assert.match(wrongModel("pi", "glm-5.3-flash", []), /did not say/);
+  assert.equal(wrongModel("opencode", "glm-5.3-flash", []), null, "its driver names none");
+  assert.match(wrongModel("opencode", "glm-5.3-flash", ["kimi-k3"]), /ran kimi-k3/);
+  assert.equal(wrongModel("antigravity", "gemini-4-hydrogen", ["gemini-4-hydrogen-high"]), null, "the effort is in its name");
+  for (const ran of ["gemini-4-neon-high", "gemini-4-hydrogen-lite", "gemini-4-hydrogen-lite-high"]) assert.ok(wrongModel("antigravity", "gemini-4-hydrogen", [ran]), ran);
+  assert.ok(wrongModel("codex", "gpt-6-luna", ["gpt-6-luna-high"]), "for Antigravity alone");
+});
+
+test("a turn still being tried again says why its last try failed", () => {
+  const ended = (error) => ({ entry: null, turn: { mark: "ended", error } });
+  assert.equal(lastFailure([ended("first"), ended("refused"), { entry: { kind: "message" }, turn: null }]), "refused");
+  assert.equal(lastFailure([ended(null)]), null);
 });

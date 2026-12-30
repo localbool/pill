@@ -426,8 +426,9 @@ It starts a throwaway hub with the node and gateway beside it, installs each
 harness at its pinned build in the run's own folder (`pill-node
 install-harness`), puts it on pill-router, and has each say HI in a live turn
 on a small model pill-router serves it now. It exits 0 only when each harness
-passed its first turn and the real-home guard saw no write. A failed harness is
-tried once more on another model, for the report alone.
+passed its first turn, on the model asked and no other, and the real-home guard
+saw no write. A failed harness is tried once more on another model, for the
+report alone.
 
 - Name the programs where they were unpacked or installed: the gateway and the
   helpers are found beside them.
