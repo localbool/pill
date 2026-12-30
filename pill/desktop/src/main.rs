@@ -87,6 +87,8 @@ struct Shell {
     /// The hub this app runs here: none while Pill is connected to another
     /// device, or choosing (`workspace`).
     hub: Mutex<Option<hub::Running>>,
+    /// The hub still starting, which is not in `hub` yet.
+    starts: hub::Starts,
     /// Whose Pill the window shows, and what it is told of it.
     workspace: workspace::State,
     /// Whether the hub is being started now, and who waits for that to end.
@@ -278,7 +280,7 @@ fn boot_in_background(app: AppHandle, finish: FinishBoot) {
         if saved.mode != workspace::Mode::Local {
             return boot_with_no_hub(app.clone(), finish, &saved, probation);
         }
-        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref())));
+        let booted = hub::Programs::beside_app().and_then(|programs| hub::boot(&shell.data, &programs.with_resources(shell.resources.as_deref()), &shell.starts, &shell.quitting));
         let handle = app.clone();
         match booted {
             Ok(running) => {
@@ -581,12 +583,14 @@ fn begin_shutdown(shell: &Shell) {
 /// Stops the hub, holding `shell.hub` while it drains (up to `hub::DRAIN_FOR`):
 /// a `put_back` and a quit at the same time are serialized here, so neither
 /// lets the single-instance lock go (`take_instance`, after this) before
-/// the hub has finished draining.
+/// the hub has finished draining. One still starting is stopped the same way
+/// (`hub::Starts`), and the thread that starts it finds it stopped.
 fn stop_hub(shell: &Shell) {
     let mut hub = shell.hub.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(running) = hub.take() {
         running.stop();
     }
+    shell.starts.stop();
     drop(hub);
 }
 
@@ -1153,6 +1157,7 @@ fn main() {
                 data,
                 resources,
                 hub: Mutex::new(None),
+                starts: hub::Starts::default(),
                 workspace: workspace::State::default(),
                 boot: Arc::default(),
                 quitting: AtomicBool::new(false),
@@ -1392,7 +1397,7 @@ mod boot_tests {
         let mut seen = None;
         let finish = begin_retry(&boot, done, || {
             seen = Some(boot.lock().unwrap().starting);
-            assert_eq!(activation_target(false, true, true), ActivationTarget::AppOnly);
+            assert_eq!(activation_target(false, true, boot.lock().unwrap().starting), ActivationTarget::AppOnly);
         })
         .expect("no start under way: this retry starts the hub");
         assert_eq!(seen, Some(true), "the page hides with `starting` already true");
