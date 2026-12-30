@@ -5521,8 +5521,9 @@ impl ArgsWrong {
     }
 
     /// A command the record refused: its shape only where `sent`, the
-    /// arguments it was given (never the call's own, before another name or
-    /// a list sent as text was read as meant), cannot be read as `command`
+    /// arguments as handed to `WayIn` (never the call's own, before another
+    /// name or a list sent as text was read as meant; nor what `WayIn` then
+    /// fills in itself, such as a board claim), cannot be read as `command`
     /// at all (`WayIn`'s "`name`: …"). A refusal of what they asked (an id a
     /// thread may not choose, a policy) read them whole, though it may
     /// begin the same: one that says a value back (a skill's slug) begins
@@ -9259,8 +9260,9 @@ impl Tools {
         let heavy_jobs_to = heavy_jobs_given(command, &arguments);
         // What a refusal of it may yet be answered by (`refused_calls`).
         let asked = crate::refused_calls::Asked::of(command, &arguments);
-        // The arguments as the record is given them, for how a refusal bears
-        // on them: kept only where they are not the call's own as it came.
+        // The arguments as handed to `WayIn`, before what it fills in itself,
+        // for how a refusal bears on them: kept only where they are not the
+        // call's own as it came.
         let read_as = (arguments != frame.arguments).then(|| arguments.clone());
         // Boxed: a command's send (an answer the hub finishes, many asks at
         // once) is a deep future, kept off the worker thread's stack.
