@@ -8,7 +8,7 @@
 // to be tried again later, and ever less often (`Tries`): a browser that keeps no cookies will keep none in a minute.
 // The phone's shell and the desktop app keep their token in the system's own store, and are left as they are.
 
-import { WEB_TOKEN_HARDENING, askSession, canKeepKeys, dropKeys, dropKeysBut, newDeviceKey, openToken, originOf, randomHex, readKeys, sealToken, writeKeys } from "@pill/sync/browserKeys";
+import { WEB_TOKEN_HARDENING, askSession, canKeepKeys, dropKeys, dropKeysBut, dropKeysWhere, keysOf, newDeviceKey, openToken, originOf, randomHex, readKeys, sealToken, writeKeys } from "@pill/sync/browserKeys";
 import type { Status } from "@pill/sync";
 import type { AuthWay, DeviceAuth, KeyRecord } from "@pill/sync/browserKeys";
 import type { Config } from "../home/pair";
@@ -63,7 +63,7 @@ export async function sealFresh(got: Config, inBrowser: boolean, origin: string 
   if (!hardens || !inBrowser || !plain.device) return plain;
   const auth = freshAuth(plain.device);
   try {
-    if (canKeepKeys() && (await keptWell({ id: auth.id, ...(await sealToken(auth.id, plain.token)) }, plain.token))) auth.sealed = true;
+    if (canKeepKeys() && (await keptWell({ id: auth.id, device: auth.device, ...(await sealToken(auth.id, plain.token)) }, plain.token))) auth.sealed = true;
   } catch {
     /* no key to seal it with: a session may still do */
   }
@@ -139,23 +139,42 @@ export function harden(w: HardenWith, tries: Tries = new Tries()): Promise<boole
   return alone(() => hardenNow(w, tries));
 }
 
+/** A record of a key the hub keeps for the device, by the name it gave it. */
+type Made = KeyRecord & Required<Pick<KeyRecord, "sign" | "key">>;
+
 /**
- * A key the hub keeps for this device now. It is held under a name of its own until then, so one the hub did not take
- * (not reached, refused) leaves the key and the sealed token before it as they were.
+ * A key the hub keeps for `device` now, in a record of its own beside the one of `auth`, which stays as it is until the
+ * config names the new one: neither a key the hub did not take nor a config that could not be written costs the browser
+ * what it had. Newer than `after`, the one it is to replace.
  */
-async function newKey(w: HardenWith, id: string, token: string): Promise<{ sign: CryptoKey; name: string; hub: string } | "refused" | "later"> {
-  const staged = `${id}.${randomHex(8)}`;
+async function newKey(w: HardenWith, device: string, token: string, after: number): Promise<Made | "refused" | "later"> {
+  const id = randomHex(16);
+  let made: Made | null = null;
   try {
     const { sign, publicKey } = await newDeviceKey();
+    const record = { id, device, at: Math.max(Date.now(), after + 1), sign, ...(await sealToken(id, token)) };
     // Before the hub hears of it: a browser whose store keeps nothing would have the hub hold a key nobody has.
-    if (!(await keptWell({ id: staged, sign, ...(await sealToken(staged, token)) }, token))) return "refused";
-    const kept = await w.addDeviceKey(publicKey, token);
-    return kept ? { sign, ...kept } : "later";
+    if (!(await keptWell(record, token))) return "refused";
+    const key = await w.addDeviceKey(publicKey, token);
+    if (!key) return "later";
+    made = { ...record, key: { name: key.name, hub: key.hub } };
+    // With the hub's name for it, so it is found again (`unnamed`); without, the config about to be written says it.
+    await writeKeys(made).catch(() => undefined);
+    return made;
   } catch {
     return "refused";
   } finally {
-    await dropKeys(staged).catch(() => undefined);
+    if (!made) await dropKeys(id).catch(() => undefined);
   }
+}
+
+/**
+ * A key the hub took in place of the one `auth` names, whose config was then not written (its storage full, the page
+ * gone): taken up as it is, rather than have the hub keep yet another. Only ever a newer one, so none is gone back to.
+ */
+async function unnamed(auth: DeviceAuth, after: number): Promise<Made | null> {
+  const held = await keysOf(auth.device).catch((): KeyRecord[] => []);
+  return held.find((r): r is Made => r.id !== auth.id && !!r.sign && !!r.key && (r.at ?? 0) > after) ?? null;
 }
 
 async function hardenNow(w: HardenWith, tries: Tries): Promise<boolean> {
@@ -187,9 +206,10 @@ async function hardenNow(w: HardenWith, tries: Tries): Promise<boolean> {
   const token = isMark(c.token) ? await openToken(record).catch(() => null) : c.token;
   if (record !== undefined && !record?.sealed) delete next.sealed;
 
-  let made: { sign: CryptoKey; name: string; hub: string } | null = null;
+  let made: Made | null = null;
   if (now.key) {
-    const got = token ? await newKey(w, auth.id, token) : record === undefined ? "later" : "refused";
+    const after = record?.at ?? 0;
+    const got = (await unnamed(auth, after)) ?? (token ? await newKey(w, device, token, after) : record === undefined ? "later" : "refused");
     if (typeof got === "object") made = got;
     tries.tried("key", typeof got === "object" ? "done" : got);
     // No longer any use, and with no token no other is to be had.
@@ -207,20 +227,27 @@ async function hardenNow(w: HardenWith, tries: Tries): Promise<boolean> {
   }
   // One of the two is to be there before the plain token goes: sealed alone, it is only the way back.
   if (!made && !next.key && !next.session) return false;
+  // The config as it is now, while it names what this began from: another tab may have signed out, or mended it.
   const ours = () => {
     const now = w.read();
-    return now && authIn(now)?.id === next.id ? now : null;
+    return now && authIn(now)?.id === auth.id ? now : null;
   };
-  // Signed out meanwhile: nothing is kept for it.
-  if (!ours()) return false;
-  if (token && (made || (canKeepKeys() && record !== undefined && !record?.sealed))) {
-    const sign = made?.sign ?? record?.sign;
-    const kept = await sealToken(next.id, token)
-      .then((sealed) => keptWell({ id: next.id, ...(sign ? { sign } : {}), ...sealed }, token))
+  if (made) {
+    next.id = made.id;
+    next.key = made.key;
+    if (made.sealed) next.sealed = true;
+    else delete next.sealed;
+  } else if (token && canKeepKeys() && record !== undefined && !record?.sealed && ours()) {
+    const kept = await sealToken(auth.id, token)
+      .then((sealed) => keptWell({ ...record, id: auth.id, device, ...sealed }, token))
       .catch(() => false);
     if (kept) next.sealed = true;
-    if (kept && made) next.key = { name: made.name, hub: made.hub };
-    if (!next.key && !next.session) return false;
+  }
+  if (authIn(w.read())?.device !== device) {
+    // Signed out meanwhile, or no longer to be read: what was written just now is not kept, and nothing else is touched.
+    const wrote = made?.id ?? (record === null ? auth.id : null);
+    if (wrote) await dropKeys(wrote).catch(() => undefined);
+    return false;
   }
   // As it reads back, field for field: what the engine was given is told from what is kept by comparing the two.
   const settled = authIn({ auth: next })!;
@@ -231,6 +258,8 @@ async function hardenNow(w: HardenWith, tries: Tries): Promise<boolean> {
   } else if (!mended) return false;
   // What was lost of it is tried again from here on.
   w.setAuth(settled);
+  // Only now that the config names the new one, and is kept.
+  if (made) await dropKeysWhere((r) => r.id !== settled.id && (r.id === auth.id || r.device === device)).catch(() => undefined);
   return true;
 }
 
@@ -288,6 +317,6 @@ export function sweepKeys(store: Pick<Storage, "getItem"> = localStorage, now = 
     const c = raw ? (JSON.parse(raw) as { auth?: unknown } | null) : null;
     const auth = authIn(c);
     if (c?.auth && !auth) return;
-    await dropKeysBut(auth?.id ?? null, now - STRAY_AFTER_MS);
+    await dropKeysBut(auth, now - STRAY_AFTER_MS);
   }).catch(() => undefined);
 }

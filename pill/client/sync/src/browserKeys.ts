@@ -10,7 +10,7 @@
 /** The hub's word that it takes all this (`pill_proto::features::WEB_TOKEN_HARDENING_FEATURE`), as its welcome says it. */
 export const WEB_TOKEN_HARDENING = "feat:web_token_hardening";
 
-/** The database the browser's keys are kept in, one record a device (`KeyRecord`), and its store. */
+/** The database the browser's keys are kept in, one record a device but while its key is replaced (`KeyRecord`), and its store. */
 export const AUTH_DATABASE = "pill-auth";
 const STORE = "devices";
 
@@ -36,9 +36,13 @@ export interface DeviceAuth {
 /** What the browser keeps for a device: keys whose bytes no script reads, and what one of them sealed. */
 export interface KeyRecord {
   id: string;
+  /** The device it is for: signing that one out lets go of all of its records, and of no other's. */
+  device?: string;
   /** When it was written (ms since 1970): one no config names is let go of once it is old enough (`dropKeysBut`). */
   at?: number;
   sign?: CryptoKey;
+  /** What the hub calls `sign`, once it kept it: a config that could not be written then may still come to name it. */
+  key?: DeviceAuth["key"];
   seal?: CryptoKey;
   iv?: Uint8Array<ArrayBuffer>;
   sealed?: ArrayBuffer;
@@ -119,20 +123,49 @@ function withStore<T>(mode: IDBTransactionMode, ask: (store: IDBObjectStore) => 
   });
 }
 
-export const readKeys = (id: string): Promise<KeyRecord | null> => withStore<KeyRecord | undefined>("readonly", (s) => s.get(id) as IDBRequest<KeyRecord | undefined>).then((r) => r ?? null);
+const allKeys = (): Promise<KeyRecord[]> => withStore<KeyRecord[]>("readonly", (s) => s.getAll() as IDBRequest<KeyRecord[]>);
+/** What is kept for `device`, the newest first. */
+export const keysOf = async (device: string): Promise<KeyRecord[]> => (await allKeys()).filter((r) => r.device === device).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+
+/**
+ * The record `id`; with `device`, where that is gone, the newest of the device's: another tab gave it another key, and
+ * this one was not told yet under which name.
+ */
+export async function readKeys(id: string, device?: string): Promise<KeyRecord | null> {
+  const held = await withStore<KeyRecord | undefined>("readonly", (s) => s.get(id) as IDBRequest<KeyRecord | undefined>);
+  return held ?? (device ? (await keysOf(device))[0] : undefined) ?? null;
+}
 export const writeKeys = (record: KeyRecord): Promise<void> => withStore("readwrite", (s) => s.put({ ...record, at: record.at ?? Date.now() })).then(() => undefined);
 export const dropKeys = (id: string): Promise<void> => withStore("readwrite", (s) => s.delete(id)).then(() => undefined);
 
 /**
- * Lets go of every record but `keep`'s written before `before`: what a sign-out cut short, or a pairing never kept,
- * left behind. One written since may be a pairing another tab is only now making. A browser that never kept any is
- * given no database for the asking.
+ * Lets go of the records `which` picks, told of all there are, in one step: none written meanwhile goes unseen. A
+ * browser that never kept any is given no database for the asking, where it can say so.
  */
-export async function dropKeysBut(keep: string | null, before: number): Promise<void> {
-  const all = await indexedDB.databases?.();
-  if (all ? !all.some((db) => db.name === AUTH_DATABASE) : !keep) return;
-  const held = await withStore<KeyRecord[]>("readonly", (s) => s.getAll() as IDBRequest<KeyRecord[]>);
-  for (const record of held) if (record.id !== keep && (record.at ?? 0) < before) await dropKeys(record.id);
+export async function dropKeysWhere(which: (record: KeyRecord, all: readonly KeyRecord[]) => boolean): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const known = await indexedDB.databases?.();
+  if (known && !known.some((db) => db.name === AUTH_DATABASE)) return;
+  await withStore<KeyRecord[]>("readwrite", (s) => {
+    const all = s.getAll() as IDBRequest<KeyRecord[]>;
+    all.addEventListener("success", () => {
+      for (const record of all.result) if (which(record, all.result)) s.delete(record.id);
+    });
+    return all;
+  });
+}
+
+/**
+ * Lets go of every record but `keep`'s written before `before`: what a sign-out cut short, or a pairing never kept,
+ * left behind. One written since may be a pairing another tab is only now making; and a key of `keep`'s device newer
+ * than its own is one the hub keeps in its place, the config only not written yet (`shell/deviceAuth.ts`).
+ */
+export async function dropKeysBut(keep: Pick<DeviceAuth, "id" | "device"> | null, before: number): Promise<void> {
+  if (!keep && !indexedDB.databases) return;
+  await dropKeysWhere((r, all) => {
+    if (r.id === keep?.id || (r.at ?? 0) >= before) return false;
+    return !(keep && r.device === keep.device && r.key && (r.at ?? 0) > (all.find((own) => own.id === keep.id)?.at ?? 0));
+  });
 }
 
 // --------------------------------------------------------------------------------------------------- the session

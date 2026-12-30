@@ -5,7 +5,7 @@ import "fake-indexeddb/auto";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { askSession, dropKeysBut, newDeviceKey, openToken, originOf, proofMessage, readKeys, sealToken, writeKeys } from "../src/browserKeys.js";
+import { askSession, dropKeys, dropKeysBut, newDeviceKey, openToken, originOf, proofMessage, readKeys, sealToken, writeKeys } from "../src/browserKeys.js";
 import type { DeviceAuth, KeyRecord, SessionAnswer } from "../src/browserKeys.js";
 import { Credentials, authOf } from "../src/deviceAuth.js";
 import type { AuthReach } from "../src/deviceAuth.js";
@@ -300,8 +300,40 @@ test("records of keys no config names are let go of once they are old, and never
   await writeKeys({ id: "mine", at: 1 });
   await writeKeys({ id: "stray", at: now - 10 });
   await writeKeys({ id: "another-tabs-pairing" });
-  await dropKeysBut("mine", now);
+  await dropKeysBut({ id: "mine", device: "dev_1" }, now);
   assert.deepEqual([!!(await readKeys("mine")), !!(await readKeys("stray")), !!(await readKeys("another-tabs-pairing"))], [true, false, true]);
+});
+
+test("a newer key of the same device that the hub named is kept however old, and one it took the place of is not", async () => {
+  const key = { name: "k", hub: "hpk_1" };
+  await writeKeys({ id: "now", device: "dev_1", at: 5, key });
+  await writeKeys({ id: "before", device: "dev_1", at: 4, key });
+  await writeKeys({ id: "not-named", device: "dev_1", at: 6 });
+  await writeKeys({ id: "next", device: "dev_1", at: 7, key });
+  await writeKeys({ id: "anothers", device: "dev_2", at: 8, key });
+  const left = async () => (await Promise.all(["now", "before", "not-named", "next", "anothers"].map(async (id) => ((await readKeys(id)) ? id : null)))).filter(Boolean);
+  await dropKeysBut({ id: "now", device: "dev_1" }, Date.now());
+  assert.deepEqual(await left(), ["now", "next"]);
+  assert.equal((await readKeys("gone", "dev_1"))?.id, "next", "one that is gone is read as the device's newest");
+  assert.equal(await readKeys("gone", "dev_2"), null);
+  await dropKeysBut(null, Date.now());
+  assert.deepEqual(await left(), []);
+});
+
+test("a key replaced by another tab is proved by the name it is kept with", async () => {
+  const { auth, publicKey } = await browser();
+  const record = (await readKeys(auth.id))!;
+  await writeKeys({ ...record, device: auth.device, key: auth.key! });
+  const { hub, socket } = fakeHub({ publicKey });
+  const { pill, close } = await start(socket, { ...auth, id: "the-one-before", key: { name: "an-older-name", hub: auth.key!.hub } });
+  try {
+    await until(() => hub.welcomes === 1, 5_000, "welcomed");
+    assert.deepEqual(hellos(hub).map((h) => h.proof?.key), [auth.key!.name]);
+    assert.ok(!pill.status.signedOut);
+  } finally {
+    await close();
+    await dropKeys(auth.id);
+  }
 });
 
 test("a device signed out is refused every way it has, and then signed out", async () => {

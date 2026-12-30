@@ -373,7 +373,7 @@ test("a stale tab's sign-out leaves another device's pairing its copy, drafts an
   const done = [];
   await signOutHere({ revoke: null, device: null, store: storeOf(empty), idb: e.idb, copy: () => (done.push("stop"), PAIRED.url), clearDrafts: () => done.push("drafts"), clearCaches: () => done.push("pictures"), clearFrecency: () => done.push("recent"), reload: (another) => done.push(another ? "reload: another's" : "reload") });
   assert.deepEqual(done, ["stop", "drafts", "pictures", "recent", "reload"], "the palette's Recent wiped with the drafts and pictures");
-  assert.deepEqual(e.deleted, [`pill-sync:${PAIRED.url}`, "pill-sidebar-pages", "pill-auth"]);
+  assert.deepEqual(e.deleted, [`pill-sync:${PAIRED.url}`, "pill-sidebar-pages"]);
 
   // Signed in elsewhere by another tab while this one's copy was being deleted: told as late as that.
   const late = new Map([[HUB_KEY, JSON.stringify(PAIRED)]]);

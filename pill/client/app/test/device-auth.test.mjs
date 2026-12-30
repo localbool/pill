@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { loadMany } from "./ts.mjs";
 
 // The sync package's module is compiled with them, so its store is the one they write.
-const [D, L, C, A] = await loadMany(["shell/deviceAuth", "shell/link", "hubConfig", "../../sync/src/browserKeys"], { "@pill/sync": 'import { directRoute, isE2eKey, isHubKey, kindOfFeed, rankOf, relayRoute, wayOf } from "../../sync/src/routes";' });
+const [D, L, C, A, S] = await loadMany(["shell/deviceAuth", "shell/link", "hubConfig", "../../sync/src/browserKeys", "../../sync/src/deviceAuth"], { "@pill/sync": 'import { directRoute, isE2eKey, isHubKey, kindOfFeed, rankOf, relayRoute, wayOf } from "../../sync/src/routes";' });
 const { Tries, harden, sealFresh, keepsInBrowser, sweepKeys, watchHarden } = D;
 const { HUB_KEY, SIGN_OUT_DATABASES, authIn, forgetDevice, forgetHub, holdHub, isMark, keepHub, markOf, noteDevice, openHub, resetHubForTest, signInAgain, signOutHere, unsealed } = L;
 const { migrate } = C;
@@ -22,7 +22,9 @@ const RELAYED = { url: "https://pill.link/pair/h1", token: TOKEN, device: DEVICE
 let kept;
 const asked = [];
 const realFetch = globalThis.fetch;
-beforeEach(() => {
+beforeEach(async () => {
+  // Another browser each time: with none of the keys the one before kept.
+  await A.dropKeysWhere(() => true);
   kept = new Map();
   globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, String(v)), removeItem: (k) => void kept.delete(k) };
   asked.length = 0;
@@ -91,7 +93,7 @@ test("a browser signed in before, on its hub's own page: a session and a key, an
   assert.equal(stored().token, "");
   assert.deepEqual(t.given, auth);
   assert.deepEqual(t.tokens, [TOKEN], "the hub keeps a key with the device's token alone");
-  assert.ok(!(await records()).some((r) => r.id.startsWith(`${auth.id}.`)), "nothing left of how it was made");
+  assert.deepEqual((await records()).filter((r) => r.device === DEVICE).map((r) => [r.id, r.key]), [[auth.id, auth.key]], "nothing left of how it was made");
   assert.deepEqual(asked.map((a) => [a.url, a.token]), [[`${HERE}/session/start`, TOKEN], [`${HERE}/session/token`, null]]);
   assert.equal(await A.openToken(await A.readKeys(auth.id)), TOKEN, "sealed, for a hub from before this");
   // Its next start reads a config that names the device and opens nothing, and there is nothing more to do.
@@ -239,7 +241,78 @@ test("a key the hub did not take leaves the one before it, and the sealed token,
   }
   assert.equal(kept.get(HUB_KEY), words);
   assert.equal(t.told, 0);
-  assert.ok(!(await records()).some((r) => r.id.startsWith(`${auth.id}.`)));
+  assert.deepEqual((await records()).filter((r) => r.device === DEVICE).map((r) => r.id), [auth.id]);
+});
+
+test("a key the hub took, its config not written: what the browser had stays, and the key is taken up later, not made again", async () => {
+  hubSessions();
+  kept.set(HUB_KEY, JSON.stringify(RELAYED));
+  await harden(tab().with);
+  const auth = authIn(stored());
+  const before = await A.readKeys(auth.id);
+  const words = kept.get(HUB_KEY);
+  const t = tab({ lost: ["key"], given: auth });
+  const write = t.with.write;
+  t.with.addDeviceKey = async () => (t.keys.push("k"), { name: "k-new", hub: "hpk_1" });
+  t.with.write = () => (t.writes++, false);
+  assert.equal(await harden(t.with), false);
+  assert.deepEqual([t.keys.length, t.writes, t.told, kept.get(HUB_KEY)], [1, 1, 0, words]);
+  const old = await A.readKeys(auth.id);
+  assert.deepEqual([old.at, old.key], [before.at, auth.key], "its record is the one its config names, still");
+  assert.equal(await A.openToken(old), TOKEN);
+  // It signs in as its config says: refused by its old key, it has the token yet.
+  const creds = new S.Credentials(auth);
+  creds.refused("key");
+  const line = { readyState: 1 };
+  await creds.authorise(line, null);
+  assert.deepEqual(S.authOf(line), { by: "token", token: TOKEN });
+  // Tried again, and again with no room: no key after key at the hub.
+  assert.equal(await harden(t.with), false);
+  assert.equal(t.keys.length, 1);
+  // The page loaded again long after, and swept as it starts: the key the hub holds is still there to be taken up.
+  await sweepKeys(undefined, Date.now() + 2 * 3_600_000);
+  const again = tab({ lost: ["key"], given: auth });
+  again.with.addDeviceKey = t.with.addDeviceKey;
+  again.with.write = write;
+  assert.equal(await harden(again.with), true);
+  assert.equal(t.keys.length, 1, "the very one, not another");
+  const now = authIn(stored());
+  assert.deepEqual([now.key, now.bind, now.sealed], [{ name: "k-new", hub: "hpk_1" }, auth.bind, true]);
+  assert.notEqual(now.id, auth.id);
+  assert.deepEqual(again.given, now);
+  const held = (await records()).filter((r) => r.device === DEVICE);
+  assert.deepEqual(held.map((r) => r.id), [now.id], "and only now is the one before let go of");
+  assert.equal(await A.openToken(held[0]), TOKEN);
+  nothingPlain();
+});
+
+test("the config not to be read as a key came: the key is let go of, and none the browser had", async () => {
+  hubSessions();
+  kept.set(HUB_KEY, JSON.stringify(PAIRED));
+  await harden(tab().with);
+  const auth = authIn(stored());
+  const t = tab({ lost: ["key"], given: auth });
+  const { read, addDeviceKey } = t.with;
+  t.with.addDeviceKey = async (...a) => ((t.with.read = () => null), addDeviceKey(...a));
+  assert.equal(await harden(t.with), false);
+  t.with.read = read;
+  assert.deepEqual((await records()).filter((r) => r.device === DEVICE).map((r) => r.id), [auth.id]);
+});
+
+test("a tab not told yet that another replaced the key signs in all the same", async () => {
+  hubSessions();
+  kept.set(HUB_KEY, JSON.stringify(RELAYED));
+  await harden(tab().with);
+  const was = authIn(stored());
+  assert.equal(await harden(tab({ lost: ["key"], given: was }).with), true);
+  assert.notEqual(authIn(stored()).id, was.id);
+  assert.equal(await A.readKeys(was.id), null);
+  const record = await A.readKeys(was.id, DEVICE);
+  assert.equal(record.id, authIn(stored()).id);
+  const creds = new S.Credentials({ ...was, key: undefined });
+  const line = { readyState: 1 };
+  await creds.authorise(line, null);
+  assert.deepEqual(S.authOf(line), { by: "token", token: TOKEN });
 });
 
 test("a browser whose store was emptied says so once, and signs in by its session alone", async () => {
@@ -329,18 +402,48 @@ test("signing in again waits for the keys to go before the page does, though not
   assert.equal(kept.has(HUB_KEY), false);
 });
 
-test("signing out deletes the whole store of keys, unless another tab signed in since", async () => {
-  assert.ok(SIGN_OUT_DATABASES.includes(A.AUTH_DATABASE));
+test("signing out lets go of every key of its device, though another tab forgot the config, and of no other's", async () => {
+  assert.ok(!SIGN_OUT_DATABASES.includes(A.AUTH_DATABASE), "another tab's pairing may be in it");
   hubSessions();
-  await A.writeKeys({ id: "left-by-another-tab" });
-  // Another tab forgot the config already: nothing here names the record.
+  await A.writeKeys({ id: "left-by-another-tab", device: DEVICE });
+  await A.writeKeys({ id: "one-being-paired", device: "dev_01JD0000000000000000000018" });
+  keepHub(JSON.stringify(PAIRED));
   await signOutHere({ revoke: null, device: null, reload: () => {} });
-  assert.deepEqual(await records(), []);
+  assert.deepEqual([await A.readKeys("left-by-another-tab"), !!(await A.readKeys("one-being-paired"))], [null, true]);
   const other = await sealFresh({ ...PAIRED, hardens: true }, true, HERE);
   keepHub(JSON.stringify({ ...PAIRED, token: "an-older-one", device: "dev_01JD0000000000000000000017" }));
   kept.set(HUB_KEY, JSON.stringify({ ...other, token: "" }));
   await signOutHere({ revoke: null, device: null, reload: () => {} });
   assert.ok(await A.readKeys(other.auth.id));
+});
+
+test("a pairing another tab makes while this one still signs out keeps its keys, and signs in by them", async () => {
+  hubSessions();
+  for (const [why, written] of [["its config written", true], ["its config not written yet", false]]) {
+    resetHubForTest();
+    kept.set(HUB_KEY, JSON.stringify(PAIRED));
+    await harden(tab().with);
+    const left = authIn(stored());
+    keepHub(kept.get(HUB_KEY));
+    let stop;
+    const stopped = new Promise((r) => (stop = r));
+    let copied;
+    const asks = new Promise((r) => (copied = r));
+    let another = null;
+    const out = signOutHere({ revoke: null, device: null, ms: 2_000, copy: () => (copied(), { name: "copy-1", stopped }), reload: (a) => (another = a) });
+    // Its own config and keys are gone, and it waits for its engine: another tab pairs, through the relay.
+    await asks;
+    assert.equal(kept.has(HUB_KEY), false);
+    const other = await sealFresh({ ...RELAYED, token: "the-newer-token", device: "dev_01JD0000000000000000000017", hardens: true }, true, "https://app.pill.link");
+    if (written) kept.set(HUB_KEY, JSON.stringify({ ...other, token: "" }));
+    stop();
+    await out;
+    assert.equal(another, written, why);
+    assert.equal(await A.readKeys(left.id), null, why);
+    const line = { readyState: 1 };
+    await new S.Credentials(other.auth).authorise(line, null);
+    assert.deepEqual(S.authOf(line), { by: "token", token: "the-newer-token" }, why);
+  }
 });
 
 test("a tab that began on the plain token signs out the device another tab moved off it since", async () => {

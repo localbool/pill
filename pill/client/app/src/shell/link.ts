@@ -1,7 +1,7 @@
 // The hub line's state in a word, for the health mark: what the sync client's line says, never a guess from
 // whether a health row is held (the device keeps its last one while the line is down).
 
-import { AUTH_DATABASE, askSession, dropKeys } from "@pill/sync/browserKeys";
+import { askSession, dropKeysWhere } from "@pill/sync/browserKeys";
 import type { DeviceAuth } from "@pill/sync/browserKeys";
 import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
@@ -387,10 +387,10 @@ export function authIn(v: unknown): DeviceAuth | null {
   };
 }
 
-/** Lets go of what the browser holds for a device: its keys, and its session, here and at the hub. Best effort. */
+/** Lets go of what the browser holds for a device: all of its keys, and its session, here and at the hub. Best effort. */
 async function releaseAuth(auth: DeviceAuth | null, ms = RELEASE_MS): Promise<void> {
   if (!auth) return;
-  const drops: Array<Promise<unknown>> = [dropKeys(auth.id)];
+  const drops: Array<Promise<unknown>> = [dropKeysWhere((r) => r.id === auth.id || r.device === auth.device)];
   if (auth.session) drops.push(askSession(auth.session.origin, "end", auth.bind));
   await settleWithin(Promise.allSettled(drops), ms);
 }
@@ -507,6 +507,12 @@ function plainToken(raw: string | null, vault = false): string | null {
   }
 }
 
+/** The device this screen is: as the config it read or wrote (`seen`) names it, else its hub's welcome; null: nothing says. */
+function screenDevice(seen: string | null = kept): string | null {
+  const was = configOf(seen);
+  return authIn(was)?.device ?? (typeof was?.device === "string" && was.device ? was.device : ownDevice);
+}
+
 /**
  * Whether `stored` is of the device this screen is (`seen`, what it read or wrote), moved off its token by another tab
  * since: told by the device, as its token is no longer there to tell it by.
@@ -514,9 +520,7 @@ function plainToken(raw: string | null, vault = false): string | null {
 function movedSince(stored: string | null, seen: string | null): boolean {
   const auth = authIn(configOf(stored));
   if (!auth || plainToken(stored)) return false;
-  const was = configOf(seen);
-  const device = authIn(was)?.device ?? (typeof was?.device === "string" && was.device ? was.device : ownDevice);
-  return auth.device === device;
+  return auth.device === screenDevice(seen);
 }
 
 /**
@@ -874,10 +878,10 @@ export async function wipePending(store?: MarkStore, idb: CopyStore | null = idb
 }
 
 /**
- * What else a device keeps of the member it signed out: View bundles (`sidebar-pages/cache.ts`), and a browser's own
- * keys, whichever record they are in: another tab may have forgotten the config that named it already.
+ * What else a device keeps of the member it signed out: View bundles (`sidebar-pages/cache.ts`). Never the store of a
+ * browser's own keys, which another tab may be keeping a new pairing's in: of those, the device's alone go.
  */
-export const SIGN_OUT_DATABASES: readonly string[] = ["pill-sidebar-pages", AUTH_DATABASE];
+export const SIGN_OUT_DATABASES: readonly string[] = ["pill-sidebar-pages"];
 
 /** What `signOutHere`'s `copy` gives: the copy's name, or the name and when its engine said it stopped (`stopForSignOut`). */
 export type SignOutCopy = string | { name: string; stopped?: Promise<unknown> };
@@ -888,8 +892,10 @@ export type SignOutCopy = string | { name: string; stopped?: Promise<unknown> };
  * engine stopped with its disk closed and its copy deleted with the outbox (`copy`, which stops the engine and names
  * the copy, and `dropCopy` once it stopped; marked for the next start, `WIPE_KEY`, until it is gone), what else it
  * keeps of the member thrown away (its drafts, `clearDrafts`; its pictures, `clearCaches`; the palette's Recent,
- * `clearFrecency`; their Appearance choices, `clearLook`; its View bundles, `SIGN_OUT_DATABASES`), and the page loaded again onto the sign-in page. A pairing after it, to the same hub or
- * another, starts from nothing: no rows of the member before, no command of theirs sent again.
+ * `clearFrecency`; their Appearance choices, `clearLook`; its View bundles, `SIGN_OUT_DATABASES`; every key of this
+ * device's, though another tab forgot the config that named them), and the page loaded again onto the sign-in page. A
+ * pairing after it, to the same hub or another, starts from nothing: no rows of the member before, no command of theirs
+ * sent again.
  *
  * A screen whose `pill.hub` another tab has since rewritten for another device (it signed in again) only forgets its
  * own: that pairing's copy, drafts and pictures stay. An empty `pill.hub` (signed out elsewhere already) still wipes.
@@ -917,6 +923,7 @@ export async function signOutHere(opts: {
       // Refused before it was sent: still signed out here.
     }
   }
+  const leaving = screenDevice();
   try {
     const gone = await forgetDevice(opts.device, opts.store);
     if (!gone && anotherDevice(opts.store)) return;
@@ -947,6 +954,8 @@ export async function signOutHere(opts: {
     }
     // Best effort, never marked: a cache of what the hub serves again.
     await Promise.all(SIGN_OUT_DATABASES.map((db) => dropDatabase(db, idb, ms)));
+    // By its device: whichever tab paired another by now, whether or not its config is written yet, keeps its keys.
+    if (leaving) await settleWithin(dropKeysWhere((r) => r.device === leaving).catch(() => undefined), ms);
   } finally {
     (opts.reload ?? (() => location.reload()))(anotherDevice(opts.store));
   }

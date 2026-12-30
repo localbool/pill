@@ -38,7 +38,7 @@ const CHALLENGE_MOST = 10_000;
 
 /** What `Credentials` reaches for, so tests give their own. */
 export interface AuthReach {
-  keys(id: string): Promise<KeyRecord | null>;
+  keys(id: string, device: string): Promise<KeyRecord | null>;
   session(origin: string, bind: string): Promise<SessionAnswer>;
 }
 
@@ -116,16 +116,18 @@ export class Credentials {
       const said = await this.reach.session(session!.origin, bind);
       return said.ok ? { by: way, token: said.token } : said.gone ? null : undefined;
     }
-    const record = await this.reach.keys(id);
+    const record = await this.reach.keys(id, device);
     if (way === "token") {
       if (!record?.sealed) return null;
       const token = await openToken(record);
       return token ? { by: way, token } : null;
     }
     if (!record?.sign) return null;
+    // Named as it is kept: another tab may have replaced the one this engine was told of.
+    const { name, hub } = record.key ?? key!;
     const nonce = await challenged(ws);
-    const sig = new Uint8Array(await crypto.subtle.sign(SIGNING, record.sign, proofMessage(key!.hub, device, nonce)));
-    return { by: way, token: "", proof: { device, key: key!.name, sig: base64url(sig) } };
+    const sig = new Uint8Array(await crypto.subtle.sign(SIGNING, record.sign, proofMessage(hub, device, nonce)));
+    return { by: way, token: "", proof: { device, key: name, sig: base64url(sig) } };
   }
 
   /**
