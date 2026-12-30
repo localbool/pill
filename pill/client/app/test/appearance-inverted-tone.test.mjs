@@ -211,6 +211,23 @@ test("a View's meanings keep their hues and read, on a page of the other tone th
   });
 });
 
+test("on a panel in the middle, every tint steps the ground's way: none lighter where another is deeper", () => {
+  // Each panel's own two inks both read on it, so the mode's name once turned a change's tint and never a warning's.
+  for (const [ground, panel] of [["#2E3440", "#6B7280"], ["#5A515C", "#675E69"]]) {
+    assert.deepEqual([C.toneOf(ground, "light"), C.toneOf(panel, "light"), C.toneOf(panel, "dark")], ["dark", "light", "dark"], `${panel} on ${ground} is such a one`);
+    for (const base of BASES) {
+      const p = own({ ground, panel, control: panel, text: "#FFFFFF", text_muted: "#F0F0F0" }, base);
+      const m = p.light;
+      const said = V.semanticFor(p, "light", { ground, panel, step: m.float, text: m.text, text2: m.text_muted, fault: m.fault });
+      for (const k of ["ok", "added", "deleted", "warn", "fault", "info", "merged"]) {
+        const tint = said[`--u-tint-${k}`];
+        assert.ok(contrast(tint, panel) >= 1.17 && luminance(tint) > luminance(panel), `${panel}, from ${base ?? "none"}: ${k}'s tint ${tint}`);
+      }
+      assert.deepEqual([m.tint_added, m.tint_deleted], [p.dark.tint_added, p.dark.tint_deleted], `${panel}, from ${base ?? "none"}: as in Dark`);
+    }
+  }
+});
+
 test("any theme at all: Fix all keeps its page's tone, and holds an ordinary one's surfaces as its mode always did", () => {
   const rnd = random(20261230);
   let turned = 0;
@@ -257,7 +274,7 @@ test("the page's stylesheet: what goes by a theme's ground is said only where th
   assert.equal(rules.length, 13, "every one is there");
   // A selector's commas, never one inside `:is(…)`.
   const heads = rules.flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
-  assert.equal(heads.length, 28);
+  assert.equal(heads.length, 26);
   for (const s of heads) {
     const [, ground, mode] = /^html\[data-ground="(ink|paper)"\]\[data-mode="(ink|paper)"\]/.exec(s) ?? [];
     assert.ok(ground && mode && ground !== mode, `${s}: a ground and the other mode`);
@@ -270,10 +287,21 @@ test("the page's stylesheet: what goes by a theme's ground is said only where th
     assert.match(of("ink", part), /box-shadow: ?inset 0 0 0 1px var\(--u-rule\), ?var\(--u-shadow-window\)/, part);
     assert.match(of("paper", part), /box-shadow: ?var\(--u-shadow-window\)/, part);
   }
-  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil", ".dlw", ".ab-veil", ".ab-dlg::backdrop", ".akd-veil"]) assert.match(of(ground, part), /background: ?var\(--u-scrim\)/, `${ground} ${part}`);
+  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil", ".dlw", ".ab-veil", ".akd-veil"]) assert.match(of(ground, part), /background: ?var\(--u-scrim\)/, `${ground} ${part}`);
+  // A dialog with a veil of its own is dimmed by that alone: its native backdrop has no tone, in any theme.
+  for (const dialog of [".ab-dlg", ".akd"]) {
+    const backdrops = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].filter(([, sel]) => sel.includes(`${dialog}::backdrop`)).map(([, sel, body]) => [sel.trim(), body.trim()]);
+    assert.deepEqual(backdrops, [[`${dialog}::backdrop`, "background:transparent"]], dialog);
+  }
   // The browser's own parts take the ground's tone, on every element whose mode says one (app.css).
   const scheme = (sel) => rules.filter(([, body]) => /color-scheme:/.test(body)).filter(([list]) => list.split(",").some((x) => x.trim() === sel)).map(([, body]) => body.trim());
   for (const [ground, mode, want] of [["ink", "paper", "dark"], ["paper", "ink", "light"]])
     for (const on of ["", " body", ` .scr[data-mode="${mode}"]`]) assert.deepEqual(scheme(`html[data-ground="${ground}"][data-mode="${mode}"]${on}`), [`color-scheme:${want}`], `${ground}${on}`);
   for (const ground of ["ink", "paper"]) assert.match(of(ground, ".s10h"), /--shade: ?var\(--u-shade\)/, ground);
+});
+
+test("a mini-app's frame takes the scheme of the page round it, never one by the mode's name", () => {
+  const css = readFileSync(new URL("../src/design/cards.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const said = [...css.matchAll(/([^{};]+)\{([^{}]*color-scheme:[^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), /color-scheme:\s*([^;]+);/.exec(body)[1]]);
+  assert.deepEqual(said, [[".iac-frame iframe", "inherit"]]);
 });

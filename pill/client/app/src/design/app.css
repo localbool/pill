@@ -631,7 +631,7 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .scr[data-mode=ink] .srw .veil{background:rgba(0,0,0,.58);opacity:1}
 .scr[data-mode=paper] .srw .veil{background:rgba(20,21,18,.28);opacity:1;backdrop-filter:blur(2px)}
 /* A theme whose ground is of the other tone than its mode's name: the page's own scrim, under Search and under a system
-   modal (`.dlw`, below: how priority works, what stops, What's New), and the boards' shadows
+   modal (`.dlw`, below: how priority works, what stops), and the boards' shadows
    (board9c.css, screens.css) by its own shade, never by the mode's (unified.css). */
 html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.srw .veil,.dlw),
 html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] :is(.srw .veil,.dlw){background:var(--u-scrim);backdrop-filter:none}
@@ -1411,12 +1411,11 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 @media (prefers-reduced-motion:reduce){.ab-av .ab-pal,.ab-av .ab-cap{transition:none}}
 .ab-veil{position:fixed;inset:0;background:rgba(10,10,9,.55)}
 .ab-dlg{position:fixed;inset:var(--vv-top,0px) 0 var(--kb,0px) 0;margin:auto;width:min(480px,calc(100vw - 24px));height:fit-content;max-height:calc(var(--app-h,100dvh) - 24px);overflow:auto;padding:0;border:0;border-radius:16px;background:var(--ab-surface,#1D1E1B);color:var(--text);box-shadow:var(--ab-float)}
-.ab-dlg::backdrop{background:rgba(10,10,9,.55)}
+/* The veil under it is what dims the page: a backdrop with a tone of its own dimmed it twice. */
+.ab-dlg::backdrop{background:transparent}
 /* A ground of the other tone than its mode's name is dimmed by the page's own scrim, as Search is. */
 html[data-ground="ink"][data-mode="paper"] .ab-veil,
-html[data-ground="ink"][data-mode="paper"] .ab-dlg::backdrop,
-html[data-ground="paper"][data-mode="ink"] .ab-veil,
-html[data-ground="paper"][data-mode="ink"] .ab-dlg::backdrop{background:var(--u-scrim)}
+html[data-ground="paper"][data-mode="ink"] .ab-veil{background:var(--u-scrim)}
 .ab-dlg .ab-form{display:grid;gap:14px;padding:20px}
 .ab-dlg .ab-dt{margin:0;font:var(--t-title);letter-spacing:-.01em}
 .ab-dlg .ab-fld{display:grid;gap:6px;min-width:0}

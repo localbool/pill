@@ -7,14 +7,17 @@
 //   both      the toast over the sheet.
 //   confirm   a server's Disconnect in Settings, Places (the shared Confirm): dimmed by `--u-scrim`, its edge as the sheet's.
 //   search    Search open: dimmed by `--u-scrim`.
-//   priority  how priority works, and
+//   priority  how priority works (on a phone its rows have 8px round their words, and it scrolls to its end: `priority-end`,
+//             and `priority-short` on one 667px high), and
 //   stops     what a project's Pause stops: the two system modals (`.dlw`), dimmed as Search is.
 //   dismiss   an ask's Dismiss question, and
-//   channel   the board's New channel (no phone's): dimmed as Search is.
+//   channel   the board's New channel (no phone's): dimmed as Search is, and both once: the native backdrop adds nothing.
+//   card      a mini-app made with Pill's card kit, in the In-app chat: its words read on the card, by what is painted.
 //   view      a View with a state in each of kit 3's tones: each reads on what it stands on, and keeps its hue.
 // On each, the browser's own parts (`color-scheme` on the root, the body and the app's frame) go by the ground's tone.
 // Writes a PNG a frame and an audit to <out>, and fails on any miss.
-//   node test/appearance-inverted-tone-shots.mjs [out dir]     (a release pill-hub and stand-in node built, CHROME set)
+//   node test/appearance-inverted-tone-shots.mjs [out dir]     (a release pill-hub and stand-in node built, the card kit
+//   built (`vite build -c vite.kit.config.ts`), CHROME set)
 // The edges and those two backdrops go by `data-ground` on the root (itm_01MAZAEGRRX128SWP8Y0EG31TW): they miss without it.
 // APPEARANCE_SHOTS=desktop,tablet,phone picks the frames. TOAST_CARD=1 also holds the icon to 4.5:1 on the toast's own
 // card, which takes the palette's surfaces only once itm_01MAZAEGRRX128SWP8Y0EG31TW has landed.
@@ -23,6 +26,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cmd, openApp, rows } from "./browser.mjs";
+import { V2, cardsV2, id } from "./cards-v2-fixture.mjs";
 import { HUB } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 
@@ -82,14 +86,22 @@ const OVER = (win, back) => `(() => { ${LIB} ${EDGE}
   const s = getComputedStyle(b), r = b.getBoundingClientRect(), wash = s.backgroundColor, shadow = getComputedStyle(w).boxShadow;
   const from = px(role('ground')), to = px(role('ground'), wash);
   const schemes = [document.documentElement, document.body, document.querySelector('.scr')].map((e) => getComputedStyle(e).colorScheme);
-  return { schemes, ground: root.getPropertyValue('--u-ground').trim(), wash, scrim: role('scrim'), isScrim: px(wash).join() === px(role('scrim')).join(), filter: s.backdropFilter, opacity: s.opacity, covers: r.width >= innerWidth && r.height >= innerHeight, from, to, dimmed: lum(to) < lum(from), shadow, edge: edge(shadow) };
+  return { schemes, ground: root.getPropertyValue('--u-ground').trim(), wash, scrim: role('scrim'), native: px(getComputedStyle(w, '::backdrop').backgroundColor)[3], isScrim: px(wash).join() === px(role('scrim')).join(), filter: s.backdropFilter, opacity: s.opacity, covers: r.width >= innerWidth && r.height >= innerHeight, from, to, dimmed: lum(to) < lum(from), shadow, edge: edge(shadow) };
 })()`;
 const CONFIRM = OVER(".pcf", ".pdk");
 const SEARCH = OVER(".srw :is(.pal, .srp)", ".srw .veil");
 const PRIORITY = [".dlw.prw .dp", ".dlw.prw"];
 const STOPS = [".dlw.stpw .dp", ".dlw.stpw"];
 const DISMISS = [".akd", ".akd-veil"];
+/** How priority works, on a phone: each sample's height and the room round its words; and the dialog scrolled to its end. */
+const ROWS = `[...document.querySelectorAll('.pri-st > li[data-id]')].map((li) => { const b = li.getBoundingClientRect(), w = [...li.querySelectorAll('.pri-t, .pri-c, .pri-s')].map((e) => e.getBoundingClientRect()); return { h: Math.round(b.height), above: +(Math.min(...w.map((r) => r.top)) - b.top).toFixed(1), under: +(b.bottom - Math.max(...w.map((r) => r.bottom))).toFixed(1) }; })`;
+const TO_END = `(() => { const d = document.querySelector('.prd'); d.scrollTop = d.scrollHeight; const r = d.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, last: d.querySelector('.pri-beats li:last-child').getBoundingClientRect().bottom, hides: d.scrollHeight - d.clientHeight, at: d.scrollTop }; })()`;
+/** The ask's answers a person can read whole outside the question over them. */
+const ANSWERS = `(() => { const q = document.querySelector('.akd').getBoundingClientRect(); const clear = (e) => { const g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect(); return r.width > 0 && r.top >= 0 && r.bottom <= innerHeight - 64 && (r.bottom <= q.top || r.top >= q.bottom || r.left >= q.right || r.right <= q.left); }; return [...document.querySelectorAll('.main.akv .aop-o b')].filter(clear).map((e) => e.textContent); })()`;
 const CHANNEL = [".ab-dlg", ".ab-veil"];
+
+/** A mini-app made with Pill's own card kit, as the hub hands it over. */
+const CARD = cardsV2().find((c) => c.card.id === id(10));
 
 /** Deploys in every state a View names, and a change's two counts. */
 const STATES = [["Checkout service", "ok", "Passed"], ["Search index", "warn", "Slow"], ["Billing export", "fault", "Failed"], ["Mobile build", "info", "Running"], ["Docs site", "merged", "Merged"], ["Old importer", "muted", "Skipped"]];
@@ -104,15 +116,22 @@ const INKS = `(() => { ${LIB}
   const under = (e) => { const all = []; for (let n = e; n; n = n.parentElement) all.unshift(getComputedStyle(n).backgroundColor); return px(...all); };
   return { ground: root.getPropertyValue('--u-ground').trim(), inks: [...document.querySelectorAll('.u-chip, .dp-add, .dp-del')].map((e) => { const c = px(getComputedStyle(e).color); return { word: e.textContent, tone: e.dataset.tone ?? 'change', tint: 'tint' in e.dataset, ink: c.slice(0, 3).join(' '), ratio: ratio(c, under(e)), hue: Math.max(...c.slice(0, 3)) - Math.min(...c.slice(0, 3)) }; }) };
 })()`;
-/** The View's own frame, a process of its own: what `expression` is there. */
-async function inView(app, expression) {
+/** The mini-app's words as its own frame has them: the figure, a quiet label, a control's words. */
+const CARD_INKS = `(() => { ${LIB} return Object.fromEntries([['figure', 'pill-figure'], ['soft', '.soft'], ['output', 'output']].map(([k, sel]) => [k, px(getComputedStyle(document.querySelector(sel)).color).slice(0, 3)])); })()`;
+/** What is painted at a point of the page, frames and all: its color, off a picture. */
+async function painted(app, x, y) {
+  const g = await app.send("Page.captureScreenshot", { format: "png", clip: { x, y, width: 2, height: 2, scale: 1 } });
+  return app.run(`(async () => { const i = new Image(); i.src = 'data:image/png;base64,${g.data}'; await i.decode(); const c = document.createElement('canvas').getContext('2d'); c.drawImage(i, 0, 0); return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); })()`);
+}
+/** A sandboxed frame, a process of its own (a View's, a card's): what `expression` is in the one that has `has`. */
+async function inFrame(app, expression, has) {
   for (let tries = 0; tries < 100; tries++) {
     const { targetInfos } = await app.cdp("Target.getTargets", {});
     for (const t of targetInfos.filter((x) => x.type === "iframe" && x.url.includes("/sandbox/frame"))) {
       const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: t.targetId, flatten: true });
       const run = async (e) => (await app.cdp("Runtime.evaluate", { expression: e, returnByValue: true }, sessionId)).result?.value;
       try {
-        if (await run("!!document.querySelector('main .u-chip')")) return await run(expression);
+        if (await run(`!!document.querySelector(${J(has)})`)) return await run(expression);
       } finally {
         await app.cdp("Target.detachFromTarget", { sessionId }).catch(() => {});
       }
@@ -160,13 +179,22 @@ async function attachServer(hub, kids) {
   throw new Error(`${SERVER}: never joined`);
 }
 
+/** The ask's answers: long enough, and enough of them, to be read past the edges of the question over them. */
+const DAYS = [
+  ["thu", "Thursday evening", "After the last review, with everyone still at their desks until eight o'clock."],
+  ["fri", "Friday morning", "Before the venue closes, and with a whole working day left to put right what breaks."],
+  ["mon", "Monday morning", "A quieter start, though the venue has to be asked to stay open over the weekend."],
+  ["tue", "Tuesday, with the newsletter", "One announcement in place of two, four days later than we said we would."],
+  ["wed", "Wednesday afternoon", "The support team is at its largest, and the partners have had their notice."],
+  ["next", "The week after", "Nothing is rushed, but the venue's price goes up on the first of the month."],
+];
 /** What the dialogs and the View are of: an ask to dismiss, and the View, both in the demo's first project. */
 function seed(app) {
   const project = app.world.projects[0];
   const title = "Pick the venue";
   cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });
   const thread = rows(app.hub, "thread").find((t) => t.title === title).id;
-  cmd(app.hub, "ask.raise", { thread, title: "Which day do we ship?", context: "The venue closes on Friday.", parts: [{ id: "day", kind: "choice", question: "Which day?", options: [{ id: "fri", label: "Friday", consequence: "Before the weekend." }, { id: "mon", label: "Monday", consequence: "A quieter start." }], recommended: "fri" }] });
+  cmd(app.hub, "ask.raise", { thread, title: "Which day do we ship?", context: "The venue closes on Friday.", parts: [{ id: "day", kind: "choice", question: "Which day?", options: DAYS.map(([id, label, consequence]) => ({ id, label, consequence })), recommended: "fri" }] });
   cmd(app.hub, "sidebar_page.upsert", { project, ...VIEW });
   return { project, ask: rows(app.hub, "ask").find((a) => a.title === "Which day do we ship?").id };
 }
@@ -268,21 +296,25 @@ for (const frame of only) {
       await app.until("!document.querySelector('.srw .pcm')", 10_000);
 
       // A window over the page, opened as a person opens it, then closed by its own button (`shut`).
-      const window_ = async (part, [win, back], open, shut) => {
+      const window_ = async (part, [win, back], open, shut, look = async () => {}) => {
+        const more = [];
         let saw = null, why = null;
         try {
           await open();
           await app.until(SETTLED(win, back), 15_000);
           await wait(300);
           saw = await app.run(OVER(win, back));
+          await look(more, saw);
         } catch (e) {
           why = String(e?.message ?? e).slice(0, 300);
         }
-        row(part, saw, [...(why ? [why] : []), ...over(saw, part)]);
-        await app.shot(`${out}/${frame}-${name}-${part}.png`);
+        row(part, saw, [...(why ? [why] : []), ...more, ...over(saw, part)]);
+        if (part !== "priority" || frame !== "phone" || why) await app.shot(`${out}/${frame}-${name}-${part}.png`);
         await app.run(`(document.querySelector(${J(shut)})?.click(), true)`);
         await app.until(`!document.querySelector(${J(win)})`, 10_000);
       };
+      // The veil alone dims the page: what the browser draws behind a dialog on top of it adds nothing.
+      const once = (more, saw) => void (saw.native && more.push(`the page is dimmed twice: the native backdrop's alpha is ${saw.native}`));
       const seen = (sel) => `[...document.querySelectorAll(${J(sel)})].find((e) => e.getClientRects().length > 0)`;
       const click = async (find, ms = 15_000) => {
         await app.until(`!!${find}`, ms);
@@ -292,7 +324,23 @@ for (const frame of only) {
         await go({ kind: "none" });
         await click(seen(".pri-i"));
         await click(seen(".pri-pop .lk"));
-      }, ".dlw.prw .nph .ib");
+      }, ".dlw.prw .nph .ib", async (more, saw) => {
+        if (frame !== "phone") return;
+        saw.rows = await app.run(ROWS);
+        if (saw.rows.length !== 3 || saw.rows.some((r) => r.h !== 72 || r.above < 8 || r.under < 8)) more.push(`the rows are cramped: ${J(saw.rows)}`);
+        await app.shot(`${out}/${frame}-${name}-priority.png`);
+        for (const [end, high] of [["end", height], ["short", 667]]) {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: high, deviceScaleFactor: 0, mobile: true });
+          await app.until(`innerHeight === ${high}`, 5_000);
+          await wait(300);
+          const at = (saw[end] = await app.run(TO_END));
+          if (at.top < 0 || at.bottom > high + 0.5 || at.last > at.bottom + 0.5) more.push(`${high}px high, it does not scroll to its end: ${J(at)}`);
+          await wait(200);
+          await app.shot(`${out}/${frame}-${name}-priority-${end}.png`);
+        }
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: true });
+        await app.until(`innerHeight === ${height}`, 5_000);
+      });
       await window_("stops", STOPS, async () => {
         await go({ kind: "none" });
         await click(seen(".pj [data-slot=menu-trigger], .pj .ib"));
@@ -304,17 +352,21 @@ for (const frame of only) {
         await app.run(`(location.hash = ${J(`#/p/${at.project}/needs/${at.ask}`)}, true)`);
         await app.until(`!!document.querySelector(${J(more)})`, 20_000);
         await app.run(`(__pillDismiss.openDismiss({ ask: ${J(at.ask)}, asker: "Hive", blocking: false, settled: false, from: document.querySelector(${J(more)}) }), true)`);
-      }, ".akd .akd-keep");
+      }, ".akd .akd-keep", async (more, saw) => {
+        once(more, saw);
+        saw.answers = await app.run(ANSWERS);
+        if (frame === "desktop" && saw.answers.length < 2) more.push(`${saw.answers.length} of the ask's answers can be read past the question`);
+      });
       if (frame !== "phone")
         await window_("channel", CHANNEL, async () => {
           await go({ kind: "board" });
           await click(seen(".ab-new-ch"));
-        }, ".ab-dlg .ab-btn.sec");
+        }, ".ab-dlg .ab-btn.sec", async (more, saw) => once(more, saw));
 
       await go({ kind: "view", slug: VIEW.slug });
       await app.until(`!!document.querySelector('.vw-stage[data-state="ready"] iframe')`, 30_000).catch(() => {});
       await wait(700);
-      const view = await inView(app, INKS);
+      const view = await inFrame(app, INKS, "main .u-chip");
       const faint = view ? [] : ["the View is not drawn"];
       drawn(view, faint);
       if (view && view.inks.length !== STATES.length * 2 + 2) faint.push(`${view.inks.length} words`);
@@ -324,6 +376,34 @@ for (const frame of only) {
       }
       row("view", view, faint);
       await app.shot(`${out}/${frame}-${name}-view.png`);
+
+      const pale = [];
+      let card = null;
+      try {
+        await app.run(`__pill.inApp.cards(${J({ cards: [CARD], features: V2 })})`);
+        await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 9, thread: "thr_stand_in", typing: false, reactions: {}, messages: [{ message_id: "q", side: "out", text: "What would saving every month come to?", at: Date.now() - 120_000, read_at: Date.now() - 110_000 }, { message_id: "c", side: "in", text: "", at: Date.now() - 60_000, card: { id: CARD.card.id, title: CARD.card.title, view: CARD.card } }] } })})`);
+        await app.run(`(__pill.go({ project: null, screen: { kind: "in-app" } }), true)`);
+        const at = `document.querySelector('[data-card="${CARD.card.id}"] .iac-frame iframe')`;
+        // Its own height said, so its page has run and is drawn.
+        await app.until(`(${at}?.getBoundingClientRect().height ?? 0) > 250`, 20_000);
+        await app.run(`(${at}.scrollIntoView({ block: 'center' }), true)`);
+        await wait(900);
+        const inks = await inFrame(app, CARD_INKS, "pill-figure");
+        const box = await app.run(`(() => { const r = ${at}.getBoundingClientRect(); return { x: r.x, y: r.y, scheme: getComputedStyle(${at}).colorScheme, ground: getComputedStyle(document.documentElement).getPropertyValue('--u-ground').trim() }; })()`);
+        // In the page's own margin, so nothing but the card is under it.
+        const on = await painted(app, box.x + 5, box.y + 5);
+        card = { ...box, on, inks, ratios: await app.run(`(() => { ${LIB} return Object.fromEntries(Object.entries(${J(inks)}).map(([k, c]) => [k, ratio(c, ${J(on)})])); })()`) };
+        for (const [k, r] of Object.entries(card.ratios)) if (r < 4.5) pale.push(`the card's ${k}: ${r}`);
+        if (card.scheme !== (dark ? "dark" : "light")) pale.push(`its frame is ${card.scheme}`);
+      } catch (e) {
+        pale.push(String(e?.message ?? e).slice(0, 300));
+      }
+      drawn(card, pale);
+      row("card", card, pale);
+      await app.shot(`${out}/${frame}-${name}-card.png`);
+      await app.run(`(__pill.go({ project: null, screen: { kind: "none" } }), true)`);
+      await app.run(`__pill.inApp.standIn(null)`);
+      await app.run(`__pill.inApp.cards(null)`);
     }
   } finally {
     for (const k of kids) k.kill("SIGTERM");
@@ -333,4 +413,4 @@ for (const frame of only) {
 writeFileSync(`${out}/audit-${only.join("-")}.json`, J(audit, null, 2));
 const missed = audit.filter((r) => r.misses.length).length;
 console.log(`${audit.length} checks, ${missed} with a miss`);
-process.exit(missed || !only.length || audit.length !== only.reduce((n, f) => n + LOOKS.length * (f === "phone" ? 8 : 9), 0) ? 1 : 0);
+process.exit(missed || !only.length || audit.length !== only.reduce((n, f) => n + LOOKS.length * (f === "phone" ? 9 : 10), 0) ? 1 : 0);
