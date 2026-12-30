@@ -3434,7 +3434,8 @@ fn a_section_read_alone_is_held_to_the_digests_own_sight() {
 
     let everyone = |_: &ThreadId| true;
     let not_ours = |thread: &ThreadId| thread != &ours;
-    let callers: [(&str, Option<&dyn Fn(&ThreadId) -> bool>, bool); 3] = [("the member", None, true), ("a caller seeing every thread", Some(&everyone), true), ("a caller not seeing the print run", Some(&not_ours), false)];
+    type Caller<'a> = Option<&'a dyn Fn(&ThreadId) -> bool>;
+    let callers: [(&str, Caller<'_>, bool); 3] = [("the member", None, true), ("a caller seeing every thread", Some(&everyone), true), ("a caller not seeing the print run", Some(&not_ours), false)];
     for (who, caller, sees_ours) in callers {
         // The whole digest agrees with each, in `digest_paged`.
         digest_paged(&w, &project, caller, CheckInStateArgs::default());

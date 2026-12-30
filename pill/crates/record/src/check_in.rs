@@ -7890,7 +7890,8 @@ mod digest_read_tests {
         let (digest, whole) = read(&store, &project);
         let everyone = |_: &ThreadId| true;
         let blind = |thread: &ThreadId| *thread != desk;
-        let callers: [(Option<&dyn Fn(&ThreadId) -> bool>, bool); 3] = [(None, true), (Some(&everyone), true), (Some(&blind), false)];
+        type Caller<'a> = Option<&'a dyn Fn(&ThreadId) -> bool>;
+        let callers: [(Caller<'_>, bool); 3] = [(None, true), (Some(&everyone), true), (Some(&blind), false)];
         for (caller, sees) in callers {
             ran(store.test_conn());
             let ledger = store.check_in_ledger_filtered(&project, 100_000_000, caller).unwrap();
