@@ -3,14 +3,14 @@
 
 import { For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Diff } from "../../../md/Code";
+import { Diff, overflowFor } from "../../../md/Code";
 import { Words } from "../../../md/Words";
 import { Ic, ago } from "../../../ui";
 import { dayClock, isoTime } from "../../../times";
 import { clipPatch } from "../parsers/coding";
 import type { MatchFile, RecordRow, ResultRow, Section } from "../types";
 import { W } from "../words";
-import { Block, More, useFirst } from "./parts";
+import { Block, More, Parted, useFirst } from "./parts";
 
 type Of<K extends Section["kind"]> = Extract<Section, { kind: K }>;
 
@@ -163,7 +163,7 @@ function Change(props: { s: Of<"diff"> }): JSX.Element {
   return (
     <>
       <div class="na-code na-diff">
-        <Diff name={props.s.path} before="" after="" patch={patch()} numbered={props.s.numbered} label={props.s.path} />
+        <Diff name={props.s.path} before="" after="" patch={patch()} numbered={props.s.numbered} label={props.s.path} overflow={overflowFor(props.s.path)} />
       </div>
       <Show when={list.long()}>
         <More open={list.open()} all={W.allLines(props.s.lines)} onPress={list.toggle} />
@@ -249,7 +249,11 @@ function Grid(props: { s: Of<"facts"> }): JSX.Element {
           <div>
             <dt>{f.k}</dt>
             <dd class={f.mono ? "na-mono" : undefined}>
-              <bdi dir={f.mono ? "ltr" : undefined}>{f.v}</bdi>
+              <Show when={f.mono} fallback={<bdi>{f.v}</bdi>}>
+                <bdi dir="ltr">
+                  <Parted text={f.v} />
+                </bdi>
+              </Show>
             </dd>
           </div>
         )}
@@ -258,7 +262,8 @@ function Grid(props: { s: Of<"facts"> }): JSX.Element {
   );
 }
 
-export function SectionView(props: { s: Section; onOpenFile?: (path: string) => void }): JSX.Element {
+/** `told`: whether the line this opened from says a word already. */
+export function SectionView(props: { s: Section; told: (word: string) => boolean; onOpenFile?: (path: string) => void }): JSX.Element {
   const as = <K extends Section["kind"]>(k: K) => (props.s.kind === k ? (props.s as Of<K>) : null);
   return (
     <Switch>
@@ -282,7 +287,7 @@ export function SectionView(props: { s: Section; onOpenFile?: (path: string) => 
         {(s) => (
           <div class="na-sent">
             <p class="na-bubble" dir="auto">{s().body}</p>
-            <Show when={s().said}>
+            <Show when={s().said && !props.told(s().said)}>
               <span class="na-said">{s().said}</span>
             </Show>
           </div>
@@ -297,12 +302,12 @@ export function SectionView(props: { s: Section; onOpenFile?: (path: string) => 
       </Match>
       <Match when={as("console")}>
         {(s) => (
-          <>
-            <Block text={s().command} most={6} prompt />
+          <div class="na-con">
+            <Block text={s().command} most={6} prompt command />
             <Show when={s().output.trim()}>
               <Block text={s().output.trimEnd()} tail />
             </Show>
-          </>
+          </div>
         )}
       </Match>
       <Match when={as("table")}>{(s) => <Table s={s()} />}</Match>

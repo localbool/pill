@@ -91,5 +91,5 @@ export function commandRun(call: ToolCall, output: string, exit: number | null):
   if (call.tool !== "exec") return null;
   const command = word(call.args.command);
   if (!command) return null;
-  return { chip: exit ? { count: W.exit(exit) } : null, subject: null, facts: exit ? [{ v: W.exit(exit) }] : [], sections: [{ kind: "console", command, output }] };
+  return { chip: exit ? { count: W.exit(exit) } : null, subject: null, facts: exit ? [{ v: W.exit(exit) }] : [], status: exit === 0 ? W.exit(0) : undefined, sections: [{ kind: "console", command, output }] };
 }

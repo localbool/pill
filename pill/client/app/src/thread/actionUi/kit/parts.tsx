@@ -4,6 +4,7 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { copyText } from "../../../clipboard";
+import { prefsInForce } from "../../../appearance/store";
 import { Ic } from "../../../ui";
 import { outputClip } from "../../blocks";
 import type { Fact, RowChip } from "../types";
@@ -41,6 +42,26 @@ export function Delta(props: { added: number; removed: number }): JSX.Element {
   );
 }
 
+/** An id, a path or an address: where it does not fit it breaks after a `:` or a `/`, its words whole while they can be. */
+export function Parted(props: { text: string }): JSX.Element {
+  return <For each={props.text.split(/(?<=[:/])(?![:/])/)}>{(p) => <>{p}<wbr /></>}</For>;
+}
+
+/** A command, each flag of it whole: a line may break after any hyphen, and `--` left at a line's end reads as an
+ * argument of its own. */
+function Shell(props: { text: string }): JSX.Element {
+  const parts = createMemo(() => props.text.split(/(?<!\S)(--?\w[\w-]{0,30})/));
+  return (
+    <For each={parts()}>
+      {(p, at) => (
+        <Show when={at() % 2} fallback={p}>
+          <span class="na-flag">{p}</span>
+        </Show>
+      )}
+    </For>
+  );
+}
+
 /** What it was given, each its name and its value. */
 export function Facts(props: { facts: Fact[] }): JSX.Element {
   return (
@@ -51,7 +72,9 @@ export function Facts(props: { facts: Fact[] }): JSX.Element {
             <span class="na-k">{f.k}</span>
           </Show>
           <Show when={f.mono} fallback={<bdi class="na-v">{f.v}</bdi>}>
-            <bdi class="na-v na-mono" dir="ltr">{f.v}</bdi>
+            <bdi class="na-v na-mono" dir="ltr">
+              <Parted text={f.v} />
+            </bdi>
           </Show>
         </span>
       )}
@@ -95,14 +118,20 @@ export function Copy(props: { text: string }): JSX.Element {
   );
 }
 
-/** Words as a program wrote them, cut to a screen: its last lines where `tail`, as a command says how it went there. */
-export function Block(props: { text: string; most?: number; tail?: boolean; prompt?: boolean }): JSX.Element {
+/** Words as a program wrote them, cut to a screen: its last lines where `tail`, as a command says how it went there.
+ * They wrap, a `command` never inside a flag; `code`, the name of lines of code (a patch), keeps each whole and scrolls sideways, as all code here does
+ * unless the member has long lines wrap. */
+export function Block(props: { text: string; most?: number; tail?: boolean; prompt?: boolean; command?: boolean; code?: string }): JSX.Element {
+  const whole = createMemo(() => !!props.code && prefsInForce().code_wrap !== true);
   const [all, setAll] = createSignal(false);
   const clip = createMemo(() => outputClip(props.text, props.tail === true, props.most ?? 12));
+  const shown = () => (all() ? props.text : clip().text);
   return (
     <div class="na-code">
-      <pre class="na-pre" data-prompt={props.prompt ? "" : undefined} dir="ltr">
-        {all() ? props.text : clip().text}
+      <pre class="na-pre" data-prompt={props.prompt ? "" : undefined} data-scroll-x={whole() ? "" : undefined} tabindex={whole() ? "0" : undefined} role={whole() ? "group" : undefined} aria-label={whole() ? props.code : undefined} dir="ltr">
+        <Show when={props.command} fallback={shown()}>
+          <Shell text={shown()} />
+        </Show>
       </pre>
       <Show when={clip().cut}>
         <More open={all()} all={W.allLines(clip().lines)} onPress={() => setAll(!all())} />

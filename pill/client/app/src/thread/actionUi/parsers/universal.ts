@@ -293,12 +293,15 @@ export function tableOf(rows: Bag[]): { section: Extract<Section, { kind: "table
   return { section: { kind: "table", cols: kept.map(({ key, label, num, mono, flag, time }) => ({ key, label, num, mono, flag, time })), rows: rows.map((_, i) => kept.map((c) => c.cells[i]!)) }, same: same.slice(0, 3) };
 }
 
+/** A name a machine gave (`AIDAEXAMPLE7QX2:release`): one long word of capitals and digits, set as the ids beside it are. */
+const TOKEN = /^(?=\S*\d)(?=\S*[A-Z])[\w:./+=-]{12,}$/;
+
 /** A single record as facts: what a person can read of it, a record inside it left to Raw. */
 export function factsOf(b: Bag, most = 12): Fact[] {
   const out: Fact[] = [];
   for (const [k, v] of Object.entries(b)) {
     const c = cell(v);
-    if (c) out.push({ k: labelOf(k), v: c, mono: OPAQUE.test(c) || ADDRESS.test(c) || /^\d{9,}$/.test(c) });
+    if (c) out.push({ k: labelOf(k), v: c, mono: OPAQUE.test(c) || ADDRESS.test(c) || /^\d{9,}$/.test(c) || (TOKEN.test(c) && !TIME.test(c)) });
   }
   return out.slice(0, most);
 }

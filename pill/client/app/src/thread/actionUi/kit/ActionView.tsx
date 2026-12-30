@@ -4,9 +4,11 @@
 
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { overflowFor } from "../../../md/Code";
 import { Ic } from "../../../ui";
 import type { ActionPresentation } from "../types";
 import { W } from "../words";
+import { reasonOf } from "../reason";
 import { Block, Copy, Delta, Facts } from "./parts";
 import { SectionView } from "./sections";
 
@@ -32,14 +34,30 @@ function Person(props: { name: string; address: string }): JSX.Element {
   );
 }
 
-function RawBlock(props: { label: string; text: string; tail?: boolean }): JSX.Element {
+/** Why it failed: the fault's one mark, what went wrong, and under it what more was said. */
+function Reason(props: { text: string }): JSX.Element {
+  const said = createMemo(() => reasonOf(props.text));
+  return (
+    <div class="na-err">
+      <span class="na-g" aria-hidden="true">
+        <Ic i="i-fault" />
+      </span>
+      <p class="na-t" dir="auto">{said().what}</p>
+      <Show when={said().more}>
+        <p class="na-snip" dir="auto">{said().more}</p>
+      </Show>
+    </div>
+  );
+}
+
+function RawBlock(props: { label: string; text: string; tail?: boolean; command?: boolean; code?: boolean }): JSX.Element {
   return (
     <section class="na-rawb">
       <header class="na-rawh">
         <h4>{props.label}</h4>
         <Copy text={props.text} />
       </header>
-      <Block text={props.text} most={16} tail={props.tail} />
+      <Block text={props.text} most={16} tail={props.tail} command={props.command} code={props.code ? props.label : undefined} />
     </section>
   );
 }
@@ -50,6 +68,10 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
   const [raw, setRaw] = createSignal(false);
   const v = () => props.view;
   const subject = createMemo(() => (v().subject && !props.said.includes(v().subject!.text) ? v().subject : null));
+  // `Sent an email` has said Sent: how it stands is said where the line's words do not.
+  const told = (word: string) => props.said.toLowerCase().includes(word.toLowerCase());
+  // What was written is code where it changed a file of it: a post and a letter are read, so theirs wrap.
+  const code = () => v().sections.some((s) => s.kind === "diff" && overflowFor(s.path) === "scroll");
   return (
     <div class="ald na" id={props.id} data-raw={raw() ? "" : undefined}>
       <div class="na-h">
@@ -77,7 +99,7 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
           </Show>
           <Show when={v().chip?.delta}>{(d) => <Delta added={d().added} removed={d().removed} />}</Show>
           <Facts facts={v().facts.filter((f) => !f.once || !props.said.includes(f.v))} />
-          <Show when={v().status && !v().sections.some((s) => s.kind === "bubble")}>
+          <Show when={v().status && !told(v().status!) && !v().sections.some((s) => s.kind === "bubble")}>
             <span class="na-status">
               <Ic i="i-check" class="ic s" />
               {v().status}
@@ -88,8 +110,8 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
           {W.raw}
         </button>
       </div>
-      <Show when={props.failed && !raw()}>
-        <p class="na-err">{props.reason}</p>
+      <Show when={props.failed && !raw() && props.reason}>
+        <Reason text={props.reason} />
       </Show>
       <Show
         when={raw()}
@@ -103,7 +125,7 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
             <For each={v().sections}>
               {(s) => (
                 <div class="na-sec" data-kind={s.kind}>
-                  <SectionView s={s} onOpenFile={props.onOpenFile} />
+                  <SectionView s={s} told={told} onOpenFile={props.onOpenFile} />
                 </div>
               )}
             </For>
@@ -111,9 +133,9 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
         }
       >
         <div class="na-sec" data-kind="raw">
-          <Show when={v().raw.command ?? v().raw.input}>{(s) => <RawBlock label={v().raw.command ? W.command : W.input} text={s()} />}</Show>
+          <Show when={v().raw.command ?? v().raw.input}>{(s) => <RawBlock label={v().raw.command ? W.command : W.input} text={s()} command={!!v().raw.command} />}</Show>
           <Show when={!v().raw.command}>
-            <For each={v().raw.written}>{(w) => <RawBlock label={w.k} text={w.v} />}</For>
+            <For each={v().raw.written}>{(w) => <RawBlock label={w.k} text={w.v} code={code()} />}</For>
           </Show>
           <Show when={props.output.trim()}>
             <RawBlock label={W.output} text={props.output.trimEnd()} tail={props.failed} />

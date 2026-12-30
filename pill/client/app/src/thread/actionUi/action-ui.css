@@ -41,8 +41,12 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .al[data-na][data-open]{margin-block:2px 6px;border-radius:var(--u-r-panel,12px);background:var(--u-panel)}
 .th .al[data-na][data-open]>.alh,.th .al[data-na][data-open]>.alh:hover{background:none;color:var(--u-text)}
 .th .al[data-na][data-open]>.alh :is(.alt,.alv){color:var(--u-text);font:var(--u-t-name)}
+/* Failed ends where every line's time does: in the last column always, not the one before it with the time's own left empty
+   (where nothing hovers a folded line has no time). When it ran and that it failed are two things, with room between. */
+.th .al[data-na]>.alh[data-as]>.as{grid-column:4}
+.th .al[data-na]>.alh[data-as]>.alts{padding-inline-end:6px}
 .th .na{display:grid;gap:10px;margin:0;padding-block:0 12px;padding-inline:var(--al-bleed,8px);border-radius:0;background:none;color:var(--u-text);font:var(--u-t-ui)}
-.th .na :is(.na-tally,.na-err,.na-title,.na-body,.na-bubble,.na-at,.na-rows,.na-files,.na-grid){margin:0;padding:0}
+.th .na :is(.na-tally,.na-title,.na-body,.na-bubble,.na-at,.na-rows,.na-files,.na-grid){margin:0;padding:0}
 .th .na :is(.na-grid dd,.na-rawh>h4){margin:0}
 .th .na :is(.na-rows,.na-files){list-style:none}
 .th .na .na-mono{font-family:var(--u-mono);font-size:12px;font-weight:400;letter-spacing:0}
@@ -61,17 +65,23 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-strip>.na-delta{align-items:center;padding-inline:9px;border-radius:12px;background:var(--u-control);font:var(--u-t-small)}
 .th .na-link{position:relative;gap:5px;color:inherit;text-decoration:none}
 .th .na-link>.ic{width:12px;height:12px;flex:none;color:var(--u-text-2)}
-.th .na-query{display:inline-flex;align-items:flex-start;gap:7px;min-width:0;padding-block:calc((var(--na-ctl) - 20px)/2);padding-inline:9px 12px;border-radius:14px;background:var(--u-control)}
-.th .na-query>.ic{flex:none;width:13px;height:13px;margin-top:3.5px;color:var(--u-text-2)}
-.th .na-query>bdi{min-width:0;overflow-wrap:anywhere}
+/* What was searched for is what the action was about, so it is words as every subject is, its mark in the rail: in a
+   capsule it read as one more thing the call was given, and on a phone it wrapped into one with two bulging ends. */
+.th .na-query{position:relative;padding-block:calc((var(--na-ctl) - 20px)/2)}
+.th .na-strip>:is(.na-query,.na-status:first-child)>.ic{position:absolute;inset-block-start:calc((var(--na-ctl) - 14px)/2);inset-inline-start:-25px;width:14px;height:14px}
+.th .na-query>.ic{color:var(--u-text-2)}
 .th .na-fact{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;padding-inline:10px;border-radius:14px;background:var(--u-control);font:var(--u-t-small);font-variant-numeric:tabular-nums}
 .th .na-k{flex:none;color:var(--u-text-2)}
 .th .na-v{min-width:0;overflow-wrap:anywhere}
-.th .na-status{display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-small)}
+.th .na-status{position:relative;display:inline-flex;align-items:center;gap:4px;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-status>.ic{width:13px;height:13px;color:var(--na-go)}
+.th .na-flag{white-space:nowrap}
 
-.th .na-person{display:inline-flex;align-items:center;flex-wrap:wrap;gap:0 8px;min-width:0}
-.th .na-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:var(--u-r-pill,999px);background:var(--u-control);color:var(--u-text-2);font:600 10px/1 var(--u-sans);letter-spacing:.02em}
+/* A face stands in the rail too, centred on it: the name and the address keep the words' edge however they wrap, and the
+   name stays on Raw's line with the address under it. */
+.th .na-person{position:relative;display:inline-flex;align-items:center;flex-wrap:wrap;gap:0 8px;min-width:0}
+.th .na-person>.na-subj{min-height:var(--na-ctl)}
+.th .na-face{position:absolute;inset-block-start:calc((var(--na-ctl) - 24px)/2);inset-inline-start:-30px;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--u-r-pill,999px);background:var(--u-control);color:var(--u-text-2);font:600 10px/1 var(--u-sans);letter-spacing:.02em}
 .th .na-face>.ic{width:13px;height:13px}
 .th .na-addr{color:var(--u-text-2);overflow-wrap:anywhere}
 
@@ -83,14 +93,23 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-raw[aria-pressed=true],.th .na-raw[aria-pressed=true]:is(:hover,:active,:focus-visible){background:var(--u-button);color:var(--u-on-button)}
 .th .na-more{justify-self:start;height:28px;padding-inline:12px}
 
-/* Why it failed, in words: the line over it has the mark and says Failed. */
-.th .na .na-err{padding-inline-start:28px;overflow-wrap:anywhere}
+/* Why it failed, as a row is drawn: the mark in the rail, what went wrong as its name, the rest quieter under it. The
+   mark is the drawer's one fault colour and leaves the line above as this opens (Thread.tsx `toldWhy`); no tint, no edge. */
+.th .na-err{display:grid;grid-template-columns:20px minmax(0,1fr);grid-template-areas:"g t" ". s";column-gap:8px;align-items:start}
+.th .na-err>.na-g{color:var(--u-fault)}
+.th .na-err>:is(.na-t,.na-snip){margin:0;padding:0}
+.th .na-err>.na-t{font:var(--u-t-name)}
+.th .na-err>.na-snip{display:block;margin-top:2px;text-wrap:pretty}
 
 .th .na-sec{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
 .th .na-sec>.na-more{margin-inline-start:28px}
 .th .na .na-tally{display:flex;flex-wrap:wrap;padding-inline-start:28px;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-tally>span:not(:last-child)::after{content:"·";margin-inline:6px}
 .th .na-when{flex:none;color:var(--u-text-2);font:var(--u-t-small);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* Words in their own direction, at the page's edge: a title in English on a right-to-left page still starts by its mark. */
+.th .na :is(.na-t,.na-snip),.th .al[data-na]>.alh .alt{text-align:-webkit-match-parent;text-align:match-parent}
+.th .al[data-na]>.alh .alt{unicode-bidi:plaintext}
 
 /* ── Rows: records and results ──────────────────────────────────────────────────────────────────────────────────── */
 .th .na-rows{display:grid;gap:0}
@@ -103,7 +122,7 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-g[data-hue=stop]{color:var(--na-stop)}
 .th .na-g[data-hue=done]{color:var(--na-done)}
 .th .na-n{font:var(--u-t-small);line-height:20px}
-.th .na-t{grid-area:t;min-width:0;overflow-wrap:anywhere}
+.th .na-t{grid-area:t;min-width:0;overflow-wrap:anywhere;text-wrap:pretty}
 .th .na-r>.na-when{grid-area:w;line-height:20px}
 .th .na-m{grid-area:m;display:flex;flex-wrap:wrap;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
 .th .na-m .na-mono{font-size:11.5px;line-height:16px}
@@ -133,13 +152,20 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-code>.na-more{margin:0 8px 8px}
 .th .na-pre{box-sizing:border-box;width:100%;margin:0;padding:10px 12px;color:var(--u-text);font:400 12px/18px var(--u-mono);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
 .th .na-pre[data-prompt]::before{content:"$ ";color:var(--u-text-2)}
+/* Lines of code, each kept whole: they scroll sideways inside their own ground, never the drawer or the page. */
+.th .na-pre[data-scroll-x]{overflow-x:auto;overscroll-behavior-x:contain;white-space:pre;overflow-wrap:normal;scrollbar-width:none}
+/* A command and what it printed are one console, on one ground. */
+.th .na-con{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;overflow:hidden;border-radius:10px;background:var(--u-ground)}
+.th .na-con>.na-code{border-radius:0;background:none}
+.th .na-con>.na-code+.na-code>.na-pre{padding-block-start:0}
 .th .na-diff{display:block}
 .th .na-diff .pz-d{--diffs-font-size:12px;--diffs-line-height:18px;border-radius:0}
 /* Code on the ground as all code here is; the lines it leaves out, a step up from it. */
 .th .na-diff diffs-container{--diffs-bg:var(--u-ground);--diffs-bg-separator-override:var(--u-panel)}
 .th .na-paper{padding:14px 16px}
 .th .na-paper[data-cut]{max-height:320px;overflow:hidden;mask-image:linear-gradient(#000 calc(100% - 48px),transparent)}
-.th .na .na-title{margin-block-end:6px;font:var(--u-t-name)}
+/* A letter's subject in its own letter's size: smaller than the words under it, it read as a label. */
+.th .na .na-title{margin-block-end:8px;font:var(--t-read);font-weight:600;text-wrap:pretty}
 .th .na-body{font:var(--t-read);white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* A text, on the side what is sent stands on. */
@@ -195,13 +221,16 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-grid dd{min-width:0;overflow-wrap:anywhere;line-height:20px}
 
 /* ── Raw ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+/* A label is nearer the block it names than the one before it. */
+.th .na-sec[data-kind=raw]{gap:14px}
 .th .na-rawb{display:grid;gap:4px;min-width:0}
 .th .na-rawh{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px;padding-inline-start:28px}
 .th .na-rawh>h4{color:var(--u-text-2);font:var(--u-t-small)}
 .th .na .na-at{padding-inline-start:28px;color:var(--u-text-2);font:var(--u-t-small)}
 
 /* On a wide pane what is wide keeps the words' edge; on a narrow one it has the drawer's whole width. */
-.th[data-pw~="ge600"] .na :is(.na-code,.na-paper){margin-inline-start:28px}
+.th[data-pw~="ge600"] .na :is(.na-code,.na-paper,.na-con){margin-inline-start:28px}
+.th[data-pw~="ge600"] .na .na-con>.na-code{margin-inline-start:0}
 
 /* ── Under a finger: 44px of press for each control, none of it over the next ───────────────────────────────────── */
 @media (pointer:coarse){

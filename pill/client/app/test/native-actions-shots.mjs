@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Native action drawers (thread/actionUi, architecture/native-action-ui) for the owner's visual sign-off: on the real app
-// and a real hub (demo/run.mjs), one thread whose turn (demo/nativeActions.mjs) lists pull requests, finds and changes
-// code, searches the web, reads records from integrations nothing here knows, fails once, writes to people and posts.
+// and a real hub (demo/run.mjs), one thread whose turn (demo/nativeActions.mjs) lists pull requests, finds, changes and
+// tests code, searches the web, reads records from integrations nothing here knows, fails once, writes to people and posts.
 // At Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844, finger), in Dark (ink) and Light (paper):
 // every line folded; each line opened; Raw; and, as `before`, the same lines without the native drawers.
 //
@@ -40,6 +40,7 @@ const LINES = [
   ["pr", "Checked pull requests", true],
   ["grep", "Searched for settle", false],
   ["diff", "Edited", true],
+  ["run", "Ran the settlement", false],
   ["web", "Searched the web", false],
   ["dns", "Listed Cloudflare", true],
   ["aws", "Checked the AWS", false],
@@ -93,8 +94,8 @@ async function frame(f, mode, on) {
   await sleep(500);
   // Every run of work opened, so each line is there to press.
   await app.run(`(() => { for (const b of document.querySelectorAll('.th article.ag .btw .wkh .fold[aria-expanded=false]')) b.click(); return true; })()`);
-  await app.until(`document.querySelectorAll('.th .al').length >= 11`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is drawn`));
-  if (on) await app.until(`document.querySelectorAll('.th .al[data-na]').length >= 11`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is native`));
+  await app.until(`document.querySelectorAll('.th .al').length >= 12`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is drawn`));
+  if (on) await app.until(`document.querySelectorAll('.th .al[data-na]').length >= 12`, 10_000).catch(() => manifest.notes.push(`${f.name}: not every line is native`));
   await sleep(500);
 }
 

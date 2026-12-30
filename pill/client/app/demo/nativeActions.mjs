@@ -1,7 +1,7 @@
-// One turn whose actions show the native drawers (src/thread/actionUi): a pull request list, code found and changed, the
-// web searched, records read from an integration nothing here knows (Cloudflare, AWS), one that failed, an email and a text
-// sent, a post and a job. All of it made up; the pages the search found are public ones. Told by the demo's node as a
-// harness's would tell it: each action's line, and beside it what it was given and what came back.
+// One turn whose actions show the native drawers (src/thread/actionUi): a pull request list, code found, changed and
+// tested, the web searched, records read from an integration nothing here knows (Cloudflare, AWS), one that failed, an
+// email and a text sent, a post and a job. All of it made up; the pages the search found are public ones. Told by the
+// demo's node as a harness's would tell it: each action's line, and beside it what it was given and what came back.
 //
 // PILL_DEMO_NATIVE_REPO: the repository the pull requests are listed from (`owner/name`), for a picture of a member's own.
 
@@ -130,6 +130,15 @@ crates/settlement/src/batch.rs:88:        total += settle(leg.amount);
 crates/ledger/src/fees.rs:117:    settle(notional * tier.rate)
 crates/api/src/statement.rs:63:            amount: settle(row.amount),`;
 
+const TESTS = `running 5 tests
+test tests::a_half_cent_is_rounded ... ok
+test tests::a_half_goes_to_the_even_neighbour ... ok
+test tests::an_overflow_is_an_error ... ok
+test tests::partial_fills_lose_nothing ... ok
+test tests::the_quote_asset_says_the_scale ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s`;
+
 const PAGES = [
   ["rust_decimal::RoundingStrategy", "https://docs.rs/rust_decimal/latest/rust_decimal/enum.RoundingStrategy.html", "", "The strategies for rounding a decimal, among them MidpointNearestEven, also known as banker's rounding."],
   ["Rounding", "https://en.wikipedia.org/wiki/Rounding", "", "Rounding half to even has no bias towards or away from zero, so it is the default in IEEE 754."],
@@ -212,6 +221,7 @@ export function nativeActionsWork(text, member, now = Date.now()) {
     ),
     act("grep", "Searched for settle(", "search", "search", { tool: "search", input: { kind: "search", pattern: "settle(", path: "crates/" }, output: FOUND }),
     act("edit", "Edited rounding.rs", "edit", "apply_patch", { tool: "applyPatch", input: { kind: "applyPatch", path: PATH, patch: PATCH }, output: "Done" }),
+    act("run", "Ran the settlement tests", "run", "exec", { tool: "exec", input: { kind: "exec", command: "cargo test -p settlement rounding" }, output: TESTS, exit_code: 0 }),
     said("t2", "The rounding fix is in. Checking it against how others settle, then the records the release touches."),
     act(
       "web",

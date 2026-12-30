@@ -13,6 +13,7 @@ const { present } = await load("thread/actionUi/registry");
 const U = await load("thread/actionUi/parsers/universal");
 const C = await load("thread/actionUi/parsers/coding");
 const M = await load("thread/actionUi/parsers/messaging");
+const P = await load("thread/actionUi/reason");
 
 const steps = nativeActionsWork("x", "mem_1", Date.parse("2026-12-30T12:00:00Z"));
 const read = (block) => {
@@ -95,7 +96,9 @@ test("an integration nothing here knows: its records as a table, ids and what ev
   assert.deepEqual(p.tally, ["6 records", "TTL 300"], "the zone the command asked for is not said again for every row repeating it");
   assert.deepEqual(p.chip, { target: "northwind.example", count: "6 records" });
   assert.deepEqual(read("aws").chip, { target: "staging" });
-  assert.deepEqual(read("aws").sections[0].rows.map((f) => f.k), ["User ID", "Account", "ARN"]);
+  assert.deepEqual(read("aws").sections[0].rows.map((f) => [f.k, f.mono]), [["User ID", true], ["Account", true], ["ARN", true]], "ids side by side are set alike");
+  const facts = (o) => exec("aws", ["x", "get-y"], JSON.stringify(o)).sections[0].rows.map((f) => f.mono);
+  assert.deepEqual(facts({ Name: "Staging 2 West", Plan: "Enterprise", Region: "eu-central-1" }), [false, false, false], "words and plain names are not");
 });
 
 test("a list is counted in its command's own word, and a folded line never says a person's address or an id", () => {
@@ -112,6 +115,24 @@ test("Raw says an argument of several lines as it was written", () => {
   assert.equal(raw.input, JSON.stringify({ path: "crates/settlement/src/rounding.rs" }, null, 2));
   assert.deepEqual(raw.written.map((w) => w.k), ["Patch"]);
   assert.match(raw.written[0].v, /^--- a\/crates\/settlement/);
+});
+
+test("a command that went well says nothing on its line; one that did not says its exit", () => {
+  const p = read("run");
+  assert.equal(p.chip, null);
+  assert.equal(p.status, "Exit 0", "its drawer says how it ended, which its line does not");
+  assert.deepEqual([p.sections[0].kind, p.sections[0].command], ["console", "cargo test -p settlement rounding"]);
+  assert.match(p.sections[0].output, /5 passed/);
+  assert.equal(p.raw.command, "cargo test -p settlement rounding");
+  const bad = present({ state: "done" }, { input: { kind: "exec", command: "false" }, output: "", exit_code: 2 });
+  assert.deepEqual([bad.chip, bad.facts], [{ count: "Exit 2" }, [{ v: "Exit 2" }]]);
+  assert.equal(bad.status, undefined, "said once");
+});
+
+test("a failure is what went wrong, then what more was said of it", () => {
+  assert.deepEqual(P.reasonOf("Error 10000: Authentication error. The token has no Cache Purge permission on this zone."), { what: "Error 10000: Authentication error.", more: "The token has no Cache Purge permission on this zone." });
+  assert.deepEqual(P.reasonOf("error[E0308]: mismatched types"), { what: "error[E0308]: mismatched types", more: "" });
+  assert.deepEqual(P.reasonOf("Could not reach api.example.com at v2.1 today"), { what: "Could not reach api.example.com at v2.1 today", more: "" }, "a dot inside a name or a number ends no sentence");
 });
 
 test("a failed call has no answer and no chip", () => {

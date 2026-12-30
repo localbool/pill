@@ -1063,6 +1063,8 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
       () => (isAction() && !step() && !running() ? (props.item.seq ?? null) : null),
       (seq) => void (seq !== null && ensure().catch(() => {})),
     );
+  // Opened to why it failed, the fault mark is on the reason and the line has its own again: one of them, never two.
+  const toldWhy = () => open() && !!native() && !!failReason(detail());
   const took = () => (props.item.end ?? 0) - (props.item.at ?? props.item.end ?? 0) >= 1000;
   const openNamed = (path: string) => void openActionFile(props.thread, { path }, props.messageable !== false);
   // The integration it used, drawn in place of the plug (a line that is a subagent, a computer step or a file is not one).
@@ -1076,7 +1078,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
               <i />
             </span>
           </Match>
-          <Match when={bad()}>
+          <Match when={bad() && !toldWhy()}>
             <Ic i="i-fault" class="ic flt" />
           </Match>
           <Match when={brand()}>{(def) => <IconGlyph def={def()} class="int-ic" />}</Match>

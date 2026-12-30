@@ -91,7 +91,8 @@ export interface ActionPresentation {
   facts: Fact[];
   /** What came back, counted, over its rows: `2 open`, `1 draft`. */
   tally?: string[];
-  /** How it stands, where the action's own line does not say it (Sent, Delivered, Started). */
+  /** How it stands, where the action's own line does not say it (Sent, Delivered, Started, Exit 0): the
+   * drawer leaves it out where the line does. */
   status?: string;
   sections: Section[];
   /** The call as it was made: a command to paste, or its input as JSON, and each argument of several lines (a patch, a
