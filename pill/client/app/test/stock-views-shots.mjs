@@ -122,7 +122,7 @@ async function main() {
         stage: document.querySelector(".vw-stage")?.getAttribute("data-state") ?? null }; })()`;
     // The first row of its split pane, opened as a finger would.
     // In order of preference (a row, never a group's heading): the first selector that finds one wins.
-    const OPEN_FIRST = `(() => { for (const s of ['.u-split-list [role="option"]', '.u-split-list tbody tr[data-key]', '.u-split-list [data-id]', '.u-split-list li']) { const r = document.querySelector(s); if (r) { r.click(); return true; } } return false; })()`;
+    const OPEN_FIRST = `(() => { for (const s of ['.u-split-list .u-wrow[data-key]', '.u-split-list [role="option"]', '.u-split-list tbody tr[data-key]', '.u-split-list [data-id]', '.u-split-list li']) { const r = document.querySelector(s); if (r) { r.click(); return true; } } return false; })()`;
 
     for (const device of DEVICES) {
       for (const mode of ["dark", "light"]) {

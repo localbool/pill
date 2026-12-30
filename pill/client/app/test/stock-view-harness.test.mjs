@@ -4,10 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handClock, runBundle } from "./stock-view-harness.mjs";
+import { flush } from "./sidebar-pages-dom.mjs";
+import { FakeChannel } from "./sidebar-pages-port.mjs";
 import { load } from "./ts.mjs";
 
 const { KIT3_HELPERS } = await load("sidebar-pages/lint");
 const { makeUi3 } = await load("sidebar-pages/ui");
+const { Bridge } = await load("sidebar-pages/bridge");
 const kit = makeUi3({ num: String, windowOf: () => ({}) });
 const page = (script) => `<main class="u-page"><h2>Work</h2><div id="a"></div><div id="b"></div></main><script>${script}</script>`;
 
@@ -65,9 +68,14 @@ test("what a View asked of each is kept, and driven as a person would", async ()
     `),
     {},
   );
-  assert.equal(ui.groupedLists[0].opts.groups[0].rows[0].title, "One");
-  ui.groupedLists[0].opts.onSelect("r1");
-  assert.equal(doc.body.getAttribute("data-on"), "r1");
+  const [list] = ui.groupedLists;
+  assert.equal(list.groups[0].rows[0].title, "One", "the groups it was last given");
+  assert.equal(list.selected, null);
+  list.select("r1");
+  assert.deepEqual([list.selected, doc.body.getAttribute("data-on")], ["r1", "r1"]);
+  assert.throws(() => list.select("gone"), /no row "gone" in the list "Work"/);
+  list.update({ selected: null });
+  assert.deepEqual([list.selected, list.groups.length], [null, 1], "an update that names no groups keeps them");
 
   const [tabs] = ui.tabs;
   const hidden = () => ["a", "b"].map((id) => doc.getElementById(id).hidden);
@@ -80,4 +88,56 @@ test("what a View asked of each is kept, and driven as a person would", async ()
   assert.deepEqual([tabs.active, hidden()], ["one", [false, true]]);
 
   assert.deepEqual([ui.splitButtons.length, ui.checksLedgers.length, ui.agentActivities[0].destroyed, ui.patchViewers[0].wentTo], [1, 1, true, "src/a.rs"]);
+});
+
+test("menu takes what the app takes, refuses what it refuses, and keeps what it was asked", async () => {
+  // The app's own side, given the same menus.
+  const got = [];
+  const win = {};
+  const b = new Bridge({ token: "ab".repeat(16), source: () => win, host: { menu: (...a) => (got.push(a), "b") }, onHello() {}, onReady() {}, onFault() {}, onDirty() {}, onScroll() {}, onLeave() {} });
+  const ch = new FakeChannel();
+  b.handle({ source: win, data: { pill: "ab".repeat(16), t: "hello", kit: 1 }, ports: [ch.port2] });
+  const app = async (id, given) => {
+    const before = got.length;
+    ch.port2.onmessage({ data: structuredClone({ t: "call", id, m: "menu", a: [given] }) });
+    await flush();
+    await flush();
+    const r = ch.port2.sent.find((m) => m.t === "reply" && m.id === id);
+    return r.ok ? { items: got[before][0], anchor: got[before][1] ?? null } : { code: r.error.code, message: r.error.message };
+  };
+  const one = [{ id: "b", label: "Archive" }];
+  const given = [
+    one,
+    { items: ["-", { id: "a", label: "Newest", checked: true, hint: " 3\u202e\n of  9 ", icon: "x" }, "-", "-", { id: "b", label: "Bin", checked: false, danger: true }, { id: "c", label: "No", disabled: true }, "-"], anchor: { x: 1, y: 2, w: -3, h: 4, top: 5 } },
+    [{ id: "b", label: "Archive", checked: "yes", hint: 4, danger: 1 }, { id: "c", label: "Bin", hint: "\u{1f600}".repeat(60) }],
+    { items: one, anchor: { x: 1, y: 2 } },
+    { items: one, anchor: null },
+    { items: one, at: 1 },
+    { items: [] },
+    {},
+    undefined,
+    ["-", "-"],
+    ["--"],
+    [{ id: "b" }],
+    [{ id: "b", label: "x".repeat(81) }],
+    Array.from({ length: 41 }, (_, i) => ({ id: `i${i}`, label: "One" })),
+  ];
+  const { win: page1, ui } = await runBundle(page(""), { menu: () => "b" });
+  for (const [i, g] of given.entries()) {
+    const before = ui.menus.length;
+    const mine = await page1.pill.menu(g).then((id) => (assert.equal(id, "b"), ui.menus[before]), (e) => ({ code: e.code, message: e.message }));
+    assert.deepEqual(mine, await app(i + 1, g), JSON.stringify(g));
+  }
+  // An element is what it opens under; the test's own `menu` hears both, and only what can be pressed is chosen.
+  const asked = [];
+  let pick = "c";
+  const at = await runBundle(page(`window.go = () => pill.menu({ items: [{ id: "a", label: "One" }, "-", { id: "c", label: "Two", disabled: true }], anchor: document.getElementById("a") });`), { menu: (...a) => (asked.push(a), pick) });
+  assert.equal(await at.win.go(), null, "a disabled one");
+  pick = "gone";
+  assert.equal(await at.win.go(), null, "one that is not there");
+  pick = "a";
+  assert.equal(await at.win.go(), "a");
+  assert.equal(at.ui.menus[2].anchor, at.doc.getElementById("a"));
+  assert.deepEqual(asked[2], [at.ui.menus[2].items, at.ui.menus[2].anchor]);
+  assert.equal(await (await runBundle(page(`window.go = () => pill.menu(${JSON.stringify(one)});`), {})).win.go(), null, "no `menu` of the test's: dismissed");
 });

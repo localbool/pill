@@ -329,6 +329,7 @@ function agoAt(at, now) {
  * Kit 3's helpers (`Ui3` in `src/sidebar-pages/ui.ts`) as stand-ins: options the kit refuses are refused in its words;
  * the rest is kept as `opts`, each `update` merged in, for a test to read and to call (`opts.onSelect("a")`) as a person
  * would. Nothing is drawn, but for the panels `tabs` shows and hides (`active`: the tab chosen; `pick(id)` chooses one).
+ * `groupedList` keeps the `groups` it was last given; `select(id)` presses one of their rows.
  */
 function kit3StandIns(ui, clock) {
   const handle = (kept, name, list, more = () => ({})) => (el, first) => {
@@ -339,7 +340,20 @@ function kit3StandIns(ui, clock) {
     return h;
   };
   return {
-    groupedList: handle(ui.groupedLists, "groupedList", "groups"),
+    groupedList: handle(ui.groupedLists, "groupedList", "groups", (h) => ({
+      groups: h.opts.groups,
+      selected: h.opts.selected ?? null,
+      update(next) {
+        Object.assign(h.opts, next);
+        h.groups = h.opts.groups;
+        if (next.selected !== undefined) h.selected = next.selected;
+      },
+      select(id) {
+        if (!h.groups.some((g) => g.rows?.some((r) => r.id === id))) throw new Error(`no row ${JSON.stringify(id)} in the list "${h.opts.label}"`);
+        h.selected = id;
+        h.opts.onSelect?.(id);
+      },
+    })),
     tabs: handle(ui.tabs, "tabs", "tabs", (h) => {
       const has = (id) => h.opts.tabs.some((t) => t.id === id);
       const show = (id) => {
@@ -367,6 +381,55 @@ function kit3StandIns(ui, clock) {
   };
 }
 
+/** What the app's `oneLine` (`src/sidebar-pages/bridge.ts`) makes of a hint: one line, with nothing hidden in it. */
+const oneLine = (v) => v.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "").trim().replace(/ {2,}/g, " ");
+
+/**
+ * `pill.menu` as the app takes it (`menuLines` in `src/sidebar-pages/bridge.ts`): a list, or `{ items, anchor }`, `"-"`
+ * for a rule, each item's `danger`, `disabled`, `checked` and `hint`; what the app refuses is refused in its words. Each
+ * is kept in `ui.menus` as `{ items, anchor }`, `anchor` being the element (or box) it opens under, or null. The test's
+ * own `menu(items, anchor)` says which id is chosen; one that is not there, or is disabled, cannot be: that is null.
+ */
+function menuStandIn(ui, choose) {
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const bad = (what) => {
+    throw Object.assign(new Error(`pill.menu: expected ${what}`), { code: "bad_args" });
+  };
+  const text = (v, what) => (typeof v === "string" && v.length > 0 && v.length <= 80 ? v : bad(what));
+  const lines = (given) => {
+    const out = [];
+    for (const it of given) {
+      if (it === "-") {
+        if (out.length && out[out.length - 1] !== "-") out.push("-");
+        continue;
+      }
+      if (!isObj(it)) bad("menu items as { id, label }");
+      const hint = typeof it.hint === "string" ? Array.from(oneLine(it.hint)).slice(0, 40).join("").trim() : "";
+      out.push({
+        id: text(it.id, "a menu item id"),
+        label: text(it.label, "a menu item label"),
+        ...(it.danger === true ? { danger: true } : {}),
+        ...(it.disabled === true ? { disabled: true } : {}),
+        ...(typeof it.checked === "boolean" ? { checked: it.checked } : {}),
+        ...(hint ? { hint } : {}),
+      });
+    }
+    if (out[out.length - 1] === "-") out.pop();
+    return out.length ? out : bad("a menu with an item to choose");
+  };
+  const under = (a) => (a instanceof Elem ? a : isObj(a) && [a.x, a.y, a.w, a.h].every(Number.isFinite) ? { x: a.x, y: a.y, w: Math.max(0, a.w), h: Math.max(0, a.h) } : null);
+  return async (given) => {
+    const other = isObj(given) ? Object.keys(given).find((k) => k !== "items" && k !== "anchor") : undefined;
+    if (other !== undefined) bad(`{ items } with only \`items\`, \`anchor\` (not \`${other}\`)`);
+    const list = isObj(given) ? given.items : given;
+    const items = lines(Array.isArray(list) && list.length > 0 && list.length <= 40 ? list : bad("a list of 1 to 40 menu items"));
+    const anchor = isObj(given) ? under(given.anchor) : null;
+    ui.menus.push({ items, anchor });
+    const id = (await choose?.(items, anchor)) ?? null;
+    return items.some((i) => i !== "-" && i.id === id && !i.disabled) ? id : null;
+  };
+}
+
 /**
  * Runs a stock View's `index.html` with `pill` (the test's stub) at a frame `width`. Answers its document, its window,
  * the clock, and `ui` (what the kit stand-ins were asked). The bundle's `<style>` is skipped; its one `<script>` runs.
@@ -376,7 +439,7 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
   const markup = html.replace(/<style>[\s\S]*?<\/style>/g, "").replace(/<script>[\s\S]*?<\/script>/g, "");
   parseInto(doc, doc.body, markup);
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-  const ui = { splitPanes: [], filterBars: [], diffs: [], timelines: [], groupedLists: [], tabs: [], splitButtons: [], checksLedgers: [], agentActivities: [], patchViewers: [] };
+  const ui = { splitPanes: [], filterBars: [], diffs: [], timelines: [], groupedLists: [], tabs: [], splitButtons: [], checksLedgers: [], agentActivities: [], patchViewers: [], menus: [] };
   const kit = {
     filterBar(el, o) {
       const h = { opts: o, update(n) { Object.assign(h.opts, n); }, focus() {}, destroy() {} };
@@ -405,7 +468,7 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
     document: doc,
     innerWidth: width,
     innerHeight: 900,
-    pill: { ...pill, ui: { ...kit, ...(pill.ui ?? {}) } },
+    pill: { ...pill, menu: menuStandIn(ui, pill.menu), ui: { ...kit, ...(pill.ui ?? {}) } },
     setTimeout: (fn, ms) => clock.set(fn, ms),
     clearTimeout: (id) => clock.clear(id),
     CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") },
