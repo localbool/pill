@@ -1,0 +1,36 @@
+name: library-updates-4
+on:
+  push:
+    branches: [ci-library-updates-4]
+permissions:
+  contents: read
+concurrency: { group: ci-library-updates-4, cancel-in-progress: true }
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.101.0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  BEFORE: 422078ab
+jobs:
+  git-confine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { at: [before, after] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false, fetch-depth: 10 }
+      - if: matrix.at == 'before'
+        run: |
+          for f in Cargo.lock pill/Cargo.lock pill/crates/node/Cargo.lock pill/desktop/Cargo.lock; do git show $BEFORE:$f > $f; done
+          git diff --stat
+      - run: bash pill/scripts/ci/setup-rust.sh
+      - run: bash pill/scripts/ci/apt-install.sh mold
+      - run: cd pill && bash scripts/boat-rust-tools.sh && echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      - run: sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: cd pill && cargo nextest run --locked --profile boat -p pill-git-confine --lib --no-fail-fast
