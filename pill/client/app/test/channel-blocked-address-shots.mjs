@@ -79,6 +79,8 @@ try {
         await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(m.mode)} && !!${PICK}`, 45_000);
         await app.run(`(${PICK}.click(), true)`);
         await app.until(`!!${FIELD("api_key_id")}`, 15_000);
+        // The step moves the focus to its heading two frames after it opens: words typed before that are lost.
+        await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
         await type("api_key_id", "demo-key-id");
         await type("api_secret", "demo-secret-key");
         await app.run(`(document.querySelector('.uw .uw-more-f summary, .uw .uw-more-f button').click(), true)`);
@@ -240,7 +242,7 @@ try {
     // Try again, and the address changed while that check is out.
     await app.run(`(document.querySelector('.asx .lnfault button').click(), true)`);
     await app.until(`window.__held.length === 1`, 10_000);
-    await app.run(`(document.querySelector('.asx button[aria-label="Change Sendblue\'s address"]').click(), true)`);
+    await app.run(`(document.querySelector(${J(`.asx button[aria-label="Change Sendblue's address"]`)}).click(), true)`);
     await app.until(`!!document.querySelector('[role=dialog] input')`, 10_000);
     await wait(400);
     await app.run(`((el) => (el.focus(), el.select(), true))(document.querySelector('[role=dialog] input'))`);
