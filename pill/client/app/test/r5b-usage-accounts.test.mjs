@@ -654,6 +654,18 @@ const letGo = async (app) => {
   await app.until(`window.__landed.length >= window.__out`, 20_000);
 };
 
+/** Lets the pricing reads held so far through, and waits for them to land; any asked for after is still held. */
+const landHeld = async (app) => {
+  const due = await app.run(`(() => { const held = window.__held.splice(0), due = window.__landed.length + held.length; for (const go of held) go(); return due; })()`);
+  await app.until(`window.__landed.length >= ${due}`, 20_000);
+};
+
+/** From here on, the next write of the kind armed (`arm`) waits as `__write`, to be let through or refused by `answer`; the rest go as they are. */
+const holdWrites = (app) =>
+  app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); window.__arm = null; window.__write = null; p.usageSettings = (c) => { if (!c || c.op !== window.__arm) return o(c); window.__arm = null; return new Promise((go, no) => (window.__write = { go, no })).then(() => o(c)); }; return true; })()`);
+const arm = (app, op) => app.run(`(window.__arm = ${J(op)}, true)`);
+const answer = (app, how) => app.run(`(() => { const w = window.__write; window.__write = null; w.${how}; return true; })()`);
+
 /** The page in `locale` (its `Intl` default, so its decimal separator), reloaded so the app reads it from the start. */
 const inLocale = async (app, locale) => {
   await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -897,10 +909,10 @@ test("Usage: a write still out when its editor is left never closes, reopens or 
     const [a, b] = await app.run(`__pill.the().usageSettings().then((s) => s.models.filter((m) => Array.isArray(m) && m[0] && m[1]).slice(0, 2).map((m) => ({ id: m[0], name: m[1] })))`);
     // Both have an own price, so both are among the first rows.
     const put = (m, from) => app.run(`__pill.the().usageSettings(${J({ op: "price", model: m.id, tier: 0, from, usd_in: 1.25, usd_out: 5 })}).then(() => true)`);
-    const owns = (m) => app.run(`__pill.the().usageSettings().then((s) => s.prices.filter((p) => p.model === ${J(m.id)} && (p.tier ?? 0) === 0).map((p) => p.from).sort())`);
+    const prices = (m) => app.run(`__pill.the().usageSettings().then((s) => s.prices.filter((p) => p.model === ${J(m.id)} && (p.tier ?? 0) === 0).map((p) => [p.from, p.usdOut]).sort())`);
+    const owns = async (m) => (await prices(m)).map(([from]) => from);
     await put(b, "2025-01-01");
-    // The next drop waits to be let through or refused (`__drop`), once armed; the rest go as they are.
-    await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); window.__arm = false; window.__drop = null; p.usageSettings = (c) => { if (c?.op !== 'drop_price' || !window.__arm) return o(c); window.__arm = false; return new Promise((go, no) => (window.__drop = { go, no })).then(() => o(c)); }; return true; })()`);
+    await holdWrites(app);
     await tickable(app);
     await openPage(app, "prices");
     const list = `document.querySelector('.us-page .r5p')`;
@@ -910,12 +922,19 @@ test("Usage: a write still out when its editor is left never closes, reopens or 
     const pick = (m) => app.run(`(${rowOf(m)}.querySelector('.r5p-pick').click(), true)`);
     const day = (m) => app.run(`${edOf(m)}?.querySelector('input[type=date]')?.value`);
     const held = async () => {
-      await app.until(`!!window.__drop`, 20_000);
+      await app.until(`!!window.__write`, 20_000);
       await drawn();
     };
 
-    /** What sends a write from A's open editor, as far as its drop, which waits. A's latest price starts on `on`. */
+    /** What sends a write from A's open editor, as far as the one held (`holds`), which waits. A's latest price starts on `on`. */
+    const holds = { "a price saved": "price" };
     const sends = {
+      "a price saved": async (on) => {
+        const out = `[...${edOf(a)}.querySelectorAll('.r5p-grid .r5p-f')].find((f) => f.querySelector('.kl').textContent.trim() === 'Output').querySelector('input')`;
+        assert.ok(await app.run(typeIn(out, "6.5")));
+        await app.run(`(${button(a, "Save")}.click(), true)`);
+        return on;
+      },
       "a start day moved": async (on) => {
         const to = `${on.slice(0, 8)}15`;
         assert.ok(await app.run(typeIn(`${edOf(a)}.querySelector('input[type=date]')`, to)));
@@ -946,22 +965,23 @@ test("Usage: a write still out when its editor is left never closes, reopens or 
     };
     const answers = { refused: "no(new Error(''))", saved: "go()" };
 
-    let month = 0;
+    let round = 0;
     for (const [sent, send] of Object.entries(sends))
       for (const [left, leave] of Object.entries(leaves))
-        for (const [how, answer] of Object.entries(answers)) {
+        for (const [how, said] of Object.entries(answers)) {
           const when = `${sent}, ${left}, then ${how}`;
           // Two own prices, both in force by now, the later one opened; each round's later than any left before it.
-          month++;
-          const early = `2025-${String(month).padStart(2, "0")}-01`;
-          const on = `2025-${String(month).padStart(2, "0")}-05`;
+          const month = `${2025 + Math.floor(round / 12)}-${String((round % 12) + 1).padStart(2, "0")}`;
+          round++;
+          const early = `${month}-01`;
+          const on = `${month}-05`;
           await put(a, early);
           await put(a, on);
           assert.ok((await tick(app)) > 0, "the page listens for usage ticks");
           await app.until(`(${rowOf(a)}?.querySelector('.r5p-sum').textContent ?? '').includes(${J(on)})`, 20_000);
           await pick(a);
           await app.until(`${edOf(a)}?.querySelector('input[type=date]')?.value === ${J(on)}`);
-          await app.run(`(window.__arm = true)`);
+          await arm(app, holds[sent] ?? "drop_price");
           const now = await send(on);
           await held();
           const since = await leave();
@@ -969,7 +989,7 @@ test("Usage: a write still out when its editor is left never closes, reopens or 
           await typed("4.2");
           const was = await day(since);
           if (since === a) assert.equal(was, now, `${when}: opened again on the day in force`);
-          await app.run(`(() => { const d = window.__drop; window.__drop = null; d.${answer}; return true; })()`);
+          await answer(app, said);
           // Answered in full: Save can be pressed again, or (what must not be) the editor is gone.
           await app.until(`!${edOf(since)} || !${button(since, "Save")}.disabled`, 20_000);
           await drawn();
@@ -981,7 +1001,8 @@ test("Usage: a write still out when its editor is left never closes, reopens or 
           await kept(rowOf(since), "4.25", `${when}: typed on`);
           // The write itself did what it was asked, or nothing where it was refused.
           const days = await owns(a);
-          if (how === "refused") assert.ok(days.includes(on), `${when}: its price is kept`);
+          if (sent === "a price saved") assert.deepEqual((await prices(a)).find(([from]) => from === on), [on, how === "refused" ? 5 : 6.5], `${when}: its price`);
+          else if (how === "refused") assert.ok(days.includes(on), `${when}: its price is kept`);
           else if (sent === "Reset to default") assert.deepEqual(days, [], when);
           else assert.ok(!days.includes(on), `${when}: its price is gone`);
           await app.run(`(${button(since, "Cancel")}.click(), true)`);
@@ -1073,6 +1094,207 @@ test("Usage: a model's price opened by its address keeps its field, its text and
     await kept(page, "0.0", "the pricing read landed");
     await typed("5");
     await kept(page, "0.05", "typed on after the pricing read landed");
+  } finally {
+    await app.close();
+  }
+});
+
+/** Model prices as `kimi-k3`, a used model the hub has no price for, comes and goes in its two lists. */
+const crossing = (app) => {
+  const page = `document.querySelector('.us-page')`;
+  const uzp = `${page}?.querySelector('.uzp')`;
+  const list = `${page}?.querySelector('.r5p')`;
+  const unpricedRow = `[...(${uzp}?.querySelectorAll('.r5p-row') ?? [])].find((r) => r.querySelector('.u-row-n').textContent === 'kimi-k3')`;
+  const pricedRow = `[...(${list}?.querySelectorAll('.r5p-row') ?? [])].find((r) => r.querySelector('.r5p-name .one').textContent === 'kimi-k3')`;
+  const setPrice = () => app.run(`([...${unpricedRow}.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Set a price for kimi-k3').click(), true)`);
+  const pick = () => app.run(`(${pricedRow}.querySelector('.r5p-pick').click(), true)`);
+  const press = (words) => app.run(`([...${page}.querySelectorAll('form.r5p-ed button')].find((b) => b.textContent.trim() === ${J(words)}).click(), true)`);
+  /** Where each open editor is, whether the listed row says it is open, and every problem said. */
+  const editors = () => app.run(`({ in: [...${page}.querySelectorAll('form.r5p-ed')].map((e) => (${unpricedRow}?.contains(e) ? 'unpriced' : ${pricedRow}?.contains(e) ? 'listed' : 'elsewhere')), expanded: ${pricedRow}?.querySelector('.r5p-pick').getAttribute('aria-expanded') ?? null, why: [...${page}.querySelectorAll('.why')].map((e) => e.textContent.trim()) })`);
+  const cancel = async () => {
+    await press("Cancel");
+    await app.until(`!${page}.querySelector('form.r5p-ed')`);
+  };
+  /** Another device's change: written, and the settings read again. */
+  const elsewhere = async (c) => {
+    await app.run(`__pill.the().usageSettings(${J({ model: "kimi-k3", tier: 0, ...c })}).then(() => true)`);
+    assert.ok((await tick(app)) > 0, "the page listens for usage ticks");
+  };
+  return { page, uzp, list, unpricedRow, pricedRow, setPrice, pick, press, editors, cancel, elsewhere };
+};
+
+test("Usage: a model with only a price that starts later, in both lists or one, opens one editor, in the list it was opened from", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    const { drawn } = priceTyping(app);
+    const { page, unpricedRow, pricedRow, setPrice, pick, editors, elsewhere } = crossing(app);
+    await holdPricing(app);
+    await tickable(app);
+    await openPage(app, "prices");
+    await app.until(`!!${unpricedRow} && window.__held.length > 0`, 20_000);
+    await landHeld(app);
+    // Priced from 2099 on: listed for that price, and still among the unpriced until the pricing read is in.
+    await elsewhere({ op: "price", from: "2099-01-01", usd_in: 1.5, usd_out: 6 });
+    await app.until(`!!${pricedRow} && window.__held.length > 0`, 20_000);
+    await drawn();
+    assert.ok(await app.run(`!!${unpricedRow}`), "in both lists");
+    assert.ok(await app.run(`[...${pricedRow}.querySelectorAll('.tag')].some((e) => e.textContent.trim() === 'Scheduled')`));
+
+    await setPrice();
+    await app.until(`!!${page}.querySelector('form.r5p-ed')`);
+    await drawn();
+    assert.deepEqual(await editors(), { in: ["unpriced"], expanded: "false", why: [] }, "opened by Set a price");
+    await pick();
+    await app.until(`!!${pricedRow}.querySelector('form.r5p-ed')`);
+    await drawn();
+    assert.deepEqual(await editors(), { in: ["listed"], expanded: "true", why: [] }, "opened by its row");
+    await pick();
+    await drawn();
+    assert.deepEqual(await editors(), { in: [], expanded: "false", why: [] }, "closed by its row");
+
+    // The pricing read in: the hub asks for no price of a model that has one, whenever it starts. No price is in force.
+    await landHeld(app);
+    await app.until(`!${unpricedRow}`, 20_000);
+    await pick();
+    await app.until(`!!${page}.querySelector('form.r5p-ed')`);
+    await drawn();
+    assert.deepEqual(await editors(), { in: ["listed"], expanded: "true", why: [] }, "opened by its row, in one list");
+    assert.ok(!(await app.run(`!!${unpricedRow}`)), "opening it puts it back among the unpriced");
+  } finally {
+    await app.close();
+  }
+});
+
+test("Usage: a price being typed stays, with its field, text and focus, as a write from the editor left before moves its model to the other list", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const { drawn, kept, focusOn, typed } = priceTyping(app);
+    const { page, list, unpricedRow, pricedRow, setPrice, pick, press, editors, cancel, elsewhere } = crossing(app);
+    await holdPricing(app);
+    await holdWrites(app);
+    await tickable(app);
+    // The hub's reply as from one that knows only the models in `__only`: thirteen, one more than are listed at first.
+    await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); p.usageSettings = (c) => o(c).then((s) => ({ ...s, models: s.models.filter((m) => !window.__only || window.__only.includes(m[0])) })); return o().then((s) => { window.__only = [...new Set(s.models.map((m) => m[0]))].slice(0, 13); return window.__only.length; }); })()`);
+    await openPage(app, "prices");
+    await app.until(`!!${unpricedRow} && ${list}?.querySelectorAll('.r5p-pick').length === 12 && window.__held.length > 0`, 20_000);
+    await landHeld(app);
+    await drawn();
+    const showAll = () => app.run(`${list}.querySelector('.r5p-all')?.textContent.trim() ?? null`);
+    assert.equal(await showAll(), "Show all 13");
+    const field = (label) => `[...${page}.querySelectorAll('form.r5p-ed .r5p-grid .r5p-f')].find((f) => f.querySelector('.kl').textContent.trim() === ${J(label)}).querySelector('input')`;
+    const one = async (where, when) => {
+      const now = await editors();
+      assert.deepEqual([now.in, now.why], [[where], []], when);
+    };
+
+    // Unpriced to priced: saved, cancelled and opened again while the save is out.
+    await setPrice();
+    await app.until(`!!${page}.querySelector('form.r5p-ed')`);
+    assert.ok(await app.run(typeIn(field("Input"), "1.5")));
+    assert.ok(await app.run(typeIn(field("Output"), "6")));
+    await arm(app, "price");
+    await press("Save");
+    await app.until(`!!window.__write`, 20_000);
+    await cancel();
+    await setPrice();
+    await focusOn(unpricedRow);
+    await typed("4.2");
+    await answer(app, "go()");
+    await app.until(`!!${pricedRow} && window.__held.length > 0`, 20_000);
+    await drawn();
+    await kept(unpricedRow, "4.2", "saved, the pricing read still out");
+    await one("unpriced", "saved, the pricing read still out: one editor");
+    await landHeld(app);
+    assert.ok(!(await app.run(`window.__landed.at(-1).unpricedModels.includes('kimi-k3')`)), "the read that landed asks for no price");
+    await drawn();
+    await kept(unpricedRow, "4.2", "saved, the pricing read in");
+    await one("unpriced", "saved, the pricing read in: one editor");
+    await typed("5");
+    await kept(unpricedRow, "4.25", "saved, typed on");
+    await cancel();
+    await drawn();
+    assert.ok(!(await app.run(`!!${unpricedRow}`)), "closed: no longer among the unpriced");
+    assert.match(await app.run(`${pricedRow}.querySelector('.r5p-sum').textContent`), /\$1\.5\b/, "listed on the price saved, not the one typed");
+
+    /** Priced to unpriced: its only price reset, cancelled and opened again while the drop is out. Left open, typed in. */
+    const dropped = async (when) => {
+      await pick();
+      await app.until(`!!${pricedRow}.querySelector('form.r5p-ed')`);
+      await arm(app, "drop_price");
+      await press("Reset to default");
+      await app.until(`!!window.__write`, 20_000);
+      await cancel();
+      await pick();
+      await focusOn(pricedRow);
+      await typed("4.2");
+      await answer(app, "go()");
+      await app.until(`${pricedRow}?.querySelector('.r5p-own') === null && window.__held.length > 0`, 20_000);
+      await drawn();
+      await kept(pricedRow, "4.2", `${when}: dropped, the pricing read still out`);
+      await landHeld(app);
+      await app.until(`!!${unpricedRow}`, 20_000);
+      await drawn();
+      await kept(pricedRow, "4.2", `${when}: dropped, the pricing read in`);
+      await one("listed", `${when}: dropped, one editor`);
+      await typed("5");
+      await kept(pricedRow, "4.25", `${when}: dropped, typed on`);
+    };
+    const closed = async (when) => {
+      await cancel();
+      await drawn();
+      assert.deepEqual(await app.run(`[!!${pricedRow}, !!${unpricedRow}]`), [false, true], `${when}: closed, only among the unpriced`);
+    };
+    await dropped("many models");
+    assert.equal(await showAll(), "Show all 13", "one of the thirteen is not listed: the open row is none of them");
+    // A search that names it lists it, its field the same one; one that does not leaves it out.
+    const search = (words) => app.run(typeIn(`${list}.querySelector('.r5p-q input')`, words));
+    await search("kimi");
+    await drawn();
+    assert.deepEqual(await app.run(`[${list}.querySelectorAll('.r5p-pick').length, window.__field.isConnected, window.__field.value, !!${list}.querySelector('.u-set-none')]`), [1, true, "4.25", false]);
+    await search("zzz");
+    await drawn();
+    assert.deepEqual(await app.run(`[${list}.querySelectorAll('.r5p-pick').length, !!${list}.querySelector('.u-set-none')]`), [0, true]);
+    await search("");
+    await app.until(`!!${pricedRow}?.querySelector('form.r5p-ed')`);
+    await closed("many models");
+
+    // The same where it is the only model listed: the section stays for it, and goes with it.
+    await app.run(`(window.__only = [], true)`);
+    await elsewhere({ op: "price", from: "2020-01-01", usd_in: 1.5, usd_out: 6 });
+    await app.until(`${list}?.querySelectorAll('.r5p-pick').length === 1 && !!${pricedRow} && window.__held.length > 0`, 20_000);
+    await landHeld(app);
+    await app.until(`!${unpricedRow}`, 20_000);
+    await dropped("the only model");
+    await closed("the only model");
+    assert.ok(!(await app.run(`!!${list}`)), "no model to list");
+  } finally {
+    await app.close();
+  }
+});
+
+test("Usage: a priced model's price opened by its address waits for the settings, then opens in its row on its rates", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const { inputOf, drawn } = priceTyping(app);
+    const m = await app.run(`__pill.the().usageSettings().then((s) => { const m = s.models.find((m) => /^[\\w.-]+$/.test(m[0]) && m[3]?.[0] > 0); return { id: m[0], name: m[1], rate: m[3][0] }; })`);
+    await app.run(`(() => { const p = __pill.the(), o = p.usageSettings.bind(p); window.__reads = []; p.usageSettings = (c) => new Promise((r) => (window.__reads ? window.__reads.push(r) : r())).then(() => o(c)); return true; })()`);
+    await app.run(`(location.hash = ${J(`#/settings/models/prices/${m.id}`)}, true)`);
+    const page = `document.querySelector('.us-page')`;
+    await app.until(`${page}?.querySelector('#us-t')?.textContent.trim() === 'Model prices' && window.__reads.length > 0`, 20_000);
+    await drawn();
+    assert.equal(await app.run(`${page}.querySelectorAll('form.r5p-ed').length`), 0, "nothing to edit before its price is known");
+    await app.run(`(() => { const held = window.__reads; window.__reads = null; for (const go of held) go(); return true; })()`);
+    const row = `[...(${page}?.querySelectorAll('.r5p .r5p-row') ?? [])].find((r) => r.querySelector('.r5p-name .one').textContent === ${J(m.name)})`;
+    await app.until(`!!${inputOf(row)} && document.activeElement === ${inputOf(row)}`, 20_000);
+    await drawn();
+    assert.equal(await app.run(`${inputOf(row)}.value`), String(m.rate));
+    assert.equal(await app.run(`${page}.querySelectorAll('form.r5p-ed').length`), 1);
+    assert.ok(!(await app.run(`[...${page}.querySelectorAll('.uzp .u-row-n')].some((e) => e.textContent === ${J(m.name)} || e.textContent === ${J(m.id)})`)), "a priced model among the unpriced");
   } finally {
     await app.close();
   }
