@@ -154,6 +154,9 @@ html[data-u-at="phone"] .s10e .tkf>.tkfd>dd>.cr .chip{margin-inline-start:-22px}
 /* A name with no room is cut short inside its pill, before the chevron: whole in the list the chip opens. */
 .s10e .tkf>.tkfd>dd>.cr>.chip>.hdn{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .s10e .tkf>.tkfd>dd>.cr>.chip>:is(svg,.pg){flex:none}
+/* Its hang and its clear border given back: a cut name's pill ends where the row's rule does. */
+.s10e .tkf>.tkfd>dd>.cr>.chip{max-width:calc(100% + 20px)}
+html[data-u-at="phone"] .s10e .tkf>.tkfd>dd>.cr>.chip{max-width:calc(100% + 32px)}
 /* Windows' High Contrast draws the chip's clear border in its own ink, a thick ring round it, under a mouse too: opted
    out, it stays clear, and its pill is told by an edge inside it. */
 @media (forced-colors:active){

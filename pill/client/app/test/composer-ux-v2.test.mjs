@@ -1537,18 +1537,42 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
       await holdersShut();
     }
 
-    step("held by the role of the long name: its chip keeps the name inside its pill, cut short before the chevron only where it has no room");
+    step("held by the role of the long name: its chip keeps the name inside its pill, cut short before the chevron only where it has no room, and then the pill ends where the row's rule does");
+    /**
+     * The task's chip as painted: its border is clear, so its pill ends before its box does. `own`: as wide as its words
+     * ask, by its box with no cap. `sideways`: what round it could be scrolled sideways, the page with it.
+     */
+    const CHIP = `(() => {
+      const chip = document.querySelector('.itm .chip'), [name, ic] = [chip.querySelector('.hdn'), chip.lastElementChild], [C, N, I, R] = [chip, name, ic, chip.closest('.tkfd')].map((e) => e.getBoundingClientRect());
+      const n = (x) => Math.round(x * 100) / 100, pill = C.right - parseFloat(getComputedStyle(chip).borderInlineEndWidth), sideways = [];
+      for (let e = chip.parentElement; e; e = e.parentElement) if ((e === document.documentElement || /auto|scroll/.test(getComputedStyle(e).overflowX)) && e.scrollWidth > e.clientWidth) sideways.push([e.className || e.tagName, e.scrollWidth - e.clientWidth]);
+      const seen = { pill: n(pill), rule: n(R.right), cut: name.scrollWidth > name.clientWidth, dots: getComputedStyle(name).textOverflow, clear: I.left >= N.right, inside: I.width > 0 && I.right <= pill, lines: Math.round(N.height / 20), sideways };
+      const cap = chip.style.maxWidth;
+      chip.style.maxWidth = 'none';
+      const own = Math.abs(chip.getBoundingClientRect().width - C.width) < 0.5;
+      chip.style.maxWidth = cap;
+      return { ...seen, own };
+    })()`;
+    const chipHolds = async (what, cut) => {
+      const c = await unmoved(app, CHIP);
+      assert.ok(c.pill <= c.rule + 0.5 && c.clear && c.inside && c.lines === 1 && c.dots === "ellipsis", `${what}: the chip holds its name and chevron: ${J(c)}`);
+      assert.deepEqual([c.cut, c.own, c.sideways], [cut, !cut, []], `${what}: ${J(c)}`);
+      if (cut) assert.ok(Math.abs(c.pill - c.rule) <= 0.5, `${what}: a cut name's pill ends where the row's rule does: ${J(c)}`);
+    };
+    for (const [width, height] of [[390, 844], [320, 700]]) {
+      await taskAt(width, height, "Support");
+      await chipHolds(`${width}, a short name`, false);
+    }
     made(app, "item.hold", { item: task.id, holder: { kind: "agent", role: held.at(-1) }, auto_dispatch: false });
     await app.until(`document.querySelector('.itm .chip')?.textContent.includes(${J(LONG_ROLE)})`, 10_000);
     for (const [width, height, cut] of [[390, 844, true], [320, 700, true], [834, 1194, false]]) {
       await taskAt(width, height, LONG_ROLE);
-      const c = await unmoved(app, `(() => {
-        const chip = document.querySelector('.itm .chip'), [name, ic] = [chip.querySelector('.hdn'), chip.lastElementChild], [C, N, I] = [chip, name, ic].map((e) => e.getBoundingClientRect());
-        return { l: Math.round(C.left), r: Math.round(C.right), column: Math.round(chip.closest('dd').getBoundingClientRect().right), cut: name.scrollWidth > name.clientWidth, dots: getComputedStyle(name).textOverflow, clear: I.left >= N.right, inside: I.width > 0 && I.right <= C.right - 4, lines: Math.round(N.height / 20) };
-      })()`);
-      assert.ok(c.r <= c.column && c.clear && c.inside && c.lines === 1 && c.dots === "ellipsis", `${width}: the chip holds its name and chevron: ${J(c)}`);
-      assert.equal(c.cut, cut, `${width}: ${J(c)}`);
+      await chipHolds(`${width}`, cut);
     }
+    await app.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await size(false, 960, 900);
+    await app.until(`!matchMedia('(pointer: coarse)').matches && !document.querySelector('.app.phn') && !!document.querySelector('.itm .chip')?.textContent.includes(${J(LONG_ROLE)})`, 10_000).catch(say(app, `document.querySelector('.itm')?.textContent`));
+    await chipHolds("960, a mouse, the task in a narrow pane", true);
   } finally {
     chain?.done();
     await app.close();
