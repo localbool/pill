@@ -234,7 +234,7 @@ test("Approve on the open ask: the toast and the next ask before the hub answers
   }
 });
 
-test("Approve refused by the hub: the next ask at once, then a fault toast, the ask opens again and nothing is answered", { skip }, async (t) => {
+test("Approve refused by the hub: the next ask at once, then the ask opens again and says why itself, in no toast, and nothing is answered", { skip }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ hover: true, signal: t.signal });
   try {
@@ -252,9 +252,10 @@ test("Approve refused by the hub: the next ask at once, then a fault toast, the 
     assert.equal(await held(app), 1, "moved on before the hub answered");
     const before = await app.run(`performance.now()`);
     await app.run(`window.__letGo()`);
-    await app.until(`${TOAST}?.dataset.tone === 'fault' || /fault/.test(${TOAST}?.className ?? '') || !${toastText}.startsWith('Approved')`, 15_000);
+    await app.until(`!${toastText}.startsWith('Approved')`, 15_000);
     assert.equal(await app.run(`!!${TOAST}?.querySelector('.u-toast-a[data-undo]')`), false, "the Undo for what was refused is gone");
-    await app.until(`!!${view(first)}`, 15_000);
+    await app.until(`!!${view(first)}?.querySelector('.akb .ask-err')`, 15_000);
+    assert.equal(await app.run(`!!${TOAST}`), false, "its bar says why: no toast says it again over its header");
     // P2-1: it came back under the pointer, not by the member's hand: a press right as it lands does not count.
     const key = J(`ask:${first}`);
     const guard = await app.run(`(() => { const p = __pillFocus.placed.get(${key}); if (p === undefined) return null; return { since: p === Infinity || p >= ${before}, held: !__pillFocus.pressCounts(${key}, p === Infinity ? performance.now() : p + 1), after: p !== Infinity && __pillFocus.pressCounts(${key}, p + __pillFocus.HOLD) }; })()`);

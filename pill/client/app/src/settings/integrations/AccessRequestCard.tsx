@@ -15,7 +15,7 @@
 // in a sandbox, for an integration whose owner turned "Other machines and sandboxes" off, the facts say so ("Other
 // machines: Off, Mac Studio only"), and the switch beside them turns it on with the grant, in one write (`enable_proxy`).
 
-import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Btn, Toggle, toast } from "../../kit";
@@ -31,6 +31,8 @@ import { Options } from "../../asks/Options";
 import { sameContent } from "../../asks/sameContent";
 import { AskOrigin } from "../../asks/AskOrigin";
 import { ProjectTag } from "../../asks/Provenance";
+import { keepPlace, placeOf } from "../../asks/keepPlace";
+import { provenance } from "../../asks/lead";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
 import { escapeTaken } from "../../asks/PinFrame";
@@ -54,7 +56,7 @@ import "../../design/integrations.css";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
 import { colon, factComma, nameComma } from "../commas";
-import { factGap, nameGap } from "../../i18n/join";
+import { factGap } from "../../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -212,7 +214,8 @@ function useRequest(id: () => string) {
   const place = () => placeWord(row()?.place, m.projects());
   const title = () => requestTitle(place(), name(), profile()?.name);
   const named = () => cap(str(role()?.name));
-  const who = () => named() || t("settingsInline.accessRequestCard.agent");
+  // Its role gone, Hive in a project, as the head of its page says it (`AskOrigin`); Home has none to name.
+  const who = () => named() || (thread()?.project ? "Hive" : t("settingsInline.accessRequestCard.agent"));
   // The asking thread runs elsewhere than the machine that keeps it (P2-4), whatever the owner's switch says.
   const remote = createMemo((): boolean => {
     const e = entry();
@@ -657,12 +660,8 @@ export async function answerRequests(requests: readonly AccessRequestRow[], ctx:
 /** One open request as an Inbox row: its title, the one-press answer its tick gives, who asked, when. */
 function RequestRow(props: { request: AccessRequestRow; showProject: boolean; swept: boolean; onTickDown: (e: PointerEvent) => void; onTick: (e: MouseEvent) => void }): JSX.Element {
   const q = useRequest(() => props.request.id);
-  const from = () => {
-    const title = str(q.thread()?.title).trim();
-    const where = title && t("settingsInline.accessRequestCard.in", { title });
-    // One phrase, as the head of its page says it: "Hive in Launch prep".
-    return q.named() ? `${q.named()}${where && nameGap(q.named(), where)}${where}` : title || q.who();
-  };
+  // One phrase, as the head of its page says it: "Hive in Launch prep", and a thread called what its role is, once.
+  const from = () => provenance({ role: q.named(), hive: !!q.thread()?.project, thread: str(q.thread()?.title) }) || q.who();
   // Open beside the list, its row is marked as an ask's is (NeedsYou.tsx).
   const openHere = () => {
     const s = shownScreen();
@@ -768,8 +767,26 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   const give = (d: AccessDecision) => {
     was = q.policy();
     known = q.policyKnown();
+    letPlaceGo?.();
+    sentFrom?.stop();
+    sentFrom = placeOf(rootEl, "send");
     return a.answer(d);
   };
+  // Refused, the page stays where it was read, why and its button on screen, as an ask's does.
+  let sentFrom: ReturnType<typeof placeOf> | undefined;
+  let letPlaceGo: (() => void) | undefined;
+  createEffect(
+    () => a.why(),
+    (why) => {
+      if (!why || !rootEl || !sentFrom) return;
+      sentFrom.stop();
+      letPlaceGo = keepPlace(rootEl, sentFrom);
+    },
+  );
+  onCleanup(() => {
+    sentFrom?.stop();
+    letPlaceGo?.();
+  });
   const open = () => !!q.row() && isOpen(q.row()!) && !a.given();
   const decision = () => q.row()?.decision ?? a.given();
   const group = `irq-${props.id}`;
@@ -964,7 +981,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                   </p>
                 </Show>
                 <div class="acts akb-acts">
-                  <button type="button" class="btn pri" data-hold="" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
+                  <button type="button" class="btn pri" data-hold="" data-answers="send" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
                     {answerWord(pick(), q.place())}
                   </button>
                 </div>

@@ -148,7 +148,7 @@ test("the ask's screen holds the guard by token and lets go of it however the se
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../src/asks/AskView.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(src, /\batOnce\.(add|has|delete)\(/, "no bare per-screen set: the guard is sendRow's, by token");
-  assert.equal(src.match(/const token = beginAtOnce\(id\);\s*if \(!token\) return;/g)?.length, 2, "both at-once paths take a token first");
+  assert.equal(src.match(/const token = beginAtOnce\(id\);\s*if \(!token\) return dropPlace\(\);/g)?.length, 2, "both at-once paths take a token first, and without one send nothing");
   assert.equal(src.match(/if \(!started\.sent\) return void endAtOnce\(id, token\);/g)?.length, 2, "refused before anything went: let go at once");
   assert.match(src, /\}\)\s*\.finally\(\(\) => endAtOnce\(id, token\)\);/, "let go in `.finally`, so a throw in what follows never keeps it");
   assert.equal(src.match(/settleLater\(id, token, /g)?.length, 3, "every at-once send hands its token on");

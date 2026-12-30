@@ -1342,7 +1342,6 @@ export const settingsInline = english("settingsInline", {
   "accessRequestCard.yourAnswer": "Your answer",
   "accessRequestCard.accessRequestsNotGranted": "{n} access requests not granted",
   "accessRequestCard.grantedAccessRequests": "Granted {n} access requests",
-  "accessRequestCard.in": "in {title}",
   "accessRequestCard.accessRequests": "Access requests",
   "accessRequestCard.ask": "This ask",
   "accessRequestCard.expand": "Expand",

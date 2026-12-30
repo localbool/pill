@@ -598,6 +598,8 @@ export function AskPin(props: {
     },
   );
 
+  /** The answer a button sends (`keepPlace.ts`): Compare sends none. */
+  const answersOf = (does: "approve" | "compare" | "request") => (does === "compare" ? undefined : does === "approve" ? "yes" : "no");
   const press = (e: MouseEvent, does: "approve" | "compare" | "request") => {
     if (does === "compare") {
       const p = lead()?.pin;
@@ -653,10 +655,10 @@ export function AskPin(props: {
             when={requesting() && prompts()}
             fallback={
               <>
-                <button type="button" class="btn pri" disabled={props.busy} data-req={m().primary.does === "request" ? "" : undefined} onClick={(e) => press(e, m().primary.does)}>
+                <button type="button" class="btn pri" data-answers={answersOf(m().primary.does)} disabled={props.busy} data-req={m().primary.does === "request" ? "" : undefined} onClick={(e) => press(e, m().primary.does)}>
                   {m().primary.label}
                 </button>
-                <button type="button" class="btn" disabled={props.busy} data-req={m().secondary.does === "request" ? "" : undefined} onClick={(e) => press(e, m().secondary.does)}>
+                <button type="button" class="btn" data-answers={answersOf(m().secondary.does)} disabled={props.busy} data-req={m().secondary.does === "request" ? "" : undefined} onClick={(e) => press(e, m().secondary.does)}>
                   {m().secondary.label}
                 </button>
               </>

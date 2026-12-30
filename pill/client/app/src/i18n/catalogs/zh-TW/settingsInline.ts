@@ -1340,7 +1340,6 @@ export const settingsInline: Translated<typeof en> = {
   "accessRequestCard.yourAnswer": "你的回答",
   "accessRequestCard.accessRequestsNotGranted": "{n}項存取申請未核准",
   "accessRequestCard.grantedAccessRequests": "已核准{n}項存取申請",
-  "accessRequestCard.in": "在{title}中",
   "accessRequestCard.accessRequests": "存取申請",
   "accessRequestCard.ask": "此請求",
   "accessRequestCard.expand": "展開",

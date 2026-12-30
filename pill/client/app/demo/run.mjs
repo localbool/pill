@@ -880,9 +880,11 @@ async function tell(t, roles) {
     if (t.origin?.kind !== "channel" && asked.startsWith(INTEGRATIONS_ASK)) {
       writeFileSync(join(DIR, "integration-turn.json"), JSON.stringify({ thread: t.id, at: Date.now() }));
       // A word after it names the integration asked for ("show me integrations gitlab"); GitHub otherwise. A second, one
-      // profile of it ("show me integrations github personal"); the whole integration otherwise.
-      const [named, profile] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).trim().toLowerCase().split(/\s+/);
-      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile)), hold_ms: 0 });
+      // profile of it ("show me integrations github personal"); the whole integration otherwise. What follows "because" is
+      // the reason it gives, as long as it is ("show me integrations github because the fix is ready").
+      const [names, why] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).split(/\sbecause\s([^]*)/i);
+      const [named, profile] = names.trim().toLowerCase().split(/\s+/);
+      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile, why?.trim())), hold_ms: 0 });
       return;
     }
     // A new project's Project setup discussion (`project.create`): the hub's opening, as a node says it, then its Hive
@@ -948,9 +950,9 @@ const INTEGRATIONS_ASK = "show me integrations";
 /**
  * The two integration tools, called from the thread's seat as its agent would: a suggestion for a job nothing
  * connected does (Better Stack), and a request for GitHub (or the integration `asked` names, or its `profile` alone) at
- * Standard. Asked for iMessage, the suggestion names it too, as an agent may. What each answered is kept as the hub said it.
+ * Standard, for the reason `why` gives. Asked for iMessage, the suggestion names it too, as an agent may. What each answered is kept as the hub said it.
  */
-async function integrationCalls(thread, asked = "github", profile = "") {
+async function integrationCalls(thread, asked = "github", profile = "", why = "") {
   const call = async (tool, args) => {
     try {
       return { args, output: (await ask("tool", { thread, tool, arguments: args })).content };
@@ -960,7 +962,7 @@ async function integrationCalls(thread, asked = "github", profile = "") {
   };
   const calls = {
     suggest: await call("integration_suggest", asked === "imessage" ? { task: "Text the venue the final headcount", integrations: [asked] } : { task: "Watch the checkout service's errors in Better Stack" }),
-    access: await call("integration_request_access", { integration: asked, reason: asked === "imessage" ? "Text the venue the final headcount" : "Open a pull request with the fix", tier: "standard", ...(profile ? { profile } : {}) }),
+    access: await call("integration_request_access", { integration: asked, reason: why || (asked === "imessage" ? "Text the venue the final headcount" : "Open a pull request with the fix"), tier: "standard", ...(profile ? { profile } : {}) }),
   };
   // What the hub answered, for a reader of the demo's folder (a screenshot run says it): nothing secret is in it.
   writeFileSync(join(DIR, "integration-calls.json"), JSON.stringify(calls));

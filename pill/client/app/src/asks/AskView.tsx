@@ -25,7 +25,7 @@ import { SelectionMenu } from "../thread/SelectionMenu";
 import { addCite } from "../thread/cites";
 import { toast } from "../kit/Toast";
 import type { Sink } from "../review/Review";
-import { Decided, decision, PartControls, RewriteWatch, answerEach, answerStart, answered, answeredAt, joinNotes, options, wordsTaken } from "./AskCard";
+import { Decided, decision, PartControls, Refused, RewriteWatch, answerEach, answerStart, answered, answeredAt, joinNotes, options, wordsTaken } from "./AskCard";
 import { confirms, flushEdits } from "./askEditSend";
 import { SecretPart, focusSecretIn, isSecretPart } from "./SecretPart";
 import { hasFeature } from "../features";
@@ -51,7 +51,7 @@ import { askedPage, tookAskPage } from "./askPage";
 import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
 import { categoryOf, pluginPart } from "./native";
-import { ANSWER_EARLIER, REWRITTEN, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
+import { ANSWER_EARLIER, REWRITTEN, THIS_STOPPED, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { answering, partsHeard, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
@@ -67,6 +67,9 @@ import { armSetup } from "./setupPush";
 import type { SetupPush } from "./setupPush";
 import { answerManyNow, atOnceNow, batchGoesAtOnce, beginAtOnce, endAtOnce, goesAtOnce, trackAnswer } from "./sendRow";
 import { sayFault, unsay } from "./UndoToast";
+import { cameBackAt, comesBackAt, keepPlace, placeOf } from "./keepPlace";
+import type { Place } from "./keepPlace";
+import { whoMid } from "./secretWords";
 import type { Settled } from "./sendRow";
 import { sendDraft } from "./Draft";
 import { askNotesFor, clearAskNotes } from "./askNotes";
@@ -884,7 +887,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       }),
     );
   };
-  const updater = () => cap(str(src.role()?.name)) || "Hive";
+  // Home has no Hive: an asker with no role there is the assistant, as its thread's card says it.
+  const updater = () => cap(str(src.role()?.name)) || (project() ? "Hive" : t("asks.dis.assistant"));
 
   /**
    * A part answered by its own controls (a private value, a sign-in) holds as the answer bar does: while its asker's
@@ -918,6 +922,58 @@ function AskOfRecord(props: { id: string }): JSX.Element {
    * question answered in words instead, or skipped, sends no file, so one still going there holds nothing back. */
   // Nor while a comment's file is going up: it goes with its answer, whatever answers the question.
   const uploading = () => qs().some((q) => !q.skipped && ((!q.words && q.uploading > 0) || q.noteUploading > 0));
+
+  // ---- Why an answer sent here was not taken, and the page kept where it was read (`keepPlace.ts`) ----
+  const heldWhy = (q: QState) => str(heldOf(props.id, str(q.part.id)).why);
+  /** The bar's own reason: the one question's, or the one several were refused for together, which none of them repeats. */
+  const barWhy = createMemo((): string => {
+    if (refused()) return refused();
+    const why = qs().map(heldWhy);
+    return why.length === 1 ? why[0]! : (why.find((w, i) => w && why.indexOf(w) !== i) ?? "");
+  });
+  /** The bar's reason where two questions or more were refused for it: said there once. A question refused alone, with
+   *  others still open beside it, says it too, or nothing would tell which one it was. */
+  const barSaysFor = createMemo((): string => {
+    const why = barWhy();
+    return why && qs().filter((q) => heldWhy(q) === why).length > 1 ? why : "";
+  });
+  /** Where the page is read, and the button pressed, while an answer sent here is on its way; null once it has ended. */
+  let sentFrom: ReturnType<typeof placeOf> | null = null;
+  /** No refusal of that answer is to come (nothing went, it was taken, or Undo took it back): its place is let go. */
+  const dropPlace = (of = sentFrom) => {
+    of?.stop();
+    if (sentFrom === of) sentFrom = null;
+  };
+  let letPlaceGo: (() => void) | undefined;
+  onCleanup(() => {
+    dropPlace();
+    letPlaceGo?.();
+  });
+  const stayAt = (at: Place) => {
+    letPlaceGo?.();
+    if (!gone && rootEl) letPlaceGo = keepPlace(rootEl, at);
+  };
+  // Refused with the page still here. One change that stopped the others is gone to instead (above).
+  createEffect(
+    () => (busy() ? "" : barWhy() || (qs().map(heldWhy).find(Boolean) ?? "")),
+    (why) => {
+      const from = sentFrom;
+      if (!why || !from) return;
+      dropPlace();
+      // A page the ask brings, opened meanwhile, has the screen: it is no place of the ask's to go back to.
+      if (why !== THIS_STOPPED() && !untrack(page)) stayAt(from);
+    },
+  );
+  // Brought back by a refusal, the ask is drawn where it was read, and the focus is the answer's, not the title's.
+  createEffect(
+    () => !!ask(),
+    (has) => {
+      const at = has ? cameBackAt(props.id) : null;
+      if (!at) return;
+      titleWaits = false;
+      queueMicrotask(() => stayAt(at));
+    },
+  );
   const title = () => str(ask()?.title);
 
   /** Notes each part had when its answer was sent, read before they are cleared: a review's toast counts them. */
@@ -1034,14 +1090,20 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   /**
    * An answer sent at once ends: taken, nothing more is drawn. Not taken (all of it, or a part of an ask answered part
-   * by part), what was not taken leaves the toast (`unsay`), the fault is said in its place with View, and why is said
-   * on each part (`held.ts`); the copy brings the ask back. While the screen is still where the answer moved it (the
-   * next ask, the list), the ask opens again for the member to finish; moved on since by the member, it stays there.
+   * by part), what was not taken leaves the toast (`unsay`), and why is kept on each part (`held.ts`); the copy brings
+   * the ask back. While the screen is still where the answer moved it (the next ask, the list), the ask opens again
+   * where it was read (`keepPlace.ts`), for the member to finish; moved on since by the member, it stays there. On
+   * screen, the ask says why in its own bar, so no toast says it again over its header; anywhere else, and for an ask
+   * closed meanwhile (it has no bar), the fault is said in the toast, with View.
    */
   const settleLater = (id: string, token: object, taken: Array<{ ask: string; part: string }>, settle: Promise<Settled>, said: { about: About; went: string | null | undefined }, push: SetupPush | null = null, rqSessionId: number | null = null) => {
+    const from = sentFrom;
     // However it ends, even by a throw, the ask takes a press again: only this send's own hold is let go (`endAtOnce`).
     void settle
       .then((s) => {
+        const fault = s.ok ? undefined : faultKindOf(s.why);
+        // Taken, taken back, or the ask closed meanwhile (no bar to say why in): no place to keep.
+        if (s.ok || s.undone || fault === "conflict") dropPlace(from);
         if (s.ok) return void landIn(push, rqSessionId);
         // Never counted in a Quick review as answered: refused, or taken back by Undo before it went.
         unrecordQueueAction(id);
@@ -1050,13 +1112,27 @@ function AskOfRecord(props: { id: string }): JSX.Element {
         unsay(taken, s.taken);
         // Stopped by the member's own Undo: nothing went wrong, and the Undo says how it went.
         if (s.undone) return;
-        sayFault({ text: s.why, taken: [], asks: [], reopen: null, ticks: false, tone: "fault", fault: faultKindOf(s.why) }, [said.about]);
-        if (said.went === undefined) return;
         const sc = untrack(place).screen;
-        if (sc.kind !== "needs" || (sc.ask ?? null) !== said.went) return;
+        const on = sc.kind === "needs" ? (sc.ask ?? null) : undefined;
+        const comesBack = said.went !== undefined && on === said.went;
+        const say = () => sayFault({ text: s.why, taken: [], asks: [], reopen: null, ticks: false, tone: "fault", fault }, [said.about]);
+        // Still here, its bar says why; but not under a page the ask brings, open over it.
+        if (!comesBack) return void ((fault === "conflict" || on !== id || untrack(page)) && say());
+        if (fault === "conflict") say();
         // It comes back under the pointer, not by the member's hand: a press waits a moment before it counts there.
         moved([`ask:${id}`]);
-        openAsk(id);
+        // One change that stopped the others is gone to instead (`stopped.ts`).
+        const goesTo = untrack(() => stoppedIn(id));
+        let back = false;
+        openAsk(id, {
+          taken: () => {
+            back = true;
+            if (goesTo === null && from) comesBackAt(id, from);
+          },
+        });
+        // Held where the member is (words not saved yet in a file open there): it does not come back by itself, so the
+        // toast says why.
+        if (!back && fault !== "conflict") say();
       })
       .finally(() => endAtOnce(id, token));
   };
@@ -1155,6 +1231,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   /** Brings the first question missing an answer into view, its field or options focused, and says what is missing. */
   const showMissing = (missing: Array<[string, Missing]>) => {
+    dropPlace();
     setFaults(Object.fromEntries(missing));
     const [pid, what] = missing[0]!;
     requestAnimationFrame(() => {
@@ -1182,6 +1259,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   /** The carry stopped the answer: refused (its toast says why), felt as one refused (`warning`); What changes? opened, not. */
   const stoppedCarry = (end: Exclude<CarryEnd, true>) => {
     if (end !== "prompted") hapticNotify("warning");
+    dropPlace();
     setBusy(false);
   };
   /** `verdict` "rest": a yes to every question not answered yet, sent with the others (a bundle's Approve all). */
@@ -1189,6 +1267,9 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const letGo = keepOwn();
     try {
       await submitNow(e, verdict);
+    } catch (err) {
+      dropPlace();
+      throw err;
     } finally {
       letGo();
     }
@@ -1201,6 +1282,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (waiting()) return showChanges();
     // An ask that opened by itself after an answer takes a press only once it had been in place a while.
     if (!pressCounts(`ask:${props.id}`, clickStart(e))) return;
+    letPlaceGo?.();
+    titleWaits = false;
     if (pressed === "rest") {
       if (uploading()) return;
       stageAll(
@@ -1216,6 +1299,8 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     notesSent = new Map(list.map((q) => [str(q.part.id), notesFor(q.part)]));
     // A file still on its way: nothing is sent until it is up (the bar says so, its buttons held).
     if (uploading()) return;
+    dropPlace();
+    sentFrom = placeOf(rootEl, pressed && pressed !== "rest" ? pressed : "send");
     setRefused("");
     // A note added on the ask's pages still on its way (drawn, and counted in Send notes, at once): the answer waits for
     // it, so it never goes for a note the hub refused. Taken, as it nearly always is, it was a moment's wait.
@@ -1241,7 +1326,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       if (!carry && goesAtOnce(props.id, [{ part: p, value, draftYes }])) {
         const id = props.id;
         const token = beginAtOnce(id);
-        if (!token) return;
+        if (!token) return dropPlace();
         const started = answerStart(id, pid, value);
         // Refused here before anything went: said on the part.
         if (!started.sent) return void endAtOnce(id, token);
@@ -1259,6 +1344,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       else ok = !(await answered(props.id, pid, verdict === "always" ? { kind: "always", limits: {} } : { kind: verdict }));
       setBusy(false);
       if (ok) {
+        dropPlace();
         after([{ ask: props.id, part: pid }], verdict !== "no", { [pid]: { kind: verdict === "always" ? "yes" : verdict } }, false, rqSessionId, push);
         void landIn(push, rqSessionId);
       }
@@ -1272,7 +1358,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (missing.length) return showMissing(asRead(missing, ([pid]) => pid));
     setFaults({});
     const sending = list.filter((q) => q.value && !q.skipped);
-    if (!sending.length) return;
+    if (!sending.length) return dropPlace();
     const push = armSetup(
       ask(),
       sending.map((q) => ({ part: str(q.part.id), value: q.value as { kind?: unknown } })),
@@ -1286,7 +1372,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (!carry && (!several || batchGoesAtOnce(props.id)) && goesAtOnce(props.id, sending.map((q) => ({ part: q.part, value: q.value as Record<string, unknown>, draftYes: isDraftYes(q) })))) {
       const id = props.id;
       const token = beginAtOnce(id);
-      if (!token) return;
+      if (!token) return dropPlace();
       const values = Object.fromEntries(sending.map((q) => [str(q.part.id), q.value as Row]));
       if (!several) {
         const q = sending[0]!;
@@ -1315,6 +1401,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       const why = await answered(props.id, str(q.part.id), q.value as Record<string, unknown>);
       setBusy(false);
       if (!why) {
+        dropPlace();
         after([{ ask: props.id, part: str(q.part.id) }], q.value!.kind === "yes", { [str(q.part.id)]: q.value as Row }, false, rqSessionId, push);
         void landIn(push, rqSessionId);
       }
@@ -1407,6 +1494,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       taken.push({ ask: props.id, part: str(q.part.id) });
     }
     setBusy(false);
+    dropPlace();
     after(
       taken,
       rest.every((q) => q.value?.kind === "yes"),
@@ -2111,6 +2199,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 ensureActive={(value) => ensureActive(str(p().id), value)}
                 disabled={busy()}
                 notes={notesFor(p())}
+                barSays={barSaysFor()}
                 label={bundled.labelOf(p())?.text}
                 placing={placing(p())}
                 under={under(p())}
@@ -2277,11 +2366,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 </Show>
                 <Show when={answerable() && !page() && script() && qs().length === 1}>
                   <div class="akb akv-scb" role="group" aria-label={t("asks.yourAnswer")}>
-                    <Show when={scriptWhy()}>
-                      <p class="akq-er" role="alert">
-                        {scriptWhy()}
-                      </p>
-                    </Show>
+                    <Refused why={scriptWhy()} />
                     <div class="akb-row" data-fold={scriptFold.folded() ? "" : undefined}>
                       <CommentField ask={props.id} part={scriptPid()} label={t("asks.view.addComment")} class="akb-f" id={`akb-${props.id}-sf`} fold={scriptFold} />
                       <div class="acts akb-acts">
@@ -2290,17 +2375,18 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                           type="button"
                           class="btn pri"
                           data-hold=""
+                          data-answers="yes"
                           disabled={busy() || dictating()}
                           onClick={(e) => void submit(e, "yes")}
                         >
                           {t("asks.approveOn")}
                         </button>
-                        <button type="button" class="btn" data-hold="" disabled={busy() || dictating()} onClick={(e) => void submit(e, "no")}>
+                        <button type="button" class="btn" data-hold="" data-answers="no" disabled={busy() || dictating()} onClick={(e) => void submit(e, "no")}>
                           {t("asks.w.decline")}
                         </button>
                       </div>
                     </div>
-                    <p class="q akv-scx">{t("asks.routineHow", { who: updater() })}</p>
+                    <p class="q akv-scx">{t("asks.routineHow", { who: whoMid(updater()) })}</p>
                   </div>
                 </Show>
                 <Show when={answerable() && !page() && qs().length > 0 && !(script() && qs().length === 1) && !(pinned() && pinVerdict())}>
@@ -2311,7 +2397,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     busy={busy()}
                     uploading={uploading()}
                     dictating={dictating()}
-                    why={refused() || (qs().length === 1 ? str(heldOf(props.id, str(qs()[0]!.part.id)).why) : "")}
+                    why={barWhy()}
                     always={qs().length === 1 && canAlways(a(), qs()[0]!.part)}
                     onSend={(e, v) => void submit(e, v)}
                     onJump={jump}

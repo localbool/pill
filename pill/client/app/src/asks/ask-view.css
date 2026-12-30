@@ -237,7 +237,6 @@
 /* Copy places its own `Copied` (`.u-sr`) on the button (test/asks-sr-in-card.test.mjs). */
 .bd :is(.akv-prog,.rbk-prog) .u-copy{position:relative}
 .bd .akv-scx{margin:0;color:var(--u-text-2);font:var(--u-t-ui)}
-.bd .akv-scb>.akq-er{margin:0}
 
 /* ---- A deliverable in the Inbox (DELIVERABLES_UNIFIED_SPEC 11.4, 11.5): an ask's pin, Notice Focus, a notice's card ---- */
 /* The pin's block (`.akpin`): never `.akp`, the ask's project chip (`asks-focus.css`), whose inline row would put the

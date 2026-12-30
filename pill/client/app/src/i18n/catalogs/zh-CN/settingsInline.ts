@@ -1340,7 +1340,6 @@ export const settingsInline: Translated<typeof en> = {
   "accessRequestCard.yourAnswer": "你的回答",
   "accessRequestCard.accessRequestsNotGranted": "{n}项访问申请未批准",
   "accessRequestCard.grantedAccessRequests": "已批准{n}项访问申请",
-  "accessRequestCard.in": "在{title}中",
   "accessRequestCard.accessRequests": "访问申请",
   "accessRequestCard.ask": "此请求",
   "accessRequestCard.expand": "展开",
