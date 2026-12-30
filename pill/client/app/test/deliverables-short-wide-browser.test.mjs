@@ -41,7 +41,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HUB } from "./deliverables-seed.mjs";
-import { DEVICES, FAILED, FAILED_WORDS, FILM, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
+import { DEVICES, FAILED, FAILED_WORDS, FILM, MAIN, QUERY, openShowcase } from "./deliverables-short-wide-probe.mjs";
 
 const J = JSON.stringify;
 const skip = !(existsSync(HUB) && process.env.CHROME) && "needs target/release/pill-hub and CHROME";
@@ -197,8 +197,9 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
       assert.deepEqual(size, { look: "none", edge: "0px", clear: "rgba(0, 0, 0, 0)", clip: "padding-box", ground: "rgba(0, 0, 0, 0)" });
     });
 
+    const on844 = { ...DEVICES.side, name: "844×390", width: 844, height: 390 };
     await t.test("a PDF's chosen tool stays in sight beside its own settings", async () => {
-      for (const d of [DEVICES.side, DEVICES.low]) {
+      for (const d of [DEVICES.side, on844, DEVICES.low]) {
         await s.device(d);
         await s.open("pdf");
         await s.editPdf();
@@ -211,6 +212,35 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
           await s.drawn();
           const m = await s.app.run(`(() => { const row = document.querySelector(".dlv-bar .pdfe-groups"), r = row.getBoundingClientRect(), b = row.querySelector('[aria-label="Tools"] [aria-pressed="true"]')?.getBoundingClientRect(); return b && { on: row.querySelector('[aria-label="Tools"] [aria-pressed="true"]').getAttribute("aria-label"), l: b.left - r.left, r: r.right - b.right, w: r.width }; })()`);
           assert.ok(m && m.l >= -0.6 && m.r >= -0.6, `${d.name}: ${name} chosen, and in sight (${J(m)})`);
+        }
+      }
+      await s.device(DEVICES.side);
+    });
+
+    await t.test("a PDF's chosen tool stays in sight as the surface changes size under it, and a person's own scroll is left alone", async () => {
+      const row = `document.querySelector(".dlv-bar .pdfe-groups")`;
+      const read = () => s.app.run(`(() => { const row = ${row}, on = row?.querySelector('[data-cluster="tools"] [aria-pressed="true"]'); if (!on) return null; const r = row.getBoundingClientRect(), b = on.getBoundingClientRect(); return { on: on.getAttribute("aria-label"), l: b.left - r.left, r: r.right - b.right, w: r.width, at: row.scrollLeft, run: row.scrollWidth - row.clientWidth }; })()`);
+      const settled = async () => { await new Promise((r) => setTimeout(r, 400)); await s.drawn(); };
+      const tool = (name) => `[...document.querySelectorAll(".pdfe-groups .pdfe-tool")].find((b) => b.getAttribute("aria-label") === ${J(name)} && !b.disabled)`;
+      for (const [from, to] of [[DEVICES.phone, on844], [DEVICES.side, DEVICES.low]]) {
+        for (const name of ["Draw", "Text box"]) {
+          const at = `${name}, ${from.name} to ${to.name}`;
+          await s.device(from);
+          await s.open("pdf");
+          await s.press(`document.querySelector(${J(`${MAIN} .pdfe-toggle`)})`);
+          await s.app.until(`!!(${tool(name)})`, 40_000);
+          await s.app.run(`(${tool(name)}.click(), true)`);
+          await settled();
+          await s.turn(to);
+          await s.app.until(`!!${row}`, 20_000);
+          await settled();
+          const m = await read();
+          assert.ok(m && m.on === name && m.l >= -0.6 && m.r >= -0.6, `${at}: chosen, and in sight (${J(m)})`);
+          // Pulled along to its far end by hand: it stays there.
+          await s.app.run(`(${row}.scrollLeft = 9999, true)`);
+          await settled();
+          const far = await read();
+          assert.ok(far.run > 40 && Math.abs(far.at - far.run) <= 1, `${at}: left where it was pulled (${J(far)})`);
         }
       }
       await s.device(DEVICES.side);

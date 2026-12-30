@@ -36,11 +36,11 @@ function selectionHint(o: PdfLiveOp): string {
  * the surface's strips' own (ChromeTools.tsx `watchScrollEnds`): either direction of writing, and its size, its tools
  * and a tool changing width in place all move the end.
  */
-function ScrollRow(props: { class: string; role?: "group"; "aria-label"?: string; title?: string; children: JSX.Element }) {
+function ScrollRow(props: { class: string; role?: "group"; "aria-label"?: string; title?: string; ref?: (el: HTMLDivElement) => void; children: JSX.Element }) {
   let el: HTMLDivElement | undefined;
   onSettled(() => (el ? watchScrollEnds(el) : undefined));
   return (
-    <div class={props.class} role={props.role} aria-label={props["aria-label"]} title={props.title} ref={(e) => (el = e)}>
+    <div class={props.class} role={props.role} aria-label={props["aria-label"]} title={props.title} ref={(e) => { el = e; props.ref?.(e); }}>
       {props.children}
     </div>
   );
@@ -217,28 +217,50 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
   const st = () => c.style();
   /** A phone's surface: its tools fill the bottom bar (`host.keptFirst`), and the editor's bars go there too. */
   const phone = () => !!host?.keptFirst?.();
-  let barEl: HTMLDivElement | undefined;
+  let toolsRow: HTMLDivElement | undefined;
   /**
    * In the surface's one bar (a phone on its side) the chosen tool's row opens beside the tools and takes up to half
    * their line: the tool just chosen is brought back into view, clear of the fades, never its settings beside a tool
    * that slid out of sight. Anywhere else the two rows are stacked, and choosing a tool moves nothing.
    */
+  const reveal = () => {
+    const row = toolsRow?.closest(".dlv-bar-slot") ? toolsRow : null;
+    const tool = row?.querySelector<HTMLElement>('[data-cluster="tools"] [aria-pressed="true"]');
+    if (!row || !tool) return;
+    const r = row.getBoundingClientRect(), t = tool.getBoundingClientRect();
+    const clear = Math.max(0, Math.min(40, (r.width - t.width) / 2));
+    if (t.right + clear > r.right) row.scrollLeft += t.right + clear - r.right;
+    else if (t.left - clear < r.left) row.scrollLeft -= r.left + clear - t.left;
+  };
   createEffect(
     () => [c.active(), c.group(), showSub()] as const,
     ([on]) => {
       if (!on) return;
-      const frame = requestAnimationFrame(() => {
-        const row = barEl?.closest(".dlv-bar-slot") ? barEl.querySelector<HTMLElement>(".pdfe-groups") : null;
-        const tool = row?.querySelector<HTMLElement>('[data-cluster="tools"] [aria-pressed="true"]');
-        if (!row || !tool) return;
-        const r = row.getBoundingClientRect(), t = tool.getBoundingClientRect();
-        const clear = Math.max(0, Math.min(40, (r.width - t.width) / 2));
-        if (t.right + clear > r.right) row.scrollLeft += t.right + clear - r.right;
-        else if (t.left - clear < r.left) row.scrollLeft -= r.left + clear - t.left;
-      });
+      const frame = requestAnimationFrame(reveal);
       return () => cancelAnimationFrame(frame);
     },
   );
+  /**
+   * And whenever the tools' line changes width under a tool already chosen: the bar first laid out, the phone turned
+   * on its side, the window resized, its settings growing. A person's own scroll changes no width, so it is left alone.
+   */
+  let lineWidth = -1;
+  const line = typeof ResizeObserver === "function"
+    ? new ResizeObserver(([e]) => {
+        const width = e!.contentRect.width;
+        if (width === lineWidth) return;
+        lineWidth = width;
+        reveal();
+      })
+    : null;
+  onSettled(() => () => line?.disconnect());
+  /** The row is drawn anew as the bar moves between the phone's foot and the surface's bar: the one there now is watched. */
+  const watchLine = (el: HTMLDivElement) => {
+    toolsRow = el;
+    lineWidth = -1;
+    line?.disconnect();
+    line?.observe(el);
+  };
   /** The gestures of the tool or the chosen mark, said in the sub-bar's tip. */
   const hint = () => (sel() ? selectionHint(sel()!.op) : ["mark", "sign", "redact"].includes(c.group()) ? TOOL_WORDS[c.tool()].hint : undefined);
   return (
@@ -247,8 +269,8 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
         {/* A phone: the editor's bars dock at the foot, over the keys and the Steer bar (Iter 1.5 P2-4). */}
         <StripHome foot={phone()}>
         {/* Its drags (a row pulled along) are the editor's, never the phone's swipe back, at the foot too (shell/swipeBack.ts). */}
-        <div class="pdfe-bar" role="toolbar" aria-label={t("deliverables.pdf.pdfEditingTools")} data-busy={c.busy() ? "" : undefined} data-no-swipe-back="" ref={(el) => (barEl = el)}>
-          <ScrollRow class="pdfe-groups">
+        <div class="pdfe-bar" role="toolbar" aria-label={t("deliverables.pdf.pdfEditingTools")} data-busy={c.busy() ? "" : undefined} data-no-swipe-back="">
+          <ScrollRow class="pdfe-groups" ref={watchLine}>
             {/* Under a narrow bar, and at a phone's foot, Undo and Redo lead this bar: never a row of the surface's stacked
                 over it. */}
             <Show when={host?.toolsInRow?.() || phone()}>
