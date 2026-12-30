@@ -25,14 +25,18 @@ const PARTS = readFileSync(resolve(HERE, "fixtures/stock-kit3/parts.js"), "utf8"
 const OPEN = '<script type="application/json" id="pill-customize">';
 const CLOSE = "</script>";
 /** A block's tag however it is written, so one written wrong is found and refused, never passed over. */
-const ANY_TAG = /<script\b[^>]*\bpill-customize\b[^>]*>/gi;
+const ANY_TAG = /<script\b[^>]*\bpill-?custom[^>]*>/gi;
 const ID = /^[a-z][a-z0-9_]{0,31}$/;
 const MOST = { bytes: 16 * 1024, controls: 12, label: 40, options: 24 };
 const PLACES = ["show", "layout", "badge"];
+/** The keys a block and a control may say, and no other: `values` is Pill's to write, never a package's to ship. */
+const BLOCK_KEYS = ["v", "live", "controls"];
+const CONTROL_KEYS = ["id", "at", "type", "label", "options", "from", "order", "default", "was", "unit", "min", "max"];
 
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 const unique = (list) => new Set(list).size === list.length;
+const othersIn = (o, keys) => Object.keys(o).filter((k) => !keys.includes(k));
 
 /* ---- the checks: each answers what is wrong, in words, or nothing ---- */
 
@@ -60,10 +64,13 @@ function controlProblems(c) {
   if (!isObj(c)) return ["a control is an object"];
   const out = [];
   if (typeof c.id !== "string" || !ID.test(c.id)) out.push(`id ${JSON.stringify(c.id)} is not ${ID.source}`);
+  for (const k of othersIn(c, CONTROL_KEYS)) out.push(`${k} is no key of a control`);
   if (!PLACES.includes(c.at)) out.push(`at is one of ${PLACES.join(", ")}`);
   if (!isText(c.label) || c.label.length > MOST.label) out.push(`label is 1 to ${MOST.label} characters`);
   if (c.was !== undefined && !(Array.isArray(c.was) && c.was.every((w) => typeof w === "string" && ID.test(w)))) out.push("was is a list of earlier ids");
   for (const k of ["min", "max"]) if (c[k] !== undefined && !Number.isFinite(c[k])) out.push(`${k} is a number`);
+  if (c.order !== undefined && typeof c.order !== "boolean") out.push("order is true or false");
+  if (c.unit !== undefined && !isText(c.unit)) out.push("unit is text");
   const options = c.options === undefined ? null : optionsProblem(c.options);
   if (options) out.push(options);
   const from = c.from === undefined ? null : fromProblem(c.from);
@@ -94,7 +101,9 @@ function blockOf(html) {
   if (Buffer.byteLength(text) > MOST.bytes) problems.push(`the block is over ${MOST.bytes} bytes`);
   let json = null;
   try {
-    json = JSON.parse(text);
+    const said = JSON.parse(text);
+    if (isObj(said)) json = said;
+    else problems.push("the block is an object");
   } catch (e) {
     problems.push(`the block is not JSON: ${e.message}`);
   }
@@ -104,13 +113,34 @@ function blockOf(html) {
 /** The bundle's own script, its comments and strings dropped: a setting only named there is not read. */
 const codeOf = (html) => lex(/<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "").code;
 
-/** Whether a script reads a setting: `skPrefs.now.<id>`, or `<name>.<id>` of a name given `skPrefs.now` or `follow`'s. */
-function reads(code, id) {
-  const names = ["skPrefs\\s*\\.\\s*now"];
-  for (const m of code.matchAll(/([\w$]+)\s*=\s*skPrefs\s*\.\s*now\b(?!\s*[.[])/g)) names.push(m[1]);
-  for (const m of code.matchAll(/skPrefs\s*\.\s*follow\s*\(\s*(?:function\b\s*[\w$]*\s*\(\s*([\w$]+)|\(?\s*([\w$]+)\s*\)?\s*=>)/g)) names.push(m[1] ?? m[2]);
+/** `code` without what `skPrefs.follow(…)` is given: that runs on a change alone, never as the View opens. */
+function withoutFollow(code) {
+  let out = "";
+  let from = 0;
+  for (const m of code.matchAll(/skPrefs\s*\.\s*follow\s*\(/g)) {
+    if (m.index < from) continue;
+    out += code.slice(from, m.index);
+    from = m.index + m[0].length;
+    for (let deep = 1; deep && from < code.length; from++) deep += code[from] === "(" ? 1 : code[from] === ")" ? -1 : 0;
+  }
+  return out + code.slice(from);
+}
+
+/**
+ * Whether a script reads a setting other than on a change: `skPrefs.now.<id>`, or `<name>.<id>` of a name given
+ * `skPrefs.now` (`var p = skPrefs.now`), or of the first parameter of a function called with it (`apply(skPrefs.now)`).
+ * One read in `follow` alone is not: the View would open on its default whatever the member chose.
+ */
+function reads(script, id) {
+  const code = withoutFollow(script);
+  const esc = (name) => name.replaceAll("$", "\\$");
+  const names = [...code.matchAll(/([\w$]+)\s*=\s*skPrefs\s*\.\s*now\b(?!\s*[.[(])/g)].map((m) => m[1]);
+  for (const [, fn] of code.matchAll(/(?<![\w$.])([\w$]+)\s*\(\s*skPrefs\s*\.\s*now\s*[,)]/g)) {
+    const own = new RegExp(`(?<![\\w$.])(?:function\\s+${esc(fn)}\\s*\\(\\s*([\\w$]+)|${esc(fn)}\\s*=\\s*(?:function\\b\\s*[\\w$]*\\s*\\(\\s*([\\w$]+)|\\(?\\s*([\\w$]+)\\s*(?:,[^()]*)?\\)?\\s*=>))`, "g");
+    for (const m of code.matchAll(own)) names.push(m[1] ?? m[2] ?? m[3]);
+  }
   // Never a call: `rows.sort(` reads no setting called `sort`.
-  return names.some((n) => new RegExp(`(?<![\\w$.])${n.replaceAll("$", "\\$")}\\s*\\.\\s*${id}(?![\\w$])(?!\\s*\\()`).test(code));
+  return ["skPrefs\\s*\\.\\s*now", ...names.map(esc)].some((n) => new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*${id}(?![\\w$])(?!\\s*\\()`).test(code));
 }
 
 /** What is wrong with a View's settings; `version`: its `template_version`, `shipped`: its `customize.ids.json`, if any. */
@@ -119,7 +149,9 @@ function customizeProblems(html, { version = "1.0.0", shipped } = {}) {
   const out = [...(block?.problems ?? [])];
   const controls = block?.json?.controls;
   if (block?.json) {
+    for (const k of othersIn(block.json, BLOCK_KEYS)) out.push(`${k} is no key of the block`);
     if (block.json.v !== 1) out.push("v is 1");
+    if (block.json.live !== undefined && typeof block.json.live !== "boolean") out.push("live is true or false");
     if (!Array.isArray(controls)) out.push("controls is a list");
     else {
       if (controls.length > MOST.controls) out.push(`${controls.length} controls, over ${MOST.controls}`);
@@ -131,7 +163,7 @@ function customizeProblems(html, { version = "1.0.0", shipped } = {}) {
   const was = active.flatMap((c) => (Array.isArray(c.was) ? c.was : []));
   if (!unique([...ids, ...was])) out.push("two controls share an id");
   const code = codeOf(html);
-  for (const id of new Set(ids)) if (!reads(code, id)) out.push(`${id}: the View never reads it (skPrefs.now.${id})`);
+  for (const id of new Set(ids)) if (!reads(code, id)) out.push(`${id}: the View never reads it as it opens (skPrefs.now.${id})`);
   if (block?.json?.live === true && !/skPrefs\s*\.\s*follow\s*\(/.test(code)) out.push("live, but the View never calls skPrefs.follow");
 
   if (Number(version.split(".")[0]) >= 2) {
@@ -295,15 +327,22 @@ const BAD = [
   ["13 controls", view(many(13)), /13 controls, over 12/],
   ["another version", view([START], { block: blockText([START], { v: 2 }) }), /^v is 1$/],
   ["controls that are not a list", view([], { block: blockText({}) }), /controls is a list/],
+  ["a saved value shipped in the block", view([START], { block: blockText([START], { values: { start: "proof" } }) }), /^values is no key of the block$/],
+  ["a control's key that is not one", changed({ help: "Which tab" }), /start: help is no key of a control/],
+  ["an order that is text", changed({ order: "yes" }), /start: order is true or false/],
+  ["a unit that is a number", changed({ unit: 7 }), /start: unit is text/],
+  ["live as text", view([START], { block: blockText([START], { live: "true" }) }), /^live is true or false$/],
+  ["a block that is null", view([], { block: `${OPEN}null${CLOSE}` }), /^the block is an object$/],
   ["a `<` in the block", changed({ label: "Under <5 days" }), /no `<` inside/],
-  ["a block over 16 KiB", view([START], { block: blockText([START], { pad: "é".repeat(8 * 1024) }) }), /over 16384 bytes/],
+  ["a block over 16 KiB", changed({ options: [["all", "é".repeat(8 * 1024)]] }), /over 16384 bytes/],
   ["a block that is not JSON", view([], { block: `${OPEN}{"v":1,}${CLOSE}` }), /the block is not JSON/],
   ["a block after the markup", `<p>Work</p>${view([START])}`, /first thing in the file/],
   ["two blocks", blockText([START]) + view([START]), /one block, not more/],
   ["a tag written another way", view([START]).replace(OPEN, '<script id="pill-customize" type="application/json">'), /its tag is exactly/],
-  ["a setting never read", view([START], { script: "" }), /start: the View never reads it/],
-  ["one only named in a comment and a string", view([START], { script: '/* skPrefs.now.start */ use("skPrefs.now.start");' }), /start: the View never reads it/],
-  ["a list sorted, its `sort` never read", view([{ ...START, id: "sort" }], { script: "var p = skPrefs.now; [2, 1].sort(); use([p].sort());" }), /sort: the View never reads it/],
+  ["a tag whose id is spelt another way", view([START]).replace(OPEN, OPEN.replace("customize", "customise")), /its tag is exactly/],
+  ["a setting never read", view([START], { script: "" }), /start: the View never reads it as it opens/],
+  ["one only named in a comment and a string", view([START], { script: '/* skPrefs.now.start */ use("skPrefs.now.start");' }), /start: the View never reads it as it opens/],
+  ["a list sorted, its `sort` never read", view([{ ...START, id: "sort" }], { script: "var p = skPrefs.now; [2, 1].sort(); use([p].sort());" }), /sort: the View never reads it as it opens/],
   ["live, and no one listens", view([START], { block: blockText([START], { live: true }) }), /never calls skPrefs\.follow/],
 ];
 for (const [what, html, why] of BAD)
@@ -318,9 +357,33 @@ test("the most a View may have still holds: 12 controls, 24 options, a label of 
   assert.deepEqual(customizeProblems(changed({ label: "x".repeat(40), options: Array.from({ length: 24 }, (_, i) => [i ? `o${i}` : "all", "One"]) })), []);
 });
 
-test("a setting counts as read through a name given to skPrefs.now, or in what follow is given", () => {
-  for (const script of ["var p = skPrefs.now; use(p.start);", "skPrefs.follow(function (p) { use(p.start); });", "skPrefs.follow((p) => use(p.start));", "skPrefs.follow(p => use(p.start));"])
+const TAB = "var tab; var paint = function () { use(tab); };";
+test("a setting counts as read by its own name, through one given skPrefs.now, or in a function called with it", () => {
+  for (const script of [
+    "var p = skPrefs.now; use(p.start);",
+    `${TAB} tab = skPrefs.now.start; paint(); skPrefs.follow(function (p) { tab = p.start; paint(); });`,
+    `${TAB} function apply(p) { tab = p.start; } apply(skPrefs.now); skPrefs.follow(function (p) { apply(p); paint(); });`,
+    `${TAB} var apply = function (p) { tab = p.start; paint(); }; apply(skPrefs.now); skPrefs.follow(apply);`,
+    `${TAB} const apply = (p) => { tab = p.start; paint(); }; skPrefs.follow(apply); apply(skPrefs.now);`,
+    `${TAB} const apply = p => { tab = p.start; }; apply(skPrefs.now);`,
+  ])
     assert.deepEqual(customizeProblems(view([START], { script })), [], script);
+});
+
+test("a setting read on a change alone is refused: the View opens on its default, whatever the member chose", async () => {
+  for (const script of [
+    "skPrefs.follow(function (p) { use(p.start); });",
+    "skPrefs.follow((p) => use(p.start));",
+    "skPrefs.follow(p => use(p.start));",
+    "skPrefs.follow(function () { use(skPrefs.now.start); });",
+    "var apply = function (p) { use(p.start); }; skPrefs.follow(apply);",
+    "var apply = function (p) { use(p.start); }; skPrefs.follow(function () { apply(skPrefs.now); });",
+  ]) {
+    const html = view([START], { script });
+    assert.deepEqual(customizeProblems(html), ["start: the View never reads it as it opens (skPrefs.now.start)"], script);
+    const { doc } = await runBundle(withValues(html, { start: "proof" }), quietPill());
+    assert.equal(doc.getElementById("v").textContent, "", script);
+  }
 });
 
 test("from 2.0.0 an id once shipped stays: as a control, or in the was of the one it became", () => {
