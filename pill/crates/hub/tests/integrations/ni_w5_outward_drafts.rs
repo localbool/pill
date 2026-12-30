@@ -986,6 +986,61 @@ async fn a_send_the_hub_stopped_in_is_said_not_confirmed_as_it_starts_again() {
     .expect("sent");
 }
 
+/// A row that cannot be read keeps no other send the hub stopped in from being
+/// settled as it starts again: not an action settled before, one open still, an
+/// ask of the same thread, nor the ask of another send, which alone is left as
+/// it was, as whether its yes was spent is not known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_that_cannot_be_read_keeps_no_interrupted_send_from_being_settled() {
+    for (n, unread) in ["a settled action", "an open action", "an ask", "another send's ask"].into_iter().enumerate() {
+        let h = start_hub(&format!("ni-w5-interrupted-unread-{n}")).await;
+        let times = json!([{ "label": "Start", "value": "2027-01-08 10:00" }, { "label": "End", "value": "2027-01-08 10:30" }, { "label": "Time zone", "value": "Europe/Tallinn" }]);
+        let (settled, asked, lost) = (h.raise(email(json!({ "subject": "Sent" }))).await, h.raise(email(json!({ "subject": "Asked" }))).await, h.raise(email(json!({ "subject": "Lost" }))).await);
+        let mail = h.raise(email(json!({}))).await;
+        let invite = h.raise_as(&h.other, email(json!({ "channel": "calendar_invite", "integration_id": "apple-calendar", "event_meta": times }))).await.expect("raised");
+        // Answered and never claimed: one open still, which the hub reads for
+        // what it holds as it starts, would keep it from starting at all.
+        h.yes(&asked).await;
+        for ask in [&settled, &lost, &mail, &invite] {
+            h.yes(ask).await;
+            let approved = pill_hub::outward_draft::approved_from_record(&h.hub.way, ask, "p1").await.expect("approved");
+            outward::claim(&h.hub.way, &approved).await.expect("claimed");
+            if ask == &settled {
+                outward::settle(&h.hub.way, &approved, Ok(outward::Sent::default())).await.unwrap();
+            }
+        }
+        let Output::OutwardAction { id: open, .. } = h.send(h.agent(), "outward.record", json!({ "kind": "order", "counterparty": "Print shop", "summary": "Ordered cards" })).await.unwrap().output else { panic!() };
+        let lost_action = h.action(&lost).await;
+        let (table, id) = match unread {
+            "a settled action" => ("r_outward_action", h.action(&settled).await.id.to_string()),
+            "an open action" => ("r_outward_action", open.to_string()),
+            "an ask" => ("r_ask", asked.to_string()),
+            _ => ("r_ask", lost.to_string()),
+        };
+        let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        // Neither an action's summary nor an ask's title is a number.
+        let made = db.execute(&format!("UPDATE {table} SET body = json_set(body, '$.summary', 7, '$.title', 7) WHERE id = ?1"), [&id]).unwrap();
+        assert_eq!(made, 1, "{unread}");
+        let body = || db.query_row(&format!("SELECT body FROM {table} WHERE id = ?1"), [&id], |row| row.get::<_, String>(0)).unwrap();
+        let before = body();
+
+        let h = restarted(h, |config| config.features_override = Some(OUTWARD_EMAIL_CAL_DRAFTS_FEATURE.into())).await;
+        for ask in [&mail, &invite] {
+            let action = h.action(ask).await;
+            assert_eq!((action.status, action.summary.as_str()), (OutwardActionStatus::Cancelled, "Not confirmed: the hub restarted while sending"), "beside {unread}");
+        }
+        assert_eq!(body(), before, "{unread}: left as it was");
+        let of_lost = lost_action.id.clone();
+        let after = h.hub.record.read(move |store| store.find::<OutwardAction>(of_lost.as_str())).await.unwrap().unwrap();
+        if id == lost.to_string() {
+            assert_eq!(after, lost_action, "not known to have been going out");
+        } else {
+            assert_eq!(after.status, OutwardActionStatus::Cancelled, "beside {unread}");
+        }
+    }
+}
+
 /// Where the hub sends drafts, a thread still says how one went that the
 /// hub never sends: through an integration it only calls, or none named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

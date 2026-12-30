@@ -5147,6 +5147,25 @@ impl SqliteStore {
         refusable(crate::outward::first_of(&self.conn, kind, reference))
     }
 
+    /// Whether `action` is what an ask's outward draft recorded on its yes, on
+    /// whichever thread: for the hub's own upkeep. An ask that cannot be read
+    /// fails the look only where it may be that draft's.
+    pub fn outward_action_is_draft(&self, action: &OutwardActionId) -> Result<bool, StoreError> {
+        refusable(crate::outward::is_draft(&self.conn, action))
+    }
+
+    /// Every open outward action there is, whoever may see it: for the hub's
+    /// own upkeep. One that cannot be read is said in the log and left out.
+    pub fn outward_actions_open(&self) -> Result<Vec<OutwardAction>, StoreError> {
+        refusable(crate::outward::open(&self.conn))
+    }
+
+    /// The asks of `thread` that name `action` anywhere: for the hub's own
+    /// upkeep. One that cannot be read is said in the log and left out.
+    pub fn outward_asks_naming(&self, thread: &ThreadId, action: &OutwardActionId) -> Result<Vec<Ask>, StoreError> {
+        refusable(crate::outward::asks_of_thread_naming(&self.conn, thread, action))
+    }
+
     /// Whether `actor` may see and change `action`: as `outward.record` holds
     /// its writes. No for one that may touch none (a contact's conversation).
     pub fn outward_may_touch(&self, actor: &Actor, action: &OutwardAction) -> Result<bool, StoreError> {

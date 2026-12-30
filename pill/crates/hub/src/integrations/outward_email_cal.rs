@@ -40,14 +40,14 @@
 //!   middle of is said not confirmed as it starts again
 //!   ([`settle_interrupted_sends`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use pill_proto::integrations_exec::refused_after_start;
-use pill_proto::{Actor, AnswerValue, Ask, AskId, Command, Deliverable, DeliverableRevision, Millis, OutwardAction, OutwardActionId, OutwardActionStatus, OutwardAttachment, OutwardDraftChannel, Output, PartSpec, ThreadId};
+use pill_proto::{Actor, AnswerValue, AskId, Command, Deliverable, DeliverableRevision, Millis, OutwardAction, OutwardActionId, OutwardActionStatus, OutwardAttachment, OutwardDraftChannel, Output, PartSpec, ThreadId};
 use serde_json::{json, Map, Value};
 
 use crate::outward_draft::ApprovedOutwardDraft;
@@ -873,18 +873,16 @@ fn cancelled(id: OutwardActionId, why: &str) -> pill_proto::OutwardRecord {
 /// starts, before any node joins: each approved draft whose yes was spent
 /// and whose outward action is still open. What came of it is not known, so
 /// it is said not confirmed, never left as being sent. One settled already,
-/// one whose yes is unspent, and any other outward action are left alone.
+/// one whose yes is unspent, and any other outward action are left alone. So is
+/// an action that cannot be read, or whose draft's ask cannot be, and it keeps
+/// no other from being settled.
 pub async fn settle_interrupted_sends(record: &crate::record::Record) {
     let found = record
         .read(|store| {
-            let mut asks: HashMap<ThreadId, Vec<Ask>> = HashMap::new();
             let mut found = Vec::new();
-            for action in store.all::<OutwardAction>()?.into_iter().filter(|action| action.status == OutwardActionStatus::Open) {
-                let Some(thread) = action.thread else { continue };
-                if !asks.contains_key(&thread) {
-                    asks.insert(thread.clone(), store.all_asks_of_thread(&thread)?);
-                }
-                if asks.get(&thread).into_iter().flatten().flat_map(|ask| &ask.parts).any(|slot| was_sending(slot, &action.id)) {
+            for action in store.outward_actions_open()? {
+                let Some(thread) = &action.thread else { continue };
+                if store.outward_asks_naming(thread, &action.id)?.iter().flat_map(|ask| &ask.parts).any(|slot| was_sending(slot, &action.id)) {
                     found.push(action.id);
                 }
             }

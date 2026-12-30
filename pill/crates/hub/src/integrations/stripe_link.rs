@@ -713,7 +713,8 @@ struct Watch {
     /// the follow's own looks write it no more, or each would be refused.
     outward_refused: bool,
     /// Whether there is a payment, and whose, could not be read as a call's
-    /// word was to be kept on it: `payer` is who it is to be made as if there
+    /// word was to be kept on it, or was not asked (a request found again from
+    /// its ask alone: [`recovered`]): `payer` is who it is to be made as if there
     /// is none, and one there is may be another's, so that is found out first
     /// ([`payment_untaken`]), at every look for as long as this is followed.
     owner_unread: bool,
@@ -1218,11 +1219,13 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         // Not taken is no word that it may: the record can fail before it weighs
         // that, so it is asked. Not where whose it is could not be read: a read
         // that does since is no reason to take it from another, as nothing was
-        // sent as this one's.
+        // sent as this one's. But one the record refused for good never writes it,
+        // and what is owed as that one is lost: whose it is comes first at the
+        // next look all the same ([`Watch::owner_unread`]).
         let displaces = match (put.took, &kept) {
             (Took::Kept, _) | (Took::Failed, None) => true,
             (Took::Never, _) => false,
-            (Took::Failed, Some(w)) => (outward_untaken || !w.outward_owed) && (writer.thread == w.payer.thread || (owner.is_ok() && may_pay(way, &writer, w.outward_owed, put.action.as_ref().map(|(id, _)| id), &request.id).await)),
+            (Took::Failed, Some(w)) => (outward_untaken || !w.outward_owed) && (writer.thread == w.payer.thread || ((owner.is_ok() || w.outward_refused) && may_pay(way, &writer, w.outward_owed, put.action.as_ref().map(|(id, _)| id), &request.id).await)),
         };
         // Nor is anything owed as one that takes it from nobody: what is owed
         // already is so still, and with nothing owed yet, this is, as the one it
@@ -1419,9 +1422,10 @@ fn recorded_by(store: &pill_record::SqliteStore, action: &OutwardActionId, threa
 
 /// Whether an outward action is what an ask's outward draft recorded on its
 /// yes. A thread may name that a payment and any request in it, so nothing
-/// else about it says so.
+/// else about it says so. An ask that cannot be read, and may be that draft's,
+/// is an error, never a no.
 fn of_a_draft(store: &pill_record::SqliteStore, action: &OutwardActionId) -> Result<bool, pill_record::StoreError> {
-    Ok(store.all::<Ask>()?.iter().flat_map(|ask| &ask.parts).any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action)))
+    store.outward_action_is_draft(action)
 }
 
 /// A command the hub applies itself (`hub.ask_spend_status`, the spend
@@ -2147,9 +2151,11 @@ struct Checked {
 /// Says what a check found on the request's payment. Whether that was its last
 /// word and the record is still to take it.
 ///
-/// Where whose payment there is could not be read before ([`Watch::owner_unread`]),
-/// that comes first: another's says where it stands and its line alone, as that
-/// one, and with none there, or the payer's own, it is the payer's to write.
+/// Where whose payment there is is not known ([`Watch::owner_unread`]), that
+/// comes first: another's says where it stands and its line alone, and only as
+/// the thread that asked, or else the payer, may write it, never as the one whose
+/// it is, who may be of a project neither reaches. With none there, or the
+/// payer's own, it is the payer's to write.
 async fn payment_untaken(way: &WayIn, watch: &Watch, by: By, request: &SpendRequest, merchant: Option<&str>, confirmed: bool) -> bool {
     if by == By::Follow && watch.outward_refused {
         return false;
@@ -2158,11 +2164,9 @@ async fn payment_untaken(way: &WayIn, watch: &Watch, by: By, request: &SpendRequ
     if watch.owner_unread {
         match payment_there(way, watch.outward.as_ref(), &request.id).await {
             Ok(Some(action)) if action.thread.as_ref() != Some(&watch.payer.thread) => {
-                let owner = action.thread.as_ref().unwrap_or(&watch.thread);
-                let put = upsert_outward(way, owner, request, None, None, watch.said.as_deref(), confirmed).await;
-                // Refused for good to the one whose it is, it is to the payer too.
-                if put.took == Took::Never {
-                    registry().took(&request.id, &watch.payer.thread, Took::Never, ends);
+                let mut put = upsert_outward(way, &watch.thread, request, None, None, watch.said.as_deref(), confirmed).await;
+                if put.took == Took::Never && watch.payer.thread != watch.thread {
+                    put = upsert_outward(way, &watch.payer.thread, request, None, None, watch.said.as_deref(), confirmed).await;
                 }
                 return put.took == Took::Failed && ends;
             }
@@ -2827,7 +2831,9 @@ fn from_ask(store: &pill_record::SqliteStore, ask: &AskId, said: Option<&str>) -
 
 /// A request no watch follows (the hub restarted, or its time ran out):
 /// found from the ask that names it, run as the profile the ask names on
-/// that profile's machine.
+/// that profile's machine. The ask says nothing of whose its payment is, which
+/// another thread may have made: that is found out before anything is written on
+/// it ([`Watch::owner_unread`]).
 async fn recovered(way: &WayIn, ask: Option<&AskId>, said: Option<&str>) -> Result<(String, Watch, Option<bool>), Rejected> {
     let ask = ask.ok_or_else(|| Rejected::invalid("that request is not followed now: check it from its ask (`ask_id`)"))?.clone();
     let said = said.map(str::to_owned);
@@ -2840,7 +2846,7 @@ async fn recovered(way: &WayIn, ask: Option<&AskId>, said: Option<&str>) -> Resu
     let node = found.node.ok_or_else(|| Rejected::invalid("no machine keeps the Link account that request was made with"))?;
     let merchant = Some(found.merchant).filter(|m| !m.trim().is_empty());
     let payer = Payer::own(&thread, found.profile.as_ref());
-    let watch = Watch { thread, payer, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, borrowed: false, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None, owed: 0, outward_owed: false, outward_refused: false, owner_unread: false, expires_at: None };
+    let watch = Watch { thread, payer, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, borrowed: false, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None, owed: 0, outward_owed: false, outward_refused: false, owner_unread: true, expires_at: None };
     Ok((found.id, watch, found.member))
 }
 
@@ -4136,7 +4142,8 @@ mod tests {
     /// writes nothing of its own over it, and the next look says where it stands
     /// as the thread's whose it is. Nor does a check at the member's word, of a
     /// follow whose payer the record refused for good. A payment nobody made,
-    /// and which that payer never will, is another's to make.
+    /// and which that payer never will, is another's to make, and is owed to that
+    /// one where it could not be read just then that nobody had.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn whose_a_payment_is_comes_before_what_another_thread_writes_on_it() {
         struct Gone(std::path::PathBuf);
@@ -4164,10 +4171,10 @@ mod tests {
         sent(&me, "harness.add", json!({ "name": "a-harness", "version": "1" })).await;
         let project = made(sent(&me, "project.create", json!({ "name": "Shopping" })).await);
         let mut threads = Vec::new();
-        for title in ["Buy", "Buy again"] {
+        for title in ["Buy", "Buy again", "Buy too"] {
             threads.push(made(sent(&me, "thread.create", json!({ "title": title, "harness": "a-harness", "project": project })).await).parse::<ThreadId>().unwrap());
         }
-        let [first, second] = &threads[..] else { panic!("{threads:?}") };
+        let [first, second, third] = &threads[..] else { panic!("{threads:?}") };
         let account = |n: u8, name: &str| -> IntegrationProfileRow {
             serde_json::from_value(json!({
                 "id": format!("ipf_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), "integration_id": INTEGRATION, "name": name, "slug": name.to_lowercase(), "capability_tier": "standard", "created_at": 1, "updated_at": 1, "created_rev": 1, "rev": 1,
@@ -4198,8 +4205,8 @@ mod tests {
             owner_unread: false,
             expires_at: None,
         };
-        let firsts = async |id: &str| {
-            let Output::OutwardAction { id: action, .. } = sent(&Actor::Thread { thread: first.clone() }, "outward.record", json!({ "kind": "payment", "counterparty": "Example Shop", "summary": "Waits", "references": [id, "25.00 USD", "Link account Personal"] })).await else { panic!() };
+        let made_by = async |thread: &ThreadId, id: &str| {
+            let Output::OutwardAction { id: action, .. } = sent(&Actor::Thread { thread: thread.clone() }, "outward.record", json!({ "kind": "payment", "counterparty": "Example Shop", "summary": "Waits", "references": [id, "25.00 USD", "Link account Personal"] })).await else { panic!() };
             action
         };
         let payment = async |id: &str| {
@@ -4219,17 +4226,20 @@ mod tests {
         };
 
         // Not to be read as whose it is is asked, and put right that very moment:
-        // any read or write after that one finds it whole.
+        // any read or write after that one finds it whole, or gone.
+        let unread_once = |id: &'static str, action: &OutwardActionId, gone: bool| {
+            let (action, db) = (action.to_string(), rusqlite::Connection::open(&path).unwrap());
+            db.busy_timeout(Duration::from_secs(5)).unwrap();
+            let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [&action], |row| row.get(0)).unwrap();
+            db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [&action]).unwrap();
+            let put_right: Box<dyn FnOnce() + Send> = Box::new(move || assert_eq!(db.execute("UPDATE r_outward_action SET body = ?2, gone = ?3 WHERE id = ?1", rusqlite::params![action, kept, gone]).unwrap(), 1));
+            assert!(ON_OWNER_UNREAD.lock().unwrap().replace((id, put_right)).is_none());
+        };
         let id = "lsrq_whose_1";
-        let action = firsts(id).await;
+        let action = made_by(first, id).await;
         let before = payment(id).await.unwrap();
         registry().watch(id, Watch { card_label: Some("Visa 4242".into()), ..watch(Payer::own(first, Some(&personal)), Some(action.clone())) }).unwrap();
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.busy_timeout(Duration::from_secs(5)).unwrap();
-        let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [action.as_str()], |row| row.get(0)).unwrap();
-        db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [action.as_str()]).unwrap();
-        let put_right: Box<dyn FnOnce() + Send> = Box::new(move || assert_eq!(db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [action.as_str(), &kept]).unwrap(), 1));
-        assert!(ON_OWNER_UNREAD.lock().unwrap().replace((id, put_right)).is_none());
+        unread_once(id, &action, false);
         brings(id, words(id, "canceled")).await;
         assert!(ON_OWNER_UNREAD.lock().unwrap().is_none(), "whose it is was asked, and not read");
         assert_eq!(payment(id).await.unwrap(), before, "nothing is written on a guess");
@@ -4258,9 +4268,37 @@ mod tests {
             registry().forget(id);
         }
 
+        // The same as another brings its end, and whether there is a payment could
+        // not be read that once: it is the other's to make all the same, but only
+        // once a look finds that there is none. One a third thread made is told
+        // where it stands, and nothing of the other's is written over it.
+        for (id, there) in [("lsrq_whose_5", false), ("lsrq_whose_6", true)] {
+            let action = made_by(third, id).await;
+            let before = payment(id).await.unwrap();
+            registry().watch(id, watch(Payer::own(first, Some(&personal)), None)).unwrap();
+            registry().took(id, first, Took::Never, false);
+            unread_once(id, &action, !there);
+            brings(id, words(id, "canceled")).await;
+            assert!(ON_OWNER_UNREAD.lock().unwrap().is_none(), "{id}: whose it is was asked, and not read");
+            assert_eq!(payment(id).await, there.then(|| before.clone()), "{id}: nothing is written on a guess");
+            let followed = registry().get(id).expect("followed on");
+            assert!(followed.payer.asks_as(second, Some(&work)), "{id}: owed to one who never will: {:?}", followed.payer);
+            assert_eq!((followed.owner_unread, followed.outward_owed, followed.outward_refused), (true, true, false), "{id}: owed, and whose it is to be found out");
+            assert!(!payment_untaken(&hub.way, &followed, By::Follow, &request(id, "canceled"), Some("Another Shop"), true).await, "{id}");
+            assert!(registry().get(id).is_some_and(|w| !w.outward_owed), "{id}: owed no longer");
+            let after = payment(id).await.unwrap();
+            if there {
+                stands(&after, &before, OutwardActionStatus::Cancelled, "canceled");
+            } else {
+                assert_eq!((after.thread.as_ref(), after.status, after.counterparty.as_str()), (Some(second), OutwardActionStatus::Cancelled, "Another Shop"), "{after:?}");
+                assert_eq!(after.references[..3], [id, "25.00 USD", "Link account Work"], "{after:?}");
+            }
+            registry().forget(id);
+        }
+
         // Refused for good to the payer it is followed for, whose it is not.
         let id = "lsrq_whose_4";
-        firsts(id).await;
+        made_by(first, id).await;
         let before = payment(id).await.unwrap();
         registry().watch(id, Watch { owner_unread: true, ..watch(Payer::own(second, Some(&work)), None) }).unwrap();
         registry().took(id, second, Took::Never, true);
@@ -4278,7 +4316,8 @@ mod tests {
     /// where it stands and its line alone; one that is gone is nobody's, nor is
     /// one another thread recorded, or of another request. An approved email's
     /// action is never written that way, though its thread called it a payment
-    /// of that request.
+    /// of that request, nor where its ask cannot be read; any other ask that
+    /// cannot be keeps no payment from being put right.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_payment_out_of_its_threads_reach_is_put_right_and_an_approved_drafts_never() {
         struct Gone(std::path::PathBuf);
@@ -4292,7 +4331,8 @@ mod tests {
         std::fs::create_dir_all(&dir.0).unwrap();
         let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
         let config = crate::Config::at(&dir.0);
-        let me = Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let path = config.record_path();
+        let me = Actor::Member { member: crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap() };
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let sent = async |by: &Actor, name: &str, args: Value| {
             let command = crate::tool_args::command(name, args).unwrap_or_else(|why| panic!("{name}: {why}"));
@@ -4342,5 +4382,21 @@ mod tests {
         let right = OutwardAction { status: OutwardActionStatus::Cancelled, summary: "Cancelled at Link".into(), rev: after.rev, updated_at: after.updated_at, ..before };
         assert_eq!(after, right);
         assert_eq!(marked(&thread, "lsrq_1", &"oac_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()).await, Took::Never, "gone");
+
+        // An ask that cannot be read and names neither is in the way of neither.
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute("INSERT INTO r_ask (id, rev, created_rev, gone, body) VALUES ('ask_01ARZ3NDEKTSV4RRFFQ69G5FA1', 1, 1, 0, '{ \"title\": \"no\\nask\" }')", []).unwrap();
+        assert_eq!(marked(&thread, "lsrq_1", &payment).await, Took::Kept, "beside an ask that cannot be read");
+        // The draft's own ask is found however it writes the action, and where it
+        // cannot be read its action is not known to be no draft's.
+        for (said, sql, took) in [
+            ("escaped", "UPDATE r_ask SET body = replace(body, '\"oac_', '\"\\u006fac_') WHERE id = ?1", Took::Never),
+            ("not to be read", "UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", Took::Failed),
+        ] {
+            assert_eq!(db.execute(sql, [&ask]).unwrap(), 1);
+            assert_eq!(marked(&thread, "lsrq_2", &email).await, took, "{said}");
+            assert_eq!(row(&email).await, kept, "{said}");
+        }
     }
 }

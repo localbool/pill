@@ -416,6 +416,69 @@ pub(crate) fn first_of(conn: &Connection, kind: &str, reference: &str) -> R<Opti
     Ok(first)
 }
 
+/// Every open action, whoever may see it, each read by itself: one that cannot
+/// be read is said in the log and left out, in the way of no other.
+pub(crate) fn open(conn: &Connection) -> R<Vec<OutwardAction>> {
+    let sql = format!("SELECT id, body FROM {} WHERE gone = 0 AND status = ?", crate::schema::table(RowKind::OutwardAction));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query([OutwardActionStatus::Open.as_str()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        match serde_json::from_slice(row.get_ref(1)?.as_bytes().map_err(rusqlite::Error::from)?) {
+            Ok(action) => out.push(action),
+            Err(err) => eprintln!("pill-record: open outward action {} could not be read, and is left out: {err}", row.get::<_, String>(0)?),
+        }
+    }
+    Ok(out)
+}
+
+/// The asks that name `action` anywhere, of `thread` alone when one is said,
+/// each with its id and read by itself, as [`first_of`] reads actions: one that
+/// does not name it is passed over, whether or not it could be read.
+fn asks_naming(conn: &Connection, action: &OutwardActionId, thread: Option<&ThreadId>) -> R<Vec<(String, serde_json::Result<Ask>)>> {
+    let of_thread = if thread.is_some() { " AND thread = ?2" } else { "" };
+    let sql = format!("SELECT id, body FROM {} WHERE gone = 0{of_thread} AND (instr(body, ?1) > 0 OR instr(body, '\\') > 0)", crate::schema::table(RowKind::Ask));
+    let params: Vec<String> = std::iter::once(serde_json::to_string(action.as_str())?).chain(thread.map(ToString::to_string)).collect();
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(params_from_iter(params.iter()))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let body = row.get_ref(1)?.as_bytes().map_err(rusqlite::Error::from)?;
+        if names(&String::from_utf8_lossy(body), action.as_str()) {
+            out.push((row.get(0)?, serde_json::from_slice(body)));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an ask's outward draft, of any channel, recorded `action` on its
+/// yes. An ask that names it and cannot be read may be that draft's: with none
+/// that can be read and is, the look fails.
+pub(crate) fn is_draft(conn: &Connection, action: &OutwardActionId) -> R<bool> {
+    let mut unread = None;
+    for (_, ask) in asks_naming(conn, action, None)? {
+        match ask {
+            Ok(ask) if ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action)) => return Ok(true),
+            Ok(_) => {}
+            Err(err) => unread = Some(err),
+        }
+    }
+    unread.map_or(Ok(false), |err| Err(err.into()))
+}
+
+/// The asks of `thread` that name `action`. One that cannot be read is said in
+/// the log and left out.
+pub(crate) fn asks_of_thread_naming(conn: &Connection, thread: &ThreadId, action: &OutwardActionId) -> R<Vec<Ask>> {
+    let mut out = Vec::new();
+    for (id, ask) in asks_naming(conn, action, Some(thread))? {
+        match ask {
+            Ok(ask) => out.push(ask),
+            Err(err) => eprintln!("pill-record: ask {id}, which names outward action {action}, could not be read, and is left out: {err}"),
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `body`, JSON or not, holds `reference` as a string of its own,
 /// however that is escaped.
 fn names(body: &str, reference: &str) -> bool {
@@ -618,6 +681,90 @@ mod tests {
         assert_eq!(found(&conn, "\"café\" \u{1f600} / \t"), Ok(Some(id(8))), "{body}");
         keep(&conn, 8, &body.replace("\"An order\"", "7"), false);
         assert_eq!((found(&conn, "\"café\" \u{1f600} / \t"), found(&conn, "lsrq_1")), (Err("unread"), Ok(Some(id(5)))));
+    }
+
+    /// The open actions are listed beside any that cannot be read, open or not.
+    #[test]
+    fn the_open_outward_actions_are_read_beside_rows_that_cannot_be() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_outward_actions(&conn).unwrap();
+        let keep = |n: u8, status: &str, body: String, gone: bool| {
+            keep(&conn, n, &body, gone);
+            conn.execute("UPDATE r_outward_action SET status = ?2 WHERE id = ?1", [id(n).as_str(), status]).unwrap();
+        };
+        let mut settled = row(2, "order", &[]);
+        settled["status"] = json!("resolved");
+        keep(1, "open", row(1, "order", &[]).to_string(), false);
+        keep(2, "resolved", settled.to_string(), false);
+        keep(3, "resolved", unreadable(settled).to_string(), false);
+        keep(4, "open", unreadable(row(4, "order", &[])).to_string(), false);
+        keep(5, "open", "{ not \\ JSON".into(), false);
+        keep(6, "open", row(6, "order", &[]).to_string(), true);
+        keep(7, "open", row(7, "email", &[]).to_string(), false);
+        let mut found: Vec<String> = open(&conn).unwrap().into_iter().map(|action| action.id.to_string()).collect();
+        found.sort();
+        assert_eq!(found, [id(1), id(7)]);
+    }
+
+    /// Whether an action is a draft's is told by the drafts' own asks, however
+    /// they write it, beside any that cannot be read. One of those that names it
+    /// may be its draft's, and is no word that none is.
+    #[test]
+    fn an_outward_action_is_known_for_a_drafts_beside_asks_that_cannot_be_read() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&conn).unwrap();
+        let thread = |n: u8| format!("thr_01ARZ3NDEKTSV4RRFFQ69G5FA{n}").parse::<ThreadId>().unwrap();
+        let of = |n: u8| id(n).parse::<OutwardActionId>().unwrap();
+        let ask = |channel: &str, action: Option<u8>, context: &str| {
+            json!({
+                "id": "ask_01ARZ3NDEKTSV4RRFFQ69G5FA1", "title": "Send it", "state": "answered", "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1,
+                "parts": [{ "id": "p1", "spec": { "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": "Terms", "body": context, "outward_action_id": action.map(id) } }],
+            })
+        };
+        let unread = |mut body: Value| {
+            body["title"] = json!(7);
+            body.to_string()
+        };
+        let escaped = |body: String| body.replace("\"oac_", "\"\\u006fac_");
+        let keep = |n: u8, on: u8, body: &str, gone: bool| {
+            conn.execute("INSERT OR REPLACE INTO r_ask (id, rev, created_rev, gone, body, thread) VALUES (?1, 1, 1, ?2, ?3, ?4)", rusqlite::params![format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), gone, body, thread(on).to_string()]).unwrap();
+        };
+        let drafts = |n: u8| is_draft(&conn, &of(n)).map_err(|_| "unread");
+        let naming = |on: u8, n: u8| asks_of_thread_naming(&conn, &thread(on), &of(n)).unwrap().len();
+
+        // None of these is the first's draft, and most cannot be read. Each is JSON
+        // all the same, as an index of the asks reads it so.
+        let quoted = ask("email", Some(2), &format!("As \"{}\" says", id(1))).to_string();
+        let others = [
+            json!({ "title": "no ask" }).to_string(),
+            json!({ "title": "no\nask" }).to_string(),
+            unread(ask("email", None, "Two\nlines")),
+            unread(ask("email", Some(2), &format!("As {} says", id(1)))),
+            escaped(unread(ask("email", Some(2), "Hi"))),
+            quoted.clone(),
+        ];
+        for other in &others {
+            keep(1, 1, other, false);
+            assert_eq!((drafts(1), naming(1, 1)), (Ok(false), usize::from(*other == quoted)), "{other}");
+        }
+        // Each of these may be.
+        for may_be in [unread(ask("email", Some(1), "Hi")), escaped(unread(ask("message", Some(1), "Hi"))), unread(serde_json::from_str(&quoted).unwrap()), json!({ "outward_action_id": id(1) }).to_string()] {
+            keep(1, 1, &may_be, false);
+            assert_eq!((drafts(1), drafts(3), naming(1, 1)), (Err("unread"), Ok(false), 0), "{may_be}");
+            keep(1, 1, &may_be, true);
+            assert_eq!(drafts(1), Ok(false), "gone: {may_be}");
+        }
+        // It is one's, of any channel, beside whatever cannot be read.
+        for other in others.iter().cloned().chain([unread(ask("email", Some(1), "Hi"))]) {
+            keep(1, 1, &other, false);
+            for channel in ["email", "calendar_invite", "message"] {
+                let body = ask(channel, Some(1), "Hi").to_string();
+                for body in [body.clone(), escaped(body)] {
+                    keep(2, 2, &body, false);
+                    assert_eq!((drafts(1), drafts(3), naming(2, 1), naming(2, 2), naming(3, 1)), (Ok(true), Ok(false), 1, 0, 0), "{body} beside {other}");
+                }
+            }
+        }
     }
 
     /// A row that says twice what it is, or of what, says neither: it is in the

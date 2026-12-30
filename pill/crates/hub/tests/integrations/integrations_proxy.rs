@@ -8310,6 +8310,135 @@ async fn a_link_payment_is_kept_beside_other_actions_that_cannot_be_read() {
     link_left_alone(&mut w, "nothing more is owed").await;
 }
 
+/// A request `first` asked about while the record took no payment of it: its
+/// ask, for the 25.00 it says.
+async fn link_asked_unpaid(w: &mut World, id: &str, first: &ThreadId) -> Value {
+    w.thread = first.clone();
+    let busy = AskBusy::actions(w);
+    let asked = link_call(w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    busy.over();
+    assert_eq!((asked["pill_ask_id"].is_string(), asked.get("pill_outward_id")), (true, None), "{asked}");
+    asked["pill_ask_id"].clone()
+}
+
+/// The payment of that request, `ask` its ask, which nobody follows any more:
+/// made by `second`, as it asks after it with an account of its own.
+async fn link_paid_by_another(w: &mut World, id: &str, ask: &Value, second: &ThreadId) -> Value {
+    w.thread = second.clone();
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    (pending["merchant_name"], pending["payment_method_id"]) = (json!("Another Shop"), json!("csmrpd_work"));
+    let told = link_call_with(w, "work", "retrieve", id, pending).await;
+    assert_eq!(&told["pill_ask_id"], ask, "{told}");
+    let paid = link_row(w, "outward_action", &told["pill_outward_id"]);
+    assert_eq!((&paid["thread"], &paid["status"], &paid["counterparty"]), (&json!(second), &json!("open"), &json!("Another Shop")), "{paid}");
+    assert_eq!(paid["references"], json!([id, "25.00 USD", "Link account Work", "csmrpd_work", format!("https://app.link.com/approve/{id}")]), "{paid}");
+    paid
+}
+
+/// Where request `id` stands, as the account of the thread that asked prints it:
+/// with a merchant and a card of its own.
+fn link_firsts_word(id: &str, status: &str) -> Value {
+    let mut word = if status == "requires_action" { link_step_up(id) } else { json!({ "id": id, "status": status, "amount": 2_500, "currency": "usd", "merchant_name": "Example Shop" }) };
+    word["payment_method_id"] = json!("csmrpd_card1");
+    word
+}
+
+/// The member checks a request nobody follows (its watch ended, or the hub
+/// restarted), found from its ask alone. A payment another thread of the
+/// project made is told where it stands, and keeps whose it is, its merchant,
+/// account and card. With none there, or the asking thread's own, it is
+/// written whole, as that thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_members_check_of_a_link_request_nobody_follows_writes_over_no_other_threads_payment() {
+    let mut w = link_world("integrations-proxy-link-check-beside").await;
+    let [first, second] = link_one_project(&mut w).await;
+    let ends = [("lsrq_640", "approved", "resolved"), ("lsrq_641", "canceled", "cancelled"), ("lsrq_642", "requires_action", "open")];
+    let mut asks = Vec::new();
+    for (id, ..) in ends {
+        asks.push(link_asked_unpaid(&mut w, id, &first).await);
+    }
+    let unpaid = link_asked_unpaid(&mut w, "lsrq_643", &first).await;
+    let own = link_call(&mut w, "retrieve", "lsrq_644", link_pending("lsrq_644", &json!(2_500), "usd")).await;
+    link_left_alone(&mut w, "their watches ended at their first look").await;
+    let mut theirs = Vec::new();
+    for ((id, ..), ask) in ends.into_iter().zip(asks) {
+        let paid = link_paid_by_another(&mut w, id, &ask, &second).await;
+        theirs.push((ask, paid));
+    }
+    link_left_alone(&mut w, "and so did those of the other's calls").await;
+
+    for ((id, status, stands), (ask, before)) in ends.into_iter().zip(&theirs) {
+        assert_eq!(link_checked(&mut w, ask, &[link_firsts_word(id, status)]).await, (status.to_owned(), stands != "open"), "{id}");
+        let after = link_row(&mut w, "outward_action", &before["id"]);
+        link_stays_the_firsts(&after, before);
+        assert_eq!((&after["status"], &after["summary"]), (&json!(stands), &json!(format!("Stripe Link spend request {}, 25.00 USD, Another Shop", status.replace('_', " ")))), "{after}");
+        assert_eq!(link_payments(&mut w, id).len(), 1, "{id}: one payment");
+    }
+
+    for (id, ask) in [("lsrq_643", &unpaid), ("lsrq_644", &own["pill_ask_id"])] {
+        assert_eq!(link_checked(&mut w, ask, &[link_firsts_word(id, "approved")]).await, ("approved".to_owned(), true), "{id}");
+        let [paid] = &link_payments(&mut w, id)[..] else { panic!("{id}: not one payment") };
+        assert_eq!((&paid["thread"], &paid["status"], &paid["counterparty"]), (&json!(first), &json!("resolved"), &json!("Example Shop")), "{paid}");
+        assert_eq!(paid["references"], json!([id, "25.00 USD", "Link account Personal", "csmrpd_card1"]), "{paid}");
+    }
+    link_left_alone(&mut w, "nothing is owed").await;
+}
+
+/// The same while whose the payment is cannot be read: the member is told that
+/// it was not kept, nothing is written, and it is owed until the payment can be
+/// read, and is found to be the other thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_members_check_of_a_link_request_whose_payment_cannot_be_read_writes_nothing_until_it_can() {
+    let mut w = link_world("integrations-proxy-link-check-unread").await;
+    let [first, second] = link_one_project(&mut w).await;
+    let id = "lsrq_645";
+    let ask = link_asked_unpaid(&mut w, id, &first).await;
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let before = link_paid_by_another(&mut w, id, &ask, &second).await;
+    link_left_alone(&mut w, "and so did that of the other's call").await;
+
+    let unread = PaymentsUnread::of(&mut w, id).await;
+    let word = link_firsts_word(id, "canceled");
+    let checked = link_check(&w, ask.as_str().unwrap());
+    link_says(&mut w, &word).await;
+    let why = checked.await.unwrap().expect_err("not kept");
+    assert!(why.contains("was not kept on its payment"), "{why}");
+    let look = link_looks(&mut w, id, "its payment is owed its end").await;
+    link_ran(&mut w, &look, &word).await;
+    let look = link_looks(&mut w, id, "its payment is owed its end still").await;
+    assert_eq!((unread.made(id), link_row(&mut w, "outward_action", &before["id"])), (1, before.clone()), "nothing is written on a guess");
+    unread.over();
+    link_ran(&mut w, &look, &word).await;
+    let after = wait("its payment", QUICK, || Some(link_row(&mut w, "outward_action", &before["id"])).filter(|row| row["status"] == "cancelled"));
+    link_stays_the_firsts(&after, &before);
+    assert_eq!(after["summary"], "Stripe Link spend request canceled, 25.00 USD, Another Shop", "{after}");
+    link_left_alone(&mut w, "nothing more is owed").await;
+    assert_eq!(link_payments(&mut w, id), [after], "one payment");
+}
+
+/// What another project's thread recorded as the payment of a request is not
+/// the member's check's to write: neither where it stands, nor what it is for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_members_check_of_a_link_request_is_never_written_on_another_projects_payment() {
+    let mut w = link_world("integrations-proxy-link-check-across").await;
+    let [first, second] = link_two_projects(&mut w).await;
+    let ends = [("lsrq_646", "approved"), ("lsrq_647", "canceled"), ("lsrq_648", "requires_action")];
+    let mut theirs = Vec::new();
+    for (id, _) in ends {
+        let ask = link_asked_unpaid(&mut w, id, &first).await;
+        w.thread = second.clone();
+        let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "B's supplier", "references": [id, "B's own note"], "summary": "B's own words" })).await;
+        assert!(w.result(&recorded).await.error.is_none());
+        theirs.push((ask, link_payments(&mut w, id)));
+    }
+    link_left_alone(&mut w, "their watches ended at their first look").await;
+    for ((id, status), (ask, before)) in ends.into_iter().zip(&theirs) {
+        assert_eq!(link_checked(&mut w, ask, &[link_firsts_word(id, status)]).await, (status.to_owned(), status != "requires_action"), "{id}");
+        assert_eq!(&link_payments(&mut w, id), before, "{id}: theirs alone, as it was");
+    }
+    link_left_alone(&mut w, "nothing is owed").await;
+}
+
 /// A look that outlives its follow, of a payment that is known: what the
 /// record did not take of it is sent again with the merchant its payment names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
