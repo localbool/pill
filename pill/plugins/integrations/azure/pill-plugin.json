@@ -182,7 +182,7 @@
       { "subcommand": ["appservice", "plan", "show"], "flag": "--resource-group", "abbrev_from": "--r", "substrings": ["/", "?", "#", "%", "\\", ".."], "tier": "read_only" },
       { "subcommand": ["appservice", "plan", "show"], "flag": "-n", "substrings": ["/", "?", "#", "%", "\\", ".."], "tier": "read_only" },
       { "subcommand": ["appservice", "plan", "show"], "flag": "--name", "abbrev_from": "--n", "substrings": ["/", "?", "#", "%", "\\", ".."], "tier": "read_only" },
-      { "subcommand": ["appservice", "plan", "show"], "flag": "--ids", "abbrev_from": "--i", "substrings": ["?", "#", "%", "\\", ".."], "tier": "read_only" },
+      { "subcommand": ["appservice", "plan", "show"], "flag": "--ids", "abbrev_from": "--i", "substrings": ["?", "#", "%", "\\", "..", "["], "tier": "read_only" },
       { "subcommand": ["containerapp", "logs", "show"], "flag": "-g", "substrings": ["/", "?", "#", "%", "\\", ".."], "tier": "read_only" },
       { "subcommand": ["containerapp", "logs", "show"], "flag": "--resource-group", "abbrev_from": "--res", "substrings": ["/", "?", "#", "%", "\\", ".."], "tier": "read_only" },
       { "subcommand": ["containerapp", "logs", "show"], "flag": "-n", "substrings": ["/", "?", "#", "%", "\\", ".."], "tier": "read_only" },

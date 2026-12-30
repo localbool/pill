@@ -8550,7 +8550,10 @@ fn starts_as_a_negative_number(word: &str) -> bool {
 /// not this one's. It ends no list all the same. The limit: argparse takes
 /// such a word for one more value of a list where it does not know the name
 /// before the `=`, and no rule here knows a program's names. The word then
-/// reaches the program whole, that name first.
+/// reaches the program whole, that name first. A program may also join words
+/// before it reads them (`az` makes one JSON text of the `--ids` words from a
+/// lone `[` to its `]`), and then the name is not first: a rule on such a flag
+/// refuses what starts the join as well.
 fn has_its_own_value(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| non_path_flag_ok(name))
 }

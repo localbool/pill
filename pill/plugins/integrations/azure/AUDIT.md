@@ -430,7 +430,7 @@ azure-cli 2.94.1 writes some values into the address it calls as typed, so a `/`
 | `policy state list`, `summarize` | `--resource`, `--resource-type`, `--parent`, `--namespace` | `<vm id>/deallocate?api-version=...&x=/y` sent `POST .../virtualMachines/<vm>/deallocate`. |
 | `webapp log deployment list`, `show` | `-n`, `-g`, `--deployment-id` | `../settings?x=` read the app's settings from Kudu and printed them. |
 | `acr repository show`, `show-tags`, `show-manifests` | `--repository`, `--image` | Another path on the same registry. |
-| `appservice plan show` | `-n`, `-g`, `--ids` | Any resource, printed whole. |
+| `appservice plan show` | `-n`, `-g`, `--ids` (`[` is refused too: az joins the words from a lone `[` to its `]` into one JSON text, so an ID could sit in a word read as another flag's. The cost: no JSON array of IDs) | Any resource, printed whole. |
 | `containerapp logs show` | `-n`, `-g`, `--revision`, `--replica`, `--container` | `ca1/stop?api-version=...&x=` sent `POST .../containerApps/ca1/stop`. |
 
 What is left of each address is fixed, so a plain `/` in a resource ID or a type still ends at the same kind of object.
@@ -463,7 +463,7 @@ What this does not show:
 - One argument was changed at a time, and a command that stops early for want of another value was not followed further. Values inside JSON, a file or an encoded word were not tried, except the paging tokens below.
 - A value of exactly `..` is resolved away even where az escapes it, so `functionapp plan show -n ..` asks for the group's `Microsoft.Web` provider. It drops one part of the address and adds none; no listed command printed another resource by it.
 - `cosmosdb database|collection` with a hostile `--name` and no `-g` builds a host from that name. az then fetches no key of its own, so what it signs with is a key the caller gave or configured. With `-g` it first asks Azure for that account's keys, and by the source stops when there is no such account. It is at Standard only and is not held here.
-- `storage remove|copy`, `storage blob sync` and `storage fs directory upload|download` take `--service-endpoint` too. They build the address they hand AzCopy without it: run with `evil.example` in it and a stand-in for AzCopy, each named the account's own address. So it is not held there.
+- `storage remove|copy`, `storage blob sync` and `storage fs directory upload|download` take `--service-endpoint` too. All five are blocked at every level (`runtime.blocked_subcommands`), so no call reaches it. They also build the address they hand AzCopy without it: run with `evil.example` in it and a stand-in for AzCopy, each named the account's own address. So it is not held there.
 
 **One listed read sends a write of its own.** `account management-group list|show` first send `POST /subscriptions/<id>/providers/Microsoft.Management/register`, which registers the management groups service for the signed-in subscription, unless `--no-register` is given. `--subscription` picks which of the member's own subscriptions is registered: az refuses one they are not signed in to. Nothing else chooses the address, and the call makes, changes or deletes nothing else, so both stay listed.
 

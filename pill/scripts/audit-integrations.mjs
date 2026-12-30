@@ -784,6 +784,9 @@ const AZURE_TYPED_VALUES = [
   [['policy', 'assignment', 'show'], ['--scope', '-g', '--resource-group']],
   [['lock', 'show'], ['--parent', '--resource-type', '--resource', '--resource-name']],
 ];
+// What each of those flags must refuse. az joins every --ids word from a lone
+// `[` to its `]` into one JSON text, so a word no rule reads could hold an ID.
+const azureTypedRefused = (flag) => ['?', '%', '\\', '..', ...(flag === '--ids' ? ['['] : [])];
 
 // Telegram's data centres, as https://core.telegram.org/resources/cidr.txt lists them.
 const TELEGRAM_CIDRS = [
@@ -1027,8 +1030,8 @@ const POLICIES = {
     for (const [words, flags] of AZURE_TYPED_VALUES) {
       if (!has(listed, words)) continue;
       for (const flag of flags) {
-        const held = values.some((e) => e.flag === flag && words.slice(0, e.subcommand?.length ?? 0).join(' ') === (e.subcommand ?? []).join(' ') && ['?', '%', '\\', '..'].every((c) => e.substrings.includes(c)));
-        if (!held) err(`Azure lists ${JSON.stringify(words)} at Read-only, so it must hold the value of ${flag}: az writes it into the address as typed`);
+        const held = values.some((e) => e.flag === flag && words.slice(0, e.subcommand?.length ?? 0).join(' ') === (e.subcommand ?? []).join(' ') && azureTypedRefused(flag).every((c) => e.substrings.includes(c)));
+        if (!held) err(`Azure lists ${JSON.stringify(words)} at Read-only, so it must hold the value of ${flag} (${azureTypedRefused(flag).join(' ')}): az writes it into the address as typed`);
       }
     }
   },
@@ -5507,7 +5510,10 @@ async function selfTest() {
         ok(policy((m) => { m.runtime.tier_subcommands.read_only.push(words); }).length > 0, `Azure lists no ${words.join(' ')} at Read-only`);
         continue;
       }
-      for (const flag of flags) ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag !== flag); }).length > 0, `Azure holds ${flag} for ${words.join(' ')} at Read-only`);
+      for (const flag of flags) {
+        ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag !== flag); }).length > 0, `Azure holds ${flag} for ${words.join(' ')} at Read-only`);
+        for (const c of azureTypedRefused(flag)) ok(policy((m) => { for (const e of m.runtime.blocked_flag_value_substrings) if (e.flag === flag) e.substrings = e.substrings.filter((s) => s !== c); }).length > 0, `Azure refuses ${c} in ${flag} for ${words.join(' ')} at Read-only`);
+      }
     }
   }
   // The shipped AWS manifest passes its policy; losing either pin fails it.

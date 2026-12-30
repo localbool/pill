@@ -1875,6 +1875,17 @@ fn azures_values_never_aim_a_call_elsewhere() {
     for argv in [&["appservice", "plan", "show", "-g", "rg", "-n", up][..], &["appservice", "plan", "show", "-g", "rg", "-n../x"], &["containerapp", "logs", "show", "-n", "a", "-g", "rg/x?y="], &["role", "assignment", "list", "-g=rg/x"], &["acr", "repository", "show", "-n", "a", "-t", "../x"], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", "/subscriptions/s/b?x="], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", "-1", "/subscriptions/s/b?x="], &["appservice", "plan", "show", "--ids", "/subscriptions/s/a", " --x", "/subscriptions/s/b?x="]] {
         assert!(why_refused_at(&azure, ReadOnly, &strings(argv)).is_some(), "{argv:?} at Read-only");
     }
+    // az joins the `--ids` words from a lone `[` to its `]` into one JSON text,
+    // so the ID can sit in a word that reads as another flag with its value
+    // (`--zz=a b...`). The `[` is what is refused, however the flag is spelt.
+    let hidden = r#"--zz=a b","id":"/subscriptions/s/resourceGroups/rg?api-version=2021-04-01&x=/providers/Microsoft.Web/serverfarms/p"}"#;
+    let plan = "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/serverfarms/p";
+    for ids in [&["--ids", "[", r#"{"x":""#, hidden, "]"][..], &["--ids=[", r#"{"x":""#, hidden, "]"], &["--i", "[", r#"{"x":""#, hidden, "]"], &["--ids", plan, "[", r#"{"x":""#, hidden, "]"]] {
+        let argv = [strings(&["appservice", "plan", "show"]), strings(ids)].concat();
+        assert!(why_refused_at(&azure, ReadOnly, &argv).is_some_and(|why| why.contains("`[`")), "{argv:?} at Read-only");
+        assert_eq!(why_refused_at(&azure, Standard, &argv), None, "{argv:?} at Standard");
+    }
+    assert_eq!(why_refused_at(&azure, ReadOnly, &strings(&["appservice", "plan", "show", "--ids", plan, plan])), None, "several plain IDs");
 
     // An `@<file>` word holds what the file does, past every rule above:
     // refused at Read-only, in use at Standard.

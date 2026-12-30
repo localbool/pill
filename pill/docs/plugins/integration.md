@@ -1670,8 +1670,13 @@ sheet.
   words are read, `--` hides nothing, and the plugin runner, the hub and
   the hosting node each apply the same rule. Not seen: a value the program
   reads from a file (`@<file>`: see `tier_blocked_arg_prefixes`) or takes
-  from its own configuration, and spellings only a name-folding or
-  single-dash-long-flag parser takes (`--userId`, `-id=x`).
+  from its own configuration; spellings only a name-folding or
+  single-dash-long-flag parser takes (`--userId`, `-id=x`); and, among a
+  flag's several values, a word with whitespace that looks like another
+  flag with its own value (`--ids "--foo=x / y"`), which argparse takes for
+  one more ID when it knows no `--foo`. If the program joins its words
+  before it reads them, such a word can hide a value: refuse what starts
+  the join too (`[` for the Azure CLI's `--ids`).
 - **Flag value hosts.** Some flags name the address the sign-in is sent to:
   the Azure CLI's `keyvault secret show --id https://<host>/secrets/s`
   sends the member's token to any host written there. `permissions.network`
