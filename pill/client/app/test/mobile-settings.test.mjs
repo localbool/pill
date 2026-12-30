@@ -61,6 +61,7 @@ test("a select whose current option is an ordinary \"\" option says that option,
 
 const POLISH = flat(read("design/r5c-polish.css"));
 const SETTINGS = flat(read("design/settings2.css"));
+const OVER = flat(read("design/first-over-settings.css"));
 const PLACES = flat(read("design/places2.css"));
 const APP_CSS = flat(read("design/app.css"));
 const UNIFIED = flat(read("design/unified.css"));
@@ -211,7 +212,7 @@ test("a Settings page's buttons under a finger or on a phone: 36 painted in a 44
 
 test("the phone's choice rows dim while they wait; sheet and confirm feet paint 40 in a 44 box (P2-4, M11)", () => {
   assert.deepEqual(rule(SETTINGS, 'html[data-u-at="phone"] .us-row.us-pick:has(select:disabled) :is(.us-pick-v,.us-pick-c)'), { opacity: "var(--u-dim,.45)" });
-  const foot = rule(SETTINGS, 'html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn)');
+  const foot = rule(OVER, 'html[data-u-at="phone"] :is(.u-sheet-f,.pcf .pcfb)>:is(.u-btn,.btn)');
   assert.equal(foot.height, "44px");
   assert.equal(foot["border-block"], "2px solid transparent");
   assert.equal(foot["border-radius"], "20px/22px");

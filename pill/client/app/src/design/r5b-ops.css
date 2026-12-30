@@ -1,17 +1,5 @@
 /* Slice R5B-1 (owner preview feedback): Status, Memory, Places, Cloud sandboxes, plugins, Channels, Devices. */
 
-/* ---------- Status: an item that is wrong carries a Fix (a wrench) just before its state. Its row has three tracks of
-   its own (health.css): the Fix the second, the state the last, so a wrong row's state ends where a well one's does ---------- */
-.scr .hp .hl.hfl>.hfx{grid-column:2;justify-self:end;width:28px;height:28px}
-.hl>.hfx{display:grid;place-items:center;color:var(--text-2)}
-.hl>.hfx:hover{color:var(--text)}
-.hl>.hfx>.ic{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:var(--ic-w,2);stroke-linecap:round;stroke-linejoin:round}
-.scr .hp.pksh .hl.hfl>.hfx,.scr.phn .hp .hl.hfl>.hfx{width:44px;height:44px}
-/* A finger on a tablet (or any touch screen past the phone layout) gets the phone's 44px Fix too; a mouse keeps 28px. */
-@media (pointer:coarse){
-  .scr .hp .hl.hfl>.hfx{width:44px;height:44px}
-}
-
 /* ---------- Settings > Memory: the index, live; the model; search and ask ---------- */
 .mmix{display:grid;gap:12px;min-width:0}
 .mmixh{display:flex;align-items:center;gap:10px;min-width:0;min-height:32px}
@@ -97,7 +85,6 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 
 /* ---------- Attach a plugin: the form, then each check as passed or failed ---------- */
 .apf{display:grid;gap:14px;min-width:0;max-width:none}
-.apv{display:grid;gap:10px;min-width:0}
 .apc{display:grid;gap:0;margin:0;padding:4px 12px;border-radius:10px;background:var(--ctl,var(--control));list-style:none}
 .apc>li{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;row-gap:2px;align-items:start;padding:8px 0}
 .apc>li>.ic{margin-top:3px;width:14px;height:14px;stroke-width:var(--ic-w-s,2.25)}
@@ -108,7 +95,6 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 .apc>li.bad>.apcd{color:var(--text)}
 .apv .aps{margin:0;font:var(--t-name)}
 .apv .aps.bad{color:var(--fault)}
-:is(.apv,.apf,.bwz) code{padding:0 3px;border-radius:4px;background:var(--panel);color:var(--text);font:var(--t-code);overflow-wrap:anywhere}
 .apf .why,.bwz .why{margin:0;color:var(--fault)}
 
 /* Channels: Attach a plugin beside Add a custom plugin with agent. */
@@ -144,9 +130,7 @@ html[data-u-at="phone"] .mmqd>.fld{width:100%;min-width:0}
 .pdr .pcn>li.pcnr{padding:8px 14px}
 .pdr .pcnr .rlyf>.fld{background:var(--panel)}
 
-.plc .pair{display:grid;gap:10px}
 .plc .pair>.pairv{justify-self:start;max-width:100%}
-.plc .pair>.pairs{margin:-2px 0 0;min-width:0}
 .plc .pair>.pairn>span{flex:1 1 200px;min-width:0}
 :is(.phn,.phw) .rlyh{grid-template-columns:20px minmax(0,1fr) auto}
 :is(.phn,.phw) .rlyh>.rlys{grid-column:2;grid-row:2;justify-self:start}

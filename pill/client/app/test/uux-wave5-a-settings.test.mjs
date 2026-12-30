@@ -118,10 +118,10 @@ test("Settings 2: the page, the section, the rows: a name over a hairline, flat 
   assert.match(ledger, /\.us-row \{[^}]*min-height: var\(--u-row-2\);/);
   assert.match(ledger, /\.us-row-e \{[^}]*max-width: var\(--u-row-e-cap\);/, "a row's end by the kit's one 62% (unified.css)");
   assert.doesNotMatch(css, /--u-row-e-cap\s*:/, "the token never said again in settings2.css");
-  // The token is said on unified.css's :root, which main.tsx loads before settings2.css.
+  // The token is said on unified.css's :root, which main.tsx loads with the first screen: settings2.css comes after it.
   const main = asEnglish(readFileSync(resolve(SRC, "main.tsx"), "utf8"), {}, AS_MARKUP);
   const at = (f) => main.indexOf(`import "./design/${f}";`);
-  assert.ok(at("unified.css") >= 0 && at("unified.css") < at("settings2.css"), "unified.css loads before settings2.css");
+  assert.ok(at("unified.css") >= 0 && at("settings2.css") < 0, "unified.css loads before settings2.css");
   assert.match(ledger, /\.us-rows > li \+ li \{\s*border-top: 1px solid var\(--u-rule\);/);
   assert.match(ledger, /\.us-col \{[^}]*max-width: var\(--u-read\);/);
   assert.match(ledger, /\.us-col > \* \+ \.us-sec \{\s*margin-top: var\(--u-gap-sec, 32px\);/);

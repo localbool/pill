@@ -1,0 +1,28 @@
+/* What the first screen has of Settings' sheets (settings2.css, settings-fix.css, r5b-ops.css), which come after it
+   (late.ts): the rules of theirs that it draws, or whose names it says. Those that stand under all three (`chunks.ts`);
+   the ones that must win over them are first-over-settings.css's. A rule here is one of theirs: change them as one sheet. */
+
+/* ---- the pane on the phone: the kit's page is the whole screen, its own gutters inside it (the phone's legacy .main
+   padding is a window's screens', and set a Settings page 16px in from each edge). */
+.bd .app.r27.phn > .main.us-main {
+  padding: 0;
+}
+
+/* ---- a find of "Search settings", marked a moment on its page (the window and its own search are retired) */
+[data-found]{border-radius:12px;background:color-mix(in srgb,var(--text) 8%,transparent);transition:background .6s cubic-bezier(.2,.7,.2,1)}
+@media (prefers-reduced-motion:reduce){[data-found]{transition:none}}
+
+/* ---- the one info tip (ui-sdk popover) */
+.tipp{z-index:30;width:max-content;max-width:min(300px,calc(100vw - 16px));max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:0;padding:8px 12px;border:0;border-radius:12px;background:var(--control);color:var(--text);font:var(--t-ui);white-space:normal;text-wrap:pretty;box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade)} /* taste-skill-ignore: a tip is an overlay, shadowed as a menu's pop is */
+.tipp:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+
+/* ---- a brief that is not sent yet */
+.brc .brn{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:999px;background:var(--step);color:var(--text-2);font:var(--t-meta,var(--t-ui))}
+
+/* ---- before setup: the draft stays, and what to connect is said above it */
+.sub-setup{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 8px;padding:10px 12px;border-radius:12px;background:var(--control);color:var(--text)}
+.sub-setup>span{flex:1 1 200px;min-width:0}
+
+/* ---- the composer's Start */
+.snd-start{height:32px;padding:0 16px}
+.phn .snd-start{height:44px}

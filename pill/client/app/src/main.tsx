@@ -29,13 +29,12 @@ import "./design/canvas.css";
 import "./design/pillpal.css";
 import "./shell/sidebar-reorder.css";
 import "./shell/health.css";
-import "./design/settings2.css";
-import "./design/settings-fix.css";
+import "./design/first-under-settings.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
 import "./design/outcome-ledger.css";
 import "./design/r5a-core.css";
-import "./design/r5b-ops.css";
+import "./design/first-over-settings.css";
 import "./design/r5c-polish.css";
 import "./design/r5d-pals-desk.css";
 import "./design/forms.css";
@@ -50,14 +49,12 @@ import "./design/copy-id.css";
 import "./design/exec-location.css";
 import "./design/sidebar-ux.css";
 import "./design/inline-rename.css";
-import "./design/sender-name.css";
 import "./design/structured-content.css";
 import "./design/entity-hover.css";
 import "./design/asks-dismiss.css";
 import "./design/secret.css";
 // Views and pinned Deliverables (Sidebar Pages S4): after the base and component sheets it refines.
 import "./design/views.css";
-import "./design/connections.css";
 // The In-app chat (`#/in-app`), Home's row for it, Open on and the new thread's project switcher.
 import "./design/in-app.css";
 // Native context menus and the held finger's preview (kit/ContextMenu.tsx): before the coarse-pointer sheet.

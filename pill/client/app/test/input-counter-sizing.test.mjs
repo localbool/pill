@@ -15,6 +15,8 @@ import { asEnglish } from "./i18n-english.mjs";
 const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 const read = (p) => asEnglish(readFileSync(join(src, p), "utf8"));
 const s2 = read("design/settings2.css");
+/** The rules of it the first screen has too, over it. */
+const over = read("design/first-over-settings.css");
 const stepper = read("design/stepper.css");
 const places2 = read("design/places2.css");
 const unified = read("design/unified.css");
@@ -191,12 +193,12 @@ test("the kit's search and one-line fields: 36 in 44 under a finger, placeholder
   assert.match(unified, new RegExp(`html\\[data-u-at="phone"\\] ${ph}`));
   assert.doesNotMatch(unified, /\ninput\.u-input:not\([^)]*\)::placeholder/, "never at the top level, for every pointer");
   // New project's name keeps its one height with its icon tile (new-project.css): never the 36-in-44 (P1-1).
-  assert.match(s2, /@media \(pointer:coarse\)\{\n  :is\(\.us-page,\.u-sheet,\.pjp,\.rlp\) input\.u-input:not\(\.us-step-n,\.np-name,\.lnnum>\.u-input\)\{box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px\/22px;background-clip:padding-box\}/);
-  assert.match(s2, /html\[data-u-at="phone"\] :is\(\.us-page,\.u-sheet,\.pjp,\.rlp\) input\.u-input:not\(\.us-step-n,\.np-name,\.lnnum>\.u-input\)\{/);
+  assert.match(over, /@media \(pointer:coarse\)\{\n  :is\(\.us-page,\.u-sheet,\.pjp,\.rlp\) input\.u-input:not\(\.us-step-n,\.np-name,\.lnnum>\.u-input\)\{box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px\/22px;background-clip:padding-box\}/);
+  assert.match(over, /html\[data-u-at="phone"\] :is\(\.us-page,\.u-sheet,\.pjp,\.rlp\) input\.u-input:not\(\.us-step-n,\.np-name,\.lnnum>\.u-input\)\{/);
   assert.match(s2, /:is\(\.us-page,\.plc,\.pjp,\.rlp\) \.fld > input:not\(textarea\)\{height:44px;margin-block:-4px\}/);
   // A code field's placeholder stays in the code face (M2).
   assert.match(s2, /:is\(\.us-page,\.plc,\.pjp,\.rlp\) \.fld:not\(\.cd\) input::placeholder\{font:var\(--u-t-ui,var\(--t-ui\)\)\}/);
-  assert.ok(!/textarea\.u-input[^{]*\{[^}]*border-block/.test(unified + s2), "a text area keeps its own box");
+  assert.ok(!/textarea\.u-input[^{]*\{[^}]*border-block/.test(unified + s2 + over), "a text area keeps its own box");
   // The sticky search of a long choice's sheet: its step a 36px pill, a true 18 round; its band over the clear border.
   const sticky = coarseWith(s2, ".u-sheet-b > .u-search::after {\n    border-radius: 18px;");
   assert.match(sticky, /\.u-sheet-b > \.u-search::before \{\s*inset: -8px 0;/);
@@ -206,7 +208,7 @@ test("the kit's search and one-line fields: 36 in 44 under a finger, placeholder
 test("a sheet's foot: 36 in 44 under a finger beside its 36px fields, 40 in 44 on the phone (Hive's ruling, #26945 P2-3)", () => {
   const coarse = /@media \(pointer:coarse\)\{\n  :root :is\(\.u-sheet-f,\.pcf \.pcfb\)>:is\(\.u-btn,\.btn\)\{box-sizing:border-box;height:44px;min-height:44px;border-block:4px solid transparent;border-radius:18px\/22px;background-clip:padding-box\}\n\}/;
   const phone = /html\[data-u-at="phone"\] :is\(\.u-sheet-f,\.pcf \.pcfb\)>:is\(\.u-btn,\.btn\)\{box-sizing:border-box;height:44px;min-height:44px;border-block:2px solid transparent;border-radius:20px\/22px;background-clip:padding-box\}/;
-  assert.match(s2, coarse);
-  assert.match(s2, phone);
-  assert.ok(s2.search(coarse) < s2.search(phone), "the phone's 40 comes after the finger's 36");
+  assert.match(over, coarse);
+  assert.match(over, phone);
+  assert.ok(over.search(coarse) < over.search(phone), "the phone's 40 comes after the finger's 36");
 });

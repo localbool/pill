@@ -118,14 +118,10 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "places", sheets: ["design/memory.css", "design/accounts.css", "design/places2.css"] },
-  {
-    name: "ops",
-    sheets: [
-      "design/settings2.css",
-      "design/settings-fix.css",
-      "design/r5b-ops.css",
-    ],
-  },
+  // Settings' three come late; what the first screen has of them stands on either side of them, as it stood in them.
+  { name: "under", sheets: ["design/first-under-settings.css"] },
+  { name: "ops", sheets: ["design/settings2.css", "design/settings-fix.css", "design/r5b-ops.css"] },
+  { name: "over", sheets: ["design/first-over-settings.css"] },
   { name: "usage", sheets: ["design/r5b-accounts-usage.css"] },
   {
     name: "companion",
@@ -190,11 +186,17 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "questions", sheets: ["design/asks-fixes.css", "design/asks-pages.css", "design/asks-blocks.css"] },
   { name: "waits", sheets: { from: ["design/slot-wait.css", "design/copy-id.css"] } },
   { name: "roles", sheets: ["design/roles.css", "design/roles-ux.css", "design/stepper.css"] },
-  { name: "parts", sheets: { from: ["design/copy-id.css", "design/entity-hover.css"] } },
+  { name: "parts", sheets: { from: ["design/copy-id.css", "design/structured-content.css"] } },
+  // The headers over a group's messages, in a chat.
+  { name: "sender", sheets: ["design/sender-name.css"] },
+  { name: "words", sheets: { from: ["design/structured-content.css", "design/entity-hover.css"] } },
   { name: "whatsnew", sheets: ["design/whats-new.css"] },
   { name: "hover", sheets: { from: ["design/entity-hover.css", "design/views.css"] } },
   { name: "vault", sheets: ["design/entity-card.css", "design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
-  { name: "views", sheets: { from: ["design/views.css", "design/context-menu.css"] } },
+  { name: "views", sheets: { from: ["design/views.css", "design/in-app.css"] } },
+  // Settings, Devices, Connections.
+  { name: "connections", sheets: ["design/connections.css"] },
+  { name: "chats", sheets: { from: ["design/in-app.css", "design/context-menu.css"] } },
   { name: "cards", sheets: ["design/cards.css", "design/cards2.css"] },
   { name: "top", sheets: { from: ["design/context-menu.css"] } },
   { name: "appimage", sheets: ["design/appimage.css"] },

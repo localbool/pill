@@ -55,15 +55,15 @@ const NOTES = [
   row("dnt_3", { body: "Tighten the intro so it fits on one screen.", batch_state: "draft", voice: true, created_at: 4 }),
 ];
 
-// The tip's own look (`.tipp`: its fill, corners and shadow) is in settings2.css, which the app loads for every screen
+// The tip's own look (`.tipp`: its fill, corners and shadow) is in first-under-settings.css, which the app loads for every screen
 // (main.tsx) and the voice harness does not: taken from the app's own sheet, so the open word is drawn as in the app.
-const TIP_CSS = readFileSync(resolve(import.meta.dirname, "../src/design/settings2.css"), "utf8")
+const TIP_CSS = readFileSync(resolve(import.meta.dirname, "../src/design/first-under-settings.css"), "utf8")
   .split("\n")
   .filter((l) => /^\.tipp[{:]/.test(l))
   .join("\n")
   // Its tokens are the app's older names, set by the app as it starts; here, the unified ones they stand for.
   .concat("\n.dict-pop.tipp{--control:var(--u-control);--text:var(--u-text);--shade:var(--u-shade)}");
-if (!TIP_CSS.includes("background")) throw new Error("settings2.css: no .tipp rule with its fill");
+if (!TIP_CSS.includes("background")) throw new Error("first-under-settings.css: no .tipp rule with its fill");
 
 const manifest = [];
 const h = await harness({ img: process.env.IMG === "1" });

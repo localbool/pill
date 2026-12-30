@@ -142,6 +142,7 @@ test("a sheet kept off the first load draws nothing on the first screen: each ru
   const late = [...readFileSync(join(SRC, "design/late.ts"), "utf8").matchAll(/^import "\.\/([^"]+\.css)";/gm)].map((m) => `design/${m[1]}`);
   assert.ok(late.length > 8, late.join());
   assert.deepEqual(late.filter((s) => !CASCADE.some((r) => r.sheets !== "BASE" && r.sheets.includes(s))), [], "each has its place in the order");
+  assert.deepEqual(late.filter((s) => boot.has(join(SRC, s))).map((s) => trail(join(SRC, s))), [], "imported on the first screen's path too: its whole run comes with it");
   // Every word the first screen's modules say, and what a name put together there starts with (`rl-${kind}`).
   const said = [...boot.keys()].filter((f) => /\.tsx?$/.test(f)).map((f) => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, " ")).join("\n");
   const words = new Set(said.match(/[A-Za-z_][\w-]*/g));

@@ -125,7 +125,7 @@ test("the kin's own rules draw no edge either: the mention picker, Start in, the
     ["app.css", ".ab-menu"],
     ["app.css", ".ab-card"],
     ["settings2.css", ".us-tip.tipp"],
-    ["settings2.css", ".tipp"],
+    ["first-under-settings.css", ".tipp"],
   ];
   for (const [file, sel] of own) {
     const rs = rules(read(join(DESIGN, file))).filter((r) => r.sel === sel && !forced(r));
