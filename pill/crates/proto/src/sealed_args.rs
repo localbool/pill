@@ -45,7 +45,7 @@ use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::integrations_exec::{scrub_forms, scrub_with_forms, MIN_SECRET_LEN, REDACTED};
-use crate::transcript::{ActionState, EntryBody, SubagentRun};
+use crate::transcript::{ActionRowHint, ActionState, EntryBody, SubagentRun};
 use crate::vault::{wipe_json, SecretKind};
 use crate::wire::{ActionDetail, AskDetail, AskKind, AskQuestion, EntryFrame, PastEntry, SubagentTraceKind, TurnMark};
 
@@ -2661,7 +2661,22 @@ fn scrub_piece(piece: &mut EntryFrame, scrubber: &Scrubber<'_>) {
         of.last.iter_mut().for_each(scrub);
         of.children.iter_mut().for_each(|child| run(child, scrub));
     }
-    if let Some(EntryBody::Action { label, output, subagent, inner_calls, .. }) = &mut piece.entry {
+    // A folded line's target with a value in it is no name: it goes whole.
+    let unsaid = |hint: &mut Option<ActionRowHint>| {
+        if let Some(said) = hint {
+            for text in [&mut said.target, &mut said.unit] {
+                if text.as_ref().is_some_and(|was| { let mut now = was.clone(); scrub(&mut now); now != *was }) {
+                    text.take().iter_mut().for_each(Zeroize::zeroize);
+                }
+            }
+            if said.is_empty() {
+                *hint = None;
+            }
+        }
+    };
+    if let Some(EntryBody::Action { label, output, subagent, inner_calls, row_hint, .. }) = &mut piece.entry {
+        unsaid(row_hint);
+        inner_calls.iter_mut().for_each(|step| unsaid(&mut step.row_hint));
         scrub(label);
         output.iter_mut().for_each(scrub);
         subagent.iter_mut().for_each(|of| run(of, &scrub));
@@ -2773,6 +2788,27 @@ mod tests {
         let said = serde_json::to_string(&piece).unwrap();
         assert!(!said.contains(KEY) && said.contains("acme"), "{said}");
         assert_eq!(piece.detail.unwrap().output.as_deref(), Some(SEALED));
+    }
+
+    /// A folded line's hint that says a value kept elsewhere in its piece
+    /// loses that word whole, its own and a step's; one that does not is as
+    /// it was.
+    #[test]
+    fn a_row_hint_never_says_a_kept_value() {
+        let hinted = |target: &str| {
+            let call = CodeModeCallDetail { tool_id: "secret_store".into(), input: Some(json!({ "name": "acme", "kind": "api_key", "value": KEY })), ..Default::default() };
+            let mut piece = action("Ran code", ActionDetail { tool: "codemode".into(), code_mode_calls: vec![call], ..Default::default() });
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = &mut piece.entry else { unreachable!() };
+            *row_hint = Some(ActionRowHint { target: Some(target.into()), ..Default::default() });
+            *inner_calls = vec![CodeModeStepSummary { tool_id: "integration_exec".into(), row_hint: Some(ActionRowHint { target: Some(target.into()), count: Some(3), unit: Some("zone".into()), ..Default::default() }), ..Default::default() }];
+            assert!(seal_piece(&mut piece));
+            let Some(EntryBody::Action { row_hint, inner_calls, .. }) = piece.entry else { unreachable!() };
+            (row_hint, inner_calls[0].row_hint.clone().unwrap())
+        };
+        let (own, step) = hinted(KEY);
+        assert_eq!((own, step.target, step.count), (None, None, Some(3)));
+        let (own, step) = hinted("staging");
+        assert_eq!((own.unwrap().target.as_deref(), step.target.as_deref()), (Some("staging"), Some("staging")));
     }
 
     /// A script that names the tool is sealed whole, with what it gave back

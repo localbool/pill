@@ -414,6 +414,9 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // to it, whatever is said here; a hub from before it drops the fields
     // unsaid, so the app draws and sends them only where this is said.
     redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
+    // Unsaid, an action's line and what it opens to read as they did; its
+    // entry's `row_hint` is sent and kept either way.
+    hidden("native_action_ui", "An action's line with what it was about and how much came back, opened to a view in the shape of its answer"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -717,6 +720,18 @@ mod tests {
     #[test]
     fn low_bandwidth_mode_is_offered_only_where_told() {
         let id = "low_bandwidth_mode";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
+        for channel in [Stable, Redpill] {
+            let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+            assert!(!says(None) && says(Some(id)), "{channel:?}");
+        }
+    }
+
+    /// Hidden until its visual sign-off: no build draws a native action
+    /// drawer of its own accord, and one told to by name does.
+    #[test]
+    fn native_action_ui_is_offered_only_where_told() {
+        let id = "native_action_ui";
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Hidden));
         for channel in [Stable, Redpill] {
             let says = |told: Option<&str>| resolve_features(channel, told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));

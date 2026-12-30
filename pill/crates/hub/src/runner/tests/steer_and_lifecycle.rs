@@ -1918,7 +1918,7 @@ fn a_turn_whose_only_words_were_its_streamed_error_wrote_nothing() {
     let answered = [start(1), words(2, 2, "Let me read the logs."), words(3, 3, said), end(4)];
     assert!(harness_wrote(&answered, 4, Some(&error)));
     // An action or thinking of its own beside its error: it wrote.
-    let action = piece(2, 2, Some(EntryBody::Action { label: "Read the logs".into(), state: pill_proto::transcript::ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }));
+    let action = piece(2, 2, Some(EntryBody::Action { label: "Read the logs".into(), state: pill_proto::transcript::ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }));
     assert!(harness_wrote(&[start(1), action, words(3, 3, said), end(4)], 4, Some(&error)));
     let thinking = piece(2, 2, Some(EntryBody::Thinking { text: "Checking".into() }));
     assert!(harness_wrote(&[start(1), thinking, words(3, 3, said), end(4)], 4, Some(&error)));

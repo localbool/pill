@@ -109,6 +109,7 @@ export const PRODUCT_FEATURE_IDS = [
   "sandbox_screens",
   "web_token_hardening",
   "sandbox_provider_pinned_only",
+  "native_action_ui",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

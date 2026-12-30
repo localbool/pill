@@ -2001,6 +2001,7 @@ async fn late_call(purging: &Purging, thread: &ThreadId, n: u64) {
             tool_id: Some(tool.into()),
             visibility: None,
             integration: None,
+            row_hint: None,
             inner_tools: Vec::new(),
             inner_calls: Vec::new(),
             created_entities: Vec::new(),

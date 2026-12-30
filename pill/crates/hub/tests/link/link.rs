@@ -2019,7 +2019,7 @@ async fn a_reply_to_a_nudge_alone_is_not_the_turn_moving() {
         _ => None,
     };
     let action = |seq: u64, block: u64| EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran the tests".into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, seq, block, false, "")
     };
 
@@ -2093,7 +2093,7 @@ async fn a_turn_with_an_action_running(scratch: &Scratch, title: &str) -> (HubPr
     piece(&mut node, mark_piece(&tid, 1, started())).await;
     piece(&mut node, text_piece(&tid, 2, 1, false, "Running it.\n")).await;
     let running = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran a command".into(), state: ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 3, 2, true, "")
     };
     piece(&mut node, running).await;
@@ -2253,7 +2253,7 @@ async fn a_slow_turn_is_never_stopped_for_silence_alone_and_progress_starts_the_
     // then: the count starts again, so the next quiet time held is the
     // first, not the second.
     let another = EntryFrame {
-        entry: Some(EntryBody::Action { label: "Ran another command".into(), state: pill_proto::transcript::ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
+        entry: Some(EntryBody::Action { label: "Ran another command".into(), state: pill_proto::transcript::ActionState::Running, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, row_hint: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }),
         ..text_piece(&tid, 4, 3, true, "")
     };
     piece(&mut node, another).await;
