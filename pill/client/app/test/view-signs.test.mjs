@@ -1,5 +1,5 @@
-// The signs a View types where an icon would stand (▾ ⋯ → …): public/fonts/InstrumentSans-view-signs.woff2, made by
-// tools/fonts/instrument-view-signs.py. Every sign it has is asked for in a View's frame, in words and in code, and
+// The signs a View types where an icon would stand (▾ ⋯ → …): public/fonts/InstrumentSans-view-signs.woff2 for its words and
+// JetBrainsMono-view-signs.woff2 for its code, made by tools/fonts/instrument-view-signs.py from Pill's icons. Every sign it has is asked for in a View's frame, in words and in code, and
 // nothing a stock View types is in no face of the frame's: what no face has is an empty box on a machine without it.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -48,23 +48,44 @@ function drawn(file) {
 }
 const rangeOf = (r) => new Set(r.split(",").flatMap((x) => { const [a, b = a] = x.slice(2).split("-").map((h) => parseInt(h, 16)); return Array.from({ length: b - a + 1 }, (_, i) => a + i); }));
 
-test("the signs' face: ten signs, in every View's frame, beside its words and its code", async () => {
+/** Each file as its tool makes and checks it (the last line it prints for one is this hash), by the family it stands in. */
+const FILES = {
+  "Instrument Sans": ["/fonts/InstrumentSans-view-signs.woff2", "6040e6a977db9536fed7fe137c2573fb4daabdacc31d8fc35c585c1408381125"],
+  "JetBrains Mono": ["/fonts/JetBrainsMono-view-signs.woff2", "0a9a436cdff9283e2b39b41ea0099e790194e7844a71c261e594ef874ff79c2a"],
+};
+
+test("the signs' faces: ten signs each, in every View's frame, one beside its words and one beside its code", async () => {
   const { FACES } = await load("views/fonts");
-  const own = FACES.filter((f) => f.file === "/fonts/InstrumentSans-view-signs.woff2");
-  assert.deepEqual(own.map((f) => f.family), ["Instrument Sans", "JetBrains Mono"]);
+  const own = FACES.filter((f) => /view-signs/.test(f.file));
+  assert.deepEqual(own.map((f) => [f.family, f.file]), Object.entries(FILES).map(([family, [file]]) => [family, file]));
   for (const f of own) {
     assert.deepEqual(rangeOf(f.unicodeRange), chars(SIGNS), f.family);
     // A face of other weights would be the better match for some words, and the other face never looked at.
     assert.equal(f.weight, FACES.find((x) => x.family === f.family).weight);
+    assert.deepEqual(drawn(f.file), chars(SIGNS), f.file);
+    const file = readFileSync(join(APP, "public", f.file));
+    assert.ok(file.length <= 3 * 1024, `${f.file}: ${file.length} bytes`);
+    assert.equal(createHash("sha256").update(file).digest("hex"), FILES[f.family][1], f.file);
   }
-  assert.deepEqual(drawn(own[0].file), chars(SIGNS));
   for (const f of FACES) if (!own.includes(f)) for (const c of drawn(f.file)) assert.ok(!SIGNS.includes(String.fromCodePoint(c)), `${f.file} draws U+${c.toString(16)} itself now: take it out of the signs`);
   // The app draws icons there, and asks for none of these.
   assert.ok(!readFileSync(join(APP, "src/design/fonts.css"), "utf8").includes("view-signs"));
-  // The file is the one its tool makes and checks (its last line is this hash).
-  const file = readFileSync(join(APP, "public", own[0].file));
-  assert.ok(file.length <= 3 * 1024, `${file.length} bytes`);
-  assert.equal(createHash("sha256").update(file).digest("hex"), "0b2498396ab019b73e759acba17b608285bb3a4d44099fb5873f844b7c5bd677");
+});
+
+test("the icons the signs were cut from are the icons Pill draws", () => {
+  const icons = readFileSync(join(APP, "src/sidebar-pages/icons.ts"), "utf8");
+  for (const [name, body] of Object.entries({
+    "chevron-down": '<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
+    "chevron-up": '<path d="m6.5 14.5 5.5-5.5 5.5 5.5"/>',
+    "chevron-right": '<path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>',
+    more: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="3"/>',
+  })) {
+    const now = new RegExp(`^  "?${name}"?: '(.+)',$`, "m").exec(icons)?.[1];
+    assert.equal(now, body, `${name} is drawn anew: run tools/fonts/instrument-view-signs.py, then change it and the files' hashes here`);
+  }
+  // An icon that states no line has this one at 14px and under, as a sign's chevron has.
+  const css = readFileSync(join(APP, "src/design/icon-system.css"), "utf8");
+  assert.match(css, /--ic-w-s:\s*2\.25\b/);
 });
 
 test("no stock View types a character no face of its frame has", async () => {
@@ -77,7 +98,9 @@ test("no stock View types a character no face of its frame has", async () => {
   for (const niche of readdirSync(STOCK)) for (const slug of readdirSync(join(STOCK, niche))) for (const name of ["index.html", "sample.json"]) {
     const text = readFileSync(join(STOCK, niche, slug, name), "utf8")
       .replace(/\\+u\{([0-9a-f]+)\}|\\+u([0-9a-f]{4})|&#x([0-9a-f]+);/gi, (_, a, b, c) => String.fromCodePoint(parseInt(a ?? b ?? c, 16)))
-      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n));
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+      // A style's own: `content: "\25BE"`, with one space after it if there is one.
+      .replace(/(content\s*:\s*)("[^"\n]*"|'[^'\n]*')/g, (_, at, said) => at + said.replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) => String.fromCodePoint(parseInt(h, 16))));
     read++;
     for (const c of chars(text)) if (!has.has(c) && !passed(c)) missing.push(`${niche}/${slug}/${name}: U+${c.toString(16).toUpperCase().padStart(4, "0")} ${String.fromCodePoint(c)}`);
   }

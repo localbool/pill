@@ -28,8 +28,8 @@ const OUT = process.env.SHOTS_OUT ? resolve(process.env.SHOTS_OUT) : "";
 if (OUT) mkdirSync(OUT, { recursive: true });
 
 const SIGNS = "¹²³⁰⁴⁵⁶⁷⁸⁹⁻¼½¾⅓⅔⅛⅜⅝⅞±µ′″≠≤≥≈₹₩₺₽₴₪฿₫₱₦";
-/** The signs a View types where an icon would stand (test/view-signs.test.mjs), and how wide each is in em. */
-const TYPED = { "←": 0.85, "→": 0.85, "↔": 1.02, "↗": 0.663, "⋮": 1.231, "⋯": 1.23, "▴": 0.883, "▸": 0.577, "▾": 0.883, "◂": 0.577 };
+/** The signs a View types where an icon would stand (test/view-signs.test.mjs), and how wide each is in em among words; in code, 0.6 as every character. */
+const TYPED = { "←": 0.85, "→": 0.85, "↔": 1.02, "↗": 0.663, "⋮": 1.39, "⋯": 1.39, "▴": 0.895, "▸": 0.588, "▾": 0.895, "◂": 0.588 };
 const WORDS = ["84 m²", "12 m³", "10⁻³", "1½", "₹1,250", "± 0.5 µm", "≠ ≤ ≥ ≈"];
 const SIZES = [11, 13, 15, 28];
 const WEIGHTS = [400, 500, 600, 700];
@@ -176,8 +176,11 @@ test("a View's own rules draw the signs from the companion too, and the signs it
     }, [SIGNS, Object.keys(TYPED).join("")]);
     assert.equal(got.ranges, 3, "the companion's, and the typed signs' for words and for code");
     assert.deepEqual(got.serif, got.mono);
-    // As wide as tools/fonts/instrument-view-signs.py made them, which no machine's own face is.
-    for (const drawn of [got.words, got.code]) Object.entries(TYPED).forEach(([c, em], i) => assert.ok(Math.abs(drawn[i] / 200 - em) < 0.003, `${c} is ${drawn[i] / 200} em wide, not ${em}`));
+    // As wide as tools/fonts/instrument-view-signs.py made them, which no machine's own face is; in code, on the grid.
+    Object.entries(TYPED).forEach(([c, em], i) => {
+      assert.ok(Math.abs(got.words[i] / 200 - em) < 0.003, `${c} is ${got.words[i] / 200} em wide, not ${em}`);
+      assert.ok(Math.abs(got.code[i] / 200 - 0.6) < 0.001, `${c} is ${got.code[i] / 200} em wide in code, not 0.6`);
+    });
   });
 });
 

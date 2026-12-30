@@ -2,7 +2,6 @@
 // with data: sources. The frame's policy loads fonts from data: alone (`font-src data:`), and the kit names both faces,
 // so without these a View falls back to whatever the system has. Read once per session from the app's own files.
 
-const VIEW_SIGNS = "/fonts/InstrumentSans-view-signs.woff2";
 const VIEW_SIGNS_RANGE = "U+2190,U+2192,U+2194,U+2197,U+22EE-22EF,U+25B4,U+25B8,U+25BE,U+25C2";
 
 export const FACES: ReadonlyArray<{ family: string; file: string; weight: string; unicodeRange?: string }> = [
@@ -16,10 +15,10 @@ export const FACES: ReadonlyArray<{ family: string; file: string; weight: string
   },
   { family: "JetBrains Mono", file: "/fonts/JetBrainsMono-latin.woff2", weight: "100 800" },
   // The signs a View types where an icon would stand (`Decide ▾`, `⋯`, `W12 → W14`): Pill's own chevron and dots, and
-  // Instrument Sans's own arrows (tools/fonts/instrument-view-signs.py). In no other face here, so without this one they
-  // are the machine's, or an empty box. A View's alone: the app draws icons there. In code as in words.
-  { family: "Instrument Sans", file: VIEW_SIGNS, weight: "400 700", unicodeRange: VIEW_SIGNS_RANGE },
-  { family: "JetBrains Mono", file: VIEW_SIGNS, weight: "100 800", unicodeRange: VIEW_SIGNS_RANGE },
+  // each typeface's own arrows (tools/fonts/instrument-view-signs.py). In no other face here, so without these they are
+  // the machine's, or an empty box. A View's alone: the app draws icons there. In code each is one character wide.
+  { family: "Instrument Sans", file: "/fonts/InstrumentSans-view-signs.woff2", weight: "400 700", unicodeRange: VIEW_SIGNS_RANGE },
+  { family: "JetBrains Mono", file: "/fonts/JetBrainsMono-view-signs.woff2", weight: "100 800", unicodeRange: VIEW_SIGNS_RANGE },
 ];
 
 /** Bytes as base64, in slices (a whole font through one `String.fromCharCode` call overflows the stack). */
