@@ -1,4 +1,4 @@
-# actionlint (ci.yml's scripts-and-lint job): the Boat CI runner labels
+# actionlint (ci.yml's scripts-static-lint job): the Boat CI runner labels
 # (https://docs.boat.dev/ci.md, "Sizes and options") are self-hosted ones.
 # boat-large always runs ci.yml's rust-workspace, upgrade-rollback.yml and
 # vm-test.yml (skipped for a fork's or a bot's pull request). Every other

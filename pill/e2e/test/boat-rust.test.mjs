@@ -862,7 +862,7 @@ for (const [name, shell] of SHELLS) {
 // --- real sccache, a stand-in bucket ---
 
 // Real builds, where cargo and the pinned sccache are installed (CI's
-// scripts-and-lint has no sccache; a sandbox has after boat-rust-tools.sh).
+// e2e-harness-unit-tests has no sccache; a sandbox has after boat-rust-tools.sh).
 // Two checkouts of one little workspace, at two paths with two CARGO_HOMEs, as
 // a sandbox and sccache-warm.yml's runner have: `leaf` (its source written by
 // a build script), `mid` (on leaf, and on the proc macro `mac`) and `where`

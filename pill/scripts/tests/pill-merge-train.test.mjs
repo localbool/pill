@@ -1089,7 +1089,7 @@ test("planVerification: any pill/mobile change but Markdown no check reads runs 
   const scripts = JSON.parse(manifest).scripts;
   assert.match(scripts.test, /^node --test 'scripts\/\*\.test\.mjs'$/);
   assert.match(scripts["test:vectors"], /^node scripts\/gen-push-vectors\.mjs --check$/);
-  // CI installs the package and runs the same two on every pull request (scripts-and-lint).
+  // CI installs the package and runs the same two on every pull request (scripts-static-lint).
   const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
   assert.match(ci, /^\s+npm --prefix pill\/mobile ci --ignore-scripts --no-audit --no-fund$/m);
   assert.match(ci, /^\s+npm --prefix pill\/mobile test$/m);

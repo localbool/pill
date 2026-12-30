@@ -33,13 +33,17 @@
 #   placeholder alignment against @p10node/office-engine
 #   (office-render-align.mjs), then the app's tear model tests and its
 #   pinned regressions replayed.
-# - scripts-and-lint: the release-path and installer checks, the e2e
-#   harness's own unit tests, the scripts' offline tests, the mobile
-#   shell's static checks (pill/mobile: npm ci, no Xcode or Gradle),
-#   actionlint, and last the prebuilt Office WASM's sources fingerprint.
+# - scripts-static-lint: the release-path check, the mobile shell's static
+#   checks (pill/mobile: npm ci, no Xcode or Gradle), actionlint, and last
+#   the prebuilt Office and PDF WASM's sources fingerprints, the PDF fonts
+#   and the bundled licences.
+# - e2e-harness-unit-tests: the e2e harness's and PillBench's own unit tests.
+# - scripts-offline-tests: pill/scripts/tests/*.sh (the installers' and the
+#   release scripts' among them), in shards (pill/scripts/ci/offline-tests.sh).
+# - scripts-and-lint, "Scripts, release checks and actionlint": passes when
+#   those three passed. The single check a ruleset requires for them.
 # - merge-train-guards: the merge train's tables against the tree, some
-#   seconds. On its own because scripts-and-lint is long, and on main the
-#   next push often cancels it before its later steps.
+#   seconds, on its own so that no longer job's cancelling or red hides it.
 #
 # What keeps untrusted code off Boat VMs is Boat CI itself: on a public
 # repository it runs jobs only for the accounts in its publicRepoUsers
@@ -462,59 +466,22 @@ jobs:
           npm --prefix pill/client/app run test:tear
           npm --prefix pill/client/app run test:tear:pins
 
-  scripts-and-lint:
-    name: Scripts, release checks and actionlint
+  # scripts-and-lint's checks are three jobs that start together, so the short
+  # ones here never wait behind the long tests, nor are cancelled with them.
+  scripts-static-lint:
+    name: Release paths, mobile shell, actionlint and bundled files
     runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # pill-deploy-version.sh compares pill-deploy with this branch's
-          # base on main (git merge-base HEAD origin/main).
-          fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
       - name: No release path names a stale repo
         run: bash pill/scripts/check-release-urls.sh
-      # Every file but package.test.mjs, which packs real release binaries
-      # (libkrun, pill-vm-krun, pill-vm-net built first) and runs where they
-      # are built. pill-deploy.test.mjs's stand-in hosts need jq, git and
-      # rsync (plus coreutils, perl, util-linux): PILL_DEPLOY_TEST_STRICT=1
-      # makes a missing one a red check, not a quiet skip of the signing and
-      # deploy cases it guards.
-      # PillBench's kit tests (pill/bench/kit) run beside them: no model, no hub.
-      # So do the sandbox provider suite's unit tests, which hold its
-      # CREATE_OPTIONS to pill-hub's (crates/hub/src/sandboxes.rs).
-      - name: The e2e harness's own unit tests
-        env:
-          PILL_DEPLOY_TEST_STRICT: "1"
-        run: |
-          set -euo pipefail
-          bash pill/scripts/ci/apt-install.sh jq rsync
-          # Every PillBench suite's tests are found, so a new track's land without touching this file.
-          mapfile -t tests < <({ printf '%s\n' pill/e2e/test/*.test.mjs pill/e2e/sandbox-provider-suite/test/units.test.mjs; find pill/bench -name '*.test.mjs' -not -path '*/node_modules/*' -not -path 'pill/bench/out/*' | sort; } | grep -vE '/package\.test\.mjs$')
-          printf '%s\n' "${tests[@]}"
-          # node --test skips a missing path in silence when others exist, so a moved file would drop out of CI unseen.
-          [ "${#tests[@]}" -gt 0 ] || { echo "no test files selected" >&2; exit 1; }
-          for f in "${tests[@]}"; do
-            [ -f "$f" ] || { echo "missing test file: $f" >&2; exit 1; }
-          done
-          node --test --test-concurrency=1 --test-timeout=300000 --test-reporter=spec "${tests[@]}"
-          # WayBench's anti-overfit lint: no Track B/C scenario text may leak into Pill's prompts or tool docs.
-          node pill/bench/way/overfit-lint.mjs
-          # AskBench's anti-overfit lint: no AskBench fixture text may leak into Pill's prompts or tool docs, nor share a 6-gram with another suite.
-          node pill/bench/ask/overfit-lint.mjs
-      - name: The scripts' offline tests
-        run: |
-          set -euo pipefail
-          for t in pill/scripts/tests/*.sh; do
-            echo "::group::$t"
-            bash "$t"
-            echo "::endgroup::"
-          done
       # The mobile shell's static checks: every pill/mobile/scripts/*.test.mjs
       # (the iOS Swift read as text, beside the installed @capacitor/ios's
       # own; the Android manifest; the web sync's config) and the push
@@ -570,6 +537,103 @@ jobs:
       - name: The client's bundled licences match their sources
         if: ${{ !cancelled() }}
         run: node pill/scripts/client-licenses.mjs --check
+
+  e2e-harness-unit-tests:
+    name: The e2e harness's own unit tests
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      # Every file but package.test.mjs, which packs real release binaries
+      # (libkrun, pill-vm-krun, pill-vm-net built first) and runs where they
+      # are built. pill-deploy.test.mjs's stand-in hosts need jq, git and
+      # rsync (plus coreutils, perl, util-linux): PILL_DEPLOY_TEST_STRICT=1
+      # makes a missing one a red check, not a quiet skip of the signing and
+      # deploy cases it guards.
+      # PillBench's kit tests (pill/bench/kit) run beside them: no model, no hub.
+      # So do the sandbox provider suite's unit tests, which hold its
+      # CREATE_OPTIONS to pill-hub's (crates/hub/src/sandboxes.rs).
+      - name: The e2e harness's own unit tests
+        env:
+          PILL_DEPLOY_TEST_STRICT: "1"
+        run: |
+          set -euo pipefail
+          bash pill/scripts/ci/apt-install.sh jq rsync
+          # Every PillBench suite's tests are found, so a new track's land without touching this file.
+          mapfile -t tests < <({ printf '%s\n' pill/e2e/test/*.test.mjs pill/e2e/sandbox-provider-suite/test/units.test.mjs; find pill/bench -name '*.test.mjs' -not -path '*/node_modules/*' -not -path 'pill/bench/out/*' | sort; } | grep -vE '/package\.test\.mjs$')
+          printf '%s\n' "${tests[@]}"
+          # node --test skips a missing path in silence when others exist, so a moved file would drop out of CI unseen.
+          [ "${#tests[@]}" -gt 0 ] || { echo "no test files selected" >&2; exit 1; }
+          for f in "${tests[@]}"; do
+            [ -f "$f" ] || { echo "missing test file: $f" >&2; exit 1; }
+          done
+          node --test --test-concurrency=1 --test-timeout=300000 --test-reporter=spec "${tests[@]}"
+          # WayBench's anti-overfit lint: no Track B/C scenario text may leak into Pill's prompts or tool docs.
+          node pill/bench/way/overfit-lint.mjs
+          # AskBench's anti-overfit lint: no AskBench fixture text may leak into Pill's prompts or tool docs, nor share a 6-gram with another suite.
+          node pill/bench/ask/overfit-lint.mjs
+
+  # pill/scripts/tests/*.sh, each in exactly one shard: offline-tests.sh splits
+  # the folder by how many legs the matrix has, so a new test needs no line
+  # here and another shard is one more number. A red shard stops no other.
+  scripts-offline-tests:
+    name: The scripts' offline tests (${{ matrix.shard }})
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # pill-deploy-version.sh compares pill-deploy with this branch's
+          # base on main (git merge-base HEAD origin/main).
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Tools
+        run: bash pill/scripts/ci/apt-install.sh jq rsync
+      - name: The shard's tests
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
+        run: bash pill/scripts/ci/offline-tests.sh "$SHARD_INDEX" "$SHARD_TOTAL"
+
+  # The one check a ruleset requires for the three above, by this name: each
+  # must have passed (a matrix's result is success only when every shard's
+  # is). Every value reaches the script through env. Keep `if: always()`:
+  # without it a failed or cancelled job skips this one, and a skipped
+  # required check counts as passed.
+  scripts-and-lint:
+    name: Scripts, release checks and actionlint
+    needs: [scripts-static-lint, e2e-harness-unit-tests, scripts-offline-tests]
+    if: always()
+    runs-on: ${{ github.event.repository.private && 'boat-small' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    env:
+      STATIC_RESULT: ${{ needs.scripts-static-lint.result }}
+      E2E_RESULT: ${{ needs.e2e-harness-unit-tests.result }}
+      OFFLINE_RESULT: ${{ needs.scripts-offline-tests.result }}
+    steps:
+      - name: Every job passed
+        run: |
+          set -euo pipefail
+          failed=0
+          for job in "scripts-static-lint $STATIC_RESULT" "e2e-harness-unit-tests $E2E_RESULT" "scripts-offline-tests $OFFLINE_RESULT"; do
+            echo "$job"
+            [ "${job#* }" = success ] || { echo "::error::${job%% *} ended ${job#* }"; failed=1; }
+          done
+          exit "$failed"
 
   # The merge train's hand-kept tables (which crate compiles in or reads which
   # file, what the mobile checks read, the separate workspaces' path crates)

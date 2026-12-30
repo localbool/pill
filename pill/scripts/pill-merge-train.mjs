@@ -1493,7 +1493,7 @@ export function planVerification(files, fs, plan = {}) {
   // @capacitor/ios's own, the Android manifest, the web sync's config) and the push vectors against their generator,
   // on any change under it but Markdown no check reads (mobileTestReads: README.md's method table and keyboard note
   // are contract, #38530 N2). Its node_modules are the verifier's (`pkg`, a fresh `npm ci` when its manifest or
-  // lockfile changed); no Xcode or Gradle. CI's scripts-and-lint runs the same.
+  // lockfile changed); no Xcode or Gradle. CI's scripts-static-lint runs the same.
   if (files.some((f) => f.startsWith(`${MOBILE_PKG}/`) && (!f.endsWith(".md") || mobileTestReads(f, fs))) && fs.exists(`${MOBILE_PKG}/package.json`)) {
     const scripts = (fs.readJson(`${MOBILE_PKG}/package.json`) || {}).scripts || {};
     const cmd = ["test", "test:vectors"].filter((s) => scripts[s]).map((s) => (s === "test" ? "npm test" : `npm run ${s}`)).join(" && ");
