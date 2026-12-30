@@ -6376,10 +6376,15 @@ mod held_across_a_move {
     /// as its start goes on once it has moved: the chat made if the engine has
     /// it not, its message `m1` given, then what was kept for it.
     async fn moved_turn_starts(node: &Arc<Node>, thread: &ThreadId) {
+        turn_starts(node, thread, "go on").await;
+    }
+
+    /// A turn the hub starts in `thread`, its message `m1` saying `text`.
+    async fn turn_starts(node: &Arc<Node>, thread: &ThreadId, text: &str) {
         let order = json!({
             "id": uuid::Uuid::new_v4().to_string(),
             "thread": thread,
-            "message": { "id": "m1", "from": { "kind": "system" }, "text": "go on" },
+            "message": { "id": "m1", "from": { "kind": "system" }, "text": text },
             "token": "a-token",
             "ask_before": pill_proto::wire::AskBefore::Nothing,
         });
@@ -6704,23 +6709,33 @@ mod held_across_a_move {
     async fn what_was_kept_for_a_turn_already_stopped_starts_nothing() {
         let place = Place::new("kept-turn-stopped");
         let node = place.node().await;
-        let row = place.thread(node.store(), "stopped", None);
-        let thread = &row.thread;
-        run_up(&node, &row).await;
-        node.threads.note_created(&row.chat);
-        followed(&node, thread).await;
-        // Never given into the turn that runs.
-        node.threads.set_stopping(thread, true);
-        hold(&node, thread, members("S", None)).await;
-        note(&node, thread, Note::Held);
-        node.engine.stop_turn(&row.chat).await.unwrap();
-        until("the stop settles", async || node.threads.for_next_turn(thread)).await;
-        node.threads.set_stopping(thread, false);
-        give_kept(&node, &row).await;
-        until("it waits for the hub's next turn again", async || node.threads.for_next_turn(thread)).await;
-        looked_at().await;
-        assert_eq!(held(&node, thread).await, ["S"]);
-        assert!(!Threads::has(&node.threads.kept_for_step, thread) && !node.engine.turn_running(&row.chat), "nothing begun after the stop");
+        let ends = async |asked: bool| {
+            let what = if asked { "stopped" } else { "cut" };
+            let row = place.thread(node.store(), what, None);
+            let thread = &row.thread;
+            made(&node, &row).await;
+            followed(&node, thread).await;
+            // At work for seconds: one parked on a question would complete as
+            // the stop answers it.
+            turn_starts(&node, thread, "/fanout 200").await;
+            runs(&node, &row.chat).await;
+            // Never given into the turn that runs.
+            node.threads.set_stopping(thread, true);
+            hold(&node, thread, members("S", None)).await;
+            note(&node, thread, Note::Held);
+            if asked {
+                node.threads.ask_stop(thread);
+            }
+            assert!(node.engine.stop_turn(&row.chat).await.unwrap(), "{what}: the turn runs");
+            until(&format!("{what}: its end settles"), async || node.threads.for_next_turn(thread)).await;
+            node.threads.set_stopping(thread, false);
+            give_kept(&node, &row).await;
+            until(&format!("{what}: it waits for the hub's next turn again"), async || node.threads.for_next_turn(thread)).await;
+            looked_at().await;
+            assert_eq!(held(&node, thread).await, ["S"], "{what}");
+            assert!(!Threads::has(&node.threads.kept_for_step, thread) && !node.engine.turn_running(&row.chat), "{what}: nothing begun after it");
+        };
+        tokio::join!(ends(true), ends(false));
     }
 
     /// The follower of the new chat fails as it starts: what was held goes on
