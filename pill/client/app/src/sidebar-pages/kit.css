@@ -214,6 +214,8 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
 .u-btn.danger:hover, .u-btn[data-kind="danger"]:hover, .u-btn:is(.danger, [data-kind="danger"]):focus-visible { background: var(--u-step); color: var(--_fault-hov); }
 .u-btn:disabled, .u-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .u-btn > pill-icon { width: 16px; height: 16px; }
+/* To a finger a button is 44px across as well as tall, however little it says: a `⋯` alone in its pill. */
+:where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-btn { min-width: var(--u-tap); }
 /* A quiet button has no fill at rest, so where one starts a line its words are the edge the eye reads: they line up with
    the text over them and its tone reaches 8px past, as a list row's. Only where the kit knows it leads: an inspector's
    actions, a split pane's Back, an empty state. Not in a row of a Page's own: bare words before it are no element, so

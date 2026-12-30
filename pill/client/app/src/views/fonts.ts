@@ -2,6 +2,9 @@
 // with data: sources. The frame's policy loads fonts from data: alone (`font-src data:`), and the kit names both faces,
 // so without these a View falls back to whatever the system has. Read once per session from the app's own files.
 
+const VIEW_SIGNS = "/fonts/InstrumentSans-view-signs.woff2";
+const VIEW_SIGNS_RANGE = "U+2190,U+2192,U+2194,U+2197,U+22EE-22EF,U+25B4,U+25B8,U+25BE,U+25C2";
+
 export const FACES: ReadonlyArray<{ family: string; file: string; weight: string; unicodeRange?: string }> = [
   { family: "Instrument Sans", file: "/fonts/InstrumentSans-latin.woff2", weight: "400 700" },
   // The signs that one has not drawn (² ³ ½ ₹ …), in the range design/fonts.css gives them.
@@ -12,6 +15,11 @@ export const FACES: ReadonlyArray<{ family: string; file: string; weight: string
     unicodeRange: "U+B1-B3,U+B5,U+B9,U+BC-BE,U+E3F,U+2032-2033,U+2070,U+2074-2079,U+207B,U+20A6,U+20A9-20AB,U+20B1,U+20B4,U+20B9-20BA,U+20BD,U+2153-2154,U+215B-215E,U+2248,U+2260,U+2264-2265",
   },
   { family: "JetBrains Mono", file: "/fonts/JetBrainsMono-latin.woff2", weight: "100 800" },
+  // The signs a View types where an icon would stand (`Decide ▾`, `⋯`, `W12 → W14`): Pill's own chevron and dots, and
+  // Instrument Sans's own arrows (tools/fonts/instrument-view-signs.py). In no other face here, so without this one they
+  // are the machine's, or an empty box. A View's alone: the app draws icons there. In code as in words.
+  { family: "Instrument Sans", file: VIEW_SIGNS, weight: "400 700", unicodeRange: VIEW_SIGNS_RANGE },
+  { family: "JetBrains Mono", file: VIEW_SIGNS, weight: "100 800", unicodeRange: VIEW_SIGNS_RANGE },
 ];
 
 /** Bytes as base64, in slices (a whole font through one `String.fromCharCode` call overflows the stack). */

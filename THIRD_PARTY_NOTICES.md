@@ -890,6 +890,15 @@ Each is under the **SIL Open Font License 1.1**, whose full text ships beside it
   renamed "Pill Instrument Companion" by
   `pill/client/app/tools/fonts/instrument-companion.py`, which makes the same
   file again from the same input.
+- The signs a View types where an icon would stand
+  (`InstrumentSans-view-signs.woff2`): `→ ← ↔ ↗` of Instrument Sans 1.000
+  (`ofl/instrumentsans/InstrumentSans[wdth,wght].ttf` of
+  [google/fonts](https://github.com/google/fonts)), Copyright 2022 The Instrument
+  Sans Project Authors, under the same license (`OFL-InstrumentSans.txt`), which
+  reserves no font name, with six of Pill's own icons (`▾ ▴ ▸ ◂ ⋯ ⋮`). It was cut
+  to those and renamed "Pill View Signs" by
+  `pill/client/app/tools/fonts/instrument-view-signs.py`, which makes the same
+  file again from the same input.
 - Atkinson Hyperlegible Next (`OFL-AtkinsonHyperlegibleNext.txt`), Copyright
   2020-2024 The Atkinson Hyperlegible Next Project Authors; the Latin file of
   `@fontsource-variable/atkinson-hyperlegible-next` 6.0.0, unchanged.
