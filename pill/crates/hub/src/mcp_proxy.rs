@@ -1045,9 +1045,10 @@ struct State {
     /// What each host was last sent (a hash of it, never its secrets).
     catalogs: HashMap<NodeId, String>,
     /// What each host's last catalog left out, by integration and slug: a
-    /// removed profile's sign-in was there still under that name
-    /// ([`McpHub::clean_start`]).
-    left_out: HashMap<NodeId, HashSet<(String, String)>>,
+    /// removed profile's sign-in was there still under that name. With no
+    /// slug, all of an integration's, whose own rows did not read: which
+    /// profiles it has, and where, was not known ([`McpHub::clean_start`]).
+    left_out: HashMap<NodeId, HashSet<(String, Option<String>)>>,
     /// Tests asked of hosts, waiting for their answers.
     tests: HashMap<String, (NodeId, McpServerId, oneshot::Sender<McpTestResult>)>,
     /// Closes of every session of a thread with a server ([`McpHub::revoke`])
@@ -3301,9 +3302,11 @@ impl McpHub {
     }
 
     /// Whether `host`'s last catalog left out a server of `integration` of that
-    /// profile's slug for what a removed one had there.
-    fn left_out(&self, host: &NodeId, integration: &str, slug: &str) -> bool {
-        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && slug == profile))
+    /// profile's slug (none: of any), for what a removed one had there or as
+    /// the integration's own rows did not read.
+    fn left_out(&self, host: &NodeId, integration: &str, slug: Option<&str>) -> bool {
+        let is_it = |left: &Option<String>| left.as_deref().zip(slug).is_none_or(|(left, slug)| left == slug);
+        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && is_it(profile)))
     }
 
     /// Before a `stdio_mcp` server's session is opened on `host`: what a
@@ -3313,8 +3316,16 @@ impl McpHub {
     /// ([`McpHub::push_catalogs`]). Refused where it could not be: its server
     /// would start signed in as the one removed. And the place is noted as used
     /// ([`crate::files::Files::may_start`]), as before an order of a CLI's.
+    /// `host` is told of it too where its last catalog left it out as the
+    /// record's rows of it did not read: they do by now, or it would not have
+    /// been admitted. So it is on a hub with no files, which wipes nothing.
     async fn clean_start(&self, integration: &str, profile: Option<&IntegrationProfileId>, host: &NodeId) -> Result<(), Refusal> {
-        let Some(files) = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned()) else { return Ok(()) };
+        let Some(files) = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned()) else {
+            if self.left_out(host, integration, None) {
+                self.push_catalogs(Some(host), false).await;
+            }
+            return Ok(());
+        };
         let slug = match profile.cloned() {
             Some(wanted) => {
                 let row = self.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
@@ -3332,7 +3343,7 @@ impl McpHub {
                 return Err((MCP_HOST_OFFLINE, NOT_CLEAN));
             }
         };
-        if waited || self.left_out(host, integration, &key.2) {
+        if waited || self.left_out(host, integration, Some(&key.2)) {
             // On its line ahead of the message that opens it.
             self.push_catalogs(Some(host), false).await;
         }
@@ -4199,7 +4210,7 @@ impl McpHub {
         }
         let asked: Vec<NodeId> = hosts.iter().map(|(host, _)| host.clone()).collect();
         let catalog = self.bridge().catalog;
-        let (rows, integrations) = match self.record.read(move |store| Ok((hosted_rows(store, &asked)?, hosted_integrations(store, &catalog, &asked)?))).await {
+        let (rows, hosted) = match self.record.read(move |store| Ok((hosted_rows(store, &asked)?, hosted_integrations(store, &catalog, &asked)?))).await {
             Ok(read) => read,
             Err(err) => {
                 eprintln!("pill-hub: the MCP servers' hosts could not be read: {err}");
@@ -4226,8 +4237,9 @@ impl McpHub {
             // record: a removal is pending before the record says so. Any
             // other is noted as used there: its host may start it from here
             // on, for a thread of its own.
-            let mut integrations = integrations.get(&host).cloned().unwrap_or_default();
-            let mut left_out = HashSet::new();
+            let mut integrations = hosted.on.get(&host).cloned().unwrap_or_default();
+            // One whose rows do not read may be any host's: left out of each.
+            let mut left_out: HashSet<(String, Option<String>)> = hosted.unread.iter().map(|integration| (integration.clone(), None)).collect();
             if let Some(files) = &files {
                 let place = |spec: &McpHostSpec| spec.integration.as_ref().map(|run| (host.clone(), run.integration_id.clone(), run.profile.clone()));
                 // Each once: a server of its own for each level is one place.
@@ -4264,7 +4276,7 @@ impl McpHub {
                 integrations.retain(|(spec, _)| match place(spec).and_then(|key| starts.get(&key)) {
                     None | Some(Starts::Clean) => true,
                     Some(Starts::Owed(_)) => {
-                        left_out.extend(place(spec).map(|(_, integration, slug)| (integration, slug)));
+                        left_out.extend(place(spec).map(|(_, integration, slug)| (integration, Some(slug))));
                         false
                     }
                     // Its host is another's by now: told as that is.
@@ -8502,26 +8514,30 @@ fn access_were_it_good(store: &SqliteStore, row: &Thread, connections: &[Integra
 /// too (`signed_in: false`). `resolving`: for a turn being
 /// given them, so a `stdio_mcp` run its host could not plan is left out;
 /// a call's check needs no run planned (its host was sent one, or not).
+///
+/// Each integration's connection and profiles are read alone
+/// ([`enabled_rows_of`]): one whose own do not read is given to no thread,
+/// said in the hub's log, and keeps no other from being. Any other error is
+/// the whole's.
 #[allow(clippy::too_many_arguments)]
 fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &EffectiveRuntime, node: Option<&NodeId>, in_place: bool, resolving: bool) -> Result<Vec<BridgedServer>, StoreError> {
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    if !connections.iter().any(|connection| connection.enabled && bridge.catalog.get(&connection.integration_id).is_some_and(crate::integrations::is_mcp)) {
-        return Ok(Vec::new());
-    }
-    let profiles = store.all::<IntegrationProfileRow>()?;
     let mut out: Vec<BridgedServer> = Vec::new();
-    for connection in connections.iter().filter(|connection| connection.enabled) {
-        let Some(entry) = bridge.catalog.get(&connection.integration_id) else { continue };
-        if !crate::integrations::is_mcp(entry) {
-            continue;
-        }
-        let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|profile| profile.integration_id == connection.integration_id).collect();
-        let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.into_iter().map(Some).collect() };
+    for entry in bridge.catalog.iter().filter(|entry| crate::integrations::is_mcp(entry)) {
+        let (connection, own) = match enabled_rows_of(store, &entry.id) {
+            Ok(Some(rows)) => rows,
+            Ok(None) => continue,
+            Err(err) if is_unreadable_row_error(&err) => {
+                eprintln!("pill-hub: {}'s MCP server is given to no thread, as what the record holds of it could not be read: {err}", entry.name());
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.iter().map(Some).collect() };
         let mut usable: Vec<(BridgedServer, Option<String>, Option<String>)> = Vec::new();
         for profile in candidates {
             let ended = profile.filter(|profile| sign_in_found_ended(profile));
             let access = match ended {
-                Some(profile) => access_were_it_good(store, row, &connections, profile, runtime, bridge.now)?,
+                Some(profile) => access_were_it_good(store, row, std::slice::from_ref(&connection), profile, runtime, bridge.now)?,
                 None => pill_record::resolve_integration_access_for_thread(store, &row.id, &connection.integration_id, profile.map(|p| &p.id), Some(runtime), bridge.now)?,
             };
             let Some(access) = access else { continue };
@@ -8533,7 +8549,7 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
                     if access.node_id.is_none() {
                         continue;
                     }
-                    let Ok(host) = crate::integrations::hosting_node(entry, crate::integrations::mcp_proxy_allowed(entry, connection), &access, Some(runtime)) else { continue };
+                    let Ok(host) = crate::integrations::hosting_node(entry, crate::integrations::mcp_proxy_allowed(entry, &connection), &access, Some(runtime)) else { continue };
                     Some(host)
                 }
                 RuntimeMode::RemoteMcp => None,
@@ -8618,6 +8634,31 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
 /// profile it runs as; none for its connection's own use.
 type HostedSpec = (McpHostSpec, Option<IntegrationProfileId>);
 
+/// What [`hosted_integrations`] works out.
+struct Hosted {
+    /// The servers each host runs.
+    on: HashMap<NodeId, Vec<HostedSpec>>,
+    /// The integrations left out as their own rows do not read: of which
+    /// host, or profile, is not known.
+    unread: Vec<String>,
+}
+
+/// Whether `err` is a row's own fault: its body is not what is kept there, or
+/// no text at all (`ctx::list`). Only these are listed: any other (the
+/// store locked, a query it does not take, a table gone) is the store's, says
+/// nothing of a row, and is never taken for an integration that is not there.
+fn is_unreadable_row_error(err: &StoreError) -> bool {
+    use rusqlite::Error as Sql;
+    matches!(err, StoreError::Json(_) | StoreError::Sql(Sql::InvalidColumnType(..) | Sql::FromSqlConversionFailure(..) | Sql::Utf8Error(..)))
+}
+
+/// The connection of `integration`, where it is connected and on, and its
+/// profiles: no other integration's row is read.
+fn enabled_rows_of(store: &SqliteStore, integration: &str) -> Result<Option<(IntegrationConnectionRow, Vec<IntegrationProfileRow>)>, StoreError> {
+    let Some(connection) = store.integration_connection_of(integration)?.filter(|connection| connection.enabled) else { return Ok(None) };
+    Ok(Some((connection, store.integration_profiles_of(integration)?)))
+}
+
 /// The Integrations' `stdio_mcp` servers each of `hosts` runs: every
 /// enabled connection's profile (or, with none, its whole use) kept on that
 /// machine (the profile's, else the connection's), the machine paired and
@@ -8630,24 +8671,22 @@ type HostedSpec = (McpHostSpec, Option<IntegrationProfileId>);
 ///
 /// Read from each such integration's rows alone: another's that does not read
 /// is no error. One whose own does not is hosted nowhere, said in the hub's
-/// log, and keeps no other from being. An error is a host's own row that does
-/// not read, or a store that does not answer: none is taken for gone by that.
-fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<HostedSpec>>, StoreError> {
-    let mut out: HashMap<NodeId, Vec<HostedSpec>> = HashMap::new();
+/// log and among [`Hosted::unread`], and keeps no other from being. An error is
+/// a host's own row that does not read, or a store that does not answer: none
+/// is taken for gone by that.
+fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<Hosted, StoreError> {
+    let mut out = Hosted { on: HashMap::new(), unread: Vec::new() };
     for entry in catalog.iter().filter(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp) {
-        let read = || -> Result<_, StoreError> {
-            let Some(connection) = store.integration_connection_of(&entry.id)?.filter(|connection| connection.enabled) else { return Ok(None) };
-            Ok(Some((connection, store.integration_profiles_of(&entry.id)?)))
-        };
-        let (connection, own) = match read() {
+        let (connection, own) = match enabled_rows_of(store, &entry.id) {
             Ok(Some(rows)) => rows,
             Ok(None) => continue,
-            // The store itself: no row's own fault, and every other's too.
-            Err(err @ StoreError::Sql(rusqlite::Error::SqliteFailure(..))) => return Err(err),
-            Err(err) => {
+            Err(err) if is_unreadable_row_error(&err) => {
                 eprintln!("pill-hub: {}'s MCP server is not hosted, as what the record holds of it could not be read: {err}", entry.name());
+                out.unread.push(entry.id.clone());
                 continue;
             }
+            // The store itself: no row's own fault, and every other's too.
+            Err(err) => return Err(err),
         };
         let many = own.len() > 1;
         let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.iter().map(Some).collect() };
@@ -8676,7 +8715,7 @@ fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -
                     secrets: std::collections::BTreeMap::new(),
                     integration: Some(run),
                 };
-                out.entry(host.clone()).or_default().push((spec, profile.map(|p| p.id.clone())));
+                out.on.entry(host.clone()).or_default().push((spec, profile.map(|p| p.id.clone())));
             }
         }
     }
@@ -11309,7 +11348,7 @@ mod tests {
 
         // Its host is sent both, apart in the switch alone.
         let (catalog, hosts) = (hub.bridge().catalog, vec![node.clone()]);
-        let hosted = record.read(move |store| hosted_integrations(store, &catalog, &hosts)).await.unwrap().remove(&node).unwrap();
+        let hosted = record.read(move |store| hosted_integrations(store, &catalog, &hosts)).await.unwrap().on.remove(&node).unwrap();
         let run = |id: &McpServerId| hosted.iter().find(|(spec, _)| spec.id == *id).and_then(|(spec, _)| spec.integration.clone()).unwrap_or_else(|| panic!("{id} hosted: {hosted:?}"));
         assert_eq!(hosted.len(), 2, "no server for a level that pins nothing: {hosted:?}");
         assert_eq!((run(&pinned).prefix_args, run(&base).prefix_args), (vec!["--read-only".to_owned()], Vec::new()));
@@ -20358,6 +20397,307 @@ mod tests {
                 mend(table, integration);
                 assert_eq!(said, all, "{integration}'s {table}");
             }
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The tables an integration's own rows are in.
+    const OWN_ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+
+    /// The body of the one row of `integration` in `table` made no JSON, or
+    /// (`mended`) what it was.
+    fn spoil(record: &std::path::Path, table: &str, integration: &str, mended: bool) {
+        let body = if mended { "substr(body, 2)" } else { "'~' || body" };
+        crate::remote_mcp_oauth::tests::in_one_row(record, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+    }
+
+    /// Whose servers each catalog sent down a line so far holds.
+    fn catalogs_told(sent: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>) -> Vec<Vec<String>> {
+        let told = |catalog: McpHostCatalog| {
+            let mut of: Vec<String> = catalog.servers.into_iter().filter_map(|server| Some(server.integration?.integration_id)).collect();
+            of.sort();
+            of.dedup();
+            of
+        };
+        frames(sent).into_iter().filter_map(|frame| if let HubFrame::McpHostCatalog(catalog) = frame { Some(told(catalog)) } else { None }).collect()
+    }
+
+    /// A row's own fault is told from the store's, by the errors SQLite and
+    /// the record give.
+    #[test]
+    fn only_a_rows_own_fault_is_an_unreadable_row() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let read = |sql: &str| StoreError::from(conn.prepare(sql).and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, String>(0))).unwrap_err());
+        let json = serde_json::from_str::<IntegrationProfileRow>("~{}").unwrap_err();
+        for err in [StoreError::Json(json), read("SELECT x'00'"), read("SELECT NULL"), read("SELECT CAST(x'ff' AS TEXT)")] {
+            assert!(is_unreadable_row_error(&err), "{err:?}");
+        }
+        let code = |code| StoreError::Sql(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+        let of_the_store = [
+            read("SELECT body FROM nowhere"),
+            read("SELECT body FROM"),
+            read("SELECT 'x' WHERE 0"),
+            code(rusqlite::ffi::SQLITE_BUSY),
+            code(rusqlite::ffi::SQLITE_LOCKED),
+            code(rusqlite::ffi::SQLITE_CORRUPT),
+            code(rusqlite::ffi::SQLITE_IOERR),
+            StoreError::Sql(rusqlite::Error::InvalidQuery),
+            StoreError::Other("the reader is gone".into()),
+        ];
+        for err in of_the_store {
+            assert!(!is_unreadable_row_error(&err), "{err:?}");
+        }
+    }
+
+    /// A store that does not answer is no row's fault: no server is worked
+    /// out, for a machine or a thread, and the machine is told nothing, so
+    /// it keeps what it runs. Answered again, it is told of it all.
+    #[tokio::test]
+    async fn a_store_that_does_not_answer_takes_no_server_from_a_machine() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-store-away");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let outbox = Outbox::default();
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        let apply = |id: &str, command: serde_json::Value| {
+            let (record, me, id) = (record.clone(), Actor::Member { member: owner.clone() }, id.to_owned());
+            async move { record.apply(Envelope::new(id, me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap().output }
+        };
+        let Output::Created { row: thread } = apply("t-1", serde_json::json!({ "name": "thread.create", "args": { "title": "look" } })).await else { panic!("no thread") };
+        apply("c-1", serde_json::json!({ "name": "integration.connect", "args": { "integration_id": "exa", "default_node": node } })).await;
+        hub.link_up(&node, 1, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        assert_eq!(catalogs_told(&mut sent).last(), Some(&vec!["exa".to_owned()]), "the premise");
+
+        // One that has not asked for a profile yet, so its query is refused as
+        // it is made, and the hub's own, whose query was made before.
+        let path = dir.join("record.db");
+        let fresh = SqliteStore::open(&path).unwrap();
+        let row: Thread = fresh.find::<Thread>(&thread.id).unwrap().unwrap();
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute_batch("PRAGMA legacy_alter_table = ON").unwrap();
+        let (hosts, runtime) = (vec![node.clone()], EffectiveRuntime::Node { node: node.clone() });
+        for table in OWN_ROWS {
+            raw.execute_batch(&format!("ALTER TABLE {table} RENAME TO its_away")).unwrap();
+            let hosted = hosted_integrations(&fresh, &hub.bridge().catalog, &hosts);
+            assert!(matches!(&hosted, Err(StoreError::Sql(_))), "{table}: {:?}", hosted.map(|hosted| hosted.unread));
+            let given = bridged(&fresh, &hub.bridge(), &row, &runtime, None, false, false);
+            assert!(matches!(&given, Err(StoreError::Sql(_))), "{table}: {given:?}");
+            hub.push_catalogs(Some(&node), true).await;
+            assert_eq!(catalogs_told(&mut sent), Vec::<Vec<String>>::new(), "{table}: told nothing, so it stops nothing");
+            assert!(!hub.left_out(&node, "exa", None), "{table}: nor is it taken for left out");
+            raw.execute_batch(&format!("ALTER TABLE its_away RENAME TO {table}")).unwrap();
+            hub.push_catalogs(Some(&node), true).await;
+            assert_eq!(catalogs_told(&mut sent), [["exa"]], "{table}: answered again");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread is given its Integrations' MCP servers past another
+    /// integration, a program or an MCP server, whose profile or connection
+    /// does not read; of one whose own does not, none, and the rest all the
+    /// same. Read again, it is given them all.
+    #[tokio::test]
+    async fn a_thread_is_given_its_servers_past_an_integration_whose_rows_do_not_read() {
+        use pill_proto::{Actor, Command, Envelope, Output};
+        const SERVERS: [&str; 3] = ["exa", "notion", "perplexity"];
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-given-past");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let hub = McpHub::new(record.clone(), keys, Outbox::default(), transcripts);
+        let made = |id: String, command: serde_json::Value| {
+            let (record, me) = (record.clone(), Actor::Member { member: owner.clone() });
+            async move {
+                match record.apply(Envelope::new(id, me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap().output {
+                    Output::Created { row } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        let project = made("p-1".into(), serde_json::json!({ "name": "project.create", "args": { "name": "Ops" } })).await;
+        let thread = made("t-1".into(), serde_json::json!({ "name": "thread.create", "args": { "title": "look", "project": project } })).await;
+        let mut ids: HashMap<&str, IntegrationProfileId> = HashMap::new();
+        for integration in ["github", "exa", "notion", "perplexity"] {
+            let entry = crate::integrations::catalog().get(integration).unwrap();
+            assert_eq!(crate::integrations::is_mcp(entry), integration != "github", "{integration}: the premise");
+            made(format!("c-{integration}"), serde_json::json!({ "name": "integration.connect", "args": { "integration_id": integration, "default_node": node } })).await;
+            let profile: IntegrationProfileId = made(format!("pa-{integration}"), serde_json::json!({ "name": "integration.profile_add", "args": { "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "read_only" } })).await.parse().unwrap();
+            let checked = pill_proto::IntegrationProfileChecked::found(profile.clone(), pill_proto::ProfileAuthState::Ok, None);
+            record.hub(format!("ok-{integration}"), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            made(format!("a-{integration}"), serde_json::json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project }, "integration_id": integration, "all_profiles": true, "max_capability_tier": "read_only" } })).await;
+            ids.insert(integration, profile);
+        }
+        let row = record.read(move |store| store.find::<Thread>(&thread)).await.unwrap().unwrap();
+        let runtime = EffectiveRuntime::Node { node: node.clone() };
+        // Whose servers it is given, each by its name.
+        let given = || {
+            let (record, bridge, row, runtime) = (record.clone(), hub.bridge(), row.clone(), runtime.clone());
+            async move { record.read(move |store| bridged(store, &bridge, &row, &runtime, None, false, false)).await.map(|all| all.into_iter().map(|server| server.name).collect::<Vec<_>>()) }
+        };
+        assert_eq!(given().await.unwrap(), SERVERS, "the premise: in name order");
+
+        let path = dir.join("record.db");
+        for table in OWN_ROWS {
+            for integration in ["github", "exa", "notion", "perplexity"] {
+                spoil(&path, table, integration, false);
+                let unread = record.read(move |store| if table == OWN_ROWS[0] { store.all::<IntegrationProfileRow>().map(|rows| rows.len()) } else { store.all::<IntegrationConnectionRow>().map(|rows| rows.len()) }).await;
+                assert!(unread.is_err(), "{integration}'s {table}: the premise, the whole table does not read");
+                let rest: Vec<&str> = SERVERS.into_iter().filter(|of| *of != integration).collect();
+                assert_eq!(given().await.unwrap(), rest, "{integration}'s {table}");
+                // Its access alone, as every use of an integration is resolved.
+                for (of, profile) in &ids {
+                    let (of, profile, thread, runtime, project) = ((*of).to_owned(), profile.clone(), row.id.clone(), runtime.clone(), row.project.clone().unwrap());
+                    let (reads, now) = (of != integration, now_ms());
+                    let place = pill_proto::IntegrationPlace::Project { project };
+                    let (used, level, at_place) = record
+                        .read(move |store| {
+                            Ok((
+                                pill_record::resolve_integration_access_for_thread(store, &thread, &of, Some(&profile), Some(&runtime), now).map(|access| access.is_some()).ok(),
+                                pill_record::integration_given_level_for_thread(store, &thread, &of, Some(&profile), Some(&runtime), now).map(|level| level.is_some()).ok(),
+                                pill_record::resolve_integration_access_for_place(store, &place, &of, Some(&profile), now).map(|access| access.is_some()).ok(),
+                            ))
+                        })
+                        .await
+                        .unwrap();
+                    let stands = reads.then_some(true);
+                    assert_eq!((used, level, at_place), (stands, stands, stands), "{integration}'s {table}");
+                }
+                spoil(&path, table, integration, true);
+                assert_eq!(given().await.unwrap(), SERVERS, "{integration}'s {table}: read again");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A machine whose last catalog left a server out as its integration's
+    /// rows did not read is told of it before a session of it is opened, on a
+    /// hub with no files too: once, and never where nothing was left out.
+    #[tokio::test]
+    async fn a_server_left_out_unread_is_told_of_as_it_is_opened_with_no_files() {
+        use pill_proto::{Actor, Command, Envelope};
+        let dir = crate::nodes::door_tests::scratch("mcp-proxy-unread-no-files");
+        let (record, owner, node, transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let outbox = Outbox::default();
+        let (line, mut sent) = outbox.line();
+        outbox.put(&node, 1, line);
+        let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
+        assert!(hub.way.get().is_none(), "the premise: no files");
+        for integration in ["exa", "perplexity"] {
+            let connect = serde_json::json!({ "name": "integration.connect", "args": { "integration_id": integration, "default_node": node } });
+            record.apply(Envelope::new(format!("c-{integration}"), Actor::Member { member: owner.clone() }, serde_json::from_value::<Command>(connect).unwrap())).await.unwrap();
+        }
+        hub.link_up(&node, 1, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        assert_eq!(catalogs_told(&mut sent).last().unwrap(), &["exa", "perplexity"], "the premise");
+
+        let path = dir.join("record.db");
+        spoil(&path, OWN_ROWS[1], "perplexity", false);
+        hub.push_catalogs(Some(&node), false).await;
+        assert_eq!(catalogs_told(&mut sent), [["exa"]]);
+        assert!(hub.left_out(&node, "perplexity", Some("work")) && hub.left_out(&node, "perplexity", None), "whichever profile");
+        assert!(!hub.left_out(&node, "exa", None));
+        spoil(&path, OWN_ROWS[1], "perplexity", true);
+        hub.clean_start("exa", None, &node).await.unwrap();
+        assert_eq!(catalogs_told(&mut sent), Vec::<Vec<String>>::new(), "another's session");
+        hub.clean_start("perplexity", None, &node).await.unwrap();
+        assert_eq!(catalogs_told(&mut sent), [["exa", "perplexity"]]);
+        assert!(!hub.left_out(&node, "perplexity", None));
+        hub.clean_start("perplexity", None, &node).await.unwrap();
+        assert_eq!(catalogs_told(&mut sent), Vec::<Vec<String>>::new(), "told already");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same by a thread's own call, on the hub's way in: while its
+    /// integration's rows do not read its server is neither the machine's to
+    /// start nor the thread's to open; read again, the machine is told of it
+    /// ahead of the message that opens it, never only as its catalog is next
+    /// looked at ([`CATALOG_EVERY`]).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_server_left_out_unread_is_told_of_as_a_thread_opens_it() {
+        use crate::integrations::tests::Machine;
+        use serde_json::json;
+        let (dir, hub, me) = crate::remote_mcp_oauth::tests::a_hub("mcp-unread-start", None).await;
+        let mail = hub.way.mcp().expect("the hub's servers").clone();
+        let made = |command: &'static str, args: serde_json::Value| {
+            let (way, me) = (hub.way.clone(), me.clone());
+            async move {
+                match way.send(me, None, command, args, vec![]).await.unwrap_or_else(|why| panic!("{command}: {why:?}")).output {
+                    pill_proto::Output::Created { row, .. } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        made("harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+        let host: NodeId = made("node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await.parse().unwrap();
+        let caller: NodeId = made("node.pair", json!({ "name": "Laptop", "public_key": crate::keys::digest("a-laptops-key") })).await.parse().unwrap();
+        let project = made("project.create", json!({ "name": "Research" })).await;
+        let thread: ThreadId = made("thread.create", json!({ "title": "Ask", "harness": "a-harness", "project": project })).await.parse().unwrap();
+        let machine = Machine::connect(&hub, &host, 1);
+        let (line, mut at_caller) = mail.outbox.line();
+        assert!(mail.outbox.put(&caller, 1, line).installed());
+        mail.link_up(&host, 1, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await;
+        made("integration.connect", json!({ "integration_id": "perplexity", "default_node": host })).await;
+        made("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "perplexity", "all_profiles": true, "max_capability_tier": "read_only" })).await;
+        let profile: IntegrationProfileId = made("integration.profile_add", json!({ "integration_id": "perplexity", "name": "Work", "slug": "work", "capability_tier": "read_only" })).await.parse().unwrap();
+        let checked = pill_proto::IntegrationProfileChecked::found(profile, pill_proto::ProfileAuthState::Ok, None);
+        hub.record.hub("signed-in", pill_proto::Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+        machine.keep("perplexity", "work", "secret-P");
+        // What was changed above is seen to first: nothing but what is asked
+        // for below has the machine told again.
+        for _ in 0..2_000 {
+            if !mail.recheck.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        mail.transcripts.set(&thread, crate::transcripts::Meta::Link(Some(caller.clone())));
+        written(&mail, &caller, &thread, 1, vec![turn_started()]).await;
+        let row = thread_row(&hub.record, &thread).await;
+        let runtime = EffectiveRuntime::Node { node: caller.clone() };
+        // Its turn given the server, while its rows read.
+        let give = async || {
+            mail.forget_admitted();
+            let given = mail.resolve_turn(&row, Some(&runtime), &caller, false).await.unwrap();
+            let server = given.iter().find(|s| s.integration.as_deref() == Some("perplexity")).unwrap_or_else(|| panic!("given: {given:?}")).id.clone();
+            mail.state().note_given((caller.clone(), thread.clone()), Given { runtime: runtime.clone(), servers: vec![GivenServer { id: server.clone(), name: "perplexity".into() }], turn: None });
+            server
+        };
+        let open = |server: &McpServerId, call_id: &str| {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+            mail.take_req(&caller, McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: server.clone(), session_id: Some(format!("s-{call_id}")), message, expects_reply: true });
+        };
+        let path = hub.config.record_path();
+        for (n, table) in OWN_ROWS.into_iter().enumerate() {
+            let server = give().await;
+            let told = machine.told();
+            mail.push_catalogs(Some(&host), true).await;
+            machine.told_since(told).await;
+            assert!(machine.may_start("work"), "{table}: the premise");
+
+            spoil(&path, table, "perplexity", false);
+            let told = machine.told();
+            mail.push_catalogs(Some(&host), true).await;
+            machine.told_since(told).await;
+            assert!(!machine.may_start("work") && mail.left_out(&host, "perplexity", Some("work")), "{table}: left out");
+            mail.forget_admitted();
+            open(&server, &format!("unread-{n}"));
+            let refused = reply_to(&mut at_caller, &format!("unread-{n}")).await;
+            assert!(serde_json::to_string(&refused).unwrap().contains(NOT_GIVEN), "{table}: {refused:?}");
+            assert_eq!(machine.starts(), n, "{table}: {:?}", machine.seen());
+
+            spoil(&path, table, "perplexity", true);
+            let server = give().await;
+            open(&server, &format!("read-{n}"));
+            let opened = reply_to(&mut at_caller, &format!("read-{n}")).await.message.expect("opened");
+            assert_eq!(opened["result"]["serverInfo"]["name"], "secret-P", "{table}: {opened}");
+            assert!(machine.may_start("work") && machine.starts() == n + 1, "{table}: {:?}", machine.seen());
+            assert!(!mail.left_out(&host, "perplexity", None), "{table}: left out no more");
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
