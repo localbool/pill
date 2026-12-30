@@ -781,6 +781,24 @@ const STALE_WAKE_CAUSES: &[&str] = &["stale-wake:", "turn-end-stale-wake:"];
 /// events [`SqliteStore::stale_woken_threads`] walks.
 const STALE_WOKEN_EVENTS_MOST: i64 = 64;
 
+/// Of `asks`, the ids of those the thread `reader` does not see
+/// (`reduce::sight::Viewer::sees_ask`), its sight worked out once for them
+/// all, and not at all for none.
+fn asks_unseen<'a>(ctx: &Ctx, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> R<std::collections::HashSet<AskId>> {
+    let mut unseen = std::collections::HashSet::new();
+    let mut viewer = None;
+    for ask in asks {
+        let viewer = match &mut viewer {
+            Some(viewer) => viewer,
+            none => none.insert(reduce::sight::Viewer::thread(ctx, reader)?),
+        };
+        if !viewer.sees_ask(ctx, ask)? {
+            unseen.insert(ask.id.clone());
+        }
+    }
+    Ok(unseen)
+}
+
 fn fnv1a(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
@@ -4067,7 +4085,32 @@ impl SqliteStore {
     /// along its chain that `reach` lets in (every hop held to it in SQL,
     /// cycle-safe and bounded): only those named are read.
     pub fn curated_superseded_for(&self, reach: &crate::curated::CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> Result<Vec<crate::curated::Superseded>, StoreError> {
-        self.curated(crate::curated::superseded_for(&self.conn, reach, doc_ids, pages))
+        self.curated_superseded_seen(reach, doc_ids, pages, &mut |_| Ok(true))
+    }
+
+    /// [`Self::curated_superseded_for`], each chain stopped before the first
+    /// newer document `sees` says its reader does not see (asked by its id,
+    /// `<kind>:<row id>`): what `reach` cannot say of it, as of an ask that
+    /// names more than its own project and thread.
+    pub fn curated_superseded_seen(
+        &self,
+        reach: &crate::curated::CuratedReach,
+        doc_ids: &[String],
+        pages: &[(ProjectId, String)],
+        sees: &mut dyn FnMut(&str) -> Result<bool, StoreError>,
+    ) -> Result<Vec<crate::curated::Superseded>, StoreError> {
+        // What `sees` failed with, kept whole past the walk it ends.
+        let mut failed = None;
+        let found = crate::curated::superseded_for(&self.conn, reach, doc_ids, pages, &mut |id| {
+            Ok(sees(id).unwrap_or_else(|err| {
+                failed.get_or_insert(err);
+                false
+            }))
+        });
+        match failed {
+            Some(err) => Err(err),
+            None => self.curated(found),
+        }
     }
 
     /// What an enrichment of one curated document is made from: none for
@@ -4834,18 +4877,18 @@ impl SqliteStore {
                     naming.push(ask);
                 }
             }
-            let mut kept = std::collections::HashSet::new();
-            if naming.is_empty() {
-                return Ok(kept);
-            }
-            let viewer = reduce::sight::Viewer::thread(ctx, reader)?;
-            for ask in naming {
-                if !viewer.sees_ask(ctx, ask)? {
-                    kept.insert(ask.id.clone());
-                }
-            }
-            Ok(kept)
+            asks_unseen(ctx, reader, naming)
         })
+    }
+
+    /// Of `asks`, the ids of those the thread `reader` does not see, by the
+    /// whole of `Viewer::sees_ask`, the rule its commands go by: for a read
+    /// that weighs nothing of an ask by a sight of its own (Memory's curated
+    /// tier, whose document of an ask names its project and thread alone).
+    /// A removed thread an ask names is judged by its row as it was kept, so
+    /// what an open one left is still seen.
+    pub fn asks_unseen_by<'a>(&self, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> Result<std::collections::HashSet<AskId>, StoreError> {
+        self.reading_as(&Actor::Hub, |ctx| asks_unseen(ctx, reader, asks))
     }
 
     /// The owner's assistant's work: its thread's (none: work outside

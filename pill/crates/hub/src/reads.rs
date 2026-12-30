@@ -1398,27 +1398,30 @@ fn page_seen_in<S: std::borrow::Borrow<Sight>>(
     let Some(row) = store.find::<pill_proto::Page>(id)? else {
         return Ok((store.revision(), None, Vec::new()));
     };
-    let owner = match row.thread.clone() {
-        Some(thread) => store.find::<Thread>(thread.as_str())?,
-        None => None,
-    };
     let looking = looking(&row)?;
-    let looking = looking.borrow();
-    // Its thread decides first (a sealed helper's page is the
-    // compartment's; one that is gone hides it, but for a hidden check-in
-    // the hub swept), then its project; one of neither is the workspace's,
-    // which no sealed thread sees.
-    let seen = match (&row.thread, &owner, &row.project) {
-        (Some(_), Some(thread), project) => looking.sees_thread(thread) && project.as_ref().is_none_or(|p| looking.sees_project(p)),
-        (Some(thread), None, project) => looking.thread.is_none() || (looking.swept_project(store, thread)?.is_some() && project.as_ref().is_none_or(|p| looking.sees_project(p))),
-        (None, _, Some(project)) => looking.sees_project(project),
-        (None, _, None) => looking.sees_unowned(),
-    };
-    if !seen {
+    if !page_seen(store, looking.borrow(), &row)? {
         return Ok((store.revision(), None, Vec::new()));
     }
     let notes = store.notes_of(row.id.as_str())?;
     Ok((store.revision(), Some(row), notes))
+}
+
+/// Whether `sight` (told of the page's thread, where it is partial) sees a
+/// page, as `page.read` decides it. Its thread decides first (a sealed
+/// helper's page is the compartment's; one that is gone hides it, but for a
+/// hidden check-in the hub swept), then its project; one of neither is the
+/// workspace's, which no sealed thread sees. The member sees every page.
+pub(crate) fn page_seen(store: &SqliteStore, sight: &Sight, page: &pill_proto::Page) -> Result<bool, StoreError> {
+    let owner = match &page.thread {
+        Some(thread) => store.find::<Thread>(thread.as_str())?,
+        None => None,
+    };
+    Ok(match (&page.thread, &owner, &page.project) {
+        (Some(_), Some(thread), project) => sight.sees_thread(thread) && project.as_ref().is_none_or(|p| sight.sees_project(p)),
+        (Some(thread), None, project) => sight.thread.is_none() || (sight.swept_project(store, thread)?.is_some() && project.as_ref().is_none_or(|p| sight.sees_project(p))),
+        (None, _, Some(project)) => sight.sees_project(project),
+        (None, _, None) => sight.sees_unowned(),
+    })
 }
 
 /// `page.read`'s answer for a page as [`page_seen_in`] found it (none: not

@@ -1802,18 +1802,18 @@ pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], 
     let sql = search_sql();
     // The gate is held in SQL, so a post it keeps out never takes a place;
     // a little more is read only for the check after, which never differs.
-    let fetch = (limit as i64).saturating_add(8).clamp(1, FETCH_MOST);
+    let fetch = (limit as i64).saturating_add(8);
     let (found, read) = search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, fetch, limit)?;
     // Those left out may have taken the places of others, where there were
-    // as many as were asked for: read once more, as far as a search ever
-    // reads.
+    // as many as were asked for: read once more, further on.
     if found.damage.is_some() && found.hits.len() < limit as usize && read >= fetch && fetch < FETCH_MOST {
         return Ok(search_most(conn, reach, &sql, &query, &kinds, after, before, &reach_params, FETCH_MOST, limit)?.0);
     }
     Ok(found)
 }
 
-/// The most documents one search reads.
+/// How many documents a search reads the second time, where words that are
+/// gone left it short.
 const FETCH_MOST: i64 = 600;
 
 /// [`search`], reading the best `fetch` its words find; and how many it read.
@@ -2109,9 +2109,10 @@ impl Link {
 /// time, each hop held to `reach` in SQL, at most [`CHAIN_MOST`] hops and
 /// never round a cycle. One whose newer document the caller does not reach
 /// is left out (to it, nothing supersedes it); one whose chain leaves its
-/// reach part way stops at the last it reaches. Only the documents named
-/// are read: no cap on how many are superseded in all.
-pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)]) -> R<Vec<Superseded>> {
+/// reach part way stops at the last it reaches, as it does at one `sees`
+/// (asked each newer document's id) says the caller does not see. Only the
+/// documents named are read: no cap on how many are superseded in all.
+pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &[String], pages: &[(ProjectId, String)], sees: &mut dyn FnMut(&str) -> R<bool>) -> R<Vec<Superseded>> {
     let doc_ids: Vec<&str> = doc_ids.iter().map(|id| id.trim()).filter(|id| is_doc_id(id)).collect();
     if reach.is_empty() || (doc_ids.is_empty() && pages.is_empty()) || out_of_use(conn)? {
         return Ok(Vec::new());
@@ -2174,7 +2175,7 @@ pub(crate) fn superseded_for(conn: &Connection, reach: &CuratedReach, doc_ids: &
                 })
                 .optional()?;
             let Some((newer, title, when, by)) = hop else { break };
-            if !gate_allows(reach, &newer.kind, newer.project.as_ref(), newer.path.as_deref()) {
+            if !gate_allows(reach, &newer.kind, newer.project.as_ref(), newer.path.as_deref()) || !sees(&newer.doc_id)? {
                 break;
             }
             seen.push(newer.doc_id.clone());
@@ -3358,6 +3359,21 @@ mod tests {
         }
     }
 
+    /// A search gives as many as it is asked for, however many that is: a
+    /// caller that leaves some out reads on for more by asking for more.
+    #[test]
+    fn a_search_gives_as_many_as_it_is_asked_for() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(CURATED).unwrap();
+        for n in 1..=700i64 {
+            conn.execute("INSERT INTO curated_doc (fts, doc_id, kind, row_id, audience, at, title) VALUES (?1, 'rule:' || ?1, 'rule', ?1, 'workspace', ?1, 'Plover')", [n]).unwrap();
+            conn.execute("INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (?1, 'Plover', '', 'plover', '')", [n]).unwrap();
+        }
+        let reach = CuratedReach { workspace: true, ..CuratedReach::default() };
+        let found = |limit: u32| search(&conn, &reach, &["plover".to_owned()], &["rule"], None, None, limit).unwrap().hits.len();
+        assert_eq!([found(5), found(650), found(5_000), found(u32::MAX)], [5, 650, 700, 700]);
+    }
+
     #[test]
     fn a_chain_stops_at_the_last_document_its_reader_reaches_and_never_goes_round() {
         let conn = Connection::open_in_memory().unwrap();
@@ -3385,7 +3401,7 @@ mod tests {
         let only_p = CuratedReach { projects: vec![(p.clone(), 0)], thread_role: Some(None), ..CuratedReach::default() };
         let heads = |reach: &CuratedReach, ids: &[&str]| -> Vec<(String, String)> {
             let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
-            let mut got: Vec<(String, String)> = superseded_for(&conn, reach, &ids, &[]).unwrap().into_iter().map(|s| (s.doc_id, s.by)).collect();
+            let mut got: Vec<(String, String)> = superseded_for(&conn, reach, &ids, &[], &mut |_| Ok(true)).unwrap().into_iter().map(|s| (s.doc_id, s.by)).collect();
             got.sort();
             got
         };
@@ -3395,8 +3411,13 @@ mod tests {
         let both = CuratedReach { projects: vec![(p.clone(), 0), (q, 0)], thread_role: Some(None), ..CuratedReach::default() };
         assert_eq!(heads(&both, &["wiki:h", "wiki:d"]), [pair("wiki:d", "wiki:e"), pair("wiki:h", "wiki:j")]);
         // By its page: the same.
-        let by_page = superseded_for(&conn, &only_p, &[], &[(p, "h".into())]).unwrap();
+        let by_page = superseded_for(&conn, &only_p, &[], &[(p, "h".into())], &mut |_| Ok(true)).unwrap();
         assert_eq!(by_page.iter().map(|s| s.by.as_str()).collect::<Vec<_>>(), ["wiki:i"]);
+        // One its reader does not see ends the chain before it, though what
+        // comes after is in reach.
+        let but = |unseen: &'static str| -> Vec<String> { superseded_for(&conn, &both, &["wiki:h".into()], &[], &mut |id| Ok(id != unseen)).unwrap().into_iter().map(|s| s.by).collect() };
+        assert_eq!(but("wiki:j"), ["wiki:i"]);
+        assert!(but("wiki:i").is_empty());
     }
 
     #[test]

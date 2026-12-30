@@ -1401,3 +1401,47 @@ async fn what_replaces_a_page_the_planners_terms_alone_found_comes_beside_never_
     assert_eq!(slugs.len(), wiki_slugs(&lexical).len() + 1, "one piece beside, nothing more: {slugs:?}");
     hub.stop().await;
 }
+
+/// The planner is shown no title of an answered ask kept from the thread
+/// that asks (one raised by a thread behind a sealed wall since), and is
+/// shown what that thread sees in their places; one it names by its id all
+/// the same is never read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_planner_is_never_shown_an_ask_kept_from_the_thread_that_asks() {
+    let _timing = timing().await;
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner: _owner } = start("recall-m5-kept-asks", t0).await;
+    let acme = member.created("project.create", json!({ "name": "Acme" }));
+    let vault = member.created("project.create", json!({ "name": "Vault" }));
+    let compartment = member.created("compartment.create", json!({ "name": "Vault's", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    // Registered by its own words, never by the first answer it is told.
+    let lead = member.created("thread.create", json!({ "title": "Lead", "short_desc": "Leads the work", "project": acme }));
+    let asking = member.created("thread.create", json!({ "title": "Asks", "project": acme }));
+    let other = member.created("thread.create", json!({ "title": "Side helper", "project": acme, "parent": { "thread": lead, "as": "helper" } }));
+    wiki_page(&mut member, &acme, "garden", "Garden plan", "# Garden\nCompost goes in the north bed.");
+    // More than the newest the planner is shown, each newer than the page.
+    let mut kept = Vec::new();
+    for n in 0..45 {
+        let raised = connect_thread(&hub, &ThreadId::parse(&other).unwrap(), t0).done("ask.raise", json!({ "thread": lead, "title": format!("Cormorant shelf {n}"), "context": "A test fixture.", "blocking": false, "parts": [{ "id": "p1", "kind": "text", "question": "Which shelf?" }] }));
+        let ask = raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("{raised}")).to_owned();
+        member.done("ask.answer", json!({ "ask": ask, "part": "p1", "value": { "kind": "text", "text": "The sablemark shelf" }, "through": "web" }));
+        kept.push(ask);
+    }
+    member.done("thread.move", json!({ "thread": other, "project": vault }));
+
+    let model = Model::start(Script { plan_terms: vec!["sablemark".into()], plan_extra_ids: vec![format!("ask:{}", kept[44])], plan_as_of: "current".into(), ..Script::default() });
+    let decider = model.decider(&hub);
+    decider.use_memory_assist();
+    let actor = Actor::Thread { thread: ThreadId::parse(&asking).unwrap() };
+    let asked = ask(&hub, Some(&decider), t0 + MINUTE, &actor, json!({ "question": "where do the accounts live?", "include_raw": true })).await;
+    let shown = {
+        let seen = model.seen.lock().unwrap();
+        let planner = seen.iter().find(|s| s.system.contains(PLANNER)).unwrap_or_else(|| panic!("the premise: the planner is asked: {asked}"));
+        block(&planner.user, "catalogue_json")
+    };
+    assert!(shown.iter().all(|e| !e["title"].as_str().unwrap().contains("Cormorant")), "shown an ask kept from the asker: {shown:?}");
+    assert!(shown.iter().any(|e| e["title"] == "Garden plan"), "the page it sees kept its place: {shown:?}");
+    assert!(!asked.to_string().contains("Cormorant") && !asked.to_string().contains(&kept[44]), "read by its id: {asked}");
+    hub.stop().await;
+}
