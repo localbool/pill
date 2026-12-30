@@ -2040,6 +2040,11 @@ fn a_thread_registers_a_machines_file_only_inside_the_folders_it_may_read() {
         ("/srv/finance/../payroll/salaries.xlsx", "`..`"),
         ("finance/q3.xlsx", "not a full path"),
         ("/srv/finance/.ssh/id_ed25519", "secrets"),
+        ("/srv/finance/.\u{17F}sh/id_ed25519", "secrets"),
+        ("/srv/finance/.g\u{200B}it/hooks/pre-commit", "secrets"),
+        ("/srv/finance/.git/.\u{200B}/hooks/pre-commit", "secrets"),
+        ("~/.p\u{200B}ill/hub/record.db", "secrets"),
+        ("~/.p\u{200B}ill/node/threads/thr_01JD0000000000000000000002/q3.xlsx", "secrets"),
     ] {
         let before = count(&w);
         let refused = register_in(&mut w, finance.clone(), Some(&p), "Q3", file(path)).unwrap_err();

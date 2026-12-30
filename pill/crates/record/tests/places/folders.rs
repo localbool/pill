@@ -317,12 +317,14 @@ fn the_record_holds_a_folder_named_outright_as_the_node_does() {
     let mut w = World::new();
     let before = w.store.all::<Thread>().unwrap().len();
     // The member and the hub: broad folders, yes; secrets, never.
-    for path in ["~", "/Volumes/External", "/Users/owner/code/site"] {
+    for path in ["~", "/Volumes/External", "/Users/owner/code/site", "/Users/owner/code/stra\u{DF}e", "~/.pill/node/threads/thr_01JD0000000000000000000002/stra\u{DF}e"] {
         w.ok(w.member(), Command::ThreadCreate(in_folder("Broad", Some(path))));
     }
     let made_so_far = w.store.all::<Thread>().unwrap().len();
-    assert_eq!(made_so_far, before + 3);
-    for path in ["~/.ssh", "/Users/owner/.aws/credentials", "~/Library/LaunchAgents", "/Users/owner/code/site/.git/hooks", "~/.config/systemd/user", "~/.pill/node"] {
+    assert_eq!(made_so_far, before + 5);
+    for path in ["~/.ssh", "/Users/owner/.aws/credentials", "~/Library/LaunchAgents", "/Users/owner/code/site/.git/hooks", "~/.config/systemd/user", "~/.pill/node",
+        // As a drive that folds letters reads them, another thread's folder too.
+        "~/.\u{17F}sh", "~/.p\u{200B}ill", "~/.p\u{200B}ill/node/threads/thr_01JD0000000000000000000002/out", "/srv/repo/.g\u{200B}it/hooks", "~/.\u{200B}/.pill/hub", "~/.s\u{200E}sh"] {
         for actor in [w.member(), Actor::Hub] {
             let refused = w.refused(actor, Command::ThreadCreate(in_folder("Secret", Some(path))));
             assert!(matches!(refused, Rejected::Invalid { .. }), "{path}: {refused:?}");
@@ -344,6 +346,9 @@ fn the_record_holds_a_folder_named_outright_as_the_node_does() {
         "~/.ssh",
         "~/.config",
         "~/.codex",
+        "~/.con\u{FB01}g",
+        "~/.co\u{200B}dex",
+        "/Volume\u{17F}/External",
         "~/.claude",
         "/Users/owner/code/site/../../owner",
         "~/.pill/node/threads/thr_01JD0000000000000000000002",

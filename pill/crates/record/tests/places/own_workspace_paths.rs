@@ -78,6 +78,10 @@ fn never() -> Vec<String> {
         format!("~/.pill/node/thread\u{17F}/{OTHER}"),
         format!("~/.p\u{200B}ill/node/threads/{SELF}/repo"),
         own("/.\u{17F}sh"),
+        own("/.git/.\u{200B}/hooks"),
+        format!("~/.\u{200B}/.pill/node/threads/{OTHER}/out"),
+        format!("~/.p\u{200E}ill/node/threads/{OTHER}/out"),
+        format!("~/.pill/node/threads/{}/out", OTHER.to_uppercase()),
     ]
 }
 

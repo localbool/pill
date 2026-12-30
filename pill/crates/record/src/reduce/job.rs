@@ -279,12 +279,15 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
                 return invalid(ephemeral_upload(folder, workspace.as_deref()));
             }
         }
-        if let (Some(pull), None, Some(folder)) = (&sandbox.pull, sandbox.pull_to(), works_in.as_deref()) {
+        // One named, or the folder sent, was held to them above
+        // (`check_for`), which does not know where the thread's machine
+        // keeps its threads' folders: wherever it lands, never in another's.
+        if let (Some(pull), Some(folder)) = (&sandbox.pull, sandbox.pull_to().or(works_in.as_deref())) {
             if let Some(why) = pill_proto::sandbox_jobs::pull_dest_refused(folder, &pull.paths) {
                 return invalid(why);
             }
-            if works_in_anothers(ctx, &thread, folder)? {
-                return invalid(WORKS_IN_ANOTHERS);
+            if lands_in_anothers(ctx, &thread, folder)? {
+                return invalid(LANDS_IN_ANOTHERS);
             }
         }
         let providers = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
@@ -423,20 +426,20 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     Ok((thread, remote))
 }
 
-/// Why a pull that names no folder is refused where [`works_in_anothers`].
-/// Names no path: a Hive starting it for its worker is not told that one's.
-const WORKS_IN_ANOTHERS: &str = "the folder a pull lands in: the folder this thread works in is not its own but another thread's in Pill's state, where nothing is brought back: name a folder in `sandbox.pull.to`, this thread's own or another it may write";
+/// Why a pull is refused where it [`lands_in_anothers`]. Names no path: a
+/// Hive starting it for its worker is not told the one that works in.
+const LANDS_IN_ANOTHERS: &str = "the folder a pull lands in (`sandbox.pull.to`, else the folder sent, else the one this thread works in) is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name: nothing is brought back there; name in `sandbox.pull.to` this thread's own folder or another it may write";
 
-/// Whether `folder`, which `thread` works in, lies where a machine keeps its
-/// threads' own folders and is not `thread`'s: a helper working in its
-/// starter's, say. Its machine never unpacks a pull there, whoever gave it
-/// the folder (`sandbox_jobs`' `folder_guard`: of its state, the thread's own
-/// alone), so none is asked of the member first. By any name the folder goes
-/// ([`pill_proto::thread_workspace_named`],
+/// Whether `folder`, which a pull of `thread`'s lands in, lies where a
+/// machine keeps its threads' own folders and is not `thread`'s: a helper
+/// working in its starter's, say. Its machine never unpacks a pull there,
+/// whoever named it or gave it the folder (`sandbox_jobs`' `folder_guard`:
+/// of its state, the thread's own alone), so none is asked of the member
+/// first. By any name the folder goes ([`pill_proto::thread_workspace_named`],
 /// [`pill_proto::anothers_thread_folder`]). Never for a thread whose folders
 /// are a cloud sandbox's ([`thread_in_cloud_sandbox`]): it works in the
 /// sandbox's workspace, not in the folder it was given.
-fn works_in_anothers(ctx: &Ctx, thread: &Thread, folder: &str) -> R<bool> {
+fn lands_in_anothers(ctx: &Ctx, thread: &Thread, folder: &str) -> R<bool> {
     let threads_dir = super::item::threads_dir_of(ctx, thread)?;
     let anothers = !pill_proto::own_thread_workspace_path_under(folder, thread.id.as_str(), threads_dir.as_deref())
         && (pill_proto::thread_workspace_named(folder).is_some() || pill_proto::anothers_thread_folder(folder, thread.id.as_str(), threads_dir.as_deref(), &[]));

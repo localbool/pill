@@ -253,7 +253,8 @@ fn lineage_has_room(ctx: &Ctx, parent: &Thread) -> R<()> {
 /// member and the hub name any whole folder outright (`~`, a volume, a
 /// checkout, a thread's own folder in Pill's state), but never one that
 /// is, or reaches into, one that holds secrets or runs on its own
-/// (`pill_proto::path_is_secret`). A routine, an outside caller or
+/// (`pill_proto::secret_as_read`: by a lookalike too). A routine, an
+/// outside caller or
 /// anything else names only a folder a task may
 /// (`pill_proto::task_paths_ok_of`) and one sent with no one asked
 /// (`pill_proto::folder_sent_only_when_asked`): never a whole machine,
@@ -267,7 +268,7 @@ fn folder_named_outright(ctx: &Ctx, folder: &str) -> R<String> {
             // A thread's own folder in Pill's state (`~/.pill/node/threads/<id>`,
             // with nothing secret inside it) is the node's to give, as the
             // node holds it; nothing else that holds secrets is.
-            if pill_proto::normal_path(folder).is_some_and(|path| pill_proto::path_is_secret(&path) && pill_proto::thread_workspace_of(&path).is_none()) {
+            if pill_proto::normal_path(folder).is_some_and(|path| pill_proto::secret_as_read(&path) && pill_proto::thread_workspace_of(&path).is_none()) {
                 return invalid("a thread's folder never holds keys, logins, pill's own state or what runs on its own");
             }
             Ok(folder.to_owned())

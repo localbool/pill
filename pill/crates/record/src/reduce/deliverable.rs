@@ -446,7 +446,7 @@ fn path_refused(path: &str, within: &[String], own: &str, threads_dir: Option<&s
     if own_thread_workspace_path_under(&folded, own, threads_dir) {
         return None;
     }
-    if normal_path(&folded).is_some_and(|normal| path_is_secret(&normal) && thread_workspace_of(&normal).is_none()) {
+    if normal_path(&folded).is_some_and(|normal| secret_as_read(&normal) && thread_workspace_of(&normal).is_none()) {
         return Some(format!("{bare} holds secrets, which are never read"));
     }
     let within: Vec<String> = within.iter().map(|folder| folder.replace('\\', "/")).collect();

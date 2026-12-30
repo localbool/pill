@@ -432,12 +432,18 @@ fn a_pull_lands_unasked_in_its_threads_own_folder_where_its_machine_keeps_it() {
     for to in [own.clone(), format!("{own}/out")] {
         assert_eq!(tried(&mut w, &t, pull(&to)), "ran", "{to}");
     }
-    for to in [threads.to_owned(), format!("{threads}/{other}"), format!("{threads}/{other}/{t}"), format!("/srv/uploads{own}")] {
-        assert_eq!(tried(&mut w, &t, pull(&to)), "asked", "{to}");
-    }
-    for to in [format!("{own}/../{other}"), format!("{own}/.ssh")] {
+    let beside = format!("/srv/uploads{own}");
+    assert_eq!(tried(&mut w, &t, pull(&beside)), "asked", "{beside}");
+    // Another's there, by any name, or where they all lie: its machine
+    // unpacks nothing in them, so no yes would land it. Refused, not asked.
+    let others = [threads.to_owned(), format!("{threads}/{other}"), format!("{threads}/{other}/{t}"), format!("/var/lib/pill-hub/local-node/data/thread\u{17F}/{other}"), format!("/var/lib/pill-hub/.\u{200B}/local-node/data/threads/{other}")];
+    for to in others.into_iter().chain([format!("{own}/../{other}"), format!("{own}/.ssh"), format!("{own}/.git/.\u{200B}/hooks")]) {
         assert_eq!(tried(&mut w, &t, pull(&to)), "refused", "{to}");
     }
+    // The folder sent, where it names none: the same.
+    let sent = |folder: String| JobSandbox { folder: Some(folder), pull: Some(JobPull { paths: vec!["stills".into()], to: None }), ..JobSandbox::default() };
+    assert_eq!(tried(&mut w, &t, sent(format!("{own}/out"))), "ran");
+    assert_eq!(tried(&mut w, &t, sent(format!("{threads}/{other}"))), "refused");
 }
 
 /// A pull that names no folder lands where its thread works: refused before
@@ -446,7 +452,7 @@ fn a_pull_lands_unasked_in_its_threads_own_folder_where_its_machine_keeps_it() {
 /// lets it through, and another folder named does.
 #[test]
 fn a_pull_naming_no_folder_is_refused_where_its_thread_works_in_anothers_own() {
-    const NOT_ITS_OWN: &str = "the folder this thread works in is not its own but another thread's in Pill's state";
+    const NOT_ITS_OWN: &str = "is where threads' own folders are kept in Pill's state, and is not this thread's own by its plain name";
     let mut w = World::new();
     boat(&mut w);
     let parent = w.thread(None, "Parent");
@@ -470,14 +476,14 @@ fn a_pull_naming_no_folder_is_refused_where_its_thread_works_in_anothers_own() {
         // Sending it, with nothing brought back, is held as it was.
         assert_eq!(tried(&mut w, &child, JobSandbox::default()), "ran", "{folder}");
     }
-    // By a lookalike the member named it, of its own folder too.
+    // By a lookalike, of its own folder too, no thread is given one to work
+    // in, the member's word or not.
     let id = "thr_01JD0000000000000000000009";
-    for (i, folder) in [format!("~/.p\u{200B}ill/node/threads/{parent}/out"), format!("~/.p\u{200B}ill/node/thread\u{17F}/{parent}/out"), format!("~/.p\u{200B}ill/node/threads/{id}/out")].into_iter().enumerate() {
+    for folder in [format!("~/.p\u{200B}ill/node/threads/{parent}/out"), format!("~/.p\u{200B}ill/node/thread\u{17F}/{parent}/out"), format!("~/.p\u{200B}ill/node/threads/{id}/out")] {
         let mut create = new_thread(None, "Lookalike");
-        create.id = (i == 2).then(|| ThreadId::parse(id).unwrap());
-        create.folder = Some(folder);
-        let t: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(create)));
-        refused(&mut w, World::agent(&t), &t, here(None));
+        create.id = Some(ThreadId::parse(id).unwrap());
+        create.folder = Some(folder.clone());
+        assert!(matches!(w.refused(w.member(), Command::ThreadCreate(create)), Rejected::Invalid { .. }), "{folder:?}");
     }
     // Its own folder in Pill's state, itself or one in it: as before.
     for (id, inside) in [("thr_01JD0000000000000000000011", ""), ("thr_01JD0000000000000000000012", "/repo")] {
@@ -520,6 +526,10 @@ fn a_pull_naming_no_folder_is_refused_in_anothers_folder_where_its_machine_keeps
     w.hub(Command::HubNodeReported(NodeReported { node, os: "Linux".into(), sandbox: None, capacity: None, threads_dir: Some(threads.into()), home: None })).unwrap();
     for ((t, come), (folder, _)) in made_in.iter().zip(&cases) {
         assert_eq!(tried(&mut w, t, here.clone()), *come, "{folder}");
+        // Named, or sent whole, the folder it works in is no more its own.
+        for sandbox in [JobSandbox { upload: false, ..pulls(None, Some(folder)) }, pulls(Some(folder), None)] {
+            assert_eq!(tried(&mut w, t, sandbox), *come, "{folder}, named");
+        }
     }
 }
 

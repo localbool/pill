@@ -411,14 +411,14 @@ fn folded(path: &str) -> String {
 }
 
 /// Whether a machine's path reaches into a folder or file that holds
-/// secrets ([`pill_proto::path_is_secret`]): never read from here, for
-/// anyone. A thread's own folder in Pill's state
+/// secrets ([`pill_proto::secret_as_read`]: as written, or as a drive that
+/// folds letters reads it): never read from here, for anyone. A thread's own folder in Pill's state
 /// (`~/.pill/node/threads/<thread>`, [`pill_proto::thread_workspace_of`],
 /// which never names one with a key or a login inside it) is not one, as
 /// the machine reads it (`pill_files::Places::in_state`): whose it is to
 /// read is [`thread_read_refused`]'s to say, and the machine's.
 fn secret_path(path: &str) -> bool {
-    pill_proto::normal_path(&folded(path)).is_some_and(|normal| pill_proto::path_is_secret(&normal) && pill_proto::thread_workspace_of(&normal).is_none())
+    pill_proto::normal_path(&folded(path)).is_some_and(|normal| pill_proto::secret_as_read(&normal) && pill_proto::thread_workspace_of(&normal).is_none())
 }
 
 /// The `own` folder in Pill's state of the thread reading
@@ -6670,6 +6670,12 @@ mod tests {
             assert!(thread_read_refused(secret, &home, "", None).is_some_and(|why| why.contains("secrets")), "{secret}");
         }
         assert!(secret_path("/home/a/.ssh/config") && !secret_path("/srv/finance/q3.xlsx"));
+        // Nor as a drive that folds letters reads it.
+        for secret in ["~/.\u{17F}sh/id_rsa", "~/.p\u{200B}ill/hub/record.db", "/srv/finance/.g\u{200B}it/hooks/pre-commit", "/etc/\u{200B}/shadow", "~/.\u{200B}/.pill/node/keys.db"] {
+            assert!(secret_path(secret), "{secret:?}");
+            assert!(thread_read_refused(secret, &home, "", None).is_some_and(|why| why.contains("secrets")), "{secret:?}");
+        }
+        assert!(!secret_path("/srv/finance/stra\u{DF}e.xlsx"));
         // A Windows path is compared with its `\` read as `/`.
         let drive = vec!["C:/work".to_owned()];
         assert_eq!(thread_read_refused("C:\\work\\q3.xlsx", &drive, "", None), None);
@@ -6694,6 +6700,9 @@ mod tests {
             assert_eq!(thread_read_refused(&ok, &nothing, me, None), None, "{ok}");
             assert!(!secret_path(&ok), "a thread's own folder is not a secret: {ok}");
         }
+        // A lookalike of it is Pill's state, and no thread's folder.
+        let like = format!("~/.p\u{200B}ill/node/threads/{own}/tree/q3.xlsx");
+        assert!(secret_path(&like) && thread_read_refused(&like, &nothing, me, None).is_some_and(|why| why.contains("secrets")));
         assert_eq!(own_workspace(&format!("/Users/ana/.pill/node/threads/{own}/tree/q3.xlsx"), me, None), Some(format!("/Users/ana/.pill/node/threads/{own}")));
         assert_eq!(own_workspace(&format!("~/.pill/node/threads/{parent}/tree/q3.xlsx"), me, None), None);
         assert_eq!(own_workspace(&format!("~/.pill/node/threads/{other}/tree/q3.xlsx"), me, None), None);

@@ -7593,6 +7593,26 @@ mod host_ask_tests {
         assert!(!grep.contains('\u{202E}'), "{grep}");
     }
 
+    /// A path a query named in the folder of a thread the caller does not
+    /// see reads as not there, by its shape alone: whatever it reaches in
+    /// that folder, and however the thread's id is written.
+    #[test]
+    fn a_path_in_an_unseen_threads_folder_is_not_there_however_it_is_named() {
+        let (seen, unseen) = ("thr_01JD0000000000000000000001", "thr_01JD0000000000000000000002");
+        let sees = HashSet::from([seen.to_owned()]);
+        for inside in ["", "/out", "/.git/hooks", "/.pill-overlays/x", "/.g\u{200B}it/hooks"] {
+            for state in ["~/.pill/node/threads", "~/.p\u{200B}ill/node/threads", "~/.p\u{200E}ill/node/threads"] {
+                for (thread, there) in [(seen.to_owned(), true), (seen.to_uppercase(), true), (unseen.to_owned(), false), (unseen.to_uppercase(), false), (unseen.to_lowercase(), false)] {
+                    let path = format!("{state}/{thread}{inside}");
+                    let mut found = pill_proto::wire::FilesFound { path_jump: Some(pill_proto::PathJump { path: path.clone(), status: pill_proto::JumpStatus::Found, ..Default::default() }), ..Default::default() };
+                    assert_eq!(threads_named(&found), [if there { seen } else { unseen }], "{path:?}");
+                    held_hits(Some(&sees), &mut found);
+                    assert_eq!(found.path_jump.unwrap().status == pill_proto::JumpStatus::Found, there, "{path:?}");
+                }
+            }
+        }
+    }
+
     /// A project's `.env` a query named, as a key, reads as not there.
     #[test]
     fn an_env_a_query_named_is_not_there() {
