@@ -14745,7 +14745,7 @@ pub(crate) mod tests {
         raw["id"] = json!("com.example.telegram");
         let manifest = IntegrationManifest::from_json(&raw.to_string()).unwrap();
         let wrong = manifest.check(None, false).unwrap_err();
-        assert!(wrong.iter().any(|why| why.contains("install.git_url and install.git_rev are only for audited packages pill ships")), "{wrong:?}");
+        assert!(wrong.iter().any(|why| why.contains("install.git_url and install.git_rev are only for audited packages Pill ships")), "{wrong:?}");
         let custom = Entry { id: "custom-telegram".into(), manifest, raw: raw.into(), package_dir: None };
         assert!(plan_install(&custom).unwrap_err().contains("audited"));
     }

@@ -372,6 +372,12 @@ html[data-mode] .um-int-ic[data-size="20"] {
 :is(.u-col, .us-col) > * + .um-int-add {
   margin-top: 24px;
 }
+/* A file that breaks several rules is told of each on a line of its own (`fileFault`). */
+.um-int-add .u-field[data-state="error"] > .u-field-h > bdi,
+.um-int-add-out > .why {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
 .um-int-add-out:not(:empty) {
   margin-top: 32px;
 }

@@ -1842,9 +1842,33 @@ test("routine.create's shape: RoutineGate { script, mode }, settings that end, n
   assert.equal(API.triggerRuntime(), false);
   assert.deepEqual(await API.routineFromTrigger({ integration: "g", trigger: "t", name: "n", text: "x" }), { ok: false, reason: API.TRIGGERS_NOT_LIVE });
   // A hub without the plugin commands refuses their names: that is PLUGINS_NOT_HERE, never the file's fault.
-  assert.equal(API.unknownCommand("unknown variant `integration.plugin_check`, expected one of `x`"), true);
-  assert.equal(API.unknownCommand("No such file or directory"), false);
+  const check = "integration.plugin_check";
+  assert.equal(API.unknownCommand("unknown variant `integration.plugin_check`, expected one of `x`", check), true);
+  assert.equal(API.unknownCommand("`integration.plugin_check`: unknown variant `integration.plugin_check`, expected one of `x`", check), true);
+  assert.equal(API.unknownCommand("`integration.plugin_check`: unknown command", check), true);
+  assert.equal(API.unknownCommand("No such file or directory", check), false);
+  // serde's "unknown variant" of a value in the file is the file's fault (itm_01MB1CZJPS6NNGC792QQAQ36F2), whatever the
+  // value says, and however the hub leads in to it.
+  for (const why of [
+    "the plugin's file does not read: integration manifest: unknown variant `It is a local tool`, expected one of `stateless_local_tool`, `reference_lookup`",
+    "the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `integration.plugin_check`, expected one of `stateless_local_tool`",
+    "the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `unknown command`, expected one of `stateless_local_tool`",
+    "unknown variant `later`, expected one of `enabled`, `none`",
+  ]) assert.equal(API.unknownCommand(why, check), false, why);
   assert.deepEqual(await API.pluginCheck("~/x/pill-plugin.json", "nod_a"), { ok: false, reason: API.PLUGINS_NOT_HERE });
+});
+
+test("a plugin file's bad value reaches the screen as the hub said it, from Check and from Add; never as a hub to update", async () => {
+  const why = "the plugin's file does not read: integration manifest: triggers_none_reason: unknown variant `It is a local tool`, expected one of `stateless_local_tool`, `reference_lookup`";
+  const API = await load("settings/integrations/api", {
+    "solid-js": "const createSignal = (v) => { let x = v; return [() => x, (n) => (x = n)]; }; const createEffect = () => {};",
+    "@pill/sync": "const keptOffDevice = () => true;",
+    ...FEATURES_STUB,
+    "../../sync": `const read = async () => ({}); const send = () => ({ answer: Promise.resolve({ ok: false, reason: ${JSON.stringify(why)} }) }); const link = () => 0; const hubTakesSignInCodes = () => true; const useHealth = () => () => null; const useRow = () => () => null; const useRows = () => () => []; const useRowsLoaded = () => ({ rows: () => [], loaded: () => true });`,
+    "../shared": "const shared = (f) => f;",
+  });
+  assert.deepEqual(await API.pluginCheck("~/x/pill-plugin.json", "nod_a"), { ok: false, reason: why });
+  assert.deepEqual(await API.pluginAdd("~/x/pill-plugin.json", "nod_a"), { ok: false, reason: why });
 });
 
 test("a hub's own plugins: listed even when there are none, each with its kind and levels; a check says its kind as plugin_kind", async () => {

@@ -1780,6 +1780,11 @@ html[data-u-at="phone"] input.u-input:not(.mono, .np-name, .lnnum > .u-input)::p
   margin-top: 1px;
   color: var(--u-fault);
 }
+/* A field's name or a value with no space in it (a path, a key) breaks where it must, never past the field. */
+.u-field-h > bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .u-field[data-state="error"] > .u-field-h {
   color: var(--u-text);
 }
