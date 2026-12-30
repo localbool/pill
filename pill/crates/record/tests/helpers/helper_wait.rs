@@ -3663,6 +3663,111 @@ fn a_parked_helper_let_go_of_its_own_wait_is_not_told_as_finished() {
     waits_on_nothing(&s.w, &first);
 }
 
+/// Waiting for all, one helper done and its answer kept, the other cut short
+/// and at rest: ticks alone leave the parent waiting on that one.
+fn waits_on_the_one_cut_short(s: &mut Shop, done: &ThreadId, cut: &ThreadId) {
+    for _ in 0..3 {
+        s.w.pass(1_000);
+        s.w.tick();
+    }
+    let helper = row(&s.w, cut);
+    assert_eq!((helper.state, helper.last_turn.map(|last| last.how)), (ThreadState::Warm, Some(HowEnded::Interrupted)), "the premise: cut short, at rest");
+    let parent = row(&s.w, &s.first);
+    assert_eq!((&parent.waits_on_helpers, &parent.helper_answers_pending), (&vec![cut.clone()], &vec![done.clone()]), "the premise: its answer kept");
+    assert!(told(&s.w, &s.first).is_empty(), "told nothing yet");
+}
+
+/// The parent waits no more and was told of both helpers, once: no tick
+/// tells it again.
+fn let_go_and_told_of_both(s: &mut Shop, done: &ThreadId, cut: &ThreadId) {
+    waits_on_nothing(&s.w, &s.first);
+    let text = said(&s.w, &s.first);
+    for helper in [done, cut] {
+        assert_eq!(text.matches(helper.as_str()).count(), 1, "{text}");
+    }
+    for _ in 0..3 {
+        s.w.pass(1_000);
+        let events = s.w.tick();
+        assert!(events_of(&events, EventKind::ThreadHelperEnded).is_empty() && events_of(&events, EventKind::ThreadResumeQueued).is_empty(), "{events:?}");
+    }
+    assert_eq!(said(&s.w, &s.first), text);
+    waits_on_nothing(&s.w, &s.first);
+}
+
+/// A helper parked for its sandbox whose queued task its parent takes back
+/// has nothing left to run it: the parent is let go at once, and told the
+/// answer that waited for it.
+#[test]
+fn a_parked_helper_whose_task_is_taken_back_lets_its_parent_go() {
+    let mut s = shop();
+    let first = s.first.clone();
+    let [one, two] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "all" }));
+    tasks(&mut s, &two, "Then the second module");
+    let task = row(&s.w, &two).queued[0].id.clone();
+    parked_for_its_sandbox(&mut s.w, &two);
+    ended(&mut s.w, &one);
+    waits_on_the_one_cut_short(&mut s, &one, &two);
+
+    s.w.ok(World::agent(&first), command("thread.queued_cancel", json!({ "thread": two, "message": task })));
+    let_go_and_told_of_both(&mut s, &one, &two);
+}
+
+/// A helper cut short, then stopped as it waited for room to go on, keeps
+/// the message the hub put back: once the hub takes that out, its parent is
+/// let go, and told the answer that waited for it.
+#[test]
+fn a_stopped_helper_that_ran_lets_its_parent_go_once_its_put_back_message_leaves() {
+    let mut s = shop();
+    let project = row(&s.w, &s.first).project.expect("its project");
+    let [one, two] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "all" }));
+    parked_for_its_sandbox(&mut s.w, &two);
+    // The scouts' other rooms taken: the helper waits for one.
+    for title in ["The survey", "The lookup"] {
+        let scouts = s.scouts.clone();
+        let busy = s.w.thread_in(&project, &scouts, title);
+        assert_eq!(s.w.hub(wants(&busy)).unwrap().output, Output::Started);
+    }
+    s.w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(two.clone(), "What happened: it failed to start".into(), Actor::Hub, Vec::new(), None) })).unwrap();
+    let head = row(&s.w, &two).queued[0].id.clone();
+    s.w.hub(wants(&two)).unwrap();
+    assert_eq!(row(&s.w, &two).state, ThreadState::Queued, "the premise: the scouts are full");
+    s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": two })));
+    assert_eq!(row(&s.w, &two).queued[0].id, head, "the premise: the hub's own is kept");
+    ended(&mut s.w, &one);
+    waits_on_the_one_cut_short(&mut s, &one, &two);
+
+    s.w.hub(Command::HubQueuedSent(QueuedOne { thread: two.clone(), message: head })).unwrap();
+    let_go_and_told_of_both(&mut s, &one, &two);
+}
+
+/// A running helper stopped with work of its own still out holds its parent
+/// until that work is over with no turn of it: the parent is let go then, and
+/// told the answer that waited for it.
+#[test]
+fn a_stopped_helper_lets_its_parent_go_once_its_background_work_ends() {
+    for by_wake in [false, true] {
+        let mut s = shop();
+        let [one, two] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "all" }));
+        if by_wake {
+            wakes_later(&mut s.w, &two);
+        } else {
+            holds_work(&mut s.w, &two, true);
+        }
+        s.w.ok(s.w.member(), command("thread.interrupt", json!({ "thread": two })));
+        let turn = row(&s.w, &two).turn;
+        s.w.hub(Command::HubTurnEnd(TurnEnd { thread: two.clone(), turn, how: HowEnded::Interrupted, reason: Some("stopped".into()) })).unwrap();
+        ended(&mut s.w, &one);
+        waits_on_the_one_cut_short(&mut s, &one, &two);
+
+        if by_wake {
+            wake_cancelled(&mut s.w);
+        } else {
+            holds_work(&mut s.w, &two, false);
+        }
+        let_go_and_told_of_both(&mut s, &one, &two);
+    }
+}
+
 /// One archived or removed with its parent never let go of it: the parent is
 /// told so once, with the answers that waited for it. One of which no row is
 /// left is let go unnamed, and those answers are told all the same.

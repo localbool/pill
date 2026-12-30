@@ -6046,7 +6046,7 @@ fn tell_kept_answers(ctx: &mut Ctx, parent: &mut Thread, sight: &mut ParentSight
     let Some(from) = reports.last().map(|report| report.id.clone()) else {
         // Nothing to tell: a parent with nothing left to wait on may
         // have settled itself, its own parent waiting on it.
-        return check_settled_helper(ctx, &parent.id);
+        return let_go_of_its_waits(ctx, &parent.id);
     };
     if parent.state == ThreadState::Running {
         if awaited {
@@ -6095,8 +6095,9 @@ fn gone_verb(ctx: &Ctx, parent: &Thread, helper: &Thread, notice: CancelNotice, 
 /// is told its parent as that turn's end would have been
 /// ([`helper_ended`]); one whose last turn was told already is let go,
 /// untold ([`helper_cancelled`]). Nothing for one archived, one never ran,
-/// one no parent waits on, or one whose last turn was cut short for now: it
-/// goes on, or is given up as failed and told then ([`turn_abandoned`]).
+/// or one no parent waits on. One whose last turn was cut short is told of
+/// too: with what was left to run it gone, nothing may carry it on (but see
+/// [`let_go_of_its_waits`]).
 pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
     let Some(child) = ctx.get::<Thread>(child.as_str())? else {
         return Ok(());
@@ -6104,7 +6105,7 @@ pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
     if child.state == ThreadState::Archived {
         return Ok(());
     }
-    let Some(last) = child.last_turn.as_ref().filter(|last| last.how != HowEnded::Interrupted) else {
+    let Some(last) = child.last_turn.as_ref() else {
         return Ok(());
     };
     let Some((parent_id, _)) = waited_parent_of(&child) else {
@@ -6126,6 +6127,16 @@ pub(crate) fn check_settled_helper(ctx: &mut Ctx, child: &ThreadId) -> R<()> {
     }
     let how = last.how;
     helper_ended(ctx, &child, how, None)
+}
+
+/// [`check_settled_helper`] for a thread let go of its own last wait with
+/// nothing told: one cut short for now goes on, or is given up as failed,
+/// and is told then ([`turn_abandoned`]).
+fn let_go_of_its_waits(ctx: &mut Ctx, thread: &ThreadId) -> R<()> {
+    if ctx.get::<Thread>(thread.as_str())?.and_then(|row| row.last_turn).is_some_and(|last| last.how == HowEnded::Interrupted) {
+        return Ok(());
+    }
+    check_settled_helper(ctx, thread)
 }
 
 /// The threads that wait on a helper, through the index on how many each
@@ -8515,7 +8526,7 @@ fn helper_ended(ctx: &mut Ctx, helper: &Thread, how: HowEnded, ended: Option<&Di
         // Left with nothing to wait on, it may have settled itself, its own
         // parent waiting on it, as in [`tell_kept_answers`].
         if row.waits_on_helpers.is_empty() {
-            return check_settled_helper(ctx, &parent.id);
+            return let_go_of_its_waits(ctx, &parent.id);
         }
         return Ok(());
     };
