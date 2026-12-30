@@ -3586,12 +3586,14 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                                 // Every message cut is answered in its row by
                                 // now. One whose turn is still to end was
                                 // asked for again, and a start gave it, or is
-                                // on its way to; or it is cut by itself still
+                                // on its way to, whether or not its row says
+                                // so yet; or it is cut by itself still
                                 // ([`crate::drive::StartsUnderway`]).
                                 None => {
                                     let to_end = |asked: &str| node.store().turn_to_end(&thread, asked).unwrap_or(false);
-                                    let coming = node.shared.starts_underway.comes_after(&thread, &message, turn_id.as_ref(), || to_end(&message));
-                                    merge.cut_unbegun(&message, NEVER_BEGAN, now_ms(), &who, turn_id, |asked| if asked == message { coming } else { to_end(asked) })
+                                    let starts = &node.shared.starts_underway;
+                                    let coming = starts.comes_after(&thread, &message, turn_id.as_ref(), || to_end(&message));
+                                    merge.cut_unbegun(&message, NEVER_BEGAN, now_ms(), &who, turn_id, |asked| if asked == message { coming } else { starts.on_its_way(&thread, asked, || to_end(asked)) })
                                 }
                                 Some(why) if let_go => merge.let_go_refused(&message, &why, now_ms(), &who, turn_id),
                                 Some(why) => merge.never_began(&message, &why, TurnEnd::Failed, now_ms(), &who, turn_id),

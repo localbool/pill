@@ -1058,7 +1058,9 @@ impl Engine {
     /// Stops the turn running in `chat`, being left draining, where it
     /// stands, its runtime and background work kept
     /// ([`zeron_engine::SessionsEngine::stop_draining_turn`]): false when
-    /// none runs or it cannot be stopped in place.
+    /// none runs or it cannot be stopped in place. It is counted either way,
+    /// and waits for a message just being handed over before it looks for the
+    /// turn: ask it whether or not one shows.
     pub fn stop_draining_turn(&self, chat: &str) -> bool {
         self.runtime.core().sessions.stop_draining_turn(chat)
     }

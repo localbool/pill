@@ -2992,6 +2992,16 @@ impl StartsUnderway {
         }
         to_end()
     }
+
+    /// Whether a run of `message` is on its way, as [`Self::comes_after`]
+    /// says it, where the cut being read is of another message, beside which
+    /// it waits. Nothing is left to its start here: a cut of its own is told
+    /// by itself, or was left to it already. Both are looked at with no start
+    /// entering or over in between, or one could be missed by either.
+    pub(crate) fn on_its_way(&self, thread: &ThreadId, message: &str, to_end: impl FnOnce() -> bool) -> bool {
+        let starts = self.starts();
+        starts.of.get(&(thread.clone(), message.to_owned())).is_some_and(|start| start.underway > 0) || to_end()
+    }
 }
 
 /// One start's place in [`StartsUnderway`]. Dropped before it is over (the
@@ -12946,6 +12956,77 @@ mod tests {
                     let ended = ends_said(&node, thread);
                     assert!(ended.len() == 1 && ended[0].contains("\"how\":\"cut\"") && ended[0].contains(named.as_str()), "{what}: {ended:?}");
                     assert_eq!(says(), (true, true), "{what}");
+                    let merge = merge_of();
+                    assert_eq!((merge.waiting.len(), merge.yet_to_begin.len(), merge.waiting_turn, merge.waiting_member), (0, 0, None, false), "{what}");
+                }
+            }
+        }
+        assert!(starts.starts().of.is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// Two messages wait, a member's `m1` among them, both cut in their rows,
+    /// and `m1` is asked for again: its thread reads of `m2`'s cut before that
+    /// start has looked at `m1`'s row. `m2`'s end leaves `m1` waiting, the
+    /// member still waiting on it, whether `m1`'s own cut is read before or
+    /// after. Given, the newer turn runs as a member's; failed on the way,
+    /// `m1`'s own cut is said after all, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_read_before_a_waiting_siblings_newer_start_looks_at_its_row_leaves_it_waiting() {
+        use pill_proto::wire::AskBefore;
+        let place = crate::node::test_node::Place::new("sibling-before-row");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        let starts = &node.shared.starts_underway;
+        for own in [Some(&first), None] {
+            for own_cut_first in [true, false] {
+                for given in [true, false] {
+                    let what = format!("{own:?}, its own cut first: {own_cut_first}, given: {given}");
+                    let row = place.thread(node.store(), "sibling-row", None);
+                    let thread = &row.thread;
+                    left_unbegun(&node, &row, &["m1", "m2"], own, true).await;
+                    // As [`cut_unbegun`] does, its notes still to be read.
+                    for message in ["m1", "m2"] {
+                        assert!(node.store().cut_unbegun(thread, message, own).unwrap(), "{what}: the premise");
+                    }
+                    let reads_cut_of = |message: &str| threads::note(&node, thread, threads::Note::NeverBegan { message: message.into(), why: None, turn_id: own.cloned(), let_go: false, marked: vec!["m1".into(), "m2".into()] });
+                    // As [`start`] does before anything else.
+                    let started = starts.enter(thread, "m1");
+                    threads::ensure(&node, thread);
+                    if own_cut_first {
+                        reads_cut_of("m1");
+                    }
+                    reads_cut_of("m2");
+                    until(&format!("{what}: the other ends"), || turns_over(&node, thread) == (1, false)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(turns_over(&node, thread), (1, false), "{what}: the other's end alone");
+                    assert_eq!((node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap()), (true, true), "{what}: the row is as the cut left it");
+                    let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                    let merge = merge_of();
+                    assert_eq!((&merge.waiting[..], merge.waiting_member), (&["m1".to_owned()][..], true), "{what}: it waits on, a member's");
+                    if given {
+                        let mut order = StartTurn { ask_before: Some(AskBefore::Nothing), ..asks_m1(&row, &second) };
+                        order.message.text = "/fanout 200".into();
+                        in_time(&what, start(&node, order, None)).await.unwrap();
+                        assert_eq!(started.over(false), None, "{what}: nothing is left to say");
+                        until(&format!("{what}: it runs"), || turns_over(&node, thread) == (1, true)).await;
+                        assert_eq!(merge_of().turn_id.as_ref(), Some(&second), "{what}");
+                        let begun: String = node.store().hold_db_for_test().query_row("SELECT frame FROM spool WHERE thread = ?1 AND frame LIKE '%\"mark\":\"started\"%' AND instr(frame, ?2)", [thread.as_str(), second.as_str()], |row| row.get(0)).unwrap();
+                        assert!(begun.contains("\"member\":true"), "{what}: {begun}");
+                        assert!(node.engine.end_processes(&row.chat).await.unwrap(), "{what}");
+                        continue;
+                    }
+                    let left = started.over(false);
+                    assert_eq!(left.is_some(), own_cut_first, "{what}: left to it only by its own cut");
+                    match left {
+                        Some(left) => cut_owed(&node, thread, "m1".into(), left, Some(second.clone())),
+                        None => reads_cut_of("m1"),
+                    }
+                    until(&format!("{what}: it ends"), || turns_over(&node, thread) == (2, false)).await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let ended = ends_said(&node, thread);
+                    assert!(ended.len() == 2 && ended.iter().all(|ended| ended.contains("\"how\":\"cut\"")), "{what}: {ended:?}");
                     let merge = merge_of();
                     assert_eq!((merge.waiting.len(), merge.yet_to_begin.len(), merge.waiting_turn, merge.waiting_member), (0, 0, None, false), "{what}");
                 }
