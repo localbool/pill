@@ -1768,9 +1768,9 @@ pub fn switch_codex_gates_off(set: &mut pill_proto::command::HarnessSet, shipped
 ///   API route (`META_API_KEY`, `MUSE_WEB_SEARCH_MODE`, the `settings.json`
 ///   naming the gateway, and the account that drops them) all at once, and
 ///   only to a row an earlier hub seeded with its own home, holding none of
-///   them. The variables shipped since (`MUSE_LATER_KEYS`: its telemetry
-///   and contributor mode off) where the row has none; a member's own
-///   value stays.
+///   them. The settings shipped since (`MUSE_LATER_KEYS`: its telemetry
+///   and contributor mode off, and `model_in_run`, so the thread's model
+///   reaches it) where the row has none; a member's own value stays.
 /// - `opencode`: only OpenCode 2.x runs. Its install (`run` and
 ///   `run_version`), each where still an earlier one, which installs 1.x
 ///   (or refuses 2.x's pre-releases); the versions its runs no longer take
@@ -2056,7 +2056,7 @@ pub fn harness_upgrades(name: &str, have: &BTreeMap<String, String>, shipped: &B
                     out.extend(all);
                 }
             }
-            // The variables shipped since, key by key, where the row has
+            // The settings shipped since, key by key, where the row has
             // none: a member's own value stays. A bare row is the
             // hydration's (given its shipped settings whole), not this.
             if !have.is_empty() {
@@ -2539,11 +2539,13 @@ const CLAUDE_RESTORE_ENV: &str = "env.CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP";
 const MUSE_INSTALL_SH: &str = "curl -fsSL https://dev.meta.ai/install.sh | sh";
 /// Muse's install as hubs shipped it next: Meta's script run by `bash`.
 const MUSE_INSTALL_BASH: &str = "curl -fsSL https://dev.meta.ai/install.sh | bash";
-/// Muse's variables shipped after a row was seeded, which such a row
+/// Muse's settings shipped after a row was seeded, which such a row
 /// lacks: its own telemetry off (`TBH_DISABLE_TELEMETRY`) and its
 /// contributor mode off (`MUSE_CONTRIBUTOR_MODE`), on the gateway and its
-/// account alike (neither is in `account.drop_env`).
-const MUSE_LATER_KEYS: &[&str] = &["env.TBH_DISABLE_TELEMETRY", "env.MUSE_CONTRIBUTOR_MODE"];
+/// account alike (neither is in `account.drop_env`); and `model_in_run`,
+/// without which Muse is never told the thread's model and runs on a
+/// default of its own.
+const MUSE_LATER_KEYS: &[&str] = &["env.TBH_DISABLE_TELEMETRY", "env.MUSE_CONTRIBUTOR_MODE", "model_in_run"];
 
 /// Muse's settings for its API route and the account that drops it, given
 /// to an earlier row all together or not at all.
@@ -3206,6 +3208,21 @@ mod upgrade_tests {
         let mut odd = today.clone();
         odd["mcp"]["defaults"] = "mine".into();
         assert!(harness_upgrades("muse", &row_with(odd), &now).is_empty());
+    }
+
+    #[test]
+    fn an_earlier_muse_row_is_given_its_model_and_a_members_choice_stays() {
+        let now = shipped(MUSE);
+        assert_eq!(now.get("model_in_run").map(String::as_str), Some("true"), "Muse is given the thread's model on each run");
+        let mut row = now.clone();
+        row.remove("model_in_run");
+        row.insert("env.MINE".into(), "1".into());
+        let changes = harness_upgrades("muse", &row, &now);
+        assert_eq!(changes, BTreeMap::from([("model_in_run".to_owned(), "true".to_owned())]));
+        row.extend(changes);
+        assert!(harness_upgrades("muse", &row, &now).is_empty(), "once is enough");
+        row.insert("model_in_run".into(), "false".into());
+        assert!(harness_upgrades("muse", &row, &now).is_empty(), "a member who turned it off keeps it off");
     }
 
     #[test]

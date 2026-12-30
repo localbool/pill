@@ -8903,6 +8903,22 @@ mod tests {
         assert_eq!((gateway.model.as_deref(), gateway.reasoning), (Some("gemini-4-neon"), Some(zeron_proto::ReasoningLevel::Low)));
     }
 
+    /// A Muse thread's run names the thread's model, by the settings Muse
+    /// ships with: not told it, Muse runs on a default of its own. A new model
+    /// is adopted in place, so the thread's process is not ended for it.
+    #[test]
+    fn a_muse_run_is_told_the_threads_model() {
+        use zeron_harness::Harness;
+        let table: pill_proto::wire::HarnessSettings = serde_json::from_str(include_str!("../../../harnesses/muse.json")).unwrap();
+        let (was, now) = (thread_on("muse", Some("glm-5.3-flash"), None), thread_on("muse", Some("openai/gpt-5.6-luna"), None));
+        assert_eq!(crate::node::run_model(&table, Some(&was)).as_deref(), Some("glm-5.3-flash"));
+        assert_eq!(crate::node::run_model(&table, Some(&thread_on("muse", None, None))), None, "none chosen: Muse's own default");
+        assert!(!restart_for_settings(&was, &now, table.model_in_run));
+        let muse = zeron_harness::MuseHarness::new();
+        let (was, now) = (run_of(&was, table.model_in_run), run_of(&now, table.model_in_run));
+        assert!(!muse.same_runtime(&was, &now) && muse.reconfigures_in_place(&was, &now), "a new model is seen, and adopted in place");
+    }
+
     /// Where the run cannot say the change, or Antigravity's model slug
     /// moves, the thread's process is ended so the next run resumes its
     /// session on the turn's settings; nothing changed, nothing is ended.

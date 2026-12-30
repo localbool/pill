@@ -5,8 +5,8 @@
 {"emit":{"jsonrpc":"2.0","id":"$ID:resume","result":{"session":{"sessionId":"old-session","modelId":"gpt-5.6-luna"},"history":{"items":null},"pendingRequests":[]}}}
 {"expect":"session/setApprovalMode","bind":{"$ID:mode":["id"]}}
 {"emit":{"jsonrpc":"2.0","id":"$ID:mode","result":{"status":"accepted"}}}
-{"expect":"session/setModel","bind":{"$ID:model":["id"]}}
-{"emit":{"jsonrpc":"2.0","id":"$ID:model","error":{"code":-32602,"message":"model glm-5.3-flash is not served by provider meta","data":{"kind":"invalidParams"}}}}
+{"expect":"session/setModel","bind":{"$ID:model":["id"],"$SWITCH":["params","commandId"]}}
+{"emit":{"jsonrpc":"2.0","id":"$ID:model","error":{"code":-32030,"message":"session/setModel command $SWITCH rejected: unsupported_route: provider route is not in the catalog","data":{"kind":"commandRejected","retryable":false,"commandId":"$SWITCH","reason":"unsupported_route"}}}}
 {"expect":"turn/start","bind":{"$TURN1":["params","commandId"],"$ID:turn":["id"]}}
 {"emit":{"jsonrpc":"2.0","id":"$ID:turn","result":{"commandId":"$TURN1","status":"accepted","turnId":"$TURN1","startedNewTurn":true,"disposition":"started"}}}
 {"emit":{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"old-session","turnId":"$TURN1","commandId":"$TURN1"}}}

@@ -682,10 +682,10 @@ fn started_model(events: &[AgentEvent]) -> &str {
 /// A session Muse opens on another model than the run asks for, new or
 /// resumed, is put on that one before the prompt goes out. The last model
 /// Muse says this session is on counts, not an earlier one or another
-/// session's.
+/// session's. So is one Muse names no model of (`modelId: null`).
 #[tokio::test]
 async fn a_session_opened_on_another_model_is_switched_before_the_prompt() {
-    for scenario in ["model-accepted", "resume-model-accepted"] {
+    for scenario in ["model-accepted", "resume-model-accepted", "model-unnamed"] {
         let dir = tempfile::tempdir().unwrap();
         let (run, controls) = controls(vec![]);
         let mut stream = harness().run(on_glm(dir.path(), scenario), run).await.unwrap();
@@ -713,12 +713,19 @@ async fn a_session_opened_on_another_model_is_switched_before_the_prompt() {
 /// sent to the other one, and no session is said, so a stored one is kept.
 #[tokio::test]
 async fn a_session_muse_keeps_on_another_model_gets_no_prompt() {
-    const REFUSED: &str = "Muse didn't switch this session to glm-5.3-flash (model glm-5.3-flash \
-         is not served by provider meta). It is on gpt-5.6-luna, so this message wasn't answered. \
-         Pick another model or send it again";
+    // Muse's reason, without the command and its id it starts with.
+    const REFUSED: &str = "Muse didn't switch this session to glm-5.3-flash (unsupported_route: \
+         provider route is not in the catalog). It is on gpt-5.6-luna, so this message wasn't \
+         answered. Pick another model or send it again";
     for (scenario, says) in [
         ("model-refused", REFUSED),
         ("resume-model-refused", REFUSED),
+        (
+            "model-unnamed-refused",
+            "Muse didn't switch this session to glm-5.3-flash (unsupported_route: provider route \
+             is not in the catalog), so this message wasn't answered. Pick another model or send \
+             it again",
+        ),
         (
             "model-answered-other",
             "Muse didn't switch this session to glm-5.3-flash. It is on gpt-5.6-luna, so this \
@@ -759,9 +766,126 @@ async fn a_model_switch_muse_never_answers_gets_no_prompt() {
     assert_eq!((status, session), (DoneStatus::Errored, None));
     let error = error.unwrap();
     assert!(error.contains("glm-5.3-flash (Muse did not answer in time)"), "{error}");
-    assert!(error.contains("It is on gpt-5.6-luna"), "{error}");
     ends(stream, controls).await;
     assert!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").is_empty());
+}
+
+/// A run on `gpt-5.6-luna`, which its first turn has answered, and a steer
+/// `two` that asks for `glm-5.3-flash`.
+async fn steered_to_glm(dir: &Path, scenario: &str) -> (Events, Controls) {
+    let mut first = request(dir, scenario, "one");
+    first.model = Some("gpt-5.6-luna".into());
+    let mut next = request(dir, scenario, "two");
+    next.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(first, run).await.unwrap();
+    assert_eq!(text(&turn(&mut stream).await), "One.", "{scenario}");
+    let mut steer = SteerMessage::text("two");
+    steer.config = Some(Box::new(next));
+    controls.steer.send(steer).await.unwrap();
+    (stream, controls)
+}
+
+/// A prompt that comes with another model waits for Muse to switch to it.
+#[tokio::test]
+async fn a_steer_with_another_model_is_sent_once_muse_switched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = steered_to_glm(dir.path(), "steer-model-accepted").await;
+    let second = turn(&mut stream).await;
+    assert_eq!((done(&second).0, text(&second)), (DoneStatus::Completed, "Two.".to_owned()), "{second:?}");
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let methods: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| f["method"].as_str())
+        .filter(|m| ["session/setModel", "turn/start"].contains(m))
+        .collect();
+    assert_eq!(methods, ["turn/start", "session/setModel", "turn/start"]);
+    assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
+}
+
+/// When Muse does not switch, the prompt is not sent on the model before: its
+/// turn ends with the error, the session kept. The host says a changed model
+/// once, so the next prompt, which says none, asks for it again.
+#[tokio::test]
+async fn a_steer_with_a_model_muse_does_not_switch_to_is_not_sent() {
+    for (scenario, says) in [
+        (
+            "steer-model-refused",
+            "Muse didn't switch this session to glm-5.3-flash (unsupported_route: provider route \
+             is not in the catalog). It is on gpt-5.6-luna, so this message wasn't answered. Pick \
+             another model or send it again",
+        ),
+        (
+            "steer-model-other",
+            "Muse didn't switch this session to glm-5.3-flash. It is on muse-spark-1.3, so this \
+             message wasn't answered. Pick another model or send it again",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stream, controls) = steered_to_glm(dir.path(), scenario).await;
+        let second = turn(&mut stream).await;
+        assert_eq!(second.len(), 1, "{scenario}: {second:?}");
+        let (status, error, session) = done(&second);
+        assert_eq!((status, error.as_deref()), (DoneStatus::Errored, Some(says)), "{scenario}");
+        assert!(session.is_some(), "{scenario}: the session is kept");
+        assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1, "{scenario}");
+        controls.steer.send(SteerMessage::text("three")).await.unwrap();
+        let third = turn(&mut stream).await;
+        assert_eq!((done(&third).0, text(&third)), (DoneStatus::Completed, "Three.".to_owned()), "{scenario}: {third:?}");
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        let models: Vec<&Value> = sent(&frames, "session/setModel").iter().map(|f| &f["params"]["model"]["modelId"]).collect();
+        assert_eq!(models, ["glm-5.3-flash", "glm-5.3-flash"], "{scenario}");
+        assert_eq!(sent(&frames, "turn/start").len(), 2, "{scenario}");
+    }
+}
+
+/// Nor when Muse never says whether it switched.
+#[tokio::test]
+async fn a_steer_whose_model_switch_is_never_answered_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stream, controls) = steered_to_glm(dir.path(), "steer-model-unanswered").await;
+    until_sent(dir.path(), "session/setModel", 1).await;
+    tokio::time::pause();
+    let event = stream.next().await.expect("a Done").unwrap();
+    tokio::time::resume();
+    let (status, error, _) = done(&[event]);
+    assert_eq!(status, DoneStatus::Errored);
+    assert!(error.unwrap().contains("glm-5.3-flash (Muse did not answer in time)"));
+    ends(stream, controls).await;
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
+}
+
+/// A prompt whose model is refused while a turn runs is said not to be sent,
+/// and that turn goes on to its own end.
+#[tokio::test]
+async fn a_steer_with_a_refused_model_leaves_the_running_turn_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = request(dir.path(), "steer-model-refused-running", "one");
+    first.model = Some("gpt-5.6-luna".into());
+    let mut next = first.clone();
+    next.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(first, run).await.unwrap();
+    until_sent(dir.path(), "turn/start", 1).await;
+    let mut steer = SteerMessage::text("two");
+    steer.config = Some(Box::new(next));
+    controls.steer.send(steer).await.unwrap();
+    let events = turn(&mut stream).await;
+    let notes: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Error { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "{events:?}");
+    assert!(notes[0].contains("glm-5.3-flash (unsupported_route"), "{notes:?}");
+    assert!(!events.iter().any(|e| matches!(e, AgentEvent::Steered { .. })), "{events:?}");
+    assert_eq!((done(&events).0, text(&events)), (DoneStatus::Completed, "One.".to_owned()), "{events:?}");
+    ends(stream, controls).await;
+    assert_eq!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").len(), 1);
 }
 
 /// A session that opens on the run's model is not told to switch.
