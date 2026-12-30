@@ -6241,6 +6241,10 @@ struct ListsNow {
     /// told: each a week unlisted, or whose last list went with its node's
     /// access.
     none: std::collections::BTreeSet<String>,
+    /// The nodes whose access was taken away since the hub started: a list of
+    /// one still on its way as it was is never taken. For good, as no node is
+    /// paired again under its id.
+    revoked: std::collections::HashSet<String>,
     /// The file is behind.
     unsaved: bool,
 }
@@ -6257,7 +6261,7 @@ impl Drop for ListsWriter {
 
 impl HarnessLists {
     fn new(since: Millis) -> HarnessLists {
-        let state = ListsNow { lists: Default::default(), dirty: Default::default(), owed: Default::default(), began: since, swept: since, awake: since, none: Default::default(), unsaved: false };
+        let state = ListsNow { lists: Default::default(), dirty: Default::default(), owed: Default::default(), began: since, swept: since, awake: since, none: Default::default(), revoked: Default::default(), unsaved: false };
         HarnessLists { state: Mutex::new(state), wake: tokio::sync::Notify::new(), since, settle: AtomicI64::new(HARNESS_MODELS_SETTLE_MS), file: std::sync::OnceLock::new() }
     }
 
@@ -6324,9 +6328,14 @@ impl HarnessLists {
 
     /// `node`'s latest list of `harness`'s models, come at `now`, at most
     /// [`pill_proto::catalog::CATALOG_MOST`] of them, in place of its last.
+    /// Nothing from a node that lost its access: its connection may be read
+    /// for a moment after ([`HarnessLists::forget`]).
     fn put(&self, node: &NodeId, harness: &str, mut models: Vec<pill_proto::wire::DiscoveredHarnessModel>, now: Millis) {
         models.truncate(pill_proto::catalog::CATALOG_MOST);
         let mut state = self.held();
+        if state.revoked.contains(node.as_str()) {
+            return;
+        }
         state.lists.entry(harness.to_owned()).or_default().insert(node.to_string(), NodeList { at: now, models });
         state.none.remove(harness);
         state.dirty.insert(harness.to_owned());
@@ -6335,8 +6344,10 @@ impl HarnessLists {
         self.wake.notify_one();
     }
 
-    /// Every list of `node`'s let go of: its access was taken away.
+    /// Every list of `node`'s let go of, and none taken from it any more: its
+    /// access was taken away.
     fn forget(&self, node: &NodeId) {
+        self.held().revoked.insert(node.to_string());
         self.take_away(|of| of == node.as_str());
     }
 
@@ -6441,23 +6452,28 @@ impl HarnessLists {
     /// their union (or that no node lists any), under an id of its own across
     /// the hub's restarts (a command id the record has seen is answered from
     /// its note, never applied again), then the file kept up. What is owed
-    /// ([`ListsNow::owed`]) is told again once the hub has settled, and what
-    /// the record did not take at the next word of any list, or sweep.
+    /// ([`ListsNow::owed`]) is told again once the hub has settled, at once
+    /// where that was while the writer was busy, and what the record did not
+    /// take at the next word of any list, or sweep.
     async fn write(self: Arc<Self>, record: &crate::record::Record, clock: &dyn Clock) {
         /// The longest wait for the hub to settle before its clock is read
         /// again: it may be set, and its machine may sleep.
         const LOOK_AGAIN: Duration = Duration::from_secs(60);
         let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default();
         let mut seq: u64 = 0;
+        // Whether what is owed was queued since the hub settled: until it
+        // was, a hub found settled is not waited on.
+        let mut settled = false;
         loop {
-            let settles_in = self.settles_in(clock.now()).filter(|_| !self.held().owed.is_empty());
-            match settles_in {
-                Some(left) => {
+            match self.settles_in(clock.now()) {
+                Some(left) if !self.held().owed.is_empty() => {
                     let _ = tokio::time::timeout(Duration::from_millis(left as u64).min(LOOK_AGAIN), self.wake.notified()).await;
                 }
-                None => self.wake.notified().await,
+                None if !settled => {}
+                _ => self.wake.notified().await,
             }
-            if self.settles_in(clock.now()).is_none() {
+            settled = self.settles_in(clock.now()).is_none();
+            if settled {
                 let mut state = self.held();
                 let owed = state.owed.clone();
                 state.dirty.extend(owed);
@@ -7899,11 +7915,17 @@ mod reading_ahead {
 #[cfg(test)]
 mod harness_models_tests {
     use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
 
+    use pill_proto::command::HarnessModelsDiscovered;
     use pill_proto::wire::DiscoveredHarnessModel;
 
+    use super::door_tests::{scratch, with_a_node};
     use super::{harness_models_union, HarnessLists, HARNESS_MODELS_KEPT_MS, HARNESS_MODELS_SETTLE_MS, HARNESS_MODELS_SWEEP};
-    use pill_proto::{Millis, NodeId};
+    use crate::clock::Clock;
+    use pill_proto::{Actor, Command, Envelope, Millis, NodeId};
 
     const WEEK: Millis = HARNESS_MODELS_KEPT_MS;
     const HOUR: Millis = HARNESS_MODELS_SWEEP.as_millis() as Millis;
@@ -7994,6 +8016,120 @@ mod harness_models_tests {
         // Another node lists it after all.
         lists.put(&node(2), "muse", vec![model("muse-spark-1.3", &[])], settled);
         assert_eq!(told(&lists, settled), [("muse".to_owned(), 1, false, false)]);
+    }
+
+    /// A list still on its way from a node as it lost its access is never
+    /// taken, in the file neither: no harness has a list of it again, one
+    /// said to be listed by none stays so, and other nodes' count as before.
+    #[test]
+    fn a_list_that_comes_after_its_node_lost_its_access_is_never_taken() {
+        let settled = HARNESS_MODELS_SETTLE_MS;
+        let dir = std::env::temp_dir().join(format!("pill-harness-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("harness-models.json");
+        let lists = HarnessLists::new(0);
+        lists.keep_at(file.clone());
+        lists.put(&node(1), "muse", vec![model("muse-wonder-1.0", &[])], 0);
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], 0);
+        lists.put(&node(2), "codex", vec![model("gpt-b", &[])], 0);
+        told(&lists, settled);
+        lists.forget(&node(1));
+        assert_eq!(told(&lists, settled), [("codex".to_owned(), 1, false, false), ("muse".to_owned(), 0, false, true)]);
+        for harness in ["muse", "codex", "claude-code"] {
+            lists.put(&node(1), harness, vec![model("late", &[])], settled);
+            assert!(!listing(&lists, harness).contains(&node(1).to_string()), "{harness}");
+        }
+        assert!(told(&lists, settled).is_empty(), "nothing to say of it");
+        assert!(lists.held().none.contains("muse"), "still listed by none");
+        lists.save();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(node(1).as_str()));
+        lists.put(&node(2), "muse", vec![model("muse-spark-1.3", &[])], settled);
+        assert_eq!(told(&lists, settled), [("muse".to_owned(), 1, false, false)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A clock by which the hub settles in the middle of the writer's first
+    /// pass: as soon as that owes the record a harness, and for good. It
+    /// counts how often it is read.
+    struct SettlesMidPass {
+        lists: Arc<HarnessLists>,
+        settled: AtomicBool,
+        reads: AtomicUsize,
+    }
+
+    impl Clock for SettlesMidPass {
+        fn now(&self) -> Millis {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if !self.lists.held().owed.is_empty() {
+                self.settled.store(true, Ordering::SeqCst);
+            }
+            if self.settled.load(Ordering::SeqCst) { HARNESS_MODELS_SETTLE_MS } else { 0 }
+        }
+    }
+
+    /// The hub settles while the writer is busy telling the record a list
+    /// that keeps what is not on it: what that left owed is told at once
+    /// after, with no list, sweep or hour to wait for, and the model no node
+    /// lists any more goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_owed_is_told_at_once_where_the_hub_settles_during_a_pass() {
+        let dir = scratch("settles-mid-pass");
+        let (record, owner, _, _transcripts) = with_a_node(&dir).await;
+        let add = serde_json::from_value(serde_json::json!({ "name": "codex", "version": "1" })).unwrap();
+        record.apply(Envelope::new("codex", Actor::Member { member: owner }, Command::HarnessAdd(add))).await.unwrap();
+        let before = HarnessModelsDiscovered { harness: "codex".into(), models: vec![model("gpt-a", &[]), model("gpt-b", &[])], keep_unlisted: false, none_listed: false };
+        record.hub("before", Command::HubHarnessModelsDiscovered(before)).await.unwrap();
+        let rows = || async { record.read(|store| store.all::<pill_proto::Model>()).await.unwrap().into_iter().map(|row| row.name).collect::<Vec<_>>() };
+        assert_eq!(rows().await.len(), 2);
+
+        let lists = Arc::new(HarnessLists::new(0));
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], 0);
+        let clock = Arc::new(SettlesMidPass { lists: lists.clone(), settled: AtomicBool::new(false), reads: AtomicUsize::new(0) });
+        let writer = {
+            let (lists, record, clock) = (lists.clone(), record.clone(), clock.clone());
+            tokio::spawn(async move { lists.write(&record, clock.as_ref()).await })
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(10);
+        while rows().await != ["gpt-a"] {
+            assert!(tokio::time::Instant::now() < until, "still {:?}, owed {:?}", rows().await, lists.held().owed);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(clock.settled.load(Ordering::SeqCst));
+        assert!(lists.held().owed.is_empty());
+        writer.abort();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What the record does not take once the hub has settled stays owed for
+    /// the next word of any list, or sweep: the writer tries once for each,
+    /// and never over and over by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_the_record_does_not_take_is_not_tried_over_and_over() {
+        let lists = Arc::new(HarnessLists::new(0));
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], 0);
+        let clock = Arc::new(SettlesMidPass { lists: lists.clone(), settled: AtomicBool::new(true), reads: AtomicUsize::new(0) });
+        let writer = {
+            let (lists, clock) = (lists.clone(), clock.clone());
+            tokio::spawn(async move { lists.write(&crate::record::Record::stopped(), clock.as_ref()).await })
+        };
+        // At rest: the clock is read no more.
+        let rests = || async {
+            let until = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let reads = clock.reads.load(Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if reads > 0 && clock.reads.load(Ordering::SeqCst) == reads {
+                    return reads;
+                }
+                assert!(tokio::time::Instant::now() < until, "still trying after {reads} looks at the clock");
+            }
+        };
+        let first = rests().await;
+        assert!(lists.held().owed.contains("codex"), "owed still");
+        lists.wake.notify_one();
+        assert!(rests().await > first, "tried again at the next word");
+        assert!(lists.held().owed.contains("codex"));
+        writer.abort();
     }
 
     /// While the hub settles nothing is removed, and all that was left in the
@@ -13830,6 +13966,32 @@ mod silent_cut_tests {
         inner.files.note_agent_managed(node, None);
         inner.harness_models_listed(node, listed());
         assert!(kept(), "a machine");
+        world.end().await;
+    }
+
+    /// A machine's frames are read until its connection ends, a moment after
+    /// its access is taken away, and it is still known as a machine then: a
+    /// list among them is let be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_read_after_its_machine_was_revoked_is_let_be() {
+        let world = World::start("models-late").await;
+        let (inner, node) = (&world.nodes.inner, &world.node);
+        let listed = || pill_proto::wire::HarnessModelsFrame {
+            harness: "muse".into(),
+            models: vec![pill_proto::wire::DiscoveredHarnessModel { id: "muse-wonder-1.0".into(), ..Default::default() }],
+            at: 0,
+        };
+        let kept = || inner.harness_models.state.lock().unwrap().lists.get("muse").is_some_and(|lists| lists.contains_key(node.as_str()));
+        inner.files.note_agent_managed(node, None);
+        inner.harness_models_listed(node, listed());
+        assert!(kept(), "a machine");
+        let revoke = Command::NodeRevoke(pill_proto::command::OnNode { node: node.clone() });
+        world.hub.record.apply(Envelope::new("revoke", Actor::Member { member: world.owner.clone() }, revoke)).await.unwrap();
+        world.nodes.forget_seen(node);
+        assert!(!kept(), "its access was taken away");
+        assert!(inner.files.is_marked_machine(node), "its connection has not ended yet");
+        inner.harness_models_listed(node, listed());
+        assert!(!kept(), "a late list");
         world.end().await;
     }
 }

@@ -3386,8 +3386,11 @@ fn harness_models_plain(models: &[pill_proto::wire::DiscoveredHarnessModel]) -> 
 /// that no node lists any now (`none_listed`): then its own go as any it no
 /// longer lists does, and its list bounds nothing
 /// ([`pill_proto::api::harness_native_models`]). One pill-router still
-/// supplies ([`pill_router_supports_model`]) stays then, the harness's own no
-/// more, as when the harness is removed.
+/// supplies ([`pill_router_supports_model`]) stays then, pill-router's own
+/// from here (`from_pill_router`), as its next look would have made it: it
+/// follows pill-router, and goes once that no longer routes it. Up or off as
+/// it was, never put off: the harness is still added and may run it yet, and
+/// a turn waits on a row that is off.
 pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDiscovered) -> R<Output> {
     let harness = pill_proto::api::harness_id(&a.harness);
     if !pill_proto::api::discovers_models_on_nodes(&harness) {
@@ -3528,15 +3531,12 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
             }
             continue;
         }
-        if let Some((pr, on_pr, routing)) = support.as_ref().filter(|(pr, on_pr, routing)| pill_router_supports_model(&row, pr.as_ref(), on_pr, routing)) {
+        if support.as_ref().is_some_and(|(pr, on_pr, routing)| pill_router_supports_model(&row, pr.as_ref(), on_pr, routing)) {
             row.listed_by.retain(|h| pill_proto::api::harness_id(h) != harness);
             row.from_harness = None;
-            if !crate::derive::pill_router_carries(&row, pr.as_ref(), on_pr, routing) {
-                row.state = ModelState::Off;
-                row.off_since = None;
-            }
+            row.from_pill_router = true;
             ctx.put(&mut row)?;
-            ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&row), json!({ "from_harness": null, "state": row.state, "why": "pill-router supplies it" }));
+            ctx.emit(EventKind::ModelUpdated, ctx::row_ref(&row), json!({ "from_harness": null, "from_pill_router": true, "state": row.state, "why": "pill-router supplies it" }));
             changed = true;
             continue;
         }
@@ -5041,7 +5041,9 @@ pub(crate) fn pill_router_set_model(ctx: &mut Ctx, a: &PillRouterSetModel) -> R<
 /// pill-router's (`from_pill_router`). Of the rows it added, one no account
 /// serves is removed once it stops routing it (a later look drops it, the
 /// member turns it or pill-router off, a new address, a disconnect), so the
-/// id is unknown to the record again, as it was before. A row it did not
+/// id is unknown to the record again, as it was before. One handed to it
+/// ([`retire_superseded_leased`], [`hub_harness_models_discovered`]) counts
+/// as added. A row it did not
 /// add (a member's, a catalog's, an account's), one a member has since
 /// changed (`model.update` clears the mark), or one an account serves now,
 /// is never removed. The efforts of one it did add follow it

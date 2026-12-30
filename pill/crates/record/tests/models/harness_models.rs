@@ -430,7 +430,9 @@ fn a_row_kept_once_no_node_lists_its_harness_is_no_longer_its_own() {
     assert_eq!(rows(&w), ["muse-ember-1.0", "muse-ember-1.1"]);
     for name in ["muse-ember-1.0", "muse-ember-1.1"] {
         let kept = row(&w, name);
-        assert_eq!((kept.from_harness, kept.listed_by), (None, Vec::<String>::new()), "{name}");
+        assert_eq!((kept.from_harness, kept.listed_by, kept.state), (None, Vec::<String>::new(), ModelState::Up), "{name}");
+        // pill-router's own from here; one an account serves is the account's.
+        assert_eq!(kept.from_pill_router, name == "muse-ember-1.1", "{name}");
     }
     assert_eq!(skipped(&w.hub(none()).unwrap()), Some("harness models unchanged"));
 }
