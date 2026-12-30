@@ -49,7 +49,7 @@ webhook setting can never slip through. Shared fields:
 |---|---|
 | `spec` | The manifest contract's version: `1`. |
 | `id` | Reverse-DNS: `dev.example.acme`. Built-ins are `dev.pill.*`. |
-| `name`, `version`, `publisher` | The tool's or the service's own name, the package's own `MAJOR.MINOR.PATCH` version (not the upstream's), who made it. |
+| `name`, `version`, `publisher` | The tool's or the service's own name, the package's own version (not the upstream's), who made it. The version is `MAJOR.MINOR.PATCH`, then optionally a pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of letters, digits and `-`, none of them empty; at most 128 characters in all. |
 | `kind` | `integration`. |
 | `built_in` | Only pill.dev's own. Believed only of what pill.dev ships. |
 | `icon` | An SVG in the package, under 8 KiB. Required of a built-in. Optional for a plugin of your own: with one, threads show it beside its actions and Settings beside its name; without one, threads show the default plug icon and Settings the default puzzle icon. |

@@ -43,9 +43,9 @@ export function shownLine(text: string): string {
   return shownName(text.replace(/\p{White_Space}+/gu, (gap) => (/[\r\n\t]/.test(gap) ? " " : gap)));
 }
 
-/** Words to copy, in the lines and spaces they have, what would not be seen in one written out: what is copied is what is seen. */
+/** Words to copy, in the lines, tabs and spaces they have, anything else that would not be seen written out: what is copied is what is seen (the hub's `escape_unseen_copy`). */
 export const shownCopy = (text: string): string =>
   text
     .split(/\r?\n/)
-    .map((line) => Array.from(line, (c) => (NAME_REFUSED.test(c) ? written(c) : c)).join(""))
+    .map((line) => Array.from(line, (c) => (c !== "\t" && NAME_REFUSED.test(c) ? written(c) : c)).join(""))
     .join("\n");

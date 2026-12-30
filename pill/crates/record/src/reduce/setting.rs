@@ -4405,9 +4405,10 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         }),
         // What its ask's title says: the name, the version and what it asks
         // for that it did not before. An update or a removal names the plugin
-        // by its id, as sent, there or not; an install keeps the id it gives.
+        // by its id, as sent, there or not; an install keeps the id it gives,
+        // so that one is held to more.
         Command::PluginInstall(a) => {
-            super::channel::plugin_id_plain(a.id.trim())?;
+            super::channel::plugin_id_new(a.id.trim())?;
             super::channel::plugin_name_plain(&a.name)?;
             super::channel::plugin_said_plain(&a.version, &a.permissions)
         }
@@ -8873,8 +8874,9 @@ mod tests {
             }
             other => panic!("{command} {args}: {other:?}"),
         };
+        let over = format!("1.0.0+{}", "a".repeat(pill_proto::places::PLUGIN_VERSION_MOST));
         for (command, args) in commands {
-            for version in ["", "  ", "1", "1.0.0 ", "1.0.0\nApproved: yes", "1.0.0\u{202E}x", "1.0.0-\u{200B}", "1.0.0\t", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0+a+b"] {
+            for version in ["", "  ", "1", "1.0.0 ", "1.0.0\nApproved: yes", "1.0.0\u{202E}x", "1.0.0-\u{200B}", "1.0.0\t", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0+a+b", over.as_str()] {
                 let mut args = args.clone();
                 args["version"] = json!(version);
                 refused(command, args, "the plugin's version");
@@ -8896,11 +8898,21 @@ mod tests {
             args["id"] = json!(id);
             refused("plugin.install", args, "the plugin's id");
         }
+        // One it would bring in is held to reverse-DNS too: none that reads
+        // as another.
+        for id in ["dev.example.ch\u{200D}at", "dev.example.ch\u{200C}at", "dev.example.chat\u{FE0F}", "dev.example.chat\u{E0100}", "Dev.example.chat", "dev..chat", "chat"] {
+            let mut args = install.clone();
+            args["id"] = json!(id);
+            refused("plugin.install", args, "the plugin's id is not reverse-DNS");
+        }
         assert_eq!(s.store.all::<Ask>().unwrap().len(), 0, "none raised");
         match s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.chat" })) {
             Ok(Output::Raised { ask }) => assert!(ask.title.contains("dev.example.chat"), "{}", ask.title),
             other => panic!("{other:?}"),
         }
+        // One there from before that rule may still be asked to be removed.
+        let kept = s.send(&inside, "plugin.remove", json!({ "plugin": "dev.example.ch\u{200D}at" }));
+        assert!(matches!(kept, Ok(Output::Raised { .. })), "{kept:?}");
         for (command, args) in commands {
             for version in ["1.0.0-rc.1+build.5", "2026.01.05"] {
                 let mut args = args.clone();

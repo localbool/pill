@@ -815,8 +815,20 @@ fn the_legacy_webhook_fields_are_marked_deprecated() {
 fn a_version_is_one_to_the_schema_and_to_every_check_alike() {
     let schema = schema();
     let pattern = Regex::new(schema["properties"]["version"]["pattern"].as_str().unwrap()).unwrap();
+    let most = usize::try_from(schema["properties"]["version"]["maxLength"].as_u64().unwrap()).unwrap();
+    assert_eq!(most, pill_proto::places::PLUGIN_VERSION_MOST, "the schema and the checks: one length");
     let validator = Validator::new(&schema);
+    // As long as it may be, and one more, by its numbers, a pre-release or a
+    // build.
+    let long = |start: &str, over: usize| format!("{start}{}", "7".repeat(most + over - start.len()));
+    let [numbers, pre, build] = ["1.0.", "1.0.0-", "1.0.0+"].map(|start| (long(start, 0), long(start, 1)));
     let cases = [
+        (numbers.0.as_str(), true),
+        (numbers.1.as_str(), false),
+        (pre.0.as_str(), true),
+        (pre.1.as_str(), false),
+        (build.0.as_str(), true),
+        (build.1.as_str(), false),
         ("0.0.0", true),
         ("0.1.0", true),
         ("10.20.30", true),
@@ -855,7 +867,7 @@ fn a_version_is_one_to_the_schema_and_to_every_check_alike() {
         ("\u{661}.0.0", false),
     ];
     for (version, ok) in cases {
-        assert_eq!(pattern.is_match(version), ok, "the schema: {version:?}");
+        assert_eq!(pattern.is_match(version) && version.chars().count() <= most, ok, "the schema: {version:?}");
         assert_eq!(pill_proto::places::plugin_version_ok(version), ok, "the record and the hub: {version:?}");
         let with = |mut manifest: Value| {
             manifest["version"] = json!(version);
@@ -871,6 +883,57 @@ fn a_version_is_one_to_the_schema_and_to_every_check_alike() {
         assert_eq!(rust_verdict(&with(template())).unwrap().is_ok(), ok, "an integration's: {version:?}");
         let said = pill_proto::places::SandboxPluginManifest { id: "dev.example.lab".into(), name: "Lab".into(), version: version.into(), kind: "sandbox".into(), run: pill_proto::places::SandboxPluginRun { command: "./lab".into() }, secrets: Vec::new(), setup_url: None, setup_note: None };
         assert_eq!(versioned(&said.check()), ok, "a sandbox provider's: {version:?}: {:?}", said.check());
+    }
+}
+
+/// One rule for an id too: what the published schema takes, the record's
+/// check of an install and the check of each kind of manifest do.
+#[test]
+fn an_id_is_one_to_the_schema_and_to_every_check_alike() {
+    let schema = schema();
+    let pattern = Regex::new(schema["properties"]["id"]["pattern"].as_str().unwrap()).unwrap();
+    let validator = Validator::new(&schema);
+    for (id, ok) in [
+        ("dev.example", true),
+        ("dev.example.chat", true),
+        ("me.a-b.c1", true),
+        ("d.0", true),
+        ("a-.b-", true),
+        ("", false),
+        ("dev", false),
+        ("dev.", false),
+        (".dev", false),
+        ("dev..chat", false),
+        ("1dev.example", false),
+        ("-dev.example", false),
+        ("dev.-example", false),
+        ("Dev.example", false),
+        ("dev.exa_mple", false),
+        ("dev.example\n", false),
+        (" dev.example", false),
+        ("dev.example.ch\u{200D}at", false),
+        ("dev.example.ch\u{200C}at", false),
+        ("dev.example.chat\u{FE0F}", false),
+        ("dev.example.chat\u{E0100}", false),
+        ("dev.example.ch\u{202E}at", false),
+        ("dev.example.ch\u{430}t", false),
+    ] {
+        assert_eq!(pattern.is_match(id), ok, "the schema: {id:?}");
+        assert_eq!(pill_proto::places::plugin_id_ok(id), ok, "the record: {id:?}");
+        let with = |mut manifest: Value| {
+            manifest["id"] = json!(id);
+            manifest
+        };
+        let refuses = |wrong: &[Wrong]| wrong.iter().any(|why| why.at == "/id");
+        for base in [channel(), template(), sandbox()] {
+            assert_eq!(refuses(&validator.validate(&with(base))), !ok, "{id:?}");
+        }
+        let named = |wrong: &[String]| !wrong.iter().any(|why| why.contains("reverse-DNS"));
+        let said: pill_plugin::manifest::Manifest = serde_json::from_value(with(channel())).unwrap();
+        assert_eq!(named(&said.check(None)), ok, "a channel's: {id:?}: {:?}", said.check(None));
+        assert_eq!(rust_verdict(&with(template())).unwrap().err().is_none_or(|why| !why.contains("reverse-DNS")), ok, "an integration's: {id:?}");
+        let said: pill_proto::places::SandboxPluginManifest = serde_json::from_value(with(sandbox())).unwrap();
+        assert_eq!(named(&said.check()), ok, "a sandbox provider's: {id:?}: {:?}", said.check());
     }
 }
 

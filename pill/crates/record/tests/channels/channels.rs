@@ -534,26 +534,27 @@ fn a_plugins_version_is_checked_as_it_comes_in_and_never_on_a_row_kept() {
         })
     };
     let fresh = |version: &str| PluginInstall { id: "dev.example.fresh".into(), version: version.into(), ..speaker() };
-    for bad in ["", "1", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0\nforged", "1.0.0-\u{202E}x", "1.0.0 "] {
+    let over = format!("1.0.0+{}", "a".repeat(PLUGIN_VERSION_MOST - 5));
+    for bad in ["", "1", "1.0.0-rc.", "1.0.0-rc..1", "1.0.0\nforged", "1.0.0-\u{202E}x", "1.0.0 ", over.as_str()] {
         let built_in = PluginInstall { version: bad.into(), ..sendblue() };
         for (actor, command) in [(w.member(), Command::PluginInstall(fresh(bad))), (w.member(), update(bad)), (Actor::Hub, Command::HubPluginBuiltIn(built_in))] {
             let refused = w.refused(actor, command);
             assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("the plugin's version")), "{bad:?}: {refused:?}");
         }
     }
-    // Its id too, whoever installs it.
-    for bad in ["dev.example.\u{0}fresh", "dev.example.\u{1B}[2Kfresh", "dev.example.\u{202E}fresh", "dev.example.\u{200B}fresh", "dev.example.fresh\u{FEFF}"] {
+    // Its id too, whoever installs it: reverse-DNS, as every manifest's.
+    for bad in ["", "dev", "dev..fresh", "Dev.example.fresh", "dev.example/fresh", "dev.example.fre\u{200D}sh", "dev.example.fre\u{200C}sh", "dev.example.fresh\u{FE0F}", "dev.example.fresh\u{E0100}", "dev.example.\u{0}fresh", "dev.example.\u{1B}[2Kfresh", "dev.example.\u{202E}fresh", "dev.example.\u{200B}fresh", "dev.example.fresh\u{FEFF}"] {
         let built_in = PluginInstall { id: bad.into(), ..sendblue() };
         for (actor, command) in [(w.member(), Command::PluginInstall(PluginInstall { id: bad.into(), ..fresh("1.0.0") })), (Actor::Hub, Command::HubPluginBuiltIn(built_in))] {
             let refused = w.refused(actor, command);
-            assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("the plugin's id")), "{bad:?}: {refused:?}");
+            assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("the plugin's id is not reverse-DNS")), "{bad:?}: {refused:?}");
         }
         assert!(w.store.find::<Plugin>(bad).unwrap().is_none(), "{bad:?}");
     }
     let mut forged = fresh("1.0.0");
     forged.permissions.network = vec!["ok.example\u{202E}x".into()];
     assert!(matches!(w.refused(w.member(), Command::PluginInstall(forged)), Rejected::Invalid { .. }));
-    w.ok(w.member(), Command::PluginInstall(fresh("1.0.0-rc.1+build.5")));
+    w.ok(w.member(), Command::PluginInstall(fresh(&over[..PLUGIN_VERSION_MOST])));
 
     let old = "1\u{202E}0\nold";
     for id in [CALLBOX, "dev.example.fresh", SENDBLUE] {
@@ -566,17 +567,22 @@ fn a_plugins_version_is_checked_as_it_comes_in_and_never_on_a_row_kept() {
     assert_eq!(w.store.find::<Plugin>(CALLBOX).unwrap().unwrap().version, "1.0.1");
     assert_eq!(w.hub(Command::HubPluginBuiltIn(sendblue())).unwrap().output, Output::Done);
     assert_eq!(w.store.find::<Plugin>(SENDBLUE).unwrap().unwrap().version, sendblue().version);
-    // One kept from before ids were held to plain text is read, brought to a
-    // new version and removed by the member as any other.
-    let kept_id = "dev.example.\u{202E}fresh\u{200B}";
-    let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
-    assert_eq!(raw.execute("UPDATE r_plugin SET id = ?1, body = json_set(body, '$.id', ?1) WHERE id = 'dev.example.fresh'", [kept_id]).unwrap(), 1);
-    drop(raw);
-    let Command::PluginUpdate(newer) = update("1.0.2") else { unreachable!() };
-    assert_eq!(w.ok(w.member(), Command::PluginUpdate(PluginUpdate { plugin: kept_id.into(), ..newer })).output, Output::Done);
-    assert_eq!(w.store.find::<Plugin>(kept_id).unwrap().unwrap().version, "1.0.2");
-    w.ok(w.member(), Command::PluginRemove(OnPlugin { plugin: kept_id.into() }));
-    assert!(w.store.find::<Plugin>(kept_id).unwrap().is_none());
+    // One kept from before ids were held to plain text, or to reverse-DNS,
+    // is read, brought to a new version and removed by the member as any
+    // other.
+    w.ok(w.member(), Command::PluginRemove(OnPlugin { plugin: "dev.example.fresh".into() }));
+    for kept_id in ["dev.example.\u{202E}fresh\u{200B}", "dev.example.fre\u{200D}sh", "dev.example.fresh\u{FE0F}", "Dev.Example.fresh_one"] {
+        w.ok(w.member(), Command::PluginInstall(fresh("1.0.0")));
+        let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+        assert_eq!(raw.execute("UPDATE r_plugin SET id = ?1, body = json_set(body, '$.id', ?1) WHERE id = 'dev.example.fresh'", [kept_id]).unwrap(), 1);
+        drop(raw);
+        assert_eq!(w.store.find::<Plugin>(kept_id).unwrap().unwrap().id, kept_id, "still read");
+        let Command::PluginUpdate(newer) = update("1.0.2") else { unreachable!() };
+        assert_eq!(w.ok(w.member(), Command::PluginUpdate(PluginUpdate { plugin: kept_id.into(), ..newer })).output, Output::Done, "{kept_id:?}");
+        assert_eq!(w.store.find::<Plugin>(kept_id).unwrap().unwrap().version, "1.0.2");
+        w.ok(w.member(), Command::PluginRemove(OnPlugin { plugin: kept_id.into() }));
+        assert!(w.store.find::<Plugin>(kept_id).unwrap().is_none(), "{kept_id:?}");
+    }
     drop(w);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -55,6 +55,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use pill_proto::command::JobStateSet;
+use pill_proto::places::escape_unseen;
 use pill_proto::wire::{FilePiece, HubFrame, JobOut, JobOutKind, JobStream, ReadFile, RunJob, StopJob};
 use pill_proto::{Command, EventKind, Job, JobId, JobSandbox, JobState, Node, NodeId, Place, Project, RowKind, RowRef, SandboxProvider, Thread, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::Value;
@@ -5807,7 +5808,7 @@ impl Jobs {
                     let times = destroyed.entry((p.provider.clone(), sandbox.to_owned())).or_insert(0);
                     if *times >= ORPHAN_DESTROY_MOST {
                         if *times == ORPHAN_DESTROY_MOST {
-                            eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for job {}, is still listed after {times} destroys; giving up on it", provider.name, p.job);
+                            eprintln!("pill-hub: {}'s sandbox {}, left being made for job {}, is still listed after {times} destroys; giving up on it", provider.name, escape_unseen(sandbox), p.job);
                             *times += 1;
                         }
                         continue;
@@ -5816,11 +5817,11 @@ impl Jobs {
                     match setup.sandboxes.destroy_gone_ok_fast(provider, sandbox).await {
                         Ok(_) => {
                             *times += 1;
-                            eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for job {}, was destroyed", provider.name, p.job);
+                            eprintln!("pill-hub: {}'s sandbox {}, left being made for job {}, was destroyed", provider.name, escape_unseen(sandbox), p.job);
                         }
                         Err(why) => {
                             setup.ledger.add(crate::sandboxes::Leased { provider: p.provider.clone(), sandbox: sandbox.to_owned(), job: p.job.clone(), doomed: true, kept: false });
-                            eprintln!("pill-hub: {}'s sandbox {sandbox}, left being made for job {}, could not be destroyed yet: {why}", provider.name, p.job);
+                            eprintln!("pill-hub: {}'s sandbox {}, left being made for job {}, could not be destroyed yet: {why}", provider.name, escape_unseen(sandbox), p.job);
                         }
                     }
                 }
@@ -5865,7 +5866,7 @@ impl Jobs {
         match setup.journaling(move |journal| journal.keeps(&pair.0, &pair.1)).await? {
             Ok(kept) => Some(!kept),
             Err(err) => {
-                eprintln!("pill-hub: whether job {job} keeps {}'s sandbox {sandbox} could not be read, so it is left as it is: {err}", provider.name);
+                eprintln!("pill-hub: whether job {job} keeps {}'s sandbox {} could not be read, so it is left as it is: {err}", provider.name, escape_unseen(sandbox));
                 None
             }
         }
@@ -5901,7 +5902,7 @@ impl Jobs {
         match setup.journaling(move |journal| journal.keeps_anywhere(&of)).await? {
             Ok(kept) => Some(kept),
             Err(err) => {
-                eprintln!("pill-hub: whether a job keeps sandbox {sandbox} could not be read, so it is left as it is: {err}");
+                eprintln!("pill-hub: whether a job keeps sandbox {} could not be read, so it is left as it is: {err}", escape_unseen(sandbox));
                 None
             }
         }

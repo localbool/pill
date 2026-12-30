@@ -5260,7 +5260,9 @@ impl Header<'_> {
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        if !pill_proto::places::plugin_version_ok(self.version) {
+        if let Some(long) = pill_proto::places::plugin_version_long(self.version) {
+            wrong.push(format!("version {long}"));
+        } else if !pill_proto::places::plugin_version_ok(self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != expected_kind {

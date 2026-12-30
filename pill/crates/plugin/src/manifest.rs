@@ -860,8 +860,7 @@ impl Manifest {
         if let Err(why) = self.protocol() {
             wrong.push(why);
         }
-        let reverse_dns = Regex::new(r"^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$").unwrap();
-        if !reverse_dns.is_match(&self.id) {
+        if !pill_proto::places::plugin_id_ok(&self.id) {
             wrong.push(format!("id {:?} is not reverse-DNS, e.g. dev.example.channel", self.id));
         }
         // One rule for every plugin's id, a channel's as an integration's
@@ -872,7 +871,9 @@ impl Manifest {
         if self.name.trim().is_empty() {
             wrong.push("name is empty".into());
         }
-        if !pill_proto::places::plugin_version_ok(&self.version) {
+        if let Some(long) = pill_proto::places::plugin_version_long(&self.version) {
+            wrong.push(format!("version {long}"));
+        } else if !pill_proto::places::plugin_version_ok(&self.version) {
             wrong.push(format!("version {:?} is not MAJOR.MINOR.PATCH", self.version));
         }
         if self.kind != "channel" {

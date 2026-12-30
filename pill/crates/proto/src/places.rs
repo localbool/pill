@@ -2356,19 +2356,15 @@ impl SandboxPluginManifest {
         if self.kind != "sandbox" {
             wrong.push(format!("`kind` is `{}`: a cloud sandbox plugin says `sandbox`", self.kind));
         }
-        let dns = |id: &str| {
-            let mut parts = id.split('.');
-            id.contains('.')
-                && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
-                && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        };
-        if !dns(&self.id) {
+        if !plugin_id_ok(&self.id) {
             wrong.push(format!("`id` `{}` is not reverse-DNS, such as `dev.example.sandbox`", self.id));
         }
         if self.name.trim().is_empty() {
             wrong.push("`name` is empty".into());
         }
-        if !plugin_version_ok(&self.version) {
+        if let Some(long) = plugin_version_long(&self.version) {
+            wrong.push(format!("`version` {long}"));
+        } else if !plugin_version_ok(&self.version) {
             wrong.push(format!("`version` `{}` is not a version such as `1.0.0`", self.version));
         }
         if self.run.command.trim().is_empty() {
@@ -2384,21 +2380,46 @@ impl SandboxPluginManifest {
     }
 }
 
+/// Whether `id` is one a plugin of any kind may have (`id` in its
+/// `pill-plugin.json`): reverse-DNS, such as `dev.example.chat`: two dotted
+/// parts or more, each of lower-case ASCII letters, digits and `-`, none
+/// starting with `-`, and the first with a letter. Two ids are told apart by
+/// reading them, so nothing a name may hold beside that (a joiner, a
+/// variation selector) is in one. The published schema's `pattern` for `id`
+/// is held to it by a test, as a version's is.
+pub fn plugin_id_ok(id: &str) -> bool {
+    let part = |p: &str| !p.is_empty() && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    id.contains('.') && id.starts_with(|c: char| c.is_ascii_lowercase()) && id.split('.').all(part)
+}
+
+/// The most characters a plugin's version may be: room for a build that
+/// names a whole SHA-256 beside its numbers, and still a line of an ask.
+/// The published schema's `maxLength` for `version` is the same.
+pub const PLUGIN_VERSION_MOST: usize = 128;
+
+/// What a refusal says of a version past [`PLUGIN_VERSION_MOST`], after what
+/// it calls it: its length alone, never the whole of it.
+pub fn plugin_version_long(version: &str) -> Option<String> {
+    let long = version.chars().count();
+    (long > PLUGIN_VERSION_MOST).then(|| format!("is {long} characters: at most {PLUGIN_VERSION_MOST}"))
+}
+
 /// Whether `version` is one a plugin of any kind may say (`version` in its
 /// `pill-plugin.json`): three numbers, then optionally a pre-release
 /// (`-rc.1`) and a build (`+build.5`), in that order, each of dotted parts of
-/// ASCII letters, digits and `-`, none of them empty. It is shown beside the
+/// ASCII letters, digits and `-`, none of them empty, and at most
+/// [`PLUGIN_VERSION_MOST`] characters in all. It is shown beside the
 /// plugin's name, an ask's title included, so nothing else is in it. The one
 /// rule: the record, the hub and every manifest's check ask this, and the
-/// published schema's `pattern` (docs/plugins/pill-plugin.schema.json) is
-/// held to it by a test. Wider than semver in one thing: a number may start
+/// published schema's `pattern` and `maxLength`
+/// (docs/plugins/pill-plugin.schema.json) are held to it by a test. Wider than semver in one thing: a number may start
 /// with `0`, as in a date (`2026.01.05`), since no version is ordered here.
 pub fn plugin_version_ok(version: &str) -> bool {
     let (rest, build) = version.split_once('+').map_or((version, None), |(rest, build)| (rest, Some(build)));
     let (core, pre) = rest.split_once('-').map_or((rest, None), |(core, pre)| (core, Some(pre)));
     let dotted = |text: &str| text.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let numbers: Vec<&str> = core.split('.').collect();
-    numbers.len() == 3 && numbers.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
+    version.len() <= PLUGIN_VERSION_MOST && numbers.len() == 3 && numbers.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) && pre.is_none_or(dotted) && build.is_none_or(dotted)
 }
 
 /// Whether `program` (a manifest's `run.command`) stays inside `folder`:
@@ -2553,6 +2574,14 @@ pub fn escape_unseen_line(text: &str) -> String {
     }
     line.push_str(rest);
     escape_unseen(&line)
+}
+
+/// As [`escape_unseen`], of words to copy (a command, a snippet): their
+/// lines and tabs are kept as they are, since both are meant to be pasted,
+/// and everything else is written out, so what is copied is what is seen.
+pub fn escape_unseen_copy(text: &str) -> String {
+    let line = |line: &str| line.split('\t').map(escape_unseen).collect::<Vec<_>>().join("\t");
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The most bytes a provider's fields, packed as JSON, may be.
@@ -3005,6 +3034,49 @@ mod tests {
         for bad in ["", " ", "1", "1.0", "1.0.0.0", "v1.0.0", "1..0", "1.0.x", " 1.0.0", "1.0.0 ", "1.0.0\n", "1.0.0-", "1.0.0+", "1.0.0-rc.", "1.0.0-.rc", "1.0.0-rc..1", "1.0.0+a..b", "1.0.0+a+b", "1.0.0-+b", "1.0.0-rc_1", "1.0.0-\u{202E}x", "\u{661}.0.0"] {
             assert!(!plugin_version_ok(bad), "{bad:?}");
         }
+        // As long as it may be, and one more, wherever it is long.
+        for start in ["1.0.", "1.0.0-", "1.0.0+", "1.0.0-rc.1+"] {
+            let most = format!("{start}{}", "7".repeat(PLUGIN_VERSION_MOST - start.len()));
+            assert!(plugin_version_ok(&most) && plugin_version_long(&most).is_none(), "{most}");
+            let over = format!("{most}7");
+            assert!(!plugin_version_ok(&over), "{over}");
+            assert_eq!(plugin_version_long(&over).as_deref(), Some("is 129 characters: at most 128"));
+        }
+        assert!(plugin_version_ok(&format!("1.0.0+{}", "a1".repeat(32))), "a whole SHA-256");
+    }
+
+    /// An id is reverse-DNS in plain ASCII: none reads as another.
+    #[test]
+    fn a_plugins_id_is_reverse_dns_in_plain_ascii() {
+        for good in ["dev.example", "dev.pill.sendblue", "me.a-b.c1", "d.0", "dev.1example.chat-", "a-.b"] {
+            assert!(plugin_id_ok(good), "{good:?}");
+        }
+        for bad in [
+            "", ".", "dev", "dev.", ".dev", "dev..chat", "dev.example.", "1dev.example", "-dev.example", "dev.-example", "Dev.example", "dev.Example", "dev.exa_mple", "dev.example/chat",
+            "dev.example chat", " dev.example", "dev.example\n", "dev.example.ch\u{200D}at", "dev.example.ch\u{200C}at", "dev.example.chat\u{FE0F}", "dev.example.chat\u{E0100}", "dev.example.ch\u{202E}at",
+            "dev.example.ch\u{E0}t", "dev.example.ch\u{430}t",
+        ] {
+            assert!(!plugin_id_ok(bad), "{bad:?}");
+        }
+    }
+
+    /// Words to copy keep their lines and tabs, and nothing else unseen.
+    #[test]
+    fn words_to_copy_keep_their_lines_and_tabs() {
+        for (text, said) in [
+            ("build:\n\tmake all\n\t\techo ok", "build:\n\tmake all\n\t\techo ok"),
+            ("a\tb\t", "a\tb\t"),
+            ("a\r\n\tb", "a\n\tb"),
+            ("\t/new\u{202E}bot\n/next\u{200B}\t", "\t/new\\u{202e}bot\n/next\\u{200b}\t"),
+            ("a\u{B}b\u{C}c\u{85}d\u{2028}e\rf\u{1B}[2K\0", "a\\u{b}b\\u{c}c\\u{85}d\\u{2028}e\\u{d}f\\u{1b}[2K\\u{0}"),
+            ("", ""),
+        ] {
+            assert_eq!(escape_unseen_copy(text), said, "{text:?}");
+            assert_eq!(escape_unseen_copy(said), said, "once");
+        }
+        // A name, and words on one line, still hold none.
+        assert!(check_plain_name("the plugin's name", "a\tb").is_err());
+        assert_eq!((escape_unseen("a\tb"), escape_unseen_line("a\tb")), ("a\\u{9}b".into(), "a b".into()));
     }
 
     /// An id holds what shows on its own, and a plain space.

@@ -1664,13 +1664,14 @@ pub fn canonical_name(name: &str) -> (String, Option<String>) {
 /// value or a pattern it is read by) put on one line, with what would not
 /// be seen written out ([`pill_proto::places::escape_unseen_line`]): a
 /// plugin's own words never turn round, hide or forge a line of the screen
-/// they are on. Words to copy keep their lines, each written out so: what is
-/// copied is what is seen.
+/// they are on. Words to copy keep their lines and tabs, the rest written out
+/// so ([`pill_proto::places::escape_unseen_copy`]): what is copied is what is
+/// seen.
 fn plain_manifest(mut m: pill_plugin::manifest::Manifest) -> pill_plugin::manifest::Manifest {
-    use pill_proto::places::{escape_unseen, escape_unseen_line};
+    use pill_proto::places::{escape_unseen_copy, escape_unseen_line};
     let line = |text: &mut String| *text = escape_unseen_line(text);
     let maybe = |text: &mut Option<String>| *text = text.take().map(|t| escape_unseen_line(&t));
-    let copied = |text: &mut Option<String>| *text = text.take().map(|t| t.lines().map(escape_unseen).collect::<Vec<_>>().join("\n"));
+    let copied = |text: &mut Option<String>| *text = text.take().map(|t| escape_unseen_copy(&t));
     maybe(&mut m.setup_note);
     maybe(&mut m.summary);
     for step in &mut m.setup_steps {
@@ -3285,7 +3286,7 @@ mod tests {
         const FINE: &str = "Café 沙箱, می\u{200C}خواهم \u{2601}\u{FE0F}  `code`";
         manifest["setup_note"] = json!(BAD);
         manifest["summary"] = json!(BAD);
-        manifest["setup_steps"] = json!([{ "text": BAD, "copy": "/new\u{202E}bot\n/next" }, { "text": FINE }]);
+        manifest["setup_steps"] = json!([{ "text": BAD, "copy": "/new\u{202E}bot\n\t/next\ta" }, { "text": FINE }]);
         manifest["tips"] = json!([{ "title": BAD, "text": BAD, "copy": "/set\u{200B}" }, { "title": FINE, "text": FINE, "copy": FINE }]);
         manifest["pairing"] = json!({ "mode": "none", "hint": BAD });
         manifest["auth"] = json!([{ "name": "api_token", "kind": "secret", "label": BAD, "hint": BAD, "placeholder": BAD, "pattern": "\\S+" }]);
@@ -3296,7 +3297,7 @@ mod tests {
         let listed = catalog(&[old], &[]);
         let e = &listed[0];
         assert_eq!((&e["setup_note"], &e["summary"], &e["pairing"]["hint"], &e["version"]), (&json!(SAID), &json!(SAID), &json!(SAID), &json!("1\\u{202e}0")));
-        assert_eq!(e["setup_steps"], json!([{ "text": SAID, "copy": "/new\\u{202e}bot\n/next" }, { "text": FINE }]));
+        assert_eq!(e["setup_steps"], json!([{ "text": SAID, "copy": "/new\\u{202e}bot\n\t/next\ta" }, { "text": FINE }]));
         assert_eq!(e["tips"], json!([{ "title": SAID, "text": SAID, "copy": "/set\\u{200b}" }, { "title": FINE, "text": FINE, "copy": FINE }]));
         let auth = &e["auth"][0];
         assert_eq!((&auth["name"], &auth["label"], &auth["hint"], &auth["placeholder"], &auth["pattern"]), (&json!("api_token"), &json!(SAID), &json!(SAID), &json!(SAID), &json!("\\S+")));

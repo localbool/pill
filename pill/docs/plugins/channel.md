@@ -191,7 +191,8 @@ my-channel/
   attached, unless it is given another name there, held to the same rule.
 - **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`, then optionally a
   pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of
-  letters, digits and `-`, none of them empty. **kind**: `channel`.
+  letters, digits and `-`, none of them empty; at most 128 characters in all.
+  **kind**: `channel`.
   Integrations, places and sandbox providers share the same file and its
   shared fields, with their own fields beside them (see the
   [related guides](#related-plugin-guides)).
