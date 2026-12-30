@@ -2642,12 +2642,65 @@ fn gateway_policies(policies: &Value) -> Result<Value, String> {
 }
 
 /// `body`, an `opencode.jsonc` of the settings' own: JSON with comments and
-/// commas at the end of a list. An error where it cannot be read as an object:
+/// commas at the end of a list. One with nothing in it but those comments says
+/// nothing, as OpenCode has it. An error where it cannot be read as an object:
 /// it may deny a provider of the gateway's, and nobody would know. In words
 /// that quote none of it.
 fn opencode_jsonc(body: &str) -> Result<Value, String> {
-    let read = deser_hjson::from_str::<Value>(body).ok().filter(Value::is_object);
-    read.ok_or_else(|| "not a JSON object (comments are fine), so which of Pill's providers it denies cannot be told".to_owned())
+    let json = plain_json(body);
+    if json.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let read = serde_json::from_str::<Value>(&json).ok().filter(Value::is_object);
+    read.ok_or_else(|| "not a JSON object (comments and trailing commas are fine), so which of Pill's providers it denies cannot be told".to_owned())
+}
+
+/// `text`, JSON with comments, as plain JSON: a space for each comment, and
+/// no comma before a `]` or `}`. What a string holds is left as it is, and so
+/// is a comment that never ends, which is no JSON.
+fn plain_json(text: &str) -> String {
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = String::with_capacity(rest.len());
+    // Where the last comma is in `out`, while only blanks have followed it.
+    let mut comma = None;
+    while let Some(next) = rest.chars().next() {
+        let comment = if rest.starts_with("//") {
+            Some(rest.find(['\n', '\r']).unwrap_or(rest.len()))
+        } else if let Some(inner) = rest.strip_prefix("/*") {
+            inner.find("*/").map(|end| end + 4)
+        } else {
+            None
+        };
+        if let Some(end) = comment {
+            out.push(' ');
+            rest = &rest[end..];
+            continue;
+        }
+        let mut end = next.len_utf8();
+        match next {
+            '"' => {
+                let mut escaped = false;
+                let close = rest[1..].find(|c| {
+                    let closes = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    closes
+                });
+                end = close.map_or(rest.len(), |at| at + 2);
+                comma = None;
+            }
+            ',' => comma = Some(out.len()),
+            ']' | '}' => {
+                if let Some(at) = comma.take() {
+                    out.remove(at);
+                }
+            }
+            blank if blank.is_ascii_whitespace() => {}
+            _ => comma = None,
+        }
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out
 }
 
 /// Those of `providers`, the gateway's, that `doc`, one of OpenCode's configs,
@@ -3770,11 +3823,35 @@ mod tests {
         let denies = json!({ "policies": [rule("pill-google", "deny")] });
         assert_eq!(left(&denies.to_string(), json!({ "disabled_providers": ["pill-chat"] })).unwrap(), json!(["pill", "pill-openai"]));
         assert_eq!(left(&json!({ "policies": [rule("*", "allow")] }).to_string(), denies).unwrap(), but_google);
-        for wrong in ["[]", "{ \"sk-mine\": ", "\"sk-mine\""] {
+        // As Python writes an emoji, and marks of a comment or a list in a string.
+        let escaped = r#"{ "username": "\ud83d\ude00 \" // ,] /* ,}", "disabled_providers": ["pill-google"] }"#;
+        assert_eq!(left(escaped, json!({})).unwrap(), but_google);
+        // Nothing in it, or only comments: it denies none.
+        for nothing in ["", " \n", "// mine\n", "/* mine */ // {"] {
+            assert_eq!(left(nothing, json!({})).unwrap(), all, "{nothing:?}");
+        }
+        let deep = "[".repeat(5_000);
+        for wrong in ["[]", "{ \"sk-mine\": ", "\"sk-mine\"", "{\"a\": '日本'}", "{\"a\": 'aé'}", "{\"a\": '''sk-mine'", "{} /* sk-mine", &deep] {
             let refused = left(wrong, json!({})).unwrap_err();
             assert!(refused.contains("opencode.jsonc") && refused.contains("not a JSON object") && !refused.contains("sk-mine"), "{refused}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Comments and trailing commas go, and nothing in a string does.
+    #[test]
+    fn json_with_comments_is_read_as_plain_json() {
+        for (text, want) in [
+            ("{\"a\": [1, 2, /* two */ ], // end\r}", json!({ "a": [1, 2] })),
+            ("\u{feff}{\"a\": {\"b\": 1,\n},}//", json!({ "a": { "b": 1 } })),
+            (r#"{"url": "http://x//y", "glob": "a/**/b", "c": ",]", "q": "\\", "r": "\",}",}"#, json!({ "url": "http://x//y", "glob": "a/**/b", "c": ",]", "q": "\\", "r": "\",}" })),
+            (r#"{"é": "日本", /* 日本 */ "e": "\ud83d\ude00",}"#, json!({ "é": "日本", "e": "😀" })),
+        ] {
+            assert_eq!(serde_json::from_str::<Value>(&plain_json(text)).unwrap(), want, "{text}");
+        }
+        for wrong in ["{\"a\": 1/**/2}", "[1,,]", "{\"a\": 1} /*", "{\"a\": 1} /*/", "{\"a\": \"b}", "{\"a\": \"\\", "/", "{\"a\" 1}"] {
+            assert!(serde_json::from_str::<Value>(&plain_json(wrong)).is_err(), "{wrong}");
+        }
     }
 
     /// A rule's resource matches a provider as OpenCode matches it.
