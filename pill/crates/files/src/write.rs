@@ -333,10 +333,10 @@ fn leads_within(path: &Path, most: usize) -> Leads {
     // How many names deep `at` is since the path, or the last link, began.
     let mut named = 0usize;
     let mut rest = path.to_path_buf();
-    // Given up on, however the system would take it: too much on the way.
+    // Given up on, for too much on the way: `by` does not have all of it, so
+    // nothing past there is looked at, nor the system asked, which may follow
+    // more (Windows 63 links, an `absent\..` before them dropped as written).
     let mut cut = false;
-    // A link was not followed, for how many were: `by` does not have all.
-    let mut unfollowed = false;
     loop {
         let mut parts = rest.components();
         let Some(part) = parts.next() else { break };
@@ -381,20 +381,22 @@ fn leads_within(path: &Path, most: usize) -> Leads {
                         None
                     }
                     Ok(Some(to)) => {
-                        if links < most {
-                            links += 1;
-                            let link = (Step::Link, as_it_is(at.clone()).join(name));
-                            if !by.contains(&link) {
-                                by.push(link);
-                            }
-                            after = to.join(after);
-                            named = 0;
-                            None
-                        } else {
-                            unfollowed = true;
-                            cut |= failed.is_none();
-                            Some(too_many_links())
+                        if links == most {
+                            // (Where it stops is held to as where it leads: by
+                            // that link, not by what it leads to.)
+                            at = as_it_is(at).join(name);
+                            failed.get_or_insert_with(too_many_links);
+                            cut = true;
+                            break;
                         }
+                        links += 1;
+                        let link = (Step::Link, as_it_is(at.clone()).join(name));
+                        if !by.contains(&link) {
+                            by.push(link);
+                        }
+                        after = to.join(after);
+                        named = 0;
+                        None
                     }
                     Err(err) => Some(err),
                 };
@@ -413,18 +415,17 @@ fn leads_within(path: &Path, most: usize) -> Leads {
     if !cut {
         match std::fs::canonicalize(path) {
             // Resolved by the system when it is there, as its drive spells it.
-            Ok(real) if !unfollowed => return Leads { at: real, by, failed: None },
-            // But never by a link that is not among those held to: some systems
-            // follow more than are followed here.
-            Ok(_) => failed = Some(too_many_links()),
+            Ok(real) => return Leads { at: real, by, failed: None },
             // In the system's own words, which may differ from what stopped the
             // walk: a `..` out of a file, or (as some systems say it) out of a
             // folder shut before what is missing.
             Err(err) => failed = Some(err),
         }
     }
+    // (Given up on, each link leads nowhere here: whether the system gets
+    // somewhere by one would say what is past where the way was left.)
     for (step, place) in &mut by {
-        if *step == Step::Link && std::fs::canonicalize(place).is_err() {
+        if *step == Step::Link && (cut || std::fs::canonicalize(place).is_err()) {
             *step = Step::Astray;
         }
     }
@@ -5443,7 +5444,7 @@ mod tests {
         assert_eq!(led.failed.and_then(|err| err.raw_os_error()), Some(libc::ELOOP));
         // What stopped the way before that is said as the system says it.
         assert_eq!(leads_within(&work.join("absent/../hop-4"), 4).failed.map(|err| err.kind()), Some(std::io::ErrorKind::NotFound));
-        // And where a system goes on past that, not by that link all the same.
+        // And where a system drops that as written, not by that link all the same.
         assert!(leads_within(&other.join("file/../../work/hop-4"), 4).failed.is_some());
         // A link that leads nowhere is told from one that only leads to where
         // something is missing.
@@ -5464,6 +5465,61 @@ mod tests {
         // By a link to the folder itself too, which the `..` after it leaves.
         symlink(".", other.join("dot")).unwrap();
         assert_eq!(leads_to(&other.join("dot/../work")).by, [(Step::Link, other.join("dot"))]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Of a way by more links than are followed, only what is held to is looked at:
+    /// where the last leads, there or not, is told by none of it, whatever came
+    /// before that link or after, and however many more a system follows itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_way_by_too_many_links_says_nothing_of_where_it_leads() {
+        use std::os::unix::fs::symlink;
+        let (root, work, _) = scratch("leads-cut");
+        let theirs = root.join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        std::fs::write(work.join("file"), b"x").unwrap();
+        // (`few`: as many as every system follows, as Windows does 41.)
+        for (name, most) in [("few", 4), ("many", LINKS_MOST)] {
+            symlink(theirs.join(name), work.join(format!("{name}-0"))).unwrap();
+            for n in 1..=most {
+                symlink(work.join(format!("{name}-{}", n - 1)), work.join(format!("{name}-{n}"))).unwrap();
+            }
+            let last = format!("{name}-{most}");
+            let said = |way: &str| {
+                let led = leads_within(&work.join(way), most);
+                let why = led.failed.expect(way);
+                (led.at, led.by, why.kind(), why.raw_os_error())
+            };
+            let ways = ["LAST", "LAST/..", "LAST/in", "LAST/in/..", "LAST/../x", "LAST/in/../../x", "absent/../LAST", "absent/../LAST/in", "absent/../LAST/..", "file/../LAST", "file/../LAST/in"].map(|way| way.replace("LAST", &last));
+            let missing = ways.each_ref().map(|way| said(way));
+            for there in ["file", "folder", "link"] {
+                let to = theirs.join(name);
+                match there {
+                    "file" => std::fs::write(&to, b"x").unwrap(),
+                    "folder" => std::fs::create_dir_all(to.join("in")).unwrap(),
+                    _ => symlink(&work, &to).unwrap(),
+                }
+                for (way, missing) in ways.iter().zip(&missing) {
+                    assert_eq!(said(way), *missing, "{way}: {there}");
+                }
+                let _ = std::fs::remove_file(&to);
+                let _ = std::fs::remove_dir_all(&to);
+            }
+            for (way, (at, by, kind, os)) in ways.iter().zip(&missing) {
+                assert_eq!(*at, work.join(format!("{name}-0")), "{way}: where it stops");
+                assert!(by.iter().all(|(step, place)| *step != Step::Link && !place.starts_with(&theirs)), "{way}: {by:?}");
+                assert_eq!(by.iter().filter(|(step, _)| *step == Step::Astray).count(), most, "{way}");
+                // What stopped the way first is why.
+                match way.split('/').next().unwrap() {
+                    "absent" => assert_eq!(*os, Some(libc::ENOENT), "{way}"),
+                    "file" => assert_eq!(*kind, std::io::ErrorKind::NotADirectory, "{way}"),
+                    _ => assert_eq!(*os, Some(libc::ELOOP), "{way}"),
+                }
+            }
+            // One link fewer is followed to its end.
+            assert_eq!(leads_within(&work.join(format!("{name}-{}", most - 1)), most).at, theirs.join(name));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
