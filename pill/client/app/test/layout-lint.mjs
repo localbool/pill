@@ -1289,7 +1289,11 @@ const FLOORS_EXPR = (phone) => `(() => {
       // the edge for that step only (the probe would land outside the scroller); the next step sees it whole.
       // One cut at every step it shows (a strip lower than the floor, a row at a scroller's end) is said by the walk.
       const area = { left: Math.min(r.left, cxp - need / 2), top: Math.min(r.top, cyp - need / 2), right: Math.max(r.right, cxp + need / 2), bottom: Math.max(r.bottom, cyp + need / 2) };
-      if (!wholeIn(t, area)) {
+      // wholeIn lets the area pass an edge by 1px of rounding, never a probe: a point on a clip's right or bottom edge
+      // is already past it, and what lies beyond would answer for the target. A side its box fills is not probed.
+      const tall = r.height + 0.5 >= need, wide = r.width + 0.5 >= need, c = clipOf(t);
+      const past = (!tall && cyp + need / 2 - 1 >= c.bottom) || (!wide && cxp + need / 2 - 1 >= c.right);
+      if (past || !wholeIn(t, area)) {
         const k = cut(t, area);
         taps.cut.push({ key: keyOf(t), detail: labelOf(el) + ' has its tap area cut to ' + Math.round(Math.min(k.right - k.left, need)) + 'x' + Math.round(Math.min(k.bottom - k.top, need)) + 'px at every scroll step (needs ' + need + 'x' + need + ' on screen)' });
         continue;
@@ -1301,8 +1305,8 @@ const FLOORS_EXPR = (phone) => `(() => {
       // the finding, so a target that a cover takes now and then names its cover.
       let over = null;
       const hits = (x, y) => { const h = tapAt(x, y); const ok = !!h && (h === t || t.contains(h)); if (!ok && h && !over && !h.contains(t)) over = labelOf(h); return ok; };
-      const okH = r.height + 0.5 >= need || (hits(cxp, cyp - need / 2 + 1) && hits(cxp, cyp + need / 2 - 1));
-      const okW = r.width + 0.5 >= need || (hits(cxp - need / 2 + 1, cyp) && hits(cxp + need / 2 - 1, cyp));
+      const okH = tall || (hits(cxp, cyp - need / 2 + 1) && hits(cxp, cyp + need / 2 - 1));
+      const okW = wide || (hits(cxp - need / 2 + 1, cyp) && hits(cxp + need / 2 - 1, cyp));
       if (!okH || !okW) say('touch-target', labelOf(el) + ' is ' + Math.round(r.width) + 'x' + Math.round(r.height) + 'px (needs ' + need + 'x' + need + ')' + (over ? '; its tap area is covered by ' + over : ''));
     }
   }
