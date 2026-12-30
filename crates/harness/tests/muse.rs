@@ -658,6 +658,130 @@ async fn a_session_muse_refuses_to_reopen_ends_the_run_in_plain_words() {
     assert!(sent(&frames, "session/start").is_empty());
 }
 
+/// A run asking for `glm-5.3-flash` in `scenario`, where Muse opens the
+/// session on `gpt-5.6-luna`.
+fn on_glm(dir: &Path, scenario: &str) -> RunRequest {
+    let mut request = request(dir, scenario, "hi");
+    request.model = Some("glm-5.3-flash".into());
+    if scenario.starts_with("resume-") {
+        request.resume = Some("old-session".into());
+    }
+    request
+}
+
+fn started_model(events: &[AgentEvent]) -> &str {
+    events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::SessionStarted { model, .. } => Some(model.as_str()),
+            _ => None,
+        })
+        .expect("SessionStarted")
+}
+
+/// A session Muse opens on another model than the run asks for, new or
+/// resumed, is put on that one before the prompt goes out. The last model
+/// Muse says this session is on counts, not an earlier one or another
+/// session's.
+#[tokio::test]
+async fn a_session_opened_on_another_model_is_switched_before_the_prompt() {
+    for scenario in ["model-accepted", "resume-model-accepted"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(on_glm(dir.path(), scenario), run).await.unwrap();
+        let events = turn(&mut stream).await;
+        assert_eq!(started_model(&events), "glm-5.3-flash", "{scenario}");
+        assert_eq!(text(&events), "Hi.", "{scenario}");
+        assert_eq!(done(&events).0, DoneStatus::Completed, "{scenario}");
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        let set = sent(&frames, "session/setModel");
+        assert_eq!(set.len(), 1, "{scenario}: {frames:?}");
+        assert_eq!(set[0]["params"]["model"]["modelId"], "glm-5.3-flash", "{scenario}");
+        assert_eq!(set[0]["params"]["model"]["providerId"], "meta", "{scenario}");
+        let at = |method: &str| frames.iter().position(|f| f["method"] == method).unwrap();
+        assert!(at("session/setModel") < at("turn/start"), "{scenario}: {frames:?}");
+        if scenario == "resume-model-accepted" {
+            // The standing effort goes back to the new model's own default.
+            assert_eq!(sent(&frames, "session/setReasoningEffort")[0]["params"]["reasoningEffort"], "low");
+        }
+    }
+}
+
+/// When Muse refuses the run's model, or says the session is on another
+/// after all, the run ends with one `Done` naming both models, no prompt is
+/// sent to the other one, and no session is said, so a stored one is kept.
+#[tokio::test]
+async fn a_session_muse_keeps_on_another_model_gets_no_prompt() {
+    const REFUSED: &str = "Muse didn't switch this session to glm-5.3-flash (model glm-5.3-flash \
+         is not served by provider meta). It is on gpt-5.6-luna, so this message wasn't answered. \
+         Pick another model or send it again";
+    for (scenario, says) in [
+        ("model-refused", REFUSED),
+        ("resume-model-refused", REFUSED),
+        (
+            "model-answered-other",
+            "Muse didn't switch this session to glm-5.3-flash. It is on gpt-5.6-luna, so this \
+             message wasn't answered. Pick another model or send it again",
+        ),
+        (
+            "model-changed-other",
+            "Muse didn't switch this session to glm-5.3-flash. It is on muse-spark-1.3, so this \
+             message wasn't answered. Pick another model or send it again",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (run, controls) = controls(vec![]);
+        let mut stream = harness().run(on_glm(dir.path(), scenario), run).await.unwrap();
+        let events = turn(&mut stream).await;
+        assert_eq!(events.len(), 1, "{scenario}: {events:?}");
+        assert_eq!(done(&events), (DoneStatus::Errored, Some(says.to_owned()), None), "{scenario}");
+        // Nothing follows the one Done: no second Done from the teardown.
+        ends(stream, controls).await;
+        let frames = log(dir.path(), "inbound.ndjson");
+        assert_eq!(sent(&frames, "session/setModel").len(), 1, "{scenario}: {frames:?}");
+        assert!(sent(&frames, "turn/start").is_empty(), "{scenario}: {frames:?}");
+    }
+}
+
+/// Nor does one go out when Muse never says whether it switched.
+#[tokio::test]
+async fn a_model_switch_muse_never_answers_gets_no_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(on_glm(dir.path(), "model-unanswered"), run).await.unwrap();
+    until_sent(dir.path(), "session/setModel", 1).await;
+    // The wait is a minute long: skip it.
+    tokio::time::pause();
+    let event = stream.next().await.expect("a Done").unwrap();
+    tokio::time::resume();
+    let (status, error, session) = done(&[event]);
+    assert_eq!((status, session), (DoneStatus::Errored, None));
+    let error = error.unwrap();
+    assert!(error.contains("glm-5.3-flash (Muse did not answer in time)"), "{error}");
+    assert!(error.contains("It is on gpt-5.6-luna"), "{error}");
+    ends(stream, controls).await;
+    assert!(sent(&log(dir.path(), "inbound.ndjson"), "turn/start").is_empty());
+}
+
+/// A session that opens on the run's model is not told to switch.
+#[tokio::test]
+async fn a_session_opened_on_the_runs_model_is_not_switched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = request(dir.path(), "simple", "hi");
+    request.model = Some("muse-spark-1.3-contributor".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(request, run).await.unwrap();
+    let events = turn(&mut stream).await;
+    assert_eq!(started_model(&events), "muse-spark-1.3-contributor");
+    assert_eq!(done(&events).0, DoneStatus::Completed);
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    assert_eq!(sent(&frames, "session/start")[0]["params"]["modelId"], "muse-spark-1.3-contributor");
+    assert!(sent(&frames, "session/setModel").is_empty(), "{frames:?}");
+    assert_eq!(sent(&frames, "turn/start").len(), 1);
+}
+
 /// A run Muse fails before its first turn (here a refused `session/start`)
 /// ends in exactly one `Done` with Muse's reason, not the engine's
 /// "harness stream ended without Done", and with no session, so nothing
