@@ -700,10 +700,12 @@ fn guard_b_background_work_a_wait_and_jobs_keep_it() {
 
 #[test]
 fn guard_c_helpers_peers_and_claims_keep_it() {
-    // Helpers it waits on.
+    // Helpers it waits on, still at work: a wait on one that is not is let go
+    // of on the tick (`run::sweep_settled_helpers`).
     let mut r = Rec::on("waits-on-helpers", HOUR);
     let t = r.home("Waiting on helpers");
     let helper = r.home("Its helper");
+    r.set_state(&helper, "running");
     r.set_json(&t, "$.waits_on_helpers", json!([helper]));
     r.guarded(&t, "helpers it waits on", |r| r.set_json(&t, "$.waits_on_helpers", json!([])));
 

@@ -246,6 +246,16 @@ const THREAD_STARTER_STATE: &str =
 /// with none) is a different expression and keeps its own plan.
 pub(crate) const THREAD_PEER_QUESTIONS: &str = "json_array_length(body, '$.peer_questions')";
 
+/// How many helpers a thread waits on (NULL with none: the list is not
+/// written when empty), indexed: the threads that wait on one are found
+/// without reading every thread, on every tick
+/// (`run::sweep_settled_helpers`). A query writes it exactly so, with `> 0`
+/// after it; a `COALESCE` or an `IFNULL` around it (auto-settle's
+/// candidates and the like, which want the threads with none) is a different
+/// expression and keeps its own plan. Made on an existing record as it is
+/// opened: no new version.
+pub(crate) const THREAD_WAITS_ON_HELPERS: &str = "json_array_length(body, '$.waits_on_helpers')";
+
 /// The thread a thread was started under, then how (`helper` or
 /// `handoff`), indexed together: a thread's children (`run::children_of`,
 /// on every `thread.remove`), its live helpers (`check_ins::HELPER_LIVE`,
@@ -457,7 +467,7 @@ fn json_indexes(kind: RowKind) -> &'static [&'static str] {
         // Appended only: an index is known by its place (`_j{n}`), so one
         // put before another would leave a record's own on the wrong
         // expression, refused by `verify` as it opens.
-        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV],
+        RowKind::Thread => &[THREAD_SCOPE_ID, THREAD_SCOPE_KIND_PROJECT_STATE, THREAD_PEER_QUESTIONS, THREAD_PARENT, THREAD_HIDDEN_STATE, THREAD_QUEUED, THREAD_STARTER_STATE, THREAD_LAST_MEMBER_AT, THREAD_IMPORTED_FROM, THREAD_PROJECT_REV, THREAD_WAITS_ON_HELPERS],
         RowKind::Item => &[ITEM_OVERLAPS, ITEM_WAITS, ITEM_OPEN_LIVE, ITEM_HOLD_WAITS, ITEM_PROJECT_STATE_REV],
         RowKind::BoardPost => &[BOARD_TASK_FOR_THREAD],
         RowKind::Run => &[RUN_ROUTINE_STARTED],
@@ -1986,6 +1996,63 @@ mod tests {
             let read = plan(&conn, &sql);
             assert!(read.contains(&format!("INDEX {name}_i{first}")), "{sql}: {read}");
         }
+    }
+
+    /// The threads that wait on a helper (`run::sweep_settled_helpers`, on
+    /// every tick) are found through the index on how many each waits on,
+    /// never by reading every thread, on a fresh record and on one from
+    /// before the index, opened; with SQLite's statistics too. The reads
+    /// that want the threads with none (auto-settle's candidates) keep the
+    /// plan they had without it.
+    #[test]
+    fn threads_waiting_on_helpers_are_found_through_their_index() {
+        let name = table(RowKind::Thread);
+        let n = json_indexes(RowKind::Thread).iter().position(|e| *e == THREAD_WAITS_ON_HELPERS).expect("an index on the helpers waited on");
+        assert_eq!(n, json_indexes(RowKind::Thread).iter().position(|e| *e == THREAD_PROJECT_REV).unwrap() + 1, "appended after what records have already");
+        let step = format!("SEARCH {name} USING INDEX {name}_j{n} (<expr>>?)");
+        // The same text `ctx::keys` makes.
+        let waiting = format!("SELECT id FROM {name} WHERE gone = 0 AND ({})", crate::reduce::run::THREADS_WAITING_ON_HELPERS);
+        let candidates = format!("SELECT id FROM {name} WHERE gone = 0 AND ({})", crate::reduce::auto_settle::CANDIDATES);
+        let conn = Connection::open_in_memory().unwrap();
+        create(&conn).unwrap();
+        let mut ddl = String::from("BEGIN;\n");
+        for n in 0..300 {
+            ddl.push_str(&format!("INSERT INTO {name} (id, rev, created_rev, body, state) VALUES ('thr_quiet_{n:03}', {n}, {n}, json_object('title', 'waits_on_helpers'), 'warm');\n"));
+        }
+        for (id, waits, gone) in [("thr_a", "json_array('thr_x')", 0), ("thr_b", "json_array('thr_x', 'thr_y')", 0), ("thr_none", "json_array()", 0), ("thr_removed", "json_array('thr_x')", 1)] {
+            ddl.push_str(&format!("INSERT INTO {name} (id, rev, created_rev, gone, body, state) VALUES ('{id}', 1, 1, {gone}, json_object('waits_on_helpers', {waits}), 'warm');\n"));
+        }
+        ddl.push_str("COMMIT;");
+        conn.execute_batch(&ddl).unwrap();
+        let found = || {
+            let mut ids: Vec<String> = conn.prepare(&waiting).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            ids.sort();
+            ids
+        };
+        let check = |when: &str| {
+            assert_eq!(steps(&conn, &waiting), std::slice::from_ref(&step), "{when}");
+            assert!(full_scans(&conn, &waiting).is_empty(), "{when}");
+            assert_eq!(found(), ["thr_a", "thr_b"], "{when}");
+        };
+        check("a fresh record");
+        let settles = plan(&conn, &candidates);
+
+        // A record from before the index: found by reading every thread until
+        // it is opened, which makes it, at the version it had.
+        let version = |conn: &Connection| conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0)).unwrap();
+        let before = version(&conn);
+        conn.execute_batch(&format!("DROP INDEX {name}_j{n};")).unwrap();
+        assert!(!full_scans(&conn, &waiting).is_empty(), "the premise: a scan without it");
+        assert_eq!(plan(&conn, &candidates), settles, "auto-settle's candidates never read it");
+        verify(&conn).expect_err("the index is missing");
+        create(&conn).unwrap();
+        verify(&conn).unwrap();
+        assert_eq!(version(&conn), before, "no new version");
+        check("a record from before, opened");
+
+        conn.execute_batch("ANALYZE;").unwrap();
+        check("analyzed");
+        assert!(!plan(&conn, &candidates).contains(&format!("{name}_j{n}")), "{candidates}");
     }
 
     /// Whether a thread put a question to a peer not answered yet

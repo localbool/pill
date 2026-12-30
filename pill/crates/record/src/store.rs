@@ -9194,6 +9194,10 @@ mod timing_tests {
         let at = |name: &str| names.iter().position(|n| *n == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
         assert!(at("fire_due_routines") < at("check_in_with_hives"), "{names:?}");
         assert_eq!(at("fire_due_routines"), at("sweep_idle_claims") + 1, "{names:?}");
+        // Helpers that settled are let go of once the wakes due are told, and
+        // before a routine whose turn waits on them is looked at.
+        assert_eq!(at("sweep_settled_helpers"), at("sweep_closed_items") + 1, "{names:?}");
+        assert!(at("sweep_settled_helpers") < at("fire_due_routines"), "{names:?}");
         let mut unique = names.clone();
         unique.sort_unstable();
         unique.dedup();

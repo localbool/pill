@@ -9055,6 +9055,7 @@ pub struct HubTickTiming {
     pub sweep_answered_asks_ms: u64,
     pub sweep_ended_jobs_ms: u64,
     pub sweep_closed_items_ms: u64,
+    pub sweep_settled_helpers_ms: u64,
     pub let_go_of_ended_jobs_ms: u64,
     pub release_due_holds_ms: u64,
     pub resume_due_outcomes_ms: u64,
@@ -9074,7 +9075,7 @@ pub struct HubTickTiming {
 
 impl HubTickTiming {
     /// Each phase by name, in the order the tick runs them.
-    pub fn phases(&self) -> [(&'static str, u64); 21] {
+    pub fn phases(&self) -> [(&'static str, u64); 22] {
         [
             ("lapse_leases", self.lapse_leases_ms),
             ("lapse_resource_leases", self.lapse_resource_leases_ms),
@@ -9082,6 +9083,7 @@ impl HubTickTiming {
             ("sweep_answered_asks", self.sweep_answered_asks_ms),
             ("sweep_ended_jobs", self.sweep_ended_jobs_ms),
             ("sweep_closed_items", self.sweep_closed_items_ms),
+            ("sweep_settled_helpers", self.sweep_settled_helpers_ms),
             ("let_go_of_ended_jobs", self.let_go_of_ended_jobs_ms),
             ("release_due_holds", self.release_due_holds_ms),
             ("resume_due_outcomes", self.resume_due_outcomes_ms),
@@ -9121,6 +9123,10 @@ pub(crate) fn tick_timed(ctx: &mut Ctx, sweep_idle: bool, check_ins: &mut CheckI
     timed(&mut t.sweep_answered_asks_ms, || sweep_answered_asks(ctx))?;
     timed(&mut t.sweep_ended_jobs_ms, || sweep_ended_jobs(ctx))?;
     timed(&mut t.sweep_closed_items_ms, || sweep_closed_items(ctx))?;
+    // After every wake due is fired and told (a helper with one to come has
+    // not settled), before a routine whose last turn waits on its helpers is
+    // looked at (`skip_if_open`).
+    timed(&mut t.sweep_settled_helpers_ms, || crate::reduce::run::sweep_settled_helpers(ctx))?;
     timed(&mut t.let_go_of_ended_jobs_ms, || let_go_of_ended_jobs(ctx))?;
     timed(&mut t.release_due_holds_ms, || release_due_holds(ctx))?;
     timed(&mut t.resume_due_outcomes_ms, || resume_due_outcomes(ctx))?;
