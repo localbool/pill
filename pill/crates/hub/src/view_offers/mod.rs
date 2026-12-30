@@ -19,10 +19,11 @@
 //! - **Non-executable.** A card is a reference to a catalog entry and its
 //!   stock template; previewing it reads the stock bundle and its sample,
 //!   read-only. No offer pins, connects, binds a slot or makes a View.
-//! - **Updates.** A built-in View whose template the hub now ships newer is
-//!   said by `view_offer.updates` and brought to it by `view_offer.update`,
-//!   when the member asks: the one way here that publishes. Compare-and-set
-//!   on the View's live version, and never a View edited since (forked).
+//! - **Updates.** A built-in View whose template the hub now ships newer, in
+//!   a kit it offers, is said by `view_offer.updates` and brought to it by
+//!   `view_offer.update`, when the member asks: the one way here that
+//!   publishes. Compare-and-set on the View's live version, and never a View
+//!   edited since (forked).
 //! - **One lease.** At most one card per member and scope, and at most one
 //!   unsolicited impression per scope every seven days, shared with every
 //!   other proactive path ([`ViewOffers::try_claim_proactive_lease`]).
@@ -267,8 +268,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
         }
         "view_offer.updates" => {
             let _: ViewOfferUpdatesArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
-            let registry = offers.registry();
-            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry)).collect();
+            let (registry, kit) = (offers.registry(), way.sidebar_pages.kit());
+            let updates: Vec<_> = views_of(record, member).await?.iter().filter_map(|page| crate::stock_views::update_of(page, registry, kit)).collect();
             Ok(json!({ "updates": updates }))
         }
         "view_offer.update" => {
@@ -281,7 +282,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 return refused(ViewOfferErrorCode::Conflict, "the View changed since: read it again");
             }
             let registry = offers.registry();
-            let update = crate::stock_views::update_of(&page, registry);
+            let update = crate::stock_views::update_of(&page, registry, way.sidebar_pages.kit());
             let spec = page.origin.as_ref().and_then(|origin| crate::stock_views::find(registry, &origin.template_id));
             let (Some(update), Some(spec)) = (update, spec) else {
                 return refused(ViewOfferErrorCode::Invalid, "this View has no update to take");

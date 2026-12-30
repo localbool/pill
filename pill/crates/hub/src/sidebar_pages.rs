@@ -346,9 +346,10 @@ pub struct KeptView {
 /// A publish is given the kit its bundle needs ([`pill_proto::SidebarPageUpsert::kit`]),
 /// read from the bundle it sends, names, or goes on with; anyone else's
 /// `kit` is refused. A bundle new to the View that surely needs a newer kit
-/// than this hub offers is refused too; the one it has already is not, and
-/// keeps the kit it was stamped with, so a View made while the hub offered it
-/// can still be given actions or another name.
+/// than this hub offers is refused too, as is a stock View's whose manifest
+/// says a newer one ([`crate::stock_views::StockViewSpec::kit`]); the one it
+/// has already is not, and keeps the kit it was stamped with, so a View made
+/// while the hub offered it can still be given actions or another name.
 pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>, kept: Option<&KeptView>, command: &mut Command) -> Result<Staged, Rejected> {
     let trusted = matches!(actor, Actor::Member { .. } | Actor::Hub);
     let hash_ok = |kept: bool, blob: &str| if trusted { kept } else { named.contains(blob) };
@@ -479,7 +480,10 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 if let Some(blob) = on {
                     let html = pages.bundle(blob);
                     if live != Some(blob) {
-                        if let Some(newer) = html.as_deref().and_then(|html| kit_refusal(html, pages.kit)) {
+                        // A stock View's by what its manifest says, whatever
+                        // its bundle shows: it was linted under that kit.
+                        let stock = pages.stock_spec(blob).and_then(|spec| crate::stock_views::kit_refusal(spec, pages.kit));
+                        if let Some(newer) = stock.or_else(|| html.as_deref().and_then(|html| kit_refusal(html, pages.kit))) {
                             return Err(refused(format!("the page was not published: {newer}")));
                         }
                     }
@@ -1666,7 +1670,7 @@ mod tests {
         assert_eq!([0, 1, 2, 3, 9].map(|kit| kit_of(Some(&on(&gone, kit)), up(None, ""))), [2, 2, 2, 3, 3].map(Some));
         // A stock View's, from the bundle this release ships.
         let spec = &crate::stock_views::STOCK_VIEWS[0];
-        assert_eq!(kit_of(None, up(None, &crate::stock_views::bundle_sha256(spec))), Some(2));
+        assert_eq!(kit_of(None, up(None, &crate::stock_views::bundle_sha256(spec))), Some(spec.kit));
 
         // Said by anyone else, refused, on a pin too.
         for actor in [agent(), member()] {

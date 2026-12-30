@@ -3,7 +3,8 @@
 // a clock the test moves by hand. No browser, no kit: `pill.ui` helpers are stand-ins that record what they were asked
 // (the kit's own tests hold the helpers). What it is for: a View's behaviour against its data (sample or a source,
 // paging, retries, what the page store may and may not override, what a brief carries), as the Findings reference
-// package does in builtin-views-kit2.test.mjs. Every niche package can run its bundle the same way.
+// package does in builtin-views-kit2.test.mjs. Every niche package can run its bundle the same way, kit 2's or kit 3's
+// (stock-view-harness.test.mjs holds the stand-ins to the kit's own names and refusals).
 
 import vm from "node:vm";
 
@@ -314,6 +315,59 @@ export async function settle(turns = 8) {
 }
 
 /**
+ * `pill.ui.ago` (`src/sidebar-pages/ui.ts`): a short time since `at`, `now` being the test's clock's when left out.
+ */
+function agoAt(at, now) {
+  const t = typeof at === "number" ? at : Date.parse(at);
+  if (!Number.isFinite(t) || typeof now !== "number" || !Number.isFinite(now)) return "–";
+  const s = Math.max(0, (now - t) / 1000);
+  const said = (per, unit) => `${Math.floor(s / per)}${unit}`;
+  return s < 60 ? "now" : s < 3600 ? said(60, "m") : s < 86400 ? said(3600, "h") : s < 604800 ? said(86400, "d") : s < 31536000 ? said(604800, "w") : said(31536000, "y");
+}
+
+/**
+ * Kit 3's helpers (`Ui3` in `src/sidebar-pages/ui.ts`) as stand-ins: options the kit refuses are refused in its words;
+ * the rest is kept as `opts`, each `update` merged in, for a test to read and to call (`opts.onSelect("a")`) as a person
+ * would. Nothing is drawn, but for the panels `tabs` shows and hides (`active`: the tab chosen; `pick(id)` chooses one).
+ */
+function kit3StandIns(ui, clock) {
+  const handle = (kept, name, list, more = () => ({})) => (el, first) => {
+    if (!el || !first || typeof first.label !== "string" || !first.label || (list && !Array.isArray(first[list]))) throw new Error(`pill.ui: ${name}(element, { label${list ? `, ${list}` : ""} })`);
+    const h = { el, opts: { ...first }, destroyed: false, update(next) { Object.assign(h.opts, next); }, focus() {}, destroy() { h.destroyed = true; } };
+    Object.assign(h, more(h));
+    kept.push(h);
+    return h;
+  };
+  return {
+    groupedList: handle(ui.groupedLists, "groupedList", "groups"),
+    tabs: handle(ui.tabs, "tabs", "tabs", (h) => {
+      const has = (id) => h.opts.tabs.some((t) => t.id === id);
+      const show = (id) => {
+        h.active = has(id) ? id : (h.opts.tabs[0]?.id ?? null);
+        for (const t of h.opts.tabs) if (t.panel) t.panel.hidden = t.id !== h.active;
+      };
+      show(h.opts.active);
+      return {
+        update(next) {
+          Object.assign(h.opts, next);
+          show(next.active ?? h.active);
+        },
+        pick(id) {
+          const other = id !== h.active;
+          show(id);
+          if (other) h.opts.onChange?.(id);
+        },
+      };
+    }),
+    splitButton: handle(ui.splitButtons, "splitButton"),
+    checksLedger: handle(ui.checksLedgers, "checksLedger", "checks"),
+    agentActivity: handle(ui.agentActivities, "agentActivity"),
+    patchViewer: handle(ui.patchViewers, "patchViewer", "files", (h) => ({ wentTo: null, goTo(path) { h.wentTo = path; } })),
+    ago: (at, now = clock.now()) => agoAt(at, now),
+  };
+}
+
+/**
  * Runs a stock View's `index.html` with `pill` (the test's stub) at a frame `width`. Answers its document, its window,
  * the clock, and `ui` (what the kit stand-ins were asked). The bundle's `<style>` is skipped; its one `<script>` runs.
  */
@@ -322,7 +376,7 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
   const markup = html.replace(/<style>[\s\S]*?<\/style>/g, "").replace(/<script>[\s\S]*?<\/script>/g, "");
   parseInto(doc, doc.body, markup);
   const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "";
-  const ui = { splitPanes: [], filterBars: [], diffs: [], timelines: [] };
+  const ui = { splitPanes: [], filterBars: [], diffs: [], timelines: [], groupedLists: [], tabs: [], splitButtons: [], checksLedgers: [], agentActivities: [], patchViewers: [] };
   const kit = {
     filterBar(el, o) {
       const h = { opts: o, update(n) { Object.assign(h.opts, n); }, focus() {}, destroy() {} };
@@ -344,6 +398,7 @@ export async function runBundle(html, pill, { width = 1440, clock = handClock(),
       ui.timelines.push(o);
       return { update() {}, destroy() {} };
     },
+    ...kit3StandIns(ui, clock),
   };
   const win = new Node(null);
   Object.assign(win, {

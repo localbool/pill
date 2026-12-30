@@ -55,6 +55,7 @@ fn template(id: &'static str, title: &'static str, icon: &'static str, scope: St
     StockViewSpec {
         template_id: id,
         template_version: "1.0.0",
+        kit: 2,
         title,
         icon,
         scope,
@@ -100,6 +101,12 @@ struct World {
 }
 
 async fn world(name: &str) -> World {
+    world_with(name, None).await
+}
+
+/// A world whose hub is told which product features to offer
+/// (`PILL_HUB_FEATURES`).
+async fn world_with(name: &str, features: Option<&str>) -> World {
     let t0 = 1_900_000_000_000;
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
@@ -107,6 +114,7 @@ async fn world(name: &str) -> World {
     let clock = std::sync::Arc::new(ManualClock::at(t0));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
     let bea_id: MemberId = IdGen::new().id(2);
     {
@@ -475,7 +483,7 @@ const MATRIX: &str = "video_production.delivery_matrix";
 fn older_matrix() -> &'static [StockViewSpec] {
     let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
     let html = "<main class=\"u-page\"><h2>Delivery Matrix</h2></main><script>pill.ready();</script>";
-    Box::leak(vec![StockViewSpec { template_version: "0.9.0", html, bundle_sha256: "", ..*now }].into_boxed_slice())
+    Box::leak(vec![StockViewSpec { template_version: "0.9.0", kit: 2, html, bundle_sha256: "", ..*now }].into_boxed_slice())
 }
 
 /// A copy of the older Delivery Matrix on a project's sidebar, as the hub
@@ -548,6 +556,34 @@ async fn an_unedited_built_in_view_is_updated_and_an_edited_one_is_left_alone() 
     // Brought back to the older version, it is the member's own: not offered again.
     w.ana.done("sidebar_page.revert", json!({ "page": kept, "version": before.version }));
     assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+}
+
+/// A version made with kit 3 is offered as an update only by a hub that
+/// offers kit 3; on any other the View stays on the one it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kit_3_version_is_offered_only_by_a_hub_that_offers_kit_3() {
+    for (name, features, offered) in [("view-offers-kit-2", "-views_kit_3", false), ("view-offers-kit-3", "views_kit_3", true)] {
+        let mut w = world_with(name, Some(features)).await;
+        let now = pill_hub::stock_views::find(pill_hub::stock_views::STOCK_VIEWS, MATRIX).unwrap();
+        let html: &'static str = Box::leak(now.html.replacen("class=\"u-page", "class=\"u-wb u-page", 1).into_boxed_str());
+        assert_ne!(html, now.html);
+        let three: &'static [StockViewSpec] = Box::leak(vec![StockViewSpec { template_version: "99.0.0", kit: 3, html, bundle_sha256: "", ..*now }].into_boxed_slice());
+        assert_eq!(pill_hub::stock_views::validate_stock_views(three), Ok(()));
+        w.hub.way.view_offers().register_stock_registry(three);
+        let kept = install_older(&w, &w.household, "delivery").await;
+        let before = page_row(&w.hub, &kept).await;
+        assert_eq!(before.kit_version, 2);
+
+        let updates = read(&mut w.ana, "view_offer.updates", json!({}))["updates"].clone();
+        if offered {
+            assert_eq!(updates, json!([{ "page": kept, "version": before.version, "from": "0.9.0", "to": "99.0.0" }]));
+        } else {
+            assert_eq!(updates, json!([]));
+            // Asked for all the same, it is refused and nothing moves.
+            assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": kept, "expected_version": before.version }))["code"], "invalid");
+            assert_eq!(page_row(&w.hub, &kept).await, before);
+        }
+    }
 }
 
 /// What the member made of a built-in View (its title, icon, layout and
