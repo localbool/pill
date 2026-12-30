@@ -73,6 +73,9 @@ test("Muse Code speaks the Responses API alone: chat-only models named for it ar
   assert.match(chat.why, /names 2 models for it, none served over openai_responses/);
   const both = candidateModels("muse", { models: [model("glm-5.3-flash", OPEN[0], ["openai_responses", "openai_chat"])] });
   assert.deepEqual(both, { models: ["glm-5.3-flash"], why: null });
+  const named = [["codex", "opencode", "pi", "muse"], GPT[1]];
+  const fixed = { models: [model("gpt-6-sol", ...named), model("gpt-5.6-luna", ...named), model("gpt-6-luna", ...named), model("glm-5.3-flash", ["opencode", "pi"], ["openai_chat"])] };
+  assert.deepEqual(candidateModels("muse", fixed).models, ["gpt-6-luna", "gpt-5.6-luna", "gpt-6-sol"], "named for Responses models: the newest small one first");
 });
 
 test("pooled runs every one, no more at once than asked, and answers in order", async () => {
