@@ -2575,6 +2575,16 @@ async fn answer_sandbox_preview_revoke(record: &Record, with: &crate::registry::
 async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::SandboxDestroy = crate::tool_args::from_args(args).map_err(shape(name))?;
     let places = with.places.ok_or("sandboxes are destroyed on the hub")?;
+    // Never by a thread from under a person who drives a screen of it, nor
+    // does one take it over until this is done. A sandbox it does not reach
+    // is refused below, its screen unsaid.
+    let _turns = match (actor, with.way) {
+        (Actor::Thread { .. }, Some(way)) => match built_on_heap(|| kept_sandbox_reached(record, actor, &asked.sandbox, asked.provider.as_ref())).await {
+            Ok((provider, _)) => built_on_heap(|| crate::sandbox_screens::turns_to_destroy(way, &provider.id, &asked.sandbox)).await?,
+            Err(_) => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
     let done = built_on_heap(|| destroy_kept_sandbox(record, places, actor, asked)).await?;
     // A screen it had is stopped with it.
     if let (Some(way), Some(sandbox), Ok(provider)) = (with.way, done["sandbox"].as_str(), serde_json::from_value::<pill_proto::SandboxProviderId>(done["provider"].clone())) {

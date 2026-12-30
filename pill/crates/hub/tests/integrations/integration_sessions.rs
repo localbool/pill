@@ -1767,11 +1767,44 @@ async fn integration_session_a_start_never_takes_a_screen_from_a_person() {
     assert_eq!(control_of(&w.session(&id).await), PERSONS);
 
     let fresh = sessions.screen_opened(opened("m_2")).await.unwrap().id;
-    assert!(sessions.takeover(&fresh, ScreenController::Human).await.unwrap_err().contains("still starting"));
+    for to in [ScreenController::Human, ScreenController::Agent] {
+        assert!(sessions.takeover(&fresh, to).await.unwrap_err().contains("still starting"), "{to:?}");
+    }
     let failed = sessions.screen_starting(&fresh, |_| async { Err::<(), _>("no desktop".to_owned()) }).await;
     assert_eq!(failed, Err(StartRefused::Failed("no desktop".into())));
     assert_eq!(w.session(&fresh).await.state, IntegrationSessionState::Stopped, "it never ran");
     assert_eq!(sessions.screen_starting(&fresh, |_| async { Ok(()) }).await, Err(StartRefused::Ended));
+}
+
+/// A start cut off for a person who takes the screen over, where the screen
+/// was stopped meanwhile, says it was stopped: nobody has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_session_a_start_cut_off_once_stopped_says_it_was_stopped() {
+    let w = world("screen-start-stopped");
+    let sessions = w.supervise(config(), Mock::answering(Vec::new()));
+    sessions.set_screens(Screens::new(true));
+    let thread = w.thread("Drive it").await;
+    let id = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    let (began, begun) = tokio::sync::oneshot::channel::<()>();
+    let starting = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move {
+            let work = |_| {
+                let _ = began.send(());
+                std::future::pending::<Result<(), String>>()
+            };
+            sessions.screen_starting(&id, work).await
+        })
+    };
+    begun.await.unwrap();
+    let taking = {
+        let (sessions, id) = (sessions.clone(), id.clone());
+        tokio::spawn(async move { sessions.takeover(&id, ScreenController::Human).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sessions.finish(id.clone(), IntegrationSessionStopReason::Manual).await;
+    assert_eq!(starting.await.unwrap(), Err(StartRefused::Ended));
+    assert!(taking.await.unwrap().unwrap_err().contains("no longer running"));
 }
 
 /// Two starts of one sandbox at once are one session, with one word on who
@@ -1847,6 +1880,45 @@ async fn integration_session_control_a_provider_refuses_stays_where_it_was() {
     sessions.finish(shown.clone(), IntegrationSessionStopReason::Manual).await;
     assert!(sessions.takeover(&shown, ScreenController::Human).await.unwrap_err().contains("no longer running"));
     assert_eq!(sessions.screen_input(&shown, async {}).await, Err(InputRefused::Ended));
+}
+
+/// A failed turn stops the screens its thread drives, never one a person
+/// has: that one goes as any other once they hand it back, and with its
+/// thread's archive whoever has it.
+#[tokio::test]
+async fn integration_session_a_failed_turn_leaves_a_person_the_screen_they_drive() {
+    let w = world("screen-crash");
+    let sessions = w.supervise(config(), Mock::answering(Vec::new()));
+    sessions.set_screens(Screens::new(true));
+    let thread = w.thread("Drive it").await;
+    let theirs = screen(&sessions, &thread, "m_1", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    let agents = screen(&sessions, &thread, "m_2", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    sessions.takeover(&theirs, ScreenController::Human).await.unwrap();
+    let failed = pill_proto::Event {
+        seq: 1,
+        rev: pill_proto::Revision(1),
+        at: w.clock.now(),
+        actor: Actor::Hub,
+        cause: pill_proto::Cause::Tick,
+        kind: pill_proto::EventKind::TurnEnded,
+        row: pill_proto::RowRef::new(pill_proto::RowKind::Thread, thread.to_string()),
+        detail: json!({ "how": "failed" }),
+    };
+    sessions.hear(&[failed]);
+    sessions.hinted_now().await;
+    assert_eq!(w.session(&agents).await.stop_reason, Some(IntegrationSessionStopReason::ThreadCrashed));
+    let row = w.session(&theirs).await;
+    assert_eq!((row.state, control_of(&row)), (IntegrationSessionState::Active, PERSONS));
+    sessions.takeover(&theirs, ScreenController::Agent).await.unwrap();
+    assert_eq!(sessions.reap_now().await, 1);
+    assert_eq!(w.session(&theirs).await.stop_reason, Some(IntegrationSessionStopReason::ThreadSettled));
+
+    sessions.listen();
+    let held = screen(&sessions, &thread, "m_3", SandboxOs::Linux, LiveStreamMode::Vnc).await;
+    sessions.takeover(&held, ScreenController::Human).await.unwrap();
+    w.apply(w.me(), Command::ThreadArchive(serde_json::from_value(json!({ "thread": thread })).unwrap())).await;
+    sessions.hinted_now().await;
+    assert_eq!(w.session(&held).await.stop_reason, Some(IntegrationSessionStopReason::ThreadArchived));
 }
 
 /// C4: a screen a person drives is in use: neither idle nor let go as its

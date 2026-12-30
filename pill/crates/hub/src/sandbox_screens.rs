@@ -891,13 +891,29 @@ pub(crate) async fn tear_down(way: &WayIn, session: &IntegrationSessionRow) -> R
     Ok(if destroy(way, &provider, sandbox).await? { Teardown::Stopped } else { Teardown::AlreadyGone })
 }
 
+/// The screens that run in `sandbox`.
+async fn running_in(way: &WayIn, provider: &SandboxProviderId, sandbox: &str) -> Result<Vec<IntegrationSessionRow>, String> {
+    let mut rows = way.record.read(|store| store.live_integration_sessions()).await.map_err(|err| err.to_string())?;
+    rows.retain(|row| row.state == IntegrationSessionState::Active && row.sandbox_provider.as_ref() == Some(provider) && row.provider_session_id == sandbox);
+    Ok(rows)
+}
+
+/// A thread's turn to destroy `sandbox` ([`Sessions::turn_to_stop`] of each
+/// screen in it), to hold until it is done: refused while a person drives one.
+pub(crate) async fn turns_to_destroy(way: &WayIn, provider: &SandboxProviderId, sandbox: &str) -> Result<Vec<tokio::sync::OwnedRwLockReadGuard<()>>, String> {
+    let mut turns = Vec::new();
+    for row in running_in(way, provider, sandbox).await? {
+        turns.push(sessions(way)?.turn_to_stop(&row.id).await.ok_or(STOP_HELD)?);
+    }
+    Ok(turns)
+}
+
 /// The sandbox `sandbox` was destroyed by someone's own word
 /// (`sandbox.destroy`): a screen of it is stopped, never left to be found
 /// gone.
 pub(crate) async fn sandbox_destroyed(way: &WayIn, provider: &SandboxProviderId, sandbox: &str) {
     let Some(sessions) = way.sessions() else { return };
-    let rows = way.record.read(|store| store.live_integration_sessions()).await.unwrap_or_default();
-    for row in rows.into_iter().filter(|row| row.state == IntegrationSessionState::Active && row.sandbox_provider.as_ref() == Some(provider) && row.provider_session_id == sandbox) {
+    for row in running_in(way, provider, sandbox).await.unwrap_or_default() {
         sessions.finish(row.id, IntegrationSessionStopReason::ProviderClosed).await;
     }
 }

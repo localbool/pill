@@ -41,7 +41,7 @@ const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkY
 /// `human`: a person drives the screen by its own word; `action-says`: what
 /// the next input answers instead (then gone); `vnc-url`; `vnc-says`: the
 /// whole of `screen-vnc`'s answer instead; `create-fails`; `start-fails`;
-/// `destroy-fails`.
+/// `destroy-fails`; `destroy-slow`: it takes 2 s, begun in `destroying`.
 const PLUGIN: &str = r#"#!/bin/sh
 c="$1"; shift
 if [ "$c" = describe ]; then
@@ -57,7 +57,8 @@ create)
   n="m_$$"; mkdir -p "$root/$n"; echo "{\"id\":\"$n\",\"state\":\"running\"}" ;;
 status) [ -d "$root/$2" ] || gone; echo "{\"id\":\"$2\",\"state\":\"running\"}" ;;
 exec) shift; id="$1"; shift; [ -d "$root/$id" ] || gone; cd "$root/$id" && HOME="$root/$id" TMPDIR="$root/$id" "$@" ;;
-destroy) [ -f "$here/destroy-fails" ] && { echo "$2" >> "$here/refused"; echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; }
+destroy) [ -f "$here/destroy-slow" ] && { echo "$2" >> "$here/destroying"; sleep 2; }
+  [ -f "$here/destroy-fails" ] && { echo "$2" >> "$here/refused"; echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; }
   echo "$2" >> "$here/destroyed"; [ -d "$root/$2" ] || gone; rm -rf "$root/$2"; echo "{\"id\":\"$2\",\"state\":\"destroyed\"}" ;;
 count) echo '{"active":0}' ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
@@ -510,6 +511,64 @@ async fn a_sandbox_in_use_is_not_destroyed_by_stopping_its_screen() {
     assert!(w.lines("destroyed").is_empty());
     w.call("sandbox_screen_stop", json!({ "session_id": id })).await.unwrap();
     w.client.done("job.stop", json!({ "job": job }));
+    w.hub.stop().await;
+}
+
+/// A sandbox is not destroyed by a thread, the one that keeps it or its
+/// project's Hive, while a person drives its screen, nor is the screen taken
+/// over while it is; its owner destroys it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_never_destroys_a_sandbox_whose_screen_a_person_drives() {
+    let mut w = world("screens-destroy-held").await;
+    let project = w.client.created("project.create", json!({ "name": "Site" }));
+    let hive = ThreadId::parse(&w.client.created("thread.create", json!({ "title": "Hive", "harness": "a-harness", "project": project }))).unwrap();
+    let roles = w.client.get("rows", json!({ "kind": "role" }));
+    let workhorse = roles.as_array().unwrap().iter().map(|row| &row["row"]).find(|row| row["project_role"] == "workhorse" && row["scope"]["project"] == project.as_str()).unwrap()["id"].clone();
+    w.thread = ThreadId::parse(&connect_thread(&w.hub, &hive, now_ms()).created("thread.create", json!({ "title": "Keeps it", "harness": "a-harness", "project": project, "role": workhorse }))).unwrap();
+    let keeper = w.thread.clone();
+
+    let sandbox = w.kept("true").await;
+    let (id, _) = w.screen(json!({ "sandbox": sandbox })).await;
+    w.takeover(&id, "human").await.unwrap();
+    for thread in [&keeper, &hive] {
+        let refused = w.call_as(thread, "sandbox_destroy", json!({ "sandbox": sandbox })).await.unwrap_err();
+        assert!(refused.contains("\"code\":\"human_in_control\""), "{refused}");
+    }
+    // One that does not reach it is told of no screen.
+    let stranger = ThreadId::parse(&w.client.created("thread.create", json!({ "title": "Elsewhere", "harness": "a-harness" }))).unwrap();
+    let refused = w.call_as(&stranger, "sandbox_destroy", json!({ "sandbox": sandbox })).await.unwrap_err();
+    assert!(refused.contains("no sandbox a job of yours kept"), "{refused}");
+    let row = w.session(&id).await;
+    assert_eq!((row.state, row.controller), (IntegrationSessionState::Active, Some(ScreenController::Human)));
+    assert!(w.lines("destroyed").is_empty());
+
+    // Handed back, it is the thread's to destroy; a person who asks for the
+    // screen meanwhile is not given it.
+    w.takeover(&id, "agent").await.unwrap();
+    let before = w.lines("calls").len();
+    w.told("destroy-slow", "");
+    let taking = async {
+        let until = tokio::time::Instant::now() + WITHIN;
+        while w.lines("destroying").is_empty() {
+            assert!(tokio::time::Instant::now() < until, "it is being destroyed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        w.takeover(&id, "human").await
+    };
+    let destroying = Box::pin(w.hub.tools.call_as_thread(&keeper, "destroy-back", "sandbox_destroy", json!({ "sandbox": sandbox })));
+    let ((_, failed), taken) = tokio::join!(destroying, taking);
+    assert_eq!(failed, None);
+    assert!(format!("{:?}", taken.unwrap_err()).contains("no longer running"));
+    assert!(!w.lines("calls")[before..].iter().any(|call| call.starts_with("screen-takeover ")), "{:?}", w.lines("calls"));
+    assert!(w.session(&id).await.state.ended());
+    std::fs::remove_file(w.here.join("destroy-slow")).unwrap();
+
+    let other = w.kept("true").await;
+    let (id, _) = w.screen(json!({ "sandbox": other })).await;
+    w.takeover(&id, "human").await.unwrap();
+    w.client.get("read", json!({ "name": "sandbox.destroy", "args": { "sandbox": other } }));
+    assert!(w.session(&id).await.state.ended());
+    assert!([&sandbox, &other].iter().all(|gone| w.lines("destroyed").contains(gone)), "{:?}", w.lines("destroyed"));
     w.hub.stop().await;
 }
 

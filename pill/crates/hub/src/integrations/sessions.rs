@@ -1529,6 +1529,11 @@ impl Sessions {
                         if reason != IntegrationSessionStopReason::ThreadArchived && !row.kind.metered() {
                             continue;
                         }
+                        // Nor one a person drives: it is let go of as any
+                        // other once they hand it back.
+                        if reason == IntegrationSessionStopReason::ThreadCrashed && human_has(&row) {
+                            continue;
+                        }
                         let sessions = self.clone();
                         under_way.spawn(async move { sessions.finish(row.id, reason).await });
                     }
@@ -1761,7 +1766,11 @@ impl Sessions {
         let done = tokio::select! {
             biased;
             done = work(row) => done,
-            () = cut_off(&mut waited_for) => return Err(StartRefused::HumanInControl),
+            () = cut_off(&mut waited_for) => {
+                // Stopped meanwhile, there is nothing to take over.
+                let runs = self.row(id).await.is_some_and(|row| row.state == IntegrationSessionState::Active && !self.stopping_now(id));
+                return Err(if runs { StartRefused::HumanInControl } else { StartRefused::Ended });
+            }
         };
         match done {
             Ok(done) => Ok(done),
@@ -1793,8 +1802,9 @@ impl Sessions {
     /// given an address that takes input; handed back, every address ends
     /// and a view-only one is made.
     pub async fn takeover(&self, id: &IntegrationSessionId, to: ScreenController) -> Result<(), String> {
-        // One that never ran is not theirs to take, nor its start to cut off.
-        if to == ScreenController::Human && self.row(id).await.is_some_and(|row| row.kind.sandbox_screen() && row.state == IntegrationSessionState::Active && row.live_stream_mode.is_none()) {
+        // One that never ran is nobody's to take or hand back, nor its start
+        // to cut off.
+        if self.row(id).await.is_some_and(|row| row.kind.sandbox_screen() && row.state == IntegrationSessionState::Active && row.live_stream_mode.is_none()) {
             return Err("the screen is still starting: try again in a moment".into());
         }
         let _turn = self.turn_to_change(id).await;
