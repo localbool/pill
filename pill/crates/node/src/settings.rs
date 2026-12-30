@@ -321,6 +321,11 @@ pub fn check_pi_extension_wire(settings: &Settings, harness: &HarnessSettings, t
     ))
 }
 
+/// Every provider OpenCode's settings name the gateway under
+/// ([`provider_for`]): all its runs through the gateway may use
+/// ([`with_mode_providers`]).
+const OPENCODE_GATEWAY_PROVIDERS: [&str; 4] = ["pill", "pill-google", "pill-openai", "pill-chat"];
+
 /// The provider pill's harness settings name the gateway under for a format.
 pub fn provider_for(format: &str) -> &'static str {
     match format.trim().to_ascii_lowercase().as_str() {
@@ -1259,7 +1264,8 @@ pub fn shared_of_mode_path(paths: &Paths, harness: &str, mode: RunAuth, at: &std
 /// The mode's own files are written as [`write_files`] writes the shared
 /// home's ([`render_file`]): the gateway's address and default model
 /// filled in, the node's MCP servers merged in, background compaction
-/// switched as the member says.
+/// switched as the member says; and OpenCode kept to the gateway's providers
+/// through it ([`with_mode_providers`]).
 ///
 /// One at a time, and never on the runtime's own threads (it reads and
 /// writes the disk). Gives `M`.
@@ -1311,6 +1317,7 @@ fn write_mode_home(
     for file in files {
         let at = mode_target(&root, &file.path)?;
         let body = render_file(harness, file, &fill, targets, &at, takes_switch)?;
+        let body = with_mode_providers(harness, mode, &file.path, body)?;
         if crate::grants::write_private(paths, &root, &at, &body)? {
             written += 1;
         }
@@ -2415,6 +2422,42 @@ fn render_file(
     Ok(with_code_mode(harness, &file.path, body))
 }
 
+/// `body`, the file at `path` (as `harness`'s settings name it) written for
+/// its runs in `mode`, with the providers OpenCode may use there where it is
+/// the file OpenCode reads its settings from ([`opencode_config`]); any
+/// other file as it is.
+///
+/// OpenCode keeps every sign-in in its data folder, which both its modes
+/// share, and offers each run all the providers signed in there. So through
+/// the gateway `enabled_providers` names the gateway's alone, whatever the
+/// settings say: they may be a row saved since the hub last started, or an
+/// older hub's. OpenCode (2.3.1 and 2.6.7) has the first of its config
+/// layers that rules on a provider decide, so neither a project's config nor
+/// a run's `OPENCODE_CONFIG_CONTENT` lets another back in. An error where the
+/// body is no JSON object: the run would have every one of them.
+///
+/// On its account the gateway's list is taken out where the settings have
+/// the one file for both modes: its own providers are what it runs on.
+fn with_mode_providers(harness: &HarnessSettings, mode: RunAuth, path: &str, body: String) -> Result<String, String> {
+    const KEY: &str = "enabled_providers";
+    if !is_opencode_config(harness, path) {
+        return Ok(body);
+    }
+    let gateways = serde_json::json!(OPENCODE_GATEWAY_PROVIDERS);
+    let doc = serde_json::from_str::<serde_json::Map<String, Value>>(&body);
+    let mut doc = match (doc, mode) {
+        (Ok(doc), _) => doc,
+        (Err(_), RunAuth::Account) => return Ok(body),
+        (Err(err), RunAuth::Api) => return Err(format!("{path}: not a JSON object, so OpenCode cannot be kept to Pill's gateway: {err}")),
+    };
+    match (mode, doc.get(KEY) == Some(&gateways)) {
+        (RunAuth::Api, true) | (RunAuth::Account, false) => return Ok(body),
+        (RunAuth::Api, false) => doc.insert(KEY.to_owned(), gateways),
+        (RunAuth::Account, true) => doc.remove(KEY),
+    };
+    serde_json::to_string(&doc).map_err(|err| err.to_string())
+}
+
 /// `body`, the file at `path` (as `harness`'s settings name it), with the
 /// harness's Code Mode switched on or off as its settings say
 /// ([`HarnessSettings::effective_code_mode`]) where the harness reads that
@@ -3219,6 +3262,7 @@ mod tests {
         });
         let gateway = |config: &Value, env: &BTreeMap<String, String>| {
             assert_eq!(config["provider"]["pill"]["options"]["baseURL"], "http://hub:1/v1", "{config}");
+            assert_eq!(config["enabled_providers"], json!(OPENCODE_GATEWAY_PROVIDERS), "its account's sign-ins are never on offer");
             assert_eq!(config["model"], "{env:PILL_MODEL_PROVIDER}/{env:PILL_MODEL}");
             assert_eq!(config["mcp"], servers);
             assert_eq!(env.get("PILL_MODEL_KEY").map(String::as_str), Some("tok"));
@@ -3238,7 +3282,7 @@ mod tests {
         let own = read_mode(mode);
         assert_eq!(own["$schema"], "https://opencode.ai/config.json");
         assert_eq!((own["autoupdate"].as_bool(), own["share"].as_str()), (Some(false), Some("disabled")));
-        for key in ["provider", "model", "small_model", "agent"] {
+        for key in ["provider", "enabled_providers", "model", "small_model", "agent"] {
             assert!(own.get(key).is_none(), "{key} on its own account: {own}");
         }
         assert!(!own.to_string().contains("hub:1") && !own.to_string().contains("PILL_MODEL"), "{own}");
@@ -3268,6 +3312,65 @@ mod tests {
         let signin = home_env(&opencode, &paths).unwrap();
         assert_eq!(Path::new(&signin["OPENCODE_CONFIG"]), file(RunAuth::Account));
         assert!(!paths.harness_home("opencode").unwrap().join("xdg/config/opencode/opencode.json").exists(), "no shared opencode.json");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whatever OpenCode's settings say (a row saved since the hub started, an
+    /// older hub's, a list of a member's own, a config file of their own), its
+    /// runs through the gateway may use the gateway's providers alone, never
+    /// those signed in on its account, whose own runs keep them all, even
+    /// where the settings have the one file for both.
+    #[test]
+    fn opencode_through_the_gateway_is_kept_to_its_providers_whatever_its_settings_say() {
+        let dir = scratch("opencode-providers");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        let gateways = json!(OPENCODE_GATEWAY_PROVIDERS);
+        let body: Value = serde_json::from_str(&settings.harnesses[0].files[0].body).unwrap();
+        assert_eq!(body["enabled_providers"], gateways, "as shipped");
+        assert_eq!(body["provider"].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), OPENCODE_GATEWAY_PROVIDERS.into());
+        for format in ["claude", "gemini", "responses", "chat"] {
+            assert!(OPENCODE_GATEWAY_PROVIDERS.contains(&provider_for(format)), "{format}");
+        }
+        for config in [OPENCODE_CONFIG, "{home}/mine/settings.json"] {
+            for said in [None, Some(json!([])), Some(json!(["pill", "anthropic"])), Some(json!("anthropic")), Some(gateways.clone())] {
+                let mut body = body.clone();
+                body["theme"] = "dark".into();
+                match &said {
+                    Some(said) => body["enabled_providers"] = said.clone(),
+                    None => drop(body.as_object_mut().unwrap().remove("enabled_providers")),
+                }
+                let table = &mut settings.harnesses[0];
+                table.home.as_mut().unwrap().env.insert(OPENCODE_CONFIG_VAR.into(), config.into());
+                (table.files[0].path, table.files[0].body) = (config.into(), body.to_string());
+                // Its account's file as shipped: beside a file of one's own,
+                // its runs read that one, the gateway's.
+                let home = prepare_home(&settings.harnesses[0], &paths).unwrap();
+                let read = |mode: RunAuth| -> Value {
+                    write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+                    let at = home.join(".modes").join(mode.as_str()).join(config.strip_prefix("{home}/").unwrap());
+                    serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap()
+                };
+                let api = read(RunAuth::Api);
+                assert_eq!((&api["enabled_providers"], &api["theme"]), (&gateways, &json!("dark")), "{config} {said:?}");
+                let account = read(RunAuth::Account);
+                assert_ne!(account.get("enabled_providers"), Some(&gateways), "{config} {said:?}");
+                assert_eq!(account.get("theme").is_some(), config != OPENCODE_CONFIG, "{config} {said:?}");
+            }
+        }
+
+        // One that cannot be kept to them: no run through the gateway starts
+        // on it, and its account's still do.
+        for body in ["// mine\n{}", "", "[]"] {
+            settings.harnesses[0].files[0].body = body.into();
+            let refused = write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap_err();
+            assert!(refused.contains("Pill's gateway"), "{refused}");
+            write_files(&settings, Some(("opencode", RunAuth::Account)), &paths).unwrap();
+        }
+        // Any other file of its is left as it is.
+        let other = with_mode_providers(&settings.harnesses[0], RunAuth::Api, "{home}/xdg/config/opencode/other.json", "{}".into());
+        assert_eq!(other.unwrap(), "{}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3386,6 +3489,7 @@ mod tests {
             assert_eq!(Path::new(&env[OPENCODE_CONFIG_VAR]), at);
             let read: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
             assert_eq!(read.get("provider").is_some(), gateway, "{read}");
+            assert_eq!(read.get("enabled_providers").is_some(), gateway, "{read}");
         }
         assert!(!home.join("mine").exists(), "never one shared by both modes");
         let signin = home_env(&opencode, &paths).unwrap();
