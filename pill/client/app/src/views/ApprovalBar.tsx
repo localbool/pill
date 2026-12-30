@@ -16,7 +16,7 @@ import { Btn } from "../kit/Button";
 import { Facts, type Fact } from "../kit/Row";
 import { Sheet } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
-import { focusLost } from "../shell/focusBack";
+import { focusAdrift } from "../shell/focusBack";
 import { status, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { approvalFacts, approvalLine, approveShown, askedFirst, needApproval, plainName, sheetOf, standsOf, whereRuns, type ApprovalSheet, type Given, type ShownAction } from "./approvals";
@@ -124,7 +124,7 @@ export function ApprovalBar(props: ApprovalBarProps): JSX.Element {
 
   let body: HTMLDivElement | undefined;
   /** Gives the focus to one's name, or to its facts where it is alone: read from there, with nothing to press. */
-  const focusOn = (name: string) => [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find((e) => e.dataset.action === name)?.focus();
+  const focusOn = (name: string, how?: FocusOptions) => [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find((e) => e.dataset.action === name)?.focus(how);
 
   const [busy, setBusy] = createSignal(false);
   /** Approves each in turn, as it is shown; one published anew since is shown as it is now, for another look. */
@@ -145,14 +145,15 @@ export function ApprovalBar(props: ApprovalBarProps): JSX.Element {
   };
 
   // Nothing it showed waits any more: it is done. One of several approved: the button pressed is gone, and the focus
-  // stays where it was, on that action's own name.
+  // stays where it was, on that action's own name. By the next frame the sheet may have taken it on its own box already
+  // (`focusAdrift`), where Safari leaves it at every press too: so nothing is scrolled to what is approved.
   createEffect(
     () => (props.open ? still().map((x) => x.a.name) : null),
     (now, was) => {
       if (!now) return;
       if (!now.length) return props.onOpen(false);
       const done = was?.find((name) => !now.includes(name));
-      if (done !== undefined) requestAnimationFrame(() => focusLost() && focusOn(done));
+      if (done !== undefined) requestAnimationFrame(() => focusAdrift(body) && focusOn(done, { preventScroll: true }));
     },
   );
 

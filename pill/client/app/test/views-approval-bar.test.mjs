@@ -232,7 +232,31 @@ test("what a View asks to approve", { skip: !live && "needs CHROME and target/re
     assert.equal((await view("growth")).words[0], "3 actions need approval");
     assert.equal(await app.run(REFRESH), true);
     await app.until(`document.querySelector(".vw-approval").getAnimations().length === 0`, 10_000);
-    assert.equal(await app.run(`(document.querySelector('[aria-label="Approve Publish weekly summary"]').click(), true)`), true);
+    // The sheet takes the focus on its own box in a timer once the button that held it goes, before or after the next
+    // frame. Here always before: no frame's work runs while nothing has the focus.
+    const kept = await app.run(`(async () => {
+      const box = document.querySelector(".vw-approval");
+      const frame = window.requestAnimationFrame;
+      let boxed = false;
+      const onBox = (e) => e.target === box && (boxed = true);
+      box.addEventListener("focusin", onBox);
+      window.requestAnimationFrame = (then) => frame(function wait(at) {
+        const gone = !document.activeElement || document.activeElement === document.body;
+        gone ? setTimeout(() => frame(wait)) : then(at);
+      });
+      try {
+        const button = document.querySelector('[aria-label="Approve Publish weekly summary"]');
+        button.focus();
+        button.click();
+        const on = () => document.activeElement?.dataset?.action ?? null;
+        for (const end = performance.now() + 3000; on() === null && performance.now() < end; ) await new Promise((r) => setTimeout(r, 20));
+        return { boxed, on: on(), box: document.activeElement === box };
+      } finally {
+        window.requestAnimationFrame = frame;
+        box.removeEventListener("focusin", onBox);
+      }
+    })()`);
+    assert.deepEqual(kept, { boxed: true, on: "publish-weekly-summary", box: false }, "the focus is on what was approved, not left on the sheet's box");
     await app.until(`document.querySelectorAll(".vw-approval .vw-ask-s").length === 1`, 10_000);
     assert.equal(await app.run(tried), "", "Refresh is still what was tried");
     publish(all.slice(0, 2));
