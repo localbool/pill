@@ -79,6 +79,57 @@ const LAYOUT = `(() => {
 /** Settings' own frames: with a mouse 1100 is where the window's width said two columns and the page had no room. */
 const SIZES = { mouse: [[1440, 900], [1280, 800], [1100, 900]], finger: [[1194, 834], [834, 1194], [390, 844]] };
 
+/** The most the preview may stand off the bar's foot, px: less than what a bar's height rounded to a whole pixel leaves. */
+const FLUSH = 0.1;
+
+/** The device's top inset, stood in for on the root: no engine but Chrome can be told one. */
+const notched = (app, px) => app.run(`(document.documentElement.style.${px === null ? "removeProperty('--u-safe-t')" : `setProperty('--u-safe-t', '${px}px')`}, true)`);
+
+/** The stacked preview on the bar's foot and off the Name, on each of `frames` ([width, height, inset]). */
+async function pinnedPreview(app, frames) {
+  const LOOK = `(() => {
+    const r = (e) => e.getBoundingClientRect(); const m = document.querySelector('.us-main');
+    const bar = r(document.querySelector('.us-page > .u-bar')), pv = r(document.querySelector('.ap-build-pv')), i = document.querySelector('.ap-name input'), at = r(i);
+    return { y: Math.round(m.scrollTop), most: Math.floor(m.scrollHeight - m.clientHeight), stacked: !document.querySelector('.us-page[data-ap-wide]'), pinned: getComputedStyle(document.querySelector('.ap-build-pv')).position, pane: r(m).top, bar: [bar.top, bar.bottom], pv: [pv.top, pv.bottom],
+      fade: parseFloat(getComputedStyle(document.querySelector('.ap-build-pv'), '::after').height), card: r(document.querySelector('.ap-build-c > :first-child')).top, name: r(document.querySelector('.ap-name')).top, start: r(${row("Start from")}).top,
+      pressed: document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === i, draft: !!document.querySelector('.ap-draft') };
+  })()`;
+  try {
+    for (const [w, h, top] of frames) {
+      await app.size(w, h);
+      await app.until(`innerWidth === ${w}`, 5_000);
+      await notched(app, top);
+      await set(app, { theme: "nord" });
+      await builder(app);
+      for (const draft of [false, true]) {
+        if (draft) await app.run(typeHex("line", "#445566"));
+        for (const fontScale of [100, 125, 150]) {
+          // 125 is the most the app offers; past it the scale is stood in for, so the bar's height is never a table of steps.
+          await app.run(`(__pillAppearance.changeDevice({ fontScale: ${Math.min(fontScale, 125)} }), ${fontScale > 125 ? `document.documentElement.style.setProperty('--u-scale', '${fontScale / 100}'), ` : ""}document.querySelector('.us-main').scrollTo(0, 0), true)`);
+          await wait(400);
+          const at = `${w}x${h}, ${top}px of notch, ${fontScale}%${draft ? ", a draft" : ""}`;
+          const rest = await app.run(LOOK);
+          assert.deepEqual([rest.y, rest.stacked, rest.pinned, rest.draft], [0, true, "sticky", draft], `${at}: ${J(rest)}`);
+          assert.ok(rest.pane >= top - 0.5 && rest.pane <= top + 16 && Math.abs(rest.bar[0] - rest.pane) <= 1, `the pane and its bar start under the notch, once, ${at}: ${J(rest)}`);
+          assert.ok(Math.abs(rest.pv[0] - rest.bar[1]) <= FLUSH, `on the bar's foot at the top, ${at}: ${J(rest)}`);
+          assert.ok(rest.card >= rest.pv[1] + rest.fade - 0.6 && rest.name >= rest.pv[1] && rest.start > rest.name, `the Name and Start from are clear of it, ${at}: ${J(rest)}`);
+          assert.equal(rest.pressed, true, `the Name takes a press, ${at}: ${J(rest)}`);
+          for (const y of [6, 60, 600]) {
+            const down = await app.run(`(async () => { document.querySelector('.us-main').scrollTo(0, ${y}); await new Promise((r) => setTimeout(r, 120)); return ${LOOK}; })()`);
+            assert.ok(Math.abs(down.y - Math.min(y, down.most)) <= 1 && down.y > 0, `${y}px down, ${at}: ${J(down)}`);
+            assert.ok(Math.abs(down.bar[0] - rest.bar[0]) <= 1 && Math.abs(down.pv[0] - down.bar[1]) <= FLUSH, `still on its foot ${y}px down, ${at}: ${J(down)}`);
+          }
+        }
+      }
+      await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
+      await app.reload();
+      await clean(app);
+    }
+  } finally {
+    await notched(app, null);
+  }
+}
+
 export const CHECKS = [
   {
     name: "the builder is laid out by its own column: names whole, every row in one form, nothing past the column, at each size and text",
@@ -123,48 +174,63 @@ export const CHECKS = [
   {
     name: "the preview is pinned on the bar's foot and never over the Name: at the top and scrolled, a notch over the pane or none, with a draft and larger text",
     async run(app) {
-      // The device's top inset, stood in for on the root: no engine but Chrome can be told one.
-      const notch = (px) => app.run(`(document.documentElement.style.${px === null ? "removeProperty('--u-safe-t')" : `setProperty('--u-safe-t', '${px}px')`}, true)`);
-      const LOOK = `(() => {
-        const r = (e) => e.getBoundingClientRect(); const m = document.querySelector('.us-main');
-        const bar = r(document.querySelector('.us-page > .u-bar')), pv = r(document.querySelector('.ap-build-pv')), i = document.querySelector('.ap-name input'), at = r(i);
-        return { y: Math.round(m.scrollTop), most: Math.floor(m.scrollHeight - m.clientHeight), stacked: !document.querySelector('.us-page[data-ap-wide]'), pinned: getComputedStyle(document.querySelector('.ap-build-pv')).position, pane: r(m).top, bar: [bar.top, bar.bottom], pv: [pv.top, pv.bottom],
-          fade: parseFloat(getComputedStyle(document.querySelector('.ap-build-pv'), '::after').height), card: r(document.querySelector('.ap-build-c > :first-child')).top, name: r(document.querySelector('.ap-name')).top, start: r(${row("Start from")}).top,
-          pressed: document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2) === i, draft: !!document.querySelector('.ap-draft') };
-      })()`;
+      await pinnedPreview(app, app.touch ? [[390, 844, 59], [390, 844, 0], [834, 1194, 24], [1194, 834, 24]] : [[1100, 900, 0]]);
+      await app.size(...SIZES[app.touch ? "finger" : "mouse"][app.touch ? 1 : 0]);
+      await clean(app);
+    },
+  },
+  {
+    name: "stacked, a control the keyboard goes back up to stops clear of the pinned preview and its fade, and the preview covers a row's hover fill: at the largest text too",
+    async run(app) {
+      await set(app, { theme: "nord" });
+      await builder(app);
+      await app.run(typeHex("on_button", "#7F93AE"));
       try {
-        for (const [w, h, top] of app.touch ? [[390, 844, 59], [390, 844, 0], [834, 1194, 24], [1194, 834, 24]] : [[1100, 900, 0]]) {
+        for (const [w, h, top] of app.touch ? [[834, 1194, 24], [1194, 834, 24], [390, 844, 59]] : [[1100, 900, 0]]) {
           await app.size(w, h);
           await app.until(`innerWidth === ${w}`, 5_000);
-          await notch(top);
-          await set(app, { theme: "nord" });
-          await builder(app);
-          for (const draft of [false, true]) {
-            if (draft) await app.run(typeHex("line", "#445566"));
-            for (const fontScale of [100, 125, 150]) {
-              // 125 is the most the app offers; past it the scale is stood in for, so the bar's height is never a table of steps.
-              await app.run(`(__pillAppearance.changeDevice({ fontScale: ${Math.min(fontScale, 125)} }), ${fontScale > 125 ? `document.documentElement.style.setProperty('--u-scale', '${fontScale / 100}'), ` : ""}document.querySelector('.us-main').scrollTo(0, 0), true)`);
-              await wait(400);
-              const at = `${w}x${h}, ${top}px of notch, ${fontScale}%${draft ? ", a draft" : ""}`;
-              const rest = await app.run(LOOK);
-              assert.deepEqual([rest.y, rest.stacked, rest.pinned, rest.draft], [0, true, "sticky", draft], `${at}: ${J(rest)}`);
-              assert.ok(rest.pane >= top - 0.5 && rest.pane <= top + 16 && Math.abs(rest.bar[0] - rest.pane) <= 1, `the pane and its bar start under the notch, once, ${at}: ${J(rest)}`);
-              assert.ok(Math.abs(rest.pv[0] - rest.bar[1]) <= 1, `on the bar's foot at the top, ${at}: ${J(rest)}`);
-              assert.ok(rest.card >= rest.pv[1] + rest.fade - 0.6 && rest.name >= rest.pv[1] && rest.start > rest.name, `the Name and Start from are clear of it, ${at}: ${J(rest)}`);
-              assert.equal(rest.pressed, true, `the Name takes a press, ${at}: ${J(rest)}`);
-              for (const y of [6, 60, 600]) {
-                const down = await app.run(`(async () => { document.querySelector('.us-main').scrollTo(0, ${y}); await new Promise((r) => setTimeout(r, 120)); return ${LOOK}; })()`);
-                assert.ok(Math.abs(down.y - Math.min(y, down.most)) <= 1 && down.y > 0, `${y}px down, ${at}: ${J(down)}`);
-                assert.ok(Math.abs(down.bar[0] - rest.bar[0]) <= 1 && Math.abs(down.pv[0] - down.bar[1]) <= 1, `still on its foot ${y}px down, ${at}: ${J(down)}`);
+          await notched(app, top);
+          for (const device of [{ fontScale: 100 }, { fontScale: 125 }, { fontScale: 125, readingScale: 130, codeScale: 135 }]) {
+            await app.run(`(__pillAppearance.changeDevice(${J({ ...DEVICE, ...device })}), true)`);
+            await wait(400);
+            const at = `${w}x${h}, ${J(device)}`;
+            // Each from the page's end, so that it comes in from above: how near its top is to the foot of what fades.
+            const got = await app.run(`(async () => {
+              const r = (e) => e.getBoundingClientRect(); const m = document.querySelector('.us-main'), pv = document.querySelector('.ap-build-pv');
+              const fade = parseFloat(getComputedStyle(pv, '::after').height); const drawn = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+              const all = [...document.querySelectorAll('.ap-build-c :is(button, input, select)')].filter((e) => !e.disabled && e.tabIndex >= 0 && r(e).height > 0 && e.checkVisibility({ visibilityProperty: true }));
+              let near = Infinity, who = '', came = 0;
+              for (const e of all) {
+                document.activeElement?.blur(); m.scrollTo(0, m.scrollHeight); await drawn();
+                const y = m.scrollTop; e.focus(); await drawn();
+                if (document.activeElement !== e) return { lost: e.outerHTML.slice(0, 160) };
+                if (m.scrollTop < y) came++;
+                const room = r(e).top - r(pv).bottom - fade;
+                if (room < near) [near, who] = [room, e.getAttribute('aria-label') ?? e.textContent.trim()];
               }
-            }
+              // A press on a field moves nothing, even one partly under the fade: the browser's own way in is kept out of it.
+              const field = document.querySelector('.ap-color[data-token=text] .ap-hex'); document.activeElement?.blur();
+              m.scrollBy(0, r(field).top - r(pv).bottom - 4); await drawn();
+              const before = m.scrollTop; field.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); field.focus({ preventScroll: true }); await drawn();
+              const moved = m.scrollTop - before; dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
+              document.activeElement?.blur(); m.scrollTo(0, 0); await drawn();
+              const fills = [...document.querySelectorAll('.ap-build-c .us-row')].map((e) => [e, getComputedStyle(e, '::before')]).filter(([, s]) => s.content !== 'none').map(([e, s]) => [r(e).left + parseFloat(s.left), r(e).right - parseFloat(s.right)]);
+              return { stacked: !document.querySelector('.us-page[data-ap-wide]'), pinned: getComputedStyle(pv).position, card: r(pv).height, fade, controls: all.length, came, near, who, moved,
+                fills: fills.length, past: Math.max(0, ...fills.map(([a, b]) => Math.max(r(pv).left - a, b - r(pv).right))), sideways: m.scrollWidth > m.clientWidth };
+            })()`);
+            console.log(`     ${app.name} ${at}: preview ${got.card}, nearest ${got.near} (${got.who}), ${got.came} of ${got.controls} came in from above`);
+            assert.deepEqual([got.stacked, got.pinned, got.sideways], [true, "sticky", false], `${at}: ${J(got)}`);
+            assert.ok(got.fade > 0 && got.came > 20 && got.near >= -FLUSH, `clear of the fade, ${at}: ${J(got)}`);
+            assert.equal(got.moved, 0, `a press moves nothing, ${at}: ${J(got)}`);
+            // A finger's row has no hover fill.
+            assert.ok(app.touch ? got.fills === 0 : got.fills > 10, `${at}: ${J(got)}`);
+            assert.ok(got.past <= FLUSH, `the fill beside it, ${at}: ${J(got)}`);
           }
-          await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
-          await app.reload();
-          await clean(app);
         }
       } finally {
-        await notch(null);
+        await notched(app, null);
+        await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
+        await app.reload();
       }
       await app.size(...SIZES[app.touch ? "finger" : "mouse"][app.touch ? 1 : 0]);
       await clean(app);
@@ -407,3 +473,19 @@ export const CHECKS = [
     },
   },
 ];
+
+/** An Android phone, 2.625 device pixels to one: a border is part of a pixel there, and so is the bar's height. Its screen
+ *  is its own launch, or context, of the engine (`scale`). */
+export const FRACTION = {
+  width: 412,
+  height: 915,
+  scale: 2.625,
+  check: {
+    name: "the preview is pinned on the bar's foot where a pixel is no whole number of the screen's",
+    async run(app) {
+      assert.equal(await app.run("devicePixelRatio"), 2.625);
+      await pinnedPreview(app, [[412, 915, 0], [412, 915, 24]]);
+      await clean(app);
+    },
+  },
+};

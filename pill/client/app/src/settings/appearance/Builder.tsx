@@ -82,7 +82,8 @@ export const WIDE = 900;
  * takes what it is wide.
  */
 const [wide, setWide] = createSignal(false, { ownedWrite: true });
-/** That width, and the bar's height (`--_ap-bar`), which the preview is pinned under: a phone's grows with Draft and larger text. */
+/** That width, and the bar's height (`--_ap-bar`), which the preview is pinned under: a phone's grows with Draft and larger
+ *  text. And a field the keyboard comes to, clear of both. */
 function followPage(column: HTMLElement): () => void {
   const page = column.closest<HTMLElement>(".us-page");
   const bar = page?.querySelector<HTMLElement>(":scope > .u-bar");
@@ -97,8 +98,19 @@ function followPage(column: HTMLElement): () => void {
   const seen = new ResizeObserver(look);
   seen.observe(column);
   if (bar) seen.observe(bar, { box: "border-box" });
+  // WebKit brings in a button the keyboard goes back up to by its scroll margin, but a text field only as far as the pane's
+  // edge: under what is pinned there. A press is on what is in sight, and moves nothing.
+  const off = new AbortController();
+  const heard = { capture: true, passive: true, signal: off.signal };
+  let pressed = false;
+  window.addEventListener("pointerdown", () => (pressed = true), heard);
+  window.addEventListener("keydown", () => (pressed = false), heard);
+  column.addEventListener("focusin", (e) => {
+    if (!pressed && e.target instanceof HTMLInputElement && e.target.type === "text") e.target.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }, heard);
   return () => {
     seen.disconnect();
+    off.abort();
     page?.removeAttribute("data-ap-wide");
     page?.style.removeProperty("--_ap-bar");
     setWide(false);

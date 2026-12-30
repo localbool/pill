@@ -1,9 +1,9 @@
 // The checks of appearance-settings-probes.mjs in Playwright's WebKit (the engine of Safari, the iOS app and the Mac app's
 // web view) and Chromium, over the demo's hub, one engine after the other as they are one member's:
 //
-//   PLAYWRIGHT=playwright node test/appearance-settings-engines.mjs [webkit|chromium …] [--frame desktop|iPad] [--shots <folder>]
+//   PLAYWRIGHT=playwright node test/appearance-settings-engines.mjs [webkit|chromium …] [--frame desktop|iPad|phone] [--shots <folder>]
 //
-// Each with a mouse in Dark, and as an iPad and a phone (a finger) in Light. Exits 1 when a check fails, 2 when it could
+// Each with a mouse in Dark, as an iPad and a phone (a finger) in Light, and on an Android phone's 2.625x screen in Dark. Exits 1 when a check fails, 2 when it could
 // not run.
 
 import { spawn } from "node:child_process";
@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { demoEnv, ephemeralTmpdir, parseAppPort } from "./browser.mjs";
-import { CHECKS } from "./appearance-settings-probes.mjs";
+import { CHECKS, FRACTION } from "./appearance-settings-probes.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -27,6 +27,7 @@ let code = 0;
 const FRAMES = [
   { frame: "desktop", width: 1440, height: 900, touch: false, theme: "dark" },
   { frame: "iPad", width: 834, height: 1194, touch: true, theme: "light" },
+  { frame: "phone", width: FRACTION.width, height: FRACTION.height, scale: FRACTION.scale, touch: true, theme: "dark", checks: [FRACTION.check] },
 ].filter((f) => !frame1 || f.frame === frame1);
 if (!FRAMES.length) throw new Error(`no frame ${frame1}`);
 for (const engine of engines) {
@@ -43,8 +44,8 @@ for (const engine of engines) {
       setTimeout(() => rej(new Error(`the demo said no port in 60s: ${log.slice(-2000)}`)), 60_000);
     });
     browser = await playwright[engine].launch();
-    for (const { frame, width, height, touch, theme } of FRAMES) {
-      const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" });
+    for (const { frame, width, height, scale = 2, touch, theme, checks = CHECKS } of FRAMES) {
+      const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: scale, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" });
       await ctx.addInitScript(`globalThis.__PILL_TEST__ = true; try { localStorage.setItem('pill.theme', '${theme}') } catch {}`);
       const page = await ctx.newPage();
       const thrown = [];
@@ -66,7 +67,7 @@ for (const engine of engines) {
         },
         shot: shots ? (name) => page.screenshot({ path: join(shots, `${engine}-${name}.png`) }) : undefined,
       };
-      for (const c of CHECKS) {
+      for (const c of checks) {
         try {
           await c.run(app);
           if (thrown.length) throw new Error(`the page threw: ${thrown.splice(0).join(" | ")}`);
