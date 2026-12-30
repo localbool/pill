@@ -103,7 +103,7 @@ export function resolved(of, name, from = []) {
 
 /**
  * The kit's tokens as a sheet: Dark's on the root, and under a light scheme those of Light that differ. Each says its own
- * `color-scheme`, never `light dark`: a frame has its element's scheme (the app's mode) and WebKit, told both, paints
+ * `color-scheme`, never `light dark`: a frame has its element's scheme (the page's own) and WebKit, told both, paints
  * one whose device is in the other mode on a ground of its own, white under Dark's near-white words.
  */
 export function tokensCss(sheets) {

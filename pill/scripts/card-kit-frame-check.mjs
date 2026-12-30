@@ -25,9 +25,9 @@ const KIT = `<style>${read("crates/hub/src/cards/kit/kit.css")}</style><script>$
 const handed = (own) => `<!doctype html>${said("PAGE_POLICY")}${said("BRIDGE")}${KIT}${own}`;
 const HOST = read("client/app/public/sandbox/frame.html");
 const POLICY = /\n\/sandbox\/frame\.html\n[\s\S]*?\n {2}Content-Security-Policy: (.*)\n/.exec(read("client/app/public/_headers"))[1];
-// The frame's scheme is its element's, the app's mode, as the app's own sheet has it.
+// The frame's scheme is its element's, the page's own round it (the ground's tone), as the app's own sheet has it.
 const cards = read("client/app/src/design/cards.css");
-if (!/\.iac-frame iframe \{[^}]*background: transparent;\s*color-scheme: dark;/.test(cards) || !/html\[data-mode="paper"\] \.iac-frame iframe \{\s*color-scheme: light;/.test(cards)) throw new Error("the app's frame no longer has the app's mode as its scheme: this check draws another frame than the app's");
+if (!/\.iac-frame iframe \{[^}]*background: transparent;\s*color-scheme: inherit;/.test(cards) || /\[data-mode="paper"\] \.iac-frame iframe/.test(cards)) throw new Error("the app's frame no longer has the page's own scheme: this check draws another frame than the app's");
 const CARD = { dark: [29, 30, 27], light: [231, 231, 226] };
 
 const site = http.createServer((req, res) => {
