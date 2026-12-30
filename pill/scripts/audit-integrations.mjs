@@ -684,6 +684,34 @@ const QUARTO_STANDARD = [['render'], ['convert'], ['create'], ['remove'], ['insp
 // The two-word entries are tool lifecycle under words Standard allows: `tools install|update|uninstall`
 // and `remove tool|tinytex|chromium|chrome-headless-shell|verapdf` download or delete global tools.
 const QUARTO_BLOCKED = [['preview'], ['serve'], ['install'], ['uninstall'], ['update'], ['pandoc'], ['typst'], ['run'], ['add'], ['use'], ['call'], ['tools', 'install'], ['tools', 'update'], ['tools', 'uninstall'], ['remove', 'tool'], ['remove', 'tinytex'], ['remove', 'chromium'], ['remove', 'chrome-headless-shell'], ['remove', 'verapdf']];
+// Python `argparse` built-ins with a blocked one-letter flag: CPython before
+// 3.11.9 and 3.12.0 to 3.12.2 read the text after `=` in a single-dash
+// word of a flag that takes no value as more flags (`-m=b` is `-m -b`), past
+// the runner's cluster match, which reads before `=` alone. A uv install runs
+// on the machine's default Python, so each reads them as `argparse` does
+// (runtime.argparse_clusters). Click CLIs refuse `-m=b` themselves.
+const ARGPARSE_CLUSTER_BUILTINS = ['dev.pill.adeu', 'dev.pill.burp-suite', 'dev.pill.citeurl', 'dev.pill.opentimelineio', 'dev.pill.prowler'];
+// The one-letter flags runtime.argparse_clusters reads after `=`: runtime.blocked_flags'
+// own, and those pill passes itself and refuses a caller (profiles.profile_flag and
+// config_dir_flag, a secret config file's flag, every runtime.tier_runtime pin), each by
+// its name before `=`.
+function argparseOneLetterFlags(manifest) {
+  const p = manifest.profiles ?? {};
+  const words = [
+    ...(manifest.runtime?.blocked_flags ?? []).map((f) => f.flag),
+    p.profile_flag, p.config_dir_flag, p.secret_config_file?.flag,
+    ...Object.values(manifest.runtime?.tier_runtime ?? {}).flatMap((pins) => pins?.args ?? []),
+  ];
+  return words.filter((w) => typeof w === 'string').map((w) => w.split('=')[0]).filter((name) => /^-[^-]$/u.test(name));
+}
+function argparseClusterProblems(manifest, audit) {
+  const out = [];
+  const on = manifest.runtime?.argparse_clusters === true;
+  if (ARGPARSE_CLUSTER_BUILTINS.includes(manifest.id) && !on) out.push('a Python argparse CLI with a blocked one-letter flag reads `-m=b` as `-m -b` on CPython before 3.11.9 and 3.12.0-3.12.2: runtime.argparse_clusters true');
+  if (on && argparseOneLetterFlags(manifest).length === 0) out.push('runtime.argparse_clusters reads one-letter blocked flags after `=`, and runtime.blocked_flags lists none (nor do the profile, secret config file or level flags pill passes itself): leave it out');
+  if (on && typeof audit === 'string' && !audit.includes('argparse_clusters')) out.push('AUDIT.md does not say why runtime.argparse_clusters is set (the Python versions whose argparse reads `-m=b` as `-m -b`)');
+  return out;
+}
 // Every spelling pandoc 3.14 takes for its writer (sha256-verified release probe): -t, -w,
 // --to, and --write's unique GetOpt prefixes; --t, --w and --wr are ambiguous (rc=6).
 const PANDOC_WRITER_FLAGS = ['-t', '-w', '--to', '--wri', '--writ', '--write'];
@@ -2882,6 +2910,7 @@ function checkPackage(dir, folder, manifest, schema, requireIcons) {
   for (const why of deviceSignInProblems(manifest)) err(why);
   checkAdapters(manifest, err);
   POLICIES[manifest.id]?.(manifest, err);
+  for (const why of argparseClusterProblems(manifest, audit)) err(why);
   for (const why of notAffectedProblems(manifest, audit)) err(why);
   for (const why of privateUpstreamProblems(manifest, audit)) err(why);
   return { errors, warnings };
@@ -4708,6 +4737,36 @@ async function selfTest() {
   const cuAudit = readFileSync(join(ROOT, 'citeurl', 'AUDIT.md'), 'utf8');
   ok(uvWithProblems(cuManifest, cuAudit).length === 0, `CiteURL's shipped install.with passes (${uvWithProblems(cuManifest, cuAudit).join('; ')})`);
   ok(uvWithProblems({ install: { strategy: 'uv', package_spec: 'x', version: '1.0.0' } }, '').length === 0, 'an install without install.with has nothing to say');
+  // runtime.argparse_clusters: the audited argparse built-ins read `-m=b` as older argparse does.
+  ok(argparseClusterProblems(cuManifest, cuAudit).length === 0, `CiteURL's shipped argparse_clusters passes (${argparseClusterProblems(cuManifest, cuAudit).join('; ')})`);
+  for (const [what, mutate, audit] of [
+    ['left out', (m) => { delete m.runtime.argparse_clusters; }],
+    ['false', (m) => { m.runtime.argparse_clusters = false; }],
+    ['no one-letter flag to read', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag.startsWith('--')); }],
+    ['AUDIT.md silent on it', () => {}, cuAudit.split('argparse_clusters').join('the argparse rule')],
+  ]) {
+    const m = structuredClone(cuManifest);
+    mutate(m);
+    ok(argparseClusterProblems(m, audit ?? cuAudit).length > 0, `runtime.argparse_clusters is held: ${what}`);
+  }
+  ok(argparseClusterProblems({ id: 'dev.pill.mlflow', runtime: { blocked_flags: [{ flag: '-u' }] } }, '').length === 0, 'a Click built-in need not set it');
+  // A one-letter flag pill passes itself (and refuses a caller) is read after `=` too.
+  for (const [what, mutate] of [
+    ['a secret config file\'s -c=', (m) => { m.profiles = { ...m.profiles, secret_config_file: { flag: '-c=' } }; }],
+    ['a profile flag -p', (m) => { m.profiles = { ...m.profiles, profile_flag: '-p' }; }],
+    ['a level pin -r', (m) => { m.runtime.tier_runtime = { read_only: { args: ['-r'] } }; }],
+  ]) {
+    const m = structuredClone(cuManifest);
+    m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag.startsWith('--'));
+    mutate(m);
+    ok(argparseClusterProblems(m, cuAudit).length === 0, `runtime.argparse_clusters reads ${what} (${argparseClusterProblems(m, cuAudit).join('; ')})`);
+  }
+  {
+    const m = structuredClone(cuManifest);
+    m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag.startsWith('--'));
+    m.profiles = { ...m.profiles, secret_config_file: { flag: '--config=' }, profile_flag: '--profile' };
+    ok(argparseClusterProblems(m, cuAudit).some((p) => p.includes('lists none')), 'long profile and config flags are not one-letter');
+  }
   const withErrors = (mutate, audit = cuAudit) => {
     const m = structuredClone(cuManifest);
     mutate(m);

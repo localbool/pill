@@ -60,6 +60,8 @@ The extension has no authentication token: its endpoint is loopback-only and una
 
 The bridge is built on Python `argparse` with abbreviations allowed. Every flag that would make it listen, spawn a program, send other headers or credentials, or change TLS checks is blocked with each prefix argparse resolves to it: `--port`, `--sse-port`, `--host`, `--sse-host`, `--allow-origin`, `--allowed-host`, `--auth-bearer-token`, `--expose-header`, `--stateless`, `--initialization-timeout` (server mode, which opens a port); `--named-server`, `--named-server-config`, `--pass-environment`, `--env` / `-e`, `--cwd` (spawn other programs); `--headers` / `-H`, `--client-id`, `--client-secret`, `--token-url`, `--username`, `--password`, `--digest` (credentials); `--verify-ssl`, `--no-verify-ssl` (TLS); and `--transport`. `--version`, `--debug` and `--log-level` stay open. The list was checked against the bridge's own parser (see [Checks](#checks)).
 
+Older Python (`runtime.argparse_clusters`): on CPython before 3.11.9 and 3.12.0 to 3.12.2, `argparse` reads the text after `=` in a single-dash word of a flag that takes no value as more flags (`-X=e` is `-X -e`; 3.11.9 and 3.12.3 fixed it). The manifest sets `runtime.argparse_clusters`, so a single-dash word holding `e` or `H` after `=` is refused too, whatever Python the machine runs.
+
 ## Telemetry and updates
 
 None found: the bridge makes no outbound call except to the pinned address, and has no update check or self-update command. pill's baseline (`DO_NOT_TRACK=1`, `NO_UPDATE_NOTIFIER=1`, `OTEL_SDK_DISABLED=1`, `DISABLE_TELEMETRY=1`) applies. The Burp extension's own telemetry, if any, is Burp's under the member's license.

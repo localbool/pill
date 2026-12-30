@@ -276,7 +276,7 @@ fn refused_by(manifest: &IntegrationManifest, argv: &[String]) -> Option<Blocked
 fn refused_at(manifest: &IntegrationManifest, tier: CapabilityTier, argv: &[String]) -> Option<BlockedFlag> {
     match check_blocked_flags_for_tier(manifest, tier, argv) {
         Ok(()) => None,
-        Err(RunnerError::BlockedFlag { subcommand, flag }) => Some(manifest.runtime.blocked_flags.iter().find(|entry| entry.subcommand == subcommand && entry.flag == flag).cloned().unwrap_or(BlockedFlag { subcommand, flag, tier: None })),
+        Err(RunnerError::BlockedFlag { subcommand, flag, .. }) => Some(manifest.runtime.blocked_flags.iter().find(|entry| entry.subcommand == subcommand && entry.flag == flag).cloned().unwrap_or(BlockedFlag { subcommand, flag, tier: None })),
         Err(other) => panic!("{argv:?}: unexpected error {other:?}"),
     }
 }
@@ -639,7 +639,7 @@ fn figma_keeps_its_pinned_api_url_and_refuses_the_callers() {
         (&["publish", "--dry-run", "-ta", "x"][..], "-a"),
     ] {
         match check_blocked_flags(&manifest, &strings(argv)) {
-            Err(RunnerError::BlockedFlag { subcommand: None, flag: got }) => assert!(got == flag || (flag == "-a" && got == "-t"), "{argv:?}: {got}"),
+            Err(RunnerError::BlockedFlag { subcommand: None, flag: got, .. }) => assert!(got == flag || (flag == "-a" && got == "-t"), "{argv:?}: {got}"),
             other => panic!("{argv:?}: {other:?}"),
         }
     }
@@ -743,7 +743,7 @@ fn figma_blocks_the_subcommands_that_run_a_projects_parser() {
     }
     for (argv, flag) in [(&["-fsrc/Button.figma.tsx", "parse"][..], "-a"), (&["-fsrc/Button.tsx", "parse"][..], "-t")] {
         match check_blocked_flags(&manifest, &strings(argv)) {
-            Err(RunnerError::BlockedFlag { subcommand: None, flag: got }) => assert_eq!(got, flag, "{argv:?}"),
+            Err(RunnerError::BlockedFlag { subcommand: None, flag: got, .. }) => assert_eq!(got, flag, "{argv:?}"),
             other => panic!("{argv:?}: {other:?}"),
         }
     }

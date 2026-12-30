@@ -1848,6 +1848,7 @@
           "flag_value_hosts",
           "block_dotted_flags",
           "normalize_blocked_flags",
+          "argparse_clusters",
           "block_bare_env_vars",
           "block_coder_paths",
           "non_path_flags",
@@ -2323,6 +2324,11 @@
           "type": "boolean",
           "default": false,
           "description": "Match a call's flags against the `blocked_flags` entries by normalized name too, not the exact name alone: the name before `=`, `:` or its first line terminator (`\\n`, `\\r`, `U+2028`, `U+2029`), folded to ASCII as lodash's `deburr` and JavaScript's case mapping fold it (`à` is `a`, `ẞ` is `ss`, the Kelvin sign is `k`, `ﬁ` is `fi`), every other character dropped, any case; a name holding a line terminator is read whole too, the terminator dropped (`--allow-\\nnet`). With `--allow-net` blocked, `--allowNet`, `--allow_net`, `--allow.net`, `--_allow-net`, `--àllow-net` and `--allow-net\\u2028x` are refused, for a CLI whose parser folds names (`yargs`'s camel-case expansion, lodash's `camelCase`). A one-letter entry (`-L`) keeps its cluster match and also refuses `--L`, in its case. Held by the plugin runner, the hub and the hosting node alike, on every run, proxied ones included. Fails safe: a single-dash cluster spelling a blocked name (`-allownet`) is refused too. Never for `remote_mcp`."
+        },
+        "argparse_clusters": {
+          "type": "boolean",
+          "default": false,
+          "description": "Match a call's single-dash words against the one-letter `blocked_flags` entries after `=` too, as CPython before 3.11.9 and 3.12.0 to 3.12.2 `argparse` reads them: there, a flag that takes no value goes on reading the text after `=` as more short flags (`-m=b` is `-m -b`, `-m=ox` is `-m -o x`), past the cluster match, which reads a word before `=` alone. Python 3.11.9 and 3.12.3 fixed it, but a machine's default Python may be older, so a Python `argparse` CLI with a blocked one-letter flag sets it. With `-b` blocked, `-m=b`, `-s=xb` and `-m=b=1` are refused, in its case; `--mode=b`, `-m=B` and longer entries are not read here. Fails safe: a short flag's value given after `=` that holds a blocked letter (`-p=build`) is refused too, so a caller passes it as its own word (`-p build`). Held by the plugin runner, the hub and the hosting node alike, on every run, proxied ones included, and on a secret config file's one-letter flag. Never for `remote_mcp`."
         },
         "block_bare_env_vars": {
           "type": "boolean",
@@ -2852,6 +2858,7 @@
                   "flag_value_hosts": false,
                   "block_dotted_flags": false,
                   "normalize_blocked_flags": false,
+                  "argparse_clusters": false,
                   "block_bare_env_vars": false,
                   "block_coder_paths": false,
                   "non_path_flags": false,

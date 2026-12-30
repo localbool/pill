@@ -53,6 +53,7 @@ Since 0.16 the EDL (CMX 3600), Final Cut Pro 7 XML, AAF, ALE and other adapters 
 
 - `--copy-media-to-folder` and its prefixes `--cop` through `--copy-media-to-folde` (global). `copy_media()` in `console/otiotool.py` opens any absolute path a timeline names and fetches anything else with `urllib.request.urlopen` (http, https, ftp, `file:`), so a timeline could pull a host file or a network address into the output folder. `--co` is ambiguous with `--concat`, so argparse refuses it on its own.
 - At `read_only`: `-o`, `--output` and its prefixes `--ou`, `--out`, `--outp`, `--outpu`. A read-only caller can list, inspect and verify but not write. `--o` is ambiguous with the `--only-*` options and is refused by argparse.
+- Older Python (`runtime.argparse_clusters`): on CPython before 3.11.9 and 3.12.0 to 3.12.2, `argparse` reads the text after `=` in a single-dash word of a flag that takes no value as more flags (`-X=o out.otio` is `-X -o out.otio`; 3.11.9 and 3.12.3 fixed it). The manifest sets `runtime.argparse_clusters`, so a single-dash word holding `o` after `=` is refused at `read_only` too, whatever Python the machine runs; a value given that way is passed as its own word instead.
 
 ## Telemetry, self-updates and listeners
 

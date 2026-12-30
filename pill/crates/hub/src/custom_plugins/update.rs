@@ -362,6 +362,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
     for (on, says) in [
         (runtime.block_dotted_flags, "dotted flags"),
         (runtime.normalize_blocked_flags, "blocked flags spelled another way"),
+        (runtime.argparse_clusters, "blocked one-letter flags after ="),
         (runtime.block_bare_env_vars, "bare variables"),
         (runtime.block_coder_paths, "paths behind a scheme"),
     ] {
@@ -376,7 +377,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 42] = [
+const SAID: [&str; 43] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -392,6 +393,7 @@ const SAID: [&str; 42] = [
     "permissions.network",
     "permissions.os_permissions",
     "profiles.config_dir_env",
+    "runtime.argparse_clusters",
     "runtime.args",
     "runtime.block_bare_env_vars",
     "runtime.block_coder_paths",
@@ -884,6 +886,12 @@ mod tests {
         assert_eq!(one("blocked"), ("--webhook under sync".into(), "listen".into()));
         assert_eq!(one("triggers").0, "deploys.failed (poll every 60 s): deploys list --after={cursor} --json");
         assert_eq!(one("other"), ("agent_hints.safety_notes".into(), String::new()), "a trigger's own words are said above");
+        // A blocked one-letter flag read after `=` too, or no longer.
+        let clusters = with(&was, |m| m["runtime"]["argparse_clusters"] = json!(true));
+        let on = changes(&entry(&was), &entry(&clusters));
+        assert_eq!(on.iter().map(|change| (change.what.as_str(), change.added.join("|"), change.removed.join("|"))).collect::<Vec<_>>(), [("blocked", "blocked one-letter flags after =".to_owned(), String::new())]);
+        let off = changes(&entry(&clusters), &entry(&was));
+        assert_eq!(change(&off, "blocked").removed, ["blocked one-letter flags after ="]);
         // Two arguments are never read as one.
         let split = with(&was, |m| m["runtime"]["args"] = json!(["a b"]));
         let joined = with(&was, |m| m["runtime"]["args"] = json!(["a", "b"]));

@@ -80,6 +80,8 @@ The runner refuses these flags when a caller passes them, before anything starts
 - `--live`, `--liv`, `--li`, `--l` (global, every level): `extract --live` and `apply --live` read and edit the document open in Word on Windows through COM automation, outside any file the agent was given. Python's `argparse` takes any unique prefix of a long option, and `--live` is the only option of `extract` or `apply` starting with `--l`, so every prefix is listed.
 - `-o`, `--output`, `--o`, `--ou`, `--out`, `--outp`, `--outpu` (global, `read_only` only): `extract -o` and `diff -o` write a file (a `.docx` path on `diff` writes a redline), and every write replaces whatever is at that path (it only prints "Overwriting existing"). At Read-only access they print to stdout instead. Every unique `argparse` prefix of `--output` is listed; `--o`, `--ou` and `--out` are ambiguous on `extract` (`--outline-max-level`) and refused anyway. At Standard access they pass.
 
+**Older Python (3.12.0 to 3.12.2): `runtime.argparse_clusters`.** Adeu needs Python 3.12 or newer, and on 3.12.0 to 3.12.2 `argparse` reads the text after `=` in a single-dash word of a flag that takes no value as more flags (`-X=o out.docx` is `-X -o out.docx`; 3.12.3 fixed it). The manifest sets `runtime.argparse_clusters`, so a single-dash word holding `o` after `=` is refused at Read-only access too, whatever Python the machine runs; a value given that way is passed as its own word instead.
+
 ## Levels
 
 - `read_only` (`runtime.tier_subcommands`): `extract`, `diff` and `help` only, with the output flags above refused, so they print to stdout and write nothing.

@@ -1664,6 +1664,21 @@ pub struct IntegrationRuntime {
     /// [`pill_proto::integrations_exec::normalized_blocked_flag`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalize_blocked_flags: Option<bool>,
+    /// A caller's single-dash word is matched against every one-letter
+    /// `blocked_flags` entry in its tail after `=` too, as CPython before
+    /// 3.11.9 and 3.12.0 to 3.12.2 `argparse` reads it: there, a flag
+    /// that takes no value goes on reading the text after `=` as more
+    /// short flags (`-m=b` is `-m -b`, `-m=ox` is `-m -o x`). For a Python
+    /// `argparse` CLI with blocked one-letter flags, whatever Python the
+    /// machine runs it on. Fails safe: a short flag's value given after
+    /// `=` that holds a blocked letter (`-p=build` with `-b` blocked) is
+    /// refused too; the caller passes it as its own word. Held end to end,
+    /// as `normalize_blocked_flags` is: by the plugin runner, the hub and
+    /// the hosting node, proxied runs included. Left out: `false`. See
+    /// [`crate::runner::check_blocked_flags`] and
+    /// [`pill_proto::integrations_exec::argparse_blocked_flag`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argparse_clusters: Option<bool>,
     /// A call from elsewhere may pass no bare variable (`$HOME`,
     /// `--in=$AWS_CONFIG_FILE`, `-d$HOME`), only one before a separator
     /// being refused otherwise: for a program that expands its path
@@ -2294,6 +2309,13 @@ impl IntegrationRuntime {
     /// their normalized names too (`normalize_blocked_flags`).
     pub fn normalize_blocked_flags(&self) -> bool {
         self.normalize_blocked_flags.unwrap_or(false)
+    }
+
+    /// Whether a caller's single-dash words are read for one-letter
+    /// `blocked_flags` entries after `=` too, as older `argparse` reads
+    /// them (`argparse_clusters`).
+    pub fn argparse_clusters(&self) -> bool {
+        self.argparse_clusters.unwrap_or(false)
     }
 
     /// Whether a proxied caller's bare variables are refused
@@ -6578,6 +6600,7 @@ impl IntegrationManifest {
                     ("requires_socket_gate", runtime.requires_socket_gate.is_some()),
                     ("block_dotted_flags", runtime.block_dotted_flags.is_some()),
                     ("normalize_blocked_flags", runtime.normalize_blocked_flags.is_some()),
+                    ("argparse_clusters", runtime.argparse_clusters.is_some()),
                     ("block_bare_env_vars", runtime.block_bare_env_vars.is_some()),
                     ("block_coder_paths", runtime.block_coder_paths.is_some()),
                     ("output_redaction", runtime.output_redaction.is_some()),
@@ -7202,8 +7225,8 @@ impl IntegrationManifest {
     /// `runtime.blocked_flags` keeps from every caller at every level and no
     /// other profile flag, bound argument, pinned `runtime.args` or
     /// `runtime.tier_runtime` word or word of an owner's step (by another
-    /// spelling too under `runtime.normalize_blocked_flags`, as the node
-    /// holds it), and 1 to
+    /// spelling too under `runtime.normalize_blocked_flags`, and after `=`
+    /// under `runtime.argparse_clusters`, as the node holds it), and 1 to
     /// [`pill_proto::integrations_exec::SECRET_CONFIG_ENTRIES_MOST`] flat
     /// keys, no two the same in any case, at least one of them a text
     /// secret, every field one the ways in declare and never a secret.
@@ -7247,7 +7270,9 @@ impl IntegrationManifest {
                 }
                 let rule = [pill_proto::integrations_exec::BlockedFlagRule { subcommand: None, flag: token.clone() }];
                 let passes = |words: &[String]| {
-                    pill_proto::integrations_exec::blocked_flag(&rule, &[], &[], words).is_some() || (folds && pill_proto::integrations_exec::normalized_blocked_flag(&rule, &[], &[], words).is_some())
+                    pill_proto::integrations_exec::blocked_flag(&rule, &[], &[], words).is_some()
+                        || (folds && pill_proto::integrations_exec::normalized_blocked_flag(&rule, &[], &[], words).is_some())
+                        || (self.runtime.argparse_clusters() && pill_proto::integrations_exec::argparse_blocked_flag(&rule, &[], &[], words).is_some())
                 };
                 if passes(&self.runtime.args) {
                     wrong.push(format!("{here}.flag {token} is passed by runtime.args too"));

@@ -1686,6 +1686,16 @@ pub struct IntegrationRunSpec {
     /// (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub normalize_blocked_flags: bool,
+    /// A caller's single-dash word passing a one-letter `blocked_flags`
+    /// entry in its tail after `=` is refused too
+    /// (`runtime.argparse_clusters`: CPython before 3.11.9 and 3.12.0
+    /// to 3.12.2 `argparse` reads `-m=b` as `-m -b`), checked again on the
+    /// node on the caller's own words ([`argparse_blocked_flag`]), and on
+    /// the run's secret config file flag
+    /// ([`secret_config_flag_override_argparse`]). Left out (`false`) by
+    /// an older hub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub argparse_clusters: bool,
     /// A proxied caller's bare variable (`$HOME`, `--in=$AWS_CONFIG_FILE`,
     /// `-d$HOME`) is a host path too, not only one before a separator
     /// (`runtime.block_bare_env_vars`: Himalaya shell-expands its path
@@ -7779,6 +7789,15 @@ fn earns_unless(word: &str, unless: &str) -> bool {
 /// own rule (`pill_plugin::runner::blocked_flag_in`), so the hub and the
 /// node refuse the same calls.
 pub fn blocked_flag<'a>(rules: &'a [BlockedFlagRule], fixed: &[String], manifest: &[String], caller: &[String]) -> Option<&'a BlockedFlagRule> {
+    first_rule_passed(rules, fixed, manifest, caller, passes_flag)
+}
+
+/// The first of `rules` one of `caller`'s flag words passes by `passes`,
+/// each rule held only where `fixed ++ manifest ++ caller` runs its
+/// subcommand: the one scan [`blocked_flag`], [`normalized_blocked_flag`]
+/// and [`argparse_blocked_flag`] share. Only the caller's flag words are
+/// read ([`is_flag_word`]; `--` hides none).
+fn first_rule_passed<'a>(rules: &'a [BlockedFlagRule], fixed: &[String], manifest: &[String], caller: &[String], passes: fn(&str, &str) -> bool) -> Option<&'a BlockedFlagRule> {
     if rules.is_empty() {
         return None;
     }
@@ -7793,8 +7812,50 @@ pub fn blocked_flag<'a>(rules: &'a [BlockedFlagRule], fixed: &[String], manifest
             // Empty is refused by the validator; were it here, it holds everywhere.
             Some(prefix) => matches(prefix, &words),
         };
-        scoped && flags.iter().any(|token| passes_flag(token, &rule.flag))
+        scoped && flags.iter().any(|token| passes(token, &rule.flag))
     })
+}
+
+/// Whether the caller's flag word `token` passes the one-letter short
+/// `flag` (`-b`) in its tail after `=`, as CPython before 3.11.9 and
+/// 3.12.0 to 3.12.2 `argparse` reads it (`runtime.argparse_clusters`).
+/// There, a single-dash word of a flag that takes no value goes on
+/// reading the text after `=` as more short flags: `-m=b` is `-m -b`, and
+/// `-m=ox` is `-m -o x`. Python 3.11.9 and 3.12.3 fixed it (an `=` ends the
+/// cluster), but a machine's default Python may be older.
+///
+/// Matched, case-sensitively, in a single-dash word's part after its first
+/// `=` (`-m=b`, `-m=ob`, `-s=xb`, `-m=b=1`); never in a double-dash word
+/// (`--mode=b`), and a word's part before `=` is [`passes_flag`]'s. Fails
+/// safe: the flag before `=` may take a value (`-p=build` is `-p build` on
+/// every Python), which is refused here too, so a caller passes such a
+/// value as its own word (`-p build`). Longer flags (`--output`, `-rc`)
+/// are never read here: `argparse` reads one letter at a time. A word with
+/// whitespace around it is read without it too, as every rule on a caller's
+/// words is ([`padded_flag`]): `" -m=b"` passes `-b`.
+pub fn passes_argparse_cluster_flag(token: &str, flag: &str) -> bool {
+    passes_argparse_cluster_flag_as_written(token, flag) || padded_flag(token).is_some_and(|text| passes_argparse_cluster_flag_as_written(text, flag))
+}
+
+/// [`passes_argparse_cluster_flag`], the word read as written alone.
+fn passes_argparse_cluster_flag_as_written(token: &str, flag: &str) -> bool {
+    let Some(letter) = short_letter(flag) else {
+        return false;
+    };
+    match token.strip_prefix('-') {
+        Some(body) if !body.starts_with('-') => body.split_once('=').is_some_and(|(_, tail)| tail.contains(letter)),
+        _ => false,
+    }
+}
+
+/// The first of `rules` a caller's single-dash word passes in its tail
+/// after `=` ([`passes_argparse_cluster_flag`]), scoped to a subcommand as
+/// [`blocked_flag`] scopes it: only the caller's flag words are refused
+/// (`--` hides none). For `runtime.argparse_clusters`, held by the plugin
+/// runner (`pill_plugin::runner::argparse_blocked_flag_in`), the hub and
+/// the node alike.
+pub fn argparse_blocked_flag<'a>(rules: &'a [BlockedFlagRule], fixed: &[String], manifest: &[String], caller: &[String]) -> Option<&'a BlockedFlagRule> {
+    first_rule_passed(rules, fixed, manifest, caller, passes_argparse_cluster_flag)
 }
 
 /// A flag word's name as a parser that folds names reads it: the part
@@ -7936,21 +7997,7 @@ fn passes_normalized_flag_as_written(token: &str, flag: &str) -> bool {
 /// by the plugin runner (`pill_plugin::runner::normalized_blocked_flag_in`
 /// reads its own entries by this rule), the hub and the node alike.
 pub fn normalized_blocked_flag<'a>(rules: &'a [BlockedFlagRule], fixed: &[String], manifest: &[String], caller: &[String]) -> Option<&'a BlockedFlagRule> {
-    if rules.is_empty() {
-        return None;
-    }
-    let flags: Vec<&str> = caller.iter().map(String::as_str).filter(|token| is_flag_word(token)).collect();
-    if flags.is_empty() {
-        return None;
-    }
-    let words = words(fixed, manifest, caller);
-    rules.iter().find(|rule| {
-        let scoped = match &rule.subcommand {
-            None => true,
-            Some(prefix) => matches(prefix, &words),
-        };
-        scoped && flags.iter().any(|token| passes_normalized_flag(token, &rule.flag))
-    })
+    first_rule_passed(rules, fixed, manifest, caller, passes_normalized_flag)
 }
 
 /// What a refused flag is said as.
@@ -7968,6 +8015,21 @@ pub fn blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String 
 pub fn allowed_above_reason(why: &str, held: CapabilityTier, allowed_at: CapabilityTier) -> String {
     let said = |tier: CapabilityTier| tier.as_str().replace('_', "-");
     format!("{why} at {}: the {} level allows it", said(held), said(allowed_at))
+}
+
+/// What a flag refused after `=` in a single-dash word
+/// ([`argparse_blocked_flag`], [`secret_config_flag_override_argparse`])
+/// is said as: [`blocked_flag_reason`], then how to pass a value the fail
+/// safe refused (`-p=build` holds `b`). Never the caller's word.
+pub fn argparse_blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String {
+    argparse_tail_reason(&blocked_flag_reason(rule, integration))
+}
+
+/// A flag's refusal (`why`), with what [`argparse_blocked_flag_reason`]
+/// adds: apart, so the hub can say first which level allows the flag
+/// ([`allowed_above_reason`]).
+pub fn argparse_tail_reason(why: &str) -> String {
+    format!("{why}; older Python `argparse` reads letters after `=` in a single-dash word as more flags (`-m=x` is `-m -x`): pass a short flag's value as its own word (`-c value`) or as `--long=value`")
 }
 
 // ------------------------------------------------- secret config files
@@ -8089,6 +8151,17 @@ pub fn secret_config_flag_override_normalized(spec: &SecretConfigFileSpec, fixed
     let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
     let rules = [BlockedFlagRule { subcommand: None, flag }];
     normalized_blocked_flag(&rules, fixed, manifest, caller).cloned()
+}
+
+/// [`secret_config_flag_override`] in a single-dash word's tail after
+/// `=`, where a run reads its clusters as older `argparse` does
+/// (`runtime.argparse_clusters`): `Some` when a caller's word passes a
+/// one-letter config file flag by [`passes_argparse_cluster_flag`]
+/// (`-v=c` for `-c`).
+pub fn secret_config_flag_override_argparse(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
+    let rules = [BlockedFlagRule { subcommand: None, flag }];
+    argparse_blocked_flag(&rules, fixed, manifest, caller).cloned()
 }
 
 /// `value` as a double-quoted YAML scalar's inside: `\` and `"` escaped,
@@ -13540,6 +13613,71 @@ mod tests {
         let wire = serde_json::to_value(&on).unwrap();
         assert_eq!(wire["normalize_blocked_flags"], true);
         assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), on);
+    }
+
+    #[test]
+    fn argparse_clusters_travels_only_when_set_and_an_older_hub_reads_as_off() {
+        let plain = IntegrationRunSpec { integration_id: "citeurl".into(), profile: "work".into(), program: "citeurl".into(), ..IntegrationRunSpec::default() };
+        assert!(serde_json::to_value(&plain).unwrap().get("argparse_clusters").is_none(), "off is never sent");
+        let older: IntegrationRunSpec = serde_json::from_value(json!({ "integration_id": "citeurl", "profile": "work", "program": "citeurl" })).unwrap();
+        assert!(!older.argparse_clusters);
+        let on = IntegrationRunSpec { argparse_clusters: true, ..plain };
+        let wire = serde_json::to_value(&on).unwrap();
+        assert_eq!(wire["argparse_clusters"], true);
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), on);
+    }
+
+    /// `itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`: CPython before 3.11.9 and
+    /// 3.12.0-3.12.2 `argparse` reads `-m=b` as `-m -b`, so with
+    /// `argparse_clusters` a one-letter rule is matched after `=` in a
+    /// single-dash word, scoped as the exact rule is, only the caller's
+    /// words read; the exact rule is left as it was, and a secret config
+    /// file's one-letter flag is held alike.
+    #[test]
+    fn argparse_clusters_read_a_short_flag_after_an_equals_sign() {
+        let rules = vec![BlockedFlagRule { subcommand: None, flag: "-b".into() }, BlockedFlagRule { subcommand: Some(v(&["process"])), flag: "-o".into() }, BlockedFlagRule { subcommand: None, flag: "--browse".into() }];
+        for (argv, flag) in [
+            (v(&["process", "-m=b"]), "-b"),
+            (v(&["lookup", "-s=xb"]), "-b"),
+            (v(&["lookup", "-m=b=1"]), "-b"),
+            (v(&["lookup", "--", "-s=b"]), "-b"),
+            (v(&["process", "-m=ox"]), "-o"),
+            (v(&["-m=o", "process"]), "-o"),
+        ] {
+            assert_eq!(argparse_blocked_flag(&rules, &[], &[], &argv).map(|r| r.flag.as_str()), Some(flag), "{argv:?}");
+            assert_eq!(blocked_flag(&rules, &[], &[], &argv), None, "{argv:?}: the exact rule reads before `=` alone");
+        }
+        assert_eq!(argparse_blocked_flag(&rules, &[], &[], &v(&["lookup", "-m=ox"])), None, "`-o` is `process`'s alone");
+        assert_eq!(argparse_blocked_flag(&rules, &[], &[], &v(&["lookup", "-m=B"])), None, "case-sensitive");
+        assert_eq!(argparse_blocked_flag(&rules, &[], &[], &v(&["lookup", "--mode=b"])), None, "a double-dash word");
+        assert_eq!(argparse_blocked_flag(&rules, &[], &[], &v(&["lookup", "-mb"])), None, "before `=` is the exact rule's");
+        assert!(blocked_flag(&rules, &[], &[], &v(&["lookup", "-mb"])).is_some());
+        assert_eq!(argparse_blocked_flag(&rules, &[], &[], &v(&["lookup", "./-m=b"])), None, "a path");
+        assert!(!passes_argparse_cluster_flag("-m=browse", "--browse"), "a long rule is never read after `=`");
+        // The manifest's own words are never the caller's; they scope a rule.
+        assert_eq!(argparse_blocked_flag(&rules, &v(&["-m=b"]), &v(&["-s=b"]), &v(&["lookup"])), None);
+        assert_eq!(argparse_blocked_flag(&rules, &[], &v(&["process"]), &v(&["-m=o"])).map(|r| r.flag.as_str()), Some("-o"));
+        // A secret config file's one-letter flag, after `=`.
+        let spec = SecretConfigFileSpec { flag: "-c".into(), ..SecretConfigFileSpec::default() };
+        assert_eq!(secret_config_flag_override_argparse(&spec, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).map(|r| r.flag), Some("-c".to_owned()));
+        assert!(secret_config_flag_override(&spec, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).is_none(), "the exact rule reads before `=` alone");
+        assert!(secret_config_flag_override_argparse(&spec, &[], &[], &v(&["get", "--v=c"])).is_none());
+    }
+
+    /// Step 3 P2-2 (`itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`): a refusal after `=`
+    /// keeps the exact rule's words and says how to pass a value instead,
+    /// never echoing the caller's word; the exact rule's refusal is as it
+    /// was.
+    #[test]
+    fn an_argparse_cluster_refusal_says_how_to_pass_a_value() {
+        let rule = BlockedFlagRule { subcommand: None, flag: "-b".into() };
+        let said = argparse_blocked_flag_reason(&rule, "CiteURL");
+        assert!(said.starts_with("the flag `-b` is blocked for CiteURL; "), "{said}");
+        assert!(said.contains("own word (`-c value`)") && said.contains("`--long=value`"), "{said}");
+        assert!(!said.contains("-m=build"), "{said}");
+        let scoped = BlockedFlagRule { subcommand: Some(v(&["process"])), flag: "-o".into() };
+        assert!(argparse_blocked_flag_reason(&scoped, "this integration").starts_with(&format!("{};", blocked_flag_reason(&scoped, "this integration"))));
+        assert!(!blocked_flag_reason(&rule, "CiteURL").contains("own word"), "the exact rule's refusal is unchanged");
     }
 
     fn flag_rules(flags: &[&str]) -> Vec<BlockedFlagRule> {

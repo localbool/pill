@@ -79,6 +79,8 @@ Blocked for read-only callers (they only read the provider's own APIs and write 
 - `--scan-secrets-validate`: tries secrets found in resources against provider APIs, which shows up in the audited account's logs.
 - `--mutelist-file` / `-w` (every provider; also `--m` and the other prefixes argparse resolves to it): for AWS, a mutelist given as a Lambda ARN is fetched by invoking that function (`lambda.invoke` in `prowler/providers/aws/lib/mutelist/mutelist.py`), with the scan's credentials or the role it assumes. Loading any mutelist, a local YAML file included, needs `standard`.
 
+Older Python (`runtime.argparse_clusters`): on CPython before 3.11.9 and 3.12.0 to 3.12.2, `argparse` reads the text after `=` in a single-dash word of a flag that takes no value as more flags (such a flag followed by `=x folder` goes on to `-x folder`; 3.11.9 and 3.12.3 fixed it). The manifest sets `runtime.argparse_clusters`, so a single-dash word holding a blocked letter (`-x`, and at Read-only `-S`, `-B`, `-D`, `-N`, `-w`) after `=` is refused too, whatever Python the machine runs; a value given that way (`-p=Default` holds `D`) is passed as its own word instead (`-p Default`).
+
 Admin only:
 
 - `--fixer` (AWS): changes cloud resources to remediate findings.

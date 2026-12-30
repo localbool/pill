@@ -124,6 +124,7 @@
         ]
       ]
     },
+    "argparse_clusters": true,
     "os_support": [
       "macos",
       "linux",

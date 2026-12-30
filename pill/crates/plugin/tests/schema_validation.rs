@@ -1258,7 +1258,7 @@ fn remote_mcps_run_no_program() {
     let cases = Cases { validator: Validator::new(&schema) };
     cases.refused("a program called by the hub itself", template(), |m| m["runtime"]["execution_locality"] = json!("hub_direct"), "/runtime/execution_locality", "not");
     cases.refused("a remote MCP run on a node", remote(), |m| m["runtime"]["execution_locality"] = json!("any_node"), "/runtime/execution_locality", "const");
-    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
+    for (field, value) in [("command", json!("npx")), ("args", json!(["-y"])), ("blocked_subcommands", json!([["x"]])), ("requires_socket_gate", json!(false)), ("block_dotted_flags", json!(false)), ("block_dotted_flags", json!(true)), ("normalize_blocked_flags", json!(false)), ("normalize_blocked_flags", json!(true)), ("argparse_clusters", json!(false)), ("argparse_clusters", json!(true)), ("block_bare_env_vars", json!(false)), ("block_bare_env_vars", json!(true)), ("block_coder_paths", json!(false)), ("block_coder_paths", json!(true))] {
         cases.refused(&format!("a remote MCP with {field}"), remote(), |m| m["runtime"][field] = value.clone(), &format!("/runtime/{field}"), "false");
     }
     // Fixed headers: a hosted server's alone, plain names no one else sets,
@@ -1435,6 +1435,20 @@ fn flag_spellings_are_normalized_by_a_boolean() {
     }
     for value in [json!("true"), json!(1), json!([true])] {
         cases.refused(&format!("normalize_blocked_flags {value}"), template(), |m| m["runtime"]["normalize_blocked_flags"] = value.clone(), "/runtime/normalize_blocked_flags", "type");
+    }
+}
+
+/// `runtime.argparse_clusters` (`itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`): a
+/// boolean for a local program, never a remote MCP's (above).
+#[test]
+fn older_argparse_clusters_are_read_by_a_boolean() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for on in [true, false] {
+        cases.valid(&format!("argparse_clusters {on}"), template(), |m| m["runtime"]["argparse_clusters"] = json!(on));
+    }
+    for value in [json!("true"), json!(1), json!([true])] {
+        cases.refused(&format!("argparse_clusters {value}"), template(), |m| m["runtime"]["argparse_clusters"] = value.clone(), "/runtime/argparse_clusters", "type");
     }
 }
 

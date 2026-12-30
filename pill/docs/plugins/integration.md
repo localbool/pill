@@ -408,6 +408,12 @@ keeps the defaults.
   `--allowNet:x` is refused too. Held by the plugin runner, the hub and
   the hosting node alike, on every run. See
   [flag spellings](#security-and-packaging-rules).
+- `argparse_clusters: true` (`false` when left out) also matches a call's
+  single-dash words against the one-letter `blocked_flags` entries after
+  `=`, as older Python `argparse` reads them (`-m=b` is `-m -b` on
+  CPython before 3.11.9 and 3.12.0 to 3.12.2). Held by the plugin
+  runner, the hub and the hosting node alike, on every run. See
+  [older argparse clusters](#security-and-packaging-rules).
 - `block_bare_env_vars: true` (`false` when left out) refuses a bare
   variable in a call from another machine or a sandbox (`$HOME`,
   `--in=$AWS_CONFIG_FILE`, `-d$HOME`, `$HOME.bak`), not only one before a
@@ -570,7 +576,7 @@ keeps the defaults.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
-  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
+  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `argparse_clusters`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
   `output_redaction`, `allow_read_only_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
@@ -1749,6 +1755,28 @@ sheet.
   config file is given with included. `args`, the profile's flag and the
   host's setup steps are never refused, and a trigger's `command_args`
   may pass no blocked flag by another spelling.
+- **Older argparse clusters.** A one-letter `blocked_flags` entry is
+  found in a single-dash word's part before `=` alone (`-s=L` is a flag
+  and its value, as most CLIs read it). CPython before 3.11.9 and
+  3.12.0 to 3.12.2 `argparse` read further: after a flag that takes no
+  value, the text after `=` is more short flags, so `-m=b` is `-m -b` and
+  `-m=ox` is `-m -o x` (3.11.9 and 3.12.3 fixed it; 3.13 and later are
+  unaffected). A machine's default Python may be older, and a `uv` or
+  `pipx` install runs on it, so a Python `argparse` CLI with a blocked
+  one-letter flag sets `"argparse_clusters": true`: each single-dash word
+  (never `--x=y`) is also matched after its first `=`, case-sensitively,
+  under the entry's own subcommand and level (`-m=b`, `-s=xb`, `-m=b=1`
+  for `-b`; never `-m=B`), and the refusal names the entry, never the
+  word. Longer entries are not read there: `argparse` reads one letter at
+  a time. It fails safe: a short flag's value given after `=` that holds
+  a blocked letter (`-p=build` with `-b` blocked) is refused too, so a
+  caller passes the value as its own word (`-p build`). Held end to end,
+  as flag spellings are: by the plugin runner, the hub and the hosting
+  node, proxied runs and a secret config file's one-letter flag included;
+  a trigger's `command_args` pass no blocked flag this way either. A
+  Click CLI refuses `-m=b` itself (`-=` is no option), unless a command
+  sets `ignore_unknown_options`, which skips the `=` and reads `-b`: set
+  it there too.
 - **Dotted flags.** A CLI whose parser nests dotted names (`yargs`, with
   dot-notation on by default; `minimist`, `cac`, `meow`) reads
   `--sandbox.x=1`, `--sandbox.developer` or `--no-analytics.x` as a
