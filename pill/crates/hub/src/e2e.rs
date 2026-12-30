@@ -23,9 +23,12 @@
 //! one that has had its [`crate::knocks::GRACE`] gives its own to the newcomer
 //! and loses its socket, however far it got; while none has, the newcomer is
 //! turned away before the upgrade (503). A stream is as soon put out when its
-//! place among all the screens not signed in is given away. One refused is
-//! waited for a moment as it leaves, so it hears why, with at most
-//! [`crate::relay::LEAVING_LIMIT`] others. A hub demoted by a move takes none.
+//! place among all the screens not signed in is given away. One the feed knows
+//! (a device by its hello, a pairing screen by its link) or serves as a secret
+//! form, of which it takes few at once, holds no slot from then on, welcomed or
+//! not, and is never put out. One refused is waited for a moment as it leaves,
+//! so it hears why, with at most [`crate::relay::LEAVING_LIMIT`] others. A hub
+//! demoted by a move takes none.
 
 use std::net::IpAddr;
 use std::sync::{Arc, Weak};
@@ -50,10 +53,11 @@ fn room(limit: usize) -> Room {
     Room { each: limit.div_ceil(4), elsewhere: limit, here: limit }
 }
 
-/// What the feed lets go of once it knows a stream's screen: its place among
-/// all those not signed in. Its slot here is kept until the feed welcomes it,
-/// but no longer given to another. The feed asks before it welcomes, so a slot
-/// already gone is a stream that ended, or was put out: it is not let in.
+/// What the feed lets go of once it knows a stream's screen: its slot here,
+/// and its place among all those not signed in. Not only as it is welcomed: a
+/// pairing screen and a secret form never are, and may wait minutes for a
+/// person. The feed asks before it welcomes, so a slot already gone is a stream
+/// that ended, or was put out: it is not let in.
 struct Proving {
     place: Place,
     slot: Weak<Place>,
@@ -61,7 +65,7 @@ struct Proving {
 
 impl pill_sync::Held for Proving {
     fn let_in(self: Box<Self>) -> bool {
-        self.slot.upgrade().is_some_and(|slot| slot.stays()) && self.place.let_in()
+        self.slot.upgrade().is_some_and(|slot| slot.release()) && self.place.let_in()
     }
 }
 
@@ -141,6 +145,8 @@ mod tests {
     /// Long enough for anything that is due at once, and well short of what a
     /// stream has to prove itself or a close to be taken.
     const SOON: Duration = Duration::from_secs(2);
+    /// Past the grace of whatever came before it, by more than a timer is off.
+    const PAST_GRACE: Duration = GRACE.saturating_add(Duration::from_millis(50));
     const UPGRADE: &[u8] = b"GET /e2e HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
 
     type Served = (DirectLine, Box<dyn pill_sync::Held>);
@@ -235,21 +241,86 @@ mod tests {
         hub.screen(Ipv4Addr::LOCALHOST.into()).await.expect("and so has this machine");
     }
 
+    /// One in each room, as a stream has them: what the feed holds, the slot as
+    /// the bridge owns it, and how long each may be kept.
+    fn proving(slots: &Knocks, screens: &Knocks) -> (Box<Proving>, Arc<Place>, [Turn; 2]) {
+        let ((slot, slot_turn), (place, turn)) = (slots.enter(from(1)).unwrap(), screens.enter(from(1)).unwrap());
+        let slot = Arc::new(slot);
+        (Box::new(Proving { place, slot: Arc::downgrade(&slot) }), slot, [slot_turn, turn])
+    }
+
+    fn one_each() -> [Knocks; 2] {
+        [(); 2].map(|()| Knocks::new("tests", Room { each: 1, elsewhere: 1, here: 1 }))
+    }
+
+    /// Put out of either room, or both, with its bridge still there: the feed
+    /// is told no.
+    #[tokio::test]
+    async fn one_put_out_of_either_room_is_not_let_in() {
+        let cases = [(true, false), (false, true), (true, true), (false, false)].map(|out| {
+            let [slots, screens] = one_each();
+            let held = proving(&slots, &screens);
+            (out, slots, screens, held)
+        });
+        tokio::time::sleep(PAST_GRACE).await;
+        for ((slot_out, place_out), slots, screens, (held, slot, _turns)) in cases {
+            let _slot_taken = slot_out.then(|| slots.enter(from(2)).expect("the slot is given away"));
+            let _place_taken = place_out.then(|| screens.enter(from(2)).expect("the place is given away"));
+            assert_eq!(pill_sync::Held::let_in(held), !slot_out && !place_out, "slot given away: {slot_out}, place: {place_out}");
+            drop(slot);
+        }
+    }
+
+    /// Let in, it holds neither from that moment, whoever still owns the slot,
+    /// and is put out of neither.
+    #[tokio::test]
+    async fn one_let_in_holds_nothing_and_is_never_put_out() {
+        let [slots, screens] = one_each();
+        let (held, slot, turns) = proving(&slots, &screens);
+        assert!(slots.enter(from(1)).is_none() && screens.enter(from(1)).is_none(), "it holds both, in its grace");
+        assert!(pill_sync::Held::let_in(held));
+        let _next = (slots.enter(from(1)).expect("its slot is free"), screens.enter(from(1)).expect("and its place"));
+        for mut turn in turns {
+            assert!(tokio::time::timeout(Duration::from_millis(20), turn.is_over()).await.is_err());
+        }
+        drop(slot);
+        assert!(slots.enter(from(1)).is_none(), "the bridge's end lets go of nobody else's");
+    }
+
+    /// A pairing screen and a secret form are never welcomed, and may wait
+    /// minutes for a person: let in, they keep no other screen out, their own
+    /// address's neither.
+    #[tokio::test]
+    async fn one_let_in_and_never_welcomed_gives_its_slot_back_at_once() {
+        let mut hub = Taking::new(4, SCREENS).await;
+        let (mut waiting, (mut line, held)) = hub.said(from(1)).await;
+        assert_eq!(hub.silent(from(1)).await.1, "503", "its address has the one slot");
+        assert!(held.let_in());
+        let (_next, status) = hub.silent(from(1)).await;
+        assert_eq!(status, "101", "free at once, well within any grace");
+        line.send(&b"waiting"[..]).await.unwrap();
+        assert_eq!(tokio::time::timeout(SOON, waiting.recv()).await.unwrap().unwrap().as_deref(), Some(&b"waiting"[..]), "its stream goes on");
+        waiting.send(b"a secret").await.unwrap();
+        assert_eq!(tokio::time::timeout(SOON, line.recv()).await.unwrap().as_deref(), Some(&b"a secret"[..]), "both ways");
+    }
+
     /// Every slot taken, from as many addresses as it takes: past their grace
     /// they give way to a newcomer, at whatever stage they went quiet, and lose
-    /// their sockets at once. One the feed knows stays, and is still counted.
+    /// their sockets at once. One the feed knows is not among them.
     #[tokio::test]
     async fn with_no_slot_free_the_stale_give_way_at_every_stage_but_never_one_known() {
         let mut hub = Taking::new(4, SCREENS).await;
         let (mut known, (mut known_line, held)) = hub.said(from(1)).await;
         assert!(held.let_in());
-        let (mut upgraded, status) = hub.silent(from(2)).await;
+        let (mut upgraded, status) = hub.silent(from(1)).await;
         assert_eq!(status, "101");
-        let mut shaken = hub.screen(from(3)).await.unwrap();
-        let (mut said, (mut line, held)) = hub.said(from(4)).await;
+        let mut shaken = hub.screen(from(2)).await.unwrap();
+        let (mut said, (mut line, held)) = hub.said(from(3)).await;
+        let (mut last, status) = hub.silent(from(4)).await;
+        assert_eq!(status, "101");
         assert_eq!(hub.silent(from(5)).await.1, "503", "each has its grace");
 
-        tokio::time::sleep(GRACE).await;
+        tokio::time::sleep(PAST_GRACE).await;
         let first = hub.screen(from(5)).await.expect("the oldest gives way");
         assert!(is_cut(&mut upgraded).await, "one that never said hello");
         let second = hub.screen(from(6)).await.expect("and the next");
@@ -259,10 +330,12 @@ mod tests {
         assert!(tokio::time::timeout(SOON, line.recv()).await.expect("the feed's line ends too").is_none());
         assert!(!held.let_in(), "put out, it is not let in");
 
-        assert_eq!(hub.silent(from(8)).await.1, "503", "the one known is still counted");
+        let fourth = hub.screen(from(8)).await.expect("and the last");
+        assert!(is_cut(&mut last).await);
+        assert_eq!(hub.silent(from(9)).await.1, "503", "every one left has its grace, and the one known is not put out for it");
         known_line.send(&b"well"[..]).await.unwrap();
         assert_eq!(tokio::time::timeout(SOON, known.recv()).await.unwrap().unwrap().as_deref(), Some(&b"well"[..]), "and goes on");
-        drop((first, second, third));
+        drop((first, second, third, fourth));
     }
 
     /// A stream whose place among the screens not signed in is given to another
@@ -273,7 +346,7 @@ mod tests {
         let (mut upgraded, _) = hub.silent(from(1)).await;
         let mut shaken = hub.screen(from(1)).await.unwrap();
         let (mut said, (_line, held)) = hub.said(from(1)).await;
-        tokio::time::sleep(GRACE).await;
+        tokio::time::sleep(PAST_GRACE).await;
         let _taken: Vec<_> = (0..3).map(|_| hub.screens.enter(from(2)).expect("the oldest gives way")).collect();
         assert!(is_cut(&mut upgraded).await, "one that never said hello");
         assert!(is_over(&mut shaken).await, "one that never sent its first frame");

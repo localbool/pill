@@ -56,9 +56,8 @@ const SAID_EVERY: Duration = Duration::from_secs(60);
 struct Held {
     who: IpAddr,
     since: Instant,
-    /// Told when its place is given away; none once it stays
-    /// ([`Place::stays`]).
-    out: Option<oneshot::Sender<()>>,
+    /// Told when its place is given away.
+    out: oneshot::Sender<()>,
 }
 
 #[derive(Default)]
@@ -117,21 +116,14 @@ impl Place {
     /// is never put out, so what is done after it is never cut half way.
     #[must_use]
     pub fn let_in(self) -> bool {
-        locked(&self.inside).take(self.id).is_some()
+        self.release()
     }
 
-    /// The connection is known, and is counted all the same until this is
-    /// dropped: it is never put out from now on. False as [`Place::let_in`]
-    /// says it.
+    /// As [`Place::let_in`], for a place something else still owns: let go of
+    /// now, and nothing is left to let go of as it is dropped.
     #[must_use]
-    pub fn stays(&self) -> bool {
-        match locked(&self.inside).held.get_mut(&self.id) {
-            Some(held) => {
-                held.out = None;
-                true
-            }
-            None => false,
-        }
+    pub fn release(&self) -> bool {
+        locked(&self.inside).take(self.id).is_some()
     }
 }
 
@@ -200,14 +192,14 @@ impl Knocks {
             // that has the most places. An address all of whose places are
             // young is passed over, so one that dials again and again shields
             // nobody's stale ones.
-            let mut stale = inside.held.iter().filter(|(_, held)| held.out.is_some() && now.saturating_duration_since(held.since) >= GRACE);
+            let mut stale = inside.held.iter().filter(|(_, held)| now.saturating_duration_since(held.since) >= GRACE);
             let oldest = match own {
                 true => stale.find(|(_, held)| held.who == who),
                 false => stale.filter(|(_, held)| !held.who.is_loopback()).min_by_key(|(_, held)| std::cmp::Reverse(inside.by.get(&held.who).copied().unwrap_or(0))),
             };
             let oldest = *oldest?.0;
-            if let Some(out) = inside.take(oldest).and_then(|held| held.out) {
-                let _ = out.send(());
+            if let Some(held) = inside.take(oldest) {
+                let _ = held.out.send(());
             }
         }
         if who.is_loopback() {
@@ -219,7 +211,7 @@ impl Knocks {
         let id = inside.next;
         inside.next += 1;
         let (out, over) = oneshot::channel();
-        inside.held.insert(id, Held { who, since: now, out: Some(out) });
+        inside.held.insert(id, Held { who, since: now, out });
         Some((Place { id, inside: self.inside.clone() }, Turn(Some(over))))
     }
 
@@ -297,16 +289,6 @@ mod tests {
         assert!(!over(second_turn).await);
         assert!(over(third_turn).await);
         drop(third);
-
-        // One that stays is as safe, and is counted until it is let go of.
-        let (stays, stays_turn) = knocks.enter_at(ip("192.0.2.30"), start).unwrap();
-        let (gives, gives_turn) = knocks.enter_at(ip("192.0.2.30"), after(1)).unwrap();
-        assert!(stays.stays());
-        let (young, _young_turn) = knocks.enter_at(ip("192.0.2.30"), after(4)).expect("the one that did not say so gives way");
-        assert!(over(gives_turn).await && !gives.stays(), "put out, it cannot stay");
-        assert!(knocks.enter_at(ip("192.0.2.30"), after(5)).is_none(), "still counted");
-        assert!(!over(stays_turn).await);
-        drop((stays, gives, young));
 
         // Elsewhere full: the address with the most gives one up, never one
         // that has a single place.

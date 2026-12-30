@@ -1745,8 +1745,9 @@ impl Hub {
 
         // The pill.link relay's end, made before the feed so `/pill.json`
         // follows whether the owner keeps it on; it runs below. A screen
-        // proving itself has as long, and as few slots, straight to the hub
-        // (`/e2e`) as through the relay.
+        // proving itself has as long straight to the hub (`/e2e`) as through
+        // the relay, and there are as many slots there for those from
+        // elsewhere, and as many again for those from this machine.
         let unauth = config.relay_unauth_ms.map(Duration::from_millis).unwrap_or(relay::UNAUTH_TUNNEL_TIMEOUT).max(Duration::from_millis(1));
         let unauth_limit = relay::unauth_limit(config.relay_unauth_limit);
         let relaying = relay::Relay::new(places.relay_identity(), unauth, unauth_limit);

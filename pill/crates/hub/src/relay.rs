@@ -121,7 +121,9 @@ const REFUSED_LEAVES: Duration = Duration::from_secs(2);
 /// ([`Bridging::leaving`]), each holding its place until its socket is
 /// dropped. Past them one is told only if its socket takes the close at once,
 /// and dropped either way. So strangers have no more sockets open than there
-/// are slots ([`UNAUTH_TUNNEL_LIMIT`]) and these places, but for those being
+/// are slots straight to the hub ([`UNAUTH_TUNNEL_LIMIT`] from elsewhere and as
+/// many from this machine, [`crate::e2e`]), secret forms served at once
+/// ([`pill_sync::SECRET_INTAKE_LINES`]) and these places, but for those being
 /// dropped just then.
 pub(crate) const LEAVING_LIMIT: usize = 16;
 /// The most that is read and dropped of what a screen says once the feed has
@@ -788,7 +790,9 @@ pub(crate) struct Bridging {
     pub deadline: tokio::time::Instant,
     pub limits: Limits,
     /// A slot for a screen proving itself: given back, by dropping it, once
-    /// the feed welcomes it (or the bridge ends).
+    /// the feed welcomes it (or the bridge ends). Straight to the hub the feed
+    /// has let go of it by then, as it let the screen in ([`crate::e2e`]), and
+    /// dropping it does nothing more.
     pub slot: Option<Box<dyn Send>>,
     /// Ends once the screen's time is up before that: what it held was given
     /// to another, and its socket goes at once. Never, for one that is known.
@@ -892,7 +896,9 @@ where
 ///
 /// A screen never welcomed has no socket left once this ends, however it
 /// ends: its slot, or its place as it leaves, counts the socket until then,
-/// and with neither it is dropped at once.
+/// and with neither it is dropped at once. One the feed let in without a
+/// welcome (a pairing screen, a secret form) is the feed's to count while its
+/// line lasts, and as any other never welcomed from when that ends.
 pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
     let Bridging { deadline, limits, mut slot, mut over, counts, leaving } = bridging;
     let (mut to_screen, mut from_screen) = stream.split();
