@@ -198,8 +198,11 @@ export function SecretForm(props: SecretFormProps): JSX.Element {
   const send = async () => {
     const s = state();
     if (s.at !== "form" || busy()) return;
-    setErr("");
     const built = buildPayload(kindNow(), fields?.read() ?? {}, customFields());
+    // A custom secret whose fields are all optional has none missing to name, and blank it is still nothing to send: the
+    // press goes to its first field, and what was said of the last one stays.
+    if (built.ok && !filled()) return fields?.focus();
+    setErr("");
     if (!built.ok) {
       fields?.show(built.problems);
       return;
