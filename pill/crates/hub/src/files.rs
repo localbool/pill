@@ -6636,6 +6636,12 @@ pub(crate) struct AgentPieces {
 }
 
 impl AgentPieces {
+    /// Where it is read: the machine (or cloud sandbox's link), and its path
+    /// there as every piece is asked of it.
+    pub(crate) fn at(&self) -> (&NodeId, &str) {
+        (&self.node, &self.path)
+    }
+
     /// One piece, and the file's size as its machine said it.
     async fn read(&self, offset: u64, length: u64) -> Result<(Vec<u8>, u64), String> {
         let allowed = {

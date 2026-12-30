@@ -29,6 +29,12 @@
 //!   where it names one ([`SaveError::Mismatch`]), the stage dropped on any failure
 //!   ([`pill_proto::wire::FileAbortStages`]). A file held whole is held by
 //!   at most [`WHOLE_SAVES_MOST`] saves at once ([`WholeSaves`]).
+//!
+//! `files_send_to_node` ([`crate::file_write::SEND_TOOL`]) reads what it
+//! sends through the same sources, held to the same walls
+//! ([`kept_attachment`], [`wiki_picture`], [`Source`]), and stages it with
+//! the same [`stage`]; only where it lands, a machine the thread names, is
+//! its own.
 
 use pill_proto::node_files::{FileCommitOutcome, STAGE_CHUNK_MOST};
 use pill_proto::wire::{write_path_refused, FilePiece, ToolSpec, WriteAuthority};
@@ -341,6 +347,10 @@ pub(crate) enum Source<'a> {
     /// A file on a machine, or among the hub's kept files, read a piece at
     /// a time as `files.read_from_node` reads it.
     Node(Box<NodeSource<'a>>),
+    /// A file where the thread runs (its cloud sandbox, or its own machine),
+    /// read a piece at a time, its walls held again for every piece
+    /// ([`crate::files::Files::agent_pieces`]): `size` bytes of it.
+    Own { pieces: Box<crate::files::AgentPieces>, size: u64, read: u64 },
 }
 
 /// A file read a piece at a time through
@@ -370,6 +380,23 @@ pub(crate) struct NodeSource<'a> {
 impl<'a> NodeSource<'a> {
     pub(crate) fn new(way: &'a WayIn, files: &'a Files, thread: &ThreadId, node: Option<String>, place: Option<PlaceId>, path: String) -> NodeSource<'a> {
         NodeSource { way, files, actor: Actor::Thread { thread: thread.clone() }, node, place, path, offset: 0, size: None, done: false, held: Vec::new(), granted: None, answered: None }
+    }
+
+    /// With the member's yes to this very file, given to an earlier look at
+    /// it in the same call ([`NodeSource::grant`]): he is asked once.
+    pub(crate) fn granted(mut self, grant: Option<crate::files::HostGrant>) -> NodeSource<'a> {
+        self.granted = grant;
+        self
+    }
+
+    /// Let go of, but for the member's yes to its file, if he was asked.
+    pub(crate) fn grant(self) -> Option<crate::files::HostGrant> {
+        self.granted
+    }
+
+    /// Its size, once its first piece is read ([`NodeSource::first`]).
+    pub(crate) fn size(&self) -> Option<u64> {
+        self.size
     }
 
     /// Its first piece, read before anything is staged: the machine that
@@ -471,8 +498,8 @@ impl WholeSaves {
     }
 }
 
-fn too_large(size: u64) -> String {
-    format!("that file is {} bytes: at most {} MiB is saved into a folder", size, SAVE_FILE_MOST >> 20)
+pub(crate) fn too_large(size: u64) -> String {
+    format!("that file is {} bytes: at most {} MiB is saved at once", size, SAVE_FILE_MOST >> 20)
 }
 
 impl Source<'_> {
@@ -545,6 +572,21 @@ impl Source<'_> {
                 let take = node.held.len().min(chunk);
                 let rest = node.held.split_off(take);
                 Ok(Some(std::mem::replace(&mut node.held, rest)))
+            }
+            Source::Own { pieces, size, read } => {
+                use crate::file_stream::PieceReader;
+                if *read >= *size {
+                    return Ok(None);
+                }
+                let want = (*size - *read).min(STAGE_CHUNK_MOST);
+                let got = pieces.piece(*read, want).await?;
+                // Its size is the first look's, or the piece was refused
+                // ([`crate::files::FILE_CHANGED`]).
+                if got.is_empty() || got.len() as u64 > want {
+                    return Err("the machine answered another piece of the file: nothing was saved".into());
+                }
+                *read += got.len() as u64;
+                Ok(Some(got))
             }
         }
     }
@@ -659,7 +701,7 @@ async fn staged_and_committed(way: &WayIn, files: &Files, thread: &ThreadId, des
 /// for: a node takes each order on its own), the last naming the whole
 /// file's SHA-256; `token` the stage's once the first is in. How many bytes,
 /// and their hash.
-async fn stage(writes: &Writes<'_>, lease: &WriteLease, source: &mut Source<'_>, token: &mut Option<String>) -> Result<(u64, String), String> {
+pub(crate) async fn stage(writes: &Writes<'_>, lease: &WriteLease, source: &mut Source<'_>, token: &mut Option<String>) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
     let mut offset = 0u64;
     let mut current = source.next().await?.unwrap_or_default();
@@ -683,21 +725,21 @@ async fn stage(writes: &Writes<'_>, lease: &WriteLease, source: &mut Source<'_>,
 
 // ----------------------------------------------------------------- tools
 
-/// `attachment_save`: a file the hub keeps, only one the thread may send
-/// (as `attachment.file` holds it, refused in the same words as one not
-/// kept), never one kept on another machine.
-async fn attachment_save(way: &WayIn, thread: &ThreadId, asked: AttachmentSaveArgs) -> Result<Value, String> {
+/// A file the hub keeps that `thread` may save or send: only one it may
+/// send (as `attachment.file` holds it, refused in the same words as one not
+/// kept), never one kept on another machine nor over [`SAVE_FILE_MOST`].
+/// Where the hub keeps its uploads, and the file's own record there.
+pub(crate) async fn kept_attachment(way: &WayIn, thread: &ThreadId, attachment: &AttachmentId) -> Result<(std::path::PathBuf, pill_proto::AttachmentMeta), String> {
     const NOT_KEPT: &str = "no file is kept under that id";
     let actor = Actor::Thread { thread: thread.clone() };
     crate::reads::held_from_thread(&way.record, &actor, "attachment.save", crate::reads::Held::Sealed).await?;
-    let files = way.files.get().ok_or("this hub saves no files yet")?;
     let stores = way.stores.get().ok_or(NOT_KEPT)?;
     let uploads = stores.uploads.clone();
     let with = crate::registry::ReadWith { now: way.clock.now(), transcripts: None, past: None, places: None, way: Some(way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
     // Read by the thread itself: held as `attachment.file` holds it
     // (`by_thread`), never one carried into a project it does not see.
-    crate::visual_render::shown_in(&with, &uploads, &asked.attachment, Some(thread), true, NOT_KEPT).await?;
-    let (dir, id) = (uploads.clone(), asked.attachment.clone());
+    crate::visual_render::shown_in(&with, &uploads, attachment, Some(thread), true, NOT_KEPT).await?;
+    let (dir, id) = (uploads.clone(), attachment.clone());
     let meta = tokio::task::spawn_blocking(move || crate::attachments::recall(&dir, &id)).await.map_err(|err| err.to_string())?.ok_or(NOT_KEPT)?;
     if meta.runs_at.is_some() {
         return Err("that file is kept on another machine".into());
@@ -705,6 +747,13 @@ async fn attachment_save(way: &WayIn, thread: &ThreadId, asked: AttachmentSaveAr
     if meta.size > SAVE_FILE_MOST {
         return Err(too_large(meta.size));
     }
+    Ok((uploads, meta))
+}
+
+/// `attachment_save`: a file the hub keeps ([`kept_attachment`]).
+async fn attachment_save(way: &WayIn, thread: &ThreadId, asked: AttachmentSaveArgs) -> Result<Value, String> {
+    let (uploads, meta) = kept_attachment(way, thread, &asked.attachment).await?;
+    let files = way.files.get().ok_or("this hub saves no files yet")?;
     let (dest, lease) = prepare(way, files, thread, &asked.to).await?;
     let mut source = Source::kept(uploads, meta.path.clone()).await?;
     let saved = save(way, files, thread, &dest, &lease, &mut source, None).await.map_err(|err| err.to_string())?;
@@ -752,30 +801,41 @@ async fn files_save_from_node(way: &WayIn, thread: &ThreadId, asked: NodeSaveArg
     }))
 }
 
-/// `wiki_asset_save`: a picture a wiki keeps, only one `wiki.asset_read`
-/// answers the thread (its own project's, or one of a wiki it may read;
-/// another's refused in the same words as none), its bytes held to the hash
-/// the record names as they are read ([`crate::wiki_assets::WikiAssets::get`])
-/// and again just before they are committed.
-async fn wiki_asset_save(way: &WayIn, thread: &ThreadId, asked: WikiAssetSaveArgs) -> Result<Value, String> {
+/// A picture a wiki keeps that `thread` may save or send: only one
+/// `wiki.asset_read` answers it (its own project's, or one of a wiki it may
+/// read; another's refused in the same words as none).
+pub(crate) async fn wiki_picture(way: &WayIn, thread: &ThreadId, asset: String, project: Option<ProjectId>, contact: Option<ContactId>) -> Result<pill_proto::WikiAsset, String> {
     let actor = Actor::Thread { thread: thread.clone() };
     crate::reads::held_from_thread(&way.record, &actor, "wiki.asset_save", crate::reads::Held::Contacts).await?;
-    let files = way.files.get().ok_or("this hub saves no files yet")?;
-    let deliverables = way.deliverables.get().ok_or("this hub saves no files yet")?;
-    let WikiAssetSaveArgs { asset, to, project, contact } = asked;
     let read = WikiAssetReadArgs { project, contact, asset, ..WikiAssetReadArgs::default() };
     let asset = way.record.read(move |store| store.wiki_asset(&actor, &read)).await.map_err(|err| err.to_string())?;
     if asset.size > SAVE_FILE_MOST {
         return Err(too_large(asset.size));
     }
-    let (dest, lease) = prepare(way, files, thread, &to).await?;
-    // Read whole, as its kind is found from its bytes: once one of the few
-    // saves held whole at once may.
+    Ok(asset)
+}
+
+/// `asset`'s bytes, held to the hash the record names as they are read
+/// ([`crate::wiki_assets::WikiAssets::get`]). Read whole, as its kind is
+/// found from its bytes: once one of the few saves held whole at once may.
+pub(crate) async fn wiki_picture_source(way: &WayIn, asset: &pill_proto::WikiAsset) -> Result<Source<'static>, String> {
+    let deliverables = way.deliverables.get().ok_or("this hub saves no files yet")?;
     let held = deliverables.whole_save().await?;
     let (store, at) = (way.wiki_assets.clone(), asset.at.clone());
     let kept = tokio::task::spawn_blocking(move || store.get(&at)).await.map_err(|err| err.to_string())?;
-    let kept = kept.filter(|kept| kept.media_type == asset.media_type).ok_or_else(|| crate::wiki::no_longer_kept(&asset))?;
-    let mut source = Source::whole(kept.bytes, held);
+    let kept = kept.filter(|kept| kept.media_type == asset.media_type).ok_or_else(|| crate::wiki::no_longer_kept(asset))?;
+    Ok(Source::whole(kept.bytes, held))
+}
+
+/// `wiki_asset_save`: a picture a wiki keeps ([`wiki_picture`]), its bytes
+/// held to the record's hash as they are read and again just before they are
+/// committed.
+async fn wiki_asset_save(way: &WayIn, thread: &ThreadId, asked: WikiAssetSaveArgs) -> Result<Value, String> {
+    let WikiAssetSaveArgs { asset, to, project, contact } = asked;
+    let asset = wiki_picture(way, thread, asset, project, contact).await?;
+    let files = way.files.get().ok_or("this hub saves no files yet")?;
+    let (dest, lease) = prepare(way, files, thread, &to).await?;
+    let mut source = wiki_picture_source(way, &asset).await?;
     let saved = save(way, files, thread, &dest, &lease, &mut source, Some(asset.sha256())).await.map_err(|err| err.to_string())?;
     Ok(json!({
         "asset": asset.id,
