@@ -196,7 +196,6 @@ fn imessage(w: &mut World) -> ThreadId {
 struct Scene {
     w: World,
     project: ProjectId,
-    outcome: OutcomeId,
     lead: ThreadId,
     other: ThreadId,
     watcher: ThreadId,
@@ -247,7 +246,7 @@ fn scene(named: Named, held: bool) -> Scene {
     let parked = w.file(w.member(), item_under(&outcome, "Print the flyers")).0;
     w.ok(w.member(), Command::ItemPark(ItemPark { item: parked.clone(), until: None, event: Some(event.clone()), epoch: None }));
     assert_eq!(w.item(&parked).state, ItemState::Later, "the premise: parked");
-    Scene { w, project, outcome, lead, other, watcher, ask, event, wake, waiting, parked }
+    Scene { w, project, lead, other, watcher, ask, event, wake, waiting, parked }
 }
 
 impl Scene {
