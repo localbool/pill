@@ -308,9 +308,13 @@ async fn change_thread(hub: &Hub, thread: &str, change: impl FnOnce(&mut pill_pr
 
 /// An integration access request a thread raised, open or answered.
 fn access_request(hub: &Hub, id: &str, thread: &str, project: &str, at: i64, answered: Option<&str>) {
+    access_request_for(hub, id, thread, project, at, answered, "Open a pull request with the fix");
+}
+
+fn access_request_for(hub: &Hub, id: &str, thread: &str, project: &str, at: i64, answered: Option<&str>, reason: &str) {
     let mut row = json!({
         "id": id, "thread": thread, "place": { "kind": "project", "project": project }, "integration_id": "github",
-        "all_profiles": false, "requested_tier": "read_only", "asked_tier": "standard", "reason": "Open a pull request with the fix",
+        "all_profiles": false, "requested_tier": "read_only", "asked_tier": "standard", "reason": reason,
         "blocking": false, "state": "open", "created_at": at, "rev": 1, "created_rev": 1,
     });
     if let Some(decision) = answered {
@@ -425,4 +429,174 @@ async fn a_pages_delivered_files_are_named_past_one_batch_of_pins() {
     assert_eq!(entry(&page, &posted[59])["deliverable_name"], "Newest report.txt", "the first batch");
     assert_eq!(entry(&page, &posted[0])["deliverable_name"], "Oldest report.txt", "the second batch");
     assert!(entry(&page, &posted[30]).get("deliverable_name").is_none(), "a notice that delivers nothing names nothing");
+}
+
+// ------------------------------------------------------------------ each answer apart, and the app's Chinese
+
+async fn change_ask(hub: &Hub, ask: &str, change: impl FnOnce(&mut pill_proto::Ask) + Send + 'static) {
+    let key = ask.to_owned();
+    let mut row = hub.record.read(move |store| store.find::<pill_proto::Ask>(&key)).await.unwrap().expect("the ask's row");
+    change(&mut row);
+    raw(hub).execute("UPDATE r_ask SET body = ?2 WHERE id = ?1", rusqlite::params![ask, serde_json::to_string(&row).unwrap()]).unwrap();
+}
+
+fn answer(member: &mut Client, ask: &str, part: &str, value: Value, through: &str) {
+    member.done("ask.answer", json!({ "ask": ask, "part": part, "value": value, "through": through }));
+}
+
+/// An answered ask's answers are said apart, each with whose words it is,
+/// so a person's own `; ` and verdict words are never read as the hub's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answered_asks_answers_are_said_apart_with_whose_words_they_are() {
+    let mut w = world("inbox-history-answers").await;
+    let when = json!({ "id": "when", "kind": "text", "question": "Ship it now?" });
+    let approve = json!({ "id": "go", "kind": "approve", "action": "Book the hall", "does": "Holds it for a week", "where": "Harbor Hall", "undo": "Cancel by Friday" });
+    // An optional part left open: `parts_count` counts it, the line does not.
+    let open_part = ask(&mut w.member, &w.launch_thread, "Ship now", json!([when, { "id": "more", "kind": "text", "question": "Anything else?", "required": false }]));
+    answer(&mut w.member, &open_part, "when", json!({ "kind": "text", "text": "Yes; but after the launch" }), "web");
+    let both = ask(&mut w.member, &w.launch_thread, "Book and ship", json!([approve, when]));
+    answer(&mut w.member, &both, "go", json!({ "kind": "yes" }), "web");
+    answer(&mut w.member, &both, "when", json!({ "kind": "text", "text": "Friday; No; or Saturday" }), "web");
+    // A pull request's action answers in its own words.
+    let forge = ask(&mut w.member, &w.launch_thread, "Merge the fix", json!([{ "id": "pr", "kind": "preflight_approval", "action": "Merge the fix", "target": "acme/site#12", "undo": "Revert it" }]));
+    answer(&mut w.member, &forge, "pr", json!({ "kind": "text", "text": "Changes requested: Fix the tests" }), "pr_request_changes");
+    // An answer with no words: the line is its note, which is no verdict.
+    let noted = ask(&mut w.member, &w.launch_thread, "Say when", json!([when]));
+    answer(&mut w.member, &noted, "when", json!({ "kind": "text", "text": "Soon" }), "web");
+    change_ask(&w.hub, &noted, |row| {
+        let given = row.parts[0].answer.as_mut().expect("answered");
+        given.value = pill_proto::AnswerValue::Text { text: String::new() };
+        given.note = "Approved".into();
+    })
+    .await;
+
+    let all = read(&mut w.member, json!({ "limit": 100 }));
+    let said = |id: &str| (entry(&all, id)["preview"].clone(), entry(&all, id)["answers"].clone());
+    assert_eq!(said(&open_part), (json!("Yes; but after the launch"), json!([{ "text": "Yes; but after the launch", "own": true }])));
+    assert_eq!(entry(&all, &open_part)["parts_count"], 2, "the premise: more parts than answers");
+    assert_eq!(said(&both), (json!("Approved; Friday; No; or Saturday"), json!([{ "text": "Approved" }, { "text": "Friday; No; or Saturday", "own": true }])));
+    assert_eq!(said(&forge), (json!("Changes requested: Fix the tests"), json!([{ "text": "Changes requested: Fix the tests" }])));
+    assert_eq!(said(&noted), (json!("Approved"), json!([])));
+    assert_eq!(said(&w.answered), (json!("Friday"), json!([{ "text": "Friday", "own": true }])));
+    assert_eq!(said(&w.secret), (json!("Secret saved"), json!([{ "text": "Secret saved" }])));
+    for none in [&w.open, &w.withdrawn, &w.notice_active, &w.notice_dismissed] {
+        assert!(entry(&all, none).get("answers").is_none(), "{none} has none to say: {all}");
+    }
+    assert!(!all.to_string().contains(SECRET));
+}
+
+/// Beside a command a thread asked to run, a link's key in an answer is cut
+/// for a thread before the answer is made short: never half a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_links_key_is_cut_from_each_answer_before_it_is_made_short() {
+    let mut w = world("inbox-history-answer-keys").await;
+    let asked = ask(&mut w.member, &w.launch_thread, "Try the preview", json!([{ "id": "where", "kind": "text", "question": "Where?" }]));
+    // Its key runs over the 240 characters a line has.
+    let typed = format!("{} https://h.example/?_token=pv-s3cr3t-key-01&x=1", "a".repeat(195));
+    answer(&mut w.member, &asked, "where", json!({ "kind": "text", "text": typed }), "web");
+    let thread = w.launch_thread.clone();
+    change_ask(&w.hub, &asked, move |row| {
+        let run = json!({ "id": "run", "required": false, "spec": { "kind": "change", "of": { "kind": "setting", "command": { "name": "job.start", "args": { "thread": thread, "command": "true" } } } } });
+        row.parts.push(serde_json::from_value(run).expect("a part that asks to run a command"));
+    })
+    .await;
+    let by = Actor::Thread { thread: ThreadId::parse(&w.launch_thread).unwrap() };
+    let told = read_as(&w.hub, &by, json!({ "limit": 100 })).await.unwrap();
+    let row = entry(&told, &asked);
+    let text = row["answers"][0]["text"].as_str().unwrap();
+    assert!(!row.to_string().contains("pv-s3"), "{row}");
+    assert!(text.contains("_token=[redacted]") && text.chars().count() <= pill_proto::reads::INBOX_HISTORY_PREVIEW_MOST, "{row}");
+    assert_eq!(row["preview"], text);
+    assert!(entry(&read(&mut w.member, json!({ "limit": 100 })), &asked)["answers"][0]["text"].as_str().unwrap().contains("_token=pv-s3"), "the member reads what they typed");
+}
+
+/// A row is found by what it reads in Chinese (`zh-CN`, `zh-TW`), as by its
+/// English; a person's own words and a role's name are only as written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_is_found_by_the_hubs_own_words_in_chinese() {
+    let mut w = world("inbox-history-chinese").await;
+    let found = |member: &mut Client, query: &str| {
+        let mut ids = ids(&read(member, json!({ "query": query, "limit": 100 })));
+        ids.sort();
+        ids
+    };
+    let sorted = |ids: &[&String]| {
+        let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
+        ids.sort();
+        ids
+    };
+    // One approved by the hub's word, one by a person's.
+    let approved = ask(&mut w.member, &w.launch_thread, "Book the hall", json!([{ "id": "go", "kind": "approve", "action": "Book it", "does": "Holds it", "where": "Harbor Hall", "undo": "Cancel by Friday" }]));
+    answer(&mut w.member, &approved, "go", json!({ "kind": "yes" }), "web");
+    let typed = ask(&mut w.member, &w.launch_thread, "Name the state", json!([{ "id": "say", "kind": "text", "question": "Which word?" }]));
+    answer(&mut w.member, &typed, "say", json!({ "kind": "text", "text": "Approved" }), "web");
+    assert_eq!(found(&mut w.member, "approved"), sorted(&[&approved, &typed]));
+    for query in ["已批准", "已核准"] {
+        assert_eq!(found(&mut w.member, query), sorted(&[&approved]), "{query}");
+    }
+    // A secret by what its row reads: never by its value.
+    for query in ["已保存机密", "已儲存機密"] {
+        assert_eq!(found(&mut w.member, query), sorted(&[&w.secret]), "{query}");
+    }
+    assert!(found(&mut w.member, SECRET).is_empty());
+
+    // Access requests, by their decision and as what they are; one asked for in Markdown's marks alone has no reason to say.
+    let irq = |n: usize| format!("irq_01ARZ3NDEKTSV4RRFFQ69G5F0{n}");
+    let decided = [("grant_to_project", "---", "Granted"), ("allow_once", "**", "Allowed once"), ("deny", "> ", "Denied"), ("deny", "Read the PR", "Denied: Read the PR")];
+    for (n, (decision, reason, _)) in decided.iter().enumerate() {
+        access_request_for(&w.hub, &irq(n), &w.launch_thread, &w.launch, T0 + 9_000, Some(decision), reason);
+    }
+    access_request_for(&w.hub, &irq(4), &w.launch_thread, &w.launch, T0 + 9_000, None, "---");
+    let all = read(&mut w.member, json!({ "limit": 100 }));
+    for (n, (_, reason, said)) in decided.iter().enumerate() {
+        assert_eq!(entry(&all, &irq(n))["preview"], *said, "{reason:?}");
+    }
+    assert!(entry(&all, &irq(4)).get("preview").is_none(), "an open one with no reason says none");
+    for (query, holds) in [("已授权", vec![0]), ("已授權", vec![0]), ("已允许一次", vec![1]), ("已允許一次", vec![1]), ("未允许", vec![2, 3]), ("未允許", vec![2, 3]), ("访问权限", vec![0, 1, 2, 3, 4]), ("存取權限", vec![0, 1, 2, 3, 4]), ("github access denied", vec![2, 3])] {
+        assert_eq!(found(&mut w.member, query), holds.into_iter().map(irq).collect::<Vec<_>>(), "{query}");
+    }
+
+    // Senders: the hub's own Assistant is Home's; a project's role of that name is a role.
+    let home = w.member.created("thread.create", json!({ "title": "Errands", "harness": "a-harness" }));
+    let homes = ask(&mut w.member, &home, "Buy stamps", choice());
+    let role = w.member.created("role.create", json!({ "scope": { "kind": "project", "project": w.launch }, "name": "Assistant", "harness": "a-harness" }));
+    let staffed = w.member.created("thread.create", json!({ "project": w.launch, "title": "Desk" }));
+    // Staffed by that role, as only the Hive may start one.
+    change_thread(&w.hub, &staffed, move |row| row.role = Some(role.parse().unwrap())).await;
+    let staffs = ask(&mut w.member, &staffed, "Order chairs", choice());
+    // Each posted by its thread.
+    for (id, thread) in [(&homes, &home), (&staffs, &staffed)] {
+        let by = Actor::Thread { thread: ThreadId::parse(thread).unwrap() };
+        change_ask(&w.hub, id, move |row| row.raised.by = by).await;
+    }
+    let all = read(&mut w.member, json!({ "limit": 100 }));
+    assert_eq!((entry(&all, &homes)["who"].as_str(), entry(&all, &staffs)["who"].as_str()), (Some("Assistant"), Some("Assistant")), "the premise: both read Assistant");
+    assert_eq!(found(&mut w.member, "assistant"), sorted(&[&homes, &staffs]));
+    for query in ["助手", "助理"] {
+        assert_eq!(found(&mut w.member, query), sorted(&[&homes]), "{query}");
+    }
+    for (by, cn, tw) in [
+        (json!({ "kind": "routine", "routine": "rtn_01ARZ3NDEKTSV4RRFFQ69G5F01" }), "自动化", "自動化"),
+        (json!({ "kind": "outside", "name": " " }), "外部人员", "外部人員"),
+    ] {
+        let by: Actor = serde_json::from_value(by).expect("who raised it");
+        change_ask(&w.hub, &staffs, move |row| row.raised.by = by).await;
+        for query in [cn, tw] {
+            assert_eq!(found(&mut w.member, query), sorted(&[&staffs]), "{query}");
+        }
+    }
+    let by = Actor::Outside { name: "Member".into() };
+    change_ask(&w.hub, &staffs, move |row| row.raised.by = by).await;
+    assert!(found(&mut w.member, "member").contains(&staffs));
+    assert!(!found(&mut w.member, "成员").contains(&staffs), "a person's name is as it is");
+    let posted = w.member.done("notice.post", json!({ "text": "Call the florist", "thread": w.launch_thread }));
+    let members = posted["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("no notice: {posted}")).to_owned();
+    for query in ["成员 florist", "成員 florist"] {
+        assert_eq!(found(&mut w.member, query), sorted(&[&members]), "{query}");
+    }
+
+    // A notice of no words is titled Notice.
+    let untitled = notice(&w.hub, "n-untitled", &w.launch, &w.launch_thread, "---").await;
+    assert_eq!(entry(&read(&mut w.member, json!({ "limit": 100 })), &untitled)["title"], "Notice");
+    assert_eq!(found(&mut w.member, "通知"), sorted(&[&untitled]));
 }

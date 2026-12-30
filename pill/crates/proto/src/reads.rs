@@ -2015,6 +2015,18 @@ pub enum InboxHistoryEntryStatus {
     Dismissed,
 }
 
+/// How one part of an ask was answered, in an `inbox.history` entry: plain
+/// words, never a secret's value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InboxHistoryAnswer {
+    pub text: String,
+    /// Whether the words are a person's or an agent's own (typed, an
+    /// option's, a model's name), to be shown as written. Left out where
+    /// Pill worded the answer, which an app may say in its own language.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
+
 /// One entry of `inbox.history`, in plain words: never a secret's value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InboxHistoryEntry {
@@ -2039,6 +2051,12 @@ pub struct InboxHistoryEntry {
     /// The answer, the outcome or the words after the title, plain and short.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preview: String,
+    /// An answered ask's answers, one a part that has one to say, in order:
+    /// what `preview` joins with `; `, and as short in all. Empty where
+    /// `preview` is an answer's note. None for any other entry, and from a
+    /// hub that does not say them apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<InboxHistoryAnswer>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocking: bool,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -3600,6 +3618,20 @@ mod tests {
         assert_eq!(spec.args["required"], serde_json::json!(["query"]), "{}", spec.args);
         assert!(!APP_ONLY_READS.contains(&"threads.search") && !MEMBER_ONLY_READS.contains(&"threads.search") && !READS_THAT_WRITE.contains(&"threads.search"));
         assert_eq!((THREADS_SEARCH_DEFAULT_LIMIT, THREADS_SEARCH_MAX_LIMIT, THREADS_SEARCH_QUERY_MAX), (20, 50, 500));
+    }
+
+    #[test]
+    fn an_inbox_history_entry_says_its_answers_apart_only_where_it_has_them() {
+        let bare = serde_json::json!({ "kind": "ask", "id": "ask_1", "status": "answered", "at": 2, "raised_at": 1, "who": "Hive", "title": "Ship it?", "preview": "Approved" });
+        let older: InboxHistoryEntry = serde_json::from_value(bare.clone()).unwrap();
+        assert_eq!(older.answers, None, "a hub that does not say them");
+        assert_eq!(serde_json::to_value(&older).unwrap(), bare, "left out, never null");
+        let of = |answers| serde_json::to_value(InboxHistoryEntry { answers: Some(answers), ..older.clone() }).unwrap()["answers"].clone();
+        assert_eq!(of(Vec::new()), serde_json::json!([]), "a note's line says it has none");
+        let two = vec![InboxHistoryAnswer { text: "Approved".into(), own: false }, InboxHistoryAnswer { text: "No; later".into(), own: true }];
+        let said = serde_json::json!([{ "text": "Approved" }, { "text": "No; later", "own": true }]);
+        assert_eq!(of(two.clone()), said);
+        assert_eq!(serde_json::from_value::<Vec<InboxHistoryAnswer>>(said).unwrap(), two);
     }
 
     #[test]

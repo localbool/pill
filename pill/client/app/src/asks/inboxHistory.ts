@@ -44,6 +44,8 @@ export interface HistoryEntry {
   who: string;
   title: string;
   preview?: string;
+  /** An answered ask's answers, each part's apart: `own` in a person's or an agent's words, else the hub's. None from an older hub. */
+  answers?: ReadonlyArray<{ text: string; own?: boolean }>;
   blocking?: boolean;
   parts_count?: number;
   deliverable_name?: string;
@@ -307,8 +309,9 @@ function answerWord(said: string): string | undefined {
 }
 
 /**
- * The answers of an ask of `count` parts, which the hub joins with `; `: none where it knows not one of them, nor where
- * they come to more than the parts. A person's own `; ` is then among them, and which it is cannot be told.
+ * The answers of an ask of `count` parts from an older hub, which says them only joined with `; ` (no `answers`): none
+ * where it knows not one of them, nor where they come to more than the parts. A person's own `; ` is then among them, and
+ * which it is cannot be told.
  */
 function answerWords(said: string, count = Infinity): string | undefined {
   const parts: string[] = [];
@@ -327,7 +330,7 @@ function answerWords(said: string, count = Infinity): string | undefined {
  * What an entry's second line says: how an ask or an access request was answered, in the app's language. Anything else
  * (what is asked, why it was withdrawn, a notice's words, an answer in a person's own) is as it was written.
  */
-export function previewWord(e: Pick<HistoryEntry, "kind" | "status" | "preview" | "parts_count">): string {
+export function previewWord(e: Pick<HistoryEntry, "kind" | "status" | "preview" | "answers" | "parts_count">): string {
   const said = e.preview ?? "";
   if (!said || localeNow() === "en" || e.kind === "notice" || e.status !== "answered") return said;
   if (e.kind === "access_request") {
@@ -335,6 +338,11 @@ export function previewWord(e: Pick<HistoryEntry, "kind" | "status" | "preview" 
     const [, decision, why] = /^([^:]+)(?::|: ([\s\S]+))?$/.exec(said) ?? [];
     const word = decision === undefined ? undefined : wordIn(DECISIONS, decision);
     return word === undefined ? said : why === undefined ? word : labelled(word, why);
+  }
+  if (Array.isArray(e.answers)) {
+    // Each known for whose words it is: only the hub's are said, and none is parted at a `; ` of its own. With none, the line is a note.
+    const words = e.answers.map((a) => (a.own ? undefined : answerWord(a.text)));
+    return words.some((w) => w !== undefined) ? e.answers.map((a, i) => words[i] ?? a.text).join("；") : said;
   }
   return answerWord(said) ?? answerWords(said, e.parts_count) ?? said;
 }
