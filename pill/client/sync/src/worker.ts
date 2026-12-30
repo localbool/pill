@@ -4,6 +4,7 @@
 
 import { IdbDisk, LOAD_FIRST_MIN_MS, LOAD_FIRST_MOST_MS, NoDisk } from "./disk.js";
 import type { Disk } from "./disk.js";
+import type { DeviceAuth } from "./browserKeys.js";
 import { Engine } from "./engine.js";
 import { carryPlain } from "./plainWay.js";
 import type { Asks, PlainWay } from "./plainWay.js";
@@ -14,6 +15,8 @@ interface Init {
   op: "init";
   url: string;
   token: string;
+  /** How this browser says which device it is, in place of `token` (`EngineOptions.auth`). */
+  auth?: DeviceAuth;
   name: string;
   offline?: boolean;
   /** When the page began to wait for the engine (`Pill.start`), as `Date.now()` there. */
@@ -113,6 +116,7 @@ function init(message: Init) {
   engine = new Engine({
     url: message.url,
     token: message.token,
+    ...(message.auth ? { auth: message.auth } : {}),
     disk: diskFor(message.name, message.startedAt),
     post: (m) => scope.postMessage(m),
     ...(message.offline ? { offline: true } : {}),

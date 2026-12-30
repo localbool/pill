@@ -11,6 +11,7 @@
 import { DICTATION_PCM_RATE } from "./dictation.js";
 import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
+import type { DeviceAuth } from "./browserKeys.js";
 import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
 import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo, VerificationRequiredFrame } from "./frames.js";
@@ -56,6 +57,8 @@ function workerFault(event: Event): string {
 export interface StartOptions {
   url: string;
   token: string;
+  /** How this browser says which device it is, in place of `token` (`deviceAuth.ts`). */
+  auth?: DeviceAuth;
   /** The worker running `worker.js`, or a port to an engine. */
   worker: Port;
   /** The name of the device's database for this hub. The address by default. */
@@ -512,6 +515,9 @@ export class Pill {
   private dippedAt = -Infinity;
   private quietTimer: ReturnType<typeof setTimeout> | null = null;
 
+  /** Who waits for the hub's word on this browser's key (`addDeviceKey`). */
+  private keyKept: ((kept: { key?: string; hub_key?: string } | null) => void) | null = null;
+
   /** What the constructor listens to the port with: let go when `start` fails. */
   private readonly onMessage = (event: MessageEvent) => this.receive(event.data as ToPage);
   /** While `start` waits: the worker said its engine could not start (`boot_error`). */
@@ -536,6 +542,7 @@ export class Pill {
       op: "init",
       url: opts.url,
       token: opts.token,
+      ...(opts.auth ? { auth: opts.auth } : {}),
       name: opts.name ?? opts.url,
       offline: opts.offline ?? false,
       startedAt,
@@ -909,6 +916,9 @@ export class Pill {
       case "thread_closed":
         // The hub says no more of the thread's verification, that it is over either, and says it again if it is opened.
         this.dropUnheard(message.thread);
+        break;
+      case "device_key_kept":
+        this.keyKept?.(message.kept);
         break;
       case "oauth_capture":
         for (const fn of this.captureListeners) fn({ ...message.said });
@@ -1746,6 +1756,29 @@ export class Pill {
     this.post({ op: "unregister_push" });
   }
 
+  /**
+   * Has the hub keep the public half of this browser's own key: what it calls it, and the hub's key each proof is made
+   * for. Null where it did not (not reached, or a hub that keeps none). One at a time.
+   */
+  addDeviceKey(publicKey: string, ms = 10_000): Promise<{ name: string; hub: string } | null> {
+    return new Promise((resolve) => {
+      const end = (kept: { key?: string; hub_key?: string } | null) => {
+        clearTimeout(timer);
+        this.keyKept = null;
+        resolve(kept?.key && kept.hub_key ? { name: kept.key, hub: kept.hub_key } : null);
+      };
+      const timer = setTimeout(() => end(null), ms);
+      this.keyKept?.(null);
+      this.keyKept = end;
+      this.post({ op: "device_key_add", public_key: publicKey });
+    });
+  }
+
+  /** From the next line on, this browser says which device it is this way (`deviceAuth.ts`). */
+  setAuth(auth: DeviceAuth): void {
+    this.post({ op: "auth", auth });
+  }
+
   /** The usage dashboard for a window (`usage.ts` reads and follows it). */
   usageDashboard(ask: Omit<Extract<UsageAsk, { what: "usage_dashboard" }>, "what">): Promise<UsageView> {
     return this.request({ op: "get", req: this.nextReq++, ask: { what: "usage_dashboard", ...ask } }) as Promise<UsageView>;
@@ -2444,6 +2477,8 @@ export interface PairedDevice {
   member: string;
   token: string;
   hub_key: string;
+  /** The hub takes a browser without its token (`web_token_hardening`): it is never to be written down plain. */
+  hardens?: true;
 }
 
 /**
@@ -2546,7 +2581,7 @@ export function pair(url: string, token: string, name: string, hubKey?: string, 
             if (signal?.aborted && frame.t === "paired") about.onDropped?.({ device: frame.device, member: frame.member, token: frame.token, hub_key: frame.hub_key });
             return;
           }
-          if (frame.t === "paired") end(() => resolve({ device: frame.device, member: frame.member, token: frame.token, hub_key: frame.hub_key }));
+          if (frame.t === "paired") end(() => resolve({ device: frame.device, member: frame.member, token: frame.token, hub_key: frame.hub_key, ...(frame.hardens ? { hardens: true as const } : {}) }));
           else if (frame.t === "bye") end(() => reject(new PairError(frame.reason || "not paired", true)));
           else if (frame.t === "pair_waiting") {
             // Waiting on a member: as long as the request lasts, and a little more for the hub's answer.

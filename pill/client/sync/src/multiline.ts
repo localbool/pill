@@ -48,6 +48,7 @@
 // connection is open before the old is closed, and the line never goes
 // offline. Choosing a way moves the line the same way.
 
+import { authOf, setAuth } from "./deviceAuth.js";
 import type { Line, LineState } from "./line.js";
 import { RELAY_DIAL_MOST, E2E_KEY_MISMATCH, e2eSocket, relaySocket } from "./relay.js";
 import type { Activity, RelayTarget } from "./relay.js";
@@ -71,6 +72,11 @@ export interface MultiLineOptions {
   relaySocket?: (target: RelayTarget) => typeof WebSocket;
   /** The WebSocket for an end-to-end way straight to the hub, given its Ed25519 key: `e2eSocket` by default. */
   e2eSocket?: (hubKey: string) => typeof WebSocket;
+  /**
+   * Settles which device the hello on a way's socket says it is (`LineOptions.authorise`), once the way proved the hub:
+   * given the feed the way goes to, or null through a relay.
+   */
+  authorise?: (ws: WebSocket, url: string | null) => Promise<void> | null;
   /** Reads a JSON document (`/pill.json`), giving up after `ms` or when `signal` aborts: `fetch` by default. */
   fetchJson?: (url: string, ms: number, signal?: AbortSignal) => Promise<unknown>;
   /** How long after one way the next is dialled, unless the one before fails first. */
@@ -270,6 +276,7 @@ class RaceSocket {
   private take(won: Won) {
     this.ws = won.ws;
     this.route = won.route;
+    setAuth(this, authOf(won.ws));
     won.ws.binaryType = "arraybuffer";
     won.ws.onopen = null;
     won.ws.onmessage = (event: MessageEvent) => this.fire("message", event);
@@ -863,6 +870,17 @@ export class MultiLine {
       if (aborted()) throw new Error("not needed");
       if (!verdict.ok) throw refuse(verdict);
       ws = await this.open(route, sockets, aborted, most);
+    }
+    // Only now that the way proved the hub: a proof, or an access token, is the device's word.
+    const settling = aborted() ? null : this.opts.authorise?.(ws, route.kind === "relay" ? null : route.url);
+    if (settling) {
+      try {
+        await settling;
+      } catch (e) {
+        sockets.delete(ws);
+        closeQuietly(ws, "the device could not be told");
+        throw e;
+      }
     }
     if (aborted()) {
       sockets.delete(ws);
