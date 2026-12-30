@@ -465,14 +465,15 @@ impl PeerTrouble {
     /// What keeps `peer` from `question`, if anything. Nothing once a node
     /// took the question (it leaves the queue then), nor for a turn that
     /// ended before it was asked or ended well: none of those is about it.
-    fn of(peer: &Thread, question: &str) -> Option<PeerTrouble> {
+    /// `told`: why that turn ended, as the asker may be told it.
+    fn of(peer: &Thread, question: &str, told: impl FnOnce(&Thread) -> Option<String>) -> Option<PeerTrouble> {
         let asked = peer.peer_questions.iter().find(|q| q.id == question)?;
         if !peer.queued.iter().any(|message| message.id == question) {
             return None;
         }
         let last = peer.last_turn.as_ref().filter(|last| last.how != HowEnded::Completed && last.at >= asked.at)?;
         let mut why = format!("the asked thread's last turn {} before it took the question", if last.how == HowEnded::Failed { "failed" } else { "was interrupted" });
-        if let Some(reason) = last.reason.as_deref().map(|reason| crate::entity_detail::clip(reason, PEER_WHY_MOST)).filter(|reason| !reason.is_empty()) {
+        if let Some(reason) = told(peer).as_deref().map(|reason| crate::entity_detail::clip(reason, PEER_WHY_MOST)).filter(|reason| !reason.is_empty()) {
             why.push_str(": ");
             why.push_str(&reason);
         }
@@ -1341,13 +1342,14 @@ impl HubOps {
     /// What keeps the thread asked from `peer`'s question now
     /// ([`PeerTrouble`]). None where the record could not be read, or
     /// `thread` no longer sees the thread it asked (sealed off since): a
-    /// turn's reason is told only to one that may read it.
+    /// turn's reason is told only to one that may read it, and as a read of
+    /// that thread's row tells it ([`crate::reads::last_turn_told`]).
     async fn peer_trouble(&self, thread: &ThreadId, peer: &PeerOp) -> Option<PeerTrouble> {
         let (way, asked) = (self.way.as_ref()?, peer.peer.clone()?);
-        let (actor, question) = (Actor::Thread { thread: thread.clone() }, peer.question.clone());
+        let (asker, actor, question) = (thread.clone(), Actor::Thread { thread: thread.clone() }, peer.question.clone());
         way.record
             .read(move |store| {
-                let Some(trouble) = store.find::<Thread>(asked.as_str())?.and_then(|row| PeerTrouble::of(&row, &question)) else { return Ok(None) };
+                let Some(trouble) = store.find::<Thread>(asked.as_str())?.and_then(|row| PeerTrouble::of(&row, &question, |peer| crate::reads::last_turn_told(store, &asker, peer))) else { return Ok(None) };
                 let sees = store.sees_thread_ids(&actor, std::slice::from_ref(&asked)).is_ok_and(|seen| seen.contains(&asked));
                 Ok(sees.then_some(trouble))
             })
@@ -2478,13 +2480,14 @@ mod tests {
         };
         let over = |how: &str, at: i64, reason: Option<&str>| json!({ "turn": "trn_01JD0000000000000000000001", "how": how, "reason": reason, "at": at });
 
-        let parked = PeerTrouble::of(&peer("warm", true, over("interrupted", 2_000, Some(UNREACHED))), "q1").expect("not started on");
+        let whole = |peer: &Thread| peer.last_turn.as_ref()?.reason.clone();
+        let parked = PeerTrouble::of(&peer("warm", true, over("interrupted", 2_000, Some(UNREACHED))), "q1", whole).expect("not started on");
         assert_eq!(parked, PeerTrouble { state: "warm", why: format!("the asked thread's last turn was interrupted before it took the question: {UNREACHED}") });
-        let again = PeerTrouble::of(&peer("running", true, over("interrupted", 2_000, Some(UNREACHED))), "q1").expect("tried again, not taken yet");
+        let again = PeerTrouble::of(&peer("running", true, over("interrupted", 2_000, Some(UNREACHED))), "q1", whole).expect("tried again, not taken yet");
         assert_eq!(again.state, "running");
-        let failed = PeerTrouble::of(&peer("warm", true, over("failed", 1_000, None)), "q1").expect("failed");
+        let failed = PeerTrouble::of(&peer("warm", true, over("failed", 1_000, None)), "q1", whole).expect("failed");
         assert_eq!(failed.why, "the asked thread's last turn failed before it took the question");
-        let long = PeerTrouble::of(&peer("warm", true, over("failed", 2_000, Some(&"x ".repeat(5_000)))), "q1").unwrap();
+        let long = PeerTrouble::of(&peer("warm", true, over("failed", 2_000, Some(&"x ".repeat(5_000)))), "q1", whole).unwrap();
         assert!(long.why.chars().count() <= PEER_WHY_MOST + 100, "cut short: {}", long.why.len());
 
         for (what, row, question) in [
@@ -2494,7 +2497,7 @@ mod tests {
             ("never ran", peer("running", true, Value::Null), "q1"),
             ("another question", peer("warm", true, over("failed", 2_000, None)), "q2"),
         ] {
-            assert_eq!(PeerTrouble::of(&row, question), None, "{what}");
+            assert_eq!(PeerTrouble::of(&row, question, whole), None, "{what}");
         }
 
         let ops = HubOps::new(Arc::default());
@@ -2506,6 +2509,28 @@ mod tests {
         op.trouble = None;
         let said = ops.peer_still_open(&op);
         assert_eq!((said.get("why"), said.get("peer_state"), said["note"].as_str()), (None, None, Some(PEER_STILL_OPEN)), "{said}");
+    }
+
+    /// Why the asked thread could not start on a question is told the asker
+    /// as a read of that thread's row tells it: never by the name of a machine
+    /// it is not told of.
+    #[test]
+    fn why_a_question_was_not_started_on_names_no_machine_its_asker_is_not_told_of() {
+        use crate::reads::turn_reasons::{Two, MAC};
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let peer = two.thread(&office, "Peer");
+        let mut row = two.failed(&peer, &format!("{MAC} went away"));
+        let waiting: Thread = serde_json::from_value(json!({
+            "id": peer, "title": "Peer", "state": "warm", "origin": { "kind": "import", "from": "a test" }, "rev": 0, "created_rev": 0,
+            "peer_questions": [{ "id": "q1", "from": two.outside, "text": "Which port?", "at": 1_000, "blocking": true }],
+            "queued": [{ "id": "q1", "text": "Which port?", "by": { "kind": "thread", "thread": two.outside }, "at": 1_000 }],
+        }))
+        .unwrap();
+        (row.peer_questions, row.queued) = (waiting.peer_questions, waiting.queued);
+        let why = |asker: &ThreadId| PeerTrouble::of(&row, "q1", |peer| crate::reads::last_turn_told(&two.store, asker, peer)).expect("not started on").why;
+        assert_eq!(why(&two.outside), format!("the asked thread's last turn failed before it took the question: {}", pill_record::UNTOLD_TURN));
+        assert_eq!(why(&two.inside), format!("the asked thread's last turn failed before it took the question: {MAC} went away"));
     }
 
     /// #25677 P2-1: a wait whose call was given up takes nothing: the

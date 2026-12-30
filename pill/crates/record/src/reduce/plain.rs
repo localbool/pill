@@ -922,6 +922,23 @@ impl Sight {
         Ok(Sight { reaching: super::reach::reaching(ctx, row)?, contact: row.contact_conversation(), node: row.node.clone() })
     }
 
+    /// What a project's work sees by (none: work outside projects), whichever
+    /// of its threads reads: on no machine of its own.
+    pub(super) fn of_work(ctx: &Ctx, project: Option<&ProjectId>) -> R<Sight> {
+        Ok(Sight { reaching: super::reach::of_work(ctx, project)?, contact: false, node: None })
+    }
+
+    /// Whether its work covers `reach`.
+    pub(super) fn covers(&self, reach: &Reach) -> bool {
+        self.reaching.covers(reach)
+    }
+
+    /// The work it is told of sandbox providers by; none for a contact's
+    /// conversation, told of none.
+    pub(super) fn told_providers_by(&self) -> Option<&Reaching> {
+        (!self.contact).then_some(&self.reaching)
+    }
+
     /// What the thread a [`Viewer`](super::sight::Viewer) stands for sees
     /// by, whoever sends the command: an ask read again on the member's yes
     /// is read as the thread that asked. None for work with no thread (a

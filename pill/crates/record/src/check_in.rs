@@ -578,8 +578,8 @@ pub enum WentWrong<'a> {
 /// words name the machine, the place or the sandbox provider it ran at,
 /// which a reader of another project may not be told of. Asked before the
 /// words are cut and the digest is rendered, so what it withholds is in
-/// neither the digest nor its Markdown. None: the member and the hub's own
-/// check-in, told the words as they are kept.
+/// neither the digest nor its Markdown. None: the member, told the words as
+/// they are kept.
 pub type WhyTold<'a> = &'a dyn Fn(WentWrong<'_>) -> Option<String>;
 
 /// An open outcome with nothing left owed under it, that has done
@@ -3142,7 +3142,7 @@ pub(crate) fn digest_reaching(
     reaches: Option<&dyn Fn(&Reach) -> bool>,
     sees_rules: bool,
 ) -> R<CheckInDigest> {
-    digest_with_ready(ctx, project, since, since_at, caller, board, reaches, None, None, sees_rules)
+    digest_with_ready(ctx, project, since, since_at, caller, board, reaches, None, None, None, sees_rules)
 }
 
 /// [`digest_reaching`], given the project's ready items
@@ -3155,7 +3155,8 @@ pub(crate) fn digest_reaching(
 ///
 /// `counted`: the claims this check-in counts one more check-in of
 /// (`check_in_ops::stalled_to_count`), when they are not written yet: each
-/// is said as it will stand.
+/// is said as it will stand. `why`: why what failed did, as its reader is
+/// told it ([`WhyTold`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn digest_with_ready(
     ctx: &Ctx,
@@ -3165,11 +3166,12 @@ pub(crate) fn digest_with_ready(
     caller: Option<&dyn Fn(&ThreadId) -> bool>,
     board: Option<&crate::board::ReadGate>,
     reaches: Option<&dyn Fn(&Reach) -> bool>,
+    why: Option<WhyTold<'_>>,
     known_ready: Option<&[Item]>,
     counted: Option<&HashSet<ItemId>>,
     sees_rules: bool,
 ) -> R<CheckInDigest> {
-    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, None, known_ready, counted, None, sees_rules)
+    digest_inner(ctx, project, since, since_at, caller, board, reaches, None, why, known_ready, counted, None, sees_rules)
 }
 
 /// [`digest_reaching`], its ready items paged through `filter`

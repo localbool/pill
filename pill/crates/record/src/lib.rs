@@ -93,6 +93,7 @@ pub use reduce::item::covered_by_parent;
 pub use reduce::upkeep::{hub_move_already_done, hub_move_refused};
 pub use reduce::registry::reminder as registry_reminder;
 pub use reduce::swept::SweptWorkers;
+pub use reduce::why_told::{stands_in, UNTOLD_TURN};
 pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};
 pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_PER_ROW};
 pub use said::{NoTranscripts, Said, Transcripts};

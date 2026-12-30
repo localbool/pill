@@ -109,6 +109,12 @@ fn provider_unseen<'t>(ctx: &Ctx, target: &'t ExecTarget, reader: Option<&Reachi
     Ok(named.iter().find(|id| !seen(id)))
 }
 
+/// Whether `reader`'s work (none: a reader told of no provider) is told of
+/// every sandbox provider `target` names.
+pub(super) fn providers_told(ctx: &Ctx, target: &ExecTarget, reader: Option<&Reaching>) -> R<bool> {
+    Ok(provider_unseen(ctx, target, reader)?.is_none())
+}
+
 /// Whose work `thread` is told of sandbox providers by
 /// (`plain::sandbox_provider_name`): its own; none for a contact's
 /// conversation, or a thread that is gone.

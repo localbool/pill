@@ -176,7 +176,7 @@ fn target_names(on: &ReachTarget, target: &pill_proto::targets::ExecTarget) -> b
 /// refusal: a thread is told by name only of what it sees (`sight::Viewer`).
 /// The rest is said once, last, as that alone: neither what it is nor how
 /// much of it there is.
-struct InTheWay {
+pub(super) struct InTheWay {
     sight: Sight,
     names: Vec<String>,
     unseen: bool,
@@ -186,7 +186,7 @@ impl InTheWay {
     /// By the sight of the thread the refusal answers
     /// (`routine::reading_thread`), whoever the command is applied as: one
     /// that is gone sees nothing. The member, answered directly, sees all.
-    fn new(ctx: &Ctx) -> R<InTheWay> {
+    pub(super) fn new(ctx: &Ctx) -> R<InTheWay> {
         Ok(InTheWay { sight: super::routine::reading_sight(ctx)?, names: Vec::new(), unseen: false })
     }
 
@@ -225,7 +225,7 @@ impl InTheWay {
         Ok(())
     }
 
-    fn thread(&mut self, ctx: &Ctx, thread: &Thread, words: String) -> R<()> {
+    pub(super) fn thread(&mut self, ctx: &Ctx, thread: &Thread, words: String) -> R<()> {
         let seen = self.sight.sees_thread_row(ctx, thread)?;
         self.add(seen, words);
         Ok(())
@@ -254,7 +254,7 @@ impl InTheWay {
     }
 
     /// Each by name, then the rest unnamed; empty when nothing is in the way.
-    fn words(self) -> Vec<String> {
+    pub(super) fn words(self) -> Vec<String> {
         self.words_of("work")
     }
 

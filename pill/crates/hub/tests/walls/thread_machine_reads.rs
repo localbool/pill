@@ -433,3 +433,110 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
         assert!(row["error"].is_null(), "{row}");
     }
 }
+
+/// Why a claim was taken back from a thread whose turn failed, on the item
+/// every thread that sees its project reads: that it failed, and never why,
+/// open or closed, to the project's own thread too, which reads why on the
+/// failed thread's row. An item a hub from before that wrote, its words with
+/// the reason in them, is read so by every other thread, and one whose words
+/// name the machine otherwise (a verdict that a turn hung there) is read by
+/// name only by who is told of it. The member, and the thread it was taken
+/// from, read the words as they are kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_taken_back_names_no_machine_its_reader_is_not_told_of() {
+    use pill_proto::{HowEnded, Thread, TurnOver};
+
+    const KEPT: &str = "SECRET Office Mac";
+    let scratch = Scratch::new("thread-fenced-readers");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": KEPT, "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let place = tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).map(|place| place["row"]["id"].clone())
+        })
+    });
+    let [launch, office] = ["Launch", "Office"].map(|name| member.created("project.create", json!({ "name": name })));
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [office] }, "threads": { "kind": "none" } } }));
+    let [mut outside, mut inside] = [&launch, &office].map(|project| {
+        let thread = member.created("thread.create", json!({ "project": project, "title": "Work" }));
+        connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0)
+    });
+    // In the project's workhorse role: one with none is a talk with its Hive,
+    // whose claims the hub never takes back. One each, so that a claim taken
+    // back wakes no thread that holds the other.
+    let roles = member.get("rows", json!({ "kind": "role" }));
+    let workhorse = roles.as_array().unwrap().iter().find(|role| role["row"]["scope"]["project"] == office.as_str() && role["row"]["project_role"] == "workhorse").expect("the workhorse role")["row"]["id"].clone();
+    let [(item, worker, mut own), (done, other, mut others)] = ["Add it up", "Send it"].map(|title| {
+        let worker = ThreadId::parse(&inside.created("thread.create", json!({ "project": office, "title": title, "role": workhorse }))).unwrap();
+        let mut own = connect_thread(&hub, &worker, t0);
+        let item = member.done("item.file", json!({ "project": office, "title": title, "auto_dispatch": false }))["output"]["item"].as_str().unwrap().to_owned();
+        own.done("item.claim", json!({ "item": item, "lease": 7_200_000 }));
+        (item, worker, own)
+    });
+    let write = |sql: &str, id: &str, value: &str| {
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute(sql, rusqlite::params![id, value]).unwrap(), 1);
+    };
+    let named = format!("{KEPT} went away");
+    for worker in [&worker, &other] {
+        let key = worker.to_string();
+        let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
+        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(named.clone()), at: t0 });
+        write("UPDATE r_thread SET body = ?2 WHERE id = ?1", worker.as_str(), &serde_json::to_string(&row).unwrap());
+    }
+
+    // The hub's own sweep takes both back.
+    clock.advance(31 * 60_000);
+    let every = |client: &mut Client, item: &str| -> Vec<Value> {
+        let mut told = Vec::new();
+        for args in [json!({ "collection": "items", "id": item, "view": "full" }), json!({ "collection": "items", "view": "full", "limit": 100 }), json!({ "collection": "items", "fields": ["id", "fenced"], "limit": 100 })] {
+            let answer = read_off(client, "record.rows", args).expect("record.rows");
+            told.extend(answer["rows"].as_array().unwrap().iter().filter(|row| row["id"] == json!(item)).cloned());
+        }
+        for args in [json!({ "project": office, "id": item, "view": "full" }), json!({ "project": office, "view": "full", "limit": 100 }), json!({ "project": office, "fields": ["id", "fenced"], "limit": 100 })] {
+            let answer = read_off(client, "items.closed", args).expect("items.closed");
+            told.extend(answer["items"].as_array().unwrap().iter().filter(|row| row["id"] == json!(item)).cloned());
+        }
+        told
+    };
+    tokio::task::block_in_place(|| {
+        wait("both claims to be taken back", SOON, || [&item, &done].iter().all(|item| every(&mut member, item).iter().all(|row| row["fenced"]["why"].is_string())).then_some(()))
+    });
+    member.done("item.close", json!({ "item": done, "proof": { "kind": "manual", "note": "sent" } }));
+    let whys = |client: &mut Client, item: &str| -> Vec<String> {
+        let rows = every(client, item);
+        assert_eq!(rows.len(), 3, "each read tells it: {rows:?}");
+        rows.iter().map(|row| row["fenced"]["why"].as_str().unwrap_or_else(|| panic!("no words: {row}")).to_owned()).collect()
+    };
+    for (item, own) in [(&item, &mut own), (&done, &mut others)] {
+        for client in [&mut outside, &mut inside, own, &mut member] {
+            for why in whys(client, item) {
+                assert!(why.starts_with("reclaimed by the hub: its thread failed ") && why.ends_with(" ago"), "{why}");
+            }
+        }
+    }
+
+    // As a hub from before wrote it, and a verdict naming the machine.
+    const AGO: &str = "reclaimed by the hub: its thread failed 31m00s ago";
+    let hung = format!("it waits on a command on {KEPT} that hung");
+    const UNTOLD: &str = "it was taken back over something this thread is not told of";
+    for (kept, to_outside, to_inside) in [(format!("{AGO}: {named}"), AGO, AGO), (format!("{AGO}: its disk is full"), AGO, AGO), (hung.clone(), UNTOLD, hung.as_str()), ("handed on by `item_hold`: no paper".to_owned(), "handed on by `item_hold`: no paper", "handed on by `item_hold`: no paper")] {
+        for (item, own) in [(&item, &mut own), (&done, &mut others)] {
+            write("UPDATE r_item SET body = json_set(body, '$.fenced.why', ?2) WHERE id = ?1", item, &kept);
+            for (client, told) in [(&mut outside, to_outside), (&mut inside, to_inside), (&mut *own, kept.as_str()), (&mut member, kept.as_str())] {
+                assert_eq!(whys(client, item), [told, told, told], "{kept}");
+            }
+        }
+    }
+}

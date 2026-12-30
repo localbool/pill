@@ -70,6 +70,7 @@ pub(crate) mod swept;
 pub(crate) mod sight;
 pub(crate) mod targets;
 pub(crate) mod wait;
+pub(crate) mod why_told;
 pub(crate) mod upkeep;
 pub(crate) mod wiki;
 #[cfg(test)]

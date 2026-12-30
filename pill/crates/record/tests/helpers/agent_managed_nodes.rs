@@ -804,6 +804,43 @@ fn a_thread_running_on_its_server_refuses_its_move() {
     assert_eq!(row_of(&w, &thread).node, None);
 }
 
+/// A move refused for what runs on the server names to the thread that asked
+/// it only the threads it sees: a helper of the owner's assistant moved into
+/// the project, which keeps his tag, is said to be there and no more. The
+/// member is named it.
+#[test]
+fn a_refused_move_names_to_a_thread_only_the_running_threads_it_sees() {
+    let dir = std::env::temp_dir().join(format!("pill-refused-move-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let shop = w.project("Shop");
+    let other = w.project("Other");
+    let ops = w.thread(Some(&shop), "Ops");
+    let id = server(&mut w, &ops);
+    let home = w.thread(None, "Errands");
+    let parent = thread_reading(&mut w, Some(&shop), "Parent");
+    let unseen = running_on(&mut w, &shop, "SECRET errand", Some(&parent), &id, &[]);
+    let tag = serde_json::json!({ "session_context": "message_assistant", "contact_id": "ctc_01JD00000000000000000000ZZ", "contact_name": "The owner", "contact_tier": "owner", "line": "iMessage" });
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?1)) WHERE id = ?2", [tag.to_string().as_str(), unseen.as_str()]).unwrap(), 1);
+    drop(raw);
+    assert!(row_of(&w, &unseen).assistant.is_some(), "the premise");
+
+    let told = w.refused(World::agent(&home), move_to(&parent, Some(&other))).to_string();
+    assert!(told.contains("would leave out work this thread is not told of, running there now"), "{told}");
+    assert!(!told.contains("SECRET") && !told.contains(unseen.as_str()), "{told}");
+    let whole = w.refused(w.member(), move_to(&parent, Some(&other))).to_string();
+    assert!(whole.contains(&format!("the thread SECRET errand ({unseen}) through its Agent-Managed server")), "{whole}");
+
+    // One it sees running there too is named, the other still not.
+    let seen = running_on(&mut w, &shop, "Deploy", Some(&parent), &id, &[]);
+    let told = w.refused(World::agent(&home), move_to(&parent, Some(&other))).to_string();
+    assert!(told.contains(&format!("the thread Deploy ({seen}) through its Agent-Managed server, other work this thread is not told of, running there now")), "{told}");
+    assert!(!told.contains("SECRET") && !told.contains(unseen.as_str()), "{told}");
+}
+
 /// A helper is held to where the threads above it are: its parent moved to
 /// another project, one at rest on the first project's server (a helper's
 /// helper, and one archived, too) lets go of it and is told; one running

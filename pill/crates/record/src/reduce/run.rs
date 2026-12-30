@@ -2413,10 +2413,12 @@ struct LetGo {
 /// let read, nor the member's word it took while kept there
 /// (`direct::moved`). A target that isolates it (a VM, a sandbox) is never one of
 /// these, and stays. One running there now refuses the move instead (`what`
-/// says which), in the words [`super::reach::settle_strands`] refuses with:
-/// its turn would go on there as another project's.
+/// says which), in the words [`super::reach::settle_strands`] refuses with,
+/// a thread the refusal answers named only those it sees
+/// ([`super::reach::InTheWay`]): its turn would go on there as another
+/// project's.
 fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo>> {
-    let mut running = Vec::new();
+    let mut running = super::reach::InTheWay::new(ctx)?;
     let mut freed = Vec::new();
     for id in super::reach::threads_under(ctx, moved)? {
         let Some(row) = ctx.get::<Thread>(id.as_str())? else { continue };
@@ -2432,7 +2434,7 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
         let node = row.node.as_ref().map(refused).transpose()?.unwrap_or(false);
         if node && row.state == ThreadState::Running {
             let title = if row.title.is_empty() { row.id.to_string() } else { format!("{} ({})", row.title, row.id) };
-            running.push(format!("the thread {title} through its Agent-Managed server"));
+            running.thread(ctx, &row, format!("the thread {title} through its Agent-Managed server"))?;
             continue;
         }
         let target = target.as_ref().map(refused).transpose()?.unwrap_or(false);
@@ -2447,6 +2449,7 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
             freed.push((kept, LetGo { thread: id, node, target, paths }));
         }
     }
+    let running = running.words();
     if !running.is_empty() {
         return conflict(format!("{what} would leave out {}, running there now: let it finish or move it first", running.join(", ")));
     }
@@ -6431,12 +6434,15 @@ struct HelperReport {
 }
 
 impl HelperReport {
-    /// A helper's last turn, as its parent is told of it.
+    /// A helper's last turn, as its parent is told of it: why it failed only
+    /// as that parent may be told it (`why_told`).
     fn of(ctx: &Ctx, helper: &Thread) -> R<Self> {
-        let (how, reason) = helper
-            .last_turn
-            .as_ref()
-            .map_or((HowEnded::Completed, None), |last| (last.how, last.reason.clone()));
+        let how = helper.last_turn.as_ref().map_or(HowEnded::Completed, |last| last.how);
+        // Said of a failed turn alone ([`HelperReport::line`]).
+        let reason = match how {
+            HowEnded::Failed => super::why_told::last_turn_to(ctx, waited_parent_of(helper).map(|(parent, _)| parent), helper),
+            _ => None,
+        };
         Ok(HelperReport {
             id: helper.id.clone(),
             title: helper.title.clone(),
@@ -10542,7 +10548,7 @@ pub(crate) fn turn_end(ctx: &mut Ctx, a: &TurnEnd) -> R<Output> {
 /// like any other. Of the asks raised in it, those that block the thread
 /// (so the turn wanted again can start) and its harness's own requests
 /// (the process or call that waited on them is gone) are withdrawn, saying
-/// why the turn was cut; a non-blocking ask of pill's (the agent's
+/// that the turn was cut; a non-blocking ask of pill's (the agent's
 /// `ask_raise(blocking: false)`, or one the record raised for it: a
 /// proposed routine, outcome, setting, role, memory) stays open, its
 /// answer still told to the thread. A withdrawn blocking ask a Hive thread
@@ -10574,10 +10580,10 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
         "thread = ? AND state = 'open'",
         &[Sql::Text(a.thread.to_string())],
     )?;
-    // Why, on one line and kept short: the reason is said whole on the
-    // turn's own row.
-    let why_cut: String = a.reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
-    let note = format!("the turn it was asked in was cut short ({why_cut})");
+    // Not why: threads of other projects may read the ask, and the reason may
+    // name where the turn ran. It is on the thread's own row, told as each
+    // reader may be told it.
+    let note = "the turn it was asked in was cut short";
     // Waiting in the queue for a resource, it wants no turn until it has it
     // (below): no carry-on runs soon, so nothing is held for one.
     let who = Runner::Thread {
@@ -10595,9 +10601,9 @@ pub(crate) fn turn_cut(ctx: &mut Ctx, a: &TurnCut) -> R<Output> {
         let held = resource_wait.is_none() && hub::reserve_for_cut(ctx, &ask, &a.thread)?;
         if held {
             cut_held.extend(ask.item.clone());
-            hub::withdraw_ask_for_cut(ctx, &mut ask, &note)?;
+            hub::withdraw_ask_for_cut(ctx, &mut ask, note)?;
         } else {
-            hub::withdraw_ask(ctx, &mut ask, &note, None)?;
+            hub::withdraw_ask(ctx, &mut ask, note, None)?;
             // Left to Hive within the cut itself, as its reaction would: the
             // cut turn's freed slot is weighed first, and must not start the
             // item over the ask it lost.

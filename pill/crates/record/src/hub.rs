@@ -25,6 +25,7 @@ use crate::may;
 use crate::reduce::channel::SEALED_SEND_SEGMENT;
 use crate::reduce::item::{reporter_owns, reporter_owns_thread};
 use crate::reduce::sight::{actor_sees_item, answer_reaches, ask_on_one_wall, item_wall, ItemPlace, Sight, Viewer};
+use crate::reduce::why_told;
 
 // ------------------------------------------------------- paused and stopped
 
@@ -12685,7 +12686,19 @@ fn periodic_digest(ctx: &Ctx, row: &Project, opened: &crate::check_in::OpenedPer
     // The project's own Hive check-in reads its own wiki: the rules page is
     // inlined. A digest that cannot be counted never stops the check-in: it
     // hears what is ready instead, as it did before digests.
-    Ok(match crate::check_in::digest_with_ready(ctx, row, opened.since, opened.since_at, None, Some(&gate), None, Some(ready), counted, true) {
+    // Why a claim's thread failed is told as the Hive may be told it. A
+    // routine's words are kept as its project's work may be told them
+    // already (`routine::said_of_program`, `targets::turn_untold`).
+    let reader = OnceCell::new();
+    let why = |wrong: crate::check_in::WentWrong<'_>| match wrong {
+        crate::check_in::WentWrong::Turn(thread) => why_told::last_turn(ctx, reader.get_or_init(|| why_told::Reader::hive(ctx, &row.id)), thread),
+        crate::check_in::WentWrong::Run(run) => run.error.clone(),
+        crate::check_in::WentWrong::Watch(routine) => match routine.watch.as_ref().map(|watch| &watch.status) {
+            Some(RoutineWatchStatus::Crashed { last_error, .. } | RoutineWatchStatus::Backoff { last_error, .. }) => Some(last_error.clone()),
+            _ => None,
+        },
+    };
+    Ok(match crate::check_in::digest_with_ready(ctx, row, opened.since, opened.since_at, None, Some(&gate), None, Some(&why), Some(ready), counted, true) {
         Ok(mut digest) => {
             digest.horizon_check = horizon;
             let text = crate::check_in::render(&digest);
@@ -18258,7 +18271,9 @@ fn tell_failed_worker(ctx: &mut Ctx, project: &ProjectId, thread: &Thread, event
         let mark = item.from_routine.clone().or_else(|| worker_mark.clone());
         by_mark.entry(mark).or_default().push(item);
     }
-    let reason = event.detail["reason"].as_str().map(|r| crate::check_in::cut(r, crate::check_in_ops::FAILURE_CHARS)).filter(|r| !r.is_empty());
+    // Why, as the project's Hive may be told it.
+    let reason = event.detail["reason"].as_str().filter(|r| !r.trim().is_empty()).map(|r| why_told::words(ctx, &why_told::Reader::hive(ctx, project), thread, r));
+    let reason = reason.map(|r| crate::check_in::cut(&r, crate::check_in_ops::FAILURE_CHARS)).filter(|r| !r.is_empty());
     for (mark, mut group) in by_mark {
         group.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.id.cmp(&b.id)));
         let mut named: Vec<String> = group.iter().take(FAILED_NAMED).map(|item| format!("{} (`{}`)", crate::check_in::cut(&item.title, 64), item.id)).collect();

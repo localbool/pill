@@ -22,7 +22,7 @@ use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, ExecTarget, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{RecordStore, SqliteStore, Stored, StoreError, SweptWorkers};
+use pill_record::{stands_in, RecordStore, SqliteStore, Stored, StoreError, SweptWorkers, UNTOLD_TURN};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
@@ -2729,6 +2729,24 @@ fn why_told(store: &SqliteStore, sight: &Sight, read: &std::cell::RefCell<Option
     }
 }
 
+/// Why `of`'s last turn ended, as the thread `reader` is told it by a read of
+/// `of`'s row ([`Seer::scrub_last_turn`]); none where it said no reason, or
+/// `reader` is gone.
+pub(crate) fn last_turn_told(store: &SqliteStore, reader: &ThreadId, of: &Thread) -> Option<String> {
+    of.last_turn.as_ref()?.reason.as_ref()?;
+    let told = || -> Result<Value, StoreError> {
+        let Some(reader) = store.find::<Thread>(reader.as_str())? else { return Ok(Value::Null) };
+        let sight = sight_among(store, &reader, [of.id.clone()])?;
+        let mut about = About::read_for(store, AboutNeeds::default())?;
+        about.load_turn_ends(store, Some(&reader), [of])?;
+        let mut row = json!({ "id": of.id, "last_turn": of.last_turn });
+        Seer::new(&sight, &about).scrub_last_turn(&mut row);
+        Ok(row["last_turn"]["reason"].take())
+    };
+    // One that cannot be weighed is not told.
+    told().map_or_else(|_| Some(UNTOLD_TURN.to_owned()), |words| words.as_str().map(str::to_owned))
+}
+
 /// `lifecycle.preflight`, for [`read_seen_here`].
 async fn answer_lifecycle_preflight(record: &Record, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     use pill_proto::reads::{LifecyclePreflight, LifecycleTarget};
@@ -4751,6 +4769,15 @@ impl About {
         Ok(())
     }
 
+    /// What these item rows' `fenced` words are weighed by
+    /// ([`Seer::scrub_fenced`]): read only where one has any.
+    fn load_fenced<'r>(&mut self, store: &SqliteStore, mut rows: impl Iterator<Item = &'r Value>) -> Result<(), StoreError> {
+        if rows.any(|row| row["fenced"].is_object()) {
+            self.machines.load(store)?;
+        }
+        Ok(())
+    }
+
     /// The pull request ties the thread `reader` sees, as the record
     /// decides it (`SqliteStore::pr_links_seen_by`, which is
     /// `Viewer::sees_pr_link`, as `pr.link`, `pr.unlink` and
@@ -5051,8 +5078,10 @@ impl About {
     /// note's page (and the thread it is on); and, where any names a
     /// channel's message, every channel's reach. One not there is not read,
     /// and so is held (fails closed). A thread is decided by the sight
-    /// alone.
+    /// alone. What their `fenced` words are weighed by is read here too
+    /// ([`About::load_fenced`]).
     fn load_item_sources(&mut self, store: &SqliteStore, rows: &[Value]) -> Result<(), StoreError> {
+        self.load_fenced(store, rows.iter())?;
         let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let mut items: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut threads: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -5899,6 +5928,7 @@ impl<'a> Seer<'a> {
                     own_rev_told(&mut row, true);
                     self.scrub_overlaps(&mut row);
                     self.scrub_sources(&mut row);
+                    self.scrub_fenced(&mut row);
                     scrub_item_threads(&mut row, |thread| self.thread(thread));
                 }
                 if seen && behind_raw(&row) > 0 {
@@ -6378,6 +6408,26 @@ impl<'a> Seer<'a> {
         if let Some(last) = row.get_mut("last_turn") {
             self.told_words(last, "reason", told, UNTOLD_TURN);
         }
+    }
+
+    /// Why another thread's claim on an item was taken back (`fenced`), as
+    /// [`UNTOLD_FENCED`] where it names what the caller is not told of, or
+    /// where that cannot be weighed ([`About::load_fenced`]). Where its last
+    /// turn failed, never why: that is told on the thread's row
+    /// ([`Seer::scrub_last_turn`]). A thread's own is told whole.
+    fn scrub_fenced(&self, row: &mut Value) {
+        if self.member() {
+            return;
+        }
+        let Some(fenced) = row.get_mut("fenced").filter(|fenced| fenced.is_object()) else { return };
+        if self.sight.thread.as_ref().is_some_and(|me| fenced["thread"].as_str() == Some(me.id.as_str())) {
+            return;
+        }
+        let failed = fenced["why"].as_str().and_then(|why| why.strip_prefix(FAILED_CLAIM)?.split_once(": "));
+        if let Some(failed) = failed.map(|(ago, _)| format!("{FAILED_CLAIM}{ago}")) {
+            fenced["why"] = json!(failed);
+        }
+        self.told_words(fenced, "why", self.about.machines.loaded, UNTOLD_FENCED);
     }
 
     /// The words at `key` of a row as the caller is told them: `untold` in
@@ -6997,18 +7047,15 @@ impl<'a> Seer<'a> {
 /// was to be, on a machine, at a place or with a sandbox provider it is not
 /// told of ([`Seer::scrub_failure`]).
 const UNTOLD_RUN: &str = "it could not go through where it runs, which this thread is not told of";
-/// The same of why another thread's last turn failed or was interrupted
-/// ([`Seer::scrub_last_turn`]).
-const UNTOLD_TURN: &str = "it ran, or was to run, where this thread is not told of";
 /// The same of why a watcher waits, or failed ([`Seer::scrub_watch`]).
 const UNTOLD_WATCH: &str = "it cannot run where it is to run, which this thread is not told of";
 
-/// Whether `name` stands in `words` as words of its own, not within another.
-fn stands_in(words: &str, name: &str) -> bool {
-    let name = name.trim();
-    let within = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    !name.is_empty() && words.match_indices(name).any(|(at, _)| !within(words[..at].chars().next_back()) && !within(words[at + name.len()..].chars().next()))
-}
+/// The same of why a thread's claim on an item was taken back
+/// ([`Seer::scrub_fenced`]).
+const UNTOLD_FENCED: &str = "it was taken back over something this thread is not told of";
+/// How the hub says it took a claim back from a thread whose last turn
+/// failed; a record from before that said no reason says why after it.
+const FAILED_CLAIM: &str = "reclaimed by the hub: its thread failed ";
 
 /// Takes `key` out of a row unless it names nothing (left out, null or
 /// empty) or names an id `seen` lets the caller see: one that is not a
@@ -7050,7 +7097,8 @@ fn past_claim_threads(row: &Value) -> impl Iterator<Item = &str> {
 /// or gone. Only the id goes. What is said beside it stays: a claim's lease
 /// and epoch, how and when a past one ended, that a thread closed it or
 /// said it stuck. Words (its body, notes, a handoff's data) are not
-/// scrubbed.
+/// scrubbed, but why a claim was taken back is weighed apart
+/// ([`Seer::scrub_fenced`]).
 fn scrub_item_threads(row: &mut Value, seen: impl Fn(&str) -> bool) {
     for (at, key) in ITEM_THREADS_AT {
         if let Some(holder) = row.pointer_mut(at) {
@@ -9093,21 +9141,27 @@ fn overlaps_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::It
     Ok(())
 }
 
-/// Items read whole for a thread, each told only the sources whose
-/// reporter it sees, by the one rule `record.rows` tells them by
+/// Items read whole for a thread, each told why its claim was taken back as
+/// `record.rows` tells it ([`Seer::scrub_fenced`]), and only the sources
+/// whose reporter it sees, by the one rule `record.rows` tells them by
 /// ([`Seer::scrub_sources`], over what [`About::load_item_sources`] reads
 /// of them). The member's are left whole.
 fn sources_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::Item]) -> Result<(), StoreError> {
     if sight.thread.is_none() {
         return Ok(());
     }
-    let rows: Vec<Value> = items.iter().map(|item| json!({ "sources": item.sources })).collect();
+    let rows: Vec<Value> = items.iter().map(|item| json!({ "sources": item.sources, "fenced": item.fenced })).collect();
     let mut about = About::read_for(store, AboutNeeds::default())?;
     about.load_item_sources(store, &rows)?;
     about.load_swept(swept_by(store, sight), RowCollection::Items, &rows)?;
     let seer = Seer::new(sight, &about);
     for item in items {
         item.sources.retain(|source| serde_json::to_value(&source.from).is_ok_and(|from| seer.source_seen(&from)));
+        if item.fenced.is_some() {
+            let mut row = json!({ "fenced": item.fenced });
+            seer.scrub_fenced(&mut row);
+            item.fenced = serde_json::from_value(row["fenced"].take()).unwrap_or(None);
+        }
     }
     Ok(())
 }
@@ -14641,6 +14695,186 @@ mod sight_among_parity {
         assert!(seen(&(one.0.clone(), BTreeSet::new())).is_err() && seen(&(BTreeSet::new(), one.1.clone())).is_err(), "the premise: asked of either, the record is read");
         drop(r);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// What another thread's failed turn, and a claim taken back from it, are
+/// told by: where its turns run, and what its words name.
+#[cfg(test)]
+pub(crate) mod turn_reasons {
+    use super::*;
+    use pill_proto::command::TurnEnd;
+    use pill_proto::{Command, Envelope, Output};
+
+    pub(crate) const MAC: &str = "SECRET Office Mac";
+    const NOW: i64 = 1_795_773_600_000;
+
+    /// Two open projects, and a machine kept for the second (`office`) alone,
+    /// with a thread of each.
+    pub(crate) struct Two {
+        pub store: SqliteStore,
+        member: Actor,
+        sent: u32,
+        pub office: String,
+        pub mac: String,
+        pub outside: ThreadId,
+        pub inside: ThreadId,
+    }
+
+    impl Two {
+        pub(crate) fn new() -> Two {
+            let mut store = SqliteStore::in_memory().unwrap();
+            let member = Actor::Member { member: store.init("A workspace", "The owner", NOW).unwrap() };
+            let nobody = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
+            let mut two = Two { store, member, sent: 0, office: String::new(), mac: String::new(), outside: nobody.clone(), inside: nobody };
+            two.mac = two.made("node.pair", json!({ "name": MAC, "public_key": crate::keys::digest("the-key-this-node-was-given") }));
+            let place = two.store.all::<pill_proto::Place>().unwrap().into_iter().find(|place| place.node.as_ref().is_some_and(|node| node.as_str() == two.mac)).expect("its place").id;
+            let launch = two.made("project.create", json!({ "name": "Launch" }));
+            two.office = two.made("project.create", json!({ "name": "Office" }));
+            let reach = json!({ "projects": { "kind": "only", "projects": [two.office] }, "threads": { "kind": "none" } });
+            two.run("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": reach, "force": true }));
+            two.outside = two.thread(&launch, "Outside");
+            two.inside = two.thread(&two.office.clone(), "Inside");
+            two
+        }
+
+        fn apply(&mut self, actor: Actor, command: Command) -> Output {
+            self.sent += 1;
+            self.store.apply(&Envelope::new(format!("t{}", self.sent), actor, command), NOW + i64::from(self.sent)).unwrap_or_else(|why| panic!("refused: {why}")).output
+        }
+
+        pub(crate) fn run(&mut self, name: &str, args: Value) -> Output {
+            let command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+            self.apply(self.member.clone(), command)
+        }
+
+        pub(crate) fn made(&mut self, name: &str, args: Value) -> String {
+            match self.run(name, args) {
+                Output::Created { row } => row.id,
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        pub(crate) fn thread(&mut self, project: &str, title: &str) -> ThreadId {
+            self.made("thread.create", json!({ "project": project, "title": title })).parse().unwrap()
+        }
+
+        /// The thread's turn, run and failed for `why`.
+        pub(crate) fn failed(&mut self, thread: &ThreadId, why: &str) -> Thread {
+            let started = self.apply(Actor::Hub, serde_json::from_value(json!({ "name": "hub.turn_wanted", "args": { "thread": thread, "person_waiting": false } })).unwrap());
+            assert_eq!(started, Output::Started);
+            let turn = self.row(thread).turn;
+            self.apply(Actor::Hub, Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how: pill_proto::HowEnded::Failed, reason: Some(why.to_owned()) }));
+            self.row(thread)
+        }
+
+        pub(crate) fn row(&self, thread: &ThreadId) -> Thread {
+            self.store.find::<Thread>(thread.as_str()).unwrap().unwrap()
+        }
+    }
+
+    /// Where the turns of a routine that has had no thread yet run: its own
+    /// target, else its role's (the one it names, or its project's Hive's),
+    /// else its project's, else where new runs start; so why such a run failed
+    /// is told only to who is told of that.
+    #[test]
+    fn a_turning_routine_with_no_thread_yet_runs_where_its_role_does() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let mac = two.mac.clone();
+        let node = |id: &str| -> ExecTarget { format!("node:{id}").parse().unwrap() };
+        let [own, hives, projects, everyones] = [2, 3, 4, 5].map(|n| two.made("node.pair", json!({ "name": format!("Box {n}"), "public_key": crate::keys::digest(&format!("key {n}")) })));
+        let scope = json!({ "kind": "project", "project": office });
+        let operator = two.made("role.create", json!({ "scope": scope, "name": "Operator", "target": node(&mac) }));
+        let plain = two.made("role.create", json!({ "scope": scope, "name": "Writer" }));
+        let hive = two.store.all::<pill_proto::Role>().unwrap().into_iter().find(|role| role.project_role == Some(pill_proto::ProjectRole::Hive) && role.scope == serde_json::from_value(scope.clone()).unwrap()).expect("its Hive").id;
+
+        let routine = |role: Option<&str>, target: Option<&str>| -> pill_proto::Routine {
+            let mut row = json!({
+                "id": "rtn_01JD0000000000000000000001", "scope": scope, "name": "Digest", "state": "on",
+                "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look." }, "rev": 0, "created_rev": 0,
+                "settings": { "ends": { "kind": "never" } },
+            });
+            if let Some(role) = role {
+                row["does"]["role"] = json!(role);
+            }
+            if let Some(target) = target {
+                row["settings"]["target"] = json!(node(target));
+            }
+            serde_json::from_value(row).unwrap()
+        };
+        let runs_at = |two: &Two, routine: &pill_proto::Routine| {
+            assert!(routine.last_thread.is_none() && routine.does.named_thread().is_none(), "the premise: no thread");
+            let routines = HashMap::from([(routine.id.to_string(), routine.clone())]);
+            Machines::read(&two.store, &routines).unwrap().turns[routine.id.as_str()].clone()
+        };
+        assert_eq!(runs_at(&two, &routine(None, None)), [], "nothing names anywhere");
+        assert_eq!(runs_at(&two, &routine(Some(&operator), None)), [node(&mac)], "its role's");
+        two.run("workspace.set_target", json!({ "target": node(&everyones) }));
+        assert_eq!(runs_at(&two, &routine(Some(&plain), None)), [node(&everyones)]);
+        two.run("project.set_target", json!({ "project": office, "target": node(&projects) }));
+        two.run("role.update", json!({ "role": hive, "target": node(&hives) }));
+        for (role, own_target, at) in [(Some(&operator), None, &mac), (Some(&operator), Some(&own), &own), (Some(&plain), None, &projects), (None, None, &hives)] {
+            assert_eq!(runs_at(&two, &routine(role.map(String::as_str), own_target.map(String::as_str))), [node(at)], "{role:?} {own_target:?}");
+        }
+
+        // So a failed run of it, whose words name nothing, is told by where
+        // its role runs.
+        let routine = routine(Some(&operator), None);
+        let mut about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+        about.routines = HashMap::from([(routine.id.to_string(), routine.clone())]);
+        about.machines = Machines::read(&two.store, &about.routines).unwrap();
+        for (reader, told) in [(&two.inside, "its disk is full"), (&two.outside, UNTOLD_RUN)] {
+            let sight = sight_of(&two.store, two.row(reader)).unwrap();
+            let mut run = json!({ "routine": routine.id, "result": "failed", "error": "its disk is full", "outcome": { "kind": "error", "stage": "turn", "message": "its disk is full" } });
+            Seer::new(&sight, &about).scrub_failure(&mut run);
+            assert_eq!((run["error"].as_str(), run["outcome"]["message"].as_str()), (Some(told), Some(told)), "{run}");
+        }
+    }
+
+    /// Why a thread's last turn ended, told to another by its row's own rule:
+    /// by where it runs and what the words name; its own whole; and to a
+    /// reader that is gone, nothing.
+    #[test]
+    fn a_threads_last_turn_is_told_to_one_reader_as_its_row_is() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let named = format!("{MAC} went away");
+        let worker = two.thread(&office, "Worker");
+        let told = |two: &Two, reader: &ThreadId, of: &Thread| last_turn_told(&two.store, reader, of);
+        let row = two.failed(&worker, "its disk is full");
+        assert_eq!(told(&two, &two.outside, &row).as_deref(), Some("its disk is full"), "it runs nowhere in particular");
+        let row = two.failed(&worker, &named);
+        assert_eq!(told(&two, &two.outside, &row).as_deref(), Some(UNTOLD_TURN));
+        assert_eq!(told(&two, &two.inside, &row), Some(named.clone()));
+        assert_eq!(told(&two, &worker, &row), Some(named));
+        two.run("project.set_target", json!({ "project": office, "target": format!("node:{}", two.mac) }));
+        let row = two.failed(&worker, "its disk is full");
+        assert_eq!(told(&two, &two.outside, &row).as_deref(), Some(UNTOLD_TURN), "it runs where the reader is not told of");
+        assert_eq!(told(&two, &two.inside, &row).as_deref(), Some("its disk is full"));
+        assert_eq!(told(&two, &"thr_01JD0000000000000000000098".parse().unwrap(), &row), None);
+    }
+
+    /// Why a claim was taken back cannot be weighed where the machines were
+    /// not read: it is not told then, but to the member and the thread it was
+    /// taken from.
+    #[test]
+    fn a_taken_claims_words_fail_closed_unweighed() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let worker = two.thread(&office, "Worker");
+        let about = About::read_for(&two.store, AboutNeeds::default()).unwrap();
+        assert!(!about.machines.loaded, "the premise");
+        let item = json!({ "fenced": { "thread": worker, "epoch": 1, "why": "handed on by `item_hold`" } });
+        for (reader, whole) in [(Some(&two.outside), false), (Some(&worker), true), (None, true)] {
+            let sight = match reader {
+                Some(reader) => sight_of(&two.store, two.row(reader)).unwrap(),
+                None => Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap()),
+            };
+            let mut row = item.clone();
+            Seer::new(&sight, &about).scrub_fenced(&mut row);
+            assert_eq!(row["fenced"]["why"] == item["fenced"]["why"], whole, "{reader:?}: {row}");
+        }
     }
 }
 
