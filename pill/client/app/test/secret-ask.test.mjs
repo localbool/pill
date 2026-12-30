@@ -355,7 +355,7 @@ test("every secret refusal says what happened and what becomes of the value", ()
   // typed stays, for its website to be emptied.
   const full = "a login keeps at most 32 urls, and this one has them already: leave its website blank";
   assert.ok(hubSays.includes(full.replace("32", "{LOGIN_URLS_MOST}")), "the hub still says it so");
-  r = at(full, { why: "not_allowed" }, { ...ctx, name: "BANK", exists: true });
+  r = at(full, { why: "invalid" }, { ...ctx, name: "BANK", exists: true });
   assert.equal(r.words, "BANK already has 32 websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.");
   assert.ok(r.keep && !r.block && !r.missing && !r.replace && !r.unpick);
   // One the hub keeps for itself blocks the name for this part.
@@ -856,6 +856,10 @@ test("secret.css: tokens alone, nothing animates, targets of 44 for a finger, th
   assert.match(css, /\.bd \.akv \.um-secret-stick > \.um-secret-bar \{\s*position: sticky;/);
   assert.match(css, /\.bd \.phn \.akv \.um-secret-stick > \.um-secret-bar \{\s*position: static;/);
   assert.doesNotMatch(css, /\.bd \.akv \.um-secret-bar \{\s*position: sticky/, "never every bar on the page");
+  // Why an answer was not taken: over the buttons on the ask's own page, as the page's own bar says it; in words mode,
+  // where the field is first, and on a card in a thread it stays under them.
+  assert.match(css, /\.bd \.akv \.um-secret-wrap:not\(\.um-secret-inl\) > \.um-secret-bar > \.um-secret-acts:first-child ~ \.um-secret-err \{\s*order: -1;/);
+  assert.match(src("asks/SecretPart.tsx"), /onFilled=\{\(full\) => \{\s*(?:\/\/[^\n]*\s*)*setErr\(""\);/, "a typed field edited lets go of what was said of it");
   assert.match(css, /\.um-secret-bar \.um-secret-done:focus-visible \{\s*outline: 0;/, "no ring on the receipt: one class above the kit's ring");
   // The ask page's gutter at tablet widths, centred past 752px: ask-view.css's 752px column 16px in each side, the
   // one rule that holds it (asks-focus.css's end padding under it was dead and is gone; #32068 N4).

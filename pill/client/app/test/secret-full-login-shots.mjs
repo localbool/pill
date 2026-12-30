@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // A login that already has every website it can hold (32), replaced from its ask with one more, on the real app and a
 // real hub (UI Quality Gate, layer 2): the hub refuses it, the bar says what to do and what was typed stays; the website
-// emptied, the same Replace is taken. Over the ask's own page and its card in a thread, at Desktop (1440x900, mouse),
-// Tablet (834x1194, finger) and Phone (390x844, finger), Dark (ink) and Light (paper), in English and both Chinese.
+// emptied, the same Replace is taken. What was said goes as a field is edited, and is said again if refused again. On
+// the ask's page it stands over the buttons, in their middle; in a card, and answering in words, under them. Over the
+// ask's own page and its card in a thread, at Desktop (1440x900, mouse), Tablet (834x1194, finger) and Phone (390x844,
+// finger), Dark (ink) and Light (paper), in English and both Chinese.
 // Findings go to `audit.json` beside the shots, and fail the run.
 //
 //   CHROME=… node test/secret-full-login-shots.mjs --out /tmp/full-login [--frames desk,tablet,phone] [--modes ink,paper] [--langs en,zh-CN,zh-TW]
-//   (a release pill-hub and a vite build; a Chinese font for the Chinese ones)
+//   (a release pill-hub, its `stand_in_node` example and a vite build; a Chinese font for the Chinese ones)
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,25 +54,33 @@ for (const finger of [false, true]) {
       for (const lang of LANGS)
         for (const mode of MODES) {
           const of = `${f.name}-${lang}-${mode === "ink" ? "dark" : "light"}`;
-          /** The refusal as drawn in `scope`: its words, whole, on screen; and the login still in its fields. */
-          const measure = (scope) => app.run(`(() => {
+          /** What the bar in `scope` says is wrong, on screen: null when nothing is. */
+          const said = (scope) => `([...document.querySelectorAll(${J(`${scope} .um-secret-err`)})].find((e) => e.getClientRects().length)?.textContent.trim() || null)`;
+          /** The refusal as drawn in `scope`: its words, whole, on screen, in its place; and the login still in its fields. */
+          const measure = (scope, words) => app.run(`(() => {
             const out = [];
             if (document.documentElement.scrollWidth > innerWidth + 1) out.push("sideways scroll: " + document.documentElement.scrollWidth);
             const e = [...document.querySelectorAll(${J(`${scope} .um-secret-err`)})].find((x) => x.getClientRects().length);
             if (!e) return [...out, "no refusal is said"];
-            if (e.textContent.trim() !== ${J(SAID[lang])}) out.push("said: " + e.textContent.trim());
+            if (${words} ? !e.textContent.trim() : e.textContent.trim() !== ${J(SAID[lang])}) out.push("said: " + e.textContent.trim());
             const r = e.getBoundingClientRect();
             if (r.top < 0 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1) out.push("off the screen: " + JSON.stringify(r));
             if (e.scrollWidth > e.clientWidth + 1) out.push("cut");
+            const acts = [...e.parentElement.querySelectorAll(":scope > .um-secret-acts")].find((x) => x.getClientRects().length).getBoundingClientRect();
+            const page = ${scope === ".akv"};
+            if (page && Math.abs(r.left + r.right - acts.left - acts.right) > 3) out.push("not in the buttons' middle: " + JSON.stringify([r, acts]));
+            if (!page && Math.abs(r.left - acts.left) > 1) out.push("not on the buttons' edge: " + JSON.stringify([r, acts]));
+            if (page && !${words} ? r.bottom > acts.top : r.top < acts.bottom) out.push("on the wrong side of the buttons: " + JSON.stringify([r, acts]));
+            if (${words}) return out;
             for (const [key, value] of ${J(Object.entries(NEW))})
               if (document.querySelector(${J(scope)} + " [data-key=" + key + "] input")?.value !== value) out.push("not kept: " + key);
             return out;
           })()`);
-          const save = async (name, scope) => {
+          const save = async (name, scope, words = false) => {
             await app.run("document.fonts.ready.then(() => true)");
             await app.run(`(document.querySelector(${J(`${scope} .um-secret-bar`)})?.scrollIntoView({ block: "nearest" }), true)`);
             await sleep(450);
-            const findings = await measure(scope);
+            const findings = await measure(scope, words);
             const file = join(OUT, `${String(++n).padStart(3, "0")}-${name}-${of}.png`);
             const shot = await app.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
             writeFileSync(file, Buffer.from(shot.data, "base64"));
@@ -91,11 +101,18 @@ for (const finger of [false, true]) {
             for (const [key, value] of Object.entries(NEW)) await app.run(type(`${scope} [data-key=${key}] input`, value));
             await sleep(50);
             await replace(scope);
-            await app.until(`[...document.querySelectorAll(${J(`${scope} .um-secret-err`)})].some((e) => e.getClientRects().length && e.textContent.trim())`, 20_000);
+            await app.until(`!!${said(scope)}`, 20_000);
+          };
+          /** The website typed over: what was said of the last one goes at once, before any press. */
+          const website = async (scope, value) => {
+            await app.run(type(`${scope} [data-key=url] input`, value));
+            await sleep(50);
+            const still = await app.run(said(scope));
+            if (still) throw new Error(`still said after an edit: ${still}`);
           };
           try {
             cmd(app.hub, "member.set_ui_prefs", { locale: lang });
-            const ask = askOf(cmd(app.hub, "ask.raise", { title: `Sign in to the supplier portal (${of})`, context: "The supplier posts its invoices on its own portal.", parts: [{ id: "l", kind: "secret", secret_kind: "password", name: "SUPPLIER_LOGIN", what: "The login for the supplier portal", service: "Supplier portal" }] }, thread))?.id;
+            const ask = askOf(cmd(app.hub, "ask.raise", { title: `Sign in to the supplier portal`, context: "The supplier posts its invoices on its own portal.", parts: [{ id: "l", kind: "secret", secret_kind: "password", name: "SUPPLIER_LOGIN", what: "The login for the supplier portal", service: "Supplier portal" }] }, thread))?.id;
             if (!ask) throw new Error("not asked");
             await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: f.finger });
             if (f.finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -108,11 +125,24 @@ for (const finger of [false, true]) {
             await refused(CARD);
             await save("card", CARD);
             await openAsk(app, ask);
+            // In words, sent with none: the same line, under the field and its button. Then back to the secret.
+            const swap = `(document.querySelector('.akv .um-secret-bar .um-secret-lk').click(), true)`;
+            await app.until("!!document.querySelector('.akv .um-secret-bar .um-secret-lk')", 20_000);
+            await app.run(swap);
+            await app.until("!!document.querySelector('.akv .um-secret-bar textarea')", 10_000);
+            await app.run("(document.querySelector('.akv .um-secret-bar .u-btn.pri').click(), true)");
+            await app.until(`!!${said(".akv")}`, 10_000);
+            await save("words", ".akv", true);
+            await app.run(swap);
             await refused(".akv");
             await save("ask", ".akv");
             if (partOf(app, ask)?.answer) throw new Error("a refused login answered the ask");
+            // Another website is refused as the first was, and said again.
+            await website(".akv", "https://another.example.com");
+            await replace(".akv");
+            await app.until(`${said(".akv")} === ${J(SAID[lang])}`, 20_000);
             // What it says to do works: the website emptied, the same login is taken.
-            await app.run(type(".akv [data-key=url] input", ""));
+            await website(".akv", "");
             await replace(".akv");
             await app.until("!!document.querySelector('.akv .um-secret[data-mode=sealed]')", 20_000);
             if (partOf(app, ask)?.answer?.value?.how_kept !== "replaced") throw new Error("the ask was not answered");

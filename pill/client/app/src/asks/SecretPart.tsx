@@ -913,6 +913,8 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
                 // One field of several is already under the member's hand: names that come in late never hide it.
                 onTyped={() => (touched = true)}
                 onFilled={(full) => {
+                  // Said of what was there before this edit. A refusal says its words after any wipe, so stays said.
+                  setErr("");
                   setEmpty(!full);
                   if (full) setWhyShown(false);
                 }}
