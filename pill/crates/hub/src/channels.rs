@@ -3562,7 +3562,7 @@ mod available_tests {
             let dir = root.join(at.to_string());
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(pill_plugin::manifest::FILE), serde_json::json!({ "id": "dev.example.note", "name": "Note", "kind": "channel", "setup_note": note }).to_string()).unwrap();
-            let listed = available(&[root.clone()], None, &[], &[]);
+            let listed = available(std::slice::from_ref(&root), None, &[], &[]);
             assert_eq!(listed[0]["setup_note"], said, "{note:?}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
