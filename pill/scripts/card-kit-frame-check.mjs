@@ -90,6 +90,9 @@ const PAIRS = {
   "a banner as wide as the page's window": `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "two cards in a row, each cutting off what is past it": `<body class="stack"><div style="display:flex;gap:12px">${[A, B].map((f) => `<div style="flex:none;overflow:hidden;padding:12px;border-radius:16px;background:var(--raised)">${f}</div>`).join("")}</div></body>`,
   "a box that scrolls down": `<body class="stack"><div style="max-height:200px;overflow-y:auto"><div class="row"><div>${A}</div><div>${B}</div></div><div style="height:600px"></div></div></body>`,
+  "a box taller than what is in it": `<body class="stack"><div style="height:300px;overflow-y:auto"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "an app's main part, not yet full": `<style>body{box-sizing:border-box;height:500px;display:flex;flex-direction:column}main{flex:1;overflow-y:auto}</style><body><main><div class="row"><div>${A}</div><div>${B}</div></div></main></body>`,
+  "a box that scrolls either way, as tall as what is in it": `<style>.box{overflow:auto !important}</style><body class="stack"><div class="box"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
   "a page where everything takes its time to change": `<style>*{transition:all .2s}</style><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body>`,
   "a box that cuts off what is past it": `<body class="stack"><div style="overflow:hidden;border-radius:16px"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
 };
@@ -111,6 +114,8 @@ const KEPT = {
   "three tiles in a row, in a box that scrolls sideways": [24, wrapped(tile(MID).repeat(3))],
   "three large tiles in a row, in a box that scrolls sideways": [46, wrapped(tile(A).repeat(3))],
   "three figures alone in a row, in a box that scrolls sideways": [46, wrapped(A.repeat(3))],
+  "three large tiles in a row, in a box that scrolls sideways and says it never does down": [46, wrapped(tile(A).repeat(3)).replace("overflow-x:auto", "overflow-x:auto;overflow-y:hidden")],
+  "a wide table in a box that scrolls either way": [24, `<body class="stack"><div style="overflow:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "a wide table in a box that scrolls": [24, `<body class="stack"><div style="overflow-x:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "one in a banner out to the page's edges": [46, `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
   "one in a banner as wide as the page's window": [46, `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
@@ -126,6 +131,13 @@ const STAYS = {
   "a page at its foot, tiles in it": `<html id="s"><body class="stack">${PAIR}<div style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div>${FOOT}</body></html>`,
   "a row of tiles at its end": `<body class="stack">${PAIR}<div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div><input type="range" id="r"></body>`,
   "a box at its foot, the pair in it": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto">${PAIR}${FOOT}</div></body>`,
+  "a box at its foot, the pair in another in it": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto"><div style="overflow-y:auto">${PAIR}</div>${FOOT}</div></body>`,
+  "a box at its foot that cuts off its sides, the pair in it": `<body class="stack"><div id="s" style="height:300px;overflow:hidden auto">${PAIR}${FOOT}</div></body>`,
+};
+// What the page scrolls itself: as it is read, before the kit has looked at it.
+const LOADS = {
+  "a row of tiles": `<body class="stack"><div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div><script>document.getElementById("s").scrollTo(120, 0)</script></body>`,
+  "a box that scrolls down": `<body class="stack"><div id="s" style="height:300px;overflow-y:auto">${A}<div style="height:900px"></div></div><script>document.getElementById("s").scrollTo(0, 120)</script></body>`,
 };
 
 let failed = 0;
@@ -220,6 +232,24 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       const small = await frame.evaluate(() => parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize));
       check(was[0] + was[1] > 100 && small < 46 && moved.every((m) => m.join() === was.join()), `${what} stays where it is as a figure changes (${was}; ${moved.join(" / ")})`);
     }
+    for (const [what, html] of Object.entries(LOADS)) {
+      frame = await put(page, html, { width: 390 });
+      const at = await frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft + s.scrollTop, s.getAttribute("style").includes("visible")]; });
+      check(at.join() === "120,false", `${what} its page scrolled as it was read is where it was put (${at})`);
+    }
+    // A press that scrolls a row of tiles smoothly and changes a figure, which changes again on the way.
+    frame = await put(page, `<body class="stack">${PAIR}<div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div></body>`, { width: 390 });
+    const gone = await frame.evaluate(async () => {
+      const [s, f] = [document.getElementById("s"), document.querySelector("pill-figure")];
+      const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+      s.scrollTo({ left: 400, behavior: "smooth" });
+      f.value = 446500;
+      await wait(120);
+      f.value = 447200;
+      await wait(2000);
+      return [Math.round(s.scrollLeft), s.scrollWidth - s.clientWidth, parseFloat(getComputedStyle(f).fontSize)];
+    });
+    check(gone[0] === 400 && gone[1] > 400 && gone[2] < 46, `a row of tiles scrolls on smoothly as figures change (${gone[0]} of 400, ${gone[1]} at most, the pair at ${gone[2]}px)`);
     // Four in columns too narrow for them at any size: as small as they go, not drawn over one another.
     frame = await put(page, `<body><div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px">${`<div>${A}</div>`.repeat(4)}</div></body>`, { width: 300 });
     const least = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
