@@ -104,7 +104,13 @@ export interface ActionPresentation {
   sections: Section[];
   /** The call as it was made: a command to paste, or its input as JSON, and each argument of several lines (a patch, a
    * post) as it was written, never as one escaped line. */
-  raw: { command: string | null; input: string; written: Array<{ k: string; v: string }> };
+  raw: {
+    command: string | null;
+    input: string;
+    written: Array<{ k: string; v: string }>;
+    /** What an integration's program printed, out of the answer it came in, and the rest of that answer as JSON. */
+    printed?: { output: string; errors: string; rest: string };
+  };
 }
 
 /** What a parser is told of an action besides its detail. */
@@ -112,4 +118,6 @@ export interface ActionFactsIn {
   toolId?: string;
   integration?: string;
   state?: string;
+  /** A change's lines as its entry's hint says them: the node counted them before it cut what a script's step was given. */
+  delta?: { added: number; removed: number };
 }

@@ -2,7 +2,8 @@
 // tested, the web searched, records read from an integration nothing here knows (Cloudflare, AWS), one that failed, an
 // email and a text sent, a post and a job; tests that failed, a subagent's run, and a script of three calls. All of it
 // made up; the pages the search found are public ones. Told by the demo's node as a harness's would tell it: each
-// action's line with its hint (`row_hint`), and beside it what it was given and what came back.
+// action's line with its hint (`row_hint`), and beside it what it was given and what came back, in the shapes the hub
+// answers with (`ran`, `integration_exec`'s; `posted`, a board post's).
 //
 // PILL_DEMO_NATIVE_REPO: the repository the pull requests are listed from (`owner/name`), for a picture of a member's own.
 
@@ -235,12 +236,18 @@ const dns = (now) =>
     modified_on: new Date(now - days * DAY).toISOString(),
   }));
 
+/** What the hub says of a program an integration ran (`crates/hub/src/integrations.rs`), as it writes it: compact, its keys in order. One that ended badly is an answer too. */
+export const ran = (integration, stdout, { exit_code = 0, stderr = "", truncated = false } = {}) => JSON.stringify({ duration_ms: 692, exit_code, integration, profile: "personal", stderr, stdout, truncated });
+/** What it says of a post. */
+export const posted = (seq) => JSON.stringify({ output: { board: { row: "bpo_01MB4BNEB38XZ45HAX18QT5XB7", seq }, kind: "board" }, revision: 13505337 });
+
 /** The turn, as steps the stand-in node plays (`play`). */
 export function nativeActionsWork(text, member, now = Date.now()) {
   const said = (block, words) => ({ block, wait_ms: 60, entry: { kind: "text", text: words } });
   const act = (block, label, category, tool_id, detail, more = {}) => ({ block, wait_ms: 60, entry: { kind: "action", label, state: "done", category, tool_id, ...more }, detail });
-  const ran = (integration, args) => ({ kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } });
-  const exec = (block, label, integration, args, output, more = {}) => act(block, label, "integration", "integration_exec", { tool: "pill: integration_exec", input: ran(integration, args), output }, { integration, ...more });
+  const call = (integration, args) => ({ kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } });
+  const told = (block, label, integration, args, output, more) => act(block, label, "integration", "integration_exec", { tool: "pill: integration_exec", input: call(integration, args), output }, { integration, ...more });
+  const exec = (block, label, integration, args, stdout, more = {}, ended = {}) => told(block, label, integration, args, ran(integration, stdout, ended), more);
   const pill = (block, label, category, tool, input, output, more = {}) => act(block, label, category, tool, { tool: `pill: ${tool}`, input: { kind: "mcp", server: "pill", tool, input }, output }, more);
   const pods = ["get", "pods", "--namespace", "payments"];
   const tickets = JSON.stringify({ issues: TICKETS.map(([identifier, title, status, priority], i) => ({ identifier, title, status, priority, url: `https://linear.app/northwind/issue/${identifier}`, updatedAt: new Date(now - (i + 1) * DAY).toISOString() })) });
@@ -249,8 +256,8 @@ export function nativeActionsWork(text, member, now = Date.now()) {
     { kind: "prompt", text: "Find why the ledger loses a partial fill's residue, and fix it." },
     { kind: "tool_call", callId: "a1", label: "Searched for residue", tool: "search", category: "search", input: { kind: "search", pattern: "residue", path: "crates/ledger" } },
     { kind: "tool_result", callId: "a1", text: "crates/ledger/src/entry.rs:31:    pub residue: Decimal,\ncrates/ledger/src/entry.rs:88:        Self { amount, residue: Decimal::ZERO }" },
-    { kind: "tool_call", callId: "a2", label: "Listed pods on Kubernetes", tool: "pill: integration_exec", category: "integration", integration: "kubectl", input: ran("kubectl", pods) },
-    { kind: "tool_result", callId: "a2", text: PODS },
+    { kind: "tool_call", callId: "a2", label: "Listed pods on Kubernetes", tool: "pill: integration_exec", category: "integration", integration: "kubectl", input: call("kubectl", pods) },
+    { kind: "tool_result", callId: "a2", text: ran("kubectl", PODS) },
     { kind: "tool_call", callId: "a3", label: "Read entry.rs", tool: "readFile", category: "read", input: { kind: "readFile", path: "crates/ledger/src/entry.rs" } },
     { kind: "tool_result", callId: "a3", text: "impl Entry {\n    pub fn settle(amount: Decimal, residue: Decimal) -> Self {\n        Self { amount, residue: Decimal::ZERO }\n    }\n}" },
     { kind: "tool_call", callId: "a4", label: "Edited entry.rs", tool: "editFile", category: "edit", input: edit },
@@ -285,12 +292,13 @@ export function nativeActionsWork(text, member, now = Date.now()) {
     ),
     exec("dns", "Listed Cloudflare DNS records", "cloudflare", ["dns", "records", "list", "--zone", "northwind.example", "--json"], JSON.stringify(dns(now)), { row_hint: { target: "northwind.example", count: 6, unit: "record" } }),
     exec("aws", "Checked the AWS account", "aws", ["sts", "get-caller-identity", "--profile", "staging"], JSON.stringify({ UserId: "AIDAEXAMPLE7QX2:release", Account: "111122223333", Arn: "arn:aws:sts::111122223333:assumed-role/release/staging" }, null, 4), { row_hint: { target: "staging" } }),
-    exec("purge", "Purged the Cloudflare cache", "cloudflare", ["cache", "purge", "--zone", "northwind.example", "--everything"], "Error 10000: Authentication error. The token has no Cache Purge permission on this zone.", { state: "failed" }),
+    exec("purge", "Purged the Cloudflare cache", "cloudflare", ["cache", "purge", "--zone", "northwind.example", "--everything"], "", { row_hint: { target: "northwind.example", count: 1, unit: "exit" } }, { exit_code: 1, stderr: "Error 10000: Authentication error. The token has no Cache Purge permission on this zone.\n" }),
+    told("refused", "Checked the balance on Stripe", "stripe", ["balance", "retrieve"], "this thread may not use stripe here: ask the owner (`integration_request_access`)", { state: "failed" }),
     said("t3", "The token can't purge the cache, and the release does not need it to. Telling the people it changes something for."),
     exec("mail", "Sent an email", "emails", ["message", "send", MAIL], "Message successfully sent!", { row_hint: { target: "Maya Lindqvist" } }),
     exec("text", "Sent an iMessage", "imessage", ["send", "--to", "+14155550132", "--text", TEXT], JSON.stringify({ status: "delivered" })),
-    pill("post", "Posted to releases/settlement", "board", "board_post", { channel: "releases/settlement", body: POST, labels: { kind: "handoff", release: "2.8" } }, JSON.stringify({ output: { kind: "posted", seq: 4182 } }), { row_hint: { count: 4182, unit: "post" } }),
-    pill("job", "Started the settlement load test", "run", "job_start", { command: "cargo run --release -p loadtest -- --scenario settlement --fills 2000000", sandbox: { size: "large", folder: "/workspace/trading-core" } }, JSON.stringify({ output: { kind: "created" } }), { row_hint: { target: "large", unit: "sandbox" } }),
+    pill("post", "Posted to releases/settlement", "board", "board_post", { channel: "releases/settlement", body: POST, labels: { kind: "handoff", release: "2.8" } }, posted(4182), { row_hint: { count: 4182, unit: "post" } }),
+    pill("job", "Started the settlement load test", "run", "job_start", { command: "cargo run --release -p loadtest -- --scenario settlement --fills 2000000", sandbox: { size: "large", folder: "/workspace/trading-core" } }, JSON.stringify({ output: { kind: "created", row: { id: "job_01MB47EXTND2V403W668EHHGDS", kind: "job" } }, revision: 13505338 }), { row_hint: { target: "large", unit: "sandbox" } }),
     said("t4", "One more pass over the ledger before I hand it on."),
     act("broke", "Ran the ledger tests", "run", "exec", { tool: "exec", input: { kind: "exec", command: "cargo test -p ledger" }, output: FAILED, exit_code: 101 }, { state: "failed" }),
     act("lint", "Checked the ledger's formatting", "run", "exec", { tool: "exec", input: { kind: "exec", command: "cargo fmt -p ledger -- --check" }, output: "Diff in crates/ledger/src/entry.rs:88:\n-        Self { amount, residue }\n+        Self { amount, residue, }", exit_code: 1 }, { row_hint: { count: 1, unit: "exit" } }),
@@ -315,7 +323,7 @@ export function nativeActionsWork(text, member, now = Date.now()) {
         output: "done",
         code_mode_calls: [
           { id: "c1", toolId: "mcp:linear:list_issues", label: "Listed issues on Linear", category: "integration", integration: "linear", ok: true, durationMs: 640, input: { kind: "mcp", server: "linear", tool: "list_issues", input: { team: "Settlement" } }, output: tickets },
-          { id: "c2", toolId: "integration_exec", label: "Listed pods on Kubernetes", category: "integration", integration: "kubectl", ok: true, durationMs: 410, input: ran("kubectl", pods), output: PODS },
+          { id: "c2", toolId: "integration_exec", label: "Listed pods on Kubernetes", category: "integration", integration: "kubectl", ok: true, durationMs: 410, input: call("kubectl", pods), output: ran("kubectl", PODS) },
         ],
       },
       {

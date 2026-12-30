@@ -7,11 +7,12 @@ import type { ToolCall } from "./universal";
 
 type Shown = Omit<ActionPresentation, "raw">;
 
-/** The number a post was given, out of the hub's answer. */
+/** The number a post was given, out of the hub's answer (`{ output: { kind: "board", board: { seq } } }`); never one its words only mention. */
 function seqOf(output: string): string {
   const b = bag(jsonOf(output));
-  const row = bag(b?.output) ?? b;
-  return word(row?.seq) || word(bag(row?.row)?.seq) || (/#(\d+)/.exec(output)?.[1] ?? "");
+  const given = bag(b?.output) ?? b;
+  const seq = (bag(given?.board) ?? given)?.seq;
+  return typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? String(seq) : "";
 }
 
 export function boardPost(call: ToolCall, output: string): Shown | null {

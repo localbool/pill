@@ -4,7 +4,7 @@
 import type { ActionPresentation, Hue, RecordRow } from "../types";
 import { counted, say } from "../words";
 import { bag, flagFacts, flagOf, httpsHref, isCut, jqColumns, jsonOf, listOf, scopeOf, tabRows, timeOf, word } from "./universal";
-import type { Bag, CliCall } from "./universal";
+import type { Bag, CliCall, Kept } from "./universal";
 
 type State = "open" | "draft" | "merged" | "closed";
 const stateSaid = (s: State): string => say(`thread.native.state.${s}`);
@@ -12,7 +12,8 @@ const GLYPH: Readonly<Record<State, [icon: string, hue: Hue]>> = { open: ["i-pr"
 const ISSUE: Readonly<Record<State, [icon: string, hue: Hue]>> = { ...GLYPH, open: ["i-ring", "go"], closed: ["i-check", "done"] };
 const ORDER: readonly State[] = ["open", "draft", "merged", "closed"];
 
-const REPO = /^[\w.-]+\/[\w.-]+$/;
+/** `owner/name`, neither of them `.` or `..`: as a link they would lead somewhere else. */
+const isRepo = (repo: string): boolean => /^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.split("/").some((part) => /^\.{1,2}$/.test(part));
 const SHA = /^(?=.*\d)[0-9a-f]{7,40}$/;
 /** gh's own list, piped: number, title, branch, state, created. */
 const PLAIN = ["number", "title", "headRefName", "state", "createdAt"];
@@ -47,18 +48,20 @@ function readRecord(r: Bag): Read | null {
   }
   title ||= longest;
   number = number.replace(/^#/, "");
-  if (!number || !title) return null;
+  // It becomes part of an address, so it is a number and nothing else.
+  if (!/^\d{1,7}$/.test(number) || !title) return null;
   const known: State = draft || state === "draft" ? "draft" : state === "merged" || (!state && r.mergedAt) ? "merged" : state === "closed" ? "closed" : "open";
   return { number, title, state: known, sha, at, href: httpsHref(r.url) };
 }
 
-export function githubList(call: CliCall, output: string): Omit<ActionPresentation, "raw"> | null {
+export function githubList(call: CliCall, output: string, { cut = false, part = false }: Kept = {}): Omit<ActionPresentation, "raw"> | null {
   const [noun, verb] = call.words;
   if (call.program !== "gh" || (noun !== "pr" && noun !== "issue") || verb !== "list") return null;
   const repo = flagOf(call, "repo");
   const columns = jqColumns(flagOf(call, "jq") || flagOf(call, "q"));
+  if (part && output.trim()) return null;
   const json = jsonOf(output);
-  const from = listOf(json) ?? (isCut(output) ? null : tabRows(output, columns.length ? columns : PLAIN)) ?? [];
+  const from = listOf(json) ?? (cut || isCut(output) ? null : tabRows(output, columns.length ? columns : PLAIN)) ?? [];
   const read = from.map((r) => readRecord(bag(r)!)).filter((r) => r !== null);
   // One row it cannot read is a list it cannot read: the universal view says it whole.
   if (from.length && read.length !== from.length) return null;
@@ -73,7 +76,7 @@ export function githubList(call: CliCall, output: string): Omit<ActionPresentati
     state: stateSaid(r.state),
     ...(r.sha ? { code: r.sha } : {}),
     ...(r.at !== undefined ? { at: r.at } : {}),
-    ...(r.href || REPO.test(repo) ? { href: r.href || `https://github.com/${repo}/${path}/${r.number}` } : {}),
+    ...(r.href || isRepo(repo) ? { href: r.href || `https://github.com/${repo}/${path}/${r.number}` } : {}),
   }));
   const tally = ORDER.flatMap((s) => {
     const n = read.filter((r) => r.state === s).length;
@@ -83,7 +86,7 @@ export function githubList(call: CliCall, output: string): Omit<ActionPresentati
   const target = scopeOf(call);
   return {
     chip: target || rows.length ? { ...(target ? { target } : {}), ...(rows.length ? { count } : {}) } : null,
-    subject: repo ? { text: repo, ...(REPO.test(repo) ? { href: `https://github.com/${repo}` } : {}) } : null,
+    subject: repo ? { text: repo, ...(isRepo(repo) ? { href: `https://github.com/${repo}` } : {}) } : null,
     facts: flagFacts(call, ["repo"]),
     tally: tally.length > 1 ? tally : rows.length ? [count] : [],
     sections: rows.length ? [{ kind: "records", rows }] : [],

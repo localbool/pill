@@ -15,12 +15,12 @@ const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
 const [H, R, B, C] = await loadMany(["thread/actionUi/chip", "thread/actionUi/registry", "thread/blocks", "thread/codeMode"], SYNC_FRAMES);
 const { nativeActionsWork } = await import("../demo/nativeActions.mjs");
 
-const CASES = JSON.parse(readFileSync(resolve(HERE, "../../../crates/node/src/row_hint_cases.json"), "utf8"));
+const { cases: CASES, refused: REFUSED, sayable: SAYABLE } = JSON.parse(readFileSync(resolve(HERE, "../../../crates/node/src/row_hint_cases.json"), "utf8"));
 /** The hint an entry carrying `row_hint` is read into. */
 const hintOf = (row_hint) => B.actionMeta({ kind: "action", row_hint }).rowHint;
 
 test("the node's hint and the drawer's own reading say one chip, case by case", () => {
-  assert.ok(CASES.length >= 30);
+  assert.ok(CASES.length >= 70);
   for (const c of CASES) {
     const read = R.present({ state: "done", integration: c.integration }, { input: c.call, output: c.output, exit_code: c.exit_code });
     assert.deepEqual(read?.chip ?? null, H.chipOf(hintOf(c.hint)), c.name);
@@ -35,7 +35,7 @@ test("the showcase turn's hints are what its details say, its script's steps' to
     if (entry.inner_calls) {
       for (const step of C.readInnerCalls(entry.inner_calls)) {
         const own = B.stepDetailOf(detail, { codeModeStepId: step.id });
-        assert.deepEqual(H.chipOf(step.rowHint), R.present({ state: "done", integration: step.integration }, own).chip, step.label);
+        assert.deepEqual(H.chipOf(step.rowHint), R.present({ state: "done", integration: step.integration }, own, R.STEP_BYTES).chip, step.label);
         n++;
       }
       continue;
@@ -58,15 +58,15 @@ test("a hint is read part by part: odd ones, a newer node's and none at all draw
   assert.deepEqual([chip({ count: 1001, unit: "exit" }), chip({ count: 4182, unit: "post" })], [{ count: "Exit 1001" }, { count: "#4182" }], "a code and a post's number are names");
 });
 
-test("a chip never says a phone number, an address, an id, a hash or an ARN, whatever sent it", () => {
-  for (const target of [
-    "maya@northwind.example", "+14155550132", "+1 (415) 555-0132", "415.555.0132", "111122223333", "9c1185a5c5e9fc54612808977ee8f548", "4f2a91c", "3f9a1c5e-7b2d-8046-9c11-85a5c5e9fc54",
-    "arn:aws:iam::111122223333:role/x", "prj_01M97EWDP5QCEZDEZM20FGYDE0", "sk-live-Zq81kfPw03", "AIDAEXAMPLE7QX2", "/Users/maya/x", "a\u202eb",
-  ]) {
+test("a chip never says a phone number, an address, an id, a key, a path or a pair, whatever sent it: the node's own table", () => {
+  assert.ok(REFUSED.length >= 40 && SAYABLE.length >= 10);
+  const read = (target) => R.present({ state: "done", integration: "aws" }, { input: { kind: "mcp", server: "pill", tool: "integration_exec", input: { integration: "aws", args: ["x", "y", "--profile", target] } }, output: "" }).chip;
+  for (const target of REFUSED) {
     assert.equal(H.chipOf(hintOf({ target })), null, target);
     assert.deepEqual(H.chipOf(hintOf({ target, count: 2, unit: "zone" })), { count: "2 zones" }, target);
+    assert.equal(read(target), null, `${target}: read from the call, as a subagent's step is`);
   }
-  for (const target of ["staging", "northwind.example", "eu-central-1", "trading-core", "Maya Lindqvist", "Müller Bau", "网关"]) assert.deepEqual(H.chipOf(hintOf({ target })), { target });
+  for (const target of [...SAYABLE, "Maya Lindqvist"]) assert.deepEqual([H.chipOf(hintOf({ target })), read(target)], [{ target }, { target }], target);
 });
 
 test("a chip is said in the app's language, a command's own noun as it is", async () => {

@@ -563,6 +563,8 @@ export const thread = english("thread", {
   "native.raw": "Raw",
   "native.command": "Command",
   "native.input": "Input",
+  "native.errors": "Error output",
+  "native.run": "Run",
   "native.showAll": "Show all {n}",
   "native.sent": "Sent",
   "native.delivered": "Delivered",

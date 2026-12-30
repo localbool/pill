@@ -2,8 +2,8 @@
 
 import type { ActionPresentation, ResultRow } from "../types";
 import { counted } from "../words";
-import { httpsHref, jsonOf, listOf, timeOf, word } from "./universal";
-import type { ToolCall } from "./universal";
+import { httpsHref, isCut, jsonOf, listOf, timeOf, word } from "./universal";
+import type { Kept, ToolCall } from "./universal";
 
 const day = (v: string): number | undefined => timeOf(v) ?? (/^\d{4}-\d\d-\d\d$/.test(v) ? Date.parse(v) : undefined);
 
@@ -29,10 +29,15 @@ export function readResults(output: string): ResultRow[] {
   return rows.filter((r) => r !== null);
 }
 
-export function webSearch(call: ToolCall, output: string): Omit<ActionPresentation, "raw"> | null {
-  if (!/(?:^|_)web_?search(?:_|$)|^perplexity_search$/i.test(call.tool)) return null;
+/** A tool that searches the web, by its name, as the node tells one (`searches_the_web`, `row_hint.rs`). */
+export const searchesWeb = (tool: string): boolean => /web_?search|^perplexity_search$/i.test(tool);
+
+export function webSearch(call: ToolCall, output: string, { cut = false }: Kept = {}): Omit<ActionPresentation, "raw"> | null {
+  if (!searchesWeb(call.tool)) return null;
   const query = word(call.args.query);
   const rows = readResults(output);
   if (!query || (output.trim() && !rows.length)) return null;
-  return { chip: rows.length ? { count: counted("result", rows.length) } : null, subject: { text: query, query: true }, facts: [], sections: rows.length ? [{ kind: "results", rows }] : [] };
+  // Pages cut short are shown and never counted.
+  const counts = rows.length > 0 && (jsonOf(output) !== undefined || !(cut || isCut(output)));
+  return { chip: counts ? { count: counted("result", rows.length) } : null, subject: { text: query, query: true }, facts: [], sections: rows.length ? [{ kind: "results", rows }] : [] };
 }

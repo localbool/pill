@@ -3,16 +3,18 @@
 
 import type { ActionPresentation, Status } from "../types";
 import { say } from "../words";
-import { bag, flagOf, isSayable, jsonOf, word } from "./universal";
+import { bag, flagOf, isSayable, jsonOf, trimOf, word } from "./universal";
 import type { Call } from "./universal";
 
 type Shown = Omit<ActionPresentation, "raw">;
 
-/** `Maya Lindqvist <maya@northwind.example>` as a name and an address; an address alone is both. */
+/** `Maya Lindqvist <maya@northwind.example>` as a name and an address, as the node reads it (`person`, `row_hint.rs`); an address alone, or several people, is both. */
 export function person(said: string): { name: string; address: string } {
-  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(said);
-  const address = (m?.[2] ?? said).trim();
-  return { name: m?.[1]?.trim() || address, address };
+  const whole = said.trim();
+  const at = whole.indexOf("<");
+  const address = at >= 0 && whole.endsWith(">") && whole.indexOf("<", at + 1) < 0 ? whole.slice(at + 1, -1).trim() : "";
+  if (!address) return { name: whole, address: whole };
+  return { name: trimOf(whole.slice(0, at).trim(), '"', true).trim() || address, address };
 }
 
 /** An email as its program was given it: headers, a blank line, its words. */
@@ -49,7 +51,7 @@ export function message(call: Call, output: string, state: string): Shown | null
     }
     const to = flagOf(call, "to");
     const body = flagOf(call, "text") || flagOf(call, "message");
-    if (!/^send\b/.test(verb) || !to || !body) return null;
+    if (call.words[0] !== "send" || !to || !body) return null;
     return { chip: named(person(to)), subject: null, person: person(to), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }] };
   }
   if (call.tool !== "channel_send") return null;

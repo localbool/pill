@@ -10,7 +10,7 @@ import { dayClock, isoTime } from "../../../times";
 import { clipPatch } from "../parsers/coding";
 import type { MatchFile, RecordRow, ResultRow, Section, Status } from "../types";
 import { say, statusSaid } from "../words";
-import { Block, More, Parted, useFirst } from "./parts";
+import { Block, More, Parted, useFirst, useLong } from "./parts";
 
 type Of<K extends Section["kind"]> = Extract<Section, { kind: K }>;
 
@@ -158,7 +158,7 @@ function Matches(props: { s: Of<"matches">; onOpenFile?: (path: string) => void 
 
 const DIFF_MOST = 24;
 function Change(props: { s: Of<"diff"> }): JSX.Element {
-  const list = useFirst<number>(() => Array.from({ length: props.s.lines }, (_, i) => i), DIFF_MOST);
+  const list = useLong(() => props.s.lines, DIFF_MOST);
   const patch = () => (list.long() && !list.open() ? clipPatch(props.s.patch, DIFF_MOST) : props.s.patch);
   return (
     <>
@@ -174,7 +174,7 @@ function Change(props: { s: Of<"diff"> }): JSX.Element {
 
 /** Words cut to a few lines on their own paper, the rest a tap away. */
 function Paper(props: { lines: number; children: JSX.Element }): JSX.Element {
-  const list = useFirst<number>(() => Array.from({ length: props.lines }, (_, i) => i), 14);
+  const list = useLong(() => props.lines, 14);
   return (
     <>
       <div class="na-paper" data-cut={list.long() && !list.open() ? "" : undefined}>

@@ -92,12 +92,18 @@ export function More(props: { open: boolean; all: string; onPress: () => void })
   );
 }
 
-/** The first `most` of a list and the rest a tap away; one or two past it are simply shown. */
-export function useFirst<T>(rows: () => readonly T[], most: number) {
+/** Whether `count` of anything is more than is shown at first, and whether the rest is; one or two past `most` are simply shown. */
+export function useLong(count: () => number, most: number) {
   const [open, setOpen] = createSignal(false);
-  const long = createMemo(() => rows().length > most + 2);
-  const shown = createMemo(() => (long() && !open() ? rows().slice(0, most) : rows()));
-  return { shown, long, open, toggle: () => setOpen(!open()) };
+  const long = () => count() > most + 2;
+  return { long, open, toggle: () => setOpen(!open()) };
+}
+
+/** The first `most` of a list and the rest a tap away. */
+export function useFirst<T>(rows: () => readonly T[], most: number) {
+  const list = useLong(() => rows().length, most);
+  const shown = createMemo(() => (list.long() && !list.open() ? rows().slice(0, most) : rows()));
+  return { ...list, shown };
 }
 
 /** Copies a block whole, and says so in its place for a moment. */

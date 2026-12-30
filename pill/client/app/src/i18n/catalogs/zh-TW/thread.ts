@@ -564,6 +564,8 @@ export const thread: Translated<typeof en> = {
   "native.raw": "原始內容",
   "native.command": "指令",
   "native.input": "輸入",
+  "native.errors": "錯誤輸出",
+  "native.run": "執行",
   "native.showAll": "顯示全部{n}項",
   "native.sent": "已傳送",
   "native.delivered": "已送達",

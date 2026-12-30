@@ -53,9 +53,9 @@ test("a turn of folded lines asks the hub for no detail; each opens to its own v
     assert.deepEqual(await app.run("window.__details"), [], "zero detail reads");
     for (const [words, chip] of [
       ["Checked pull requests", /^trading-core14 PRs$/], ["Searched for settle(", /^6 matches$/], ["Listed Cloudflare DNS records", /^northwind\.example6 records$/], ["Sent an email", /^Maya Lindqvist$/],
-      ["Posted to releases", /^#4182$/], ["Started the settlement load test", /^large sandbox$/], ["Checked the ledger", /^Exit 1$/], ["Listed issues on Linear", /^3 issues$/], ["Listed pods on Kubernetes", /^payments4 pods$/],
+      ["Posted to releases", /^#4182$/], ["Started the settlement load test", /^large sandbox$/], ["Checked the ledger", /^Exit 1$/], ["Purged the Cloudflare cache", /^northwind\.exampleExit 1$/], ["Listed issues on Linear", /^3 issues$/], ["Listed pods on Kubernetes", /^payments4 pods$/],
     ]) assert.match((await chipOf(app, words)) ?? "none", chip, words);
-    for (const words of ["Sent an iMessage", "Ran the settlement tests", "Purged the Cloudflare cache", "Ran the ledger tests"]) assert.equal(await chipOf(app, words), null, `${words}: nothing to say, or it failed`);
+    for (const words of ["Sent an iMessage", "Ran the settlement tests", "Checked the balance on Stripe", "Ran the ledger tests"]) assert.equal(await chipOf(app, words), null, `${words}: nothing to say, or it failed`);
     assert.equal(await app.run(`document.querySelectorAll('.th .al.sa[data-na], .th .al.sa .na-chip').length`), 0);
 
     step("opened: one read, and the view in its answer's shape");
@@ -73,9 +73,18 @@ test("a turn of folded lines asks the hub for no detail; each opens to its own v
     assert.ok(broke.reason.length > 0);
     assert.match(broke.strip, /Exit 101/);
     assert.match(broke.console, /cargo test -p ledger[\s\S]*13 passed; 1 failed/);
-    step("a failed call of an integration's: why, and nothing else");
+    step("a program that ended badly, its call well: its exit and what it said, with no fault mark; in Raw as it printed it");
     await drawer(app, "Purged the Cloudflare cache");
-    assert.deepEqual(await app.run(`(() => { const l = ${LINE("Purged the Cloudflare cache")}; return [l.querySelectorAll('.alc .flt, .na-err .na-g').length, l.querySelectorAll('.na-sec').length, !!l.querySelector('.na-raw')]; })()`), [1, 0, true]);
+    const purged = `(() => { const l = ${LINE("Purged the Cloudflare cache")}; return [l.querySelectorAll('.flt, .na-err').length, l.querySelector('.na-strip').textContent.includes('Exit 1'), [...l.querySelectorAll('.na-sec .na-pre')].map((e) => e.textContent.trim())]; })()`;
+    assert.deepEqual(await app.run(purged), [0, true, ["Error 10000: Authentication error. The token has no Cache Purge permission on this zone."]]);
+    await app.run(`${LINE("Purged the Cloudflare cache")}.querySelector('.na-raw').click()`);
+    await app.until(`!!${LINE("Purged the Cloudflare cache")}.querySelector('.na[data-raw]')`, 5_000);
+    const [, , raw] = await app.run(purged);
+    assert.deepEqual([raw.length, raw[0], raw[1]], [3, "cf cache purge --zone northwind.example --everything", "Error 10000: Authentication error. The token has no Cache Purge permission on this zone."]);
+    assert.match(raw[2], /"exit_code": 1/);
+    step("a failed call of an integration's: why, and nothing else");
+    await drawer(app, "Checked the balance on Stripe");
+    assert.deepEqual(await app.run(`(() => { const l = ${LINE("Checked the balance on Stripe")}; return [l.querySelectorAll('.alc .flt, .na-err .na-g').length, l.querySelectorAll('.na-sec').length, !!l.querySelector('.na-raw')]; })()`), [1, 0, true]);
 
     step("a file read keeps the bar that opens it");
     await app.run(`(() => { const l = [...document.querySelectorAll('.th .al')].find((l) => l.querySelector('.alh')?.textContent.startsWith('Read')); l.querySelector('.alh-t').click(); return true; })()`);

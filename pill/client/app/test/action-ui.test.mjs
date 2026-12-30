@@ -8,7 +8,7 @@ import { load } from "./ts.mjs";
 
 // Its own repository, whatever a picture of it was asked to list.
 delete process.env.PILL_DEMO_NATIVE_REPO;
-const { nativeActionsWork } = await import("../demo/nativeActions.mjs");
+const { nativeActionsWork, ran } = await import("../demo/nativeActions.mjs");
 const { present } = await load("thread/actionUi/registry");
 const U = await load("thread/actionUi/parsers/universal");
 const C = await load("thread/actionUi/parsers/coding");
@@ -20,7 +20,8 @@ const read = (block) => {
   const s = steps.find((x) => x.block === block);
   return present({ toolId: s.entry.tool_id, integration: s.entry.integration, state: s.entry.state }, s.detail);
 };
-const exec = (integration, args, output, more = {}) => present({ integration, state: "done", ...more }, { input: { kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } }, output });
+/** Called through Pill's tool, whose answer holds what the program printed (`ran`). */
+const exec = (integration, args, stdout, more = {}) => present({ integration, state: "done", ...more }, { input: { kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } }, output: ran(integration, stdout) });
 
 test("a pull request list is read by the columns its own --jq names", () => {
   const p = read("pr");
@@ -102,7 +103,7 @@ test("an integration nothing here knows: its records as a table, ids and what ev
 });
 
 test("a list is counted in its command's own word, and a folded line never says a person's address or an id", () => {
-  const of = (words, n) => U.countOf(words.split(" "), n);
+  const of = (words, n) => U.countOf({ kind: "cli", program: "x", words: words.split(" ") }, n);
   assert.deepEqual([of("dns records list", 1), of("zone list", 3), of("ec2 describe-instances", 2), of("get pods", 4), of("iam list-policies", 1), of("s3 ls", 5), of("addresses list", 1)], ["1 record", "3 zones", "2 instances", "4 pods", "1 policy", "5 rows", "1 address"]);
   const chip = (args) => exec("aws", args, "").chip;
   assert.equal(chip(["x", "y", "--profile", "maya@northwind.example"]), null);
@@ -136,8 +137,11 @@ test("a failure is what went wrong, then what more was said of it", () => {
 });
 
 test("a failed call of an integration's has no answer and no chip; a failed command keeps its console, its exit beside why", () => {
-  const p = read("purge");
+  const p = read("refused");
   assert.deepEqual([p.chip, p.sections, p.status], [null, [], undefined]);
+  const purge = read("purge");
+  assert.deepEqual([purge.chip, purge.facts, purge.sections.length], [{ target: "northwind.example", count: "Exit 1" }, [{ v: "Exit 1" }, { k: "Zone", v: "northwind.example" }, { v: "Everything" }], 1], "its program ended badly, its call well");
+  assert.match(purge.sections[0].text, /^Error 10000: Authentication error/);
   const b = read("broke");
   assert.equal(b.chip, null, "its line says Failed, and no more");
   assert.deepEqual(b.facts, [{ v: "Exit 101" }]);
@@ -160,6 +164,7 @@ test("an answer cut short, a lone word, and nothing kept", () => {
 test("a jq's columns, a command's words", () => {
   assert.deepEqual(U.jqColumns(".[] | [.number, (.title | ascii_downcase), .author.login, (if .isDraft then \"a, b\" else .state end)] | @tsv"), ["number", "title", "author", "isDraft"]);
   assert.deepEqual(U.shellWords("gh pr view 7 --json 'a b'"), ["gh", "pr", "view", "7", "--json", "a b"]);
-  assert.equal(U.shellWords("a && b"), null);
+  for (const more of ["a && b", 'a "$(b)"', 'a "`b`"', 'a "$B"', "a\nb", "a # b", "a $B"]) assert.equal(U.shellWords(more), null, more);
+  assert.deepEqual([U.shellWords("a \\\n  b\n"), U.shellWords("a 'x\ny' '$5' \"\\$5\" b#c")], [["a", "b"], ["a", "x\ny", "$5", "$5", "b#c"]]);
   assert.equal(U.shellLine(["gh", "a b", "it's"]), "gh 'a b' 'it'\\''s'");
 });

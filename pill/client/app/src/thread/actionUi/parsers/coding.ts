@@ -4,8 +4,8 @@
 import { parsePatch } from "../../../md/patch";
 import type { ActionPresentation, MatchFile } from "../types";
 import { counted, exitSaid, say } from "../words";
-import { word } from "./universal";
-import type { Bag, ToolCall } from "./universal";
+import { isCut, word } from "./universal";
+import type { Bag, Kept, ToolCall } from "./universal";
 
 /** `before` and `after` as one hunk, the lines both share at either end kept as context. */
 export function patchOf(before: string, after: string): string {
@@ -37,7 +37,15 @@ export function clipPatch(patch: string, most: number): string {
 /** The tools that change a file. */
 export const EDITS = /^(?:edit_?file|write_?file|apply_?patch|edit|write|str_replace)$/i;
 
-export function fileChange(call: ToolCall): Omit<ActionPresentation, "raw"> | null {
+/** Whether the node cut what a script's or a subagent's edit was given (`clip_input`, `entries.rs`): each text it cut ends in `…`, and what it left out is counted under one. */
+const clipped = (a: Bag): boolean => a["\u2026"] !== undefined || ["patch", "diff", "patchText", "old_string", "new_string", "content"].some((k) => word(a[k]).endsWith("\u2026"));
+
+/**
+ * `kept`: what the call was given may have been cut. A change is counted only from all of it, else as `delta` says, which
+ * the node read before the cut. A new file's first lines are shown, and an edit cut on either side is left to its words:
+ * lines it lost would read as lines taken out.
+ */
+export function fileChange(call: ToolCall, kept = false, delta?: { added: number; removed: number }): Omit<ActionPresentation, "raw"> | null {
   if (!EDITS.test(call.tool)) return null;
   const a: Bag = call.args;
   const given = word(a.patch) || word(a.diff) || word(a.patchText);
@@ -47,11 +55,13 @@ export function fileChange(call: ToolCall): Omit<ActionPresentation, "raw"> | nu
   const numbered = /^@@ -\d/m.test(given);
   const old = word(a.old_string);
   const now = word(a.new_string) || word(a.content);
+  const short = kept && clipped(a);
+  if (short && (given || old || word(a.new_string))) return null;
   const patch = numbered ? given : old || now ? patchOf(old, now) : "";
   const lines = parsePatch(patch).flatMap((h) => h.lines);
   if (!lines.length) return null;
   return {
-    chip: { delta: { added: lines.filter((l) => l.kind === "+").length, removed: lines.filter((l) => l.kind === "-").length } },
+    chip: short ? (delta ? { delta } : null) : { delta: { added: lines.filter((l) => l.kind === "+").length, removed: lines.filter((l) => l.kind === "-").length } },
     subject: { text: path, mono: true },
     facts: [],
     sections: [{ kind: "diff", path, patch, numbered, lines: lines.length }],
@@ -72,19 +82,24 @@ export function readMatches(output: string): MatchFile[] | null {
   return files.size ? [...files.values()] : null;
 }
 
-export function codeSearch(call: ToolCall, output: string): Omit<ActionPresentation, "raw"> | null {
-  if (!/^(?:search|grep)$/i.test(call.tool)) return null;
+/** A tool that searches code, by its name. */
+export const searchesCode = (tool: string): boolean => /^(?:search|grep)$/i.test(tool);
+
+export function codeSearch(call: ToolCall, output: string, { cut = false }: Kept = {}): Omit<ActionPresentation, "raw"> | null {
+  if (!searchesCode(call.tool)) return null;
   const query = word(call.args.pattern) || word(call.args.query);
-  const files = readMatches(output);
+  // Cut to a size, its last line is half of one; what is left is shown and never counted.
+  const files = readMatches(cut ? output.slice(0, output.lastIndexOf("\n") + 1) : output);
+  const counts = !!files && !cut && !isCut(output);
   // Nothing back yet, or nothing found and nothing said: what was looked for, all the same.
   if (!query || (!files && output.trim())) return null;
   const total = (files ?? []).reduce((n, f) => n + f.lines.length, 0);
   const path = word(call.args.path);
   return {
-    chip: total ? { count: counted("match", total) } : null,
+    chip: counts ? { count: counted("match", total) } : null,
     subject: { text: query, mono: true, query: true },
     facts: path ? [{ k: say("thread.native.fact.in"), v: path, mono: true }] : [],
-    ...(files ? { tally: [counted("match", total), counted("file", files.length)] } : {}),
+    ...(files && counts ? { tally: [counted("match", total), counted("file", files.length)] } : {}),
     sections: files ? [{ kind: "matches", query, files, total }] : [],
   };
 }

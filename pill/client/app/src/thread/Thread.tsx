@@ -231,8 +231,8 @@ import "./discussions.css";
 import "./actionUi/action-ui.css";
 import { ActionView } from "./actionUi/kit/ActionView";
 import { LineChip, Parted } from "./actionUi/kit/parts";
-import { chipOf } from "./actionUi/chip";
-import { STEP_BYTES, TRACE_BYTES, cutTo, present } from "./actionUi/registry";
+import { chipOf, deltaOf } from "./actionUi/chip";
+import { STEP_BYTES, TRACE_BYTES, present } from "./actionUi/registry";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
@@ -1077,7 +1077,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
   // detail was read to open it. A subagent, a computer's step and a script drawn whole keep the line and drawer they have.
   const offered = createMemo(() => hasFeature("native_action_ui"));
   const nativeLine = () => offered() && isAction() && !props.agent && !step() && props.item.more === undefined && !isCodeModeCall(props.item.toolId, props.item);
-  const native = createMemo(() => (nativeLine() ? present({ toolId: props.item.toolId, integration: props.item.integration, state: props.item.state }, detail(), !!props.item.codeModeStepId && cutTo(detail()?.output, STEP_BYTES)) : null));
+  const native = createMemo(() => (nativeLine() ? present({ toolId: props.item.toolId, integration: props.item.integration, state: props.item.state, delta: deltaOf(props.item.rowHint) }, detail(), props.item.codeModeStepId ? STEP_BYTES : undefined) : null));
   const chip = createMemo(() => (nativeLine() && !bad() ? (chipOf(props.item.rowHint) ?? native()?.chip ?? null) : null));
   const drawnNative = () => nativeLine() && (!open() || !!native() || (detail() === undefined && !failed()));
   // Opened to why it failed, the fault mark is on the reason and the line has its own again: one of them, never two.
@@ -2247,7 +2247,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
   );
   const native = createMemo(() => {
     const s = says();
-    return s ? present({ toolId: s[0], ...(s[1] ? { integration: s[1] } : {}), state: s[2] }, untrack(kept), cutTo(s[3], TRACE_BYTES)) : null;
+    return s ? present({ toolId: s[0], ...(s[1] ? { integration: s[1] } : {}), state: s[2] }, untrack(kept), TRACE_BYTES) : null;
   });
   const reason = createMemo(() => (failed() ? failReason(kept()) : ""));
   const toldWhy = () => open() && !!native() && !!reason();

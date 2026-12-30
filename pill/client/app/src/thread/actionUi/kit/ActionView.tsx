@@ -159,9 +159,13 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
           <Show when={!v().raw.command}>
             <For each={v().raw.written}>{(w) => <RawBlock label={w.k} text={w.v} code={code()} />}</For>
           </Show>
-          <Show when={props.output.trim()}>
-            <RawBlock label={say("thread.pane.output")} text={props.output.trimEnd()} tail={props.failed} />
+          <Show when={(v().raw.printed?.output ?? props.output).trim()}>
+            <RawBlock label={say("thread.pane.output")} text={(v().raw.printed?.output ?? props.output).trimEnd()} tail={props.failed} />
           </Show>
+          <Show when={v().raw.printed?.errors.trim()}>
+            <RawBlock label={say("thread.native.errors")} text={v().raw.printed!.errors.trimEnd()} />
+          </Show>
+          <Show when={v().raw.printed?.rest}>{(rest) => <RawBlock label={say("thread.native.run")} text={rest()} />}</Show>
           <Show when={props.when}>
             <p class="na-at num">{props.when}</p>
           </Show>
