@@ -1,4 +1,4 @@
-//! The catalog ([`Catalog`], read once: [`catalog`]): each integration's
+//! The catalog ([`Catalog`], read once: [`catalog()`]): each integration's
 //! manifest and the words it is found by ([`Entry`], [`Words`]), the
 //! built-ins this hub was built with, and which of them it offers no one
 //! ([`is_withheld_built_in`], [`AgentsCatalog`]).

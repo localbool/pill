@@ -566,7 +566,7 @@ const APPDROP_DEVELOPER_WORDS = ['testflight', 'play console', 'technical'];
 const APPDROP_BUILD_WORDS = ['build', 'builds', 'version', 'update', 'updates', 'distribution', 'devices'];
 APPDROP_DEVELOPER_WORDS.push(...APPDROP_BUILD_WORDS);
 
-// `crates/hub/src/integrations.rs` `stem`, step for step: suffixes
+// `crates/hub/src/integrations/suggest.rs` `stem`, step for step: suffixes
 // (`STEM_SUFFIXES`, longest first) stripped while a stem keeps three
 // letters, a doubled last letter undone (never `ll`, `ss`, `zz`), a last
 // `y` of a word with a vowel an `i`, a last `ll` of a longer word one `l`.
@@ -615,7 +615,7 @@ function saysByStem(text, phrase) {
   return null;
 }
 // The clauses of a recommend-when note as `fits_when` / `not_for` split them
-// (crates/hub/src/integrations.rs): at ". " and "; ", a clause starting
+// (crates/hub/src/integrations/catalog.rs): at ". " and "; ", a clause starting
 // "Not " or "Never " being what it is not for.
 function noteClauses(note) {
   return String(note ?? '').split('. ').flatMap((s) => s.split('; '));
@@ -1768,7 +1768,7 @@ const POLICIES = {
       }
     }
     // A one-word alias or display name weighs as a tag too
-    // (`integrations.rs` `Entry::words`).
+    // (`integrations/catalog.rs` `Entry::words`).
     const oneWord = [
       ['tags', m.tags ?? []],
       ['agent_hints.capability_tags', m.agent_hints?.capability_tags ?? []],
@@ -6058,7 +6058,7 @@ async function selfTest() {
     displayBuild.display_name = 'AppDrop Builds';
     ok(dropSays(displayBuild).some((w) => w.includes('"builds"') && w.includes('display_name')), 'AppDrop display name saying builds is caught');
     // #34223 M6: matched by stem, as `Entry::words` is. Each pair is what
-    // `integrations.rs` `stem` gives (checked against it, word for word).
+    // `integrations/suggest.rs` `stem` gives (checked against it, word for word).
     for (const [word, want] of [
       ['build', 'build'], ['builds', 'build'], ['building', 'build'], ['buildings', 'build'], ['builder', 'build'], ['built', 'built'], ['rebuild', 'rebuild'],
       ['version', 'version'], ['versions', 'version'], ['versioning', 'version'], ['update', 'updat'], ['updated', 'updat'], ['updating', 'updat'], ['updater', 'updat'],

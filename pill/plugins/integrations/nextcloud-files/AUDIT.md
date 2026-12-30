@@ -149,7 +149,7 @@ The manifest closes this itself, with two of dynaconf's own opt-outs in `runtime
 - `SETTINGS_FILE_FOR_DYNACONF: ""`: no settings file.
 - `CORE_LOADERS_FOR_DYNACONF: ""`: no file loaders at all (TOML, YAML, INI, JSON, Python), so no include can load either.
 
-It does not rely on where the server is started. No Pill host runs `stdio_mcp` servers yet: the hub refuses to run one as a one-off program (`crates/hub/src/integrations.rs`), and the stdio-MCP host that will start them is unwritten. So the manifest closes the hole ahead of hosting instead of depending on that host's future working folder. `NEXTCLOUD_MCP_SETTINGS_FILE` stays unset: it names a path, not an opt-out, and upstream fails if the file is missing.
+It does not rely on where the server is started. No Pill host runs `stdio_mcp` servers yet: the hub refuses to run one as a one-off program (`crates/hub/src/integrations/planning.rs`), and the stdio-MCP host that will start them is unwritten. So the manifest closes the hole ahead of hosting instead of depending on that host's future working folder. `NEXTCLOUD_MCP_SETTINGS_FILE` stays unset: it names a path, not an opt-out, and upstream fails if the file is missing.
 
 Live proof (vector 5 below): with both overrides set, planted settings files in the working folder have no effect. Each override alone is also enough. Without either, `settings.local.toml` loaded, its include ran, and its `MCP_DISABLED_TOOLS` removed a tool. `POLICIES['dev.pill.nextcloud-files']` fails the audit unless both are `""`.
 
