@@ -307,19 +307,38 @@ html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt342]>.th-foot:has(>.th-qnext):ha
 @media (pointer:coarse){.tray-h,.tray-stop{min-height:44px}}
 
 /* ================= .job-sheet: a tool call's output ================= */
-.job-sheet .js-b{display:grid;gap:16px;min-width:0}
+/* How it ended, why, and Copy are in sight as the sheet opens, however much was printed: the sheet's body is one column,
+   and the output alone gives way in it, down from its own height (a short one stays snug). What stands between the two
+   draws no box of its own, so the output is held to the room the body has left, never cut by a box around it. */
+.job-sheet>.u-sheet-b{display:flex;flex-direction:column}
+.job-sheet :is(.js-b,.js-s:has(>.jo),.jo){display:contents}
+.job-sheet :is(.js-kv,.js-s){flex:none;margin-block-end:16px}
 .job-sheet .js-s{display:grid;gap:8px;min-width:0}
-.job-sheet .js-h{margin:0;font:var(--t-name);color:var(--text)}
+.job-sheet .js-h{flex:none;margin:0;font:var(--t-name);color:var(--text)}
+.job-sheet .js-s:has(>.jo)>.js-h{margin-block-end:8px}
+/* Never under a line: past that the body scrolls. */
+.job-sheet .jop{flex:0 1 auto;min-height:32px;max-height:none}
+.job-sheet .jos{flex:none}
+/* A long command scrolls in its own well, eight lines and a half of it on show, so it leaves the output room. */
+.job-sheet .u-code-b{max-height:min(188px,22vh);overflow-y:auto}
+/* A phone on its side: there is no room to share, so the output keeps four lines and the body scrolls. */
+@media (max-height:480px){.job-sheet .jop{flex:none;max-height:96px}}
 /* Where a remote command, or one in a folder named, runs: key and value, the key in the second colour. */
-.job-sheet .js-kv{display:grid;grid-template-columns:minmax(64px,max-content) minmax(0,1fr);align-items:baseline;gap:4px 16px;margin:0}
+.job-sheet .js-kv{display:grid;grid-template-columns:minmax(64px,max-content) minmax(0,1fr);align-items:baseline;gap:4px 16px}
 .job-sheet .js-kv>div{display:contents}
 .job-sheet .js-kv dt{color:var(--text-2);font:var(--t-ui)}
 .job-sheet .js-kv dd{margin:0;min-width:0;color:var(--text);font:var(--t-ui);overflow-wrap:anywhere}
 /* Two wells of one kind on the sheet: what ran and what it said, the same tone and the same round corners. */
 .job-sheet .u-code{background:var(--ground)}
-.job-sheet .jo{border-radius:var(--u-r-panel);overflow:hidden}
+.job-sheet :is(.jop,.jos){background:var(--ground)}
+.job-sheet .jop{border-radius:var(--u-r-panel) var(--u-r-panel) 0 0}
+.job-sheet .jos{border-radius:0 0 var(--u-r-panel) var(--u-r-panel)}
+.job-sheet .jos:first-child{border-radius:var(--u-r-panel)}
 /* Windows' High Contrast drops their tone: the output takes the edge the kit gives the command's block (unified.css). */
-@media (forced-colors:active){.job-sheet .jo{border:1px solid CanvasText}}
+@media (forced-colors:active){
+  .job-sheet .jo>.jop{border:1px solid CanvasText;border-block-end:0}
+  .job-sheet .jo>:is(.jos,.jos:first-child){border:1px solid CanvasText}
+}
 /* The output's foot in the sheet: why it ended wraps in its own column beside its state, whole, never cut mid-word or
    pushed past the sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. The column gives
    way down to 6rem before anything drops to a line of its own, so on a 320px phone Copy still stands beside the words. */

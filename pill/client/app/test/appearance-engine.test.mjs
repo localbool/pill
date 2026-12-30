@@ -346,7 +346,11 @@ test("a command's output: a fill takes the ground's tone, all but black on Dark 
 test("a background command's sheet: its command and its output are the same round block, with no line along a block's top", () => {
   const thread = sheetOf("design/thread-unified.css"), canvas = sheetOf("design/canvas.css");
   assert.match(sheetOf("design/unified.css"), /\.u-code \{[^}]*border-radius: var\(--u-r-panel\);[^}]*overflow: hidden;/);
-  assert.match(thread, /\.job-sheet \.jo\{border-radius:var\(--u-r-panel\);overflow:hidden\}/);
+  // The output's box draws none of its own there (its foot stays in sight: command-sheet-foot.test.mjs): its two parts are it.
+  assert.match(thread, /\.job-sheet \.jop\{border-radius:var\(--u-r-panel\) var\(--u-r-panel\) 0 0\}/);
+  assert.match(thread, /\.job-sheet \.jos\{border-radius:0 0 var\(--u-r-panel\) var\(--u-r-panel\)\}/);
+  assert.match(thread, /\.job-sheet \.jos:first-child\{border-radius:var\(--u-r-panel\)\}/);
+  assert.match(thread, /\.job-sheet :is\(\.jop,\.jos\)\{background:var\(--ground\)\}/);
   assert.match(thread, /\.job-sheet \.u-code\{background:var\(--ground\)\}/);
   assert.match(canvas, /(?:^|\n)\.jo\{[^}]*background:var\(--ground\)\}/);
   assert.match(thread, /\.job-sheet \.jos\{[^}]*align-content:center/);
@@ -358,7 +362,7 @@ test("a background command's sheet: its command and its output are the same roun
 test("in Windows' High Contrast a kit code block and a command sheet's output have an edge, a border: a numbered block's sticky gutter covers an outline", () => {
   const edge = (css, sel) => new RegExp(`@media \\(forced-colors: ?active\\) ?\\{\\s*${sel} ?\\{\\s*border: ?1px solid CanvasText;?\\s*\\}\\s*\\}`).test(css);
   assert.ok(edge(sheetOf("design/unified.css"), "\\.u-code"), "the kit's block, wherever it stands");
-  assert.ok(edge(sheetOf("design/thread-unified.css"), "\\.job-sheet \\.jo"), "the sheet's output");
+  assert.match(sheetOf("design/thread-unified.css"), /@media \(forced-colors:active\)\{\s*\.job-sheet \.jo>\.jop\{border:1px solid CanvasText;border-block-end:0\}\s*\.job-sheet \.jo>:is\(\.jos,\.jos:first-child\)\{border:1px solid CanvasText\}\s*\}/, "the sheet's output, its two parts one edge");
 });
 
 test("Terminal: a zoom of its own stays; without one it follows the code size", async () => {
