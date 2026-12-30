@@ -176,9 +176,13 @@ PARTS
 # it): FAKE_ICONS_RC is its exit code for this checkout, FAKE_ICONS_COMMIT_RC
 # for a commit laid out with --root. The mobile bridge's guard is the real one
 # (ota-compat-guard.test.mjs tests it), logged, unless FAKE_MOBILE_RC, or
-# FAKE_MOBILE_COMMIT_RC for a commit laid out, is its exit code. Any other
-# node is the real one.
+# FAKE_MOBILE_COMMIT_RC for a commit laid out, is its exit code. It takes
+# seconds, every run below past --print-next asks it, and this checkout is the
+# same in each: once it has passed this checkout, that pass is given again,
+# with what it said. A failure, and any other tree, is checked each time. Any
+# other node is the real one.
 real_node="$(command -v node)"
+this_checkout="$(cd "$here/../.." && pwd)"
 cat >"$bin/node" <<STUB
 #!/usr/bin/env bash
 case "\$1" in
@@ -187,7 +191,13 @@ case "\$1" in
     echo "mobile-gate \$* secrets=\${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-}\${R2_SECRET_ACCESS_KEY-}" >>"\$CALLS"
     case "\${3:-}" in */icons) rc="\${FAKE_MOBILE_COMMIT_RC:-}" ;; *) rc="\${FAKE_MOBILE_RC:-}" ;; esac
     [ -z "\$rc" ] || exit "\$rc"
-    exec '$real_node' "\$@" ;;
+    [ "\$#:\$2:\$3" = '3:--root:$this_checkout' ] || exec '$real_node' "\$@"
+    if [ ! -e '$tmp/mobile-gate.passed' ]; then
+      '$real_node' "\$@" >"$tmp/mobile-gate.\$\$" 2>&1 || { rc=\$?; cat "$tmp/mobile-gate.\$\$" >&2; exit "\$rc"; }
+      mv "$tmp/mobile-gate.\$\$" '$tmp/mobile-gate.passed'
+    fi
+    cat '$tmp/mobile-gate.passed' >&2
+    exit 0 ;;
   *) exec '$real_node' "\$@" ;;
 esac
 echo "brand-icons \$* secrets=\${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-}\${R2_SECRET_ACCESS_KEY-}" >>"\$CALLS"
