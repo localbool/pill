@@ -530,6 +530,7 @@ fn a_leased_model_with_a_window_or_ceiling_is_never_handed_to_pill_router() {
         harness: "muse".into(),
         models: vec![listed("muse-spark-1.3", Some(200_000), None), listed("muse-wonder-1.0", None, Some(32_000))],
         keep_unlisted: false,
+        none_listed: false,
     }))
     .unwrap();
     let broker = BTreeMap::from([("gemini-4-neon".to_owned(), String::new()), ("muse-spark-1.3".to_owned(), String::new()), ("muse-wonder-1.0".to_owned(), String::new())]);

@@ -633,10 +633,18 @@ fn env_with_host(
         if kind == Some(ModeHomeKind::Codex) {
             env.entry(CODEX_SQLITE_HOME_VAR.to_owned()).or_insert_with(|| home.to_string_lossy().into_owned());
         }
-        // OpenCode reads its mode's own `opencode.json`, whatever its
-        // settings named: never a shared one the other mode writes.
+        // OpenCode reads its mode's own settings file, where its settings
+        // name it in its home: never a shared one the other mode writes. One
+        // they name anywhere else stops the run: no mode's file would be
+        // there, and OpenCode would run on no settings at all, on whatever
+        // provider it picks.
         if kind == Some(ModeHomeKind::OpenCode) {
-            env.insert(OPENCODE_CONFIG_VAR.to_owned(), opencode_mode_config(paths, &harness.harness, mode)?.to_string_lossy().into_owned());
+            let elsewhere = harness.env.get(OPENCODE_CONFIG_VAR).into_iter().chain(own.and_then(|own| own.env.get(OPENCODE_CONFIG_VAR)));
+            let config = opencode_written_config(harness, mode)?;
+            if let Some(named) = elsewhere.map(|named| named.trim()).find(|named| *named != config) {
+                return Err(format!("{}: {OPENCODE_CONFIG_VAR} is `{named}` in its variables and `{config}` in its home: name it in its home's alone", harness.harness));
+            }
+            env.insert(OPENCODE_CONFIG_VAR.to_owned(), opencode_mode_config(paths, &harness.harness, mode, config)?.to_string_lossy().into_owned());
         }
         // On macOS the person's Keychain is found through their own HOME.
         if spec.replace_home && !cfg!(target_os = "macos") {
@@ -708,15 +716,20 @@ fn files_of(harness: &HarnessSettings, mode: RunAuth) -> Vec<&SettingsFile> {
 /// the gateway's runs alone have). Antigravity's `settings.json` and
 /// Codex's `config.toml` always are, named by its account's settings or not
 /// (B126 M4): their runs read them from their mode's home alone, which
-/// would otherwise have none. So is OpenCode's `opencode.json` (P1-4).
+/// would otherwise have none. So is the file OpenCode reads its settings
+/// from, `opencode.json` or the one its home names ([`opencode_config`],
+/// P1-4).
 fn mode_file(harness: &HarnessSettings, file: &SettingsFile) -> bool {
     let always = match mode_home_kind(harness) {
         Some(ModeHomeKind::Antigravity) => Some(format!("{{home}}/{ANTIGRAVITY_ACP}/settings.json")),
         Some(ModeHomeKind::Codex) => Some(format!("{{home}}/{CODEX_CONFIG}")),
-        Some(ModeHomeKind::OpenCode) => Some(format!("{{home}}/{OPENCODE_MODE_CONFIG}")),
+        Some(ModeHomeKind::OpenCode) => Some(opencode_config_of(harness).to_owned()),
         None => None,
     };
-    harness.account.as_ref().is_some_and(|own| own.files.iter().any(|o| o.path == file.path)) || always.is_some_and(|always| file.path.trim() == always)
+    // One at OpenCode's shipped place too where its settings name another: a
+    // shared one there is taken away as soon as it is written.
+    let retired = mode_home_kind(harness) == Some(ModeHomeKind::OpenCode) && file.path.trim() == OPENCODE_CONFIG;
+    retired || harness.account.as_ref().is_some_and(|own| own.files.iter().any(|o| o.path == file.path)) || always.is_some_and(|always| file.path.trim() == always)
 }
 
 /// The paths (as the settings name them) of `harness`'s files that are
@@ -750,9 +763,9 @@ fn files_in<'a>(harness: &'a HarnessSettings, own: Option<&'a pill_proto::wire::
 /// node's: its settings' `home`, filled in, and `HOME` where the settings
 /// ask for it and this is not macOS. A variable that needs a thread's token
 /// or model is a run's alone, and left out.
-pub fn home_env(harness: &str, home: Option<&pill_proto::wire::HarnessHome>, paths: &Paths) -> Result<BTreeMap<String, String>, String> {
-    let Some(spec) = home else { return Ok(BTreeMap::new()) };
-    let folder = paths.harness_home(harness)?;
+pub fn home_env(table: &HarnessSettings, paths: &Paths) -> Result<BTreeMap<String, String>, String> {
+    let Some(spec) = &table.home else { return Ok(BTreeMap::new()) };
+    let folder = paths.harness_home(&table.harness)?;
     let (tools, models) = (Tools { mcp_servers: String::new(), skills: String::new() }, BTreeMap::new());
     let fill = Fill {
         address: "",
@@ -777,10 +790,11 @@ pub fn home_env(harness: &str, home: Option<&pill_proto::wire::HarnessHome>, pat
         env.insert("HOME".to_owned(), folder.to_string_lossy().into_owned());
     }
     // OpenCode outside a run (a sign-in, its sessions read) reads its
-    // account's `opencode.json` ([`write_account_files`]): there is no
-    // shared one.
-    if mode_home_kind_of(harness) == Some(ModeHomeKind::OpenCode) {
-        env.insert(OPENCODE_CONFIG_VAR.to_owned(), opencode_mode_config(paths, harness, RunAuth::Account)?.to_string_lossy().into_owned());
+    // account's settings file ([`write_account_files`]): there is no shared
+    // one.
+    if mode_home_kind(table) == Some(ModeHomeKind::OpenCode) {
+        let config = opencode_written_config(table, RunAuth::Account)?;
+        env.insert(OPENCODE_CONFIG_VAR.to_owned(), opencode_mode_config(paths, &table.harness, RunAuth::Account, config)?.to_string_lossy().into_owned());
     }
     Ok(env)
 }
@@ -963,16 +977,19 @@ const CODEX_SIGN_IN: [&str; 2] = ["auth.json", "auth.lock"];
 ///
 /// OpenCode reads `OPENCODE_CONFIG` as the path of a whole config file of
 /// its own, merged over its global config (`$XDG_CONFIG_HOME/opencode/`
-/// `config.json`, `opencode.json`, `opencode.jsonc`, deep-merged, arrays
-/// joined) and under a project's config and `OPENCODE_CONFIG_CONTENT`. A
-/// file it names that is missing reads as empty. The global folder is the
-/// shared home's, so a shared `opencode.json` there would be merged under
-/// either mode's (the gateway's providers under a run on its account): the
-/// node never writes one, and takes away one left there
+/// `opencode.json`, then `opencode.jsonc`, as 2.6.7 reads it; its
+/// `config.json` is one of OpenCode 1's) and under a project's config and
+/// `OPENCODE_CONFIG_CONTENT`. A file it names that is missing reads as
+/// empty. The global folder is the shared home's, so a shared one there
+/// would be merged under either mode's (the gateway's providers under a run
+/// on its account): the node never writes one, and none left there is read
 /// ([`retire_shared_opencode_config`]).
 const OPENCODE_CONFIG_VAR: &str = "OPENCODE_CONFIG";
 /// OpenCode's settings, in a home: one of each mode's own.
 const OPENCODE_MODE_CONFIG: &str = "xdg/config/opencode/opencode.json";
+/// The other file of OpenCode's global config, beside `opencode.json`, in a
+/// home. The node never wrote one: it is OpenCode's own, or someone's.
+const OPENCODE_SHARED_JSONC: &str = "xdg/config/opencode/opencode.jsonc";
 /// Codex's scratch folder for each process (`tmp/arg0`): each mode home
 /// keeps its own.
 const CODEX_TMP: &str = "tmp";
@@ -1009,24 +1026,79 @@ pub fn mode_home(paths: &Paths, harness: &str, mode: RunAuth) -> Result<PathBuf,
     Ok(paths.harness_home(harness)?.join(MODE_HOMES).join(mode.as_str()))
 }
 
-/// The `opencode.json` OpenCode's runs in `mode` read
-/// (`<home>/.modes/<mode>/xdg/config/opencode/opencode.json`).
-fn opencode_mode_config(paths: &Paths, harness: &str, mode: RunAuth) -> Result<PathBuf, String> {
-    Ok(mode_home(paths, harness, mode)?.join(OPENCODE_MODE_CONFIG))
+/// The file OpenCode reads its settings from, as its settings name it: what
+/// its home's `OPENCODE_CONFIG` says, else [`OPENCODE_CONFIG`]. An error
+/// where that is no plain path in its home (`{home}/…`, each part of it named
+/// once: no `//`, `.`, `..`, `\` or `/` at its end): each mode's home has one of
+/// its own there, and nowhere else, and it is told from its other files by
+/// how it is written.
+fn opencode_config(home: Option<&pill_proto::wire::HarnessHome>) -> Result<&str, String> {
+    let Some(named) = home.and_then(|home| home.env.get(OPENCODE_CONFIG_VAR)).map(|named| named.trim()) else { return Ok(OPENCODE_CONFIG) };
+    let plain = named.strip_prefix("{home}/").is_some_and(|rest| {
+        !rest.contains(['{', '}', '\\'])
+            && rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            && std::path::Path::new(rest).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+    });
+    if plain { Ok(named) } else { Err(format!("{OPENCODE_CONFIG_VAR} is `{named}`: OpenCode's settings are read only from a file in its home ({{home}}/…)")) }
 }
 
-/// Takes away an `opencode.json` left in OpenCode's shared home (by a node
-/// from before its mode homes): OpenCode would merge it under either
-/// mode's own ([`OPENCODE_CONFIG_VAR`]). A folder in its place is left as
-/// it is, and warned of once.
-fn retire_shared_opencode_config(home: &std::path::Path) -> Result<(), String> {
-    let at = home.join(OPENCODE_MODE_CONFIG);
-    // Never through a link: each folder from the home down to the file's is
-    // a real folder of the home's, or nothing is taken away (a link would
-    // lead out of the node's folder, to a file that is not the node's).
+/// [`opencode_config`] of `harness`, OpenCode: its shipped place where what
+/// its settings name is none, which no run or sign-in starts on
+/// ([`opencode_written_config`]).
+fn opencode_config_of(harness: &HarnessSettings) -> &str {
+    opencode_config(harness.home.as_ref()).unwrap_or(OPENCODE_CONFIG)
+}
+
+/// Whether `path`, as `harness`'s settings name it, is the file its OpenCode
+/// reads its settings from ([`opencode_config`]). Never of another harness.
+fn is_opencode_config(harness: &HarnessSettings, path: &str) -> bool {
+    mode_home_kind(harness) == Some(ModeHomeKind::OpenCode) && path.trim() == opencode_config_of(harness)
+}
+
+/// [`opencode_config`], for a run of `harness` (OpenCode) in `mode`. An error
+/// where none of the files written for that mode is there: OpenCode takes a
+/// file that is missing for an empty one, and would run on no settings at all.
+fn opencode_written_config(harness: &HarnessSettings, mode: RunAuth) -> Result<&str, String> {
+    let config = opencode_config(harness.home.as_ref())?;
+    let files = files_of(harness, mode);
+    if files.iter().any(|file| file.path.trim() == config) {
+        return Ok(config);
+    }
+    let written = files.iter().map(|file| format!("`{}`", file.path.trim())).collect::<Vec<_>>().join(", ");
+    let written = if written.is_empty() { "no file".to_owned() } else { written };
+    Err(format!("{}: {OPENCODE_CONFIG_VAR} is `{config}`, but its settings write {written}: name the same file in both", harness.harness))
+}
+
+/// The settings file OpenCode's runs in `mode` read: `config`, as its
+/// settings name it ([`opencode_config`]), in the mode's home
+/// (`<home>/.modes/<mode>/xdg/config/opencode/opencode.json`).
+fn opencode_mode_config(paths: &Paths, harness: &str, mode: RunAuth, config: &str) -> Result<PathBuf, String> {
+    let rest = config.strip_prefix("{home}/").unwrap_or(OPENCODE_MODE_CONFIG);
+    Ok(mode_home(paths, harness, mode)?.join(rest))
+}
+
+/// Keeps OpenCode from reading a config of its shared home's under either
+/// mode's own ([`OPENCODE_CONFIG_VAR`]): an `opencode.json` left there (by a
+/// node from before its mode homes) is taken away, and an `opencode.jsonc`,
+/// which no node wrote, is put aside under another name
+/// ([`put_aside`]), unless `harness`'s settings write one there themselves.
+/// A folder in the place of either is left as it is, and warned of once.
+///
+/// `home` is `harness`'s shared home, in the node's folder. Its caller holds
+/// [`MODE_HOMES_WRITTEN`].
+fn retire_shared_opencode_config(harness: &HarnessSettings, home: &std::path::Path, paths: &Paths) -> Result<(), String> {
+    // Never through a link: the home is a real folder in the node's, and
+    // each folder from it down to the files' a real one of the home's, or
+    // nothing is taken away (a link would lead out of the node's folder, to
+    // a file that is not the node's).
+    if paths.inside(home).is_err() {
+        warn_kept_apart(home);
+        return Ok(());
+    }
+    let below = std::path::Path::new(OPENCODE_MODE_CONFIG).parent().into_iter().flat_map(|parent| parent.components());
     let mut folder = home.to_path_buf();
-    for part in std::path::Path::new(OPENCODE_MODE_CONFIG).parent().into_iter().flat_map(|parent| parent.components()) {
-        folder.push(part);
+    for part in std::iter::once(None).chain(below.map(Some)) {
+        folder.extend(part);
         match std::fs::symlink_metadata(&folder) {
             Ok(meta) if pill_platform::sealed_root::is_link(&meta) || !meta.is_dir() => {
                 warn_kept_apart(&folder);
@@ -1037,15 +1109,75 @@ fn retire_shared_opencode_config(home: &std::path::Path) -> Result<(), String> {
             Err(err) => return Err(format!("{}: {err}", folder.display())),
         }
     }
-    match std::fs::symlink_metadata(&at) {
-        Ok(meta) if meta.is_dir() => {
-            warn_kept_apart(&at);
-            Ok(())
+    let written = shared_files(harness).iter().any(|file| file.path.trim().strip_prefix("{home}/") == Some(OPENCODE_SHARED_JSONC));
+    for (name, retire) in [(OPENCODE_MODE_CONFIG, remove_entry as fn(&std::path::Path) -> Result<(), String>), (OPENCODE_SHARED_JSONC, put_aside)] {
+        if name == OPENCODE_SHARED_JSONC && written {
+            continue;
         }
-        Ok(_) => remove_entry(&at),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("{}: {err}", at.display())),
+        let at = home.join(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => warn_kept_apart(&at),
+            Ok(_) => retire(&at)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("{}: {err}", at.display())),
+        }
     }
+    Ok(())
+}
+
+/// The most of a file put aside that is read to tell whether one like it was
+/// put aside before ([`put_aside`]): a settings file is far smaller.
+const ASIDE_READ_MOST: u64 = 1 << 20;
+
+/// Moves the file (or link) at `at` to a name beside it nothing reads:
+/// `<name>.aside`, or the first of `<name>.aside-2`, … that is free. One that
+/// says the same as one put aside before is let go of, so a file written
+/// again and again never leaves more than one behind; one larger than
+/// [`ASIDE_READ_MOST`] is always kept. Nothing there is nothing to do.
+///
+/// Another process of the node's (`pill-node sign-in`) may do the same
+/// meanwhile, and whoever wrote the file may write it again: its new name is
+/// taken first, by a file made there, so none put aside is ever replaced, and
+/// it is read only once it was moved, so what is let go of is what was read.
+fn put_aside(at: &std::path::Path) -> Result<(), String> {
+    let failed = |err: std::io::Error| format!("{}: {err}", at.display());
+    let named = |n: usize| {
+        let mut name = at.as_os_str().to_owned();
+        name.push(if n == 1 { ".aside".to_owned() } else { format!(".aside-{n}") });
+        PathBuf::from(name)
+    };
+    let mut n = 1;
+    let aside = loop {
+        let aside = named(n);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&aside) {
+            Ok(_) => break aside,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(err) => return Err(failed(err)),
+        }
+    };
+    #[cfg(windows)]
+    let moved = mode_links::patiently(|| std::fs::rename(at, &aside));
+    #[cfg(not(windows))]
+    let moved = std::fs::rename(at, &aside);
+    if let Err(err) = moved {
+        remove_entry(&aside)?;
+        return if err.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(failed(err)) };
+    }
+    let read = |at: &std::path::Path| {
+        use std::io::Read;
+        std::fs::symlink_metadata(at).ok().filter(|meta| meta.is_file() && meta.len() <= ASIDE_READ_MOST)?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(at).ok()?.take(ASIDE_READ_MOST + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= ASIDE_READ_MOST).then_some(bytes)
+    };
+    if n > 1
+        && let Some(moved) = read(&aside)
+        && (1..n).any(|before| read(&named(before)).as_ref() == Some(&moved))
+    {
+        return remove_entry(&aside);
+    }
+    tracing::warn!(file = %at.display(), aside = %aside.display(), "OpenCode would read this file on its own account and through the gateway alike: it was put aside, and its settings here are the harness's own");
+    Ok(())
 }
 
 /// What `at`, a path in `harness`'s home of `mode` ([`mode_home`]), stands
@@ -1108,8 +1240,8 @@ pub fn shared_of_mode_path(paths: &Paths, harness: &str, mode: RunAuth, at: &std
 ///   node's MCP servers merged in), the file its runs' `OPENCODE_CONFIG`
 ///   names ([`env_with`]). Nothing else is in `M` and nothing is linked:
 ///   its XDG folders stay the shared home's.
-/// - The shared home holds no `opencode.json`: one left there is taken
-///   away ([`retire_shared_opencode_config`]).
+/// - The shared home holds no `opencode.json` or `opencode.jsonc`: the first
+///   is taken away, the second put aside ([`retire_shared_opencode_config`]).
 ///
 /// Set right again every time: a link missing is made, one that leads
 /// elsewhere is pointed back. A file the harness put in place of the
@@ -1136,6 +1268,10 @@ pub fn prepare_mode_home(settings: &Settings, harness: &HarnessSettings, mode: R
     write_mode_home(settings, harness, mode, &tools, &targets, paths, &TakesSwitch::default()).map(|(root, _)| root)
 }
 
+/// Held while a mode's home is made and written, and while what a shared one
+/// may no longer hold is taken out of it: one at a time in this node.
+static MODE_HOMES_WRITTEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// [`prepare_mode_home`] with the node's tools and MCP targets as its
 /// caller already read them ([`write_files`]), saying how many of the
 /// mode's files it wrote. `takes`: one for every mode of the harness its
@@ -1149,13 +1285,12 @@ fn write_mode_home(
     paths: &Paths,
     takes: &TakesSwitch,
 ) -> Result<(PathBuf, usize), String> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let kind = mode_home_kind(harness).ok_or_else(|| format!("{}: its runs have no home of each mode", harness.harness))?;
     let files: Vec<&SettingsFile> = files_of(harness, mode).into_iter().filter(|file| mode_file(harness, file)).collect();
     // Before its turn here: it may wait for the harness to say its version,
     // which no other harness's home waits for.
     let takes_switch = takes.in_files(harness, &files);
-    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one = MODE_HOMES_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let home = paths.harness_home(&harness.harness)?;
     paths.inside(&home)?;
     private_dir(&paths.homes())?;
@@ -1166,7 +1301,7 @@ fn write_mode_home(
     match kind {
         ModeHomeKind::Antigravity => link_antigravity_mode_home(harness, mode, paths, &home, &root)?,
         ModeHomeKind::Codex => link_codex_mode_home(harness, mode, paths, &home, &root)?,
-        ModeHomeKind::OpenCode => retire_shared_opencode_config(&home)?,
+        ModeHomeKind::OpenCode => retire_shared_opencode_config(harness, &home, paths)?,
     }
     // The mode's own files, Antigravity's `settings.json`, Codex's
     // `config.toml` and OpenCode's `opencode.json` among them, written in
@@ -2089,7 +2224,8 @@ pub fn write_files(settings: &Settings, only: Option<(&str, RunAuth)>, paths: &P
             // No shared `opencode.json`, even before either mode's first
             // run: OpenCode would merge it under the mode's own.
             if mode_home_kind(harness) == Some(ModeHomeKind::OpenCode) {
-                retire_shared_opencode_config(&paths.harness_home(&harness.harness)?)?;
+                let _one = MODE_HOMES_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                retire_shared_opencode_config(harness, &paths.harness_home(&harness.harness)?, paths)?;
             }
             // Before a run, its mode's home; when settings arrive, each
             // mode's home there is (one never run in is left for its first
@@ -2198,9 +2334,15 @@ fn write_harness(
     }
     // A file of a mode's home alone is never the shared home's: the node's
     // MCP servers go in it as each mode's is written ([`write_mode_home`]),
-    // never in a shared one under its path.
+    // never in a shared one under its path. Nor is OpenCode's shipped place
+    // for its settings where they name another: the shared one there is
+    // taken away ([`retire_shared_opencode_config`]), and the servers go in
+    // the one they name ([`mcp_path`]).
     let mut in_files: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
     in_files.extend(mode_file_paths(harness));
+    if mode_home_kind(harness) == Some(ModeHomeKind::OpenCode) {
+        in_files.extend([OPENCODE_CONFIG, opencode_config_of(harness)].map(str::to_owned));
+    }
     harness_tools::apply(settings, harness, &in_files, paths, strict);
     Ok((written, left_out))
 }
@@ -2227,6 +2369,15 @@ fn file_fill<'a>(settings: &'a Settings, harness: &'a HarnessSettings, tools: &'
     }
 }
 
+/// The file `harness` reads MCP servers from, as its settings name its path
+/// (`tools.mcp`). For OpenCode, its shipped place stands for the file it
+/// reads its settings from ([`opencode_config`]): settings that name another
+/// there need not name it again here.
+fn mcp_path<'a>(harness: &'a HarnessSettings, mcp: &'a pill_proto::wire::McpFile) -> &'a str {
+    let path = mcp.path.trim();
+    if mode_home_kind(harness) == Some(ModeHomeKind::OpenCode) && path == OPENCODE_CONFIG { opencode_config_of(harness) } else { path }
+}
+
 /// The body of `file`, one of `harness`'s, as it is written at `place`
 /// (in its shared home or a mode's): filled in (`fill`), the node's MCP
 /// servers merged in where it is the file the harness reads them from,
@@ -2250,7 +2401,7 @@ fn render_file(
     // name it: two harnesses naming the same `{home}/…` never take turns
     // clearing each other's warning.
     // Never for a harness given them with each run (Claude Code, Muse Code).
-    if let Some(mcp) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|mcp| mcp.path == file.path && !harness_tools::servers_given_by_run(&harness.harness)) {
+    if let Some(mcp) = harness.tools.as_ref().and_then(|tools| tools.mcp.as_ref()).filter(|mcp| mcp_path(harness, mcp) == file.path.trim() && !harness_tools::servers_given_by_run(&harness.harness)) {
         let place = place.display().to_string();
         body = harness_tools::merge_written(mcp, &body, &harness_tools::shaped(mcp, targets), &Default::default(), &place)
             .map(|(body, _)| body)
@@ -2275,7 +2426,7 @@ fn render_file(
 ///   tool call closed without the host, so off never turns it off); on
 ///   never forces `code_mode`; off turns `code_mode` and `code_mode_only`
 ///   off.
-/// - OpenCode, `{home}/xdg/config/opencode/opencode.json`:
+/// - OpenCode, the file it reads its settings from ([`opencode_config`]):
 ///   `experimental.full_codemode` on or off; off also turns `codemode` off
 ///   on every MCP server written in it.
 ///
@@ -2297,7 +2448,7 @@ fn with_code_mode(harness: &HarnessSettings, path: &str, body: String) -> String
                 hosted.and_then(|body| ["code_mode", "code_mode_only"].iter().try_fold(body, |body, key| toml_switched(&body, &["features", *key], false)))
             }
         }
-        "opencode" if path == OPENCODE_CONFIG => json_switched(&body, &["experimental", "full_codemode"], on).and_then(|body| if on { Ok(body) } else { opencode_mcp_codemode_off(&body) }),
+        "opencode" if is_opencode_config(harness, path) => json_switched(&body, &["experimental", "full_codemode"], on).and_then(|body| if on { Ok(body) } else { opencode_mcp_codemode_off(&body) }),
         _ => return body,
     };
     match switched {
@@ -2309,7 +2460,8 @@ fn with_code_mode(harness: &HarnessSettings, path: &str, body: String) -> String
     }
 }
 
-/// OpenCode's settings file, as its settings name its path.
+/// OpenCode's settings file, as its shipped settings name its path: they may
+/// name another ([`opencode_config`]).
 const OPENCODE_CONFIG: &str = "{home}/xdg/config/opencode/opencode.json";
 
 /// An OpenCode settings body with `codemode` off on every MCP server under
@@ -2334,14 +2486,14 @@ fn opencode_mcp_codemode_off(body: &str) -> Result<String, String> {
 /// the background: the file, as the settings name its path, its format, and
 /// the keys down to the switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CompactionSwitch {
-    Json(&'static str, &'static [&'static str]),
-    Toml(&'static str, &'static [&'static str]),
+enum CompactionSwitch<'a> {
+    Json(&'a str, &'static [&'static str]),
+    Toml(&'a str, &'static [&'static str]),
 }
 
-impl CompactionSwitch {
+impl<'a> CompactionSwitch<'a> {
     /// Its file, as the settings name its path.
-    fn path(self) -> &'static str {
+    fn path(self) -> &'a str {
         match self {
             CompactionSwitch::Json(at, _) | CompactionSwitch::Toml(at, _) => at,
         }
@@ -2351,12 +2503,13 @@ impl CompactionSwitch {
 /// The switch of each harness that has one. A harness Pill cannot turn it on
 /// or off for ([`pill_proto::wire::supports_background_compaction`]) is
 /// never written one, whatever is here, nor one installed here older than
-/// the switch ([`compaction_switch_since`]).
-fn compaction_switch(harness: &str) -> Option<CompactionSwitch> {
-    match harness {
+/// the switch ([`compaction_switch_since`]). OpenCode's is in the file it
+/// reads its settings from ([`opencode_config`]).
+fn compaction_switch(harness: &HarnessSettings) -> Option<CompactionSwitch<'_>> {
+    match harness.harness.as_str() {
         "claude-code" => Some(CompactionSwitch::Json("{home}/.claude/settings.json", &["precomputeCompactionEnabled"])),
         "codex" => Some(CompactionSwitch::Toml("{home}/config.toml", &["features", "async_compaction"])),
-        "opencode" => Some(CompactionSwitch::Json("{home}/xdg/config/opencode/opencode.json", &["compaction", "background"])),
+        "opencode" => Some(CompactionSwitch::Json(opencode_config_of(harness), &["compaction", "background"])),
         _ => None,
     }
 }
@@ -2401,7 +2554,7 @@ impl TakesSwitch {
     /// background compaction switch: never asked unless the file that holds
     /// the switch is one of them.
     fn in_files(&self, harness: &HarnessSettings, files: &[&SettingsFile]) -> bool {
-        let holds = compaction_switch(&harness.harness).is_some_and(|switch| files.iter().any(|file| switch.path() == file.path));
+        let holds = compaction_switch(harness).is_some_and(|switch| files.iter().any(|file| switch.path() == file.path.trim()));
         holds && *self.0.get_or_init(|| takes_compaction_switch(harness))
     }
 }
@@ -2444,7 +2597,8 @@ fn with_background_compaction(harness: &HarnessSettings, path: &str, body: Strin
     if !pill_proto::wire::supports_background_compaction(&harness.harness) {
         return body;
     }
-    let Some(switch) = compaction_switch(&harness.harness) else { return body };
+    let Some(switch) = compaction_switch(harness) else { return body };
+    let path = path.trim();
     let on = harness.effective_background_compaction();
     let switched = match switch {
         CompactionSwitch::Json(at, keys) if at == path => json_switched(&body, keys, on),
@@ -2810,7 +2964,7 @@ mod tests {
             assert_eq!(env["HOME"], "/x/node/homes/p");
         }
         // What a sign-in runs with: the home's variables alone, no token.
-        let signin = home_env("p", settings.harnesses[0].home.as_ref(), &paths).unwrap();
+        let signin = home_env(&settings.harnesses[0], &paths).unwrap();
         assert_eq!(signin.get("P_HOME").map(String::as_str), Some("/x/node/homes/p/.p"));
         assert!(!signin.contains_key("ADDRESS") && !signin.contains_key("MODEL"));
         // A harness's name that would reach out of the homes.
@@ -3111,44 +3265,265 @@ mod tests {
         let signing_in = read_mode(RunAuth::Account);
         assert!(signing_in.get("provider").is_none(), "{signing_in}");
         assert_eq!(signing_in["mcp"], servers);
-        let signin = home_env("opencode", opencode.home.as_ref(), &paths).unwrap();
+        let signin = home_env(&opencode, &paths).unwrap();
         assert_eq!(Path::new(&signin["OPENCODE_CONFIG"]), file(RunAuth::Account));
         assert!(!paths.harness_home("opencode").unwrap().join("xdg/config/opencode/opencode.json").exists(), "no shared opencode.json");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// R2-4: the shared `opencode.json` is taken away only from the home's
-    /// own folders: where a folder on the way to it is a link (leading out of
-    /// the node's folder), the file it leads to is never deleted.
+    /// R2-4: a shared OpenCode config is taken away only from the home's own
+    /// folders: where the home, or a folder on the way to the file, is a link
+    /// (leading out of the node's folder or not), what it leads to is never
+    /// touched.
     #[cfg(unix)]
     #[test]
     fn a_shared_opencode_config_behind_a_link_is_never_deleted() {
+        use std::os::unix::fs::symlink;
         let dir = scratch("opencode-retire-link");
-        let home = dir.join("homes").join("opencode");
+        let paths = paths(&dir);
+        let homes = paths.homes();
+        std::fs::create_dir_all(&homes).unwrap();
+        let opencode = shipped().into_iter().find(|h| h.harness == "opencode").unwrap();
+        let retire = |home: &Path| retire_shared_opencode_config(&opencode, home, &paths).unwrap();
+        let fill = |config: &Path| {
+            std::fs::create_dir_all(config).unwrap();
+            for name in ["opencode.json", "opencode.jsonc"] {
+                std::fs::write(config.join(name), "{\"theirs\": true}").unwrap();
+            }
+        };
+        let untouched = |config: &Path, why: &str| {
+            let mut names: Vec<_> = std::fs::read_dir(config).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            assert_eq!(names, ["opencode.json", "opencode.jsonc"], "{why}");
+        };
+        // The last folder.
         let outside = scratch("opencode-retire-outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("opencode.json"), "{\"theirs\": true}").unwrap();
-        std::fs::create_dir_all(home.join("xdg/config")).unwrap();
-        std::os::unix::fs::symlink(&outside, home.join("xdg/config/opencode")).unwrap();
-        retire_shared_opencode_config(&home).unwrap();
-        assert!(outside.join("opencode.json").exists(), "a file outside the node's folder is never taken away");
-        // An ancestor link higher up: the same.
-        let other = dir.join("homes").join("other");
+        fill(&outside);
+        std::fs::create_dir_all(homes.join("leaf/xdg/config")).unwrap();
+        symlink(&outside, homes.join("leaf/xdg/config/opencode")).unwrap();
+        retire(&homes.join("leaf"));
+        untouched(&outside, "a linked last folder");
+        // One higher up.
         let outside_xdg = scratch("opencode-retire-outside-xdg");
-        std::fs::create_dir_all(outside_xdg.join("config/opencode")).unwrap();
-        std::fs::write(outside_xdg.join("config/opencode/opencode.json"), "{}").unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        std::os::unix::fs::symlink(&outside_xdg, other.join("xdg")).unwrap();
-        retire_shared_opencode_config(&other).unwrap();
-        assert!(outside_xdg.join("config/opencode/opencode.json").exists());
-        // The home's own folders: the shared file goes.
-        let own = dir.join("homes").join("own");
-        std::fs::create_dir_all(own.join("xdg/config/opencode")).unwrap();
-        std::fs::write(own.join(OPENCODE_MODE_CONFIG), "{}").unwrap();
-        retire_shared_opencode_config(&own).unwrap();
-        assert!(!own.join(OPENCODE_MODE_CONFIG).exists());
-        // Nothing there: nothing to do.
-        retire_shared_opencode_config(&dir.join("homes").join("none")).unwrap();
+        fill(&outside_xdg.join("config/opencode"));
+        std::fs::create_dir_all(homes.join("above")).unwrap();
+        symlink(&outside_xdg, homes.join("above/xdg")).unwrap();
+        retire(&homes.join("above"));
+        untouched(&outside_xdg.join("config/opencode"), "a linked folder higher up");
+        // The home itself: out of the node's folder, and elsewhere in it.
+        let outside_home = scratch("opencode-retire-outside-home");
+        fill(&outside_home.join("xdg/config/opencode"));
+        symlink(&outside_home, homes.join("out")).unwrap();
+        retire(&homes.join("out"));
+        untouched(&outside_home.join("xdg/config/opencode"), "a home that leads out of the node's folder");
+        let inside_home = paths.data.join("kept");
+        fill(&inside_home.join("xdg/config/opencode"));
+        symlink(&inside_home, homes.join("in")).unwrap();
+        retire(&homes.join("in"));
+        untouched(&inside_home.join("xdg/config/opencode"), "a home that is a link in the node's folder");
+        // The home's own folders: the shared file goes. Nothing there:
+        // nothing to do.
+        fill(&homes.join("own/xdg/config/opencode"));
+        retire(&homes.join("own"));
+        assert!(!homes.join("own").join(OPENCODE_MODE_CONFIG).exists());
+        retire(&homes.join("none"));
+        for dir in [dir, outside, outside_xdg, outside_home] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// An `opencode.jsonc` in OpenCode's shared home, which it would merge
+    /// under either mode's settings, is put aside and never lost: each that
+    /// says something else under a name of its own, the same again only
+    /// once. One the harness's settings write there themselves stays.
+    #[test]
+    fn a_shared_opencode_jsonc_is_put_aside_and_kept() {
+        let dir = scratch("opencode-jsonc");
+        let paths = paths(&dir);
+        let mut opencode = shipped().into_iter().find(|h| h.harness == "opencode").unwrap();
+        let home = paths.harness_home("opencode").unwrap();
+        let config = home.join("xdg/config/opencode");
+        std::fs::create_dir_all(&config).unwrap();
+        let at = config.join("opencode.jsonc");
+        let read = |name: &str| std::fs::read_to_string(config.join(name)).unwrap();
+        for body in ["// mine\n{}", "{\"theme\":\"dark\"}", "// mine\n{}", "{\"theme\":\"dark\"}"] {
+            std::fs::write(&at, body).unwrap();
+            retire_shared_opencode_config(&opencode, &home, &paths).unwrap();
+            assert!(!at.exists(), "{body}: read by neither mode");
+        }
+        assert_eq!((read("opencode.jsonc.aside"), read("opencode.jsonc.aside-2")), ("// mine\n{}".to_owned(), "{\"theme\":\"dark\"}".to_owned()));
+        assert_eq!(std::fs::read_dir(&config).unwrap().count(), 2, "the same again leaves no other");
+        opencode.files.push(SettingsFile { path: "{home}/xdg/config/opencode/opencode.jsonc".into(), body: "{}".into() });
+        std::fs::write(&at, "{}").unwrap();
+        retire_shared_opencode_config(&opencode, &home, &paths).unwrap();
+        assert!(at.exists(), "its settings write it for both modes");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Settings of a member's own that name another file in OpenCode's home
+    /// as its `OPENCODE_CONFIG`: each mode has that file of its own, and its
+    /// runs and sign-in read it. Named out of its home, or otherwise in its
+    /// variables than in its home's, no run starts: it would read no settings.
+    #[test]
+    fn opencode_settings_that_name_their_own_config_file_have_it_in_each_mode() {
+        let dir = scratch("opencode-own-config");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        let own = "{home}/mine/settings.json";
+        let table = &mut settings.harnesses[0];
+        table.home.as_mut().unwrap().env.insert(OPENCODE_CONFIG_VAR.into(), own.into());
+        let account = table.account.as_mut().unwrap();
+        for file in table.files.iter_mut().chain(account.files.iter_mut()).filter(|file| file.path == OPENCODE_CONFIG) {
+            file.path = own.into();
+        }
+        let opencode = settings.harnesses[0].clone();
+        let home = prepare_home(&opencode, &paths).unwrap();
+        for (mode, gateway) in [(RunAuth::Api, true), (RunAuth::Account, false)] {
+            write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+            let env = env_for(&settings, &opencode, Some("tok"), Some("a-model"), mode, &paths).unwrap();
+            let at = home.join(".modes").join(mode.as_str()).join("mine/settings.json");
+            assert_eq!(Path::new(&env[OPENCODE_CONFIG_VAR]), at);
+            let read: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+            assert_eq!(read.get("provider").is_some(), gateway, "{read}");
+        }
+        assert!(!home.join("mine").exists(), "never one shared by both modes");
+        let signin = home_env(&opencode, &paths).unwrap();
+        assert_eq!(Path::new(&signin[OPENCODE_CONFIG_VAR]), home.join(".modes/account/mine/settings.json"));
+
+        let elsewhere = ["/etc/opencode.json", "~/opencode.json", "{home}/../x.json", "{home}/", "{data}/x.json"];
+        // Its own file, written another way: told apart from its files' paths.
+        let otherwise = ["{home}//mine/settings.json", "{home}/mine//settings.json", "{home}/mine/settings.json/", "{home}/./mine/settings.json", "{home}/mine\\settings.json"];
+        for named in elsewhere.into_iter().chain(otherwise) {
+            let mut table = opencode.clone();
+            table.home.as_mut().unwrap().env.insert(OPENCODE_CONFIG_VAR.into(), named.into());
+            let refused = env_for(&settings, &table, Some("tok"), Some("a-model"), RunAuth::Api, &paths).unwrap_err();
+            assert!(refused.contains(named) && refused.contains("only from a file in its home"), "{refused}");
+            assert_eq!(home_env(&table, &paths).unwrap_err(), refused, "nor a sign-in");
+        }
+        let mut twice = opencode.clone();
+        twice.env.insert(OPENCODE_CONFIG_VAR.into(), OPENCODE_CONFIG.into());
+        let refused = env_for(&settings, &twice, Some("tok"), Some("a-model"), RunAuth::Api, &paths).unwrap_err();
+        assert!(refused.contains(own) && refused.contains(OPENCODE_CONFIG), "{refused}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `OPENCODE_CONFIG` changed alone, the file still written where it was:
+    /// no run or sign-in starts on a file nothing writes, and both are named.
+    #[test]
+    fn opencode_is_never_started_on_a_config_file_its_settings_do_not_write() {
+        let dir = scratch("opencode-config-unwritten");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        let own = "{home}/mine/settings.json";
+        settings.harnesses[0].home.as_mut().unwrap().env.insert(OPENCODE_CONFIG_VAR.into(), own.into());
+        let mut opencode = settings.harnesses[0].clone();
+        for mode in [RunAuth::Api, RunAuth::Account] {
+            let refused = env_for(&settings, &opencode, Some("tok"), Some("a-model"), mode, &paths).unwrap_err();
+            assert!(refused.contains(own) && refused.contains(OPENCODE_CONFIG), "{refused}");
+        }
+        let refused = home_env(&opencode, &paths).unwrap_err();
+        assert!(refused.contains(own) && refused.contains(OPENCODE_CONFIG), "{refused}");
+        // Written for one of its modes alone: the other's runs alone start.
+        opencode.account.as_mut().unwrap().files[0].path = own.into();
+        assert!(env_for(&settings, &opencode, Some("tok"), Some("a-model"), RunAuth::Api, &paths).is_err());
+        assert!(env_for(&settings, &opencode, Some("tok"), Some("a-model"), RunAuth::Account, &paths).is_ok());
+        assert!(home_env(&opencode, &paths).is_ok());
+        opencode.files.clear();
+        let refused = env_for(&settings, &opencode, Some("tok"), Some("a-model"), RunAuth::Api, &paths).unwrap_err();
+        assert!(refused.contains("no file"), "{refused}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A config file of a member's own is given all the shipped one is: the
+    /// node's MCP servers (`tools.mcp` still naming the shipped place), Code
+    /// Mode and background compaction as the member says, in each mode. None
+    /// of it goes in the shared home, before a run, as settings arrive or for
+    /// a sign-in.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_of_ones_own_has_mcp_servers_code_mode_and_compaction() {
+        let dir = scratch("opencode-own-config-whole");
+        let paths = paths(&dir);
+        let mut settings = table();
+        settings.harnesses = shipped().into_iter().filter(|h| h.harness == "opencode").collect();
+        settings.mcp_servers = vec![pill_proto::McpServer { name: "docs".into(), target: "https://docs.example/mcp".into(), on: true, projects: Vec::new() }];
+        opencode_installed(&mut settings, &dir, "2.6.7");
+        let own = "{home}/mine/settings.json";
+        let table = &mut settings.harnesses[0];
+        assert_eq!(table.tools.as_ref().unwrap().mcp.as_ref().unwrap().path, OPENCODE_CONFIG);
+        table.home.as_mut().unwrap().env.insert(OPENCODE_CONFIG_VAR.into(), own.into());
+        table.files[0].path = own.into();
+        table.account.as_mut().unwrap().files[0].path = own.into();
+        let home = prepare_home(&settings.harnesses[0], &paths).unwrap();
+        let shared = home.join("xdg/config/opencode/opencode.json");
+        for on in [true, false] {
+            (settings.harnesses[0].code_mode, settings.harnesses[0].background_compaction) = (Some(on), Some(on));
+            let whole = |mode: RunAuth, when: &str| {
+                let at = home.join(".modes").join(mode.as_str()).join("mine/settings.json");
+                let read: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
+                assert_eq!(read["mcp"]["docs"]["url"], "https://docs.example/mcp", "{when}: {read}");
+                assert_eq!(read["mcp"]["docs"].get("codemode"), (!on).then_some(&Value::Bool(false)), "{when}: {read}");
+                assert_eq!(read["experimental"]["full_codemode"], on, "{when}: {read}");
+                assert_eq!(read["compaction"]["background"], on, "{when}: {read}");
+                assert!(!shared.exists(), "{when}: nothing in the shared home");
+            };
+            for mode in [RunAuth::Api, RunAuth::Account] {
+                write_files(&settings, Some(("opencode", mode)), &paths).unwrap();
+                whole(mode, "before a run");
+            }
+            write_files(&settings, None, &paths).unwrap();
+            whole(RunAuth::Api, "as settings arrive");
+            write_account_files(&settings, "opencode", &paths).unwrap();
+            whole(RunAuth::Account, "before a sign-in");
+        }
+        // A file still written at the shipped place beside it is in neither
+        // mode's way: never in the shared home.
+        settings.harnesses[0].files.push(SettingsFile { path: OPENCODE_CONFIG.into(), body: "{}".into() });
+        write_files(&settings, Some(("opencode", RunAuth::Api)), &paths).unwrap();
+        write_account_files(&settings, "opencode", &paths).unwrap();
+        assert!(!shared.exists(), "nor is that one");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Several at once putting the same file aside: each is done, it is kept
+    /// once and whole, and one put aside before is never replaced. One larger
+    /// than is read to compare is kept each time.
+    #[test]
+    fn a_file_put_aside_by_several_at_once_is_kept_once() {
+        let dir = scratch("opencode-aside-race");
+        let at = dir.join("opencode.jsonc");
+        let names = || {
+            let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        put_aside(&at).unwrap();
+        assert!(names().is_empty(), "nothing there: nothing made");
+        std::fs::write(dir.join("opencode.jsonc.aside"), "older").unwrap();
+        for round in 0..20 {
+            let body = format!("round {round}");
+            std::fs::write(&at, &body).unwrap();
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| put_aside(&at).unwrap());
+                }
+            });
+            assert!(!at.exists());
+            let kept: Vec<String> = names().iter().map(|name| std::fs::read_to_string(dir.join(name)).unwrap()).collect();
+            assert_eq!(kept.iter().filter(|kept| **kept == body).count(), 1, "{kept:?}");
+            assert!(kept.iter().all(|kept| !kept.is_empty()), "no name taken and left empty: {kept:?}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("opencode.jsonc.aside")).unwrap(), "older");
+        let before = names().len();
+        for _ in 0..2 {
+            std::fs::write(&at, vec![b'x'; ASIDE_READ_MOST as usize + 1]).unwrap();
+            put_aside(&at).unwrap();
+        }
+        assert_eq!(names().len(), before + 2, "too large to compare: kept");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// OpenCode's turns on its own account and through the gateway on one
@@ -3557,7 +3932,7 @@ mod tests {
         let agy = shipped().into_iter().find(|table| table.harness == "antigravity").unwrap();
         let home = prepare_home(&agy, &paths).unwrap();
         // Where it is told its home is, and the folder in it it runs commands in.
-        let env = home_env("antigravity", agy.home.as_ref(), &paths).unwrap();
+        let env = home_env(&agy, &paths).unwrap();
         let gemini = PathBuf::from(&env["GEMINI_HOME"]);
         assert_eq!(gemini, home.join(".gemini"));
         let mode = |folder: &Path| {

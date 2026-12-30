@@ -3365,6 +3365,12 @@ pub struct HarnessModelsDiscovered {
     /// back yet lists is not to go and come back.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
     pub keep_unlisted: bool,
+    /// No node lists any model of the harness: none has for as long as the
+    /// hub keeps a list, or the last that did lost its access. `models` is
+    /// not read, and every model of the harness's own goes. Without it, an
+    /// empty `models` changes nothing.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "std::ops::Not::not")]
+    pub none_listed: bool,
 }
 
 /// `api_provider.remove_model`.

@@ -1142,6 +1142,7 @@ impl Hub {
         // its health is watched or a thread is told of it.
         integrations::sync_catalog_lazy(&record, || way.custom_plugins.for_agents(), &keys).await;
 
+        nodes.keep_harness_models_at(config.data.join("harness-models.json"));
         nodes.let_join(record.clone());
         nodes.set_agent_nodes(&places.agent_nodes);
         nodes.seed_seen(&record).await;

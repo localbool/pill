@@ -316,8 +316,9 @@ struct Inner {
     /// The models harnesses signed in on nodes' own machines list, kept in
     /// the record one list at a time, in the order they came.
     harness_models: Arc<HarnessLists>,
-    /// Its one writer, started with the first list.
-    harness_models_writer: std::sync::OnceLock<()>,
+    /// Its one writer, started as the hub reads its machines or with the first
+    /// list, and ended with this.
+    harness_models_writer: std::sync::OnceLock<ListsWriter>,
     /// Join attempts from each remote address, and from all of them: a
     /// guess at a token is turned away here, before the record is asked.
     join_from: crate::limit::Attempts,
@@ -2012,16 +2013,43 @@ impl Nodes {
         (reached, go)
     }
 
-    /// Lets machines join with a token, through this record.
     /// From now on, the record is told to remove a harness's models no node
     /// lists only once `settle` has passed since the hub started
     /// ([`HARNESS_MODELS_SETTLE_MS`]).
     pub fn set_harness_models_settle(&self, settle: Millis) {
         self.inner.harness_models.settle.store(settle, Ordering::Release);
+        self.inner.harness_models.wake.notify_one();
     }
 
+    /// Keeps every node's lists of its harnesses' models in the file at
+    /// `path`, and takes up those kept there before the hub started
+    /// ([`HarnessLists`]). Before any node joins.
+    pub fn keep_harness_models_at(&self, path: std::path::PathBuf) {
+        self.inner.harness_models.keep_at(path);
+    }
+
+    /// Lets go of the lists of harnesses' models no node has sent again for
+    /// [`HARNESS_MODELS_KEPT_MS`], as the hub does by itself every
+    /// [`HARNESS_MODELS_SWEEP`].
+    pub fn sweep_harness_models(&self) {
+        self.inner.sweep_harness_models();
+    }
+
+    /// Lets machines join with a token, through this record.
     pub fn let_join(&self, record: crate::record::Record) {
-        let _ = self.inner.record.set(record);
+        if self.inner.record.set(record).is_err() {
+            return;
+        }
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval_at(tokio::time::Instant::now() + HARNESS_MODELS_SWEEP, HARNESS_MODELS_SWEEP);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let Some(inner) = inner.upgrade() else { return };
+                inner.sweep_harness_models();
+            }
+        });
     }
 
     /// Where the usage nodes import is kept.
@@ -3176,13 +3204,42 @@ impl Inner {
         if in_sandbox || !self.files.is_marked_machine(node) {
             return;
         }
-        let Some(record) = self.record.get() else { return };
-        let lists = self.harness_models.clone();
+        if self.harness_models_written() {
+            self.harness_models.put(node, &harness, frame.models, self.clock.now());
+        }
+    }
+
+    /// Starts the one writer of [`HarnessLists`], unless it runs. False with
+    /// no record yet to tell.
+    fn harness_models_written(&self) -> bool {
+        let Some(record) = self.record.get() else { return false };
         self.harness_models_writer.get_or_init(|| {
-            let (record, clock, lists) = (record.clone(), self.clock.clone(), lists.clone());
-            tokio::spawn(async move { lists.write(&record, clock.as_ref()).await });
+            let (record, clock, lists) = (record.clone(), self.clock.clone(), self.harness_models.clone());
+            ListsWriter(tokio::spawn(async move { lists.write(&record, clock.as_ref()).await }).abort_handle())
         });
-        lists.put(node, &harness, frame.models);
+        true
+    }
+
+    /// [`Nodes::sweep_harness_models`].
+    fn sweep_harness_models(&self) {
+        if self.harness_models_written() {
+            self.harness_models.sweep(self.clock.now());
+        }
+    }
+
+    /// Only `machines`' lists count: those of a node that is none of them,
+    /// taken up from the file as the hub started, are let go of.
+    fn keep_harness_models_of(&self, machines: &std::collections::HashSet<NodeId>) {
+        if self.harness_models_written() {
+            self.harness_models.keep_only(machines);
+        }
+    }
+
+    /// `node` lost its access: what its harnesses listed counts no more.
+    fn forget_harness_models(&self, node: &NodeId) {
+        if self.harness_models_written() {
+            self.harness_models.forget(node);
+        }
     }
 
     /// What a node said of its computer use on `conn` goes on its row, in
@@ -6117,69 +6174,309 @@ impl Inner {
 /// removes what none lists.
 pub const HARNESS_MODELS_SETTLE_MS: Millis = 10 * 60 * 1000;
 
+/// How long a node's list of a harness's models counts with no newer one
+/// from it. A node that can still list them sends its list again every few
+/// hours and each time it connects, so one this old is of a node that is
+/// gone, or whose harness is signed out, removed or no longer says: kept, it
+/// would hold the harness to models it may no longer have.
+pub const HARNESS_MODELS_KEPT_MS: Millis = 7 * 24 * 60 * 60 * 1000;
+
+/// How often lists past [`HARNESS_MODELS_KEPT_MS`] are looked for.
+pub const HARNESS_MODELS_SWEEP: Duration = Duration::from_secs(60 * 60);
+
 /// Every paired node's latest list of each harness's models, and the
 /// harnesses whose union the record has not been told yet: one entry for
 /// each node and harness, whatever the node sends, so it never grows with
-/// the lists sent. A node that goes away keeps its list here until the hub
-/// restarts: a brief drop never takes its models away.
+/// the lists sent. A node that goes away keeps its list here for
+/// [`HARNESS_MODELS_KEPT_MS`], the hub's restarts included
+/// ([`HarnessLists::keep_at`]): a brief drop never takes its models away.
 pub(crate) struct HarnessLists {
     state: Mutex<ListsNow>,
     wake: tokio::sync::Notify,
     /// When the hub started, by its clock.
     since: Millis,
     settle: AtomicI64,
+    /// The file they are kept in; none: in memory alone.
+    file: std::sync::OnceLock<std::path::PathBuf>,
 }
 
-#[derive(Default)]
+/// One node's list of one harness's models, and when it came.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct NodeList {
+    at: Millis,
+    models: Vec<pill_proto::wire::DiscoveredHarnessModel>,
+}
+
+/// Lists by harness, then node.
+type ListsByHarness = std::collections::BTreeMap<String, std::collections::BTreeMap<String, NodeList>>;
+
+/// What the file holds ([`HarnessLists::keep_at`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ListsKept {
+    began: Millis,
+    lists: ListsByHarness,
+    #[serde(default)]
+    owed: std::collections::BTreeSet<String>,
+}
+
 struct ListsNow {
-    /// By harness, then node.
-    lists: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<pill_proto::wire::DiscoveredHarnessModel>>>,
+    lists: ListsByHarness,
     dirty: std::collections::BTreeSet<String>,
+    /// The harnesses whose models gone from the lists the record may still
+    /// hold: told while the hub settles (`keep_unlisted`), of a node whose
+    /// access was taken away, or in a write that failed. Each is told whole
+    /// once the hub has settled. Kept in the file, so a hub that stops
+    /// before then still says it.
+    owed: std::collections::BTreeSet<String>,
+    /// Since when lists are kept: no harness is said to be listed by no node
+    /// before [`HARNESS_MODELS_KEPT_MS`] of it, in which every node had time
+    /// to say otherwise.
+    began: Millis,
+    /// The last sweep, and since when the hub has run with no long gap
+    /// between two: one means its machine slept, its nodes with it maybe, and
+    /// they have as long to come back as after a start.
+    swept: Millis,
+    awake: Millis,
+    /// The harnesses listed by no node since one last did, as the record is
+    /// told: each a week unlisted, or whose last list went with its node's
+    /// access.
+    none: std::collections::BTreeSet<String>,
+    /// The file is behind.
+    unsaved: bool,
+}
+
+/// The one writer of [`HarnessLists`], ended as this is dropped: it holds the
+/// record, and would keep it open for good behind a hub that is gone.
+struct ListsWriter(tokio::task::AbortHandle);
+
+impl Drop for ListsWriter {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl HarnessLists {
     fn new(since: Millis) -> HarnessLists {
-        HarnessLists { state: Mutex::default(), wake: tokio::sync::Notify::new(), since, settle: AtomicI64::new(HARNESS_MODELS_SETTLE_MS) }
+        let state = ListsNow { lists: Default::default(), dirty: Default::default(), owed: Default::default(), began: since, swept: since, awake: since, none: Default::default(), unsaved: false };
+        HarnessLists { state: Mutex::new(state), wake: tokio::sync::Notify::new(), since, settle: AtomicI64::new(HARNESS_MODELS_SETTLE_MS), file: std::sync::OnceLock::new() }
     }
 
-    /// `node`'s latest list of `harness`'s models, at most
+    fn held(&self) -> std::sync::MutexGuard<'_, ListsNow> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Kept in the file at `path` from now on, with the lists it holds taken
+    /// up. One that is not there, or does not read, begins now. No time in it
+    /// is taken as later than now.
+    fn keep_at(&self, path: std::path::PathBuf) {
+        let kept = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<ListsKept>(&bytes).map_err(|err| err.to_string()).map(Some),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.to_string()),
+        };
+        let kept = kept.unwrap_or_else(|err| {
+            eprintln!("pill-hub: the harness models kept at {} could not be read, and are listed anew: {err}", path.display());
+            None
+        });
+        {
+            let mut state = self.held();
+            match kept {
+                Some(kept) => {
+                    state.began = kept.began.min(self.since);
+                    for (harness, nodes) in kept.lists.into_iter().filter(|(harness, _)| pill_proto::api::discovers_models_on_nodes(harness)) {
+                        let mine = state.lists.entry(harness).or_default();
+                        for (node, list) in nodes {
+                            mine.entry(node).or_insert(NodeList { at: list.at.min(self.since), ..list });
+                        }
+                    }
+                    for harness in kept.owed.into_iter().filter(|harness| pill_proto::api::discovers_models_on_nodes(harness)) {
+                        if !state.lists.contains_key(&harness) {
+                            state.none.insert(harness.clone());
+                        }
+                        state.owed.insert(harness);
+                    }
+                }
+                None => state.unsaved = true,
+            }
+        }
+        let _ = self.file.set(path);
+        self.save();
+    }
+
+    /// Writes the file where it is behind, waiting for the disk: never on
+    /// the runtime's own threads once the hub runs. By one caller at a time:
+    /// the start, then the writer, which waits for each to end.
+    fn save(&self) {
+        let Some(path) = self.file.get() else { return };
+        let bytes = {
+            let mut state = self.held();
+            if !std::mem::take(&mut state.unsaved) {
+                return;
+            }
+            serde_json::to_vec(&ListsKept { began: state.began, lists: state.lists.clone(), owed: state.owed.clone() })
+        };
+        let written = bytes.map_err(std::io::Error::other).and_then(|bytes| crate::sandboxes::write_whole(path, &bytes));
+        if let Err(err) = written {
+            eprintln!("pill-hub: the harness models nodes list could not be kept at {}: {err}", path.display());
+            self.held().unsaved = true;
+        }
+    }
+
+    /// `node`'s latest list of `harness`'s models, come at `now`, at most
     /// [`pill_proto::catalog::CATALOG_MOST`] of them, in place of its last.
-    fn put(&self, node: &NodeId, harness: &str, mut models: Vec<pill_proto::wire::DiscoveredHarnessModel>) {
+    fn put(&self, node: &NodeId, harness: &str, mut models: Vec<pill_proto::wire::DiscoveredHarnessModel>, now: Millis) {
         models.truncate(pill_proto::catalog::CATALOG_MOST);
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.lists.entry(harness.to_owned()).or_default().insert(node.to_string(), models);
+        let mut state = self.held();
+        state.lists.entry(harness.to_owned()).or_default().insert(node.to_string(), NodeList { at: now, models });
+        state.none.remove(harness);
         state.dirty.insert(harness.to_owned());
+        state.unsaved = true;
         drop(state);
         self.wake.notify_one();
     }
 
-    /// The writer: each harness whose lists changed, told to the record as
-    /// their union, under an id of its own across the hub's restarts (a
-    /// command id the record has seen is answered from its note, never
-    /// applied again).
-    async fn write(&self, record: &crate::record::Record, clock: &dyn Clock) {
+    /// Every list of `node`'s let go of: its access was taken away.
+    fn forget(&self, node: &NodeId) {
+        self.take_away(|of| of == node.as_str());
+    }
+
+    /// Every list let go of but those of `machines`, the nodes that may list
+    /// one: a hub that stopped before the file said a node lost its access
+    /// took its lists up again as it started.
+    fn keep_only(&self, machines: &std::collections::HashSet<NodeId>) {
+        self.take_away(|of| !NodeId::parse(of).is_ok_and(|of| machines.contains(&of)));
+    }
+
+    /// Every list of the nodes `gone` says lost their access let go of, and
+    /// the record owed that at once, that no node lists a harness any more
+    /// too: unlike a node only away, none of these comes back to list it.
+    fn take_away(&self, gone: impl Fn(&str) -> bool) {
+        let mut state = self.held();
+        for harness in self.let_go(&mut state, |node, _| gone(node)) {
+            if !state.lists.contains_key(&harness) {
+                state.none.insert(harness.clone());
+                state.dirty.insert(harness.clone());
+            }
+            state.owed.insert(harness);
+        }
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// Each list that `gone` says so of let go of, and the record owed what
+    /// the harness's others list. Gives the harnesses that had one. Nothing
+    /// is owed here where none is left: that is the caller's to say.
+    fn let_go(&self, state: &mut ListsNow, gone: impl Fn(&str, &NodeList) -> bool) -> Vec<String> {
+        let mut changed = Vec::new();
+        for (harness, nodes) in &mut state.lists {
+            let before = nodes.len();
+            nodes.retain(|node, list| !gone(node, list));
+            if nodes.len() != before {
+                changed.push(harness.clone());
+                state.unsaved = true;
+                if !nodes.is_empty() {
+                    state.dirty.insert(harness.clone());
+                }
+            }
+        }
+        state.lists.retain(|_, nodes| !nodes.is_empty());
+        changed
+    }
+
+    /// How long until the hub has settled, at `now`; none once it has.
+    fn settles_in(&self, now: Millis) -> Option<Millis> {
+        let left = self.settle.load(Ordering::Acquire) - now.saturating_sub(self.since);
+        (left > 0).then_some(left)
+    }
+
+    /// The next harness to tell the record of, at `now`: its nodes' lists as
+    /// one, or that none lists it. Until the hub has settled, what is not
+    /// listed is kept (its nodes may be on their way back), and that none
+    /// lists one waits: both are owed until then.
+    fn next(&self, now: Millis) -> Option<pill_proto::command::HarnessModelsDiscovered> {
+        let settling = self.settles_in(now).is_some();
+        let mut state = self.held();
+        while let Some(harness) = state.dirty.pop_first() {
+            let lists = state.lists.get(&harness).into_iter().flatten().map(|(node, list)| (node.clone(), list.models.clone())).collect();
+            let (models, none_listed) = (harness_models_union(&lists), state.none.contains(&harness));
+            let was_owed = if settling { !state.owed.insert(harness.clone()) } else { state.owed.remove(&harness) };
+            state.unsaved |= was_owed != settling;
+            let waits = none_listed && settling;
+            if waits || !none_listed && models.is_empty() {
+                continue;
+            }
+            return Some(pill_proto::command::HarnessModelsDiscovered { harness, models, keep_unlisted: settling, none_listed });
+        }
+        None
+    }
+
+    /// Lets go of each list [`HARNESS_MODELS_KEPT_MS`] old at `now`, and has
+    /// the record told of each harness no node has listed for as long, once
+    /// until one does. Nothing until the hub has run for the settle time
+    /// since it started, or since its machine woke: its nodes may only be on
+    /// their way back.
+    fn sweep(&self, now: Millis) {
+        let mut state = self.held();
+        let slept = now.saturating_sub(state.swept) > 2 * HARNESS_MODELS_SWEEP.as_millis() as Millis;
+        state.swept = now;
+        if slept {
+            state.awake = now;
+        }
+        if now.saturating_sub(state.awake) < self.settle.load(Ordering::Acquire) {
+            return;
+        }
+        self.let_go(&mut state, |_, list| now.saturating_sub(list.at) >= HARNESS_MODELS_KEPT_MS);
+        if now.saturating_sub(state.began) >= HARNESS_MODELS_KEPT_MS {
+            for harness in pill_proto::api::NODE_MODEL_DISCOVERY_HARNESSES {
+                if !state.lists.contains_key(*harness) && state.none.insert((*harness).to_owned()) {
+                    state.dirty.insert((*harness).to_owned());
+                }
+            }
+        }
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// The writer: each harness whose lists changed told to the record as
+    /// their union (or that no node lists any), under an id of its own across
+    /// the hub's restarts (a command id the record has seen is answered from
+    /// its note, never applied again), then the file kept up. What is owed
+    /// ([`ListsNow::owed`]) is told again once the hub has settled, and what
+    /// the record did not take at the next word of any list, or sweep.
+    async fn write(self: Arc<Self>, record: &crate::record::Record, clock: &dyn Clock) {
+        /// The longest wait for the hub to settle before its clock is read
+        /// again: it may be set, and its machine may sleep.
+        const LOOK_AGAIN: Duration = Duration::from_secs(60);
         let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default();
         let mut seq: u64 = 0;
         loop {
-            self.wake.notified().await;
-            loop {
-                let next = {
-                    let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let Some(harness) = state.dirty.pop_first() else { break };
-                    let models = state.lists.get(&harness).map(harness_models_union).unwrap_or_default();
-                    (harness, models)
-                };
-                let (harness, models) = next;
-                if models.is_empty() {
-                    continue;
+            let settles_in = self.settles_in(clock.now()).filter(|_| !self.held().owed.is_empty());
+            match settles_in {
+                Some(left) => {
+                    let _ = tokio::time::timeout(Duration::from_millis(left as u64).min(LOOK_AGAIN), self.wake.notified()).await;
                 }
+                None => self.wake.notified().await,
+            }
+            if self.settles_in(clock.now()).is_none() {
+                let mut state = self.held();
+                let owed = state.owed.clone();
+                state.dirty.extend(owed);
+            }
+            while let Some(listed) = self.next(clock.now()) {
                 seq += 1;
+                let harness = listed.harness.clone();
                 let id = format!("harness-models:{harness}:{start}-{seq}");
-                let keep_unlisted = clock.now().saturating_sub(self.since) < self.settle.load(Ordering::Acquire);
-                let listed = pill_proto::command::HarnessModelsDiscovered { harness, models, keep_unlisted };
                 if let Err(err) = record.hub(id, pill_proto::Command::HubHarnessModelsDiscovered(listed)).await {
                     eprintln!("pill-hub: the models a node's harness listed were not kept: {err}");
+                    let mut state = self.held();
+                    state.owed.insert(harness);
+                    state.unsaved = true;
                 }
+            }
+            let lists = self.clone();
+            if let Err(err) = tokio::task::spawn_blocking(move || lists.save()).await {
+                eprintln!("pill-hub: the harness models nodes list could not be kept: {err}");
+                self.held().unsaved = true;
             }
         }
     }
@@ -7605,7 +7902,173 @@ mod harness_models_tests {
 
     use pill_proto::wire::DiscoveredHarnessModel;
 
-    use super::harness_models_union;
+    use super::{harness_models_union, HarnessLists, HARNESS_MODELS_KEPT_MS, HARNESS_MODELS_SETTLE_MS, HARNESS_MODELS_SWEEP};
+    use pill_proto::{Millis, NodeId};
+
+    const WEEK: Millis = HARNESS_MODELS_KEPT_MS;
+    const HOUR: Millis = HARNESS_MODELS_SWEEP.as_millis() as Millis;
+
+    fn node(n: u8) -> NodeId {
+        NodeId::parse(&format!("nod_01JD{n:022}")).unwrap()
+    }
+
+    /// The harnesses the record is owed word of, and whether that is that no
+    /// node lists any; owed no more.
+    fn owed(lists: &HarnessLists) -> Vec<(String, bool)> {
+        let mut state = lists.held();
+        let dirty = std::mem::take(&mut state.dirty);
+        dirty.into_iter().map(|harness| (harness.clone(), state.none.contains(&harness))).collect()
+    }
+
+    fn listing(lists: &HarnessLists, harness: &str) -> Vec<String> {
+        lists.held().lists.get(harness).into_iter().flatten().map(|(node, _)| node.clone()).collect()
+    }
+
+    /// A list goes a week after it came, hour by hour looked for; a harness
+    /// none lists is said so once, and only a week after lists were first
+    /// kept, until one lists it again.
+    #[test]
+    fn a_list_goes_a_week_after_it_came_and_none_left_is_said_once() {
+        let lists = HarnessLists::new(0);
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], 0);
+        lists.put(&node(2), "codex", vec![model("gpt-b", &[])], HOUR);
+        assert_eq!(owed(&lists), [("codex".to_owned(), false)]);
+        for now in (HOUR..WEEK).step_by(HOUR as usize) {
+            lists.sweep(now);
+            assert!(owed(&lists).is_empty(), "nothing to say at {now}");
+        }
+        lists.sweep(WEEK);
+        assert_eq!(listing(&lists, "codex"), [node(2).to_string()]);
+        let said = owed(&lists);
+        assert!(said.contains(&("codex".to_owned(), false)), "the rest of its lists: {said:?}");
+        assert!(said.contains(&("muse".to_owned(), true)), "none listed it in a week: {said:?}");
+        lists.sweep(WEEK + HOUR);
+        assert_eq!(owed(&lists), [("codex".to_owned(), true)], "none left; the others were said");
+        lists.sweep(WEEK + 2 * HOUR);
+        assert!(owed(&lists).is_empty(), "once");
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], WEEK + 2 * HOUR);
+        assert_eq!(owed(&lists), [("codex".to_owned(), false)]);
+    }
+
+    /// The hub's machine slept for longer than a list counts, its nodes with
+    /// it: they have the settle time to list again before any goes.
+    #[test]
+    fn a_machine_that_slept_gives_its_nodes_time_to_come_back() {
+        let lists = HarnessLists::new(0);
+        lists.put(&node(1), "muse", vec![model("muse-wonder-1.0", &[])], 0);
+        lists.put(&node(2), "muse", vec![model("muse-spark-1.3", &[])], 0);
+        owed(&lists);
+        lists.sweep(HOUR);
+        let woke = 2 * WEEK;
+        lists.sweep(woke);
+        assert_eq!(listing(&lists, "muse").len(), 2, "only just awake");
+        lists.put(&node(1), "muse", vec![model("muse-wonder-1.0", &[])], woke + 1);
+        owed(&lists);
+        const { assert!(HARNESS_MODELS_SETTLE_MS <= HOUR) };
+        lists.sweep(woke + HOUR);
+        assert_eq!(listing(&lists, "muse"), [node(1).to_string()], "the one that did not come back");
+        assert!(owed(&lists).contains(&("muse".to_owned(), false)));
+    }
+
+    /// What the record is told next at `now`, until there is nothing more:
+    /// each harness, how many models, and whether what is not listed is kept
+    /// and whether none lists any.
+    fn told(lists: &HarnessLists, now: Millis) -> Vec<(String, usize, bool, bool)> {
+        std::iter::from_fn(|| lists.next(now)).map(|said| (said.harness, said.models.len(), said.keep_unlisted, said.none_listed)).collect()
+    }
+
+    /// A node that lost its access lists nothing at once, the only one that
+    /// listed a harness too: no week is waited for one that never comes back.
+    #[test]
+    fn the_last_list_of_a_node_with_no_access_is_said_to_be_none_at_once() {
+        let settled = HARNESS_MODELS_SETTLE_MS;
+        let lists = HarnessLists::new(0);
+        lists.put(&node(1), "muse", vec![model("muse-wonder-1.0", &[])], 0);
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], 0);
+        lists.put(&node(2), "codex", vec![model("gpt-b", &[])], 0);
+        assert_eq!(told(&lists, settled), [("codex".to_owned(), 2, false, false), ("muse".to_owned(), 1, false, false)]);
+        lists.forget(&node(1));
+        assert_eq!(told(&lists, settled), [("codex".to_owned(), 1, false, false), ("muse".to_owned(), 0, false, true)]);
+        lists.forget(&node(1));
+        assert!(told(&lists, settled).is_empty(), "once");
+        // Another node lists it after all.
+        lists.put(&node(2), "muse", vec![model("muse-spark-1.3", &[])], settled);
+        assert_eq!(told(&lists, settled), [("muse".to_owned(), 1, false, false)]);
+    }
+
+    /// While the hub settles nothing is removed, and all that was left in the
+    /// record is owed it until then, a restart in between included.
+    #[test]
+    fn what_is_kept_while_the_hub_settles_is_owed_until_it_has() {
+        let dir = std::env::temp_dir().join(format!("pill-harness-owed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("harness-models.json");
+        let owes = |lists: &HarnessLists| lists.held().owed.iter().cloned().collect::<Vec<_>>();
+        let lists = HarnessLists::new(0);
+        lists.keep_at(file.clone());
+        lists.put(&node(1), "muse", vec![model("muse-wonder-1.0", &[])], 0);
+        lists.put(&node(1), "codex", vec![model("gpt-a", &[])], 0);
+        lists.put(&node(2), "codex", vec![model("gpt-b", &[])], 0);
+        lists.forget(&node(1));
+        assert_eq!(told(&lists, 1), [("codex".to_owned(), 1, true, false)], "muse waits: none is removed yet");
+        assert_eq!(owes(&lists), ["codex", "muse"]);
+        lists.save();
+
+        let again = HarnessLists::new(2);
+        again.keep_at(file.clone());
+        assert_eq!(owes(&again), ["codex", "muse"]);
+        assert_eq!(again.settles_in(2), Some(HARNESS_MODELS_SETTLE_MS));
+        let settled = 2 + HARNESS_MODELS_SETTLE_MS;
+        assert_eq!(again.settles_in(settled), None);
+        let due = again.held().owed.clone();
+        again.held().dirty.extend(due);
+        assert_eq!(told(&again, settled), [("codex".to_owned(), 1, false, false), ("muse".to_owned(), 0, false, true)]);
+        assert!(owes(&again).is_empty());
+        again.save();
+        let last = HarnessLists::new(settled);
+        last.keep_at(file);
+        assert!(owes(&last).is_empty(), "and never again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Lists outlast the hub's restarts with the time they came, so one of a
+    /// node that is gone still goes in its week however often the hub starts
+    /// again; a file that does not read begins anew.
+    #[test]
+    fn lists_are_kept_across_restarts_with_when_they_came() {
+        let dir = std::env::temp_dir().join(format!("pill-harness-lists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("harness-models.json");
+        let start = |at: Millis| {
+            let lists = HarnessLists::new(at);
+            lists.keep_at(file.clone());
+            lists
+        };
+        let first = start(0);
+        first.put(&node(1), "codex", vec![model("gpt-a", &["low"])], HOUR);
+        first.put(&node(2), "codex", vec![model("gpt-b", &[])], HOUR);
+        first.forget(&node(2));
+        first.save();
+        for day in 1..7 {
+            let again = start(day * 24 * HOUR);
+            assert_eq!(listing(&again, "codex"), [node(1).to_string()], "day {day}");
+            assert!(owed(&again).is_empty(), "the record has it");
+            again.sweep(day * 24 * HOUR + HOUR);
+            assert_eq!(listing(&again, "codex").len(), 1, "day {day}");
+        }
+        let last = start(WEEK);
+        last.sweep(WEEK + HOUR);
+        assert!(owed(&last).contains(&("codex".to_owned(), true)));
+        last.save();
+        assert!(listing(&start(WEEK + HOUR), "codex").is_empty());
+
+        std::fs::write(&file, "not json").unwrap();
+        let anew = start(3 * WEEK);
+        anew.sweep(3 * WEEK + HOUR);
+        assert!(owed(&anew).is_empty(), "no week was watched yet");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(&format!("{}", 3 * WEEK)), "kept from then on");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn model(id: &str, efforts: &[&str]) -> DiscoveredHarnessModel {
         DiscoveredHarnessModel { id: id.into(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), ..DiscoveredHarnessModel::default() }

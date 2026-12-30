@@ -794,6 +794,7 @@ fn muse_listed(ids: &[&str], efforts: &[&str]) -> Command {
         harness: "muse".into(),
         models: ids.iter().map(|id| pill_proto::wire::DiscoveredHarnessModel { id: (*id).into(), efforts: efforts.clone(), ..Default::default() }).collect(),
         keep_unlisted: false,
+        none_listed: false,
     })
 }
 

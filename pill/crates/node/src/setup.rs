@@ -77,11 +77,13 @@ pub async fn look_around(node: &Arc<Node>, order: &LookAround) -> FoundFrame {
                         // A harness with a home is asked about the sign-in it
                         // keeps there, not about one in the person's home.
                         // Its install and version run with the node's own
-                        // variables, which are the person's.
-                        let home = table
-                            .and_then(|table| crate::settings::home_env(&table.harness, table.home.as_ref(), &node.shared.config.paths()).ok())
-                            .unwrap_or_default();
-                        found.signed_in = signed_in(&path, check, &home).await;
+                        // variables, which are the person's. One whose
+                        // home cannot be told it is not asked: it would
+                        // answer of the person's.
+                        match table.map_or_else(|| Ok(Default::default()), |table| crate::settings::home_env(table, &node.shared.config.paths())) {
+                            Ok(home) => found.signed_in = signed_in(&path, check, &home).await,
+                            Err(why) => _ = found.error.get_or_insert(why),
+                        }
                     }
                     found.path = Some(path.to_string_lossy().into_owned());
                 }

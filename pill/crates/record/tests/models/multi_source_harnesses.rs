@@ -467,13 +467,13 @@ fn an_ai_labs_harness_off_its_account_runs_only_what_it_lists() {
     // Its nodes list one more: the two lists together, so neither a node's
     // list kept from before nor a sign-in's ever freezes it.
     let listed = |id: &str| DiscoveredHarnessModel { id: id.into(), ..DiscoveredHarnessModel::default() };
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed("gpt-6-nova")], keep_unlisted: false })).unwrap();
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed("gpt-6-nova")], keep_unlisted: false, none_listed: false })).unwrap();
     thread_on(&mut w, "gpt-6-nova", "codex", None).expect("its nodes list it");
     thread_on(&mut w, "gpt-6-luna", "codex", None).expect("its sign-in still lists it");
     // Codex Security reads Codex's list, and never a Gemini model whatever
     // lists it (the anti-ban rule stands).
     thread_on(&mut w, "gpt-6-nova", "codex-security", None).expect("Codex lists it");
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed("gpt-6-nova"), listed("gemini-4-neon")], keep_unlisted: false })).unwrap();
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed("gpt-6-nova"), listed("gemini-4-neon")], keep_unlisted: false, none_listed: false })).unwrap();
     assert!(thread_on(&mut w, "gemini-4-neon", "codex-security", None).is_err());
     let withheld = &view(&w, "OpenAI").withheld["codex-security"];
     assert!(withheld.contains(&"gemini-4-neon".to_owned()) && !withheld.contains(&"gpt-6-nova".to_owned()), "{withheld:?}");
@@ -497,7 +497,7 @@ fn an_ai_labs_harness_on_pill_router_runs_only_what_it_lists() {
     w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "codex".into(), mode: AuthMode::PillRouter, provider: None }));
     thread_on(&mut w, "gpt-6-nova", "codex", None).expect("nothing listed yet");
     let listed = DiscoveredHarnessModel { id: "gpt-6-sol".into(), ..DiscoveredHarnessModel::default() };
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed], keep_unlisted: false })).unwrap();
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: "codex".into(), models: vec![listed], keep_unlisted: false, none_listed: false })).unwrap();
     thread_on(&mut w, "gpt-6-sol", "codex", None).expect("listed");
     assert!(thread_on(&mut w, "gpt-6-nova", "codex", None).is_err());
     let view = view(&w, pill_proto::api::PILL_ROUTER_GATEWAY_OPENAI_RESPONSES);

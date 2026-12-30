@@ -5981,7 +5981,7 @@ fn folder_of(path: &Path) -> &Path {
 /// Puts `bytes` at `path`, whole and on the disk once this returns, or
 /// leaves what is there: through a file of its own beside it, renamed over
 /// it.
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = folder_of(path);
     std::fs::create_dir_all(dir)?;

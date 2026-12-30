@@ -228,9 +228,8 @@ pub struct Sessions {
     /// Each harness's setup, from its settings: where its commands are.
     setups: RwLock<HashMap<String, pill_proto::wire::HarnessSetup>>,
     /// Each harness's home, from its settings: where a copy of a session is
-    /// taken in by the harness's own command. Kept as the harness's row with
-    /// only its `home` and `tools`: preparing the home needs both (its skills
-    /// folder decides which of its folders stay writable).
+    /// taken in by the harness's own command. Kept as the harness's row cut
+    /// down to what that needs ([`home_row`]).
     homes: RwLock<HashMap<String, pill_proto::wire::HarnessSettings>>,
     /// Where the node writes and where it only reads.
     paths: crate::harness_tools::Paths,
@@ -323,10 +322,18 @@ pub fn expand(folder: &str) -> PathBuf {
     }
 }
 
-/// A harness's row cut down to what preparing its home reads: its name,
-/// `home` and `tools` (where its skills go).
+/// A harness's row cut down to what its home is prepared and named from: its
+/// name, `home`, `tools` (where its skills go), and `files` with its
+/// `account`'s (OpenCode is given only a settings file they write).
 fn home_row(table: &pill_proto::wire::HarnessSettings) -> pill_proto::wire::HarnessSettings {
-    pill_proto::wire::HarnessSettings { harness: table.harness.clone(), home: table.home.clone(), tools: table.tools.clone(), ..Default::default() }
+    pill_proto::wire::HarnessSettings {
+        harness: table.harness.clone(),
+        home: table.home.clone(),
+        tools: table.tools.clone(),
+        files: table.files.clone(),
+        account: table.account.clone(),
+        ..Default::default()
+    }
 }
 
 fn mtime_of(meta: &std::fs::Metadata) -> i64 {
@@ -889,7 +896,7 @@ impl Sessions {
             // A harness whose settings name no home keeps its store where
             // it does by itself (and is warned of when it runs).
             crate::settings::prepare_home(&table, &self.paths).map_err(|why| anyhow::anyhow!(why))?;
-            for (variable, value) in crate::settings::home_env(harness, table.home.as_ref(), &self.paths).map_err(|why| anyhow::anyhow!(why))? {
+            for (variable, value) in crate::settings::home_env(&table, &self.paths).map_err(|why| anyhow::anyhow!(why))? {
                 env.push((variable, Some(value)));
             }
         }
@@ -3349,22 +3356,33 @@ mod tests {
     /// command as they set them; taking a copy in sets the home's.
     #[test]
     fn the_persons_own_store_is_read_with_their_own_variables() {
+        let config = "{home}/xdg/config/opencode/opencode.json";
         let dir = scratch("command-env");
         let sessions = Sessions::open(&dir).unwrap();
         let home = pill_proto::wire::HarnessHome {
             env: std::collections::BTreeMap::from([
                 ("XDG_DATA_HOME".to_owned(), "{home}/xdg/data".to_owned()),
                 ("XDG_CONFIG_HOME".to_owned(), "{home}/xdg/config".to_owned()),
+                ("OPENCODE_CONFIG".to_owned(), config.to_owned()),
             ]),
             dirs: vec![],
             replace_home: false,
         };
-        sessions.set_shapes(&[pill_proto::wire::HarnessSettings { harness: "opencode".into(), home: Some(home), ..Default::default() }]);
+        let files = vec![pill_proto::wire::SettingsFile { path: config.to_owned(), body: "{}".to_owned() }];
+        let mut row = pill_proto::wire::HarnessSettings { harness: "opencode".into(), home: Some(home), files, ..Default::default() };
+        sessions.set_shapes(std::slice::from_ref(&row));
         let reading = sessions.command_env("opencode", false).unwrap();
         assert!(reading.iter().all(|(name, _)| name == "HOME"), "{reading:?}");
         let taking = sessions.command_env("opencode", true).unwrap();
         let data = taking.iter().find(|(name, _)| name == "XDG_DATA_HOME").and_then(|(_, value)| value.clone()).unwrap();
         assert!(Path::new(&data).starts_with(sessions.paths.data.join("homes/opencode")), "{data}");
+        let read = |env: &[(String, Option<String>)]| env.iter().find(|(name, _)| name == "OPENCODE_CONFIG").and_then(|(_, value)| value.clone()).unwrap();
+        let of_account = sessions.paths.data.join("homes/opencode/.modes/account/xdg/config/opencode/opencode.json");
+        assert_eq!(Path::new(&read(&taking)), of_account, "its account's settings file");
+        // One its account's settings alone write is known here too.
+        row.account = Some(pill_proto::wire::AccountSettings { files: std::mem::take(&mut row.files), ..Default::default() });
+        sessions.set_shapes(&[row]);
+        assert_eq!(Path::new(&read(&sessions.command_env("opencode", true).unwrap())), of_account);
         let _ = std::fs::remove_dir_all(dir);
     }
 

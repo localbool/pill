@@ -2557,7 +2557,7 @@ fn p0_36185_removing_an_api_provider_keeps_what_pill_router_carries() {
 /// The models `harness` lists on a node's machine, as the hub says it.
 fn listed_by(w: &mut World, harness: &str, ids: &[&str]) -> Applied {
     let models = ids.iter().map(|id| pill_proto::wire::DiscoveredHarnessModel { id: (*id).into(), efforts: Vec::new(), is_default: false, default_effort: None, context_window: None, max_output_tokens: None, speeds: Vec::new() }).collect();
-    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models, keep_unlisted: false })).unwrap()
+    w.hub(Command::HubHarnessModelsDiscovered(HarnessModelsDiscovered { harness: harness.into(), models, keep_unlisted: false, none_listed: false })).unwrap()
 }
 
 fn harness_model(harness: &str, model: &str, enabled: bool) -> Command {
