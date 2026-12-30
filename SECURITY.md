@@ -366,8 +366,8 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   provider. The app frames that browser's live view from `https://live.browser-use.com`: watch-only
   whenever the thread's preview of it is showing, with no press needed, and yours to drive once you
   press **Take over** in the enlarged view. **Open live view** opens it in a new tab. The app frames
-  that one Browser Use origin alone, never a wildcard; in a browser and the desktop app its content
-  policy (`frame-src`) holds it to that too. Your screen loads the viewer itself: the hub passes on
+  that one Browser Use origin alone, never a wildcard; in a browser, the desktop app and the iPhone,
+  iPad and Android apps its content policy (`frame-src`) holds it to that too. Your screen loads the viewer itself: the hub passes on
   its address and never connects to `live.browser-use.com`. Agent Browser does not say its browser's
   live view, so after a command that drives a Browser Use cloud browser whose live view Pill does
   not have yet (and now and then as a page is opened, in case that browser was replaced), the node

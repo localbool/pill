@@ -255,6 +255,11 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     // Menus of anything, anchors and rules that are none, and one that is with no menu ever taken out.
     "menus and anchors": "<script>" + fill('a.menu ;, anchor ; ( "-" ;') + "</script>",
     "menus never closed": '<script>["-", 1];' + fill("{ menu ") + "</script>",
+    // A scheme, and an `open`, each before a comment with no end, and an address on the line after each `open(`.
+    "schemes before comments": "<script>" + fill('src"https:"/*') + "</script>",
+    "schemes in calls of concat": "<script>" + fill('src"https:"./*') + "</script>",
+    "opens before comments": "<script>pill;" + fill('open/*"https:"') + "</script>",
+    "opens over lines": "<script>pill;" + fill('with open/**/(\n"//"') + "</script>",
     // Comments before nothing, with no end, and one after another.
     "comments and rules": "<script>" + fill('*/{ // {\n"-" /*') + "</script>",
     "comments with no end": "<script>" + fill('/* {"-"') + "</script>",

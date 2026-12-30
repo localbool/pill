@@ -104,7 +104,7 @@ pub fn fix_of(rule: &str, kit: u32) -> &'static str {
         "viewport-height" => "no `100vh`: the page is one scroll container the host sizes",
         "inline-handler" => "no inline `on…=` handlers or `javascript:` URLs: add listeners in your page's <script>",
         "eval" => "no `eval` or `new Function`: the page's CSP refuses them",
-        "external-url" => "no external URLs, refreshes or `location` moves: inline assets as `data:` URIs, read data through `pill.call`, `pill.data` or `pill.actions`, and open Pill with `pill.open`",
+        "external-url" => "no external URLs, refreshes or `location` moves: inline assets as `data:` URIs, read data through `pill.call`, `pill.data` or `pill.actions`, and open Pill with `pill.open`. An `open(…)` that is not Pill's reads as the browser's: if the page has an `open` or a `pill` of its own, give it another name",
         "empty" => "send the whole page: one pre-bundled `index.html`",
         "size" => "a page's bundle holds at most 2 MiB: inline less, or read data through a dataset",
         "script-src" => "no `<script src>` or SVG `<script href>`: inline every script in the page",
@@ -2070,7 +2070,44 @@ fn global_pill(said: &str) -> bool {
 
 /// Whether `said` ends in one of `words`, whole and no property's name.
 fn ends_in_word(said: &str, words: &[&str]) -> bool {
-    words.iter().any(|word| said.strip_suffix(word).is_some_and(|rest| !rest.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '#'))))
+    words.iter().any(|word| said.strip_suffix(word).is_some_and(|rest| !rest.ends_with(in_name) && !rest.trim_end_matches(js_space).ends_with('.')))
+}
+
+/// What stands before a name `said` ends at, the `*` of a generator
+/// (`function* pill`) left out.
+fn before_star(said: &str) -> &str {
+    said.strip_suffix('*').map_or(said, |said| said.trim_end_matches(js_space))
+}
+
+/// How far past a scheme is looked for what joins it, in bytes: a page of
+/// schemes and comments with no end is read in linear time.
+const JOIN_MOST: usize = 256;
+
+/// Where the spaces and comments from `from` end: none if they are still
+/// going at `most`, short of the script's own end. The app's `pastGap`.
+fn past_gap(text: &str, from: usize, most: usize) -> Option<usize> {
+    let ended = (most == text.len()).then_some(most);
+    let mut i = from;
+    loop {
+        if i >= most {
+            return ended;
+        }
+        let rest = text[i..most].trim_start_matches(js_space);
+        i = most - rest.len();
+        let end = if text[i..].starts_with("//") {
+            text[i..most].find('\n')
+        } else if text[i..].starts_with("/*") {
+            text.get(i + 2..most).and_then(|inside| inside.find("*/")).map(|end| end + 4)
+        } else if i < most {
+            return Some(i);
+        } else {
+            None
+        };
+        match end {
+            Some(end) => i += end,
+            None => return ended,
+        }
+    }
 }
 
 /// Whether `rest` starts by setting what stands before it: `=`, `+=`, `??=`
@@ -2088,13 +2125,18 @@ fn goes_through(rest: &str) -> bool {
 /// Whether a script has a `pill` of its own, so that `pill.open(` in it may
 /// be anything's: one it declares (`const pill`, `function pill`), sets
 /// (`pill = …`, `[pill] = …`, `for (pill of …)`) or takes (`(pill) => …`,
-/// `catch (pill)`). One it only hands on (`draw(pill)`, `{ pill }`) is the
-/// SDK. The app's `ownPill` answers the same.
+/// `catch (pill)`). A `with (…)` may bring one too. One it only hands on
+/// (`draw(pill)`, `{ pill }`) is the SDK. The app's `ownPill` answers the
+/// same.
 fn own_pill(text: &str) -> bool {
     if !text.contains("pill") {
         return false;
     }
     let code = blank_js(text, false);
+    let with = |at: usize| !code[..at].ends_with(in_name) && !upto(&code, at).ends_with('.') && code[at + 4..].trim_start_matches(js_space).starts_with('(');
+    if code.match_indices("with").any(|(at, _)| with(at)) {
+        return true;
+    }
     let ats: Vec<usize> = code.match_indices("pill").map(|(at, _)| at).filter(|at| !code[..*at].ends_with(in_name) && !code[at + 4..].starts_with(in_name)).collect();
     // Worked out once, and only where one is needed.
     let mut nest: Option<Nest> = None;
@@ -2107,7 +2149,7 @@ fn own_pill(text: &str) -> bool {
         if said.ends_with('.') && !said.ends_with("..") {
             continue;
         }
-        if said.len() < at && ends_in_word(said, &["let", "const", "var", "function", "class"]) {
+        if ends_in_word(before_star(said), &["let", "const", "var", "function", "class"]) {
             return true;
         }
         let rest = code[at + 4..].trim_start_matches(js_space);
@@ -2172,46 +2214,67 @@ fn nest_of(code: &str, ats: &[usize]) -> Nest {
     nest
 }
 
+/// Whether the `open` at `at` reaches an address itself, as a bare `open(`,
+/// `window.open(` and `xhr.open(` do. `pill.open(` does not: it asks Pill to
+/// show something, a web page too. Nor does `function open(…)`, which only
+/// names one. `code`: the script with its comments blanked, which are no part
+/// of what is called; where that has blanked the `open` too (a `/*` in a
+/// regular expression), the script as written.
+fn opens(text: &str, code: &str, at: usize, own: bool) -> bool {
+    let said = upto(if code[at..].starts_with(' ') { text } else { code }, at);
+    // Part of a longer name (`reopen(`) is another function's.
+    !text[..at].ends_with(in_name) && !ends_in_word(before_star(said), &["function"]) && (own || !before_dot(said).is_some_and(global_pill))
+}
+
 /// Whether a script loads or calls what is at `at`: one of [`LOADS`] stands
-/// just before it on its line, or an `open(` does. `pill.open(` is none of
-/// them: it asks Pill to show something, a web page too, where a bare
-/// `open(`, `window.open(` and `xhr.open(` reach it themselves. `own`: the
-/// page has a `pill` of its own, so none is taken for Pill's.
-fn loads(text: &str, at: usize, own: bool) -> bool {
+/// just before it on its line, or an `open(` does ([`opens`]), or it is the
+/// first thing an `open(` is given, on whatever line. `own`: the page has a
+/// `pill` of its own, so none is taken for Pill's. The app's `loads`.
+fn loads(text: &str, code: &str, at: usize, own: bool) -> bool {
     let said = before(text, at, 80);
+    if LOADS.iter().any(|word| said.contains(word)) {
+        return true;
+    }
     let from = at - said.len();
-    let opens = |i: usize| {
-        let blank = |c: char| c == ' ' || c == '\t';
-        let rest = said[i + "open".len()..].trim_start_matches(blank);
-        let rest = rest.strip_prefix("?.").map_or(rest, |rest| rest.trim_start_matches(blank));
-        // Part of a longer name (`reopen(`) is another function's.
-        rest.starts_with('(') && !text[..from + i].ends_with(in_name)
+    let called = |i: usize| {
+        let gap = |i: usize| past_gap(text, i, at);
+        let next = gap(i + "open".len()).and_then(|i| if text[i..].starts_with("?.") { gap(i + 2) } else { Some(i) });
+        next.is_some_and(|i| text[i..].starts_with('('))
     };
-    LOADS.iter().any(|word| said.contains(word)) || said.match_indices("open").any(|(i, _)| opens(i) && (own || !before_dot(upto(text, from + i)).is_some_and(global_pill)))
+    if said.match_indices("open").any(|(i, _)| called(from + i) && opens(text, code, from + i, own)) {
+        return true;
+    }
+    // Its quote is no code where a comment holds it.
+    if code[at - 1..].starts_with(' ') {
+        return false;
+    }
+    let Some(call) = upto(code, at - 1).strip_suffix('(') else { return false };
+    let call = call.trim_end_matches(js_space);
+    let call = call.strip_suffix("?.").map_or(call, |call| call.trim_end_matches(js_space));
+    let open = call.len().saturating_sub("open".len());
+    call.get(open..).is_some_and(|name| name.eq_ignore_ascii_case("open")) && opens(text, code, open, own)
 }
 
 /// Whether a literal is a scheme and nothing after it, and nothing is joined
-/// to it in the script's `rest` (`url.protocol === "https:"`): it names no
-/// address. The app's `bareScheme`.
-fn bare_scheme(value: &str, rest: &str) -> bool {
+/// to it in the script from `from` (`url.protocol === "https:"`): it names no
+/// address. One whose spaces and comments go on past [`JOIN_MOST`] is taken
+/// for joined. The app's `bareScheme`.
+fn bare_scheme(value: &str, text: &str, from: usize) -> bool {
     if !value.eq_ignore_ascii_case("https:") && !value.eq_ignore_ascii_case("http:") {
         return false;
     }
-    let mut rest = rest;
-    loop {
-        rest = rest.trim_start_matches(js_space);
-        let comment = if rest.starts_with("//") {
-            rest.find('\n')
-        } else if let Some(inside) = rest.strip_prefix("/*") {
-            inside.find("*/").map(|end| end + 4)
-        } else {
-            break;
-        };
-        let Some(end) = comment else { return true };
-        rest = &rest[end..];
+    if text.get(from..).is_none() {
+        return true;
     }
-    let joins = rest.strip_prefix('?').unwrap_or(rest).strip_prefix('.').and_then(|rest| rest.trim_start_matches(js_space).strip_prefix("concat"));
-    !rest.starts_with('+') && !joins.is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+    let mut most = (from + JOIN_MOST).min(text.len());
+    while !text.is_char_boundary(most) {
+        most -= 1;
+    }
+    let Some(next) = past_gap(text, from, most) else { return false };
+    let rest = &text[next..];
+    let Some(member) = rest.strip_prefix("?.").or_else(|| rest.strip_prefix('.')) else { return !rest.starts_with('+') };
+    let Some(name) = past_gap(text, text.len() - member.len(), most) else { return false };
+    !text[name..].strip_prefix("concat").is_some_and(|after| !after.starts_with(in_name))
 }
 
 /// A script: what it runs, loads and paints. `own`: the page has a `pill` of
@@ -2282,7 +2345,8 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
         found.at("clipboard-api", base + at, written);
     }
     // The styles it writes use the kit's tokens too.
-    kit_tokens(found, &blank_js(text, true), |at| base + at);
+    let code = blank_js(text, true);
+    kit_tokens(found, &code, |at| base + at);
     for (at, _) in lower.match_indices("createelement(") {
         let rest = lower[at + "createelement(".len()..].trim_start().trim_start_matches(['"', '\'', '`']);
         if rest.starts_with("h1") && !rest[2..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
@@ -2293,7 +2357,7 @@ fn script(found: &mut Found, text: &str, base: usize, own: bool) {
         let value = literal.trim();
         let lower_value = value.to_ascii_lowercase();
         // A URL the script loads or calls.
-        if external(value) && loads(text, at, own) && !bare_scheme(value, text.get(at + literal.len() + 1..).unwrap_or_default()) {
+        if external(value) && loads(text, &code, at, own) && !bare_scheme(value, text, at + literal.len() + 1) {
             found.at("external-url", base + at, value);
         }
         // CSS the script writes, as a page's own.
@@ -3406,6 +3470,13 @@ mod tests {
             ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
             ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
             ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
+            // A scheme, and an `open`, each before a comment with no end or
+            // spaces that go on.
+            ("schemes before comments", format!("<script>{}</script>", "src\"https:\"/*".repeat((most - 32) / 13))),
+            ("schemes in calls of concat", format!("<script>{}</script>", "src\"https:\"./*".repeat((most - 32) / 14))),
+            ("opens before comments", format!("<script>pill;{}</script>", "open/*\"https:\"".repeat((most - 48) / 14))),
+            ("opens over lines", format!("<script>pill;{}</script>", "with open/**/(\n\"//\"".repeat((most - 48) / 19))),
+            ("spaces before an address", format!("<script>pill.open({}\"https:\"{}</script>", " ".repeat(most / 2), "\"https:\" ".repeat(most / 20))),
             ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
         ];
         for (what, html) in &cases {
