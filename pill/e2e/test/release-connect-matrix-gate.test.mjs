@@ -1958,7 +1958,8 @@ function gateTree({ system = "Linux", cargo = null } = {}) {
     args,
     release: join(pill, "target/release"),
     dist: join(pill, "client/app/dist"),
-    started: (n) => JSON.parse(read(join(dir, `started${n}`)) ?? "null"),
+    // Null too while the tier has made the file and not yet written it: a test polls this as the tier starts.
+    started: (n) => JSON.parse(read(join(dir, `started${n}`)) || "null"),
     run(plan, extra = ["--force", "--only", "exa,imessage"]) {
       for (const f of ["started1", "started2", "cargo.calls", "npm.calls"]) rmSync(join(dir, f), { force: true });
       writeFileSync(join(dir, "plan.json"), JSON.stringify(plan));
