@@ -378,7 +378,7 @@ describe("a pinned card's revision", () => {
     assert.equal(C.inlineRev({ head_revision: "rev_2" }, true, "rev_p3"), "rev_2");
   });
 
-  test("its drag out hands over the pinned revision, never another thread's newer head", () => {
+  test("its drag out hands over the revision its crop shows: the pinned one, a waiting proposal, else the head", () => {
     // A's card pinned on its own rev_1 while B's rev_2 is the head: dragging A's card out stages A's rev_1.
     const pinned = { head_revision: "rev_2", thread_revision: tr(30, 30, 1, true, { id: "rev_1" }) };
     assert.equal(C.dragRev(pinned), "rev_1", "A's revision, not B's head");
@@ -399,13 +399,28 @@ describe("a pinned card's revision", () => {
     assert.equal(C.dragRev({ head_revision: "rev_2" }), "rev_2");
     assert.equal(C.dragRev({}), null);
     assert.equal(C.dragsLocal({}), true);
-    // Wired: the stage's key and address both name `dragRev`, and the local file only while the card shows the head.
+    // Unpinned with a proposal the head names (`cropRev`): that proposal, never the older head or the file as it stands.
+    const own = { head_revision: "rev_1", thread_revision: tr(30, 30, 2, false, { id: "rev_p2", state: "proposed" }) };
+    for (const d of [own, { head_revision: "rev_1" }, {}]) {
+      assert.equal(C.dragRev(d, "rev_p2"), "rev_p2", "the proposal the crop shows");
+      assert.equal(C.dragsLocal(d, "rev_p2"), false, "the file on this computer is not the proposal");
+      assert.equal(C.dragRev(d, "rev_p2"), C.inlineRev(d, false, "rev_p2"), "the drag and the crop name one revision");
+    }
+    // A pin comes first, as in the crop; no proposal named: the head.
+    assert.equal(C.dragRev(pinned, "rev_p3"), "rev_1", "the thread's own revision, never another's proposal");
+    assert.equal(C.dragsLocal(pinned, "rev_p3"), false);
+    for (const none of [null, undefined]) {
+      assert.equal(C.dragRev(unpinned, none), "rev_2");
+      assert.equal(C.dragsLocal(unpinned, none), true);
+    }
+    // Wired: the stage's key and address both name `dragRev`, the local file only while the card shows the head, and
+    // both are told the proposal the crop shows.
     const card = code(read("thread/DeliverableCard.tsx"));
     const from = card.indexOf("const dragOut = (): DragOut | null => {");
     const body = card.slice(from, card.indexOf("const staging", from));
     assert.ok(from > 0 && body.length > 0, "the card's dragOut");
-    assert.match(body, /if \(s && dragsLocal\(d\) && here\(\) && isLocalAbsolutePath\(s\.path\)\) return \{ kind: "local"/);
-    assert.match(body, /const rev = dragRev\(d\);/);
+    assert.match(body, /if \(s && dragsLocal\(d, cropRev\(\)\) && here\(\) && isLocalAbsolutePath\(s\.path\)\) return \{ kind: "local"/);
+    assert.match(body, /const rev = dragRev\(d, cropRev\(\)\);/);
     assert.match(body, /key: `dlv:\$\{d\.id\}:\$\{rev \?\? "live"\}`/);
     assert.match(body, /fileAddressOf\(d, rev, "attachment"/);
     assert.doesNotMatch(body, /head_revision/, "never the record's head directly");

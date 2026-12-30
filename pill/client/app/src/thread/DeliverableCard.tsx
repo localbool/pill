@@ -142,17 +142,21 @@ export function inlineRev(d: Pick<DeliverableRecord, "thread_revision" | "head_r
 }
 
 /**
- * The revision a card's drag out hands over (Wave N4): the pinned one its crop shows, never another thread's newer head;
+ * The revision a card's drag out hands over (Wave N4), the one its crop shows: the pinned one, never another thread's
+ * newer head; else the proposal the head names (`proposed`, as `inlineRev` takes it), never the older head under it;
  * else the head; null, the live file of a deliverable with no revisions.
  */
-export function dragRev(d: Pick<DeliverableRecord, "thread_revision" | "head_revision">): string | null {
-  return pinnedRevision(d)?.id ?? d.head_revision ?? null;
+export function dragRev(d: Pick<DeliverableRecord, "thread_revision" | "head_revision">, proposed?: string | null): string | null {
+  return pinnedRevision(d)?.id ?? proposed ?? d.head_revision ?? null;
 }
 
-/** Whether a card's drag out may hand over the file where it stands on this computer: only while it shows the head. */
-export function dragsLocal(d: Pick<DeliverableRecord, "thread_revision" | "head_revision">): boolean {
-  const pin = pinnedRevision(d);
-  return !pin || pin.id === d.head_revision;
+/**
+ * Whether a card's drag out may hand over the file where it stands on this computer: only while the card shows the
+ * head, never while it shows an older pinned revision or a proposal that waits (`proposed`).
+ */
+export function dragsLocal(d: Pick<DeliverableRecord, "thread_revision" | "head_revision">, proposed?: string | null): boolean {
+  const shown = pinnedRevision(d)?.id ?? proposed;
+  return !shown || shown === d.head_revision;
 }
 
 /** How often a thread's deliverables are read again, besides every turn that settles. */
@@ -445,8 +449,8 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   /** Its crop says the file's size alone (`cardSaysSize`): a strip as tall as those words. One nothing draws has no crop. */
   const bare = createMemo(() => props.deliverable.source.kind !== "provider" && !release() && !spared() && drawn() && cardSaysSize(props.deliverable, cropBytes()));
   // Its file dragged out into Finder, Mail or the desktop from the head's grip (the desktop app, a mouse; Wave N4): the
-  // file where it is on this computer while the card shows the head, else the revision `dragRev` names (a pinned one,
-  // never another thread's newer head) staged from the hub first. Never a release.
+  // file where it is on this computer while the card shows the head, else the revision the crop shows (`dragRev`: a
+  // pinned one, or the proposal that waits) staged from the hub first. Never a release.
   const drag = useNativeFileDrag();
   const source = () => {
     const s = props.deliverable.source;
@@ -459,8 +463,8 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
     if (!drag.available || release()) return null;
     const d = props.deliverable;
     const s = source();
-    if (s && dragsLocal(d) && here() && isLocalAbsolutePath(s.path)) return { kind: "local", path: s.path, name: d.name };
-    const rev = dragRev(d);
+    if (s && dragsLocal(d, cropRev()) && here() && isLocalAbsolutePath(s.path)) return { kind: "local", path: s.path, name: d.name };
+    const rev = dragRev(d, cropRev());
     // A provider's document with no revision has no bytes the hub holds; a line the shell cannot fetch from stages nothing.
     if ((d.source?.kind === "provider" && !rev) || !stagesForDrag()) return null;
     return { kind: "stage", key: `dlv:${d.id}:${rev ?? "live"}`, name: d.name, from: mintedStage((r) => fileAddressOf(d, rev, "attachment", { most: r.most, stopped: r.stopped, noProbe: true })) };
