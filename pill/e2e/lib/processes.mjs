@@ -92,7 +92,10 @@ export function createTracker({ list, folder, self = process.pid }) {
       const listed = list();
       // The caller's own group holds whoever started it too: never the run's.
       const own = listed.find((p) => p.pid === self)?.pgid ?? null;
-      const all = listed.filter((p) => p.pid !== self);
+      // Nor is any program it runs under, whatever that one's command line says: what is found here is signalled.
+      const above = new Set([0, 1]);
+      for (let p = listed.find((q) => q.pid === self); p && !above.has(p.pid); p = listed.find((q) => q.pid === p.ppid)) above.add(p.pid);
+      const all = listed.filter((p) => !above.has(p.pid));
       const ours = new Map();
       const add = (p) => {
         ours.set(p.pid, p);
@@ -110,7 +113,7 @@ export function createTracker({ list, folder, self = process.pid }) {
         for (const p of all) {
           if (ours.has(p.pid)) continue;
           // A leader not known, of a group that was: the id went to another program.
-          const inGroup = held.has(p.pgid) && p.pid !== p.pgid && !all.some((q) => q.pid === p.pgid && !ours.has(q.pid));
+          const inGroup = held.has(p.pgid) && p.pid !== p.pgid && !listed.some((q) => q.pid === p.pgid && !ours.has(q.pid));
           if (!inGroup && !ours.has(p.ppid)) continue;
           add(p);
           if (p.pgid !== own) held.add(p.pgid);

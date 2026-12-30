@@ -54,6 +54,17 @@ test("the caller's own group is never the run's, though the run has a process in
   assert.deepEqual(over([inGroup, p(11, 1, 10, "the shell's other job")]).pids(), [40]);
 });
 
+test("what the caller runs under is never the run's, though it names the run's folder", () => {
+  const mine = p(10, 9, 10, "node gate");
+  const look = (...others) => createTracker({ list: () => [mine, ...others], folder: "/tmp/pill-rel-x", self: 10 }).look().map((q) => q.pid);
+  const shell = p(9, 8, 9, "sh -c 'gate; ls /tmp/pill-rel-x'");
+  const login = p(8, 1, 8, "zsh /tmp/pill-rel-x", { marked: true });
+  const first = p(1, 0, 1, "init /tmp/pill-rel-x", { marked: true });
+  assert.deepEqual(look(first, login, shell, p(12, 9, 9, "the shell's other job"), p(50, 1, 50, "pill-gateway /tmp/pill-rel-x/hub")), [50]);
+  // One of the run's in the shell's own group brings none of its neighbours.
+  assert.deepEqual(look(first, login, shell, p(12, 9, 9, "the shell's other job"), p(13, 1, 9, "pill-hub", { marked: true })), [13]);
+});
+
 test("the run's folder in a command line is enough", () => {
   assert.deepEqual(over([p(50, 1, 50, "pill-gateway /tmp/pill-rel-x/hub/gateway.json"), p(51, 1, 51, "pill-gateway /tmp/pill-rel-y/hub/gateway.json")]).pids(), [50]);
 });
