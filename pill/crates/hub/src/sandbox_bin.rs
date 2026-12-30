@@ -30,9 +30,10 @@
 //! - **Sent over `exec`'s stdin.** Compressed where the sandbox can
 //!   unpack it (kept compressed on the hub, so sent again without work),
 //!   in parts of [`CHUNK_BYTES`] as base64, [`UPLOAD_CONCURRENCY`] at
-//!   once, so a sandbox with no way out to the network gets it too. Read
-//!   from the disk as its parts are sent: no more than those on their way
-//!   are ever in the hub's memory. Unpacked, checked by its SHA-256 where
+//!   once ([`PROVIDER_UPLOAD_PARTS`] into all of a provider's), so a
+//!   sandbox with no way out to the network gets it too. Read from the disk
+//!   as its parts are sent: no more than those on their way are ever in the
+//!   hub's memory. Unpacked, checked by its SHA-256 where
 //!   the sandbox has `sha256sum`, run once (`--version`), and only then put
 //!   in place, in one step: `$PILL_SANDBOX_HOME/bin/pill-node` (else
 //!   `~/.pill/bin/pill-node`), which the bootstrap and the warm base's
@@ -59,10 +60,16 @@ pub const MAX_BIN_BYTES: u64 = 256 * 1024 * 1024;
 pub const CHUNK_BYTES: usize = 1_500_000;
 
 /// How many parts of one program are on their way at once into a provider's
-/// sandbox. With [`MAX_CONCURRENT_PUSHES_PER_PROVIDER`], this bounds the
-/// `exec`s a provider is asked for at once: raise neither without the other
-/// in mind.
+/// sandbox, at most: as many as a push alone at its provider sends.
 pub const UPLOAD_CONCURRENCY: usize = 8;
+
+/// How many parts are on their way at once into all of one provider's
+/// sandboxes, shared by its pushes ([`PushLimiter`]): its threads'
+/// ([`MAX_CONCURRENT_PUSHES_PER_PROVIDER`]) and its warm base's one beside
+/// them. Without it those five would send 40 at once, each part with only
+/// [`STEP_WITHIN`] to arrive over the hub's one way out. Not counted: what a
+/// push asks before and after its parts, one `exec` at a time.
+pub const PROVIDER_UPLOAD_PARTS: usize = 12;
 
 /// How long the sandbox may take to say what it is.
 const PROBE_WITHIN: Duration = Duration::from_secs(30);
@@ -922,12 +929,17 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
+/// How hard `pill-node` is compressed, once per release: 14% smaller at each
+/// push than the fastest, for about 2 s more (105 MB to 40.0 MB in 2.8 s,
+/// against 46.6 MB in 0.9 s; the default level's 38.9 MB takes 6.5 s).
+const GZIP_LEVEL: flate2::Compression = flate2::Compression::new(3);
+
 /// Compresses the program at `bin` (`len` bytes, of `bin_sha256`) into
 /// `kept`, in one step.
 fn compress(bin: &Path, len: u64, bin_sha256: &str, kept: &Path) -> Result<Digested, CompressError> {
     let (gz_len, sha256) = write_atomic(kept, 0o600, |tmp| {
         let out = HashingWriter { inner: BufWriter::with_capacity(READ_BYTES, tmp), sha: Sha256::new(), len: 0 };
-        let mut encoder = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+        let mut encoder = flate2::write::GzEncoder::new(out, GZIP_LEVEL);
         // Kept under the program's own SHA-256: never another's bytes, had
         // it changed since that was taken.
         let source = std::fs::File::open(bin).map_err(CompressError::SourceRead)?;
@@ -947,7 +959,7 @@ fn kept_len(path: &Path) -> Option<u64> {
 }
 
 /// The program at `bin` as it is sent: compressed when `gzip` (kept so,
-/// by its own SHA-256, under `<data>/sandbox-bins/gz/`, compressed fast, as
+/// by its own SHA-256, under `<data>/sandbox-bins/gz/`, at [`GZIP_LEVEL`], as
 /// the first sandbox of a release waits for it, and taken from there next
 /// time), else as it is. Its digests are kept too ([`Digests`]), so one
 /// sent before and not changed since is not read again.
@@ -1272,6 +1284,9 @@ struct Lane {
     /// The one slot of its warm base's pushes ([`PushTurn::WarmBase`]),
     /// beside `sem`; the breaker is the same.
     warm_sem: Arc<tokio::sync::Semaphore>,
+    /// The slots of the parts on their way, shared by the pushes of both
+    /// ([`PROVIDER_UPLOAD_PARTS`]).
+    parts: Arc<tokio::sync::Semaphore>,
     breaker: Mutex<Breaker>,
     tripped: tokio::sync::Notify,
 }
@@ -1299,7 +1314,8 @@ impl Lane {
 /// push waits [`PUSH_PERMIT_WAIT`] at most for its turn.
 ///
 /// Beside that bound, one push at a time into a warm base's staging sandbox
-/// ([`PushLimiter::acquire_warm`]), under the same breaker.
+/// ([`PushLimiter::acquire_warm`]), under the same breaker. The parts all
+/// of them have on their way share [`PROVIDER_UPLOAD_PARTS`] slots.
 pub struct PushLimiter {
     limit: AtomicUsize,
     threshold: AtomicUsize,
@@ -1381,7 +1397,7 @@ impl PushLimiter {
     fn lane(&self, provider: &SandboxProviderId) -> Arc<Lane> {
         let mut per = self.per.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         per.entry(provider.clone())
-            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), warm_sem: Arc::new(tokio::sync::Semaphore::new(1)), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
+            .or_insert_with(|| Arc::new(Lane { sem: Arc::new(tokio::sync::Semaphore::new(self.limit())), warm_sem: Arc::new(tokio::sync::Semaphore::new(1)), parts: Arc::new(tokio::sync::Semaphore::new(PROVIDER_UPLOAD_PARTS)), breaker: Mutex::default(), tripped: tokio::sync::Notify::new() }))
             .clone()
     }
 
@@ -1760,22 +1776,38 @@ fn unread(payload: &Payload, why: &str) -> EnsureError {
     EnsureError::unavailable(format!("{}: {why}", payload.gz_path.display()))
 }
 
+/// How many of a send's parts are on their way at once: its own bound, and
+/// the slots it shares with its provider's other pushes, where it has one.
+#[derive(Clone, Copy)]
+struct PartSlots<'a> {
+    at_once: usize,
+    shared: Option<&'a tokio::sync::Semaphore>,
+}
+
+impl<'a> PartSlots<'a> {
+    /// A slot for one part, waited for: held until dropped. None where none
+    /// are shared (nor are they ever closed).
+    async fn take(self) -> Option<tokio::sync::SemaphorePermit<'a>> {
+        self.shared?.acquire().await.ok()
+    }
+}
+
 /// Sends `payload`, read from `file` (its own, opened), in parts of `chunk`
-/// bytes, `at_once` of them at once ([`send_parts`]), and puts it in place
+/// bytes, as many at once as `slots` lets ([`send_parts`]), and puts it in place
 /// ([`FINISH`]): each step tried again after each of `backoff` while it
 /// fails on the way. A file that is not the size it was hashed at (cut
 /// short, or grown) is never put in place. Parts that could not all be sent
 /// are let go, unless the way there is what failed (the next send's first
 /// part begins anew). What was kept compressed is let go only when the
 /// sandbox could not unpack it, never for a failure on the way.
-async fn upload_from(exec: &impl Exec, payload: &Payload, file: tokio::fs::File, chunk: usize, at_once: usize, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<(), EnsureError> {
+async fn upload_from(exec: &impl Exec, payload: &Payload, file: tokio::fs::File, chunk: usize, slots: PartSlots<'_>, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<(), EnsureError> {
     let size = payload.gz_len;
     if size == 0 {
         return Err(EnsureError::unavailable("nothing to send".into()));
     }
     let chunk = chunk.max(1) as u64;
     let parts = size.div_ceil(chunk);
-    if let Err(error) = send_parts(exec, payload, file, chunk, parts, at_once.max(1), backoff).await {
+    if let Err(error) = send_parts(exec, payload, file, chunk, parts, slots, backoff).await {
         if !error.is_transport() {
             let _ = exec.run(STAGE_CLEAN, &[], None, CLEAN_WITHIN).await;
         }
@@ -1806,22 +1838,33 @@ async fn upload_from(exec: &impl Exec, payload: &Payload, file: tokio::fs::File,
 }
 
 /// Sends `file`'s `parts` parts of `chunk` bytes ([`STAGE_PART`]): the first
-/// alone, as it begins the folder they go in anew, then the rest, `at_once`
-/// at once, each read as its turn comes. The first that fails (its tries
-/// again over) ends the send: those on their way are dropped, their plugins
-/// stopped, and no more are read.
-async fn send_parts(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: u64, parts: u64, at_once: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
+/// alone, as it begins the folder they go in anew, then the rest, as many at
+/// once as `slots` lets, each read once it has its slot, which it keeps
+/// through its tries again. Waiting for a slot, it goes on with those on their
+/// way, so no push holds the slots another waits for without using them. The
+/// first that fails (its tries again over) ends the send: those on their way
+/// are dropped, their plugins stopped, and no more are read.
+async fn send_parts(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::File, chunk: u64, parts: u64, slots: PartSlots<'_>, backoff: &[Duration]) -> Result<(), EnsureError> {
     use futures_util::stream::{FuturesUnordered, StreamExt};
     use tokio::io::AsyncReadExt;
     let size = payload.gz_len;
-    let stage = |at: u64, lines: Vec<u8>| async move {
+    let stage = |at: u64, lines: Vec<u8>, slot| async move {
+        let _slot = slot;
         run_step(exec, Step::Stage, STAGE_PART, &[&at.to_string()], Some(&lines), STEP_WITHIN, backoff).await.map_err(|(error, _)| error.context(|why| format!("part {} of {parts} could not be sent: {why}", at + 1)))
     };
     let mut on_their_way = FuturesUnordered::new();
     let (mut next, mut sent) = (0u64, 0u64);
     loop {
-        let most = if next <= 1 { 1 } else { at_once };
+        let most = if next <= 1 { 1 } else { slots.at_once.max(1) };
         if next < parts && on_their_way.len() < most {
+            let slot = tokio::select! {
+                biased;
+                Some(staged) = on_their_way.next() => {
+                    staged?;
+                    continue;
+                }
+                slot = slots.take() => slot,
+            };
             let mut part = vec![0u8; chunk.min(size - sent) as usize];
             let mut filled = 0;
             while filled < part.len() {
@@ -1831,7 +1874,7 @@ async fn send_parts(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::Fi
                 }
             }
             sent += filled as u64;
-            on_their_way.push(stage(next, base64_lines(&part)));
+            on_their_way.push(stage(next, base64_lines(&part), slot));
             next += 1;
             continue;
         }
@@ -1846,9 +1889,9 @@ async fn send_parts(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::Fi
     Ok(())
 }
 
-/// Sends the program at `bin` to a sandbox that said it is `guest`, `at_once`
-/// of its parts at once.
-async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, at_once: usize, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<usize, EnsureError> {
+/// Sends the program at `bin` to a sandbox that said it is `guest`, as many of
+/// its parts at once as `slots` lets.
+async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, slots: PartSlots<'_>, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<usize, EnsureError> {
     let lock = key_lock(&format!("gz:{}", bin.display()));
     let make = || async {
         let _held = lock.lock().await;
@@ -1866,7 +1909,7 @@ async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, at_once: 
             tokio::fs::File::open(&made.gz_path).await.map_err(|err| unread(&made, &err.to_string()))?
         }
     };
-    upload_from(exec, &made, file, CHUNK_BYTES, at_once, backoff, may_replace).await?;
+    upload_from(exec, &made, file, CHUNK_BYTES, slots, backoff, may_replace).await?;
     Ok(made.gz_len as usize)
 }
 
@@ -1912,13 +1955,14 @@ where
         Some((limiter, provider)) => Some(limiter.take(provider, push.turn).await?),
         None => None,
     };
+    let shared = permit.as_ref().map(|permit| Arc::clone(&permit.lane.parts));
     // A server over SSH, which bounds the sessions it opens: one at a time.
-    let at_once = if bound.is_some() { UPLOAD_CONCURRENCY } else { 1 };
+    let slots = PartSlots { at_once: if shared.is_some() { UPLOAD_CONCURRENCY } else { 1 }, shared: shared.as_deref() };
     let pushed = async {
         let guest = probe_with(exec, backoff).await?;
         let first = async {
             let bin = resolve(guest.arch).await.map_err(EnsureError::unavailable)?;
-            send(exec, data, &bin, guest, at_once, backoff, push.may_replace).await
+            send(exec, data, &bin, guest, slots, backoff, push.may_replace).await
         }
         .await;
         let (why, fall_back) = match (first, fall_back) {
@@ -1928,7 +1972,7 @@ where
         };
         let nor = |error: EnsureError| error.context(|theirs| format!("{}; nor could the hub's own: {theirs}", why.message));
         let bin = fall_back(guest.arch).await.map_err(|theirs| nor(EnsureError::unavailable(theirs)))?;
-        let sent = send(exec, data, &bin, guest, at_once, backoff, push.may_replace).await.map_err(nor)?;
+        let sent = send(exec, data, &bin, guest, slots, backoff, push.may_replace).await.map_err(nor)?;
         Ok::<_, EnsureError>((guest, sent, Some(why)))
     }
     .await;
@@ -2052,10 +2096,15 @@ mod tests {
         dir
     }
 
+    /// A send alone, sharing its slots with none.
+    fn alone(at_once: usize) -> PartSlots<'static> {
+        PartSlots { at_once, shared: None }
+    }
+
     /// [`upload_from`], from the payload's own file.
     async fn upload(exec: &impl Exec, payload: &Payload, chunk: usize, backoff: &[Duration]) -> Result<(), EnsureError> {
         let file = tokio::fs::File::open(&payload.gz_path).await.unwrap();
-        upload_from(exec, payload, file, chunk, UPLOAD_CONCURRENCY, backoff, None).await
+        upload_from(exec, payload, file, chunk, alone(UPLOAD_CONCURRENCY), backoff, None).await
     }
 
     /// The bytes a payload sends.
@@ -2596,9 +2645,9 @@ mod tests {
         let guest = parse_probe("os=Linux\narch=x86_64\ngzip=1\nbase64=1\n").unwrap();
         let why = upload(&local, &made, CHUNK_BYTES, NO_WAIT).await.unwrap_err();
         assert!(why.message.contains("did not arrive whole"), "{why}");
-        let why = send(&local, &data, &bin, guest, UPLOAD_CONCURRENCY, NO_WAIT, None).await.unwrap_err();
+        let why = send(&local, &data, &bin, guest, alone(UPLOAD_CONCURRENCY), NO_WAIT, None).await.unwrap_err();
         assert!(why.message.contains("could not be unpacked"), "hashed again: {why}");
-        send(&local, &data, &bin, guest, UPLOAD_CONCURRENCY, NO_WAIT, None).await.unwrap();
+        send(&local, &data, &bin, guest, alone(UPLOAD_CONCURRENCY), NO_WAIT, None).await.unwrap();
         assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3425,6 +3474,69 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A stand-in sandbox that takes every part after a second, or refuses
+    /// the one numbered `fails`; how many are on their way at once is noted.
+    #[derive(Default)]
+    struct TakesParts {
+        fails: Option<&'static str>,
+        now: AtomicUsize,
+        most: AtomicUsize,
+    }
+
+    impl Exec for &TakesParts {
+        async fn run(&self, script: &str, args: &[&str], _: Option<Vec<u8>>, _: Duration) -> Result<(Option<i32>, String, String), String> {
+            if script != STAGE_PART {
+                return Ok((Some(0), if script == PROBE { "os=Linux\narch=x86_64\ngzip=0\nbase64=1\n".into() } else { String::new() }, String::new()));
+            }
+            self.most.fetch_max(self.now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            Ok(if self.fails == Some(args[0]) { (Some(1), String::new(), "No space left on device".into()) } else { (Some(0), String::new(), String::new()) })
+        }
+    }
+
+    /// A push alone at its provider has as many parts on their way as one may;
+    /// all of a provider's, its warm base's among them, share its slots and
+    /// all get through, another provider's beside them with its own. One that
+    /// fails gives its slots back.
+    #[tokio::test(start_paused = true)]
+    async fn the_parts_on_their_way_into_one_providers_sandboxes_share_its_slots() {
+        let dir = scratch("part-slots");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        // Its first part, and as many after it as one push sends at once.
+        std::fs::write(&bin, vec![b'#'; CHUNK_BYTES * UPLOAD_CONCURRENCY + 1]).unwrap();
+        let limiter = PushLimiter::default();
+        let (a, b) = (provider_id(1), provider_id(2));
+        let free = |provider: &SandboxProviderId| limiter.lane(provider).parts.available_permits();
+        let most = |parts: &TakesParts| parts.most.load(Ordering::SeqCst);
+        let pushed = |parts, provider, turn: PushTurn| {
+            let (limiter, data, bin) = (&limiter, &data, bin.clone());
+            async move {
+                let none: Option<NoFallBack> = None;
+                push_or_fall_back(&parts, Some((limiter, provider)), turn.into(), data, NO_WAIT, |_| async { Ok(bin) }, none).await
+            }
+        };
+
+        let one = TakesParts::default();
+        pushed(&one, &a, PushTurn::Wait).await.unwrap();
+        assert_eq!(most(&one), UPLOAD_CONCURRENCY, "alone: its full speed");
+
+        let (theirs, others) = (TakesParts::default(), TakesParts::default());
+        let mut all: Vec<_> = (0..MAX_CONCURRENT_PUSHES_PER_PROVIDER).map(|_| pushed(&theirs, &a, PushTurn::Wait)).collect();
+        all.push(pushed(&theirs, &a, PushTurn::WarmBase));
+        all.push(pushed(&others, &b, PushTurn::Wait));
+        for done in futures_util::future::join_all(all).await {
+            done.unwrap();
+        }
+        assert_eq!((most(&theirs), most(&others)), (PROVIDER_UPLOAD_PARTS, UPLOAD_CONCURRENCY));
+        assert_eq!((free(&a), free(&b)), (PROVIDER_UPLOAD_PARTS, PROVIDER_UPLOAD_PARTS), "every slot back");
+
+        let refused = TakesParts { fails: Some("3"), ..TakesParts::default() };
+        assert_eq!(pushed(&refused, &a, PushTurn::Wait).await.unwrap_err().kind, EnsureErrorKind::Guest);
+        assert_eq!(free(&a), PROVIDER_UPLOAD_PARTS, "those of the parts it dropped too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// With its parts, `FINISH` reads them in order straight into its check
     /// and its unpacking: the file the three arguments' way puts them
     /// together in is only ever let go there.
@@ -4212,7 +4324,7 @@ mod tests {
         // One at a time, as over SSH.
         let one = Shuffled::new(None);
         let file = tokio::fs::File::open(&made.gz_path).await.unwrap();
-        upload_from(&one, &made, file, 10_000, 1, NO_WAIT, None).await.unwrap();
+        upload_from(&one, &made, file, 10_000, alone(1), NO_WAIT, None).await.unwrap();
         assert_eq!(one.most.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
