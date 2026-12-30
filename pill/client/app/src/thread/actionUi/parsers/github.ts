@@ -1,0 +1,89 @@
+// `gh pr list` and `gh issue list`, however they were asked to answer: `--json` records, the rows a `--jq … | @tsv`
+// writes, or gh's own tab separated list. A column no command names is read by what is in it.
+
+import type { ActionPresentation, Hue, RecordRow } from "../types";
+import { W } from "../words";
+import { bag, flagFacts, flagOf, httpsHref, jqColumns, jsonOf, listOf, tabRows, timeOf, word } from "./universal";
+import type { Bag, CliCall } from "./universal";
+
+type State = keyof typeof W.states;
+const GLYPH: Readonly<Record<State, [icon: string, hue: Hue]>> = { open: ["i-pr", "go"], draft: ["i-pr-draft", "rest"], merged: ["i-pr-merged", "done"], closed: ["i-pr-closed", "stop"] };
+const ISSUE: Readonly<Record<State, [icon: string, hue: Hue]>> = { ...GLYPH, open: ["i-ring", "go"], closed: ["i-check", "done"] };
+const ORDER: readonly State[] = ["open", "draft", "merged", "closed"];
+
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+const SHA = /^(?=.*\d)[0-9a-f]{7,40}$/;
+/** gh's own list, piped: number, title, branch, state, created. */
+const PLAIN = ["number", "title", "headRefName", "state", "createdAt"];
+
+interface Read {
+  number: string;
+  title: string;
+  state: State;
+  sha: string;
+  at?: number;
+  href: string;
+}
+
+function readRecord(r: Bag): Read | null {
+  let number = word(r.number);
+  let title = word(r.title);
+  let state = word(r.state).toLowerCase();
+  let draft = r.isDraft === true;
+  let sha = "";
+  let at = timeOf(r.mergedAt) ?? timeOf(r.closedAt) ?? timeOf(r.updatedAt) ?? timeOf(r.createdAt);
+  let longest = "";
+  for (const [k, v] of Object.entries(r)) {
+    const s = word(v).trim();
+    if (!s) continue;
+    if (/^(?:open|closed|merged|draft)$/i.test(s)) state = k === "state" && state ? state : s.toLowerCase();
+    else if (k === "isDraft" && s === "true") draft = true;
+    else if (s === "true" || s === "false") continue;
+    else if (!number && /^#?\d{1,7}$/.test(s)) number = s;
+    else if (k !== "number" && k !== "title" && SHA.test(s)) sha ||= s.slice(0, 7);
+    else if (at === undefined && timeOf(s) !== undefined) at = timeOf(s);
+    else if (k.startsWith("#") && s.length > longest.length && s.includes(" ")) longest = s;
+  }
+  title ||= longest;
+  number = number.replace(/^#/, "");
+  if (!number || !title) return null;
+  const known: State = draft || state === "draft" ? "draft" : state === "merged" || (!state && r.mergedAt) ? "merged" : state === "closed" ? "closed" : "open";
+  return { number, title, state: known, sha, at, href: httpsHref(r.url) };
+}
+
+export function githubList(call: CliCall, output: string): Omit<ActionPresentation, "raw"> | null {
+  const [noun, verb] = call.words;
+  if (call.program !== "gh" || (noun !== "pr" && noun !== "issue") || verb !== "list") return null;
+  const repo = flagOf(call, "repo");
+  const columns = jqColumns(flagOf(call, "jq") || flagOf(call, "q"));
+  const json = jsonOf(output);
+  const from = listOf(json) ?? tabRows(output, columns.length ? columns : PLAIN) ?? [];
+  const read = from.map((r) => readRecord(bag(r)!)).filter((r) => r !== null);
+  // One row it cannot read is a list it cannot read: the universal view says it whole.
+  if (from.length && read.length !== from.length) return null;
+  if (output.trim() && !from.length && !Array.isArray(json)) return null;
+  const marks = noun === "pr" ? GLYPH : ISSUE;
+  const path = noun === "pr" ? "pull" : "issues";
+  const rows: RecordRow[] = read.map((r) => ({
+    glyph: marks[r.state][0],
+    hue: marks[r.state][1],
+    id: `#${r.number}`,
+    title: r.title,
+    state: W.states[r.state],
+    ...(r.sha ? { code: r.sha } : {}),
+    ...(r.at !== undefined ? { at: r.at } : {}),
+    ...(r.href || REPO.test(repo) ? { href: r.href || `https://github.com/${repo}/${path}/${r.number}` } : {}),
+  }));
+  const tally = ORDER.flatMap((s) => {
+    const n = read.filter((r) => r.state === s).length;
+    return n ? [`${n} ${W.states[s].toLowerCase()}`] : [];
+  });
+  const count = noun === "pr" ? W.prs(rows.length) : W.issues(rows.length);
+  return {
+    chip: { ...(repo ? { target: repo.split("/").pop()! } : {}), ...(output.trim() ? { count } : {}) },
+    subject: repo ? { text: repo, ...(REPO.test(repo) ? { href: `https://github.com/${repo}` } : {}) } : null,
+    facts: flagFacts(call, ["repo"]),
+    tally: tally.length > 1 ? tally : rows.length ? [count] : [],
+    sections: rows.length ? [{ kind: "records", rows }] : [],
+  };
+}

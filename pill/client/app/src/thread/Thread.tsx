@@ -228,6 +228,11 @@ import { toast } from "../kit";
 import "../design/peer-consult.css";
 import "../design/thread-unified.css";
 import "./discussions.css";
+import "./actionUi/action-ui.css";
+import { ActionView } from "./actionUi/kit/ActionView";
+import { LineChip } from "./actionUi/kit/parts";
+import { nativeActionsOn } from "./actionUi/gate";
+import { present } from "./actionUi/registry";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
@@ -1049,6 +1054,17 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
     if (!t) return void couldNotOpen(p.file);
     await openActionFile(props.thread, t, props.messageable !== false);
   };
+  // What it is drawn as, once its detail is here (actionUi): its chip on this line, its drawer under it. Off, neither.
+  // The chip reads the detail as the line is drawn: a stand-in for the hint the node will send with the line (NA-1).
+  const nativeLine = nativeActionsOn() && !untrack(() => props.agent);
+  const native = createMemo(() => (nativeLine && isAction() && !step() ? present({ toolId: props.item.toolId, integration: props.item.integration, state: props.item.state }, detail()) : null));
+  if (nativeLine)
+    createEffect(
+      () => (isAction() && !step() && !running() ? (props.item.seq ?? null) : null),
+      (seq) => void (seq !== null && ensure().catch(() => {})),
+    );
+  const took = () => (props.item.end ?? 0) - (props.item.at ?? props.item.end ?? 0) >= 1000;
+  const openNamed = (path: string) => void openActionFile(props.thread, { path }, props.messageable !== false);
   // The integration it used, drawn in place of the plug (a line that is a subagent, a computer step or a file is not one).
   const brand = createMemo(() => (isAction() && !props.agent && !step() && !parts() ? integrationIconOf(props.item) : null));
   const mark = () => (
@@ -1069,7 +1085,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
     </span>
   );
   return (
-    <li class={props.agent ? "al sa" : step() ? "al cua-al" : "al"} data-open={open() ? "" : undefined} data-state={isAction() ? props.item.state || undefined : undefined}>
+    <li class={props.agent ? "al sa" : step() ? "al cua-al" : "al"} data-open={open() ? "" : undefined} data-na={native() ? "" : undefined} data-state={isAction() ? props.item.state || undefined : undefined}>
       <Show
         when={parts()}
         fallback={
@@ -1107,6 +1123,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
                   </Show>
                 </Show>
               </span>
+              <Show when={!open() && native()?.chip}>{(c) => <LineChip chip={c()} />}</Show>
             </span>
             <Show when={bad()} fallback={<Show when={props.agent && props.agent.steps > 0}>{<span class="as num">{stepsSaid(props.agent!)}</span>}</Show>}>
               <span class="as st bad">{t("thread.pane.failed")}</span>
@@ -1129,6 +1146,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
                 </button>{" "}
                 <FileChip file={p().file} onOpen={openFile} />
                 {saidVerb(p().verb).after}
+                <Show when={!open() && native()?.chip}>{(c) => <LineChip chip={c()} />}</Show>
               </span>
             </span>
             <Span from={props.item.at} to={props.item.end} running={running()} class="alts" hidden />
@@ -1144,7 +1162,14 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
         </div>
       </Show>
       <Show when={open() && isAction()}>
-        <Show when={step()} fallback={<ActionBody item={props.item} detail={detail()} failed={failed()} agent={props.agent} id={id} thread={props.thread} parts={parts()} messageable={props.messageable} />}>
+        <Show
+          when={step()}
+          fallback={
+            <Show when={native()} fallback={<ActionBody item={props.item} detail={detail()} failed={failed()} agent={props.agent} id={id} thread={props.thread} parts={parts()} messageable={props.messageable} />}>
+              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} onOpenFile={openNamed} />}
+            </Show>
+          }
+        >
           {(s) => <CuaStepBody item={props.item as CuaItem} id={id} step={s()} />}
         </Show>
       </Show>

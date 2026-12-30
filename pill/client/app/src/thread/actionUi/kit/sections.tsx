@@ -1,0 +1,313 @@
+// The shapes an answer is drawn in, one component each. A row that goes somewhere is a link or a button whole, never a
+// link inside a row; what came from a program is drawn as text alone, never as markup.
+
+import { For, Match, Show, Switch } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Diff } from "../../../md/Code";
+import { Words } from "../../../md/Words";
+import { Ic, ago } from "../../../ui";
+import { dayClock, isoTime } from "../../../times";
+import { clipPatch } from "../parsers/coding";
+import type { MatchFile, RecordRow, ResultRow, Section } from "../types";
+import { W } from "../words";
+import { Block, More, useFirst } from "./parts";
+
+type Of<K extends Section["kind"]> = Extract<Section, { kind: K }>;
+
+function When(props: { at: number | undefined }): JSX.Element {
+  return (
+    <Show when={props.at}>
+      {(at) => (
+        <time class="na-when num" datetime={isoTime(at())} title={dayClock(at())}>
+          <bdi>{ago(at())}</bdi>
+        </time>
+      )}
+    </Show>
+  );
+}
+
+/** A row that opens its page in a new tab where it has one, else plain. */
+function RowLink(props: { href: string | undefined; class: string; children: JSX.Element }): JSX.Element {
+  return (
+    <Show when={props.href} fallback={<div class={props.class}>{props.children}</div>}>
+      <a class={props.class} href={props.href} target="_blank" rel="noopener noreferrer">
+        {props.children}
+      </a>
+    </Show>
+  );
+}
+
+function Records(props: { s: Of<"records"> }): JSX.Element {
+  const list = useFirst<RecordRow>(() => props.s.rows, 8);
+  return (
+    <>
+      <ul class="na-rows">
+        <For each={list.shown()}>
+          {(r) => (
+            <li>
+              <RowLink class="na-r na-rec" href={r.href}>
+                <span class="na-g" data-hue={r.hue} aria-hidden="true">
+                  <Ic i={r.glyph} />
+                </span>
+                <bdi class="na-t">{r.title}</bdi>
+                <span class="na-m num">
+                  <span class="na-id">
+                    <bdi dir="ltr">{r.id}</bdi>
+                  </span>
+                  <span class="na-st na-then">{r.state}</span>
+                  <Show when={r.code}>
+                    <span class="na-sha na-then">
+                      <bdi class="na-mono" dir="ltr">{r.code}</bdi>
+                    </span>
+                  </Show>
+                </span>
+                <When at={r.at} />
+              </RowLink>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={list.long()}>
+        <More open={list.open()} all={W.all(props.s.rows.length)} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+
+function Results(props: { s: Of<"results"> }): JSX.Element {
+  const list = useFirst<ResultRow>(() => props.s.rows, 5);
+  return (
+    <>
+      <ol class="na-rows">
+        <For each={list.shown()}>
+          {(r, at) => (
+            <li>
+              <RowLink class="na-r na-res" href={r.href}>
+                <span class="na-g na-n num" aria-hidden="true">{at() + 1}</span>
+                <bdi class="na-t">{r.title}</bdi>
+                <span class="na-m">
+                  <span dir="ltr">{r.host}</span>
+                </span>
+                <When at={r.at} />
+                <Show when={r.snippet}>
+                  <bdi class="na-snip">{r.snippet}</bdi>
+                </Show>
+              </RowLink>
+            </li>
+          )}
+        </For>
+      </ol>
+      <Show when={list.long()}>
+        <More open={list.open()} all={W.all(props.s.rows.length)} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+
+/** A line's text with each place it says `query` marked, as Find marks a word. */
+function Marked(props: { text: string; query: string }): JSX.Element {
+  const parts = () => (props.query ? props.text.split(props.query) : [props.text]);
+  return (
+    <For each={parts()}>
+      {(p, at) => (
+        <>
+          <Show when={at() > 0}>
+            <mark class="na-hit">{props.query}</mark>
+          </Show>
+          {p}
+        </>
+      )}
+    </For>
+  );
+}
+
+function Matches(props: { s: Of<"matches">; onOpenFile?: (path: string) => void }): JSX.Element {
+  const list = useFirst<MatchFile>(() => props.s.files, 5);
+  return (
+    <>
+      <ul class="na-files">
+        <For each={list.shown()}>
+          {(f) => (
+            <li class="na-file">
+              <button type="button" class="na-path" onClick={() => props.onOpenFile?.(f.path)}>
+                <span class="na-mono" dir="ltr">{f.path}</span>
+                <Ic i="i-open" class="ic s" />
+              </button>
+              <div class="na-code na-lines" dir="ltr">
+                <For each={f.lines}>
+                  {(l) => (
+                    <div class="na-line">
+                      <span class="na-ln num">{l.n ?? ""}</span>
+                      <code>
+                        <Marked text={l.text.trimStart()} query={props.s.query} />
+                      </code>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={list.long()}>
+        <More open={list.open()} all={W.all(props.s.files.length)} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+
+const DIFF_MOST = 24;
+function Change(props: { s: Of<"diff"> }): JSX.Element {
+  const list = useFirst<number>(() => Array.from({ length: props.s.lines }, (_, i) => i), DIFF_MOST);
+  const patch = () => (list.long() && !list.open() ? clipPatch(props.s.patch, DIFF_MOST) : props.s.patch);
+  return (
+    <>
+      <div class="na-code na-diff">
+        <Diff name={props.s.path} before="" after="" patch={patch()} numbered={props.s.numbered} label={props.s.path} />
+      </div>
+      <Show when={list.long()}>
+        <More open={list.open()} all={W.allLines(props.s.lines)} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+
+/** Words cut to a few lines on their own paper, the rest a tap away. */
+function Paper(props: { lines: number; children: JSX.Element }): JSX.Element {
+  const list = useFirst<number>(() => Array.from({ length: props.lines }, (_, i) => i), 14);
+  return (
+    <>
+      <div class="na-paper" data-cut={list.long() && !list.open() ? "" : undefined}>
+        {props.children}
+      </div>
+      <Show when={list.long()}>
+        <More open={list.open()} all={W.allLines(props.lines)} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+const linesIn = (s: string) => s.split("\n").length;
+
+function Table(props: { s: Of<"table"> }): JSX.Element {
+  const list = useFirst<string[]>(() => props.s.rows, 8);
+  const headed = () => props.s.cols.some((c) => c.label);
+  return (
+    <>
+      <table class="na-table">
+        <Show when={headed()}>
+          <thead>
+            <tr>
+              <For each={props.s.cols}>{(c) => <th scope="col" data-num={c.num || c.time ? "" : undefined}>{c.label}</th>}</For>
+            </tr>
+          </thead>
+        </Show>
+        <tbody>
+          <For each={list.shown()}>
+            {(row) => (
+              <tr data-timed={props.s.cols.some((c) => c.time) ? "" : undefined}>
+                <For each={props.s.cols}>
+                  {(c, at) => (
+                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-flag={c.flag ? (row[at()] === W.yes ? c.label : "") : undefined}>
+                      <Cell col={c} v={row[at()] ?? ""} />
+                    </td>
+                  )}
+                </For>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+      <Show when={list.long()}>
+        <More open={list.open()} all={W.all(props.s.rows.length)} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+
+function Cell(props: { col: Of<"table">["cols"][number]; v: string }): JSX.Element {
+  const at = () => (/^\d{4}-\d\d-\d\dT/.test(props.v) ? Date.parse(props.v) : NaN);
+  return (
+    <Switch fallback={<bdi class={props.col.mono ? "na-mono" : undefined} dir={props.col.mono ? "ltr" : undefined}>{props.v}</bdi>}>
+      <Match when={!Number.isNaN(at())}>
+        <When at={at()} />
+      </Match>
+      <Match when={props.col.flag}>
+        <Show when={props.v === W.yes} fallback={<span aria-hidden="true">–</span>}>
+          <Ic i="i-check" class="ic s" />
+        </Show>
+        <span class="sr">{props.v}</span>
+      </Match>
+    </Switch>
+  );
+}
+
+function Grid(props: { s: Of<"facts"> }): JSX.Element {
+  return (
+    <dl class="na-grid">
+      <For each={props.s.rows}>
+        {(f) => (
+          <div>
+            <dt>{f.k}</dt>
+            <dd class={f.mono ? "na-mono" : undefined}>
+              <bdi dir={f.mono ? "ltr" : undefined}>{f.v}</bdi>
+            </dd>
+          </div>
+        )}
+      </For>
+    </dl>
+  );
+}
+
+export function SectionView(props: { s: Section; onOpenFile?: (path: string) => void }): JSX.Element {
+  const as = <K extends Section["kind"]>(k: K) => (props.s.kind === k ? (props.s as Of<K>) : null);
+  return (
+    <Switch>
+      <Match when={as("records")}>{(s) => <Records s={s()} />}</Match>
+      <Match when={as("results")}>{(s) => <Results s={s()} />}</Match>
+      <Match when={as("matches")}>{(s) => <Matches s={s()} onOpenFile={props.onOpenFile} />}</Match>
+      <Match when={as("diff")}>{(s) => <Change s={s()} />}</Match>
+      <Match when={as("mail")}>
+        {(s) => (
+          <Paper lines={linesIn(s().body)}>
+            <Show when={s().subject}>
+              <p class="na-title">
+                <bdi>{s().subject}</bdi>
+              </p>
+            </Show>
+            <p class="na-body" dir="auto">{s().body}</p>
+          </Paper>
+        )}
+      </Match>
+      <Match when={as("bubble")}>
+        {(s) => (
+          <div class="na-sent">
+            <p class="na-bubble" dir="auto">{s().body}</p>
+            <Show when={s().said}>
+              <span class="na-said">{s().said}</span>
+            </Show>
+          </div>
+        )}
+      </Match>
+      <Match when={as("words")}>
+        {(s) => (
+          <Paper lines={linesIn(s().body)}>
+            <Words text={s().body} />
+          </Paper>
+        )}
+      </Match>
+      <Match when={as("console")}>
+        {(s) => (
+          <>
+            <Block text={s().command} most={6} prompt />
+            <Show when={s().output.trim()}>
+              <Block text={s().output.trimEnd()} tail />
+            </Show>
+          </>
+        )}
+      </Match>
+      <Match when={as("table")}>{(s) => <Table s={s()} />}</Match>
+      <Match when={as("facts")}>{(s) => <Grid s={s()} />}</Match>
+      <Match when={as("text")}>{(s) => <Block text={s().text} />}</Match>
+    </Switch>
+  );
+}

@@ -1,0 +1,135 @@
+// What an action's drawer is read from (thread/actionUi): the showcase turn's own calls (demo/nativeActions.mjs), each
+// read into the shape it is drawn in, and the ways an answer can be cut short, odd or hostile without the drawer saying
+// what is not so.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./ts.mjs";
+
+// Its own repository, whatever a picture of it was asked to list.
+delete process.env.PILL_DEMO_NATIVE_REPO;
+const { nativeActionsWork } = await import("../demo/nativeActions.mjs");
+const { present } = await load("thread/actionUi/registry");
+const U = await load("thread/actionUi/parsers/universal");
+const C = await load("thread/actionUi/parsers/coding");
+const M = await load("thread/actionUi/parsers/messaging");
+
+const steps = nativeActionsWork("x", "mem_1", Date.parse("2026-12-30T12:00:00Z"));
+const read = (block) => {
+  const s = steps.find((x) => x.block === block);
+  return present({ toolId: s.entry.tool_id, integration: s.entry.integration, state: s.entry.state }, s.detail);
+};
+const exec = (integration, args, output, more = {}) => present({ integration, state: "done", ...more }, { input: { kind: "mcp", server: "pill", tool: "integration_exec", input: { integration, args } }, output });
+
+test("a pull request list is read by the columns its own --jq names", () => {
+  const p = read("pr");
+  assert.deepEqual(p.chip, { target: "trading-core", count: "14 PRs" });
+  assert.deepEqual(p.facts, [{ k: "State", v: "all" }, { k: "Limit", v: "14" }], "the plumbing (--json, --jq) is Raw's");
+  const [s] = p.sections;
+  assert.equal(s.kind, "records");
+  assert.deepEqual(p.tally, ["2 open", "1 draft", "10 merged", "1 closed"]);
+  assert.equal(s.rows[0].id, "#772");
+  assert.equal(s.rows[0].state, "Draft");
+  assert.equal(s.rows[0].code, "4f2a91c");
+  assert.equal(s.rows[0].href, "https://github.com/northwind/trading-core/pull/772");
+  assert.match(p.raw.command, /^gh pr list --repo northwind\/trading-core .*--jq '.*@tsv'$/);
+});
+
+test("the same list as JSON, as gh's own columns, empty, and as words it cannot read", () => {
+  const json = exec("github", ["pr", "list", "-R", "a/b", "--json", "number,title,state"], JSON.stringify([{ number: 7, title: "Seven", state: "MERGED", url: "javascript:alert(1)" }]));
+  assert.equal(json.sections[0].rows[0].state, "Merged");
+  assert.equal(json.sections[0].rows[0].href, "https://github.com/a/b/pull/7", "an address that is not https is never a link");
+  const plain = exec("github", ["pr", "list"], "12\tFix the thing\tfix-thing\tOPEN\t2026-12-01T10:00:00Z");
+  assert.deepEqual([plain.sections[0].rows[0].id, plain.sections[0].rows[0].title, plain.sections[0].rows[0].href], ["#12", "Fix the thing", undefined]);
+  assert.deepEqual(exec("github", ["pr", "list", "--json", "number"], "[]").sections, []);
+  assert.equal(exec("github", ["pr", "list"], "no pull requests match").sections[0].kind, "text");
+});
+
+test("gh run in a shell reads as the integration does; a pipeline stays a command", () => {
+  const sh = (command) => present({ state: "done", integration: "github" }, { input: { kind: "exec", command }, output: "" });
+  assert.deepEqual(sh("gh pr list --repo a/b").subject.text, "a/b");
+  assert.equal(sh("gh pr list | head").sections[0].kind, "console");
+});
+
+test("a change is counted from its patch, and numbered only where the patch says where it is", () => {
+  const p = read("edit");
+  assert.deepEqual(p.chip.delta, { added: 42, removed: 8 });
+  assert.equal(p.sections[0].numbered, true);
+  const e = present({ state: "done" }, { input: { kind: "editFile", path: "a.ts", old_string: "one\ntwo\nthree", new_string: "one\n2\nthree" }, output: "" });
+  assert.deepEqual(e.chip.delta, { added: 1, removed: 1 });
+  assert.equal(e.sections[0].numbered, false, "old and new words alone say no line of the file");
+  assert.match(C.clipPatch(p.sections[0].patch, 5), /^@@ -1,3 \+1,4 @@\n/);
+});
+
+test("code found is gathered by file, a web search by page", () => {
+  const g = read("grep");
+  assert.deepEqual([g.chip.count, g.tally, g.facts], ["6 matches", ["6 matches", "4 files"], [{ k: "In", v: "crates/", mono: true }]], "what it was given is a chip, what came back a tally");
+  const w = read("web");
+  assert.equal(w.sections[0].rows.length, 6);
+  assert.equal(w.sections[0].rows[0].host, "docs.rs");
+});
+
+test("a message says who it went to, and Delivered only where the answer did", () => {
+  const m = read("mail");
+  assert.deepEqual([m.chip.target, m.person.address, m.status, m.sections[0].subject], ["Maya Lindqvist", "maya@northwind.example", "Sent", "Settlement rounding changes on Thursday"]);
+  assert.equal(read("text").sections[0].said, "Delivered");
+  assert.equal(read("text").chip, null, "a bare number is never on the folded line");
+  assert.equal(read("text").person.address, "+14155550132");
+  assert.deepEqual(M.person("maya@northwind.example"), { name: "maya@northwind.example", address: "maya@northwind.example" });
+});
+
+test("a post says its number, a job where it runs and never how it ended", () => {
+  const b = read("post");
+  assert.deepEqual([b.chip.count, b.subject.text], ["#4182", "#4182"]);
+  assert.deepEqual(b.facts.find((f) => f.once), { k: "Channel", v: "releases/settlement", once: true }, "left out where the line says it");
+  const j = read("job");
+  assert.deepEqual([j.chip.target, j.status], ["large sandbox", "Started"]);
+});
+
+test("an integration nothing here knows: its records as a table, ids and what every row says alike left out of it", () => {
+  const p = read("dns");
+  assert.equal(p.subject.text, "dns records list");
+  const [s] = p.sections;
+  assert.deepEqual(s.cols.map((c) => c.label), ["Name", "Type", "Content", "Proxiable", "Proxied", "Modified"]);
+  assert.deepEqual(p.facts, [{ k: "Zone", v: "northwind.example" }]);
+  assert.deepEqual(p.tally, ["6 records", "TTL 300"], "the zone the command asked for is not said again for every row repeating it");
+  assert.deepEqual(p.chip, { target: "northwind.example", count: "6 records" });
+  assert.deepEqual(read("aws").chip, { target: "staging" });
+  assert.deepEqual(read("aws").sections[0].rows.map((f) => f.k), ["User ID", "Account", "ARN"]);
+});
+
+test("a list is counted in its command's own word, and a folded line never says a person's address or an id", () => {
+  const of = (words, n) => U.countOf(words.split(" "), n);
+  assert.deepEqual([of("dns records list", 1), of("zone list", 3), of("ec2 describe-instances", 2), of("get pods", 4), of("iam list-policies", 1), of("s3 ls", 5), of("addresses list", 1)], ["1 record", "3 zones", "2 instances", "4 pods", "1 policy", "5 rows", "1 address"]);
+  const chip = (args) => exec("aws", args, "").chip;
+  assert.equal(chip(["x", "y", "--profile", "maya@northwind.example"]), null);
+  assert.equal(chip(["x", "y", "--project", "9c1185a5c5e9fc54612808977ee8f548"]), null);
+  assert.equal(chip(["x", "y", "--to", "someone"]), null, "only a flag that names a place of the member's own");
+});
+
+test("Raw says an argument of several lines as it was written", () => {
+  const { raw } = read("edit");
+  assert.equal(raw.input, JSON.stringify({ path: "crates/settlement/src/rounding.rs" }, null, 2));
+  assert.deepEqual(raw.written.map((w) => w.k), ["Patch"]);
+  assert.match(raw.written[0].v, /^--- a\/crates\/settlement/);
+});
+
+test("a failed call has no answer and no chip", () => {
+  const p = read("purge");
+  assert.equal(p.chip, null);
+  assert.deepEqual(p.sections, []);
+});
+
+test("an answer cut short, a lone word, and nothing kept", () => {
+  assert.equal(exec("aws", ["s3", "ls"], '[{"Name":"a"},{"Na').sections[0].kind, "text");
+  assert.equal(exec("aws", ["s3", "ls"], "3 buckets").sections[0].kind, "text");
+  assert.equal(present({ state: "done" }, null), null);
+  assert.equal(present({ state: "done" }, { output: "x" }), null);
+});
+
+test("a jq's columns, a command's words", () => {
+  assert.deepEqual(U.jqColumns(".[] | [.number, (.title | ascii_downcase), .author.login, (if .isDraft then \"a, b\" else .state end)] | @tsv"), ["number", "title", "author", "isDraft"]);
+  assert.deepEqual(U.shellWords("gh pr view 7 --json 'a b'"), ["gh", "pr", "view", "7", "--json", "a b"]);
+  assert.equal(U.shellWords("a && b"), null);
+  assert.equal(U.shellLine(["gh", "a b", "it's"]), "gh 'a b' 'it'\\''s'");
+});

@@ -1,0 +1,61 @@
+// A message sent: an email as its subject and words, a text as the bubble it is. Delivered is said only where the answer
+// said it; a call that merely returned was Sent.
+
+import type { ActionPresentation } from "../types";
+import { W } from "../words";
+import { bag, flagOf, jsonOf, word } from "./universal";
+import type { Call } from "./universal";
+
+type Shown = Omit<ActionPresentation, "raw">;
+
+/** `Maya Lindqvist <maya@northwind.example>` as a name and an address; an address alone is both. */
+export function person(said: string): { name: string; address: string } {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(said);
+  const address = (m?.[2] ?? said).trim();
+  return { name: m?.[1]?.trim() || address, address };
+}
+
+/** An email as its program was given it: headers, a blank line, its words. */
+export function readMail(raw: string): { to: string; cc: string; subject: string; body: string } | null {
+  const text = raw.replace(/\r\n/g, "\n");
+  const cut = text.indexOf("\n\n");
+  if (cut < 0) return null;
+  const head = (name: string) => new RegExp(`^${name}:[ \\t]*(.*)$`, "im").exec(text.slice(0, cut))?.[1]?.trim() ?? "";
+  const to = head("To");
+  return to ? { to, cc: head("Cc"), subject: head("Subject"), body: text.slice(cut + 2).trim() } : null;
+}
+
+/**
+ * Who it went to, on the folded line: their name alone. A bare number or address is said only in the opened drawer, as
+ * the node's own label never says one (`action_label.rs`, "never says what it is given").
+ */
+const named = (to: { name: string; address: string }): ActionPresentation["chip"] => (to.name !== to.address && !/@|\d{3,}/.test(to.name) ? { target: to.name } : null);
+
+const said = (output: string): string => {
+  const b = bag(jsonOf(output));
+  const status = word(b?.status) || word(bag(b?.output)?.status) || output;
+  return /\bdelivered\b/i.test(status) ? W.delivered : W.sent;
+};
+
+export function message(call: Call, output: string, state: string): Shown | null {
+  const status = state === "done" ? said(output) : undefined;
+  if (call.kind === "cli") {
+    const verb = call.words.slice(0, 2).join(" ");
+    if (call.integration === "emails" && /^(?:message|template) (?:send|write)$/.test(verb)) {
+      const mail = readMail(call.words[2] ?? "");
+      if (!mail) return null;
+      const to = person(mail.to);
+      return { chip: named(to), subject: null, person: to, facts: mail.cc ? [{ k: "Cc", v: person(mail.cc).name }] : [], status, sections: [{ kind: "mail", subject: mail.subject, body: mail.body }] };
+    }
+    const to = flagOf(call, "to");
+    const body = flagOf(call, "text") || flagOf(call, "message");
+    if (!/^send\b/.test(verb) || !to || !body) return null;
+    return { chip: named(person(to)), subject: null, person: person(to), facts: [], sections: [{ kind: "bubble", body, said: status ?? "" }] };
+  }
+  if (call.tool !== "channel_send") return null;
+  const to = word(call.args.to) || word(call.args.channel);
+  const many = Array.isArray(call.args.messages) ? call.args.messages.map(word) : [word(call.args.text) || word(call.args.message)];
+  const body = many.filter(Boolean).join("\n\n");
+  if (!body) return null;
+  return { chip: to ? named(person(to)) : null, subject: null, ...(to ? { person: person(to) } : {}), facts: [], sections: [{ kind: "bubble", body, said: status ?? "" }] };
+}

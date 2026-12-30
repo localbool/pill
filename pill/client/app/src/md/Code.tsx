@@ -373,8 +373,9 @@ const line = (t: string) => (!t || t.endsWith("\n") ? t : `${t}\n`);
 /** A before and after, stacked (or `split`, side by side): what was taken out, what was put in, the changed words
  * marked. Lines wrap, so a change asked for approval is read whole, its marked words included. With a one-file
  * `patch`, its hunks are drawn as it has them, each line by the file's own number; `before` and `after` are what shows
- * when it cannot be (several files in it). */
-export function Diff(props: { name: string; before: string; after: string; patch?: string; label?: string; class?: string; diffStyle?: "unified" | "split" }): JSX.Element {
+ * when it cannot be (several files in it). `numbered` false: a change whose place in its file nobody said, so no line has
+ * a number. */
+export function Diff(props: { name: string; before: string; after: string; patch?: string; label?: string; class?: string; diffStyle?: "unified" | "split"; numbered?: boolean }): JSX.Element {
   const style = () => props.diffStyle ?? "unified";
   const { ref, drawn } = useDrawn(
     (d, posted) =>
@@ -382,6 +383,7 @@ export function Diff(props: { name: string; before: string; after: string; patch
         ...codeOptions(),
         themeType: themeType(),
         disableFileHeader: true,
+        disableLineNumbers: props.numbered === false,
         overflow: "wrap",
         diffStyle: style(),
         diffIndicators: "bars",
