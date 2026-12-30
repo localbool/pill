@@ -60,8 +60,8 @@ const CITE_LEAST = 104;
 /** How far the cite box stands off what is under it over the keys, and off the top of what can be seen (dictation.css). */
 const CITE_OFF = 8;
 
-/** What is under a file's comment's bar in the composer's strip, the message box folded away: the open chip's padding
- *  (canvas.css) and the strip's own (dictation.css). */
+/** The most there is under a file's comment's bar in the composer's strip: the open chip's padding (canvas.css), and the
+ *  strip's own with the message box folded away (dictation.css). */
 const STRIP_FOOT = 20;
 
 /** The thread, channel chat or ask a selection's words are in. */
@@ -185,12 +185,14 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   const [sized, setSized] = createSignal(0);
   /** The thread's composer, whose place the cite box takes over the keys. */
   const composer = () => props.within()?.closest(".th")?.querySelector<HTMLElement>(":scope > .cmp > .comp") ?? null;
-  /** The room the message box folded away had (`folds`); 0 while it is there. */
+  /** The room the message box folded away had, and the background group's line that goes with it (`folds`); 0 while they
+   *  are there. */
   let folded = 0;
   /** How far over the keys the cite box stands (`lift`), to clear what is dictated into at its pane's foot, whose controls
    *  are the recording's only way out: an ask's bar, where it is docked, or a thread's composer (its own words, or a file's
    *  comment over them). In a short window the box keeps its least height, over the composer's words or the file's place,
-   *  never over those controls; `fold`: with a file's comment recording, the message box under it gives up its room. */
+   *  never over those controls; `fold`: with a file's comment recording, the message box under it gives up its room, as it
+   *  does where the bar would be under the keys. */
   const stand = (): { lift: number; fold: boolean } => {
     sized();
     const none = { lift: 0, fold: false };
@@ -213,9 +215,12 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     const controls = cmp.querySelector(".vcb");
     // What of it the pane has no room for: held to what is left there (app.css), it is no measure of what it needs.
     const past = Math.max(0, cmp.scrollHeight - cmp.clientHeight);
+    // So much stands over a file's comment that its strip has no room for the bar over the keys, wherever it is scrolled.
+    const strip = controls?.closest(".acs");
+    const under = !!strip && over(strip) + CITE_OFF < controls!.getBoundingClientRect().height;
     return {
       lift: Math.max(0, Math.round(Math.max(Math.min(over(cmp), most), controls ? over(controls) : 0))),
-      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && over(cmp) + past + folded > most,
+      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && (under || over(cmp) + past + folded > most),
     };
   };
   const folds = createMemo(() => stand().fold);
@@ -231,7 +236,8 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       const foot = () => [cmp, strip].reduce((n, el) => n + (el ? parseFloat(getComputedStyle(el).paddingBottom) || 0 : 0), 0);
       // The message box itself, never how much less the foot is without it: a foot with less room than it needs is as tall
       // either way, and none would seem given up. A pixel over: what is rounded never folds it in turns.
-      const was = comp.getBoundingClientRect().height + foot();
+      const line = pane.querySelector(":scope > .th-foot")?.getBoundingClientRect().height ?? 0;
+      const was = comp.getBoundingClientRect().height + line + foot();
       pane.dataset.citeFold = "";
       folded = Math.ceil(was - foot()) + 1;
       setSized((n) => n + 1);
@@ -242,20 +248,25 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       delete pane.dataset.citeFold;
     };
   });
-  // Folded and still short of the comment's whole strip, which scrolls then: its bar kept in view, the file's place given
-  // up, never past the bar's own top. Again as the foot is sized: a strip that settles shorter would leave its bar under
-  // its edge.
+  // A file's comment that records under the box, in a strip with less room than it needs (the message box folded away, or
+  // there still), which scrolls then: its bar kept in view, the file's place given up, never past the bar's own top. Again
+  // as the foot is sized: a strip that settles shorter would leave its bar under its edge.
   createEffect(
-    () => (folds() ? sized() : null),
+    () => (citing() && dictatingIn(composer()?.parentElement) ? sized() : null),
     (on) => {
-      const cmp = on === null ? undefined : composer()?.parentElement;
-      if (cmp?.parentElement?.dataset.citeFold === undefined) return;
-      const bar = cmp.querySelector(".vcb");
+      const bar = on === null ? null : composer()?.parentElement?.querySelector(".vcb");
       const strip = bar?.closest<HTMLElement>(".acs");
       if (!bar || !strip) return;
       const at = bar.getBoundingClientRect();
       const within = strip.getBoundingClientRect();
-      strip.scrollTop += Math.max(0, Math.min(at.bottom + STRIP_FOOT - within.bottom, at.top - within.top));
+      const top = at.top - within.top;
+      const by = top < 0 ? top : Math.max(0, Math.min(at.bottom + STRIP_FOOT - within.bottom, top));
+      // Under a pixel is what is rounded, never scrolled for in turns.
+      if (Math.abs(by) < 1) return;
+      const was = strip.scrollTop;
+      strip.scrollTop += by;
+      // The box stands over the bar where it is now (`stand`).
+      if (strip.scrollTop !== was) setSized((n) => n + 1);
     },
   );
   // The comment measured again as its line gets another width: the keys coming or going (the box takes the composer's
@@ -293,6 +304,9 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       if (pane) rooms.observe(pane, { box: "border-box" });
       if (comp) rooms.observe(comp);
       if (cmp) rooms.observe(cmp, { box: "border-box" });
+      // The comments' strip too: in a foot held to what is left there it is sized alone, by what comes and goes beside it.
+      const strip = cmp?.querySelector(":scope > .acs");
+      if (strip) rooms.observe(strip, { box: "border-box" });
       return () => ((open = false), cancelAnimationFrame(frame), ro.disconnect(), rooms.disconnect());
     },
   );

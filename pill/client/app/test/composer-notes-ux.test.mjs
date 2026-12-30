@@ -12,8 +12,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
-import { CITE_BOX, CITE_DEVICES, FOOT_FADE, OVER_RECORDER, SHORT_DEVICES, THREE_LINES, citeFaults, keysDown, keysUp, noteFaults, noteField, openCiteBox, openCiteFromSystem, openOn, recorderFaults, selectPassage, typeComment } from "./cite-popover-lib.mjs";
+import { CITE_BOX, CITE_DEVICES, FOOT_FADE, MID_DEVICES, OVER_RECORDER, SHORT_DEVICES, THREE_LINES, citeFaults, keysDown, keysUp, noteFaults, noteField, openCiteBox, openCiteFromSystem, openOn, recorderFaults, selectPassage, typeComment } from "./cite-popover-lib.mjs";
 import { settle, stage } from "./dictation-inputs-lib.mjs";
+import { withHubEnv } from "./integrations-live-node.mjs";
 import { nativeApp } from "./selection-menu-lib.mjs";
 
 const J = JSON.stringify;
@@ -813,16 +814,43 @@ for (const device of CITE_DEVICES)
   });
 
 /** The app on a hub told to offer `synced_drafts`, or not to: what it offers untold is its track's. */
-async function openSynced(on, options) {
-  const had = process.env.PILL_DEMO_HUB_ENV;
-  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: on ? "synced_drafts" : "-synced_drafts" });
-  try {
-    return await openApp(options);
-  } finally {
-    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
-    else process.env.PILL_DEMO_HUB_ENV = had;
-  }
+const openSynced = (on, options) => withHubEnv({ ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}"), PILL_HUB_FEATURES: on ? "synced_drafts" : "-synced_drafts" }, () => openApp(options));
+
+/** A file's comment open in the composer's strip and recording, and the cite box open over it. The line over the composer
+ *  is the test's alone (`lineOver`): the demo's thread has work of its own, which starts and ends as the test runs. */
+async function recordNote(app) {
+  await app.run(`(document.head.insertAdjacentHTML('beforeend', '<style>.th>.th-foot>:not(#behind){display:none!important}</style>'), true)`);
+  await app.run(`__pill.drafts.note(${J(app.world.threads[0])}, "Check this line", { path: "src/plan.ts", line: 12 }).then(() => true)`);
+  await app.until(`!!document.querySelector('.acs .chn .acb')`, 5_000);
+  await app.run(`(document.querySelector('.acs .chn .acb').click(), true)`);
+  await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`, 5_000);
+  await stage(app, `document.querySelector('.acs .nec')`, "recording");
+  await app.until(`!!document.querySelector('.th>.cmp .nec-f.vcb-rec')`, 5_000);
+  await openCiteBox(app);
 }
+/** Work in the background: its line over the composer, `h` tall; and its end. */
+const lineOver = (h) => `document.querySelector('.th>.th-foot').insertAdjacentHTML('beforeend', '<div id="behind" style="height:${h}px"></div>')`;
+const LINE_GONE = `document.querySelector('#behind')?.remove()`;
+const FOLDED = `document.querySelector('.th').hasAttribute('data-cite-fold')`;
+/** How many times the message box folds or unfolds in the half second after `act`. */
+const foldTurns = (app, act = "") => settle(app, `new Promise((done) => { let n = 0; const th = document.querySelector('.th'); const o = new MutationObserver((l) => (n += l.length)); o.observe(th, { attributes: true, attributeFilter: ['data-cite-fold'] }); ${act}; setTimeout(() => (o.disconnect(), done(n)), 500); })`);
+/** The keys sent away, and in each frame the composer slides down how far the line over it stands off its top, and the
+ *  Desk (its fade, Jump to latest) off the line's. */
+const slideDown = `new Promise((done) => {
+  const off = [];
+  ${keysDown};
+  let n = 0;
+  const frame = () => {
+    const cmp = document.querySelector('.th>.cmp');
+    if (cmp.getAnimations().some((a) => a.id === 'pill-kb' && a.playState === 'running')) {
+      const line = document.querySelector('#behind').getBoundingClientRect();
+      off.push([Math.round(cmp.getBoundingClientRect().top - line.bottom), Math.round(line.top - document.querySelector('.th>.desk').getBoundingClientRect().bottom)]);
+    }
+    if (++n < 60) requestAnimationFrame(frame);
+    else done(off);
+  };
+  requestAnimationFrame(frame);
+})`;
 
 // With drafts synced and without, as a hub's track may have them.
 for (const device of SHORT_DEVICES) for (const synced of [true, false])
@@ -866,46 +894,111 @@ for (const device of SHORT_DEVICES) for (const synced of [true, false])
 
       // A file's comment recording: its bar is over the message box, which gives up its room where the box needs it.
       await open();
-      await app.run(`__pill.drafts.note(${J(app.world.threads[0])}, "Check this line", { path: "src/plan.ts", line: 12 }).then(() => true)`);
-      await app.until(`!!document.querySelector('.acs .chn .acb')`, 5_000);
-      await app.run(`(document.querySelector('.acs .chn .acb').click(), true)`);
-      await app.until(`!!document.querySelector('.acs .chn.is-editing .nec textarea')`, 5_000);
-      await stage(app, `document.querySelector('.acs .nec')`, "recording");
-      await app.until(`!!document.querySelector('.th>.cmp .nec-f.vcb-rec')`, 5_000);
-      await openCiteBox(app);
+      await recordNote(app);
       await up();
       await stands("a file's comment", device.mobile ? true : undefined);
       // It stays put: no folding and unfolding in turn.
-      const fold = `document.querySelector('.th').hasAttribute('data-cite-fold')`;
-      const turnsOver = (act = "") => settle(app, `new Promise((done) => { let n = 0; const th = document.querySelector('.th'); const o = new MutationObserver((l) => (n += l.length)); o.observe(th, { attributes: true, attributeFilter: ['data-cite-fold'] }); ${act}; setTimeout(() => (o.disconnect(), done(n)), 500); })`);
-      const was = await app.run(fold);
-      assert.deepEqual([await turnsOver(), await app.run(fold)], [0, was], "at rest");
+      const was = await app.run(FOLDED);
+      assert.deepEqual([await foldTurns(app), await app.run(FOLDED)], [0, was], "at rest");
       // Work begun and ended in the background: its line over the composer (45px, unseen while a comment is written) takes
-      // room the foot is short of already. The message box stays folded, and the bar and the cite box where they stood.
-      if (device.mobile) {
-        const line = `document.querySelector('.th>.th-foot').insertAdjacentHTML('beforeend', '<div id="behind" style="height:45px"></div>')`;
-        const gone = `document.querySelector('#behind').remove()`;
-        const at = async () => { const { gap, bar, top, lift } = await app.run(OVER_RECORDER); return { gap, bar, top, lift }; };
-        const stood = await at();
-        for (const [act, what] of [[line, "a line over it"], [gone, "the line gone"]]) {
-          assert.deepEqual([await turnsOver(act), await app.run(fold)], [0, true], `${what}: folded still, never unfolded and folded again`);
-          await stands(`a file's comment, ${what}`, true);
-          assert.deepEqual(await at(), stood, `${what}: nothing moved`);
-        }
-        // There before the keys are: the foot is short of that room from the first, and folds all the same.
-        await app.run(keysDown);
-        await app.until(`!${fold}`, 5_000);
-        await app.run(`(${line}, true)`);
-        assert.equal(await app.run(`document.querySelector('#behind').getBoundingClientRect().height`), 45, "the line has its room with the keys down");
-        await up();
-        await stands("a file's comment, a line over it from the first", true);
-        assert.deepEqual([await turnsOver(), await app.run(fold)], [0, true], "at rest with it");
-        await app.run(`(${gone}, true)`);
+      // room the foot is short of already. The message box stays as it was, and folded the bar and the cite box where they stood.
+      const at = async () => { const { gap, bar, top, lift } = await app.run(OVER_RECORDER); return { gap, bar, top, lift }; };
+      const stood = await at();
+      for (const [act, what] of [[lineOver(45), "a line over it"], [LINE_GONE, "the line gone"]]) {
+        assert.deepEqual([await foldTurns(app, act), await app.run(FOLDED)], [0, was], `${what}: as it was, never folded and unfolded in turn`);
+        await stands(`a file's comment, ${what}`, was);
+        if (was) assert.deepEqual(await at(), stood, `${what}: nothing moved`);
       }
+      // The keys going down lay the line out again: it comes down on the composer, never there already with the composer
+      // sliding past it.
+      const slides = async (what) => {
+        const [line, composer] = await app.run(`['.th-foot', '.cmp'].map((s) => getComputedStyle(document.querySelector('.th>' + s)).backgroundColor)`);
+        assert.ok(line === composer && line !== "rgba(0, 0, 0, 0)", `${what}: the thread's words never read through the line: ${J([line, composer])}`);
+        const off = await settle(app, slideDown);
+        assert.ok(off.length > 2 && off.flat().every((px) => Math.abs(px) <= 1), `${what}: the line on the composer and the Desk on the line all the way down: ${J(off)}`);
+        await app.until(`!${FOLDED} && !document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+        assert.equal(await app.run(`document.querySelector('#behind').getBoundingClientRect().height`), 45, `${what}: the line has its room with the keys down`);
+      };
+      await app.run(`(${lineOver(45)}, true)`);
+      await sleep(300);
+      assert.equal(await app.run(FOLDED), was, "as it was with the line back");
+      await slides("the line come over the keys");
+      // There before the keys are: the foot is short of that room from the first. On a phone it folds all the same; a wider
+      // window may give the room up from the comment's own strip.
+      await up();
+      await stands("a file's comment, a line over it from the first", device.mobile ? true : undefined);
+      const first = await app.run(FOLDED);
+      assert.deepEqual([await foldTurns(app), await app.run(FOLDED)], [0, first], "at rest with it");
+      await slides("the line there from the first");
+      await app.run(`(${LINE_GONE}, true)`);
+      await up();
       // The recording over, the message box is back as it was.
       await key(app, "Escape");
-      await app.until(`!document.querySelector('.th>.cmp .vcb-rec') && !${fold}`, 5_000);
+      await app.until(`!document.querySelector('.th>.cmp .vcb-rec') && !${FOLDED}`, 5_000);
       assert.ok(await app.run(`document.querySelector('.th>.cmp>.comp').getClientRects().length > 0`), "the message box has its room again");
+    } finally {
+      await app.close();
+    }
+  });
+
+/** The file's comment that records, as drawn: whether its card has a tone of its own, and its Done's disc in what a finger hits. */
+const NOTE_CARD = `(() => {
+  const card = document.querySelector('.th>.cmp>.acs>.ach.is-editing'), done = card.querySelector('.vcb-done'), d = getComputedStyle(done);
+  const hit = done.getBoundingClientRect().height;
+  return { toned: getComputedStyle(card).backgroundColor !== 'rgba(0, 0, 0, 0)', drawn: hit - (d.backgroundClip === 'padding-box' ? 2 * parseFloat(d.borderTopWidth) : 0), hit };
+})()`;
+
+for (const device of MID_DEVICES)
+  test(`browser: the recording's Cancel and Done stay in reach under a cite whatever room there is, a line in the background or none (${device.name})`, async (t) => {
+    const app = await openApp({ width: device.width, height: device.height, threads: 1, hover: !device.touch, signal: t.signal });
+    const holds = async (what) => {
+      const o = await app.run(OVER_RECORDER);
+      if (!device.touch) return assert.deepEqual([o.cancel, o.done], [true, true], `${what}: Cancel and Done can be pressed: ${J(o)}`);
+      assert.deepEqual(recorderFaults(o, { short: true }), [], `${what}: ${J(o)}`);
+      assert.deepEqual(citeFaults(await app.run(CITE_BOX), { touch: true, lines: false }), [], `${what}: the box whole: ${J(o)}`);
+      assert.deepEqual(await app.run(NOTE_CARD), { toned: false, drawn: 36, hit: 44 }, `${what}: a row of the composer, never a card cut at its edge, its Done clear of it`);
+    };
+    try {
+      if (device.touch) {
+        await openOn(app, device);
+        await recordNote(app);
+      }
+      for (const seen of device.seen) {
+        // A desktop has no keys: its window is that short itself.
+        if (!device.touch) {
+          await openOn(app, { ...device, height: seen });
+          await app.run(`(localStorage.removeItem(${J(`pill:notes:${app.world.threads[0]}`)}), true)`);
+          await openOn(app, { ...device, height: seen });
+          await recordNote(app);
+        }
+        for (const h of [0, 45, 120]) {
+          const what = `${seen}px seen, ${h ? `a ${h}px line` : "no line"}`;
+          if (h) await app.run(`(${lineOver(h)}, true)`);
+          if (device.touch) {
+            await app.run(keysUp(seen));
+            await app.until(`document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+          }
+          await sleep(500);
+          await holds(`${what}, from the first`);
+          assert.equal(await foldTurns(app), 0, `${what}: at rest`);
+          if (h) {
+            await app.run(`(${LINE_GONE}, true)`);
+            await sleep(300);
+            await holds(`${what}, gone`);
+            await app.run(`(${lineOver(h)}, true)`);
+            await sleep(300);
+            await holds(`${what}, come as it records`);
+            assert.equal(await foldTurns(app), 0, `${what}: at rest again`);
+          }
+          if (device.touch) {
+            await app.run(keysDown);
+            await app.until(`!document.documentElement.hasAttribute('data-u-kb')`, 5_000);
+            await sleep(350);
+            assert.deepEqual(await app.run(NOTE_CARD), { toned: true, drawn: 44, hit: 44 }, `${what}: a card again, the keys gone`);
+          }
+          await app.run(`(${LINE_GONE}, true)`);
+        }
+      }
     } finally {
       await app.close();
     }

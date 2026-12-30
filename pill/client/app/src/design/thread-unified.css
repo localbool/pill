@@ -228,7 +228,9 @@
 .th:where(.bd .app.r27>.th[data-pw~="le460"]) .lsw-stop{min-height:44px;min-width:44px;margin:0}
 
 /* ================= .tray: the background group ================= */
-.th>.th-foot{flex:none;min-width:0}
+/* On the thread's ground, as the composer under it is (app.css): sliding with it as the keys come and go, over the
+   thread's words, the line is never read through them. */
+.th>.th-foot{flex:none;min-width:0;background:var(--ground)}
 .th>.th-foot:empty{display:none}
 .tray{display:grid;max-width:none;margin:0;border-top:1px solid var(--line,var(--control-g))}
 /* The line and, on a thread with no composer while a turn waits, its Stop: siblings, never one button in another. */

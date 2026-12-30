@@ -186,6 +186,15 @@ const FOOT = [
   ".rvw .rvx > .rvl",
   ".rvw .rvx > .rvft",
 ].join(", ");
+/**
+ * The background group's line over the composer, which gives up its room while a cite is written over a comment that
+ * records (dictation.css `data-cite-fold`): the keys going down lay it out again, and it comes back on the composer.
+ */
+const FOOT_LINE = ".app.r27 > .th > .th-foot";
+const unseenLine = (el: Element) => el.matches(FOOT_LINE) && !(el.getBoundingClientRect().height > 0);
+/** The Desk, which mostly has no height of its own: what it draws is laid over the thread's foot, the fade the words pass
+ *  under (thread-reading.css) and the way back to the latest (thread-unified.css `.desk-band.over`). */
+const DESK = ".app.r27 > .th > .desk";
 /** Matched by FOOT but never slid: parts of the transcript, and a foot that is laid out in its pane, not pinned. */
 const NOT_FOOT = ".msgs *, .fx-r.phone > .u-phone-foot";
 /**
@@ -731,11 +740,12 @@ function write(h: Heights | null, field: Element | null): void {
   // 5. The field in sight, against the layout as it comes to rest.
   if (h && field) seen(field, h, slide ? ms : 0);
   // 6. Each foot slid from where it stood. The transcript slides with the composer as the keys come up, its end on the
-  // composer all the way (going down, the composer uncovers it as it goes).
-  for (const { el, at, top: from, inset, held } of feet) {
-    const dy = inset === undefined ? from - at.getBoundingClientRect().top : (held ?? 0) + insetOf(el) - inset;
-    if (Math.abs(dy) >= 2) slideFrom(el, dy, ms);
-  }
+  // composer all the way (going down, the composer uncovers it as it goes). All measured before any slides: a line is
+  // measured at the composer, which reads where it slid from once its own slide is on.
+  const slides = feet
+    .filter(({ el }) => !unseenLine(el))
+    .map(({ el, at, top: from, inset, held }) => ({ el, dy: inset === undefined ? from - at.getBoundingClientRect().top : (held ?? 0) + insetOf(el) - inset }));
+  for (const { el, dy } of slides) if (Math.abs(dy) >= 2) slideFrom(el, dy, ms);
   if (msgs && msgsFrom !== null && !h?.top) {
     const dy = msgsFrom - msgs.getBoundingClientRect().bottom;
     if (dy >= 2) {
@@ -891,7 +901,10 @@ function foot(native: boolean): Foot[] {
   };
   for (const el of document.querySelectorAll<HTMLElement>(FOOT)) {
     if (el.matches(NOT_FOOT) || el.closest("[data-settled]") || moving(el)) continue;
-    add(el, el);
+    // Measured at the composer it stands on, or will, whose move is its own: the Desk's fade, left where it comes to rest,
+    // would cut across the composer on its way there.
+    const on = el.matches(DESK) || unseenLine(el) ? el.parentElement?.querySelector<HTMLElement>(":scope > .cmp") : null;
+    add(el, on ?? el);
   }
   for (const sheet of document.querySelectorAll<HTMLElement>(PICKER)) {
     const host = sheet.parentElement;

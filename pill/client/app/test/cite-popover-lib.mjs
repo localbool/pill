@@ -17,6 +17,15 @@ export const SHORT_DEVICES = [
   { name: "phone-side", width: 844, height: 390, touch: true, mobile: true, keys: 200 },
   { name: "tablet-landscape-bar", width: 1194, height: 834, touch: true, mobile: false, keys: 470, bar: 24 },
 ];
+/** Windows between those and a whole one, by what the keys leave seen (`seen`), where a file's comment that records may have
+ *  less room than it needs with the message box still under it; and a desktop's own short ones, with no keys. */
+export const MID_DEVICES = [
+  { name: "phone-side", width: 844, height: 390, touch: true, mobile: true, seen: [260, 300] },
+  { name: "phone", width: 390, height: 844, touch: true, mobile: true, seen: [260, 300, 340, 407] },
+  { name: "tablet-landscape", width: 1194, height: 834, touch: true, mobile: false, seen: [300, 330, 364, 400] },
+  { name: "tablet-portrait", width: 834, height: 1194, touch: true, mobile: false, seen: [300, 330, 400] },
+  { name: "desktop", width: 1440, height: 900, touch: false, mobile: false, seen: [360, 320] },
+];
 /** Three lines typed, the second long enough to wrap in every box. */
 export const THREE_LINES = "Is this still true?\nThe gateway restarts on its own after an update now, so the second step may no longer be needed.\nSay where it is written down.";
 

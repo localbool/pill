@@ -764,6 +764,79 @@ test("#22178: the Desk and the background group over the composer slide with it,
   }
 });
 
+for (const height of [0, 44])
+  test(`the Desk slides with the composer both ways, ${height ? "a row of its own" : "flat, its fade and Jump to latest laid over the thread's foot"}, the background line under it given up over the keys or not`, async () => {
+    for (const gives of [false, true]) {
+      // The composer (80px), the background line on it (45px), given up over the keys (dictation.css `data-cite-fold`) or
+      // not, and the Desk on what is there.
+      const p = await page({ foot: [1, { height: 45, above: 80 }, { height, above: 125 }] });
+      const [cmp, line, desk] = p.feet;
+      const gone = () => gives && p.root.hasAttribute("data-u-kb");
+      const [lineBox, deskBox] = [line.box, desk.box];
+      line.box = () => (gone() ? { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 } : lineBox());
+      desk.box = () => { const b = deskBox(), dy = gone() ? 45 : 0; return { ...b, top: b.top + dy, bottom: b.bottom + dy }; };
+      line.matches = (sel) => sel === ".app.r27 > .th > .th-foot";
+      desk.matches = (sel) => sel === ".app.r27 > .th > .desk";
+      let composer = cmp;
+      line.parentElement = desk.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? composer : null) };
+      const stack = [cmp, line, desk];
+      const keys = async (up) => {
+        if (up) p.focus(p.field());
+        else p.blur();
+        p.vv.height = up ? 508 : 844;
+        p.resize();
+        p.frame();
+        const slid = desk.getAnimations().map((a) => a.frames[0].translate);
+        const off = [0, 0.3, 0.7, 1].map((progress) => {
+          for (const el of stack) for (const a of el.getAnimations()) a.progress = progress;
+          return desk.getBoundingClientRect().bottom - (gone() ? cmp : line).getBoundingClientRect().top;
+        });
+        for (const el of stack) for (const a of el.getAnimations()) a.playState = "finished";
+        await sleep(60);
+        return { slid, off };
+      };
+      const what = gives ? "the line given up" : "the line there";
+      assert.deepEqual(await keys(true), { slid: ["0 336px"], off: [0, 0, 0, 0] }, `${what}: up on what it stands on all the way`);
+      assert.deepEqual(await keys(false), { slid: ["0 -336px"], off: [0, 0, 0, 0] }, `${what}: down on it all the way, its fade never across the composer`);
+      // A thread with no composer has nothing for a flat Desk to stand on: nothing slides for it.
+      composer = null;
+      if (!height) assert.deepEqual((await keys(true)).slid, [], `${what}: no composer, no slide`);
+    }
+  });
+
+test("a background line that had no room over the keys comes back on the composer as they go, never where it will be", async () => {
+  // The composer (80px) and the line on it (45px), which gives up its room while a cite is written over a comment that
+  // records (dictation.css `data-cite-fold`): undrawn with the keys up, laid out again by the write that takes them off.
+  const p = await page({ foot: [1, { height: 45, above: 80 }] });
+  const [cmp, line] = p.feet;
+  let there = true;
+  const box = line.box;
+  line.box = () => (there && !p.root.hasAttribute("data-u-kb") ? box() : { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0 });
+  line.matches = (sel) => sel === ".app.r27 > .th > .th-foot";
+  line.parentElement = { querySelector: (sel) => (sel === ":scope > .cmp" ? cmp : null) };
+  const keys = async (up) => {
+    if (up) p.focus(p.field());
+    else p.blur();
+    p.vv.height = up ? 508 : 844;
+    p.resize();
+    p.frame();
+    const ran = [cmp, line].map((el) => el.getAnimations().map((a) => a.frames[0].translate));
+    const gaps = [0, 0.3, 0.7, 1].map((progress) => {
+      for (const el of [cmp, line]) for (const a of el.getAnimations()) a.progress = progress;
+      return line.getBoundingClientRect().bottom - cmp.getBoundingClientRect().top;
+    });
+    for (const el of [cmp, line]) for (const a of el.getAnimations()) a.playState = "finished";
+    await sleep(60);
+    return { ran, gaps };
+  };
+  assert.deepEqual((await keys(true)).ran, [["0 336px"], []], "the line is not drawn over the keys: nothing of it to slide");
+  assert.deepEqual(await keys(false), { ran: [["0 -336px"], ["0 -336px"]], gaps: [0, 0, 0, 0] }, "down with the composer, on it all the way");
+  // Nothing in the background by then: nothing slides for it.
+  await keys(true);
+  there = false;
+  assert.deepEqual((await keys(false)).ran, [["0 -336px"], []], "no line, no slide");
+});
+
 test("#22178 addendum: what stands on the keys across the app is a foot, and the composer's field is at its foot", async () => {
   const p = await page({ foot: [1], countSeen: true });
   // A field in the thread's composer: never scrolled for, it stands at the shell's foot already. (A deliverable's Steer
