@@ -1187,10 +1187,36 @@ fn output_locked(command: &mut Command) -> std::io::Result<std::process::Output>
 }
 
 /// `npm` ([`Runtime::npm_command`]) with an isolated cache, no telemetry,
-/// notices or audit.
+/// notices or audit, and no release-age cutoff.
+///
+/// The person's own npm settings stay in force (their registry, proxy, CA and
+/// sign-in may be the only way to the package), except `min-release-age` and
+/// `before`: what is installed is an exact version, most checked against a
+/// pinned digest, and npm answers `ETARGET` for one newer than the cutoff.
+/// Both are overridden in the environment, which npm reads over every
+/// `.npmrc` (project, user and global), hands to any npm an install script
+/// starts, and in which an older npm ignores a name it does not know. npm
+/// skips an empty value, so they are `0` and `null`.
 fn npm_command(runtime: &Runtime, cache: &Path) -> Command {
-    let mut command = runtime.npm_command();
+    npm_command_from(runtime.npm_command(), cache, std::env::vars_os().map(|(name, _)| name))
+}
+
+/// Whether npm reads the environment variable `name` as its `min-release-age`
+/// or `before`: in any case, `-` and `_` alike.
+fn is_npm_release_cutoff(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| matches!(name.to_ascii_lowercase().replace('-', "_").as_str(), "npm_config_min_release_age" | "npm_config_before"))
+}
+
+/// [`npm_command`] on `command`, which inherits the variables named
+/// `inherited`. Another spelling of a cutoff would reach npm beside the one
+/// set here and could win over it, so each is removed first.
+fn npm_command_from(mut command: Command, cache: &Path, inherited: impl IntoIterator<Item = std::ffi::OsString>) -> Command {
+    for name in inherited.into_iter().filter(|name| is_npm_release_cutoff(name)) {
+        command.env_remove(name);
+    }
     command
+        .env("npm_config_min_release_age", "0")
+        .env("npm_config_before", "null")
         .env("npm_config_cache", cache)
         .env("npm_config_update_notifier", "false")
         .env("npm_config_fund", "false")
@@ -2144,6 +2170,73 @@ mod tests {
             assert_eq!(std::fs::read(&to).unwrap(), fits, "exactly the cap is let through");
             std::fs::remove_file(&to).unwrap();
         }
+    }
+
+    /// The spellings of npm's release cutoffs a person's shell may export.
+    const CUTOFFS: [(&str, &str); 6] = [
+        ("NPM_CONFIG_MIN_RELEASE_AGE", "7"),
+        ("NPM_CONFIG_MIN-RELEASE-AGE", "7"),
+        ("Npm_Config_Min_Release-Age", "7"),
+        ("npm_config_min-release-age", "7"),
+        ("NPM_CONFIG_BEFORE", "2025-01-01"),
+        ("npm_config_Before", "2025-01-01"),
+    ];
+
+    #[test]
+    fn npm_runs_without_the_persons_release_cutoffs() {
+        let kept = ["NPM_CONFIG_REGISTRY", "npm_config_https_proxy", "NPM_CONFIG_USERCONFIG", "npm_config_min_release_age_exclude", "MIN_RELEASE_AGE", "BEFORE"];
+        let inherited = CUTOFFS.iter().map(|(name, _)| *name).chain(kept).chain(["npm_config_min_release_age", "npm_config_before"]);
+        let command = npm_command_from(Command::new("npm"), Path::new("cache"), inherited.map(Into::into));
+        let envs: BTreeMap<_, _> = command.get_envs().map(|(name, value)| (name.to_str().unwrap(), value.map(|value| value.to_str().unwrap()))).collect();
+        assert_eq!(envs.get("npm_config_min_release_age"), Some(&Some("0")));
+        assert_eq!(envs.get("npm_config_before"), Some(&Some("null")));
+        // Windows has one variable for all the cases of a name.
+        #[cfg(not(windows))]
+        for (name, _) in CUTOFFS {
+            assert_eq!(envs.get(name), Some(&None), "{name} is removed");
+        }
+        for name in kept {
+            assert!(!envs.contains_key(name), "{name} is the person's");
+        }
+        let real = npm_command(&Runtime { node: None, npm: "npm".into(), managed: false }, Path::new("cache"));
+        for (name, value) in [("npm_config_min_release_age", "0"), ("npm_config_before", "null")] {
+            assert!(real.get_envs().any(|set| set == (name.as_ref(), Some(value.as_ref()))), "{name}");
+        }
+    }
+
+    /// What npm itself makes of it, with the cutoffs in the person's and the
+    /// project's `.npmrc` and in the environment. Skipped without an npm.
+    #[cfg(unix)]
+    #[test]
+    fn npm_reads_no_release_cutoff_and_keeps_the_persons_registry() {
+        let Some(npm) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| dir.is_absolute()).map(|dir| dir.join("npm")).find(|npm| crate::setup::runnable(npm)) else {
+            eprintln!("skipped: no npm on PATH");
+            return;
+        };
+        let runtime = Runtime { node: None, npm, managed: false };
+        if !runtime.npm_starts() {
+            eprintln!("skipped: {} does not start", runtime.npm.display());
+            return;
+        }
+        let dir = scratch_dir();
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("package.json"), "{\"private\":true}\n").unwrap();
+        std::fs::write(project.join(".npmrc"), "min-release-age=7\nbefore=2025-01-01\n").unwrap();
+        std::fs::write(dir.join(".npmrc"), "min-release-age=7\nbefore=2025-01-01\nregistry=https://custom.example/\n").unwrap();
+        let mut person = runtime.npm_command();
+        // Not the settings of an npm that runs these tests.
+        for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().to_ascii_lowercase().starts_with("npm_config_")) {
+            person.env_remove(name);
+        }
+        person.env("HOME", &*dir).envs(CUTOFFS);
+        let mut command = npm_command_from(person, &dir.join("cache"), CUTOFFS.iter().map(|(name, _)| name.into()));
+        command.current_dir(&project).args(["config", "get", "min-release-age", "before", "registry"]);
+        let output = output_locked(&mut command).unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), ["min-release-age=0", "before=null", "registry=https://custom.example/"]);
+        assert_eq!(stderr, "");
     }
 
     #[test]
