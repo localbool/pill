@@ -25,7 +25,12 @@
 //! its role's `prompt_cache_ttl`; else as Claude Code defaults it, an hour
 //! on a subscription account and five minutes on an API key, pill-router
 //! or the gateway ([`effective_cache_ttl`]). Every other harness: five
-//! minutes.
+//! minutes. All as its last turn was handed ([`CacheRun`]), which is what
+//! its cache is of: a setting changed while it is idle is its next turn's,
+//! and one whose compaction would run in another harness, on another model
+//! or signed in some other way is not compacted at all, as that cache cannot
+//! be read from there. After a restart of the hub, until its next
+//! turn, what the last one ran with is not known: as things are set then.
 //!
 //! Timed exactly, never polled: each clean end of a turn schedules one
 //! look at the moment its window opens ([`Msg::PreExpiryCompactDue`]); the
@@ -71,7 +76,7 @@ impl ObservedTtls {
     /// The lifetime these say a cache last used at `last_active` has: an
     /// hour's write over any five-minute one beside it, as a subagent writes
     /// five minutes beside a session of an hour. Only writes from `since` on
-    /// count (its session's start, or a change of what it runs with), and
+    /// count (its session's start, or its first turn with what it runs with), and
     /// none `long_ms` or more before it was last used: a thread that writes
     /// for an hour does at every turn, so its usage is told no more (a run
     /// through the gateway tells none). None where neither counts.
@@ -84,24 +89,53 @@ impl ObservedTtls {
     }
 }
 
-/// From when a write seen of a thread's cache says what it runs with: the
-/// last change of its own lifetime, of its role's, and of how harnesses are
-/// signed in. A write from before one of them is of the cache it had then,
-/// however late its usage is told (a node reads it every half minute).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ObservedSince {
-    pub threads: HashMap<ThreadId, Millis>,
-    pub roles: HashMap<pill_proto::RoleId, Millis>,
-    pub routing: Millis,
+/// What a thread's last turn was handed with, as far as its prompt cache
+/// goes: the cache it left is of that, whatever its settings say since. A
+/// change of its own lifetime, of its role's or of how its harness is signed
+/// in is its next turn's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CacheRun {
+    /// Handed then, or as far back as its turns were handed with the same
+    /// ([`CacheRun::going_on`]): a write from before is of another cache,
+    /// however late its usage is told (a node reads it every half minute).
+    pub since: Millis,
+    pub harness: String,
+    pub model: Option<String>,
+    /// Its own lifetime or its role's, as that turn was told it.
+    pub set: Option<pill_proto::PromptCacheTtl>,
+    /// How its harness was signed in for that turn.
+    pub sign_in: pill_proto::api::EffectiveAuth,
 }
 
-impl ObservedSince {
-    /// For `row`: the latest of those, and of its session's start.
-    pub(crate) fn of(&self, row: &Thread) -> Millis {
-        let thread = self.threads.get(&row.id).copied().unwrap_or(0);
-        let role = row.role.as_ref().and_then(|role| self.roles.get(role)).copied().unwrap_or(0);
-        self.routing.max(thread).max(role).max(row.rotation.session_started_at.unwrap_or(0))
+impl CacheRun {
+    /// This hand-off after `was`, the one before it: with the same lifetime
+    /// and sign-in in the same harness, what was seen written since that one
+    /// still counts.
+    pub(crate) fn going_on(mut self, was: Option<&CacheRun>) -> CacheRun {
+        if let Some(was) = was.filter(|was| same_harness(&was.harness, &self.harness) && (was.set, &was.sign_in) == (self.set, &self.sign_in)) {
+            self.since = was.since;
+        }
+        self
     }
+
+    /// Whether a compaction run now in `harness`, on `model` from `source`,
+    /// reads the cache it left: in the same harness, on the same model and
+    /// signed in as it was. Else it would re-read the whole context cold,
+    /// which is what it is run to avoid.
+    pub(crate) fn read_by(&self, harness: &str, model: Option<&str>, source: Option<&str>, workspace: Option<&Workspace>, accounts: &[pill_proto::Account]) -> bool {
+        if !same_harness(&self.harness, harness) || self.model.as_deref() != model {
+            return false;
+        }
+        let routing = workspace.map(|workspace| workspace.routing.clone()).unwrap_or_default();
+        let pill_router = workspace.and_then(|workspace| workspace.pill_router.as_ref());
+        let routing = pill_proto::api::routing_for_turn(harness, model, source, &routing, accounts, pill_router);
+        pill_proto::api::harness_auth(harness, &routing, accounts) == self.sign_in
+    }
+}
+
+/// Whether `a` and `b` name one harness, however each is written.
+fn same_harness(a: &str, b: &str) -> bool {
+    pill_proto::api::harness_id(a) == pill_proto::api::harness_id(b)
 }
 
 /// The prompt cache lifetimes each thread's Claude Code requests in a batch
@@ -167,14 +201,18 @@ pub(crate) struct PreExpiryCheck {
     pub compact: pill_proto::Compact,
     /// It waits on background work.
     pub waiting: bool,
+    /// It would be compacted in the harness, on the model and signed in as
+    /// its last turn was ([`CacheRun::read_by`]).
+    pub cache_readable: bool,
 }
 
 /// Whether a thread is compacted now, ahead of its cache's expiry: the
 /// workspace asks, it is idle and not settled (warm or asleep, nothing
 /// queued, nothing handed or holding work), it ran a turn not compacted
 /// after yet, it is inside its warm window (idle at the trigger or past,
-/// strictly before expiry), its context is worth it, its role compacts
-/// `auto`, and `waiting` admits only one waiting on background work.
+/// strictly before expiry), its cache can still be read, its context is
+/// worth it, its role compacts `auto`, and `waiting` admits only one waiting
+/// on background work.
 pub(crate) fn pre_expiry_compact_due(check: &PreExpiryCheck) -> bool {
     use pill_proto::IdleCompactMode as Mode;
     let admitted = match check.mode {
@@ -191,6 +229,7 @@ pub(crate) fn pre_expiry_compact_due(check: &PreExpiryCheck) -> bool {
         && check.compacted_after != Some(last)
         && check.idle_ms >= check.trigger_ms
         && check.idle_ms < check.ttl_ms
+        && check.cache_readable
         && check.used.is_some_and(|used| used >= check.min_tokens)
         && check.compact == pill_proto::Compact::Auto
 }
@@ -222,10 +261,13 @@ pub(crate) fn wiki_warm_compact(row: &Thread, schedule: &pill_proto::wiki::WikiR
 impl Runner {
     /// How long `row`'s prompt cache lives in `harness`
     /// ([`effective_cache_ttl`]): its own or its role's lifetime `set`,
-    /// `on_account` its harness's own subscription sign-in. An hour is the
-    /// hub's long lifetime, five minutes its cold boundary.
+    /// `on_account` its harness's own subscription sign-in, both as its last
+    /// turn had them. An hour is the hub's long lifetime, five minutes its
+    /// cold boundary.
     pub(super) fn cache_ttl_ms(&self, row: &Thread, harness: &str, set: Option<pill_proto::PromptCacheTtl>, on_account: bool) -> Millis {
-        let seen = self.observed_cache_ttl.get(&row.id).and_then(|seen| seen.now(self.observed_since.of(row), last_active(row).unwrap_or(0), self.config.long_cache_ttl_ms));
+        let ran_since = self.cache_ran.get(&row.id).map_or(0, |ran| ran.since);
+        let since = ran_since.max(row.rotation.session_started_at.unwrap_or(0));
+        let seen = self.observed_cache_ttl.get(&row.id).and_then(|seen| seen.now(since, last_active(row).unwrap_or(0), self.config.long_cache_ttl_ms));
         match effective_cache_ttl(harness, seen, set, on_account) {
             pill_proto::PromptCacheTtl::Long1h => self.config.long_cache_ttl_ms,
             pill_proto::PromptCacheTtl::Short5m => self.config.cold_boundary_ms,
@@ -242,34 +284,11 @@ impl Runner {
         self.observed_cache_ttl.entry(thread).or_default().note(ttl, at);
     }
 
-    /// An event that changes the cache lifetime threads run with: a thread's
-    /// own (`thread.prompt_cache_ttl_set`), its role's (`role.updated` saying
-    /// `prompt_cache_ttl`), or how harnesses are signed in
-    /// (`workspace.routing_set`: an API key or the gateway tells the hub of no
-    /// write). What was seen written before it counts no more
-    /// ([`ObservedSince`]), and the idle threads it touches are looked at
-    /// again, as each was to be looked at for the lifetime it had.
-    pub(super) async fn cache_ttl_event(&mut self, event: &Event) {
-        match (event.kind, event.row.kind) {
-            (EventKind::ThreadPromptCacheTtlSet, RowKind::Thread) => {
-                let Ok(thread) = ThreadId::parse(&event.row.id) else { return };
-                self.observed_cache_ttl.remove(&thread);
-                self.observed_since.threads.insert(thread.clone(), event.at);
-                self.pre_expiry_due.remove(&thread);
-                self.pre_expiry_after_turn(&thread).await;
-            }
-            (EventKind::RoleUpdated, RowKind::Role) if event.detail.get("prompt_cache_ttl").is_some() => {
-                let Ok(role) = pill_proto::RoleId::parse(&event.row.id) else { return };
-                self.observed_since.roles.insert(role, event.at);
-                self.pre_expiry_look_again();
-            }
-            (EventKind::WorkspaceRoutingSet, _) => {
-                self.observed_cache_ttl.clear();
-                self.observed_since.routing = event.at;
-                self.pre_expiry_look_again();
-            }
-            _ => {}
-        }
+    /// A turn of `thread` is handed with `run`: the prompt cache it leaves is
+    /// of that ([`CacheRun`]).
+    pub(super) fn note_cache_run(&mut self, thread: &ThreadId, run: CacheRun) {
+        let run = run.going_on(self.cache_ran.get(thread));
+        self.cache_ran.insert(thread.clone(), run);
     }
 
     /// Every idle thread looked at again as things are now, where the
@@ -393,7 +412,7 @@ impl Runner {
         if self.idle_compact.mode == pill_proto::IdleCompactMode::Off {
             return;
         }
-        let (id, default_harness) = (thread.clone(), self.config.harness.clone());
+        let (id, default_harness, ran) = (thread.clone(), self.config.harness.clone(), self.cache_ran.get(thread).cloned());
         let read = self
             .record
             .read_fast(move |store| {
@@ -403,16 +422,33 @@ impl Runner {
                     None => None,
                 };
                 let waiting = store.waiting_on_background_work(&row.id)?.unwrap_or(false);
-                let harness = row.harness.clone().or_else(|| role.as_ref().and_then(|role| role.harness.clone())).or(default_harness).unwrap_or_default();
+                // What the compaction would run on: as its frame is made
+                // ([`ready`], [`Runner::send_standalone_compaction`]).
+                let harness = row.harness.clone().or(default_harness).unwrap_or_default();
+                let source = pinned_source(&row, role.as_ref(), row.model.as_deref());
                 // Signed in on its harness's own account (Claude Code's
-                // subscription: an hour by default), or not.
-                let routing = store.find::<Workspace>(WORKSPACE_KEY)?.map(|workspace| workspace.routing).unwrap_or_default();
+                // subscription: an hour by default), or not; and told a
+                // lifetime, or none: as its last turn was, where the hub
+                // handed it since it started.
+                let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
                 let accounts = store.all::<pill_proto::Account>()?;
-                let on_account = matches!(pill_proto::api::harness_auth(&harness, &routing, &accounts), pill_proto::api::EffectiveAuth::Account { .. });
-                Ok(Some((row, ContextPolicy::of(role.as_ref()), waiting, harness, on_account)))
+                let policy = ContextPolicy::of(role.as_ref());
+                let (harness, set, sign_in, cache_readable) = match ran {
+                    Some(ran) => {
+                        let readable = ran.read_by(&harness, row.model.as_deref(), source.as_deref(), workspace.as_ref(), &accounts);
+                        (ran.harness, ran.set, ran.sign_in, readable)
+                    }
+                    None => {
+                        let routing = workspace.map(|workspace| workspace.routing).unwrap_or_default();
+                        let sign_in = pill_proto::api::harness_auth(&harness, &routing, &accounts);
+                        (harness, policy.cache_ttl_for(&row), sign_in, true)
+                    }
+                };
+                let on_account = matches!(sign_in, pill_proto::api::EffectiveAuth::Account { .. });
+                Ok(Some((row, policy, waiting, harness, set, on_account, cache_readable)))
             })
             .await;
-        let (row, policy, waiting, harness, on_account) = match read {
+        let (row, policy, waiting, harness, set, on_account, cache_readable) = match read {
             Ok(Some(read)) => read,
             Ok(None) => return,
             Err(err) => {
@@ -425,7 +461,7 @@ impl Runner {
         if last != after_turn_at {
             return;
         }
-        let ttl_ms = self.cache_ttl_ms(&row, &harness, policy.cache_ttl_for(&row), on_account);
+        let ttl_ms = self.cache_ttl_ms(&row, &harness, set, on_account);
         let trigger_ms = pre_expiry_trigger_ms(ttl_ms, self.pre_expiry_lead_ms());
         let since = last_active(&row).unwrap_or(last);
         let idle_ms = self.clock.now().saturating_sub(since);
@@ -450,6 +486,7 @@ impl Runner {
             min_tokens: self.idle_compact.min_tokens(),
             compact: policy.compact,
             waiting,
+            cache_readable,
         };
         if !pre_expiry_compact_due(&check) {
             return;
@@ -565,6 +602,7 @@ mod tests {
             min_tokens: 30_000,
             compact: Compact::Auto,
             waiting: false,
+            cache_readable: true,
         }
     }
 
@@ -666,11 +704,11 @@ mod tests {
         assert_eq!(ObservedTtls::default().now(0, 0, HOUR), None);
     }
 
-    /// Only writes since its session began, and since its own lifetime, its
-    /// role's or the routing changed, count: an older hour never hides the
-    /// new session's five minutes, nor does its usage told late.
+    /// Only writes since its session began, and since its first turn with
+    /// the lifetime and sign-in it runs with, count: an older hour never hides
+    /// the new session's five minutes, nor does its usage told late.
     #[test]
-    fn a_new_session_or_a_change_of_lifetime_lets_older_writes_go() {
+    fn a_new_session_or_a_turn_with_another_lifetime_lets_older_writes_go() {
         use pill_proto::PromptCacheTtl::{Long1h, Short5m};
         let turned = seen(&[(Long1h, 1_000), (Short5m, 2_500)]);
         assert_eq!(turned.now(0, 3_000, HOUR), Some(Long1h), "one session: an hour");
@@ -678,6 +716,77 @@ mod tests {
         assert_eq!(seen(&[(Short5m, 2_500), (Long1h, 1_000)]).now(2_000, 3_000, HOUR), Some(Short5m), "the old hour told last");
         assert_eq!(seen(&[(Long1h, 1_000)]).now(2_000, 3_000, HOUR), None, "nothing since: its setting says");
         assert_eq!(seen(&[(Long1h, 2_000)]).now(2_000, 3_000, HOUR), Some(Long1h), "at the change itself: counts");
+    }
+
+    /// Turns handed with the same lifetime and sign-in go on from the first of
+    /// them, another model or not; one handed with any other counts from
+    /// itself, and so does going back.
+    #[test]
+    fn a_turn_handed_with_another_lifetime_or_sign_in_starts_its_cache_anew() {
+        use pill_proto::api::EffectiveAuth;
+        use pill_proto::PromptCacheTtl::{Long1h, Short5m};
+        let account = || EffectiveAuth::Account { account: Some("Claude".into()) };
+        let first = CacheRun { since: 100, harness: "claude-code".into(), model: Some("a".into()), set: Some(Long1h), sign_in: account() };
+        assert_eq!(first.clone().going_on(None).since, 100, "the first known");
+        let later = CacheRun { since: 200, ..first.clone() };
+        assert_eq!(later.clone().going_on(Some(&first)).since, 100, "the same");
+        assert_eq!(CacheRun { model: Some("b".into()), ..later.clone() }.going_on(Some(&first)).since, 100, "another model");
+        assert_eq!(CacheRun { harness: "Claude Code".into(), ..later.clone() }.going_on(Some(&first)).since, 100, "the same harness, written another way");
+        for other in [
+            CacheRun { set: Some(Short5m), ..later.clone() },
+            CacheRun { set: None, ..later.clone() },
+            CacheRun { harness: "codex".into(), ..later.clone() },
+            CacheRun { sign_in: EffectiveAuth::PillRouter, ..later.clone() },
+            CacheRun { sign_in: EffectiveAuth::Account { account: Some("Other".into()) }, ..later.clone() },
+        ] {
+            let turned = other.going_on(Some(&first));
+            assert_eq!(turned.since, 200, "{turned:?}");
+            assert_eq!(CacheRun { since: 300, ..first.clone() }.going_on(Some(&turned)).since, 300, "back again: {turned:?}");
+        }
+    }
+
+    /// A cache left under one sign-in is read under that one alone.
+    #[test]
+    fn a_cache_is_readable_only_while_its_harness_is_signed_in_as_it_was() {
+        use pill_proto::api::EffectiveAuth;
+        let run = |sign_in| CacheRun { since: 1, harness: "claude-code".into(), model: None, set: None, sign_in };
+        let read = |run: CacheRun| run.read_by("claude-code", None, None, None, &[]);
+        assert!(read(run(EffectiveAuth::NotSetUp)), "nothing set up, then and now");
+        for was in [EffectiveAuth::PillRouter, EffectiveAuth::Account { account: Some("Claude".into()) }, EffectiveAuth::Api { provider: Some("Plain".into()) }] {
+            assert!(!read(run(was.clone())), "{was:?}");
+        }
+        assert!(!pre_expiry_compact_due(&PreExpiryCheck { cache_readable: false, ..check(Mode::Idle) }), "never compacted cold");
+    }
+
+    /// Nor by a compaction in another harness or on another model, signed in
+    /// alike as those may be; the same harness written another way is the
+    /// same.
+    #[test]
+    fn a_cache_is_readable_only_in_its_own_harness_and_on_its_own_model() {
+        let sign_in = pill_proto::api::EffectiveAuth::NotSetUp;
+        let ran = CacheRun { since: 1, harness: "claude-code".into(), model: Some("a".into()), set: None, sign_in };
+        let read = |harness: &str, model: Option<&str>| ran.read_by(harness, model, None, None, &[]);
+        assert!(read("claude-code", Some("a")) && read("Claude Code", Some("a")), "as it ran");
+        assert!(!read("codex", Some("a")), "another harness");
+        assert!(!read("claude-code", Some("b")) && !read("claude-code", None), "another model");
+    }
+
+    /// Nor from another of a multi-source harness's sources: the source a
+    /// compaction would run from now counts, not the one it ran from.
+    #[test]
+    fn a_cache_is_readable_only_from_the_source_its_turn_ran_from() {
+        let account = serde_json::json!({
+            "name": "Plain", "provider": "api-custom", "kind": "key", "format": "chat", "address": "https://models.example/v1", "state": "ok", "rev": 1, "created_rev": 1,
+            "api": { "preset": "custom", "label": "Plain", "wire": "openai_compatible" },
+        });
+        let accounts = [serde_json::from_value::<pill_proto::Account>(account).unwrap()];
+        let mut workspace: Workspace = serde_json::from_value(serde_json::json!({ "name": "W", "rev": 1, "created_rev": 1 })).unwrap();
+        let sources = pill_proto::api::MultiHarnessSources { account: true, pill_router: false, providers: vec!["Plain".into()] };
+        workspace.routing.harness_sources.insert("opencode".into(), sources);
+        let ran = CacheRun { since: 1, harness: "opencode".into(), model: None, set: None, sign_in: pill_proto::api::EffectiveAuth::Api { provider: Some("Plain".into()) } };
+        let read = |source: &str| ran.read_by("opencode", None, Some(source), Some(&workspace), &accounts);
+        assert!(read("api:Plain"), "the source it ran from");
+        assert!(!read("account"), "moved to its own account since");
     }
 
     #[test]

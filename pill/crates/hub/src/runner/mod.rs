@@ -895,6 +895,11 @@ pub(crate) struct Runner {
     pub openings: HashMap<String, (String, u64)>,
     /// The nodes that are away, and since when.
     pub away: HashMap<NodeId, Millis>,
+    /// Of a node in `away` whose threads could not all be read as its wait
+    /// ended ([`Runner::on_away`]), until it is looked at again: the threads
+    /// whose turn waited behind a compaction lost there. Dispatched already,
+    /// and never that node's to end.
+    pub away_behind: HashMap<NodeId, std::collections::BTreeSet<ThreadId>>,
     /// The nodes that speak computer use, as of the last `NodeUp` taken:
     /// what [`Runner::cua_pending`] kept is given to them from then on.
     pub computer_use: std::collections::HashSet<NodeId>,
@@ -966,8 +971,9 @@ pub(crate) struct Runner {
     /// What each thread's requests were last seen writing its prompt cache
     /// for ([`Msg::CacheTtlObserved`]): kept in memory only.
     pub observed_cache_ttl: HashMap<ThreadId, idle_compaction::ObservedTtls>,
-    /// From when what is seen counts, by what changed since.
-    pub observed_since: idle_compaction::ObservedSince,
+    /// What each thread's last turn was handed with, as far as its prompt
+    /// cache goes: kept in memory only.
+    pub cache_ran: HashMap<ThreadId, idle_compaction::CacheRun>,
     /// The member's `thread.compact` a standalone compaction carried
     /// ([`Compacting::carried_ask`]), by its message, while its node is away:
     /// held again with it ([`Runner::adopt_compaction`]).
@@ -1859,6 +1865,10 @@ impl Runner {
         self.reconcile_on_heap(None).await;
         step.switch("startup:asks_at_start");
         Box::pin(self.asks_at_start()).await;
+        // A machine that ran a compaction of the hub's own and is not back is
+        // given its away wait from here, as if it had just gone.
+        step.switch("startup:compactions_away");
+        self.compactions_away_at_start();
         step.switch("startup:seed_holds_work");
         Box::pin(self.seed_holds_work()).await;
         step.switch("startup:seed_idle_compact");
@@ -1991,6 +2001,7 @@ impl Runner {
                     self.source_marks.retain(|(on, _), _| on != &node);
                     self.draining_node_up(&node, speaks.draining_slots);
                     self.away.remove(&node);
+                    self.away_behind.remove(&node);
                     // Back: it closes no longer. What it says is live, on
                     // this connection, before anything of its threads is
                     // looked at (Track C): a carry-on handed before it went
@@ -2524,7 +2535,7 @@ impl Runner {
                     let views_link = view.link.as_ref().is_none_or(|on| on == &link);
                     // A compaction of the hub's own open there is gone with
                     // it, and is no failed turn of the thread's.
-                    if views_link && view.turn_open && Box::pin(self.compaction_lost(&link, &thread, &view)).await != LostCompaction::Not {
+                    if views_link && view.turn_open && Box::pin(self.compaction_lost_or_unread(&link, &thread, &view)).await != LostCompaction::Not {
                         view = self.transcripts.view(&thread).unwrap_or_default();
                     }
                     let row = self.thread(&thread).await;
@@ -2697,8 +2708,14 @@ impl Runner {
     }
 
     async fn thread(&self, thread: &ThreadId) -> Option<Thread> {
+        self.read_thread(thread).await.ok().flatten()
+    }
+
+    /// `thread`'s row, a record that does not answer told apart from a
+    /// thread it does not have.
+    async fn read_thread(&self, thread: &ThreadId) -> Result<Option<Thread>, crate::record::RecordError> {
         let id = thread.clone();
-        self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await.ok().flatten()
+        self.record.read_fast(move |store| store.find::<Thread>(id.as_str())).await
     }
 
     /// Whether `thread` runs no turn again: it is archived, or its project
@@ -3190,7 +3207,6 @@ impl Runner {
             } else {
                 event
             };
-            Box::pin(self.cache_ttl_event(&event)).await;
             match (event.kind, thread) {
                 (EventKind::ThreadMessageQueued, Some(thread)) => {
                     // A message the hub put back itself after its turn

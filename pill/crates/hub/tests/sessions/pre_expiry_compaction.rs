@@ -757,12 +757,13 @@ async fn a_cache_seen_written_for_an_hour_is_compacted_ahead_of_its_hour() {
     compacts(&mut w, &compact, seq).await;
 }
 
-/// A change of the lifetime a thread runs with (its own, its role's, or how
-/// harnesses are signed in) lets go of the hour it was seen writing before:
-/// it is compacted ahead of the five minutes it is told now, though that
-/// hour's usage is told again after.
+/// A change of the lifetime a thread runs with (its own, its role's) while
+/// it is idle, or of how some other harness is signed in, says nothing of the
+/// cache it has: that one was written for an hour, and is compacted ahead of
+/// it. The change is its next turn's: after that one, ahead of five minutes,
+/// though the hour's usage is told again after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_change_of_lifetime_lets_go_of_the_hour_seen_before_it() {
+async fn a_change_of_lifetime_while_idle_is_its_next_turns() {
     for (name, role) in [("thread", json!({})), ("role", json!({ "prompt_cache_ttl": "1h" })), ("routing", json!({ "prompt_cache_ttl": "5m" }))] {
         let mut w = world(&format!("pre-expiry-change-{name}"), Some("idle"), role).await;
         let thread = w.thread.clone();
@@ -778,12 +779,89 @@ async fn a_change_of_lifetime_lets_go_of_the_hour_seen_before_it() {
             // Another harness's, so this one's turns are signed in as before.
             _ => w.client.done("harness.set_auth", json!({ "harness": "codex", "mode": "account" })),
         };
-        w.uses(2, &[(at - 1, 0, 4_000)]).await;
+        no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS + 600)).await;
         let compact = turn_of(&mut w.node, &thread).await;
         let waited = ended.elapsed();
         assert!(compact.compact.is_some(), "{name}");
+        assert!(waited >= Duration::from_millis(LONG_MS - LEAD_MS - 200), "{name}: ahead of the hour its cache has: {waited:?}");
+        compacts(&mut w, &compact, seq).await;
+        if name == "routing" {
+            continue;
+        }
+
+        w.send("Go on");
+        let next = turn_of(&mut w.node, &thread).await;
+        assert!(next.compact.is_none(), "{name}: {}", next.message.text);
+        let seq = w.runs(&next, seq + 3).await;
+        let ended = Instant::now();
+        w.uses(2, &[(at, 0, 4_000)]).await;
+        let compact = turn_of(&mut w.node, &thread).await;
+        let waited = ended.elapsed();
+        assert!(compact.compact.is_some(), "{name}: after its next turn");
         assert!(waited < Duration::from_millis(COLD_MS + 1_500), "{name}: ahead of five minutes, never the hour: {waited:?}");
         compacts(&mut w, &compact, seq).await;
+    }
+}
+
+/// The other way round: an hour asked for while it is idle does not make a
+/// cache of five minutes live longer, so it is compacted ahead of those.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_hour_asked_for_while_idle_never_holds_back_a_five_minute_cache() {
+    let mut w = world("pre-expiry-change-longer", Some("idle"), json!({})).await;
+    let thread = w.thread.clone();
+    let (_, seq, ended) = w.ran(900_000).await;
+    w.client.done("thread.set_prompt_cache_ttl", json!({ "thread": thread, "prompt_cache_ttl": "1h" }));
+    let compact = turn_of(&mut w.node, &thread).await;
+    let waited = ended.elapsed();
+    assert!(compact.compact.is_some());
+    assert!(waited < Duration::from_millis(COLD_MS + 1_500), "ahead of five minutes: {waited:?}");
+    compacts(&mut w, &compact, seq).await;
+}
+
+/// Its own harness signed in some other way while it is idle (its node's own
+/// sign-in, then one the hub keeps): its cache cannot be read any more, so it
+/// is not compacted, which would re-read its whole context. After its next
+/// turn, signed in as it is now, it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_signed_in_another_way_since_is_never_compacted_cold() {
+    let mut w = world("pre-expiry-change-sign-in", Some("idle"), json!({})).await;
+    let thread = w.thread.clone();
+    w.client.done("harness.set_auth", json!({ "harness": "claude-code", "mode": "account" }));
+    let (_, seq, _) = w.ran(900_000).await;
+    w.client.done("account.add", json!({ "name": "Claude Max", "kind": "sign_in", "provider": "claude", "format": "", "address": "", "models": {} }));
+    no_turn_of(&mut w.node, &thread, Duration::from_millis(LONG_MS + 600)).await;
+    w.send("Go on");
+    let next = turn_of(&mut w.node, &thread).await;
+    assert!(next.compact.is_none(), "{}", next.message.text);
+    let seq = w.runs(&next, seq).await;
+    let compact = turn_of(&mut w.node, &thread).await;
+    assert!(compact.compact.is_some(), "after a turn signed in as it is now");
+    compacts(&mut w, &compact, seq).await;
+}
+
+/// Handed to another model, or to another harness, while it is idle: a
+/// compaction would run there, where its cache cannot be read, so it is not
+/// compacted. Handed back in time, it is, as nothing of its cache changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_handed_to_another_model_or_harness_since_is_never_compacted_cold() {
+    const OTHER: &str = "test-model-y";
+    for (name, harness, back) in [("model", "claude-code", false), ("harness", "codex", false), ("back", "claude-code", true)] {
+        let mut w = world(&format!("pre-expiry-handed-{name}"), Some("idle"), json!({})).await;
+        let thread = w.thread.clone();
+        w.client.harness("codex");
+        w.client.done("model.add", json!({ "name": OTHER, "names": { "harnesses": [{ "harness": "claude-code", "name": OTHER }, { "harness": "codex", "name": OTHER }] }, "accounts": ["Plain"] }));
+        let (_, seq, _) = w.ran(900_000).await;
+        w.client.done("thread.handoff", json!({ "thread": thread, "model": OTHER, "harness": harness }));
+        let row = w.row();
+        assert_eq!((&row["model"], &row["harness"]), (&json!(OTHER), &json!(harness)), "{name}: the premise: {row}");
+        if back {
+            w.client.done("thread.handoff", json!({ "thread": thread, "model": MODEL, "harness": "claude-code" }));
+            let compact = turn_of(&mut w.node, &thread).await;
+            assert!(compact.compact.is_some(), "{name}");
+            compacts(&mut w, &compact, seq).await;
+        } else {
+            no_turn_of(&mut w.node, &thread, Duration::from_millis(COLD_MS + 600)).await;
+        }
     }
 }
 
@@ -1168,11 +1246,12 @@ async fn what_comes_to_a_wiki_review_first_goes_before_its_compaction() {
 /// after it, or attached to the compaction before its node even went, is
 /// tried as any with no node is: its turn ends saying none was there, never
 /// cut, its message still queued; and it runs, as itself, once the node is
-/// back.
+/// back. So too where the hub was started again while the node was away: it
+/// never sees that node go, and gives it its away wait from its own start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_to_a_thread_whose_compactions_node_stays_away_is_never_wedged() {
     let env = [("PILL_HUB_NODE_AWAY_MS", "1500"), ("PILL_HUB_NO_NODE_MS", "1000")];
-    for name in ["attached", "before", "after"] {
+    for (name, sent, restart) in [("attached", "attached", false), ("before", "before", false), ("after", "after", false), ("restart-attached", "attached", true), ("restart-before", "before", true), ("restart-after", "after", true)] {
         let mut w = world_with(&format!("pre-expiry-stays-away-{name}"), Some("idle"), json!({}), &env).await;
         let thread = w.thread.clone();
         let (_, seq, _) = w.ran(900_000).await;
@@ -1180,22 +1259,30 @@ async fn a_message_to_a_thread_whose_compactions_node_stays_away_is_never_wedged
         begun(&mut w.node, &thread, &compact, seq).await;
         let before = w.row();
         let message = json!({ "thread": thread, "text": "Where were we?" });
-        if name == "attached" {
+        if sent == "attached" {
             w.client.done("thread.send", message.clone());
             let client = &mut w.client;
             wait("the record's turn, started", SOON, || (client.thread(thread.as_str()).0["state"] == "running").then_some(()));
             no_turn_of(&mut w.node, &thread, Duration::from_millis(300)).await;
         }
-        let World { _scratch, hub: _hub, address, mut client, node, node_id, node_key, .. } = w;
+        let World { _scratch, mut hub, mut address, mut client, node, node_id, node_key, .. } = w;
         node.close().await;
         wait("the node, gone", SOON, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
-        if name == "after" {
+        if restart {
+            let hub = hub.as_mut().expect("a hub of its own to restart");
+            hub.stop();
+            hub.start_again();
+            (client, address) = (hub.client(), hub.address());
+            let view = client.thread(thread.as_str()).1;
+            assert_eq!(view["turn_open"], true, "{name}: the premise, open as the hub last heard: {view}");
+        }
+        if sent == "after" {
             tokio::time::sleep(Duration::from_millis(2_500)).await;
             let (row, view) = client.thread(thread.as_str());
             assert_eq!(row["last_turn"], before["last_turn"], "{name}: nothing of the thread's ended: {row}");
             assert_eq!((&view["turn_open"], &view["outcome"]), (&json!(false), &json!("completed")), "{name}: no turn left open: {view}");
         }
-        if name != "attached" {
+        if sent != "attached" {
             client.done("thread.send", message);
         }
         let row = wait(&format!("{name}: its turn, ended with no node"), Duration::from_secs(20), || {

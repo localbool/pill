@@ -4842,7 +4842,7 @@ impl Runner {
         // The running turn, where its row says it waits for a lease: told
         // it is over once its sign-in is had.
         let lease_shown = row.turn.clone().filter(|_| lease_row_shown);
-        let (auth, turn_model, api_models) = {
+        let (auth, turn_model, api_models, sign_in) = {
             // Read above, before the thread was held busy.
             let row = model_row;
             let pill_router = workspace.as_ref().and_then(|w| w.pill_router.clone());
@@ -4852,9 +4852,8 @@ impl Runner {
             // its model. Everything below reads that one.
             let routing = pill_proto::api::routing_for_turn(&auth_harness, runs.model.as_deref(), runs.source.as_deref(), &full, &accounts, pill_router.as_ref()).into_owned();
             let keeps_grant = pill_proto::api::keeps_account_grant(&auth_harness, &full, &routing, &accounts);
-            let on_account = pill_proto::api::harness_auth(&auth_harness, &routing, &accounts)
-                .account()
-                .and_then(|name| accounts.iter().find(|a| a.name == name));
+            let sign_in = pill_proto::api::harness_auth(&auth_harness, &routing, &accounts);
+            let on_account = sign_in.account().and_then(|name| accounts.iter().find(|a| a.name == name));
             let feed = self.gateway.as_ref().map(|g| g.feed().clone());
             // The harness's own name for the model, as its account runs it:
             // what a lease is asked for.
@@ -4872,7 +4871,7 @@ impl Runner {
                 Ok(auth) => {
                     let model = model_named_for(runs.model.as_deref(), runs.effort.as_deref(), &auth_harness, &auth, row.as_ref(), on_account);
                     let api_models = api_models_for(&auth_harness, &auth, &routing, &accounts, &models, pill_router.as_ref(), runs.model.as_deref());
-                    (auth, model, api_models)
+                    (auth, model, api_models, sign_in)
                 }
                 Err(why) => {
                     self.openings.remove(&message.id);
@@ -5179,6 +5178,9 @@ impl Runner {
         if let Some(sent) = &fresh_sent {
             self.transcripts.set(thread, Meta::RotationSent(Some(sent.clone())));
         }
+        // The prompt cache it leaves is of what it runs with, whatever is set
+        // once it is over ([`idle_compaction`]).
+        self.note_cache_run(thread, idle_compaction::CacheRun { since: self.clock.now(), harness: auth_harness.clone(), model: runs.model.clone(), set: policy.cache_ttl_for(&row), sign_in });
         self.transcripts.send_start_on(&node, connection, &HubFrame::StartTurn(start), thread, &frame, first_sent);
         self.chunked.preps.hop(thread, Hop::Sent);
         // Sent in a fresh session: the context the old one had in use is
@@ -6748,6 +6750,7 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
+        self.cache_ran.remove(thread);
         // An Agent-Managed server that does not take its work (it left that
         // project) is told nothing, and is let go of.
         let withheld = self.leave_refusing_server(thread).await;
@@ -6880,6 +6883,7 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
+        self.cache_ran.remove(thread);
         let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return };
         if self.server_refused_removed(thread, &node).await {
             return;

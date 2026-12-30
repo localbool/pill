@@ -6800,6 +6800,20 @@ async fn a_turn_handed_again_keeps_its_refusal_past_its_first_runs_late_end() {
     stopped(hub, dir).await;
 }
 
+/// A thread at rest after its first turn, and the standalone compaction its
+/// node was handed for it.
+async fn standalone_compacting_thread(hub: &crate::Hub, owner: &Actor, node: &StandIn, title: &str) -> (ThreadId, StartTurn) {
+    let (thread, _, first) = taken_second(hub, owner, node, title).await;
+    marks(hub, node, &thread, 1, begun_of(&first)).await;
+    marks(hub, node, &thread, 2, ended_of(Some(&first), None)).await;
+    let last = within("its first turn is over", || async { row_of(hub, &thread).await.last_turn }).await;
+    hub.settle().await;
+    hub.compact_standalone(&thread, last.at, None);
+    node.started(&thread, 2).await;
+    let compact = node.last_start(&thread).unwrap();
+    (thread, compact)
+}
+
 /// The end of a compaction lost with its node, come once the turn behind it
 /// was handed and stopped before its node began it: accounted for, and that
 /// turn's refusal stands. So whether the compaction was handed ahead of that
@@ -6815,15 +6829,7 @@ async fn a_lost_compactions_late_end_never_lets_go_of_the_running_turns_refusal(
         let (thread, compact) = if ahead {
             compacting_thread(&hub, &owner, &node, &what).await
         } else {
-            let (thread, _, first) = taken_second(&hub, &owner, &node, &what).await;
-            marks(&hub, &node, &thread, 1, begun_of(&first)).await;
-            marks(&hub, &node, &thread, 2, ended_of(Some(&first), None)).await;
-            let last = within("its first turn is over", || async { row_of(&hub, &thread).await.last_turn }).await;
-            hub.settle().await;
-            hub.compact_standalone(&thread, last.at, None);
-            node.started(&thread, 2).await;
-            let compact = node.last_start(&thread).unwrap();
-            (thread, compact)
+            standalone_compacting_thread(&hub, &owner, &node, &what).await
         };
         let handed_for = compact.turn_id();
         assert_eq!((compact.compact.is_some(), handed_for.is_some()), (true, ahead), "the premise: {what}");
@@ -6862,6 +6868,182 @@ async fn a_lost_compactions_late_end_never_lets_go_of_the_running_turns_refusal(
         assert!(hub.tokens.is_refused_running(&thread), "{what}: still refused");
         assert!(hub.tokens.lift_refusal(&thread, 4), "{what}: by its turn alone, as that end is after what it counts from");
     }
+    stopped(hub, dir).await;
+}
+
+/// A node comes back to every thread it ever ran: only one last handed a
+/// compaction is read from the record to be told lost, never each idle one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_coming_back_has_no_thread_read_for_a_lost_compaction_but_one_that_had_it() {
+    let (hub, owner, dir) = hub_that_runs_in("lost-compaction-reads", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (idle, _, second) = taken_second(&hub, &owner, &node, "Idle").await;
+    marks(&hub, &node, &idle, 1, begun_of(&second)).await;
+    marks(&hub, &node, &idle, 2, ended_of(Some(&second), None)).await;
+    within("its turn is over", || async { row_of(&hub, &idle).await.last_turn }).await;
+    hub.settle().await;
+    assert!(hub.transcripts.threads_on(&node.node).iter().any(|(thread, _)| *thread == idle), "the premise: looked at as its node comes back");
+
+    let (read, go) = hub.nodes.outbox().pause_at("lost:read");
+    // Let through whenever it comes there.
+    go.notify_one();
+    // Nothing here is a reconcile's to look at: its hello is waited for.
+    let node = StandIn::attach(&hub, node.node.clone(), 2);
+    hub.settle().await;
+    assert!(tokio::time::timeout(Duration::ZERO, read.notified()).await.is_err(), "an idle thread is read");
+
+    let (_, compact) = standalone_compacting_thread(&hub, &owner, &node, "Compacting").await;
+    node.answers(&hub, &compact.id, None);
+    hub.settle().await;
+    StandIn::attach(&hub, node.node.clone(), 3);
+    tokio::time::timeout(SOON, read.notified()).await.expect("one that had a compaction is read");
+    stopped(hub, dir).await;
+}
+
+/// `node`, gone since `since`, has stayed away as long as it may, and the
+/// record's threads cannot be read as that is looked at: from its start, or
+/// (`let_go`) only once the compactions it ran are let go of. Unread from its
+/// start, the threads running there are not asked for at all: a turn waiting
+/// behind a compaction still open would be ended as one that ran. They can be
+/// read again as this returns, before anything waiting there is dispatched.
+async fn away_unread(hub: &crate::Hub, node: &StandIn, since: Millis, let_go: bool) {
+    let (unread, go) = hub.nodes.outbox().pause_at("away:unread");
+    let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    let gone = "ALTER TABLE r_thread RENAME TO r_thread_away";
+    let (reading, read) = hub.nodes.outbox().pause_at("away:read");
+    if let_go {
+        tell(hub, Msg::AwayCheck { node: node.node.clone(), since });
+        tokio::time::timeout(SOON, reading.notified()).await.expect("its compactions are let go of");
+        raw.execute_batch(gone).unwrap();
+        read.notify_one();
+    } else {
+        raw.execute_batch(gone).unwrap();
+        // Let through whenever it comes there: at the next look, if at all.
+        read.notify_one();
+        tell(hub, Msg::AwayCheck { node: node.node.clone(), since });
+    }
+    let failed = tokio::time::timeout(SOON, unread.notified()).await;
+    raw.execute_batch("ALTER TABLE r_thread_away RENAME TO r_thread").unwrap();
+    failed.expect("the threads could not be read");
+    if !let_go {
+        assert!(tokio::time::timeout(Duration::ZERO, reading.notified()).await.is_err(), "the running threads are asked for past a compaction left open");
+    }
+    go.notify_one();
+}
+
+/// A node that stayed away took with it the compaction a turn waited behind,
+/// and the record does not answer as the threads running there are read: the
+/// compaction is let go of by then, so the turn that waited behind it is
+/// dispatched all the same, to wait for a node as any does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_behind_a_lost_compaction_is_dispatched_though_the_running_threads_are_not_read() {
+    let (hub, owner, dir) = hub_that_runs_in("away-unread", "claude-code").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, compact) = compacting_thread(&hub, &owner, &node, "Unread").await;
+    node.answers(&hub, &compact.id, None);
+    marks(&hub, &node, &thread, 3, compact.turn_id().as_ref().map_or_else(begun, begun_of)).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    // The clock's one time.
+    let at = 1_900_000_000_000;
+    node.goes(&hub, at).await;
+    assert!(hub.transcripts.view(&thread).unwrap().turn_open, "the premise: its compaction is open there");
+
+    away_unread(&hub, &node, at, true).await;
+    hub.settle().await;
+    within("prepared, and waiting", || async { preps(&hub).await.1.is_empty().then_some(()) }).await;
+
+    // Only a turn that waits for a node is ended for want of one.
+    tell(&hub, Msg::NoNodeCheck { thread: thread.clone(), since: at });
+    let row = within("its turn ends with no node", || async {
+        let row = row_of(&hub, &thread).await;
+        row.last_turn.as_ref().is_some_and(|last| last.turn.to_string() == turn).then_some(row)
+    })
+    .await;
+    assert_eq!(row.last_turn.as_ref().map(|last| last.how), Some(HowEnded::Failed), "{:?}", row.last_turn);
+    assert_eq!(heads(&row), ["Where were we?"], "still to be run");
+    stopped(hub, dir).await;
+}
+
+/// The record does not answer as a node that stayed away is given up, before
+/// anything it ran is let go of: nothing is taken for settled, and it is
+/// looked at again a little later. The compaction open there is let go of
+/// then, and the turn waiting behind it dispatched, never ended as one that
+/// ran there: whether the compaction was handed ahead of that very turn, or
+/// was the thread's own while it was idle and the message came once the node
+/// had gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_given_up_while_its_threads_are_not_read_is_looked_at_again() {
+    let (hub, owner, dir) = hub_that_runs_in("away-unread-first", "claude-code").await;
+    let at = 1_900_000_000_000;
+    // Each on a connection of its own.
+    let mut node = StandIn::connect(&hub, &owner, 1).await;
+    for (conn, ahead) in (2..).zip([true, false]) {
+        let what = format!("Unread first, ahead of the turn: {ahead}");
+        let (thread, compact) = if ahead {
+            compacting_thread(&hub, &owner, &node, &what).await
+        } else {
+            standalone_compacting_thread(&hub, &owner, &node, &what).await
+        };
+        node.answers(&hub, &compact.id, None);
+        marks(&hub, &node, &thread, 3, compact.turn_id().as_ref().map_or_else(begun, begun_of)).await;
+        hub.settle().await;
+        node.goes(&hub, at).await;
+        let message = if ahead { "Where were we?" } else { "Third" };
+        if !ahead {
+            say(&hub, &owner, &thread, message).await;
+            hub.settle().await;
+        }
+        let turn = turn_of(&row_of(&hub, &thread).await);
+
+        away_unread(&hub, &node, at, false).await;
+        assert!(!probe(&hub).await.lost_compactions.contains(&thread), "{what}: not let go of unread");
+        assert!(hub.transcripts.view(&thread).unwrap().turn_open, "{what}: still open");
+        assert_eq!(turn_of(&row_of(&hub, &thread).await), turn, "{what}: its turn is not ended");
+
+        // By its own timer, nothing else asking.
+        within("looked at again", || async { probe(&hub).await.lost_compactions.contains(&thread).then_some(()) }).await;
+        hub.settle().await;
+        within("prepared, and waiting", || async { preps(&hub).await.1.is_empty().then_some(()) }).await;
+        tell(&hub, Msg::NoNodeCheck { thread: thread.clone(), since: at });
+        let row = within("its turn ends with no node", || async {
+            let row = row_of(&hub, &thread).await;
+            row.last_turn.as_ref().is_some_and(|last| last.turn.to_string() == turn).then_some(row)
+        })
+        .await;
+        assert_eq!(row.last_turn.as_ref().map(|last| last.how), Some(HowEnded::Failed), "{what}: for want of a node, never cut: {:?}", row.last_turn);
+        assert_eq!(heads(&row), [message], "{what}: still to be run");
+        node = StandIn::attach(&hub, node.node.clone(), conn);
+        hub.settle().await;
+    }
+    stopped(hub, dir).await;
+}
+
+/// The turn that waited behind a lost compaction is dispatched though the
+/// running threads are not read, and is still being prepared as its node is
+/// looked at again: it never ran there, so it is not ended with that node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_dispatched_as_its_node_was_given_up_unread_is_never_ended_with_it() {
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("away-unread-again", "claude-code", clock.clone(), |_| {}).await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (thread, compact) = compacting_thread(&hub, &owner, &node, "Unread, then read").await;
+    node.answers(&hub, &compact.id, None);
+    marks(&hub, &node, &thread, 3, compact.turn_id().as_ref().map_or_else(begun, begun_of)).await;
+    let turn = turn_of(&row_of(&hub, &thread).await);
+    let at = clock.now();
+    node.goes(&hub, at).await;
+
+    let gate = dispatch::prep_gate::hold(&thread);
+    away_unread(&hub, &node, at, true).await;
+    reading(&gate, 1).await;
+    // A whole away wait on, so that a turn its node had would be ended.
+    clock.advance(hub.config.node_away_ms as Millis + 1_000);
+    tell(&hub, Msg::AwayCheck { node: node.node.clone(), since: at });
+    assert_eq!(preps(&hub).await.1, vec![thread.clone()], "still being prepared");
+    let row = row_of(&hub, &thread).await;
+    assert_eq!((row.state, turn_of(&row)), (ThreadState::Running, turn), "not ended: {:?}", row.last_turn);
+    gate.release();
     stopped(hub, dir).await;
 }
 

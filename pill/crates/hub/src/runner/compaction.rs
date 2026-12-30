@@ -161,6 +161,34 @@ pub(super) enum LostCompaction {
     AheadOfTurn,
 }
 
+/// What a turn's mark is to a compaction lost with its node
+/// ([`Runner::lost_compactions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LostMark {
+    /// None is known, or the mark is from before it began: another turn's.
+    Not,
+    /// Its own start, told again.
+    ItsStart,
+    /// Its end, come late: it ends nothing else.
+    ItsEnd,
+    /// A newer turn's start: the lost one is over, and every end after this
+    /// is that turn's.
+    NewerTurn,
+}
+
+/// What `mark`, at `seq`, is to a compaction lost with its node that began
+/// at `began`. Marks come in the order of their pieces, so the first end
+/// after it is its own, whichever turn runs by then, unless a newer turn's
+/// start came first.
+pub(super) fn lost_mark(began: Option<u64>, seq: u64, mark: &TurnMark) -> LostMark {
+    let Some(began) = began.filter(|began| seq >= *began) else { return LostMark::Not };
+    match mark {
+        TurnMark::Started { .. } if seq == began => LostMark::ItsStart,
+        TurnMark::Started { .. } => LostMark::NewerTurn,
+        TurnMark::Ended { .. } => LostMark::ItsEnd,
+    }
+}
+
 /// Whether a completed compaction meets the member's `thread.compact` that
 /// waits (`pending`): only the very one it carried. One asked since, or one
 /// it was never told, waits on for the next turn.
@@ -731,6 +759,31 @@ impl Runner {
         }
     }
 
+    /// As the hub starts: each machine not connected that ran a compaction of
+    /// the hub's own as the hub last heard is given its away wait from now,
+    /// as if it had just gone ([`Runner::on_away`]). No connection of it ends
+    /// under this hub, so nothing else would let go of that compaction before
+    /// the machine is back, and a message to its thread would wait behind it
+    /// unsaid. Back sooner, the check finds nothing to settle. A cloud
+    /// sandbox's link is told gone as it is taken up again.
+    pub(super) fn compactions_away_at_start(&mut self) {
+        let mut nodes = std::collections::BTreeSet::new();
+        for thread in self.transcripts.open_turns() {
+            let Some(view) = self.transcripts.view(&thread) else { continue };
+            if view.turn_open && sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE) {
+                nodes.extend(view.node);
+            }
+        }
+        let since = self.clock.now();
+        for node in nodes {
+            if self.outbox.connected(&node) || self.away.contains_key(&node) {
+                continue;
+            }
+            self.away.insert(node.clone(), since);
+            self.later(Duration::from_millis(self.config.node_away_ms), Msg::AwayCheck { node, since });
+        }
+    }
+
     /// `thread` left `node`, an Agent-Managed server
     /// ([`Runner::lives_on_no_machine`]): a compaction of the hub's own held
     /// there, or that it is said to hold, is let go of. No end of it is heard
@@ -767,12 +820,38 @@ impl Runner {
     /// up, and is never compacted again. One a member stopped meanwhile ends
     /// as any stopped while it was compacted ([`Runner::compaction_stopped`]).
     /// The turn that waits, where one does, is the caller's to dispatch.
-    pub(super) async fn compaction_lost(&mut self, node: &NodeId, thread: &ThreadId, view: &ThreadView) -> LostCompaction {
+    ///
+    /// An error where the record does not say whether one waits: nothing was
+    /// done, and the caller looks at it again.
+    pub(super) async fn compaction_lost(&mut self, node: &NodeId, thread: &ThreadId, view: &ThreadView) -> Result<LostCompaction, crate::record::RecordError> {
+        if !sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE) {
+            return Ok(LostCompaction::Not);
+        }
+        let row = self.read_thread(thread).await?;
+        Ok(self.compaction_lost_of(node, thread, view, row).await)
+    }
+
+    /// [`Runner::compaction_lost`] for a caller with no later look of its
+    /// own: a thread that cannot be read is taken for one that runs no turn.
+    /// Asked of every thread of a node as it comes back: one last handed no
+    /// compaction is never read.
+    pub(super) async fn compaction_lost_or_unread(&mut self, node: &NodeId, thread: &ThreadId, view: &ThreadView) -> LostCompaction {
+        if !sent_parts(&view.sent).1.starts_with(COMPACT_MESSAGE) {
+            return LostCompaction::Not;
+        }
+        #[cfg(test)]
+        self.outbox.paused("lost:read").await;
+        let row = self.thread(thread).await;
+        self.compaction_lost_of(node, thread, view, row).await
+    }
+
+    /// [`Runner::compaction_lost`], `row` the thread's as the record has it.
+    async fn compaction_lost_of(&mut self, node: &NodeId, thread: &ThreadId, view: &ThreadView, row: Option<Thread>) -> LostCompaction {
         let (sent_turn, message) = sent_parts(&view.sent);
         if !message.starts_with(COMPACT_MESSAGE) {
             return LostCompaction::Not;
         }
-        let row = self.thread(thread).await.filter(|row| row.state == ThreadState::Running);
+        let row = row.filter(|row| row.state == ThreadState::Running);
         if sent_turn.is_some() && !(view.turn_open && row.as_ref().is_some_and(|row| compaction_sent(&view.sent, row).is_some())) {
             return LostCompaction::Not;
         }
@@ -849,17 +928,17 @@ impl Runner {
     /// nor lets go of that turn's refusal; a newer turn's start says it is
     /// over. True when it was that one's.
     pub(super) async fn lost_compaction_mark(&mut self, thread: &ThreadId, seq: u64, mark: &TurnMark) -> bool {
-        let Some(began) = self.lost_compactions.get(thread).copied().filter(|began| seq >= *began) else { return false };
-        match mark {
-            TurnMark::Started { .. } if seq == began => true,
-            TurnMark::Started { .. } => {
+        match lost_mark(self.lost_compactions.get(thread).copied(), seq, mark) {
+            LostMark::Not => false,
+            LostMark::ItsStart => true,
+            LostMark::NewerTurn => {
                 self.lost_compactions.remove(thread);
                 false
             }
-            TurnMark::Ended { turn_id, .. } => {
+            LostMark::ItsEnd => {
                 self.lost_compactions.remove(thread);
                 self.transcripts.set(thread, Meta::Told(seq));
-                Box::pin(self.lift_late_ends_refusal(thread, seq, turn_id.as_ref(), true)).await;
+                Box::pin(self.lift_late_ends_refusal(thread, seq, mark_turn(mark), true)).await;
                 true
             }
         }
@@ -959,7 +1038,7 @@ impl Runner {
         self.pre_expiry_due.remove(thread);
         self.standalone_compacted.remove(thread);
         self.observed_cache_ttl.remove(thread);
-        self.observed_since.threads.remove(thread);
+        self.cache_ran.remove(thread);
         self.carried_away.remove(thread);
         self.lost_compactions.remove(thread);
     }
@@ -989,6 +1068,24 @@ mod tests {
         assert!(!cold(Auto, Some(50_000), Some(90_000), true, None), "never active");
         assert!(!cold(Ask, Some(50_000), Some(90_000), true, Some(3_600_000)), "a role that asks first");
         assert!(!cold(Never, Some(50_000), Some(90_000), true, Some(3_600_000)), "a role that never compacts");
+    }
+
+    /// The end of a compaction lost with its node is taken as that one's and
+    /// no other's, by the order marks come in: the first end after it began,
+    /// unless a newer turn's start came first, whose end is never swallowed.
+    #[test]
+    fn a_lost_compactions_late_end_is_told_from_every_other_mark() {
+        let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
+        let lost = Some(5);
+        assert_eq!(lost_mark(None, 6, &ended), LostMark::Not, "none lost: a turn's own end");
+        assert_eq!(lost_mark(None, 6, &started), LostMark::Not);
+        assert_eq!(lost_mark(lost, 4, &ended), LostMark::Not, "the turn before it");
+        assert_eq!(lost_mark(lost, 3, &started), LostMark::Not, "the turn before it");
+        assert_eq!(lost_mark(lost, 5, &started), LostMark::ItsStart, "told again");
+        assert_eq!(lost_mark(lost, 6, &ended), LostMark::ItsEnd, "come late");
+        assert_eq!(lost_mark(lost, 9, &ended), LostMark::ItsEnd, "with pieces between");
+        assert_eq!(lost_mark(lost, 7, &started), LostMark::NewerTurn, "that turn's end is its own");
     }
 
     #[test]

@@ -3397,16 +3397,51 @@ impl Runner {
         // of for every thread it was open on, idle ones too, or the thread
         // would show a turn open for good and never run another message. A
         // turn waiting behind one never ran there: not this node's to end.
-        let mut behind = std::collections::HashSet::new();
+        // One dispatched as this was looked at before is not either.
+        let mut behind = self.away_behind.remove(&node).unwrap_or_default();
+        let mut unread = None;
         for (thread, view) in self.transcripts.threads_on(&node).into_iter().filter(|(_, view)| view.turn_open) {
-            if Box::pin(self.compaction_lost(&node, &thread, &view)).await == LostCompaction::AheadOfTurn {
-                behind.insert(thread);
+            match Box::pin(self.compaction_lost(&node, &thread, &view)).await {
+                Ok(LostCompaction::AheadOfTurn) => {
+                    behind.insert(thread);
+                }
+                Ok(LostCompaction::Alone | LostCompaction::Not) => {}
+                Err(err) => unread = Some(err),
             }
         }
         // Only the rows acted on below are read, never every thread nor
         // every thread the node ever held: the threads running now, through
-        // the index on `state`, that it runs.
-        let Ok(running) = self.record.read_fast(|store| store.running_threads()).await else { return };
+        // the index on `state`, that it runs. None are while a compaction is
+        // still open there for want of its thread's row: the turn waiting
+        // behind it would be ended as one that ran.
+        let running = match unread {
+            Some(err) => Err(err),
+            None => {
+                #[cfg(test)]
+                self.outbox.paused("away:read").await;
+                self.record.read_fast(|store| store.running_threads()).await
+            }
+        };
+        let running = match running {
+            Ok(running) => running,
+            Err(err) => {
+                eprintln!("pill-hub: the threads running on node {node}, away since {since}, could not be read ({err}): looked at again in {} s", WORD_SETTLE.as_secs());
+                #[cfg(test)]
+                self.outbox.paused("away:unread").await;
+                // Their compactions are let go of already: nothing else
+                // would dispatch what waited behind them.
+                for thread in &behind {
+                    self.dispatch(thread, None, false).await;
+                }
+                // Still away, from then: the rest is settled at the next look.
+                if !behind.is_empty() {
+                    self.away_behind.insert(node.clone(), behind);
+                }
+                self.away.insert(node.clone(), since);
+                self.later(WORD_SETTLE, Msg::AwayCheck { node, since });
+                return;
+            }
+        };
         let rows = running_on_node(running, |thread| self.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(&node));
         // Turns left be that nothing else sees through: dispatched again
         // once the rest are settled.
