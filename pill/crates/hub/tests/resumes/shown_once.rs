@@ -557,7 +557,8 @@ async fn a_message_put_back_is_never_run_twice_though_its_turns_end_was_refused(
     // message, which waits still.
     let next = s.turn().await;
     std::fs::remove_file(&refuse).unwrap();
-    assert!(!next.message.text.contains("Count the links"), "{:?}", next.message.text);
+    let carry_on = next.message.text.clone();
+    assert!(carry_on.contains("Carry on") && !carry_on.contains("Count the links"), "{carry_on:?}");
     let row = s.row();
     assert_eq!(waiting(&row), ["Count the links"], "one copy: {row}");
     s.answers(&next).await;
@@ -570,7 +571,8 @@ async fn a_message_put_back_is_never_run_twice_though_its_turns_end_was_refused(
     }
     let row = wait("the turn's end", QUICK, || Some(s.row()).filter(|row| row["state"] != "running"));
     assert!(waiting(&row).is_empty(), "{row}");
-    assert_eq!(s.shown(), ["Count the links", "Any news?"]);
+    // The message is shown once; the carry-on is the hub's own prompt.
+    assert_eq!(s.shown(), ["Count the links", carry_on.as_str(), "Any news?"]);
 }
 
 /// A turn held at a limit whose run again, or the one after that (run again
