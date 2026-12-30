@@ -177,10 +177,10 @@ if (existsSync(DIR) && (!statSync(DIR).isDirectory() || (readdirSync(DIR).length
 mkdirSync(DIR, { recursive: true });
 if (!existsSync(join(DIR, MARK))) writeFileSync(join(DIR, MARK), "A pill client demo folder (demo/run.mjs). --reset may delete it.\n");
 
-/** A test's stand-ins for dictation: the verified catalog's files from elsewhere, and a command for local speech. */
+/** A test's stand-ins for dictation: the verified catalog's files and the pinned ffmpeg from elsewhere, and a command for local speech. */
 function dictationHooks() {
   const out = {};
-  for (const k of ["PILL_HUB_DICTATION_CATALOG", "PILL_LOCAL_STT_CMD"]) if (process.env[k]) out[k] = process.env[k];
+  for (const k of ["PILL_HUB_DICTATION_CATALOG", "PILL_HUB_FFMPEG_CATALOG", "PILL_LOCAL_STT_CMD"]) if (process.env[k]) out[k] = process.env[k];
   return out;
 }
 function clean(extra = {}) {
@@ -311,13 +311,20 @@ let hubStarts = 0;
 const ORPHAN_CLAIMS = { PILL_ORPHAN_CLAIM_GRACE_MS: "86400000", PILL_ORPHAN_CLAIM_RELEASE_MS: "86400000" };
 /** models.dev is not read by a demo's hub on this machine, which the tests run on, unless given a stand-in: nothing answers here. */
 const NO_MODELS_DEV = CONTAINER ? {} : { PILL_MODELS_DEV_URL: "http://127.0.0.1:9/api.json" };
+/**
+ * No ffmpeg pinned for a demo's hub, so a photo or a recording it cannot read never has it download one from GitHub, unless
+ * given a catalog ([`dictationHooks`]). The setting names a file, so an empty catalog is one.
+ */
+const FFMPEG_NONE = join(DIR, "ffmpeg-none.json");
+writeFileSync(FFMPEG_NONE, "[]\n");
+const NO_FFMPEG = { PILL_HUB_FFMPEG_CATALOG: FFMPEG_NONE };
 async function startHub(at = { nodes: "127.0.0.1:0", clients: HUB_CLIENTS }, more = {}) {
   for (const f of ["clients.addr", "nodes.addr", "hooks.addr"]) if (existsSync(join(DATA, f))) writeFileSync(join(DATA, f), "");
   hubLog?.close();
   let said = "";
   const log = (hubLog = stderrFile("hub.log", "[hub]", (d) => (said = (said + d).slice(-4000))));
   hub = spawn(HUB, ["run"], {
-    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...NO_MODELS_DEV, ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
+    env: clean({ PILL_HUB_DATA: DATA, PILL_HUB_NODES: at.nodes, PILL_HUB_GATEWAY: "off", PILL_HUB_HARNESSES: "off", PILL_HUB_LOCAL_NODE: "off", PILL_HUB_CLIENTS: at.clients, PILL_HUB_HOOKS: "127.0.0.1:0", PILL_HUB_HOOKS_URL: "https://hub.example", PILL_HUB_USAGE_DEMO: CONTAINER ? "0" : "1", PILL_HUB_DEMO_SEATS: CONTAINER ? "0" : "1", PILL_HUB_RELEASE_CHECK_MS: "0", PILL_HUB_INTEGRATION_RECONCILE: "off", ...NO_MODELS_DEV, ...NO_FFMPEG, ...ORPHAN_CLAIMS, ...(PLUGINS ? { PILL_HUB_PLUGINS: PLUGINS } : {}), ...(process.env.PILL_HUB_TAILSCALE_URL ? { PILL_HUB_TAILSCALE_URL: process.env.PILL_HUB_TAILSCALE_URL } : {}), ...dictationHooks(), ...HUB_ENV, ...more }),
     stdio: ["ignore", "ignore", log.fd],
   });
   hub.on("exit", (code) => {

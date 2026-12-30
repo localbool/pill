@@ -494,7 +494,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   of the cloud model you chose (over 15 MB, turned down by it as too long, or not answered in time),
   which is made WAV to be sent in parts. The same background download replaces the hub's own copy
   when a newer Pill pins a newer build (the old copy is used until the new one is in place, and
-  kept if it fails). Its `.tar.gz` (Linux) or `.zip` (macOS) is
+  kept if it fails). The hub also downloads that build, whether or not dictation is set up and even
+  when the machine has an `ffmpeg` of its own (one before 7.1 cannot read an iPhone's photo whole),
+  for a HEIC or HEIF picture that nothing on its machine can make a JPEG preview of: when you upload
+  one, when a channel's message brings one, when you choose to see one held from an unknown sender,
+  and when one kept without a preview is looked at. The picture itself is converted on the hub's
+  machine and sent nowhere for it. The build's `.tar.gz` (Linux) or `.zip` (macOS) is
   pinned by SHA-256 and size and checked before it is opened; only those two plain files are
   taken out of it, never a link, and kept under the hub's folder. A WAV recording never fetches
   it. Cloud dictation sends audio to the service you pick (OpenRouter, OpenAI, Groq, Fireworks or

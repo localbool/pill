@@ -214,7 +214,15 @@ async fn held_attachment(record: &Record, with: &ReadWith<'_>, actor: &Actor, ar
     };
     let stores = with.stores.ok_or(NOT_SHOWN)?;
     let quarantine = stores.quarantine.clone();
-    let shown = tokio::task::spawn_blocking(move || picture_in(&quarantine, &attachment)).await.map_err(|err| err.to_string())?;
+    let look = || {
+        let (quarantine, attachment) = (quarantine.clone(), attachment.clone());
+        tokio::task::spawn_blocking(move || picture_in(&quarantine, &attachment))
+    };
+    let mut shown = look().await.map_err(|err| err.to_string())?;
+    // A HEIC kept with no preview is given one now, the caller let in.
+    if shown.is_none() && crate::attachments::picture_preview(&quarantine, &attachment, with.way.map(|way| way.places.dictation.as_ref())).await {
+        shown = look().await.map_err(|err| err.to_string())?;
+    }
     let (media_type, bytes) = shown.ok_or(NOT_SHOWN)?;
     Ok(json!({ "media_type": media_type, "bytes_b64": crate::pictures::base64_encode(&bytes), "size": bytes.len() }))
 }
@@ -988,6 +996,88 @@ mod tests {
 
     const OWNER: &str = "ctc_01JDAS00000000000000000001";
     const NOOR: &str = "ctc_01JDAS00000000000000000002";
+
+    /// `assistant.request.attachment` of a HEIC held with no preview: asked
+    /// for by one who may not see it, or before the owner chose to see it,
+    /// nothing is fetched for it and nothing run on it, whether or not the
+    /// hub's FFmpeg is in place; the owner is shown its preview, made then.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_held_heics_preview_is_made_only_once_revealed_and_for_one_who_may_see_it() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("pill-hub-heic-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let path = config.record_path();
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let ffmpeg = crate::dictation::tests::HeicFfmpeg::new("held", true).await;
+        hub.way.places.dictation.pin_ffmpeg(vec![ffmpeg.pin.clone()]);
+
+        // Two pictures in quarantine, one of them revealed.
+        let stores = hub.way.stores.get().unwrap();
+        let mut held = stores.clone();
+        held.uploads = stores.quarantine.clone();
+        let [revealed, unrevealed] = ["IMG_0454.heic", "IMG_0455.heic"].map(|name| crate::attachments::keep_upload(&held, &ffmpeg.heic, Some(name), None, 1).unwrap().id);
+        let request = format!("arq_{}", ulid(1));
+        let from = json!({ "kind": "phone", "address": "+15550009999" });
+        let row = json!({
+            "id": request, "line": "iMessage", "conversation": { "kind": "direct" }, "from": from, "state": "waiting",
+            "first_seen": 1, "last_seen": 1, "rev": 1, "created_rev": 1,
+            "held": [{ "id": "m-1", "at": 1, "from": from, "parts": [
+                { "kind": "image", "media_ref": "a", "revealed": true, "attachment": revealed },
+                { "kind": "image", "media_ref": "b", "revealed": false, "attachment": unrevealed },
+            ] }],
+        });
+        let row: AssistantRequest = serde_json::from_value(row).unwrap();
+        {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+            let sql = format!("INSERT INTO r_{} (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, 0, ?2)", pill_proto::RowKind::AssistantRequest.as_str());
+            raw.execute(&sql, rusqlite::params![request, serde_json::to_string(&row).unwrap()]).unwrap();
+        }
+        // A thread of work, in a project.
+        let make = |name: &'static str, args: Value| {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let (record, actor) = (hub.record.clone(), me.clone());
+            async move {
+                match record.apply(pill_proto::Envelope::new(name, actor, command)).await.expect("applied").output {
+                    pill_proto::Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let project = make("project.create", json!({ "name": "Spring launch" })).await;
+        let worker: ThreadId = make("thread.create", json!({ "project": project, "title": "Builds" })).await.parse().unwrap();
+
+        let with = ReadWith { now: 1, transcripts: None, past: None, places: None, way: Some(&hub.way), stores: Some(stores), decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let look = |actor: Actor, part: usize| {
+            let (record, with, request) = (&hub.record, &with, request.clone());
+            async move { read(record, with, &actor, "assistant.request.attachment", json!({ "request": request, "message": "m-1", "part": part })).await }
+        };
+        assert_eq!(look(me.clone(), 1).await.unwrap_err(), NOT_SHOWN, "not revealed");
+        for part in 0..2 {
+            look(Actor::Hub, part).await.unwrap_err();
+            look(Actor::Thread { thread: worker.clone() }, part).await.unwrap_err();
+        }
+        assert_eq!((ffmpeg.asked.load(Ordering::SeqCst), ffmpeg.ran()), (0, 0), "nothing fetched, nothing run");
+
+        let shown = look(me.clone(), 0).await.unwrap();
+        let bytes = crate::pictures::base64_decode(shown["bytes_b64"].as_str().unwrap()).unwrap();
+        assert_eq!((&shown["media_type"], pill_files::sniff::image_dims(&bytes, "image/jpeg")), (&json!("image/jpeg"), Some((921, 2000))));
+        assert_eq!((ffmpeg.asked.load(Ordering::SeqCst), ffmpeg.ran()), (1, 1));
+
+        // In place now: still nothing is run on one not revealed.
+        look(me.clone(), 1).await.unwrap_err();
+        look(Actor::Thread { thread: worker }, 0).await.unwrap_err();
+        assert_eq!(ffmpeg.ran(), 1);
+        assert!(crate::attachments::recall(&stores.quarantine, &unrevealed).unwrap().derivatives.is_empty());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn ulid(n: u64) -> String {
         format!("01JDAS{n:020}")

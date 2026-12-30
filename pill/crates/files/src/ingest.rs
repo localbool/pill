@@ -548,12 +548,20 @@ pub fn make_preview(meta: &AttachmentMeta, uploads: &Path) -> Option<Derivative>
     make_preview_using(meta, uploads, &|_| None)
 }
 
-/// [`make_preview`], a converter this machine does not have where they are
-/// looked for (on PATH, where Homebrew and the system put them) found by
-/// `also`: the FFmpeg a hub installed itself.
+/// [`make_preview`], each converter this machine has (on PATH, where
+/// Homebrew and the system put them) followed by the one of that name
+/// `also` finds, the FFmpeg a hub installed itself: tried too where this
+/// machine's makes no preview (one before 7.1 reads a HEIC made of tiles as
+/// its first tile).
 pub fn make_preview_using(meta: &AttachmentMeta, uploads: &Path, also: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
-    let find = |name: &str| installed(name).or_else(|| also(name));
-    make_preview_with(meta, uploads, &find)
+    make_preview_of(meta, uploads, &|name| each_once([installed(name), also(name)]))
+}
+
+/// The programs found, in order, each path once.
+fn each_once(found: [Option<PathBuf>; 2]) -> Vec<PathBuf> {
+    let mut programs: Vec<PathBuf> = found.into_iter().flatten().collect();
+    programs.dedup();
+    programs
 }
 
 /// Whether a recording or a clip wants a smaller copy
@@ -651,6 +659,9 @@ pub fn make_media_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn
 /// Where a program is, by its name, if it is anywhere this looks.
 type Find<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
 
+/// Every place a program of a name is, the first to try first.
+type FindEach<'a> = &'a dyn Fn(&str) -> Vec<PathBuf>;
+
 /// [`make_media_preview_with`], by the first pair of an FFmpeg and an
 /// FFprobe that both run ([`media::answers`]) of those `finds` find, in
 /// order; all of it, finding one included, within `total`.
@@ -690,7 +701,15 @@ fn make_media_preview_of(meta: &AttachmentMeta, uploads: &Path, finds: &[Find<'_
     }
 }
 
+/// [`make_preview`], each converter the one `find` finds alone.
+#[cfg(test)]
 fn make_preview_with(meta: &AttachmentMeta, uploads: &Path, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Derivative> {
+    make_preview_of(meta, uploads, &|name| find(name).into_iter().collect())
+}
+
+/// [`make_preview`], the converters of each name those `find` finds, in
+/// order.
+fn make_preview_of(meta: &AttachmentMeta, uploads: &Path, find: FindEach<'_>) -> Option<Derivative> {
     let (longest, dims) = preview_wanted(meta)?;
     let root = uploads_root(uploads).ok()?;
     let incoming = root.join(INCOMING);
@@ -731,7 +750,7 @@ fn preview_into_with(meta: &AttachmentMeta, dir: &Path, find: &dyn Fn(&str) -> O
     real_dir(dir).ok()?;
     let work = private_dir(dir)?;
     let out = work.join("preview.jpg");
-    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, find, cancel).and_then(|()| checked_jpeg(&out));
+    let made = convert_with(Path::new(&meta.path), &meta.mime, &out, longest, dims, &|name| find(name).into_iter().collect(), cancel).and_then(|()| checked_jpeg(&out));
     let stem = meta.name.rsplit_once('.').map_or(meta.name.as_str(), |(stem, _)| stem);
     let named = crate::sniff::safe_name(Some(&format!("{stem}-preview.jpg")), "image/jpeg");
     // Never the original's own name (one cut to its most, ending `.jpg`).
@@ -818,13 +837,17 @@ fn private_dir(parent: &Path) -> Option<PathBuf> {
 /// A converter's output, checked: a JPEG whose longest side is at most a
 /// preview's. Its size in pixels.
 fn checked_jpeg(out: &Path) -> Option<(u32, u32)> {
+    jpeg_dims(out).filter(|(w, h)| *w.max(h) <= PREVIEW_SIDE)
+}
+
+/// The size in pixels of a file whose bytes say it is a JPEG, however large.
+fn jpeg_dims(path: &Path) -> Option<(u32, u32)> {
     let mut head = Vec::new();
-    File::open(out).ok()?.take(HEAD as u64).read_to_end(&mut head).ok()?;
+    File::open(path).ok()?.take(HEAD as u64).read_to_end(&mut head).ok()?;
     if sniff(&head, None) != "image/jpeg" {
         return None;
     }
-    let (w, h) = image_dims(&head, "image/jpeg")?;
-    (w.max(h) <= PREVIEW_SIDE).then_some((w, h))
+    image_dims(&head, "image/jpeg")
 }
 
 fn store_preview(out: &Path, meta: &AttachmentMeta, root: &Path) -> Option<Derivative> {
@@ -903,17 +926,34 @@ fn imagemagick(program: &Path, coder: &str, source: &Path, out: &Path) -> Comman
 /// alone ([`picture_demuxer`]), its first frame scaled down (never up) to a
 /// preview, written as one JPEG.
 fn ffmpeg(program: &Path, source: &Path, mime: &str, out: &Path) -> Command {
+    let scale = format!("scale='min({PREVIEW_SIDE},iw)':'min({PREVIEW_SIDE},ih)':force_original_aspect_ratio=decrease");
+    ffmpeg_jpeg(program, source, mime, out, Some(&scale))
+}
+
+/// [`ffmpeg`], its first frame at its full size: with no filter asked,
+/// FFmpeg from 7.1 on puts a HEIC made of tiles together itself. It does so
+/// by a filter graph of its own, and refuses one that also names a `-vf`.
+fn ffmpeg_full(program: &Path, source: &Path, mime: &str, out: &Path) -> Command {
+    ffmpeg_jpeg(program, source, mime, out, None)
+}
+
+fn ffmpeg_jpeg(program: &Path, source: &Path, mime: &str, out: &Path, filter: Option<&str>) -> Command {
     let mut c = Command::new(program);
     let mut input = std::ffi::OsString::from("file:");
     input.push(source.as_os_str());
     let mut output = std::ffi::OsString::from("file:");
     output.push(out.as_os_str());
-    let scale = format!("scale='min({PREVIEW_SIDE},iw)':'min({PREVIEW_SIDE},ih)':force_original_aspect_ratio=decrease");
     c.args(["-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file"]);
     if let Some(format) = picture_demuxer(mime) {
         c.args(["-f", format]);
     }
-    c.arg("-i").arg(input).args(["-frames:v", "1", "-vf", &scale, "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
+    c.arg("-i").arg(input).args(["-frames:v", "1"]);
+    if let Some(filter) = filter {
+        c.args(["-vf", filter]);
+    }
+    // Eight bits in the full range, as a JPEG's are: the encoder refuses the
+    // limited range and the ten bits an iPhone's pictures may come in.
+    c.args(["-strict", "unofficial", "-pix_fmt", "yuvj420p", "-q:v", "4", "-f", "image2", "-update", "1"]).arg(output);
     c
 }
 
@@ -934,14 +974,15 @@ fn picture_demuxer(mime: &str) -> Option<&'static str> {
 }
 
 /// Converts `source` into a JPEG preview at `out` with the first converter
-/// that works, each found by `find`: macOS's `sips`, ImageMagick 7 then 6,
+/// that works, every one of each name `find` finds tried in turn: macOS's `sips`, ImageMagick 7 then 6,
 /// for HEIC/HEIF/AVIF `heif-convert` (which writes the full size, then
 /// scaled down by any of the others that reads a JPEG), then FFmpeg. What it
 /// writes must be a JPEG no larger than a preview on either side; what
 /// FFmpeg makes of a HEIC/HEIF/AVIF must also be the whole picture
 /// ([`whole_picture`]), so of one whose size (`dims`) is unknown it makes
-/// none. Ended early by `cancel`, none tried after it.
-fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, cancel: &Cancel) -> Option<()> {
+/// none. A HEIC/HEIF it does not scale as it reads it, it writes at its full
+/// size first ([`ffmpeg_full`]), then scales that. Ended early by `cancel`, none tried after it.
+fn convert_with(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: FindEach<'_>, cancel: &Cancel) -> Option<()> {
     convert_within(source, mime, out, longest, dims, find, CONVERT_TOTAL, cancel)
 }
 
@@ -964,7 +1005,7 @@ fn whole_picture(got: (u32, u32), want: (u32, u32)) -> bool {
 /// [`convert_with`], every converter it tries running within `total`
 /// together: each for at most [`CONVERT_FOR`] and what is left of it.
 #[allow(clippy::too_many_arguments)]
-fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: &dyn Fn(&str) -> Option<PathBuf>, total: Duration, cancel: &Cancel) -> Option<()> {
+fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Option<(u32, u32)>, find: FindEach<'_>, total: Duration, cancel: &Cancel) -> Option<()> {
     let heif = is_heif(mime);
     let by = Instant::now() + total;
     let left = || by.saturating_duration_since(Instant::now()).min(CONVERT_FOR);
@@ -976,7 +1017,7 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
         let _ = std::fs::remove_file(out);
         run_left(&mut c) && checked_jpeg(out).is_some()
     };
-    if let Some(sips) = find("sips") {
+    for sips in find("sips") {
         let mut c = Command::new(sips);
         c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85"]);
         if longest > PREVIEW_SIDE {
@@ -989,53 +1030,66 @@ fn convert_within(source: &Path, mime: &str, out: &Path, longest: u32, dims: Opt
     }
     if let Some(coder) = coder(mime) {
         for name in ["magick", "convert"] {
-            if let Some(program) = find(name) {
+            for program in find(name) {
                 if tried(imagemagick(&program, coder, source, out)) {
                     return Some(());
                 }
             }
         }
     }
+    // A picture written at its full size first, beside `out`.
+    let full = out.with_file_name("full.jpg");
     if heif {
-        if let Some(hc) = find("heif-convert") {
-            // Its full size, beside `out`, then scaled down when larger
-            // than a preview.
-            let full = out.with_file_name("full.jpg");
+        for hc in find("heif-convert") {
+            // Scaled down when larger than a preview.
             let _ = std::fs::remove_file(&full);
             let mut c = Command::new(hc);
             c.args(["-q", "85"]).arg(source).arg(&full);
-            if run_left(&mut c) && full.is_file() {
-                let mut head = Vec::new();
-                let read = File::open(&full).and_then(|file| file.take(HEAD as u64).read_to_end(&mut head)).is_ok();
-                let dims = (read && sniff(&head, None) == "image/jpeg").then(|| image_dims(&head, "image/jpeg")).flatten();
-                let done = match dims {
+            let done = run_left(&mut c)
+                && match jpeg_dims(&full) {
                     Some((w, h)) if w.max(h) <= PREVIEW_SIDE => std::fs::rename(&full, out).is_ok() && checked_jpeg(out).is_some(),
                     Some(_) => {
-                        let mut scalers: Vec<Command> = ["magick", "convert"].iter().filter_map(|name| find(name)).map(|program| imagemagick(&program, "jpeg", &full, out)).collect();
-                        scalers.extend(find("ffmpeg").map(|program| ffmpeg(&program, &full, "image/jpeg", out)));
-                        if let Some(sips) = find("sips") {
+                        let mut scalers: Vec<Command> = ["magick", "convert"].iter().flat_map(|name| find(name)).map(|program| imagemagick(&program, "jpeg", &full, out)).collect();
+                        scalers.extend(find("ffmpeg").iter().map(|program| ffmpeg(program, &full, "image/jpeg", out)));
+                        scalers.extend(find("sips").iter().map(|sips| {
                             let mut c = Command::new(sips);
                             c.args(["-s", "format", "jpeg", "-s", "formatOptions", "85", "-Z", &PREVIEW_SIDE.to_string()]).arg(&full).arg("--out").arg(out);
-                            scalers.push(c);
-                        }
+                            c
+                        }));
                         scalers.into_iter().any(&tried)
                     }
                     None => false,
                 };
-                let _ = std::fs::remove_file(&full);
-                if done {
-                    return Some(());
-                }
-            }
             let _ = std::fs::remove_file(&full);
+            if done {
+                return Some(());
+            }
         }
     }
     // FFmpeg reads a HEIC/HEIF/AVIF made of tiles whole only from 7.1 on:
     // what it makes of one is kept only when it is the whole picture, and
     // of one whose size is unknown it is never asked for.
-    if let Some(program) = find("ffmpeg").filter(|_| !heif || dims.is_some()) {
-        if tried(ffmpeg(&program, source, mime, out)) && (!heif || dims.zip(checked_jpeg(out)).is_some_and(|(want, got)| whole_picture(got, want))) {
-            return Some(());
+    if !heif || dims.is_some() {
+        let whole = |made: &Path| !heif || dims.zip(jpeg_dims(made)).is_some_and(|(want, got)| whole_picture(got, want));
+        for program in find("ffmpeg") {
+            if tried(ffmpeg(&program, source, mime, out)) && whole(out) {
+                return Some(());
+            }
+            // One that puts the tiles together refuses to scale them as it
+            // does: at its full size, then scaled down as any JPEG is.
+            if matches!(mime, "image/heic" | "image/heif") {
+                let _ = std::fs::remove_file(&full);
+                let done = run_left(&mut ffmpeg_full(&program, source, mime, &full))
+                    && whole(&full)
+                    && match checked_jpeg(&full) {
+                        Some(_) => std::fs::rename(&full, out).is_ok(),
+                        None => tried(ffmpeg(&program, &full, "image/jpeg", out)) && whole(out),
+                    };
+                let _ = std::fs::remove_file(&full);
+                if done {
+                    return Some(());
+                }
+            }
         }
     }
     let _ = std::fs::remove_file(out);
@@ -1306,6 +1360,22 @@ mod tests {
             None
         }
 
+        /// `f`, and what its converters noted in `log`: tried again, a few
+        /// times, until that is `ran` ([`again`]).
+        fn until_ran<T>(log: &Path, ran: &str, mut f: impl FnMut() -> T) -> (T, String) {
+            let mut tries = 3;
+            loop {
+                let _ = std::fs::remove_file(log);
+                let done = f();
+                let runs = std::fs::read_to_string(log).unwrap_or_default();
+                tries -= 1;
+                if runs == ran || tries == 0 {
+                    return (done, runs);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
         fn dims_of(path: &Path) -> Option<(u32, u32)> {
             image_dims(&std::fs::read(path).ok()?, "image/jpeg")
         }
@@ -1433,6 +1503,93 @@ mod tests {
             assert!(!asked.exists(), "ffmpeg was never run");
         }
 
+        /// A stand-in FFmpeg that writes `full` for a HEIC asked with no
+        /// filter, `scaled` for any other picture, and fails for a HEIC asked
+        /// with one, as FFmpeg from 7.1 on does for one made of tiles. Each
+        /// run's demuxer is noted in `log`.
+        fn ffmpeg_of_tiles(path: &Path, full: &Path, scaled: &Path, log: &Path) {
+            let body = format!(
+                "#!/bin/sh\nfor a; do\n  case \"$prev\" in -f) [ -n \"$as\" ] || as=$a;; -vf) vf=1;; esac\n  prev=$a\ndone\necho \"$as${{vf:+ scaled}}\" >> '{}'\nout=${{prev#file:}}\n[ \"$as\" = mov ] || exec cp '{}' \"$out\"\n[ -z \"$vf\" ] || exit 234\nexec cp '{}' \"$out\"\n",
+                log.display(),
+                scaled.display(),
+                full.display()
+            );
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// FFmpeg from 7.1 on puts the tiles together, and will not scale
+        /// them as it does: written at full size, then scaled; one within a
+        /// preview's size kept as written; a lone tile never kept.
+        #[test]
+        fn a_tiled_heic_ffmpeg_will_not_scale_is_written_whole_then_scaled() {
+            let dir = scratch("ffmpeg-tiles");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"an iphone heic").unwrap();
+            // Its size, what is written of it whole, what that is scaled to,
+            // the preview, and the runs it took.
+            let cases = [
+                ("screenshot", (1320, 2868), jpeg(1320, 2868), jpeg(921, 2000), Some((921, 2000)), "mov scaled\nmov\njpeg_pipe scaled\n"),
+                ("upright", (4032, 3024), jpeg(3024, 4032), jpeg(1500, 2000), Some((1500, 2000)), "mov scaled\nmov\njpeg_pipe scaled\n"),
+                ("small", (1200, 900), jpeg(1200, 900), jpeg(1, 1), Some((1200, 900)), "mov scaled\nmov\n"),
+                ("tile", (4032, 3024), jpeg(512, 512), jpeg(512, 512), None, "mov scaled\nmov\n"),
+                ("misscaled", (4032, 3024), jpeg(4032, 3024), jpeg(2000, 2000), None, "mov scaled\nmov\njpeg_pipe scaled\n"),
+            ];
+            for (name, dims, full, scaled, want, ran) in cases {
+                let (full_src, scaled_src, log) = (dir.join(format!("{name}-full.src")), dir.join(format!("{name}-scaled.src")), dir.join(format!("{name}.log")));
+                std::fs::write(&full_src, full).unwrap();
+                std::fs::write(&scaled_src, scaled).unwrap();
+                let program = dir.join(format!("ffmpeg-{name}"));
+                ffmpeg_of_tiles(&program, &full_src, &scaled_src, &log);
+                let meta = heic(&photo, Some(dims));
+                let out = dir.join(format!("out-{name}"));
+                let (made, runs) = until_ran(&log, ran, || preview_into_with(&meta, &out, &|n| (n == "ffmpeg").then(|| program.clone()), &Cancel::default()));
+                assert_eq!(runs, ran, "{name}");
+                assert_eq!(made.map(|(path, _)| dims_of(&path)), want.map(Some), "{name}");
+                assert_eq!(std::fs::read_dir(&out).unwrap().count(), usize::from(want.is_some()), "{name}: nothing of the work is left");
+            }
+        }
+
+        /// This machine's FFmpeg (one before 7.1) makes a tile, or nothing:
+        /// the hub's is tried after it, of the picture itself and of what
+        /// `heif-convert` wrote. The same program twice is run once.
+        #[test]
+        fn every_ffmpeg_found_is_tried_until_one_makes_the_whole_picture() {
+            let dir = scratch("each-ffmpeg");
+            let photo = dir.join("IMG_0454.heic");
+            std::fs::write(&photo, b"an iphone heic").unwrap();
+            for (name, bytes) in [("tile", jpeg(512, 512)), ("full", jpeg(4032, 3024)), ("small", jpeg(2000, 1500))] {
+                std::fs::write(dir.join(format!("{name}.src")), bytes).unwrap();
+            }
+            let log = dir.join("ran.log");
+            let hubs = dir.join("hubs-ffmpeg");
+            ffmpeg_of_tiles(&hubs, &dir.join("full.src"), &dir.join("small.src"), &log);
+            let tile = dir.join("own-ffmpeg-tile");
+            std::fs::write(&tile, format!("#!/bin/sh\necho own >> '{}'\nfor a; do last=$a; done\nexec cp '{}' \"${{last#file:}}\"\n", log.display(), dir.join("tile.src").display())).unwrap();
+            let fails = dir.join("own-ffmpeg-fails");
+            std::fs::write(&fails, format!("#!/bin/sh\necho own >> '{}'\nexit 1\n", log.display())).unwrap();
+            for program in [&tile, &fails] {
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let heif_convert = writer(&dir, "heif-convert", &dir.join("full.src"), "", None);
+            let meta = heic(&photo, Some((4032, 3024)));
+            for (name, own, by_libheif) in [("tile", &tile, false), ("fails", &fails, false), ("scaler", &fails, true)] {
+                let uploads = dir.join(format!("uploads-{name}"));
+                let find = |n: &str| match n {
+                    "ffmpeg" => each_once([Some(own.clone()), Some(hubs.clone())]),
+                    "heif-convert" if by_libheif => vec![heif_convert.clone()],
+                    _ => vec![],
+                };
+                // This machine's first, then the hub's, in one log.
+                let ran = if by_libheif { "own\njpeg_pipe scaled\n" } else { "own\nown\nmov scaled\nmov\njpeg_pipe scaled\n" };
+                let (made, runs) = until_ran(&log, ran, || make_preview_of(&meta, &uploads, &find));
+                assert_eq!(runs, ran, "{name}");
+                assert_eq!(made.map(|made| dims_of(Path::new(&made.path))), Some(Some((2000, 1500))), "{name}");
+            }
+            assert_eq!(each_once([Some(hubs.clone()), Some(hubs.clone())]), std::slice::from_ref(&hubs));
+            assert_eq!(each_once([None, Some(hubs.clone())]), [hubs]);
+        }
+
         #[test]
         fn a_whole_picture_is_told_from_a_tile_or_a_thumbnail() {
             assert!(whole_picture((2000, 1500), (4032, 3024)));
@@ -1466,6 +1623,13 @@ mod tests {
             assert!(ff[..input].windows(2).any(|w| w == ["-protocol_whitelist", "file"]) && ff[..input].windows(2).any(|w| w == ["-f", "mov"]), "{ff:?}");
             assert!(ff.contains(&"scale='min(2000,iw)':'min(2000,ih)':force_original_aspect_ratio=decrease".to_owned()), "{ff:?}");
             assert!(ff.windows(2).any(|w| w == ["-frames:v", "1"]), "one frame: {ff:?}");
+            // Its full size: the same but for the scaling.
+            let full = args(&ffmpeg_full(Path::new("/usr/bin/ffmpeg"), src, "image/heic", out));
+            let scaling = ff.iter().position(|a| a == "-vf").unwrap();
+            assert_eq!(full, [&ff[..scaling], &ff[scaling + 2..]].concat());
+            for made in [&ff, &full] {
+                assert!(made.windows(4).any(|w| w == ["-strict", "unofficial", "-pix_fmt", "yuvj420p"]), "{made:?}");
+            }
         }
 
         #[test]
@@ -1497,7 +1661,7 @@ mod tests {
             std::fs::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
             std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
             // Every converter there is, each of which would take 5 s.
-            let find = |_: &str| Some(slow.clone());
+            let find = |_: &str| vec![slow.clone()];
             let began = Instant::now();
             let made = convert_within(&photo, "image/heic", &dir.join("out.jpg"), PREVIEW_SIDE + 1, None, &find, Duration::from_millis(400), &Cancel::default());
             assert_eq!(made, None);

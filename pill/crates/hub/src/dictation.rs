@@ -36,7 +36,10 @@
 //!   recordings wait on it, waited on at most [`FFMPEG_INSTALL_WITHIN`]
 //!   before the recording takes its turn). A WAV, and anything a cloud
 //!   transcription or a chat audio model takes as it is (MP3), never
-//!   fetches it.
+//!   fetches it. Apart from dictation, set up or not, a HEIC or HEIF
+//!   picture no converter on the machine makes a preview of has the hub
+//!   install it too, beside the machine's own `ffmpeg` where it has one
+//!   ([`Dictation::ensure_pinned_ffmpeg_for_heic`]).
 //! - **Resident runners** keep the local model in use loaded between
 //!   recordings ([`crate::dictation_resident`]), readied as the member
 //!   starts to speak ([`Dictation::warm`]): Parakeet in the hub's own
@@ -588,6 +591,9 @@ pub struct Dictation {
     /// How long after a recording's install of it failed it is not fetched
     /// again for another, in ms ([`FFMPEG_RETRY_COOLDOWN`]).
     ffmpeg_retry_cooldown_ms: AtomicU64,
+    /// A test's builds in place of those pinned ([`Dictation::pin_ffmpeg`]).
+    #[cfg(test)]
+    ffmpeg_pins_instead: OnceLock<Vec<FfmpegArchive>>,
 }
 
 /// How the hub's own install of `ffmpeg` stands this hub run.
@@ -788,6 +794,8 @@ impl Dictation {
             ffmpeg_install: Mutex::new(FfmpegInstall::default()),
             ffmpeg_wait_within_ms: AtomicU64::new(ms(FFMPEG_INSTALL_WITHIN)),
             ffmpeg_retry_cooldown_ms: AtomicU64::new(ms(FFMPEG_RETRY_COOLDOWN)),
+            #[cfg(test)]
+            ffmpeg_pins_instead: OnceLock::new(),
         })
     }
 
@@ -1145,7 +1153,17 @@ impl Dictation {
     /// The `ffmpeg` pinned for this hub's platform.
     fn pinned_ffmpeg(&self) -> Option<FfmpegArchive> {
         let (os, arch) = runners::platform();
+        #[cfg(test)]
+        if let Some(pins) = self.ffmpeg_pins_instead.get() {
+            return pinned_ffmpeg(pins, os, arch);
+        }
         pinned_ffmpeg(&self.ffmpeg_pins, os, arch)
+    }
+
+    /// Pins these builds of `ffmpeg` in a hub already started, for tests.
+    #[cfg(all(test, unix))]
+    pub(crate) fn pin_ffmpeg(&self, pins: Vec<FfmpegArchive>) {
+        assert!(self.ffmpeg_pins_instead.set(pins).is_ok(), "pinned once");
     }
 
     fn ffmpeg_locked(&self) -> std::sync::MutexGuard<'_, FfmpegInstall> {
@@ -1259,6 +1277,34 @@ impl Dictation {
             Ok(Err(why)) => Err(could_not(&why)),
             Err(_) => Err(FFMPEG_INSTALLING.to_owned()),
         }
+    }
+
+    /// Whether the very `ffmpeg` pinned for this hub is in place: asked
+    /// before a HEIC's preview is tried, so one it could not make is not
+    /// tried by it twice ([`crate::attachments::with_heif_preview`]).
+    pub fn pinned_ffmpeg_in_place(&self) -> bool {
+        self.pinned_ffmpeg().is_some_and(|pin| runners::ffmpeg_matches_pin(&self.data, &pin))
+    }
+
+    /// The very `ffmpeg` pinned for this hub in place, to make the preview
+    /// of a HEIC no other here could: one before 7.1 reads a HEIC made of
+    /// tiles as its first tile, so neither the machine's own nor the hub's
+    /// from an older pin is taken for it. Its install started (or the one
+    /// running joined) and waited on at most `within`, never past
+    /// [`FFMPEG_INSTALL_WITHIN`], and going on after that; not started
+    /// within [`FFMPEG_RETRY_COOLDOWN`] of one that failed. Whether it is in
+    /// place now: never where none is pinned.
+    pub async fn ensure_pinned_ffmpeg_for_heic(&self, within: Duration) -> bool {
+        let Some(pin) = self.pinned_ffmpeg() else { return false };
+        let in_place = || runners::ffmpeg_matches_pin(&self.data, &pin);
+        if in_place() {
+            return true;
+        }
+        if let FfmpegAsk::Waiting(waiting) = self.start_ffmpeg("a HEIC picture needs it", || !in_place(), true) {
+            let within = within.min(Duration::from_millis(self.ffmpeg_wait_within_ms.load(Ordering::Relaxed)));
+            let _ = tokio::time::timeout(within, runner_waited(waiting)).await;
+        }
+        in_place()
     }
 
     /// How the hub's `ffmpeg` stands: whether there is one, how the hub's
@@ -4899,7 +4945,7 @@ impl PcmStreams {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -4978,6 +5024,237 @@ mod tests {
         raw.execute("UPDATE secret SET value = 'plain-value' WHERE name = 'keys/team'", []).unwrap();
         let why = refused(dictation.credential(&team).await);
         assert!(why.contains("could not be read") && !why.contains("nothing is kept") && !why.contains("keys.db"), "{why}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An archive of a stand-in `ffmpeg` (`script`), served over HTTP to
+    /// whoever asks, and how many did; with `wrong`, the first is given
+    /// other bytes.
+    #[cfg(unix)]
+    async fn ffmpeg_served(script: &str, wrong: bool) -> (FfmpegArchive, Arc<AtomicU64>) {
+        ffmpeg_served_past(script, wrong, Arc::new(tokio::sync::Semaphore::new(1))).await
+    }
+
+    /// [`ffmpeg_served`], each answer given only once `gate` lets it by.
+    #[cfg(unix)]
+    async fn ffmpeg_served_past(script: &str, wrong: bool, gate: Arc<tokio::sync::Semaphore>) -> (FfmpegArchive, Arc<AtomicU64>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for name in ["ffmpeg", "ffprobe"] {
+            let body = script.as_bytes();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, body).unwrap();
+        }
+        let archive = tar.into_inner().unwrap().finish().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pin = FfmpegArchive {
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            version: "test".into(),
+            url: format!("http://{}/ffmpeg.tar.gz", listener.local_addr().unwrap()),
+            sha256: pill_proto::sha256_hex(&archive),
+            bytes: archive.len() as u64,
+            format: pill_proto::dictation::ArchiveFormat::TarGz,
+            root: String::new(),
+            binary: "ffmpeg".into(),
+            extra_binaries: vec!["ffprobe".into()],
+        };
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read_u8().await {
+                        Ok(byte) => head.push(byte),
+                        Err(_) => break,
+                    }
+                }
+                if !head.ends_with(b"\r\n\r\n") {
+                    continue;
+                }
+                let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+                let _by = gate.acquire().await;
+                let body = if wrong && first { b"not it".to_vec() } else { archive.clone() };
+                let said = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(said.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (pin, asked)
+    }
+
+    /// A HEIC nothing on a machine makes a preview of (its header alone),
+    /// and a pinned `ffmpeg` that makes one of it (or fails at it), served
+    /// past `gate` to a hub whose tests pin it ([`Dictation::pin_ffmpeg`]).
+    #[cfg(unix)]
+    pub(crate) struct HeicFfmpeg {
+        pub(crate) pin: FfmpegArchive,
+        /// How many times it was fetched.
+        pub(crate) asked: Arc<AtomicU64>,
+        pub(crate) gate: Arc<tokio::sync::Semaphore>,
+        /// 1320×2868.
+        pub(crate) heic: Vec<u8>,
+        /// Its preview, 921×2000.
+        pub(crate) jpeg: Vec<u8>,
+        dir: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl HeicFfmpeg {
+        /// All of `gate`: taken, no answer goes by.
+        pub(crate) const GATE: u32 = 1;
+
+        pub(crate) async fn new(name: &str, makes: bool) -> HeicFfmpeg {
+            let mut heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic\0\0\0\x30meta\0\0\0\0\0\0\0\x24iprp\0\0\0\x1cipco\0\0\0\x14ispe\0\0\0\0".to_vec();
+            heic.extend([1320u32.to_be_bytes(), 2868u32.to_be_bytes()].concat());
+            let mut jpeg = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0\xFF\xC0\0\x11\x08".to_vec();
+            jpeg.extend([2000u16.to_be_bytes(), 921u16.to_be_bytes()].concat());
+            jpeg.extend(b"\x03\x01\x22\0\x02\x11\x01\x03\x11\x01\xFF\xD9");
+            let dir = std::env::temp_dir().join(format!("pill-hub-heic-ffmpeg-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("preview.jpg"), &jpeg).unwrap();
+            let makes = if makes { format!("exec cp '{}' \"${{last#file:}}\"", dir.join("preview.jpg").display()) } else { "exit 1".into() };
+            let script = format!("#!/bin/sh\nfor a; do last=$a; done\ncase \"$last\" in file:*) echo ran >> '{}'; {makes};; esac\n", dir.join("ran").display());
+            let gate = Arc::new(tokio::sync::Semaphore::new(Self::GATE as usize));
+            let (pin, asked) = ffmpeg_served_past(&script, false, gate.clone()).await;
+            HeicFfmpeg { pin, asked, gate, heic, jpeg, dir }
+        }
+
+        /// How many times it was run on a picture.
+        pub(crate) fn ran(&self) -> usize {
+            std::fs::read_to_string(self.dir.join("ran")).map_or(0, |ran| ran.lines().count())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for HeicFfmpeg {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A dictation in a folder of its own on a machine that has an `ffmpeg`
+    /// (Ubuntu 24.04's 6.1, say), these builds of it pinned.
+    #[cfg(unix)]
+    fn on_a_machine_with_ffmpeg(name: &str, pins: Vec<FfmpegArchive>) -> (Arc<Dictation>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("pill-hub-dictation-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
+        let local = Arc::new(RunnerBackend::new(None, Some(dir.clone()), |_| None).with_ffmpeg(|| Some(PathBuf::from("/usr/bin/ffmpeg"))));
+        let dictation = Dictation::with_pins(dir.clone(), keys, Record::stopped(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), pins, local);
+        assert!(dictation.local.machine_ffmpeg(), "the premise: the machine has one");
+        (dictation, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn with_no_ffmpeg_pinned_a_heic_waits_on_nothing() {
+        let (dictation, dir) = on_a_machine_with_ffmpeg("heic-none-pinned", Vec::new());
+        assert!(!dictation.ensure_pinned_ffmpeg_for_heic(Duration::from_secs(20)).await);
+        let install = dictation.ffmpeg_locked();
+        assert!(install.running.is_none() && install.error.is_none(), "nothing was fetched");
+        drop(install);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The machine's own `ffmpeg` is all a recording needs, and may read a
+    /// HEIC as its first tile: for a HEIC the pinned one is installed beside
+    /// it, once however many wait for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_heic_installs_the_pinned_ffmpeg_beside_the_machines_own() {
+        let (pin, asked) = ffmpeg_served("#!/bin/sh\necho stand-in\n", false).await;
+        let (dictation, dir) = on_a_machine_with_ffmpeg("heic-pinned", vec![pin.clone()]);
+        assert_eq!(dictation.ensure_ffmpeg_ready().await, Ok(()));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a recording fetches none");
+        let within = Duration::from_secs(20);
+        let (one, two) = tokio::join!(dictation.ensure_pinned_ffmpeg_for_heic(within), dictation.ensure_pinned_ffmpeg_for_heic(within));
+        assert!(one && two && runners::ffmpeg_matches_pin(&dir, &pin));
+        assert!(dictation.ensure_pinned_ffmpeg_for_heic(Duration::ZERO).await, "in place: no wait");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "fetched once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A HEIC no converter here makes a preview of, as it is kept and long
+    /// after: the pinned `ffmpeg` is installed for it, and its preview kept
+    /// with it and shown. A file that is no HEIC fetches nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_heic_is_given_its_preview_by_the_ffmpeg_installed_for_it() {
+        use crate::attachments::{keep_upload, picture_preview, recall, with_heif_preview, Stores};
+        for looked_at in [false, true] {
+            let ffmpeg = HeicFfmpeg::new(&format!("preview-{looked_at}"), true).await;
+            let (asked, jpeg) = (&ffmpeg.asked, &ffmpeg.jpeg);
+            let (dictation, dir) = on_a_machine_with_ffmpeg(&format!("heic-preview-{looked_at}"), vec![ffmpeg.pin.clone()]);
+            let stores = Stores::under(&dir);
+            let root = &stores.uploads;
+            let text = keep_upload(&stores, b"words", Some("a.txt"), None, 1).unwrap();
+            assert_eq!(with_heif_preview(root, text.clone(), &dictation, false).await, text);
+            assert!(!picture_preview(root, &text.id, Some(&dictation)).await);
+            let kept = keep_upload(&stores, &ffmpeg.heic, Some("IMG_0454.heic"), None, 1).unwrap();
+            assert_eq!((kept.mime.as_str(), kept.dims, kept.derivatives.len()), ("image/heic", Some((1320, 2868)), 0), "the premise: none made as it was kept");
+            assert!(!picture_preview(root, &kept.id, None).await, "nor by what is here");
+            assert_eq!(asked.load(Ordering::SeqCst), 0);
+            if looked_at {
+                assert!(picture_preview(root, &kept.id, Some(&dictation)).await);
+                assert!(!picture_preview(root, &kept.id, Some(&dictation)).await, "it has one now");
+            } else {
+                let now = with_heif_preview(root, kept.clone(), &dictation, false).await;
+                assert_eq!((now.derivatives.len(), Some(&now)), (1, recall(root, &kept.id).as_ref()));
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(crate::assistant::picture_in(root, &kept.id), Some(("image/jpeg", jpeg.clone())));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A HEIC the pinned `ffmpeg` cannot read is tried by it once each time:
+    /// as it is installed for it, then once a look, never again for finding
+    /// it in place.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_heic_the_pinned_ffmpeg_cannot_read_is_tried_by_it_once_a_look() {
+        use crate::attachments::{keep_upload, picture_preview, with_heif_preview, Stores};
+        let ffmpeg = HeicFfmpeg::new("unreadable", false).await;
+        let (dictation, dir) = on_a_machine_with_ffmpeg("heic-unreadable", vec![ffmpeg.pin.clone()]);
+        let stores = Stores::under(&dir);
+        let root = &stores.uploads;
+        let first = keep_upload(&stores, &ffmpeg.heic, Some("IMG_0454.heic"), None, 1).unwrap();
+        assert!(!dictation.pinned_ffmpeg_in_place() && ffmpeg.ran() == 0);
+        assert!(!picture_preview(root, &first.id, Some(&dictation)).await);
+        // One try runs it twice: scaled as it is read, then at its full size.
+        assert_eq!((ffmpeg.ran(), dictation.pinned_ffmpeg_in_place()), (2, true), "installed for it, and tried");
+        assert!(!picture_preview(root, &first.id, Some(&dictation)).await);
+        assert_eq!(ffmpeg.ran(), 4, "looked at again: once more");
+        let had_pinned = dictation.pinned_ffmpeg_in_place();
+        let next = keep_upload(&stores, &ffmpeg.heic, Some("IMG_0455.heic"), None, 1).unwrap();
+        assert_eq!(ffmpeg.ran(), 6, "tried as it is kept");
+        assert_eq!(with_heif_preview(root, next.clone(), &dictation, had_pinned).await, next);
+        assert!(crate::attachments::heif_preview_later(root, &next, &dictation, had_pinned).is_none());
+        assert_eq!((ffmpeg.ran(), ffmpeg.asked.load(Ordering::SeqCst)), (6, 1), "and not again after");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One that failed is not fetched again for each HEIC looked at, until
+    /// its time has passed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_install_for_a_heic_is_not_tried_again_at_once() {
+        let (pin, asked) = ffmpeg_served("#!/bin/sh\necho stand-in\n", true).await;
+        let (dictation, dir) = on_a_machine_with_ffmpeg("heic-cooldown", vec![pin]);
+        let within = Duration::from_secs(20);
+        assert!(!dictation.ensure_pinned_ffmpeg_for_heic(within).await, "not the archive pinned");
+        assert!(!dictation.ensure_pinned_ffmpeg_for_heic(within).await);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "cooling down");
+        dictation.set_ffmpeg_timing(FFMPEG_INSTALL_WITHIN, Duration::ZERO);
+        assert!(dictation.ensure_pinned_ffmpeg_for_heic(within).await);
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6224,21 +6224,26 @@ impl WayIn {
         let mime = upload.mime.clone();
         let now = self.clock.now();
         let uploads = stores.uploads.clone();
-        let kept = tokio::task::spawn_blocking(move || {
-            match pieces {
+        let dictation = self.places.dictation.clone();
+        let (had_pinned, kept) = tokio::task::spawn_blocking(move || {
+            let had_pinned = dictation.pinned_ffmpeg_in_place();
+            let kept = match pieces {
                 None => crate::attachments::keep_upload(&stores, &bytes, name.as_deref(), mime.as_deref(), now).map(|meta| crate::attachments::Piece::Kept(Box::new(meta))),
                 Some((upload_id, offset, done)) => crate::attachments::keep_piece(&stores, &upload_id, offset, &bytes, done, name.as_deref(), mime.as_deref(), now),
-            }
+            };
+            (had_pinned, kept)
         })
         .await
-        .map_err(failed)?
-        .map_err(Rejected::invalid)?;
-        match kept {
+        .map_err(failed)?;
+        match kept.map_err(Rejected::invalid)? {
             crate::attachments::Piece::Held { .. } => Ok(Some(Applied { revision: self.record.revision(), events: Vec::new(), output: pill_proto::Output::Done, replayed: false })),
             crate::attachments::Piece::Kept(kept) => {
                 // A clip's or recording's smaller copy, made in the
                 // background: this device's next command never waits on it.
                 crate::attachments::media_preview_later(&uploads, &kept);
+                // So is a HEIC's preview, where it waits on the hub's FFmpeg
+                // to be installed.
+                crate::attachments::heif_preview_later(&uploads, &kept, &self.places.dictation, had_pinned);
                 upload.kept = Some(*kept);
                 Ok(None)
             }
@@ -15033,6 +15038,69 @@ mod future_sizes {
     const DICTATION: usize = 3 * 1024; // 2336
     const SEND: usize = 3 * 1024; // 2576
     const SEND_NOW: usize = 3 * 1024; // 2416
+}
+
+/// A HEIC no converter here makes a preview of, uploaded while the hub's
+/// FFmpeg is not in place.
+#[cfg(all(test, unix))]
+mod heic_uploads {
+    use super::*;
+    use crate::dictation::tests::HeicFfmpeg;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    /// The upload is answered while the FFmpeg is still being fetched, and
+    /// so is the next one; each preview is made once it is in place, and a
+    /// message that names the file then carries it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_never_waits_on_the_ffmpeg_its_preview_needs() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-heic-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let ffmpeg = HeicFfmpeg::new("upload", true).await;
+        let fetching = ffmpeg.gate.acquire_many(HeicFfmpeg::GATE).await.unwrap();
+        hub.way.places.dictation.pin_ffmpeg(vec![ffmpeg.pin.clone()]);
+        let uploads = hub.way.stores.get().unwrap().uploads.clone();
+
+        let mut kept = Vec::new();
+        for n in 0..2 {
+            let args = json!({ "name": format!("IMG_{n}.heic"), "data": crate::pictures::base64_encode(&ffmpeg.heic) });
+            let command: Command = serde_json::from_value(json!({ "name": "attachment.upload", "args": args })).unwrap();
+            let sent = hub.way.apply(Envelope::new(format!("upload-{n}"), me.clone(), command));
+            // Well within what an install is waited on by those who do wait.
+            tokio::time::timeout(Duration::from_secs(10), sent).await.expect("answered while FFmpeg is fetched").unwrap();
+            let named = format!("IMG_{n}.heic");
+            let mut found = std::fs::read_dir(uploads.join(".index")).unwrap().flatten().filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                crate::attachments::recall(&uploads, &name.strip_suffix(".json")?.parse().ok()?)
+            });
+            kept.push(found.find(|meta| meta.name == named).expect("kept"));
+        }
+        assert!(kept.iter().all(|meta| meta.derivatives.is_empty()), "none made yet");
+
+        drop(fetching);
+        let ids: Vec<_> = kept.iter().map(|meta| meta.id.clone()).collect();
+        let sent = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let now = crate::attachments::kept_for(&uploads, &ids, &crate::attachments::Sender::Owner).unwrap();
+                if now.iter().all(|meta| !meta.derivatives.is_empty()) {
+                    return now;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("made in the background");
+        assert!(sent.iter().all(|meta| meta.derivatives[0].purpose == pill_proto::wire::PREVIEW_VARIANT));
+        assert_eq!((ffmpeg.asked.load(Ordering::SeqCst), ffmpeg.ran()), (1, 2), "fetched once, each made once");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

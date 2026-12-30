@@ -1226,18 +1226,25 @@ pub async fn picture(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: 
     let meta = crate::attachments::recall(&uploads, &id);
     let max_px = asked.max_px.map(|n| n.clamp(THUMB_PX_LEAST, THUMB_PX_MOST));
     let fit = asked.fit.unwrap_or_default();
-    let shown = tokio::task::spawn_blocking(move || {
-        let (media_type, bytes) = crate::assistant::picture_in(&uploads, &id)?;
-        let small = max_px.filter(|_| media_type == "image/png").and_then(|px| thumbnail(&bytes, px, fit));
-        Some(match small {
-            Some((png, width, height)) => ("image/png", png, Some((width, height))),
-            None => (media_type, bytes, None),
+    let look = || {
+        let (uploads, id) = (uploads.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            let (media_type, bytes) = crate::assistant::picture_in(&uploads, &id)?;
+            let small = max_px.filter(|_| media_type == "image/png").and_then(|px| thumbnail(&bytes, px, fit));
+            Some(match small {
+                Some((png, width, height)) => ("image/png", png, Some((width, height))),
+                None => (media_type, bytes, None),
+            })
         })
-    })
-    .await
-    .map_err(|err| err.to_string())?;
+    };
+    let mut shown = look().await.map_err(|err| err.to_string())?;
+    // A HEIC kept with no preview is given one now, the caller let in.
+    if shown.is_none() && crate::attachments::picture_preview(&uploads, &id, with.way.map(|way| way.places.dictation.as_ref())).await {
+        shown = look().await.map_err(|err| err.to_string())?;
+    }
     let (media_type, bytes, scaled) = shown.ok_or(NOT_KEPT)?;
-    let dims = scaled.or_else(|| meta.and_then(|m| m.dims));
+    // What is shown, a preview smaller than its picture included.
+    let dims = scaled.or_else(|| pill_files::ingest::image_dims(&bytes, media_type)).or_else(|| meta.and_then(|m| m.dims));
     Ok(json!({
         "attachment": asked.attachment,
         "media_type": media_type,
@@ -1518,6 +1525,67 @@ fn kept_piece(uploads: &std::path::Path, path: &str, offset: u64, length: u64) -
 mod tests {
     use super::*;
     use pill_proto::visual::{ChartSeries, RenderColumn};
+
+    /// `attachment.picture` of a HEIC kept with no preview: one who may not
+    /// see it has nothing fetched for it and nothing run on it, whether or
+    /// not the hub's FFmpeg is in place; the member is shown its preview,
+    /// made then, at the preview's own size.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_heics_preview_is_made_only_for_one_who_may_see_it_and_said_at_its_own_size() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("pill-hub-heic-picture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let me = Actor::Member { member: owner };
+        let ffmpeg = crate::dictation::tests::HeicFfmpeg::new("picture", true).await;
+        hub.way.places.dictation.pin_ffmpeg(vec![ffmpeg.pin.clone()]);
+        let make = |id: &'static str, name: &str, args: Value| {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let (record, actor) = (hub.record.clone(), me.clone());
+            async move {
+                match record.apply(pill_proto::Envelope::new(id, actor, command)).await.expect("applied").output {
+                    pill_proto::Output::Created { row } => row.id,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let project = make("project", "project.create", json!({ "name": "Spring launch" })).await;
+        let thread: pill_proto::ThreadId = make("thread", "thread.create", json!({ "project": project, "title": "Builds" })).await.parse().unwrap();
+        let other: pill_proto::ThreadId = make("other", "thread.create", json!({ "project": project, "title": "Tests" })).await.parse().unwrap();
+
+        // The owner's own, carried into no project.
+        let stores = hub.way.stores.get().unwrap();
+        let [seen, unseen] = ["IMG_0454.heic", "IMG_0455.heic"].map(|name| crate::attachments::keep_upload(stores, &ffmpeg.heic, Some(name), None, 1).unwrap().id);
+        let with = crate::registry::ReadWith { now: 1, transcripts: None, past: None, places: None, way: Some(&hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let refused = |id: pill_proto::AttachmentId| {
+            let (with, thread, other) = (&with, thread.clone(), other.clone());
+            async move {
+                let worker = Actor::Thread { thread };
+                for args in [json!({ "attachment": id }), json!({ "attachment": id, "thread": other })] {
+                    assert_eq!(picture(with, &worker, args).await.unwrap_err(), "no picture is kept under that id");
+                }
+            }
+        };
+        refused(seen.clone()).await;
+        assert_eq!((ffmpeg.asked.load(Ordering::SeqCst), ffmpeg.ran()), (0, 0), "nothing fetched, nothing run");
+
+        let shown = picture(&with, &me, json!({ "attachment": seen })).await.unwrap();
+        assert_eq!((&shown["media_type"], &shown["width"], &shown["height"]), (&json!("image/jpeg"), &json!(921), &json!(2000)), "the preview's own size, not the photo's");
+        assert_eq!(crate::pictures::base64_decode(shown["bytes_b64"].as_str().unwrap()).unwrap(), ffmpeg.jpeg);
+        assert_eq!((ffmpeg.asked.load(Ordering::SeqCst), ffmpeg.ran()), (1, 1));
+
+        // In place now: still nothing is run for one who may not see it.
+        refused(unseen.clone()).await;
+        assert_eq!(ffmpeg.ran(), 1);
+        assert!(crate::attachments::recall(&stores.uploads, &unseen).unwrap().derivatives.is_empty());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The one check of a kept file's place opens only a plain file inside
     /// the uploads folder, named by a path or its words alike, and says its

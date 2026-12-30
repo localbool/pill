@@ -383,9 +383,11 @@ impl Inner {
         let mut notes = Vec::new();
         for part in std::mem::take(&mut received.parts) {
             let wanted = Wanted { channel, media_ref: &part.media_ref, declared_mime: part.mime.as_deref(), name: part.name.as_deref() };
+            let had_pinned = self.has_pinned_ffmpeg();
             match fetch_and_store(&host, wanted, &staging, root, self.stores.ids(), most, owner == crate::attachments::OWNER, true, runs_at.clone(), self.clock.now()).await {
                 Ok(meta) => {
                     crate::attachments::own(root, &meta.id, owner);
+                    let meta = self.with_heif_preview(root, meta, had_pinned).await;
                     // A clip's or recording's smaller copy, made in the
                     // background: the batch never waits on it.
                     crate::attachments::media_preview_later(root, &meta);
@@ -408,6 +410,22 @@ impl Inner {
                 received.text.push('\n');
             }
             received.text.push_str(&note);
+        }
+    }
+
+    /// Whether the hub's pinned FFmpeg is in place, asked before a file is
+    /// stored ([`Self::with_heif_preview`]).
+    fn has_pinned_ffmpeg(&self) -> bool {
+        self.dictation.get().is_some_and(|dictation| dictation.pinned_ffmpeg_in_place())
+    }
+
+    /// A HEIC just stored under `root` with the preview only the hub's
+    /// pinned FFmpeg could make ([`crate::attachments::with_heif_preview`]);
+    /// any other file as it was.
+    async fn with_heif_preview(&self, root: &Path, meta: AttachmentMeta, had_pinned: bool) -> AttachmentMeta {
+        match self.dictation.get() {
+            Some(dictation) => crate::attachments::with_heif_preview(root, meta, dictation, had_pinned).await,
+            None => meta,
         }
     }
 
@@ -670,7 +688,9 @@ impl Inner {
         let host = self.host().ok_or("no channels run here")?;
         let most = self.most_bytes(&host, &row.line);
         let wanted = Wanted { channel: &row.line, media_ref: &kept.media_ref, declared_mime: kept.mime.as_deref(), name: kept.name.as_deref() };
+        let had_pinned = self.has_pinned_ffmpeg();
         let meta = fetch_and_store(&host, wanted, &self.staging(&row.line), &self.stores.quarantine, self.stores.ids(), most, false, false, None, self.clock.now()).await?;
+        let meta = self.with_heif_preview(&self.stores.quarantine, meta, had_pinned).await;
         let revealed = RequestRevealed { request: id, message: message.to_owned(), part, attachment: meta.id.clone() };
         self.record.hub(format!("assistant-revealed:{request}:{message}:{part}"), Command::HubAssistantRevealed(revealed)).await.map(|_| ()).map_err(|err| err.to_string())
     }
@@ -725,9 +745,11 @@ impl Inner {
             let Some(media_ref) = part["media_ref"].as_str() else { continue };
             let (Some(message), Some(n)) = (part["message"].as_str(), part["part"].as_u64()) else { continue };
             let wanted = Wanted { channel: line, media_ref, declared_mime: part["mime"].as_str(), name: part["name"].as_str() };
+            let had_pinned = self.has_pinned_ffmpeg();
             match fetch_and_store(&host, wanted, &self.staging(line), &root, self.stores.ids(), most, owners, true, runs_at.clone(), self.clock.now()).await {
                 Ok(meta) => {
                     crate::attachments::own(&root, &meta.id, &owner_of_released);
+                    let meta = self.with_heif_preview(&root, meta, had_pinned).await;
                     crate::attachments::media_preview_later(&root, &meta);
                     // Told to the record, which puts it on the conversation.
                     let attached = AssistantAttached { request: request.clone(), message: message.to_owned(), part: n as u32, attachment: meta };
