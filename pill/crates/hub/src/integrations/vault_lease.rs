@@ -2467,6 +2467,47 @@ mod tests {
         w.end();
     }
 
+    /// `if_allowed`: a `job_start` that would be asked of the member is
+    /// refused, nobody asked, and its lease is let go unspent for another
+    /// job to name; on a machine (a command given secrets is asked every
+    /// time) as in a sandbox. Its refusal is no wrong argument's.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_job_start_only_if_allowed_asks_nobody_and_lets_its_lease_go() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let w = Lent::new("if-allowed", &thread, &["app-key-value-0"]).await;
+        w.provider().await;
+        w.asks_first().await;
+        let paired = w.way.send(w.member.clone(), None, "node.pair", json!({ "name": "the mac", "public_key": crate::keys::digest("if-allowed") }), vec![]).await.unwrap();
+        let Output::Created { row } = paired.output else { panic!() };
+        let node = NodeId::parse(&row.id).unwrap();
+        let _seen = stand_in(&w.way, &node, "unused");
+        let rows = async || w.way.record.read(|store| Ok((store.all::<Ask>()?.len(), store.all::<pill_proto::Job>()?.len()))).await.unwrap();
+        let before = rows().await;
+
+        let on_machine = json!({ "sandbox": null, "node": node });
+        let kept = json!({ "sandbox": { "upload": false, "keep": true } });
+        for (call, over, held_by) in [("c1", &on_machine, "this command is given secrets, so each run requires approval"), ("c2", &kept, "")] {
+            let mut only = over.clone();
+            only["if_allowed"] = json!(true);
+            let why = w.start(call, only).await.unwrap_err();
+            assert!(why.contains("approval required (skipped because `if_allowed: true`; no ask was raised): ") && why.contains(held_by), "{call}: {why}");
+            assert!(!why.contains("app-key-value"), "{call}: {why}");
+            assert!(!why.contains("The input schema of") && !why.contains("Expected:"), "{call}: no wrong argument: {why}");
+            assert!(!w.holds(), "{call}: held for no job");
+            assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)], "{call}: nothing spent");
+            assert_eq!(rows().await, before, "{call}: nobody asked, no job made");
+        }
+
+        // The same lease named again, `if_allowed` left out or off: asked, as
+        // the first to name it, and held for the job it asks for.
+        let raised = w.start("c3", on_machine).await.unwrap();
+        assert_eq!(raised["output"]["kind"], "raised", "{raised}");
+        assert!(w.holds());
+        assert_eq!(rows().await, (before.0 + 1, before.1));
+        w.end();
+    }
+
     /// `#92197` Minor 1: a node's `job_start` naming a lease has begun by the
     /// time the lease is held for it, so its node giving up on it while it
     /// waits for the record's writer lets it finish, never leaving the lease

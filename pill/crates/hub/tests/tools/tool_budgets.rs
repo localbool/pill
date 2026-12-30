@@ -496,8 +496,12 @@ mod budget {
         // approved ask a vaulted login among its `secrets` is given on: one
         // line and its id's pattern (Proxmox Heavy 1,
         // job_01MAVX7B9S7Z7XQRG76KAS379W). Was 4496 (4496). Its other words
-        // then cut by 88 B, to keep a writer's core within its quota.
-        ("job_start", 4576), // 4576
+        // then cut by 88 B, to keep a writer's core within its quota. Was
+        // 4576 (4576).
+        // 2026-12-30 (itm_01MB3PPRXEVZ8NVAKD2G753N3D): `if_allowed`, a
+        // boolean and one line (+89 B); its other words cut, to keep a
+        // writer's core within its quota.
+        ("job_start", 4608), // 4604
         // TP-3 (2026-12-17, boat.dev): tools now, measured as first
         // offered. `api_provider_add` carries a model's caps
         // (`ModelCapsPatch`) per model; the member's UI and notification
@@ -3014,13 +3018,13 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`, 2026-12-30): tiered, 19 tools in 14,752 B
-    // (1,632 B left), `job_start` (slim, 1,496 B) the last taken, so growth
-    // past 1,632 B evicts `job_start` and fails here at once; full, 23 in
-    // 16,321 B (63 B left), every one said before among them, but the seven
-    // after `wiki_index` are outside `HIVE_FULL`, so growth past 63 B evicts
+    // Headroom (`LAZY-TRACE`, 2026-12-30): tiered, 19 tools in 14,765 B
+    // (1,619 B left), `job_start` (slim, 1,525 B) the last taken, so growth
+    // past 1,619 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,289 B (95 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 95 B evicts
     // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
-    // 1,087 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
+    // 1,119 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
     // never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",

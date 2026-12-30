@@ -1479,7 +1479,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     let worker = w.thread(Some(&p), "worker");
     w.hub(started()).unwrap();
     let job = |w: &mut World, n: usize, ends: Option<JobState>| -> JobId {
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: format!("make t{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: Some(false), node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: worker.clone(), command: format!("make t{n}"), place: None, sandbox: Some(JobSandbox::default()), notify_on_end: Some(false), node: None, folder: None, if_allowed: false };
         let id: JobId = made(&w.ok(World::agent(&worker), Command::JobStart(start)));
         let state = ends.unwrap_or(JobState::Running);
         w.hub(Command::HubJobState(JobStateSet { job: id.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false })).unwrap();

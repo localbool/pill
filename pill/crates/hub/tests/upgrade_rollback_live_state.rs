@@ -446,7 +446,7 @@ fn live_record(path: &Path, wiki: bool) -> LiveState {
         w.close(&closed, "Agreed with the member on a call");
         // Jobs that ended, each its own way.
         for (thread, state) in [(&worker, JobState::Done), (&worker, JobState::Failed), (&reviewer, JobState::Stopped)] {
-            let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make figures".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None };
+            let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make figures".into(), place: None, sandbox: None, notify_on_end: Some(false), node: None, folder: None, if_allowed: false };
             let Some(job) = send(&mut w, member.clone(), Command::JobStart(start), &mut refused).map(|a| made::<JobId>(&a)) else { continue };
             for state in [JobState::Running, state] {
                 let set = JobStateSet { job: job.clone(), state, exit_code: None, reason: None, placement: None, output_bytes: 0, output_tail: None, sandbox_id: None, sandbox_destroyed: false };

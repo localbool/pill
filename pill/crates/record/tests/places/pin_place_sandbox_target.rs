@@ -82,7 +82,7 @@ fn set_target(thread: &ThreadId, to: Option<ExecTarget>) -> Command {
 }
 
 fn job(thread: &ThreadId, place: &PlaceId) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make release".into(), place: Some(place.clone()), sandbox: None, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make release".into(), place: Some(place.clone()), sandbox: None, notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 /// The `thread.target_set` events an applied command made for `thread`.

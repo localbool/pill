@@ -3770,7 +3770,7 @@ mod tests {
         apply(&mut store, &me, Command::SandboxProviderAdd(add), now);
         let boat = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
         let thread: ThreadId = apply(&mut store, &me, Command::ThreadCreate(serde_json::from_value(json!({ "title": "Build" })).unwrap()), now).unwrap().parse().unwrap();
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let job: pill_proto::JobId = apply(&mut store, &me, Command::JobStart(start), now).unwrap().parse().unwrap();
         now += 1_000;
         let said = |destroyed: bool| Command::HubJobState(JobStateSet {
@@ -3817,7 +3817,7 @@ mod tests {
             apply(Command::SandboxProviderAdd(SandboxProviderAdd { kind: pill_proto::places::SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
             let thread: ThreadId = apply(Command::ThreadCreate(serde_json::from_value(json!({ "title": "Build" })).unwrap())).parse().unwrap();
             let sandbox = pill_proto::JobSandbox { keep: true, ttl_s, ..Default::default() };
-            let id = apply(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None }));
+            let id = apply(Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread, command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false }));
             store.find::<pill_proto::Job>(&id).unwrap().unwrap()
         };
         let endpoint = |expires_at: Option<i64>, lifetime: Option<&str>| crate::sandboxes::SandboxEndpoint { url: "https://a.example/?_token=t".into(), headers: Default::default(), expires_at, lifetime: lifetime.map(str::to_owned) };
@@ -4299,7 +4299,7 @@ mod tests {
             apply(store, &Actor::Thread { thread: hive.clone() }, Command::ThreadCreate(serde_json::from_value(json!({ "project": p, "title": "A thread", "role": role })).unwrap())).unwrap().parse().unwrap()
         };
         let (owner, sibling, stranger) = (thread(&mut store, &web, &web_hive), thread(&mut store, &web, &web_hive), thread(&mut store, &ops, &ops_hive));
-        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None };
+        let start = JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(JobSandbox { keep: true, ttl_s: Some(7_200), ..JobSandbox::default() }), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let job: pill_proto::JobId = apply(&mut store, &me, Command::JobStart(start)).unwrap().parse().unwrap();
         let said = |destroyed: bool, sandbox: Option<&str>| Command::HubJobState(JobStateSet {
             job: job.clone(),
@@ -4536,7 +4536,7 @@ mod tests {
         let workhorse = store.all::<Role>().unwrap().into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && matches!(&r.scope, pill_proto::Scope::Project { project } if project == &p)).unwrap().id;
         let owner: ThreadId = apply(&mut store, &Actor::Thread { thread: hive.clone() }, Command::ThreadCreate(serde_json::from_value(json!({ "project": p, "title": "Keeps it", "role": workhorse })).unwrap())).unwrap().parse().unwrap();
 
-        let start = |sandbox: JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None };
+        let start = |sandbox: JobSandbox| JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: owner.clone(), command: "make".into(), place: None, sandbox: Some(sandbox), notify_on_end: None, node: None, folder: None, if_allowed: false };
         let set = |job: &JobId, state: JobState, on: &pill_proto::SandboxProviderId, sandbox: Option<&str>, destroyed: bool| {
             Command::HubJobState(JobStateSet {
                 job: job.clone(),

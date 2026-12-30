@@ -6060,6 +6060,14 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             };
             job_why = Some(why.to_owned());
         }
+        // Sent to run only if it is allowed already: whoever would be asked
+        // (the member, or Hive for a sandbox's), nobody is. Refused with
+        // what holds it, after every wall and every way it runs unasked, so
+        // it is told no more, and let do no more, than one that asks.
+        if a.if_allowed {
+            let why = job_why.as_deref().unwrap_or("this command requires approval");
+            return not_allowed(format!("approval required (skipped because `if_allowed: true`; no ask was raised): {}", why.trim_end_matches('.')));
+        }
     }
     // A job asked of the member gets its id now, kept with the command in
     // the ask: his yes starts it under that id, and the thread that asked

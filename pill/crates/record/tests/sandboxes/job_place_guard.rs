@@ -56,7 +56,7 @@ fn turn(w: &mut World, thread: &ThreadId, node: Option<&NodeId>, place: Option<&
 }
 
 fn job(thread: &ThreadId, place: Option<&PlaceId>, sandbox: Option<JobSandbox>) -> Command {
-    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make release".into(), place: place.cloned(), sandbox, notify_on_end: None, node: None, folder: None })
+    Command::JobStart(JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: "make release".into(), place: place.cloned(), sandbox, notify_on_end: None, node: None, folder: None, if_allowed: false })
 }
 
 fn asks(w: &World) -> usize {

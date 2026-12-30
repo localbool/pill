@@ -34,7 +34,7 @@ fn on(w: &mut World, node: &NodeId) {
 }
 
 fn remote(thread: &ThreadId, node: &NodeId, command: &str) -> JobStart {
-    JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None }
+    JobStart { secret_ask: None, secrets: Default::default(), id: None, thread: thread.clone(), command: command.into(), place: None, sandbox: None, notify_on_end: None, node: Some(node.clone()), folder: None, if_allowed: false }
 }
 
 fn start(job: JobStart) -> Command {
@@ -1763,4 +1763,246 @@ fn a_hive_moved_into_an_isolated_vm_may_no_longer_say_yes_to_a_job_on_a_machine(
     assert!(why.contains("you can no longer decide this job"), "{why}");
     assert!(w.ask(&ask.id).parts[0].answer.is_none(), "no yes kept");
     assert!(jobs(&w).is_empty());
+}
+
+// ------------------------------------------------------------- `if_allowed`
+
+/// `job`, sent to run only if it is allowed already.
+fn only_if_allowed(job: &JobStart) -> Command {
+    start(JobStart { if_allowed: true, ..job.clone() })
+}
+
+/// `by` sends `job` only if it is allowed already, and it is refused: the
+/// record stands as it did (no ask of the member's or of Hive's, no job, no
+/// `setting.asked`, no use of a standing approval: no event at all). What
+/// holds it, as said.
+fn skipped(w: &mut World, by: &ThreadId, job: &JobStart) -> String {
+    let stands = |w: &World| (w.store.revision(), asks(w), jobs(w).len());
+    let before = stands(w);
+    let why = not_allowed(w.refused(World::agent(by), only_if_allowed(job)));
+    assert_eq!(stands(w), before, "`{}`: {why}", job.command);
+    assert!(w.store.events_since(before.0).unwrap().is_empty(), "`{}` left an event", job.command);
+    why.strip_prefix("approval required (skipped because `if_allowed: true`; no ask was raised): ").unwrap_or_else(|| panic!("{why}")).to_owned()
+}
+
+/// `by` sends `job` only if it is allowed already, and it runs, unasked.
+fn runs(w: &mut World, by: &ThreadId, job: &JobStart) -> Applied {
+    let before = (asks(w), jobs(w).len());
+    let applied = w.ok(World::agent(by), only_if_allowed(job));
+    assert!(matches!(applied.output, Output::Created { .. }), "`{}`: {:?}", job.command, applied.output);
+    assert_eq!((asks(w), jobs(w).len()), (before.0, before.1 + 1), "`{}`", job.command);
+    applied
+}
+
+/// A command on another machine sent only if allowed is refused with the
+/// very reason it would be asked for, nobody asked: with no standing
+/// approval, past one's limits, given secrets, under approvals that ask
+/// everything (his direct word or not), and on a routine's turn.
+#[test]
+fn a_remote_command_only_if_allowed_is_refused_where_it_would_be_asked() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let studio = pair(&mut w, "Studio", 2);
+    let web = w.project("Web");
+    let worker = w.thread(Some(&web), "Worker");
+    // The reason skipped for is the one asked for, and an ask that waits
+    // already for the same command changes nothing.
+    let same = |w: &mut World, by: &ThreadId, job: &JobStart| {
+        let why = skipped(w, by, job);
+        assert_eq!(why, why_asked(&w.ok(World::agent(by), start(job.clone()))), "`{}`", job.command);
+        assert_eq!(skipped(w, by, job), why, "`{}`, asked already", job.command);
+        why
+    };
+    let none = same(&mut w, &worker, &remote(&worker, &mac, "ls"));
+    assert!(none.starts_with("no active standing approval covers remote commands on this machine"), "{none}");
+
+    // Its limits: too soon after the last use, or used as often as it may be.
+    w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{mac}:{web}"), Limits { min_gap: Some(60_000), ..Limits::default() }));
+    w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{studio}:{web}"), Limits { at_most: Some(AtMost { count: 1, period: 3_600_000 }), ..Limits::default() }));
+    for machine in [&mac, &studio] {
+        runs(&mut w, &worker, &remote(&worker, machine, "uptime"));
+        let limits = same(&mut w, &worker, &remote(&worker, machine, "ls -a"));
+        assert!(limits.contains("within its rate limit or outside its allowed window"), "{limits}");
+    }
+    // None of those refused counted as a use: past the gap it runs.
+    w.pass(60_001);
+    runs(&mut w, &worker, &remote(&worker, &mac, "ls -l"));
+
+    // Given secrets, though a standing approval covers the machine.
+    w.pass(60_001);
+    let mut keyed = remote(&worker, &mac, "gh pr list");
+    keyed.secrets.insert("GH_TOKEN".into(), "github-token".into());
+    let secrets = same(&mut w, &worker, &keyed);
+    assert_eq!(secrets, "this command is given secrets, so each run requires approval");
+
+    // Approvals that ask everything first, on his own word too.
+    let wary = w.role("Wary", |r| {
+        r.scope = Scope::Project { project: web.clone() };
+        r.asks_first = Some(AsksFirst::Everything);
+    });
+    let careful = w.thread_in(&web, &wary, "Careful");
+    his_turn(&mut w, &careful, "Look around on the Mac");
+    let each = same(&mut w, &careful, &remote(&careful, &mac, "ls"));
+    assert_eq!(each, "approvals for this thread ask before every command on a machine");
+
+    // A routine's turn, which no standing approval carries.
+    let (nightly, run) = nightly_run(&mut w, &web);
+    let routine = same(&mut w, &run, &remote(&run, &mac, "ls"));
+    assert_eq!(routine, "this turn is running on behalf of a routine, so standing approvals for remote commands do not apply");
+
+    for why in [none, secrets, each, routine] {
+        for named in [nightly.as_str(), "Nightly", web.as_str(), "Web", mac.as_str(), "MacBook", "github-token"] {
+            assert!(!why.contains(named), "`{why}` names {named}");
+        }
+    }
+}
+
+/// What may run unasked runs with `if_allowed` as without: a command on
+/// another machine under a standing approval (its use logged), and one on
+/// the member's direct word, there or on the thread's own machine.
+#[test]
+fn a_command_only_if_allowed_runs_where_it_is_allowed() {
+    let mut w = World::new();
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let studio = pair(&mut w, "Studio", 2);
+    let web = w.project("Web");
+    let worker = w.thread(Some(&web), "Worker");
+    w.ok(w.member(), standing_rule(Scope::Project { project: web.clone() }, format!("job.remote:{mac}:{web}"), Limits::default()));
+    let applied = runs(&mut w, &worker, &remote(&worker, &mac, "uptime"));
+    assert_eq!(events_of(&applied.events, EventKind::RuleUsed).len(), 1, "its use is logged");
+    assert_eq!(jobs(&w).pop().unwrap().node.as_ref(), Some(&mac));
+
+    // His direct word, on the other machine and on its own.
+    let cloud = pinned(&mut w, &studio, None, "On the studio");
+    his_turn(&mut w, &cloud, "Check the disk on my Mac, then here");
+    for job in [remote(&cloud, &mac, "df -h"), local(&cloud, "df -h")] {
+        let made = runs(&mut w, &cloud, &job);
+        let job: JobId = match made.output {
+            Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert!(w.store.find::<Job>(job.as_str()).unwrap().unwrap().directed_by.is_some(), "on his word");
+    }
+
+    // The member's own start is his: `if_allowed` changes nothing of it.
+    let member = w.member();
+    let made = w.ok(member, only_if_allowed(&remote(&worker, &mac, "ls")));
+    assert!(matches!(made.output, Output::Created { .. }), "{:?}", made.output);
+}
+
+/// A command on the thread's own machine, sent only if allowed, is refused
+/// where it would be asked: on no word of the member's, on a routine's turn,
+/// and under approvals that ask first even on his word.
+#[test]
+fn a_local_command_only_if_allowed_is_refused_where_it_would_be_asked() {
+    let mut w = World::new();
+    let web = w.project("Web");
+    let worker = w.thread(Some(&web), "Worker");
+    assert_eq!(skipped(&mut w, &worker, &local(&worker, "ls")), "this turn is not acting on a direct instruction from the member");
+    for (name, first, said) in [
+        ("Careful", AsksFirst::Commands, "approvals for this thread ask before running commands"),
+        ("Wary", AsksFirst::Everything, "approvals for this thread ask before every command on a machine"),
+    ] {
+        let role = w.role(name, |r| {
+            r.scope = Scope::Project { project: web.clone() };
+            r.asks_first = Some(first);
+        });
+        let thread = w.thread_in(&web, &role, name);
+        his_turn(&mut w, &thread, "Look around");
+        assert_eq!(skipped(&mut w, &thread, &local(&thread, "ls")), said);
+    }
+    let (_, run) = nightly_run(&mut w, &web);
+    assert_eq!(skipped(&mut w, &run, &local(&run, "ls")), "this turn is running on behalf of a routine, so commands on a machine require approval");
+}
+
+/// A sandbox job sent only if allowed runs where it runs unasked, and is
+/// refused where it would be asked, whether of the member (a sandbox kept, a
+/// thread that only reads) or of the project's Hive: neither is asked, and
+/// no Hive is told.
+#[test]
+fn a_sandbox_job_only_if_allowed_asks_neither_the_member_nor_hive() {
+    let mut w = World::new();
+    let (_, web, _, careful) = careful_project(&mut w, false);
+    let worker = w.thread(Some(&web), "Worker");
+    let reader = w.role("Reader", |r| {
+        r.scope = Scope::Project { project: web.clone() };
+        r.reads_only = true;
+    });
+    let reads = w.thread_in(&web, &reader, "Reads");
+    let plain = JobSandbox { upload: false, ..JobSandbox::default() };
+    let job = |thread: &ThreadId, sandbox: &JobSandbox| JobStart { sandbox: Some(sandbox.clone()), ..local(thread, "cargo test --locked") };
+
+    runs(&mut w, &worker, &job(&worker, &plain));
+
+    let kept = JobSandbox { keep: true, ..plain.clone() };
+    for (by, sandbox, hives) in [(&careful, &plain, true), (&worker, &kept, false), (&reads, &plain, false)] {
+        let job = job(by, sandbox);
+        let why = skipped(&mut w, by, &job);
+        // The premise: left out, it is asked, of whom and for what is said.
+        let asked = w.ok(World::agent(by), start(job));
+        assert_eq!(raised(&asked).for_hive.is_some(), hives, "{why}");
+        let said = events_of(&asked.events, EventKind::SettingAsked)[0].detail["why"].as_str().unwrap().trim_end_matches('.').to_owned();
+        assert_eq!(why, said);
+    }
+}
+
+/// `if_allowed` is weighed last: a machine or a thread that is not there, or
+/// behind a sealed wall, still reads as not there, and every hard wall (an
+/// Isolated VM, a contact's conversation, remote commands off, a role that
+/// only reads) still says what it said, word for word.
+#[test]
+fn a_command_only_if_allowed_is_refused_at_every_wall_as_it_was() {
+    let mut w = World::new();
+    let guests = imessage(&mut w);
+    let mac = pair(&mut w, "MacBook Pro", 1);
+    let studio = pair(&mut w, "Studio", 2);
+    let shut = pair(&mut w, "Old laptop", 3);
+    w.ok(w.member(), configure(&shut, false));
+    vm_on(&mut w, &mac);
+    let home = w.thread(None, "At home");
+    let web = w.project("Web");
+    let reader = w.role("Reader", |r| {
+        r.scope = Scope::Project { project: web.clone() };
+        r.reads_only = true;
+    });
+    let reads = w.thread_in(&web, &reader, "Reads");
+    let boxed = w.thread(None, "Sandboxed");
+    into_vm(&mut w, &boxed, &mac);
+    let maya = contacts_conversation(&mut w, &guests);
+    let vault: CompartmentId = made(&w.ok(w.member(), json_command(serde_json::json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } }))));
+    let client = w.project("Client A");
+    w.ok(w.member(), json_command(serde_json::json!({ "name": "project.set_compartment", "args": { "project": client, "compartment": vault } })));
+    let sealed = w.thread(Some(&client), "Behind the wall");
+    let ghost = NodeId::parse("nod_01JD0000000000000000000099").unwrap();
+    let nobody = ThreadId::parse("thr_01JD0000000000000000000099").unwrap();
+
+    let refused = |w: &mut World, what: &str, by: &ThreadId, job: &JobStart| {
+        let before = (w.store.revision(), asks(w), jobs(w).len());
+        let only = w.refused(World::agent(by), only_if_allowed(job));
+        assert_eq!((w.store.revision(), asks(w), jobs(w).len()), before, "{what}");
+        let plain = w.refused(World::agent(by), start(job.clone()));
+        assert_eq!(format!("{only:?}"), format!("{plain:?}"), "{what}: as without it");
+        only
+    };
+    for (what, by, job) in [
+        ("a machine not there", &home, remote(&home, &ghost, "ls")),
+        ("a machine across a wall", &sealed, remote(&sealed, &mac, "ls")),
+        ("a thread not there", &home, remote(&nobody, &mac, "ls")),
+        ("a thread not there, on its own machine", &home, local(&nobody, "ls")),
+        ("a thread across a wall", &home, local(&sealed, "ls")),
+    ] {
+        let why = refused(&mut w, what, by, &job);
+        assert!(not_found(&why), "{what}: {why:?}");
+    }
+    for (what, by, job, said) in [
+        ("an Isolated VM, elsewhere", &boxed, remote(&boxed, &studio, "ls"), ISOLATED),
+        ("an Isolated VM, there", &boxed, local(&boxed, "ls"), ISOLATED),
+        ("remote commands off", &home, remote(&home, &shut, "ls"), "Remote commands are off on Old laptop"),
+        ("a role that only reads", &reads, remote(&reads, &mac, "ls"), "only reads"),
+    ] {
+        let why = not_allowed(refused(&mut w, what, by, &job));
+        assert!(why.contains(said) && !why.contains("if_allowed"), "{what}: {why}");
+    }
+    let why = format!("{:?}", refused(&mut w, "a contact's conversation", &maya, &remote(&maya, &mac, "ls")));
+    assert!(!why.contains("if_allowed"), "{why}");
 }

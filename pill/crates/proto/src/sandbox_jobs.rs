@@ -190,7 +190,7 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Default: the heavy-job provider.
+    /// Default: heavy-job provider.
     ///
     /// The workspace's own, in its order of preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,7 +256,7 @@ pub struct JobSandbox {
     /// False: never move providers when full.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub overflow: bool,
-    /// Warm base to boot from.
+    /// Warm base to boot.
     ///
     /// By name or id. Passed as `create --from`; refused where the provider keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,7 +275,7 @@ pub struct JobSandbox {
     /// The job fails if they cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<JobPull>,
-    /// A named size, within the max job size.
+    /// Named size, within the max job size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -285,7 +285,7 @@ pub struct JobSandbox {
     /// GPU type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
-    /// Default true: reuse this tree/cmd/base's newest run if a pass <24h old. False if more than the folder decides it.
+    /// Default true: reuse this tree/cmd/base's newest run if a <24h pass. False if more than the folder decides it.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
     /// True: run anyway; its result is newest.

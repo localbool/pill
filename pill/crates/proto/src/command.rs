@@ -45,6 +45,11 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A switch left out of what is sent while it is off.
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// As `null_as_default`, for a field whose default is a function of its own.
 macro_rules! null_as {
     ($($name:ident: $ty:ty = $default:ident;)*) => {$(
@@ -5417,10 +5422,10 @@ pub struct JobStart {
     #[serde(default)]
     pub id: Option<JobId>,
     pub thread: ThreadId,
-    /// Runs under /bin/sh -c: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
+    /// Runs under /bin/sh: wrap bashisms (pipefail) in bash -lc '…'. Over 8,000 characters: use a file.
     #[schemars(length(max = JOB_COMMAND_MOST))]
     pub command: String,
-    /// The thread's own place, never another machine. Not with `sandbox`.
+    /// The thread's own place, no other machine. Not with `sandbox`.
     #[serde(default)]
     pub place: Option<PlaceId>,
     // Run it in a sandbox, not on the thread's machine (`JobSandbox` says
@@ -5430,13 +5435,13 @@ pub struct JobStart {
     /// Env var to a kept secret's name (`{"KEY": "name"}`), never shown.
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
-    /// The approved ask that gives a login in `secrets` its password.
+    /// Approved ask giving a login in `secrets` its password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ask: Option<AskId>,
-    /// Wake the thread once it ends. Default: true for a thread's job.
+    /// Wake the thread once it ends (default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_end: Option<bool>,
-    /// Another machine's id or name (`places_list`) that allows remote commands. Not with `sandbox`.
+    /// Another machine (id or name, `places_list`) allowing remote commands. Not with `sandbox`.
     // A name too (`hub::tools::job_node_named` makes it the id before the
     // record reads it): the schema says a string, never the id's pattern,
     // so a harness that checks its input sends a name as given.
@@ -5446,6 +5451,11 @@ pub struct JobStart {
     /// Folder to run in (absolute or `~/...`); remote default: home. Not with `sandbox`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Run only if already allowed: never asks.
+    // Left out of what is sent and kept while false, so a job asked before
+    // it was and one that says `false` read as the same (`said_himself`).
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "is_false")]
+    pub if_allowed: bool,
 }
 
 /// `job_start`'s schema says no `thread` as required (Hill-Climb Wave
@@ -9905,6 +9915,34 @@ mod tests {
         let properties = spec.args["properties"].as_object().expect("properties");
         assert!(properties.contains_key("page") && !properties.contains_key("id"), "{}", spec.args);
         assert_eq!(spec.args["required"], serde_json::json!(["page"]));
+    }
+
+    /// `job.start` with `if_allowed` left out, `false` or `null` is one and
+    /// the same, written without the key: as an ask kept it before the field
+    /// was, so a yes to one still finds the job it kept. Only `true` is
+    /// written, and only a boolean is read.
+    #[test]
+    fn a_job_start_writes_if_allowed_only_when_it_is_on() {
+        let args = |more: serde_json::Value| {
+            let mut args = serde_json::json!({ "thread": "thr_01M9D1C1B0AAH8K71QE6PTNPP8", "command": "make" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            args
+        };
+        let read = |more: serde_json::Value| serde_json::from_value::<JobStart>(args(more));
+        let plain = read(serde_json::json!({})).expect("left out");
+        assert!(!plain.if_allowed);
+        let written = serde_json::to_string(&plain).unwrap();
+        assert!(!written.contains("if_allowed"), "{written}");
+        for off in [serde_json::json!(false), serde_json::Value::Null] {
+            let start = read(serde_json::json!({ "if_allowed": off })).unwrap_or_else(|err| panic!("{off}: {err}"));
+            assert_eq!(start, plain, "{off}");
+            assert_eq!(serde_json::to_string(&start).unwrap(), written, "{off}: byte for byte");
+        }
+        let on = read(serde_json::json!({ "if_allowed": true })).expect("on");
+        assert!(on.if_allowed && on != plain);
+        assert_eq!(serde_json::to_value(&on).unwrap()["if_allowed"], true);
+        assert_eq!(serde_json::from_value::<JobStart>(serde_json::to_value(&on).unwrap()).unwrap(), on);
+        assert!(read(serde_json::json!({ "if_allowed": "yes" })).is_err());
     }
 
     /// B95: `job.stop` takes the `id` that `job_start` answers with, as well
