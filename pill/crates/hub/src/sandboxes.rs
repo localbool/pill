@@ -721,18 +721,43 @@ fn scrub(value: &mut Value, hidden: &[&str]) -> bool {
 /// A plugin's process group, killed when it is let go.
 // Killed on Unix; on Windows nothing is held to kill.
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) struct Group(Option<i32>);
+pub(crate) struct Group {
+    id: Option<i32>,
+    /// When the process it is named after started ([`started`]).
+    start: Option<u64>,
+}
+
+/// When process `pid` started, in ticks since the kernel did, as Linux
+/// tells it: with its number, what tells it from a later one given the same
+/// number. `None` once it is reaped, and where there is no `/proc`.
+fn started(pid: i32) -> Option<u64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    // Its name, in brackets, may hold anything: what follows it is numbers.
+    String::from_utf8_lossy(&stat).rsplit_once(") ")?.1.split_whitespace().nth(19)?.parse().ok()
+}
 
 impl Group {
     /// The process group a child was started in (`process_group(0)`):
-    /// killed, every process in it, when this is dropped.
+    /// killed, every process in it, when this is dropped. Taken before the
+    /// child is waited for, while its number is still its own.
     pub(crate) fn of(pid: Option<u32>) -> Group {
-        Group(pid.and_then(|pid| i32::try_from(pid).ok()))
+        let id = pid.and_then(|pid| i32::try_from(pid).ok());
+        Group { id, start: id.and_then(started) }
     }
 
     fn kill(&mut self) {
         #[cfg(unix)]
-        if let Some(group) = self.0.take() {
+        if let Some(group) = self.id.take() {
+            // A number is not given out again while a process is left in the
+            // group it names: another process there now means this group is
+            // gone, and the one of that number is not ours. None there may
+            // still be a group whose first process alone was reaped.
+            if matches!((self.start, started(group)), (Some(ours), Some(there)) if ours != there) {
+                return;
+            }
             // SAFETY: killpg sends a signal and touches no memory; a group
             // already gone answers ESRCH, which is ignored.
             unsafe { libc::killpg(group, libc::SIGKILL) };
@@ -852,7 +877,7 @@ async fn run_plugin(program: &Path, args: &[&str], secrets: &[(String, String)],
             spawned => break spawned.map_err(|err| format!("{shown} could not be run: {err}"))?,
         }
     };
-    let mut group = Group(child.id().and_then(|pid| i32::try_from(pid).ok()));
+    let mut group = Group::of(child.id());
     // Written while its output is read, so neither waits on the other; a
     // plugin that stops reading ends the write, and the call goes on.
     if let (Some(bytes), Some(mut to)) = (stdin, child.stdin.take()) {
@@ -4186,6 +4211,14 @@ pub fn start_line_with_env(dir: &str, command: &str, sent: Option<&str>, plain_e
 /// `ASCII_TOKEN`) is let go of before anything of the job's runs, whatever
 /// its plugin does of it, so the command never prints it with its
 /// environment. A secret the job is given under that name is set after.
+///
+/// Which process the job is is kept in its files before its number is
+/// (`pid`, put there whole), so whoever reads the number can tell the job
+/// from a later process given the same one: when it started (`pid_start`,
+/// [`STAT_OF`]), whether it leads a process group of its own (`pid_pgrp`),
+/// and the kernel's boot it runs under (`boot_id`). `pid_start` is left out
+/// where `/proc` is not there, or is of other processes than the job's (a
+/// sandbox showing its host's).
 fn start_line_inner(dir: &str, command: &str, sent: Option<&str>, prune: Option<&str>, plain_env: &[(String, String)], env: bool) -> String {
     let script = format!("{}{}{command}\n", sent.map(|sent| unpack_first(dir, sent, prune)).unwrap_or_default(), plain_exports(plain_env));
     let cmd = crate::pictures::base64_encode(script.as_bytes());
@@ -4209,7 +4242,11 @@ fn start_line_inner(dir: &str, command: &str, sent: Option<&str>, prune: Option<
 {B64_DECODE_FLAG}printf %s {cmd} | base64 $_pill_b64 > \"$d/cmd\" || {fail}; \
 printf %s {mux_py} > \"$d/{MUX_PY}\" && printf %s {mux_pl} > \"$d/{MUX_PL}\" || {fail}; \
 {START_SIGNS}{NOTE_CGROUP}\
-run='{trap}cd \"$1\" || exit 1; echo $$ > \"$2/pid\"; unset ASCII_TOKEN; {source}{PICK_MUXER}; \
+[ -z \"$_pill_boot\" ] || echo \"$_pill_boot\" > \"$d/boot_id\"; \
+run='{trap}cd \"$1\" || exit 1; {STAT_OF}\
+if _pill_stat self && [ \"${{_pill_l%% *}}\" = $$ ] && [ -n \"$_pill_t\" ]; then \
+[ \"$_pill_g\" != $$ ] || echo 1 > \"$2/pid_pgrp\"; echo \"$_pill_t\" > \"$2/pid_start\"; fi; \
+echo $$ > \"$2/pid.tmp\" && mv \"$2/pid.tmp\" \"$2/pid\"; unset ASCII_TOKEN; {source}{PICK_MUXER}; \
 trap \"echo TERM > \\\"\\$2/{SIGNAL_MARK}\\\"\" TERM; trap \"echo HUP > \\\"\\$2/{SIGNAL_MARK}\\\"\" HUP; \
 {RUN_COMMAND}; _pill_x=$?; trap \":\" TERM HUP; echo \"$_pill_x\" > \"$2/exit.tmp\"; mv \"$2/exit.tmp\" \"$2/exit\"'; \
 if command -v setsid > /dev/null 2>&1; then setsid sh -c \"$run\" pill-job \"$(pwd)\" \"$d\" > /dev/null 2>&1 < /dev/null & \
@@ -4242,6 +4279,27 @@ const START_SIGNS: &str = r#"_pill_boot=$(cat /proc/sys/kernel/random/boot_id 2>
 _pill_init=$(sed 's/.*) //' /proc/1/stat 2>/dev/null | cut -d' ' -f20 | tr -cd '0-9'); \
 _pill_kills=$({ cat /sys/fs/cgroup/memory.events || cat /sys/fs/cgroup/memory/memory.oom_control || \
 { [ -e /sys/fs/cgroup/cgroup.controllers ] && [ ! -e /sys/fs/cgroup/cgroup.type ] && cat /proc/vmstat; }; } 2>/dev/null | sed -n 's/^oom_kill //p' | tr -cd '0-9'); "#;
+
+/// Defines `_pill_stat`, which reads what `/proc` says of process (or
+/// thread) `$1`: all of it (`_pill_l`), its state (`_pill_z`), its process
+/// group (`_pill_g`) and when it started (`_pill_t`, in ticks since the
+/// kernel did). False where there is no such process. A name with a line's
+/// end in it cuts what is read short, so `_pill_t` is empty and is no job's.
+/// Used inside `run='...'` too: never a single quote; and
+/// `set --` in a function leaves its caller's `$1` and `$2` as they were.
+const STAT_OF: &str = concat!(
+    r#"_pill_stat() { _pill_l=; { read -r _pill_l < "/proc/$1/stat"; } 2>/dev/null; [ -n "$_pill_l" ] || return 1; "#,
+    r#"set -f; set -- ${_pill_l##*") "}; set +f; _pill_z=$1; _pill_g=$3; _pill_t=${20}; }; "#,
+);
+
+/// Defines `_pill_rebooted`: whether the kernel started again since the job
+/// whose files are in `$d` did, so no process there is the job's any more.
+/// False where either boot is not known.
+const REBOOTED: &str = concat!(
+    r#"_pill_rebooted() { _pill_a=; _pill_b=; { read -r _pill_a < "$d/boot_id"; } 2>/dev/null; "#,
+    r#"{ read -r _pill_b < /proc/sys/kernel/random/boot_id; } 2>/dev/null; "#,
+    r#"[ -n "$_pill_a" ] && [ -n "$_pill_b" ] && [ "$_pill_a" != "$_pill_b" ]; }; "#,
+);
 
 /// Notes in the job's files (`$d/cgroup`) the cgroup (v2) its command is
 /// about to run in, as `/proc` says it, for [`diagnose_line`]: some
@@ -4978,6 +5036,13 @@ pub fn env_file(env: &[(String, String)]) -> Vec<u8> {
 /// `err` bytes, at most `most` of each, in base64. A zombie is told by
 /// `/proc` where there is one (Linux), so `ps` (not in every image, and
 /// slow in a busy one) runs only where there is none.
+///
+/// Another process given the job's number since is told from it by when it
+/// started, and by the kernel's boot (as [`start_line`] noted them): the
+/// job is gone then too. One started with neither noted is told by its
+/// number alone. A process `/proc` does not show is gone only if a signal
+/// finds none either: a running job is never called gone because a file
+/// could not be read.
 pub fn look_line(dir: &str, out: u64, err: u64, most: usize) -> String {
     look_line_with_log(dir, 0, out, err, most)
 }
@@ -4986,11 +5051,17 @@ pub fn look_line(dir: &str, out: u64, err: u64, most: usize) -> String {
 /// most `most`) where its command runs under a muxer, as `"log"`, with
 /// `"out"` and `"err"` empty; else `out` and `err` as before, `"log"` empty.
 pub fn look_line_with_log(dir: &str, log: u64, out: u64, err: u64, most: usize) -> String {
+    const GONE: &str = concat!(
+        r#"_pill_gone() { _pill_rebooted && return 0; st=; { read -r st < "$d/pid_start"; } 2>/dev/null; "#,
+        r#"if [ -n "$st" ] && [ -d /proc ]; then if _pill_stat "$p"; then [ "$_pill_z" = Z ] || [ "$_pill_t" != "$st" ]; else ! kill -0 "$p" 2>/dev/null; fi; "#,
+        r#"else ! kill -0 "$p" 2>/dev/null || "#,
+        r#"if [ -r "/proc/$p/stat" ]; then [ "$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -c1)" = Z ]; else [ "$(ps -o stat= -p "$p" 2>/dev/null | cut -c1)" = Z ]; fi; fi; }; "#,
+    );
     format!(
         "d={dir}; [ -d \"$d\" ] || {{ echo '{{\"lost\":true}}'; exit 0; }}; \
+{STAT_OF}{REBOOTED}{GONE}\
 done=false; dead=false; x=; if [ -f \"$d/exit\" ]; then done=true; x=$(cat \"$d/exit\"); else \
-p=$(cat \"$d/pid\" 2>/dev/null); if [ -n \"$p\" ] && {{ ! kill -0 \"$p\" 2>/dev/null || \
-if [ -r \"/proc/$p/stat\" ]; then [ \"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -c1)\" = Z ]; else [ \"$(ps -o stat= -p \"$p\" 2>/dev/null | cut -c1)\" = Z ]; fi; }}; then \
+p=$(cat \"$d/pid\" 2>/dev/null); if [ -n \"$p\" ] && _pill_gone; then \
 if [ -f \"$d/exit\" ]; then done=true; x=$(cat \"$d/exit\"); else dead=true; fi; fi; fi; \
 u=false; [ -f \"$d/{UNPACK_MARK}\" ] && u=true; \
 s=; [ -e \"$d/{SIGNAL_MARK}\" ] && {{ {{ read -r s < \"$d/{SIGNAL_MARK}\"; }} 2>/dev/null; case \"$s\" in TERM|HUP) ;; *) s=?;; esac; }}; \
@@ -5016,10 +5087,33 @@ pub async fn end_left_job(program: &Path, env: &[(String, String)], id: &str, st
 
 /// The line that ends a job's command and all it started (its own
 /// session), and drops its files. Harmless when it never started.
+///
+/// And harmless to others: the job's number may have been given to another
+/// process, or to a thread of one (a signal to which ends all of it), once
+/// the job was gone, before this runs or in the second it waits. So whom to
+/// signal (`$g`) is asked before each signal, by when the job started (as
+/// [`start_line`] noted it):
+/// - the job is there: its group, or it alone where it leads none;
+/// - another is there: no one;
+/// - none is there: only the group it led, never the number alone. What the
+///   job left in that group keeps the number from being given out again.
+///
+/// No one either where the kernel started again since. A job with no start
+/// noted (one an older hub started, or where there is no `/proc`) is ended
+/// by its number alone.
 pub fn end_line(dir: &str) -> String {
+    const WHOM: &str = concat!(
+        r#"_pill_whom() { g=; if _pill_stat "$p"; then [ "$_pill_t" != "$st" ] || { g=$p; [ "$_pill_g" != "$p" ] || g=-$p; }; "#,
+        r#"elif [ -n "$led" ]; then g=-$p; fi; [ -n "$g" ]; }; "#,
+    );
     format!(
-        "d={dir}; p=$(cat \"$d/pid\" 2>/dev/null); \
-if [ -n \"$p\" ]; then kill -TERM -\"$p\" 2>/dev/null || kill -TERM \"$p\" 2>/dev/null; sleep 1; kill -KILL -\"$p\" 2>/dev/null || kill -KILL \"$p\" 2>/dev/null; fi; \
+        "d={dir}; p=$(cat \"$d/pid\" 2>/dev/null); case \"$p\" in *[!0-9]*) p= ;; esac; \
+st=; {{ read -r st < \"$d/pid_start\"; }} 2>/dev/null; led=; [ -f \"$d/pid_pgrp\" ] && led=1; \
+{STAT_OF}{REBOOTED}{WHOM}\
+if [ -z \"$p\" ] || _pill_rebooted; then :; \
+elif [ -n \"$st\" ] && [ -d /proc ]; then \
+if _pill_whom && kill -TERM \"$g\" 2>/dev/null; then sleep 1; _pill_whom && kill -KILL \"$g\" 2>/dev/null; fi; \
+else kill -TERM -\"$p\" 2>/dev/null || kill -TERM \"$p\" 2>/dev/null; sleep 1; kill -KILL -\"$p\" 2>/dev/null || kill -KILL \"$p\" 2>/dev/null; fi; \
 rm -rf \"$d\" \"$d.b64\" \"$d.prune\" \"$d.prune.all\" \"$d.pull.tgz\"; rm -f \"$d.b64\".p* \"$d.prune\".p*; echo '{{}}'",
         dir = sh_quote(dir),
     )
@@ -16782,6 +16876,15 @@ esac
         assert!(told.lock().unwrap().is_empty(), "nor told");
     }
 
+    /// What looks at a job and what ends it are one line each, whatever
+    /// they define: a plugin's log, and the mock's here, counts them so.
+    #[test]
+    fn a_look_and_an_end_are_one_line_each() {
+        for line in [look_line("/tmp/pill-job-l", 0, 0, 1024), end_line("/tmp/pill-job-l")] {
+            assert!(!line.contains('\n'), "{line}");
+        }
+    }
+
     /// On Linux a look tells a zombie by `/proc` alone, never running `ps`;
     /// where there is no `/proc` (a Mac), `ps` is asked instead.
     #[cfg(target_os = "linux")]
@@ -16829,6 +16932,485 @@ esac
         assert!(!bin.join("ps-ran").exists(), "ps never ran");
         let line = look_line("/tmp/x", 0, 0, 1);
         assert!(line.contains("if [ -r \"/proc/$p/stat\" ]; then [ \"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -c1)\" = Z ]; else [ \"$(ps -o stat= -p \"$p\" 2>/dev/null | cut -c1)\" = Z ]; fi;"), "{line}");
+        assert!(line.contains("if [ -n \"$st\" ] && [ -d /proc ]; then if _pill_stat \"$p\"; then"), "by its start first, where one is noted: {line}");
+        assert_eq!(line.matches("$(ps ").count(), 1, "{line}");
+    }
+
+    /// What a job's line (its start, a look or its end) prints, run by `sh`
+    /// with `bin`, where given, first on its `PATH`.
+    #[cfg(target_os = "linux")]
+    fn sh_says(line: &str, bin: Option<&Path>, at: &Path) -> String {
+        let mut sh = std::process::Command::new("sh");
+        sh.arg("-c").arg(line).current_dir(at);
+        if let Some(bin) = bin {
+            sh.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+        }
+        let out = sh.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Whether a look at the job in `job` says it is dead (and not done).
+    #[cfg(target_os = "linux")]
+    fn looks_dead(job: &Path, bin: Option<&Path>) -> bool {
+        let seen: Value = serde_json::from_str(&sh_says(&look_line(&job.to_string_lossy(), 0, 0, 1024), bin, Path::new("/"))).unwrap();
+        assert_eq!(seen["done"], json!(false), "{seen}");
+        seen["dead"] == json!(true)
+    }
+
+    /// Each `sh` there is here, with a folder in `dir` where it is `sh`.
+    #[cfg(target_os = "linux")]
+    fn shells(dir: &Path) -> Vec<(&'static str, PathBuf)> {
+        let mut all = Vec::new();
+        for shell in ["sh", "dash", "bash", "busybox", "mksh"] {
+            let found = std::process::Command::new("sh").arg("-c").arg(format!("command -v {shell}")).output().unwrap();
+            if !found.status.success() {
+                eprintln!("no {shell} here: not tried");
+                continue;
+            }
+            let bin = dir.join(format!("{shell}-bin"));
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(String::from_utf8_lossy(&found.stdout).trim(), bin.join("sh")).unwrap();
+            all.push((shell, bin));
+        }
+        all
+    }
+
+    /// A `sleep` in `dir` that notes it was run (in the file given back)
+    /// before it sleeps: whether an end waited.
+    #[cfg(target_os = "linux")]
+    fn noting_sleep(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (bin, slept) = (dir.join("sleep-bin"), dir.join("slept"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let real = std::process::Command::new("sh").arg("-c").arg("command -v sleep").output().unwrap();
+        let real = String::from_utf8(real.stdout).unwrap();
+        std::fs::write(bin.join("sleep"), format!("#!/bin/sh\n: > {}\nexec {} \"$@\"\n", sh_quote(&slept.to_string_lossy()), real.trim())).unwrap();
+        std::fs::set_permissions(bin.join("sleep"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, slept)
+    }
+
+    /// A child of a test, killed and reaped however the test ends.
+    #[cfg(target_os = "linux")]
+    struct Held(std::process::Child);
+
+    #[cfg(target_os = "linux")]
+    impl Held {
+        fn sleeps(own_group: bool) -> Held {
+            use std::os::unix::process::CommandExt;
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("120");
+            if own_group {
+                sleep.process_group(0);
+            }
+            Held(sleep.spawn().unwrap())
+        }
+
+        fn pid(&self) -> i32 {
+            self.0.id() as i32
+        }
+
+        fn runs(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+
+        /// Whether it ends within a few seconds, reaping it.
+        fn ends(&mut self) -> bool {
+            for _ in 0..250 {
+                if !self.runs() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// This test alone, run again in a process of its own with `env`.
+    #[cfg(target_os = "linux")]
+    fn test_again(name: &str) -> Vec<String> {
+        let module = module_path!().split_once("::").unwrap().1;
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        vec![exe, "--exact".into(), format!("{module}::{name}"), "--nocapture".into(), "--test-threads=1".into()]
+    }
+
+    /// Where a process run to hold a thread writes that thread's number.
+    #[cfg(target_os = "linux")]
+    const THREAD_AT: &str = "PILL_TEST_THREAD_AT";
+    /// The number that thread is to have, once no process has it (in a PID
+    /// namespace whose next number may be set); unset, any.
+    #[cfg(target_os = "linux")]
+    const THREAD_AS: &str = "PILL_TEST_THREAD_AS";
+
+    /// No test of its own: with [`THREAD_AT`] set, the process
+    /// [`holding_a_thread`] runs, with a thread that only sleeps.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn holds_a_thread_when_asked() {
+        let Some(at) = std::env::var_os(THREAD_AT).map(PathBuf::from) else { return };
+        let wanted: Option<i32> = std::env::var(THREAD_AS).ok().map(|n| n.parse().unwrap());
+        std::fs::write(at.with_extension("up"), "").unwrap();
+        loop {
+            if let Some(pid) = wanted {
+                next_number(pid);
+            }
+            let (says, said) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let task = std::fs::read_link("/proc/thread-self").unwrap();
+                let tid: i32 = task.file_name().unwrap().to_str().unwrap().parse().unwrap();
+                let kept = wanted.is_none_or(|pid| pid == tid);
+                says.send((tid, kept)).unwrap();
+                if kept {
+                    std::thread::sleep(Duration::from_secs(120));
+                }
+            });
+            if let (tid, true) = said.recv().unwrap() {
+                std::fs::write(at.with_extension("tmp"), tid.to_string()).unwrap();
+                std::fs::rename(at.with_extension("tmp"), &at).unwrap();
+                std::thread::sleep(Duration::from_secs(120));
+                return;
+            }
+        }
+    }
+
+    /// Another process with a thread of its own (numbered `wanted`, once it
+    /// can be), and the file its number is written to.
+    #[cfg(target_os = "linux")]
+    fn holding_a_thread(dir: &Path, wanted: Option<i32>) -> (Held, PathBuf) {
+        let at = dir.join("tid");
+        let _ = std::fs::remove_file(&at);
+        let _ = std::fs::remove_file(at.with_extension("up"));
+        let again = test_again("holds_a_thread_when_asked");
+        let mut command = std::process::Command::new(&again[0]);
+        command.args(&again[1..]).env(THREAD_AT, &at).stdout(std::process::Stdio::null());
+        if let Some(pid) = wanted {
+            command.env(THREAD_AS, pid.to_string());
+        }
+        let held = Held(command.spawn().unwrap());
+        read_soon(&at.with_extension("up"));
+        (held, at)
+    }
+
+    /// What `at` holds, once it is there.
+    #[cfg(target_os = "linux")]
+    fn read_soon(at: &Path) -> String {
+        let begun = Instant::now();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(at) {
+                return text;
+            }
+            assert!(begun.elapsed() < Duration::from_secs(20), "no {}", at.display());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Waits until no process is numbered `pid`, then has the next one
+    /// started in this PID namespace (thread or process) be.
+    #[cfg(target_os = "linux")]
+    fn next_number(pid: i32) {
+        let begun = Instant::now();
+        while Path::new(&format!("/proc/{pid}")).exists() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "{pid} never ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::fs::write("/proc/sys/kernel/ns_last_pid", (pid - 1).to_string()).unwrap();
+    }
+
+    /// The files of a job numbered `pid`, as its start leaves them, that
+    /// started at `start` (not noted where none).
+    #[cfg(target_os = "linux")]
+    fn noted_job(job: &Path, pid: i32, start: Option<u64>, led: bool) {
+        std::fs::create_dir_all(job).unwrap();
+        std::fs::write(job.join("pid"), format!("{pid}\n")).unwrap();
+        if let Some(start) = start {
+            std::fs::write(job.join("pid_start"), format!("{start}\n")).unwrap();
+        }
+        if led {
+            std::fs::write(job.join("pid_pgrp"), "1\n").unwrap();
+        }
+    }
+
+    /// A start notes which process its job is before its number is there to
+    /// read, the job is seen running, and it ends with all it started: at
+    /// once, or killed where it outlives a `SIGTERM`. In every `sh` here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_job_is_ended_as_the_process_its_start_noted() {
+        let dir = tempdir::Dir::new("noted");
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok();
+        for (shell, bin) in shells(&dir.0) {
+            for (name, command) in [("ends", "echo $$ > ../cmd-pid; sleep 60"), ("stays", "trap '' TERM; echo $$ > ../cmd-pid; while :; do sleep 60; done")] {
+                let at = dir.0.join(format!("{shell}-{name}"));
+                let (job, work) = (at.join("job"), at.join("work"));
+                std::fs::create_dir_all(&work).unwrap();
+                assert!(said_started(sh_says(&start_line(&job.to_string_lossy(), command, None, false), Some(&bin), &work).as_bytes()), "{shell} {name}");
+                let kept = |file: &str| std::fs::read_to_string(job.join(file)).ok();
+                let said = kept("pid").unwrap();
+                let pid: i32 = said.trim_end().parse().unwrap();
+                assert_eq!(said, format!("{pid}\n"), "{shell} {name}: its number alone");
+                assert!(started(pid).is_some(), "{shell} {name}");
+                assert_eq!(kept("pid_start").and_then(|s| s.trim_end().parse().ok()), started(pid), "{shell} {name}");
+                assert_eq!(kept("pid_pgrp").as_deref(), Some("1\n"), "{shell} {name}");
+                assert_eq!(kept("boot_id"), boot, "{shell} {name}");
+                assert!(!job.join("pid.tmp").exists(), "{shell} {name}");
+                assert!(!looks_dead(&job, Some(&bin)), "{shell} {name}");
+                let ran: i32 = loop {
+                    if let Ok(pid) = read_soon(&at.join("cmd-pid")).trim().parse() {
+                        break pid;
+                    }
+                };
+                assert_eq!(sh_says(&end_line(&job.to_string_lossy()), Some(&bin), &work), "{}\n", "{shell} {name}");
+                assert!(gone_soon(pid) && gone_soon(ran), "{shell} {name}");
+                assert!(!job.exists(), "{shell} {name}");
+            }
+        }
+        let line = start_line("/tmp/x", "true", None, false);
+        let at = |what: &str| line.find(what).unwrap_or_else(|| panic!("no {what}: {line}"));
+        assert!(at("> \"$d/boot_id\"") < at("run='"), "{line}");
+        assert!(at("> \"$2/pid_pgrp\"") < at("mv \"$2/pid.tmp\" \"$2/pid\"") && at("> \"$2/pid_start\"") < at("mv \"$2/pid.tmp\" \"$2/pid\""), "{line}");
+    }
+
+    /// A process, or a thread of one, that has a gone job's number is not
+    /// the job: an end sends it nothing, waits for nothing and still drops
+    /// the job's files, and a look says the job is dead. In every `sh` here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_process_or_thread_with_a_jobs_number_is_left_alone() {
+        let dir = tempdir::Dir::new("not-its");
+        let (sleep_bin, slept) = noting_sleep(&dir.0);
+        let job = dir.0.join("job");
+        let end = end_line(&job.to_string_lossy());
+        for (shell, bin) in shells(&dir.0) {
+            let _ = std::fs::copy(sleep_bin.join("sleep"), bin.join("sleep"));
+            for who in ["process", "group", "thread"] {
+                let (mut other, pid) = if who == "thread" {
+                    let (held, at) = holding_a_thread(&dir.0, None);
+                    let tid: i32 = read_soon(&at).parse().unwrap();
+                    assert_ne!(tid, held.pid());
+                    (held, tid)
+                } else {
+                    let held = Held::sleeps(who == "group");
+                    let pid = held.pid();
+                    (held, pid)
+                };
+                let start = started(pid).unwrap();
+                // Another start; and the same one, under another boot.
+                for (start, boot) in [(start + 1, None), (start, Some("00000000-0000-0000-0000-000000000000\n"))] {
+                    let case = format!("{shell} {who} {boot:?}");
+                    noted_job(&job, pid, Some(start), true);
+                    if let Some(boot) = boot {
+                        std::fs::write(job.join("boot_id"), boot).unwrap();
+                    }
+                    assert!(looks_dead(&job, Some(&bin)), "{case}");
+                    assert_eq!(sh_says(&end, Some(&bin), &dir.0), "{}\n", "{case}");
+                    assert!(!slept.exists(), "{case}: nothing to wait for");
+                    assert!(!job.exists(), "{case}");
+                    std::thread::sleep(Duration::from_millis(50));
+                    assert!(other.runs(), "{case}");
+                }
+                // As it started: alive.
+                noted_job(&job, pid, Some(start), true);
+                assert!(!looks_dead(&job, Some(&bin)), "{shell} {who}");
+                std::fs::remove_dir_all(&job).unwrap();
+            }
+        }
+    }
+
+    /// What a gone job left in its group is ended, killed where it outlives
+    /// a `SIGTERM`; a job that led no group is ended alone; and one whose
+    /// start was not noted (an older hub's) by its number, as before.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_left_of_a_job_is_ended() {
+        let dir = tempdir::Dir::new("left");
+        let (bin, slept) = noting_sleep(&dir.0);
+        let left = dir.0.join("left-pid");
+        let job = dir.0.join("left");
+        let command = format!("(trap '' TERM; exec sleep 60) > /dev/null 2>&1 & echo $! > {}", sh_quote(&left.to_string_lossy()));
+        let (exit, _) = run_to_exit(&job, &command, None, Duration::from_secs(20));
+        assert_eq!(exit.as_deref(), Some("0"));
+        let leader: i32 = std::fs::read_to_string(job.join("pid")).unwrap().trim().parse().unwrap();
+        let orphan: i32 = std::fs::read_to_string(&left).unwrap().trim().parse().unwrap();
+        assert!(gone_soon(leader) && alive(orphan));
+        sh_says(&end_line(&job.to_string_lossy()), None, &dir.0);
+        assert!(gone_soon(orphan), "killed, the job itself gone");
+
+        let job = dir.0.join("job");
+        let end = end_line(&job.to_string_lossy());
+        // Leading no group: the group of its number is not there, so only
+        // it can have been signalled.
+        let mut alone = Held::sleeps(false);
+        noted_job(&job, alone.pid(), started(alone.pid()), false);
+        assert!(!looks_dead(&job, None));
+        sh_says(&end, None, &dir.0);
+        assert!(alone.ends(), "alone");
+        // It gone, and no group its own: nothing is signalled or waited for.
+        noted_job(&job, alone.pid(), Some(1), false);
+        assert!(looks_dead(&job, None));
+        sh_says(&end, Some(&bin), &dir.0);
+        assert!(!slept.exists() && !job.exists());
+
+        for own_group in [true, false] {
+            let mut old = Held::sleeps(own_group);
+            noted_job(&job, old.pid(), None, false);
+            assert!(!looks_dead(&job, None), "{own_group}");
+            sh_says(&end, None, &dir.0);
+            assert!(old.ends(), "{own_group}");
+            assert!(!job.exists(), "{own_group}");
+        }
+        // No number at all, or none that is one.
+        for pid in ["", "x1", "1 2"] {
+            std::fs::create_dir_all(&job).unwrap();
+            std::fs::write(job.join("pid"), pid).unwrap();
+            assert_eq!(sh_says(&end, Some(&bin), &dir.0), "{}\n", "{pid:?}");
+            assert!(!slept.exists() && !job.exists(), "{pid:?}");
+        }
+    }
+
+    /// A group let go of is killed, but not one of its number whose first
+    /// process started at another time: that one is not ours.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_is_killed_only_where_its_number_is_still_its_own() {
+        let mut child = Held::sleeps(true);
+        let mut group = Group::of(Some(child.0.id()));
+        assert!(group.start.is_some());
+        assert_eq!(group.start, started(child.pid()));
+        group.start = group.start.map(|at| at + 1);
+        drop(group);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child.runs(), "another's");
+        drop(Group::of(Some(child.0.id())));
+        assert!(child.ends(), "its own");
+
+        // Its first process reaped, what it left in the group is killed.
+        use std::os::unix::process::CommandExt;
+        let mut sh = std::process::Command::new("sh").arg("-c").arg("sleep 60 > /dev/null & echo $!; read -r _").process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let group = Group::of(Some(sh.id()));
+        let mut said = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(sh.stdout.take().unwrap()), &mut said).unwrap();
+        let left: i32 = said.trim().parse().unwrap();
+        drop(sh.stdin.take());
+        sh.wait().unwrap();
+        assert!(alive(left) && started(sh.id() as i32).is_none());
+        drop(group);
+        assert!(gone_soon(left), "what it left");
+    }
+
+    /// Set in the PID namespace [`a_number_given_out_again_is_not_the_jobs`]
+    /// runs itself in.
+    #[cfg(target_os = "linux")]
+    const IN_NAMESPACE: &str = "PILL_TEST_PID_NAMESPACE";
+
+    /// A job's number really given out again by the kernel, to a process, to
+    /// one that leads a group, or to a thread, before its end is asked for
+    /// or in the second the end waits: whoever has it lives on, and a look
+    /// says the job is dead. With no start noted, the same is hit, so the
+    /// number was theirs as the end signalled it. In a PID namespace of its
+    /// own, where the next number may be set; not tried where none may be
+    /// made.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_number_given_out_again_is_not_the_jobs() {
+        const RAN: &str = "numbers given out again: 12";
+        if std::env::var_os(IN_NAMESPACE).is_some() {
+            let dir = tempdir::Dir::new("again");
+            let mut ran = 0;
+            for noted in [true, false] {
+                for who in ["process", "group", "thread"] {
+                    for waiting in [true, false] {
+                        given_out_again(&dir.0, noted, who, waiting);
+                        ran += 1;
+                    }
+                }
+            }
+            println!("numbers given out again: {ran}");
+            return;
+        }
+        let ways: [&[&str]; 2] = [&[], &["--user", "--map-root-user"]];
+        let unshare = |way: &[&str]| {
+            let mut command = std::process::Command::new("unshare");
+            command.args(way).args(["--pid", "--fork", "--kill-child", "--mount-proc", "sh", "-c"]);
+            command
+        };
+        let Some(way) = ways.into_iter().find(|way| {
+            let set = "n=$(cat /proc/sys/kernel/ns_last_pid) && echo \"$n\" > /proc/sys/kernel/ns_last_pid";
+            unshare(way).arg(set).output().is_ok_and(|out| out.status.success())
+        }) else {
+            eprintln!("no PID namespace whose next number may be set here: not tried");
+            return;
+        };
+        // Its `sh` is the namespace's first process: it reaps what is left.
+        let out = unshare(way).arg("\"$0\" \"$@\"; exit $?").args(test_again("a_number_given_out_again_is_not_the_jobs")).env(IN_NAMESPACE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains(RAN), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
+        println!("{RAN}");
+    }
+
+    /// One turn of [`a_number_given_out_again_is_not_the_jobs`]: a job whose
+    /// number `who` is given, in the second its end waits (`waiting`) or
+    /// before it, its start kept as `noted`. Taken again where the number
+    /// was not given out in that second.
+    #[cfg(target_os = "linux")]
+    fn given_out_again(dir: &Path, noted: bool, who: &str, waiting: bool) {
+        let case = format!("noted {noted}, {who}, waiting {waiting}");
+        let job = dir.join("job");
+        for _ in 0..5 {
+            assert!(said_started(sh_says(&start_line(&job.to_string_lossy(), "sleep 60", None, false), None, dir).as_bytes()), "{case}");
+            let pid: i32 = std::fs::read_to_string(job.join("pid")).unwrap().trim().parse().unwrap();
+            if !noted {
+                std::fs::remove_file(job.join("pid_start")).unwrap();
+            }
+            let thread = (who == "thread").then(|| holding_a_thread(dir, Some(pid)));
+            let mut end = std::process::Command::new("sh");
+            end.arg("-c").arg(end_line(&job.to_string_lossy())).stdout(std::process::Stdio::null());
+            let mut ending = None;
+            if waiting {
+                ending = Some(end.spawn().unwrap());
+            } else {
+                // SAFETY: killpg sends a signal and touches no memory.
+                assert_eq!(unsafe { libc::killpg(pid, libc::SIGKILL) }, 0, "{case}");
+            }
+            let mut other = match thread {
+                Some((held, at)) => {
+                    assert_eq!(read_soon(&at), pid.to_string(), "{case}");
+                    held
+                }
+                None => loop {
+                    next_number(pid);
+                    let held = Held::sleeps(who == "group");
+                    if held.pid() == pid {
+                        break held;
+                    }
+                },
+            };
+            if let Some(ending) = &mut ending {
+                if ending.try_wait().unwrap().is_some() {
+                    continue;
+                }
+                assert!(ending.wait().unwrap().success(), "{case}");
+            } else {
+                assert_eq!(looks_dead(&job, None), noted, "{case}");
+                assert!(end.status().unwrap().success(), "{case}");
+            }
+            assert!(!job.exists(), "{case}");
+            if noted {
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(other.runs(), "{case}: ended, and it was not the job");
+            } else {
+                assert!(other.ends(), "{case}: the number was not its own as the end signalled it");
+            }
+            return;
+        }
+        panic!("{case}: the number was never given out again in time");
     }
 
     /// What a sandbox paused while its disk grows says of a look.
