@@ -378,6 +378,15 @@ fn a_worker_is_named_by_its_task_never_from_the_ask_that_approved_it() {
     let row = lab.thread_row(&worker);
     assert_eq!((row.title.as_str(), row.named_by), ("Print the flyers", NamedBy::Hive));
 
+    // One whose ask is open again since: the choice beside its approval, which
+    // started it and so stays, taken back.
+    let undone = lab.gated("Post the flyers", &[DEPLOY], true, Some(&plc_mac));
+    let reopened = lab.raise(&hive, &undone, Some(DEPLOY), vec![choice("p1"), approve("p2", DEPLOY)]);
+    lab.w.ok(member.clone(), answer(&reopened, "p1", pick("a"), ""));
+    let answered = lab.w.ok(member.clone(), answer(&reopened, "p2", AnswerValue::Yes, "Only by the quokka post"));
+    let poster = dispatched(&answered, &undone).expect("started");
+    assert!(handoff(&lab, &poster).contains("quokka"), "the premise: its opening quotes the ask");
+
     // One with nothing to approve.
     let mut file = item_under(&lab.outcome, "Fold the flyers");
     file.holder = Some(Holder::Agent { role: Some(lab.workhorse.clone()) });
@@ -389,15 +398,17 @@ fn a_worker_is_named_by_its_task_never_from_the_ask_that_approved_it() {
     // As an older build left both: named from their words, then by the model.
     let started = lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: worker.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
     assert_eq!(started.output, Output::Started, "{:?}", started.output);
-    for (thread, name) in [(&worker, "Quokka express flyers"), (&other, "Flyer folding")] {
+    for (thread, name) in [(&worker, "Quokka express flyers"), (&poster, "Quokka post flyers"), (&other, "Flyer folding")] {
         rusqlite::Connection::open(&path).unwrap().execute("UPDATE r_thread SET body = json_set(body, '$.named_by', 'auto') WHERE id = ?1", [thread.as_str()]).unwrap();
         let rename = Command::ThreadRename(ThreadRename { thread: thread.clone(), title: name.into() });
         lab.w.store.apply(&Envelope::new(format!("title-model:{thread}"), Actor::Hub, rename), lab.w.now).unwrap();
     }
     assert_eq!(lab.w.store.registration(&worker).unwrap().expect("registered").current_title, "Quokka express flyers", "the premise: its registration took it");
+    lab.w.ok(member.clone(), take_back(&reopened, "p1"));
+    assert_eq!(lab.w.store.find::<Ask>(reopened.as_str()).unwrap().unwrap().state, AskState::Open, "the premise: open again");
     for open in ["first", "again"] {
         lab.w.store = pill_record::SqliteStore::open(&path).unwrap();
-        for (thread, name) in [(&worker, "Print the flyers"), (&other, "Flyer folding")] {
+        for (thread, name) in [(&worker, "Print the flyers"), (&poster, "Post the flyers"), (&other, "Flyer folding")] {
             assert_eq!(lab.thread_row(thread).title, name, "{open}");
         }
         assert_eq!(lab.w.store.registration(&worker).unwrap().unwrap().current_title, "Print the flyers", "{open}");

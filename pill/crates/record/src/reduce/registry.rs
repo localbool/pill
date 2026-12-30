@@ -1456,11 +1456,15 @@ const UNNAMED: &str = "Untitled";
 ///   message (`title:<thread>`), or still on a thread the member did not name;
 /// - the name the small model made (`title-model:<thread>`) of a thread with
 ///   either of the first two (it was shown the same words), and of a worker
-///   the hub started on an item with an ask already answered by then (it was
-///   shown the opening, which quotes the ones that approved its gates).
+///   the hub started on an item with an ask raised by then (it was shown the
+///   opening, which quotes the ones that approved its gates; one answered
+///   then may be open again now, its answer taken back).
 ///
-/// A member's own first message written as such a list ("What happened:", then
-/// lines with a dash) reads the same, and gives way too: the safe side.
+/// A first message typed in the thread and written as such a list ("What
+/// happened:", then lines with a dash) reads the same, and stays, with the
+/// names made of it: the event of its registration tells whose words it took
+/// ([`from_typed_words`]). With that event let go of, it gives way too: the
+/// safe side.
 ///
 /// Each of those texts goes wherever that thread has it: its row, every
 /// revision, the search, what it says now, the events that told of it. An
@@ -1528,11 +1532,28 @@ fn quoting_threads(conn: &Connection) -> rusqlite::Result<std::collections::BTre
             "SELECT e.row_id FROM events e JOIN r_thread t ON t.id = e.row_id \
              WHERE e.cause >= 'title-model:' AND e.cause < 'title-model;' AND e.kind = ?1 AND json_extract(e.detail, '$.{UNQUOTED}') IS NULL \
              AND json_extract(t.body, '$.origin.kind') = 'hub' \
-             AND EXISTS (SELECT 1 FROM r_ask a WHERE a.item = json_extract(t.body, '$.origin.scope.item') AND a.state = 'answered' AND a.created_rev < e.rev)"
+             AND EXISTS (SELECT 1 FROM r_ask a WHERE a.item = json_extract(t.body, '$.origin.scope.item') AND a.created_rev < e.rev)"
         ),
         &[&EventKind::ThreadRenamed.as_str()],
     )?;
     Ok(out)
+}
+
+/// Whether the first registration of `thread` told by the event `seq`, of
+/// revision `rev`, took words typed in it, never the hub's: written as the
+/// member or a thread sent or changed what waits ([`auto_register`], which
+/// passes over the hub's changes), not as a first turn started
+/// ([`at_first_turn`]). Not the event of a rename, which is of whoever
+/// renamed it, whosever words it carries; nor one of a thread with a message
+/// put back in its queue by then, which an older build registered as typed
+/// though it may join what the hub told ([`crate::hub::hub_tells`]).
+fn from_typed_words(conn: &Connection, thread: &str, seq: i64, rev: i64) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE seq = ?1 AND json_extract(actor, '$.kind') IN ('member', 'thread')) \
+         AND NOT EXISTS (SELECT 1 FROM events WHERE row_kind = ?2 AND row_id = ?3 \
+         AND ((kind = ?4 AND rev = ?6) OR (kind = ?5 AND rev <= ?6 AND json_extract(detail, '$.folded') = 1)))",
+    )?
+    .query_row(params![seq, RowKind::Thread.as_str(), thread, EventKind::TurnStarted.as_str(), EventKind::ThreadMessageQueued.as_str(), rev], |r| r.get(0))
 }
 
 /// One thread's part of [`unquote_told`].
@@ -1569,13 +1590,16 @@ fn unquote_thread(conn: &Connection, thread: &str) -> rusqlite::Result<()> {
         seq: i64,
         cause: String,
         registered: bool,
+        typed: bool,
         detail: serde_json::Value,
     }
     let events: Vec<Told> = conn
-        .prepare_cached("SELECT seq, COALESCE(cause, ''), kind, detail FROM events WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4) ORDER BY seq")?
+        .prepare_cached("SELECT seq, COALESCE(cause, ''), kind, detail, rev FROM events WHERE row_kind = ?1 AND row_id = ?2 AND kind IN (?3, ?4) ORDER BY seq")?
         .query_map(params![RowKind::Thread.as_str(), thread, EventKind::ThreadRegistered.as_str(), EventKind::ThreadRenamed.as_str()], |r| {
             let registered = r.get::<_, String>(2)? == EventKind::ThreadRegistered.as_str();
-            Ok(Told { seq: r.get(0)?, cause: r.get(1)?, registered, detail: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default() })
+            let (seq, detail): (i64, serde_json::Value) = (r.get(0)?, serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default());
+            let typed = registered && first_by_hub && detail["seq"] == json!(1) && detail["renamed"].is_null() && from_typed_words(conn, thread, seq, r.get(4)?)?;
+            Ok(Told { seq, cause: r.get(1)?, registered, typed, detail })
         })?
         .collect::<Result<_, _>>()?;
     let field = |detail: &serde_json::Value, name: &str| detail[name].as_str().unwrap_or_default().to_owned();
@@ -1618,7 +1642,11 @@ fn unquote_thread(conn: &Connection, thread: &str) -> rusqlite::Result<()> {
     let from_refusal = quoting.iter().any(|desc| refused(desc));
     let by_hub = |text: &String| events.iter().any(|event| event.cause.strip_prefix(TITLE_COMMAND) == Some(thread) && event.detail["title"] == json!(text));
     quoting.extend(titles.into_iter().filter(|title| reads_told(title) || title.contains(APPROVED_HEAD) || (refused(title) && (from_refusal || by_hub(title)))));
-    quoting.retain(|text| !given.contains(text));
+    // Nor what a registration took from words typed in the thread, nor a
+    // name cut from them.
+    let typed: Vec<String> = events.iter().filter(|event| event.typed).map(|event| field(&event.detail, "short_desc")).collect();
+    let is_typed = |text: &str| typed.iter().any(|words| words.starts_with(text.trim_end_matches('\u{2026}')));
+    quoting.retain(|text| !given.contains(text) && !is_typed(text));
 
     // The small model was shown what they were made of; or a worker's
     // opening, with the asks that approved its item.
@@ -1626,7 +1654,7 @@ fn unquote_thread(conn: &Connection, thread: &str) -> rusqlite::Result<()> {
     for event in events.iter().filter(|event| !event.registered && event.cause.strip_prefix(MODEL_TITLE_COMMAND) == Some(thread) && event.detail[UNQUOTED].is_null()) {
         let shown_asks = match &item {
             Some(item) => conn
-                .prepare_cached("SELECT EXISTS (SELECT 1 FROM r_ask a WHERE a.item = ?1 AND a.state = 'answered' AND a.created_rev < (SELECT rev FROM events WHERE seq = ?2))")?
+                .prepare_cached("SELECT EXISTS (SELECT 1 FROM r_ask a WHERE a.item = ?1 AND a.created_rev < (SELECT rev FROM events WHERE seq = ?2))")?
                 .query_row(params![item.as_str(), event.seq], |r| r.get::<_, bool>(0))?,
             None => false,
         };
@@ -1671,7 +1699,7 @@ fn unquote_thread(conn: &Connection, thread: &str) -> rusqlite::Result<()> {
             conn.execute("UPDATE thread_registry SET current_title = ?2, current_desc = ?3 WHERE thread_id = ?1", params![thread, new_title.unwrap_or(title), new_desc.unwrap_or(desc)])?;
         }
     }
-    for Told { seq, cause, registered, mut detail } in events {
+    for Told { seq, cause, registered, mut detail, .. } in events {
         let was = detail.clone();
         let (new_title, new_desc) = both(&field(&detail, "title"), &field(&detail, "short_desc"));
         if let Some(title) = new_title {

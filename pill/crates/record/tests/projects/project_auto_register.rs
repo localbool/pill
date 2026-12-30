@@ -982,6 +982,68 @@ fn a_members_own_what_happened_stays_as_the_record_opens() {
     }
 }
 
+/// A member's first message may be written as the hub's list is: what it
+/// registered stays, and the names cut from it and made of it. The hub's
+/// beside it goes, though a member named that thread since; as does what an
+/// older build took for typed of a message put back in the queue.
+#[test]
+fn a_members_own_list_of_what_happened_stays_as_the_record_opens() {
+    let disk = Disk::new("own-list");
+    let mut w = disk.world();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let words = "What happened:\n- The press jammed on the walrus flyers, twice, and nobody knows where the spare roller went after the move";
+    let line = words.replace('\n', " ");
+    let by_hub = |w: &mut World, thread: &ThreadId, by: &str, title: &str| {
+        w.store.apply(&Envelope::new(format!("{by}:{thread}"), Actor::Hub, rename(thread, title)), w.now).unwrap();
+    };
+    let untitled = |w: &mut World, project: Option<&ProjectId>| -> ThreadId { made(&w.ok(w.member(), Command::ThreadCreate(new_thread(project, "")))) };
+    // In a project and at Home; the second not named by the model yet.
+    let (named, quick, home) = (untitled(&mut w, Some(&launch)), untitled(&mut w, Some(&launch)), untitled(&mut w, None));
+    for thread in [&named, &quick, &home] {
+        w.ok(w.member(), send(thread, words));
+        by_hub(&mut w, thread, "title", "What happened: - The press jammed on");
+    }
+    for thread in [&named, &quick] {
+        assert_eq!(w.hub(wants(thread)).unwrap().output, Output::Started);
+    }
+    for thread in [&named, &home] {
+        by_hub(&mut w, thread, "title-model", "Mangled roller hunt");
+    }
+    // The hub's word, registered as its first turn started: one named by the
+    // member since, so the event of that name is the member's.
+    let (desk, renamed) = (w.thread(Some(&launch), "Parcel desk"), w.thread(Some(&launch), "Second desk"));
+    for (thread, title) in [(&desk, "Parcel desk"), (&renamed, "Second desk")] {
+        assert_eq!(w.hub(wants(thread)).unwrap().output, Output::Started);
+        disk.registered_as(thread, "short_desc", title, &told_line());
+    }
+    w.ok(w.member(), rename(&renamed, "Flyer run"));
+    // Registered in a change of the member's, from a message put back.
+    let back = w.thread(Some(&launch), "Third desk");
+    w.hub(Command::HubSteerFolded(SteerFolded { front: true, failed: true, ..SteerFolded::plain(back.clone(), told_line(), w.member(), Vec::new(), None) })).unwrap();
+    w.ok(w.member(), send(&back, "And the pelican"));
+    disk.registered_as(&back, "short_desc", "And the pelican", &told_line());
+
+    let kept = |w: &World| [&named, &quick, &home].map(|t| (row(w, t).title, reg(w, t).unwrap(), history(w, t), events_about(w, t)));
+    let was = kept(&w);
+    assert_eq!([&was[0].0, &was[1].0, &was[2].0], ["Mangled roller hunt", "What happened: - The press jammed on", "Mangled roller hunt"], "the premise");
+    assert_eq!((&was[0].1.current_title, &was[0].1.current_desc), (&"Mangled roller hunt".to_owned(), &line), "the premise: its own words, under the model's name");
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        assert_eq!(kept(&w), was, "{open}");
+        assert_eq!(found(&w, &w.member(), "walrus").len(), 3, "{open}: still found by them");
+        assert_eq!(found(&w, &w.member(), "mangled").len(), 2, "{open}: and by its name");
+        for (thread, name) in [(&desk, "Parcel desk"), (&renamed, "Flyer run"), (&back, "Third desk")] {
+            assert_unquoted(&w, thread);
+            assert_eq!(reg(&w, thread).unwrap().current_desc, name, "{open}");
+        }
+    }
+
+    // With the event of it let go of, the words alone cannot say whose.
+    disk.raw().execute("DELETE FROM events WHERE row_id = ?1 AND kind = 'thread.registered'", [quick.as_str()]).unwrap();
+    disk.reopen(&mut w);
+    assert_eq!(reg(&w, &quick).unwrap().current_desc, "Untitled", "the safe side");
+}
+
 /// Registered from the hub's word with no name of its own, then named: the
 /// name went over the title in the registration, while the event of its first
 /// revision still quoted the ask. That goes too, though a title is cut
