@@ -190,11 +190,11 @@ const FOOT = [
  * The background group's line over the composer, which gives up its room while a cite is written over a comment that
  * records (dictation.css `data-cite-fold`): the keys going down lay it out again, and it comes back on the composer.
  */
-const FOOT_LINE = ".app.r27 > .th > .th-foot";
+const FOOT_LINE = ".app.r27 > .th:not([data-parked]) > .th-foot";
 const unseenLine = (el: Element) => el.matches(FOOT_LINE) && !(el.getBoundingClientRect().height > 0);
 /** The Desk, which mostly has no height of its own: what it draws is laid over the thread's foot, the fade the words pass
  *  under (thread-reading.css) and the way back to the latest (thread-unified.css `.desk-band.over`). */
-const DESK = ".app.r27 > .th > .desk";
+const DESK = ".app.r27 > .th:not([data-parked]) > .desk";
 /** Matched by FOOT but never slid: parts of the transcript, and a foot that is laid out in its pane, not pinned. */
 const NOT_FOOT = ".msgs *, .fx-r.phone > .u-phone-foot";
 /**
