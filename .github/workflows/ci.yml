@@ -33,10 +33,10 @@
 #   placeholder alignment against @p10node/office-engine
 #   (office-render-align.mjs), then the app's tear model tests and its
 #   pinned regressions replayed.
-# - scripts-static-lint: the release-path check, the mobile shell's static
-#   checks (pill/mobile: npm ci, no Xcode or Gradle), actionlint, and last
-#   the prebuilt Office and PDF WASM's sources fingerprints, the PDF fonts
-#   and the bundled licences.
+# - scripts-static-lint: the release-path check, actionlint, the prebuilt
+#   Office and PDF WASM's sources fingerprints, the PDF fonts, the bundled
+#   licences, and last, being the longest, the mobile shell's static checks
+#   (pill/mobile: npm ci, no Xcode or Gradle).
 # - e2e-harness-unit-tests: the e2e harness's and PillBench's own unit tests.
 # - scripts-offline-tests: pill/scripts/tests/*.sh (the installers' and the
 #   release scripts' among them), in shards (pill/scripts/ci/offline-tests.sh).
@@ -482,25 +482,6 @@ jobs:
           package-manager-cache: false
       - name: No release path names a stale repo
         run: bash pill/scripts/check-release-urls.sh
-      # The mobile shell's static checks: every pill/mobile/scripts/*.test.mjs
-      # (the iOS Swift read as text, beside the installed @capacitor/ios's
-      # own; the Android manifest; the web sync's config) and the push
-      # vectors against their generator. Building the apps is Xcode's and
-      # Gradle's, elsewhere.
-      - name: The mobile shell's static checks
-        run: |
-          set -euo pipefail
-          npm --prefix pill/mobile ci --ignore-scripts --no-audit --no-fund
-          npm --prefix pill/mobile test
-          npm --prefix pill/mobile run test:vectors
-      # The native bridge as both apps and the web app have it, against the
-      # oldest app a release's web UI is offered to; and what of a release's
-      # changes needs a new app.
-      - name: The mobile web UI and the apps it is offered to
-        run: |
-          set -euo pipefail
-          node pill/scripts/check-mobile-ota-compat.mjs
-          node --test --test-reporter=spec pill/scripts/tests/classify-mobile-release.test.mjs
       # Every workflow, with .github/actionlint.yaml's runner labels. The
       # shellcheck and pyflakes passes are off by name, so the result does
       # not change with what the runner happens to have installed.
@@ -513,10 +494,9 @@ jobs:
       # change to crates/office or crates/office-wasm (their sources, build
       # script, manifests, the wasm-release profile, the office crates'
       # dependencies in Cargo.lock) or to the toolchain pin without a fresh
-      # sync (or a prebuilt file hand-edited) fails here, with no build. Last,
-      # with the PDF one below, and run even when a step before it failed
-      # (unless the run was cancelled), so it never hides the steps above nor
-      # is hidden by them.
+      # sync (or a prebuilt file hand-edited) fails here, with no build. Run,
+      # as each step below is, even when a step before it failed (unless the
+      # run was cancelled), so none hides another.
       - name: The prebuilt Office WASM is synced from these sources
         if: ${{ !cancelled() }}
         working-directory: pill
@@ -537,6 +517,28 @@ jobs:
       - name: The client's bundled licences match their sources
         if: ${{ !cancelled() }}
         run: node pill/scripts/client-licenses.mjs --check
+      # The mobile shell's static checks: every pill/mobile/scripts/*.test.mjs
+      # (the iOS Swift read as text, beside the installed @capacitor/ios's
+      # own; the Android manifest; the web sync's config) and the push
+      # vectors against their generator. Building the apps is Xcode's and
+      # Gradle's, elsewhere. They take minutes and the steps above seconds, so
+      # they come last; a red step above hides neither.
+      - name: The mobile shell's static checks
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          npm --prefix pill/mobile ci --ignore-scripts --no-audit --no-fund
+          npm --prefix pill/mobile test
+          npm --prefix pill/mobile run test:vectors
+      # The native bridge as both apps and the web app have it, against the
+      # oldest app a release's web UI is offered to; and what of a release's
+      # changes needs a new app.
+      - name: The mobile web UI and the apps it is offered to
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          node pill/scripts/check-mobile-ota-compat.mjs
+          node --test --test-reporter=spec pill/scripts/tests/classify-mobile-release.test.mjs
 
   e2e-harness-unit-tests:
     name: The e2e harness's own unit tests
