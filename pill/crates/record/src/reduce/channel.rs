@@ -32,7 +32,7 @@ pub(crate) const THREAD_TITLE: &str = "Personal assistant";
 /// A plugin's name as it may be kept: not empty, and plain text on one line,
 /// as a sandbox provider's is (`places::provider_named`), since it is shown
 /// and said in the same places.
-pub(crate) fn plugin_named(name: &str) -> R<()> {
+pub(crate) fn plugin_name_plain(name: &str) -> R<()> {
     named(name, "the plugin's name")?;
     pill_proto::places::check_plain_name("the plugin's name", name.trim()).or_else(invalid)
 }
@@ -102,13 +102,13 @@ fn plugin_row(a: &PluginInstall) -> Plugin {
 /// A thread's install is the member's to approve: the record asks him
 /// first, with the permissions in the ask.
 ///
-/// Its name is held to [`plugin_named`] here, where every plugin not
+/// Its name is held to [`plugin_name_plain`] here, where every plugin not
 /// pill.dev's own comes in (one attached too), and never in
 /// [`plugin_parts`]: what pill.dev ships is brought up to date by it at each
 /// start, and one kept from before the rule is changed without its name.
 pub(crate) fn plugin_install(ctx: &mut Ctx, a: &PluginInstall) -> R<Output> {
     plugin_parts(a)?;
-    plugin_named(&a.name)?;
+    plugin_name_plain(&a.name)?;
     // `dev.pill` and `dev.pill.*` are what pill.dev ships: only the hub
     // installs those (`HubPluginBuiltIn`), never a member or an agent.
     if pill_proto::integrations_exec::is_reserved_built_in_id(a.id.trim()) {

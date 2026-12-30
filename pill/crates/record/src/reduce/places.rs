@@ -1959,7 +1959,7 @@ pub(crate) fn plugin_attach(ctx: &mut Ctx, a: &PluginAttach) -> R<Output> {
         (PluginAttachKind::Channel, PluginChecked::Channel { install }) => {
             let mut install = (**install).clone();
             // The one given wins over its own, and whichever it is kept
-            // under is checked as it is installed (`channel::plugin_named`).
+            // under is checked as it is installed (`channel::plugin_name_plain`).
             if let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 install.name = name.to_owned();
             }

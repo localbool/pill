@@ -4319,9 +4319,9 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         // A channel plugin's is held to the same, called a plugin's.
         Command::PluginAttach(a) => a.name.as_deref().map_or(Ok(()), match a.kind {
             PluginAttachKind::Sandbox => super::places::provider_named,
-            PluginAttachKind::Channel => super::channel::plugin_named,
+            PluginAttachKind::Channel => super::channel::plugin_name_plain,
         }),
-        Command::PluginInstall(a) => super::channel::plugin_named(&a.name),
+        Command::PluginInstall(a) => super::channel::plugin_name_plain(&a.name),
         // The name first: it is the thread's own words, and says nothing of
         // the provider. Then a size its provider does not have, or a number
         // past its own: only of a provider the thread reaches, never told of
