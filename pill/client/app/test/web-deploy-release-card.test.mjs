@@ -19,6 +19,17 @@ const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr:
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 const fixture = (name) => JSON.parse(asEnglish(readFileSync(resolve(LAB, `${name}.json`), "utf8"), { tr: "" }));
+/** Every Rust file under `dir`, in one order everywhere, without the files that are only tests. */
+const rustUnder = (dir) =>
+  readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .flatMap((e) => {
+      const path = resolve(dir, e.name);
+      if (e.isDirectory()) return e.name === "tests" ? [] : rustUnder(path);
+      return e.name.endsWith(".rs") && e.name !== "tests.rs" ? [path] : [];
+    });
+/** A Rust file up to its test module. Not up to its first `#[cfg(test)]`: that may be one import, with shipped code after it. */
+const shippedRust = (path) => readFileSync(path, "utf8").split(/^#\[cfg\(test\)\]\n(?:pub(?:\([^)]*\))? )?mod /m, 1)[0];
 
 const R = await load("deliverables/release/releaseTypes");
 const P = await load("thread/deliverablePlacement");
@@ -305,7 +316,9 @@ describe("the wiring", () => {
 
   test("each of the hub's refusals is still written as the card reads it, and a provider's words never pass for one", () => {
     const HUB = resolve(HERE, "../../../crates/hub/src/integrations");
-    const rust = `${readFileSync(resolve(HUB, "web_deploy.rs"), "utf8")}\n${asEnglish(readFileSync(`${HUB}.rs`, "utf8"), { tr: "" })}`;
+    const files = [`${HUB}.rs`, ...rustUnder(HUB)];
+    assert.ok(files.length > 2, "the integrations modules were read, not only their root");
+    const rust = files.map(shippedRust).join("\n");
     assert.ok(A.HUB_FAULTS.length > 10);
     for (const { hub, word } of A.HUB_FAULTS) {
       assert.ok(rust.includes(`"${hub}`), `the hub no longer says: ${hub}`);
