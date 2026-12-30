@@ -575,6 +575,10 @@ test("a struck symbol is drawn inside its strike, and holds no text of the page"
   assert.match(css, /\.dlv-rl-del>\[data-words\]::before,\.dlv-rl-del::before\{content:attr\(data-words\)/);
   // The browser would set a line through a symbol by the symbol font, off the words' own: it has one of its own at theirs.
   assert.match(css, /:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)\{[^}]*display:inline-block;white-space:nowrap\}/);
+  // The rule both kinds share outranks the struck symbol's own, so it may not say where the line stands: it would go under.
+  const shared = css.match(/:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)::after\{([^}]*)\}/);
+  assert.ok(shared);
+  assert.doesNotMatch(shared[1], /vertical-align|block-size|background/);
   assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{[^}]*vertical-align:calc\(\.3em - 1\.75px\)/);
   assert.match(css, /@media \(forced-colors:active\)\{\.dlv-office-doc :is\([^{]*\)\{--_ink:CanvasText;--_paper:Canvas\}\}/);
 });

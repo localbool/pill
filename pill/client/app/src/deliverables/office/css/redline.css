@@ -30,7 +30,9 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
    runs into, has its own at their height, a sliver of paper on both sides of it: a solid symbol is as dark as the line. A
    capsule put in, which is no text, has the words' underline so too. */
 .dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:var(--rl-ink);--_paper:var(--dlv-paper);display:inline-block;white-space:nowrap}
-.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"";display:inline-block;inline-size:100%;margin-inline-start:-100%;block-size:1.5px;vertical-align:-3.5px;background:linear-gradient(var(--_ink),var(--_ink))}
+/* What both share says nothing of height or place: `:is()` ranks as its longer selector and would win over each one's own. */
+.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"";display:inline-block;inline-size:100%;margin-inline-start:-100%}
+.dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{block-size:1.5px;vertical-align:-3.5px;background:linear-gradient(var(--_ink),var(--_ink))}
 .dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{block-size:3.5px;vertical-align:calc(.3em - 1.75px);background:linear-gradient(var(--_paper) 1px,var(--_ink) 1px 2.5px,var(--_paper) 2.5px)}
 .dlv-office-doc .dlv-rl-del.is-move .dlv-doc-sym::after{block-size:5px;vertical-align:calc(.3em - 2.5px);background:linear-gradient(var(--_paper) 1px,var(--_ink) 1px 2px,var(--_paper) 2px 3px,var(--_ink) 3px 4px,var(--_paper) 4px)}
 @media (forced-colors:active){.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:CanvasText;--_paper:Canvas}}

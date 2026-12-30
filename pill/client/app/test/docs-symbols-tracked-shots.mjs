@@ -110,7 +110,8 @@ try {
 
   /**
    * The rows of `sel` that are its author's colour from side to side, as shares of its height from the top: where the
-   * line through it is seen. None where the line steps from the words to a symbol, or is lost on a solid one.
+   * line through it is seen. None where the line steps from the words to a symbol, or is lost on a solid one. A line
+   * under it stands past 0.6.
    */
   const lineOf = async (sel) => {
     const at = await app.run(`(() => { const e = document.querySelector(${J(sel)}); const b = e.getBoundingClientRect(); const c = getComputedStyle(e).textDecorationColor.match(/\\d+/g).map(Number); return { x: b.left, y: b.top - 14, width: b.width, height: b.height + 28, ink: c.slice(0, 3) }; })()`);
@@ -156,7 +157,7 @@ try {
       for (const k of [1, 2, 4, 5, 6]) {
         const rows = await lineOf(`${DOC} [data-block="${k}"] .dlv-rl-del`);
         console.log(`LINE ${base} ${k}: ${J(rows)}`);
-        if (!rows.length || rows[0] < 0.3 || rows.at(-1) > 0.7) fault(`line ${k}: what was struck is lined through at ${J(rows)}`);
+        if (!rows.length || rows[0] < 0.38 || rows.at(-1) > 0.58) fault(`line ${k}: what was struck is lined through at ${J(rows)}`);
       }
       if (seen.bars) fault(`${seen.bars} change bars beside changes the words show`);
       if (seen.overflowX) fault("scrolls sideways");
