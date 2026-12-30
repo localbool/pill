@@ -40,7 +40,7 @@ test("a time zone picker shows the zone that applies: Auto-detect only once pick
   assert.equal(Z.zoneOptions("UTC", undefined, "UTC").filter((o) => o.value === "UTC").length, 1);
 });
 
-test("a price is asked for only for the used models the hub found none for, by name, keyed by model", () => {
+test("a price is asked for only for the used models the hub found none for, each once, keyed by its name whatever the usage read does", () => {
   const read = {
     unpricedModels: ["kimi-k3"],
     modelPricing: [
@@ -48,13 +48,21 @@ test("a price is asked for only for the used models the hub found none for, by n
       { model: 9, name: "kimi-k3", priceDetected: false, priceSource: null, estimatedAs: null },
     ],
   };
-  assert.deepEqual(unpricedOf(read), [{ key: "9", name: "kimi-k3" }]);
+  assert.deepEqual(unpricedOf(read), [{ key: "kimi-k3", name: "kimi-k3" }]);
   // Every used model priced: nothing to ask, whatever the settings reply once listed.
   assert.deepEqual(unpricedOf({ unpricedModels: [], modelPricing: read.modelPricing.map((m) => ({ ...m, priceDetected: true })) }, ["kimi-k3"]), []);
   // No usage read: the settings reply's names stand in, each once.
   assert.deepEqual(unpricedOf(null, ["kimi-k3", "kimi-k3"]), [{ key: "kimi-k3", name: "kimi-k3" }]);
   // A name the pricing list lacks is still asked for, by its name.
   assert.deepEqual(unpricedOf({ unpricedModels: ["odd-1"], modelPricing: [] }), [{ key: "odd-1", name: "odd-1" }]);
+  // The usage read pending, in, then failed: the same rows in the same order under the same keys, so an open editor is
+  // never remade.
+  const names = ["acme-mystery-1", "kimi-k3", "zeta-9"];
+  const both = { unpricedModels: names, modelPricing: [...read.modelPricing, { model: 12, name: "zeta-9", priceDetected: false, priceSource: null, estimatedAs: null }] };
+  const pending = unpricedOf(null, names);
+  assert.deepEqual(pending.map((u) => u.key), names);
+  assert.deepEqual(unpricedOf(both, names), pending, "the read landing");
+  assert.deepEqual(unpricedOf(null, names), pending, "the read failing after it");
 });
 
 test("usage with no list price is drawn by its tokens and named: Pi, a custom provider's models, a view of nothing but those", () => {

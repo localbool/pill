@@ -577,20 +577,24 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
     if (!ownsOf(m).length) return close();
     if (was === from) openOn(m);
   };
-  const editor = (m: string, name: string) => (
-    <Show when={open() === m ? draftKey() : 0} keyed>
+  /**
+   * A row's price, open in place. A component, never a call in the row's JSX: each read that lands gives a kept row a new
+   * object, and a call reading it there would run again, remaking the form and dropping its focus and what is typed.
+   */
+  const EditorAt = (row: { model: string; name: string }): JSX.Element => (
+    <Show when={open() === row.model ? draftKey() : 0} keyed>
       {(_shown: number) => (
       <PriceEditor
-        name={name}
-        draft={draftOf(m, rowOf(m), at())}
-        owns={ownsOf(m)}
+        name={row.name}
+        draft={draftOf(row.model, rowOf(row.model), at())}
+        owns={ownsOf(row.model)}
         busy={busy()}
         why={why()}
         onCancel={close}
         onSave={(d) => void save(d)}
         onReset={(d) => void reset(d)}
-        onOpenAt={(on) => openOn(m, on)}
-        onDropAt={(from) => void dropOne(m, from)}
+        onOpenAt={(on) => openOn(row.model, on)}
+        onDropAt={(from) => void dropOne(row.model, from)}
       />
       )}
     </Show>
@@ -626,7 +630,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
         </Sec>
       </Show>
 
-      <Show when={shownUnpriced().length}>
+      <Show when={shownUnpriced().length > 0}>
         <Sec title={t("usage.usageSettings.unpricedModels")} id={ids.np} class="u-set-sec uzp">
           <p class="u-set-lead">{t("usage.usageSettings.theirUsageLeftOutTotals")}</p>
           <ul class="u-list r5p-list" aria-labelledby={ids.np}>
@@ -641,7 +645,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       </Btn>
                     }
                   />
-                  {editor(u().name, u().name)}
+                  <EditorAt model={u().name} name={u().name} />
                 </li>
               )}
             </For>
@@ -697,7 +701,7 @@ export function UsageSettingsPart(props: { only?: "prices" } = {}): JSX.Element 
                       </span>
                     </span>
                   </button>
-                  {editor(r().id, r().name)}
+                  <EditorAt model={r().id} name={r().name} />
                 </li>
               )}
             </For>

@@ -713,6 +713,81 @@ test("Usage: decimals typed key by key into an unpriced model's rates and a wind
   }
 });
 
+test("Usage: a price being typed keeps its field, its text and the focus as the pricing read lands and the settings are read again", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    // Every pricing read of the page waits until it is let go; each one's answer is kept as it lands.
+    await app.run(`(() => { const p = __pill.the(), o = p.read.bind(p); window.__held = []; window.__landed = []; window.__hold = true; p.read = (n, a) => { if (n !== 'usage.dashboard' || a?.range !== 'all' || a?.group_by !== 'model') return o(n, a); const go = () => o(n, a).then((r) => (window.__landed.push(r), r)); return window.__hold ? new Promise((r) => window.__held.push(r)).then(go) : go(); }; return true; })()`);
+    await openPage(app, "prices");
+    const part = `document.querySelector('.us-page .uzp')`;
+    const list = `document.querySelector('.us-page .r5p')`;
+    const set = `[...(${part}?.querySelectorAll('button') ?? [])].find((b) => b.getAttribute('aria-label') === 'Set a price for kimi-k3')`;
+    await app.until(`!!${set} && window.__held.length > 0`, 20_000);
+    await app.run(`${set}.click()`);
+    const inputOf = (at) => `[...(${at}?.querySelectorAll('form.r5p-ed .r5p-grid .r5p-f') ?? [])].find((f) => f.querySelector('.kl').textContent.trim() === 'Input')?.querySelector('input')`;
+    const drawn = () => app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => r(true), 50))))`);
+    /** The very input that was focused is still on the page, focused, holding `text`. */
+    const kept = async (at, text, when) =>
+      assert.deepEqual(
+        await app.run(`(() => { const e = window.__field; return { mounted: e.isConnected, same: ${inputOf(at)} === e, focused: document.activeElement === e, text: ${inputOf(at)}?.value }; })()`),
+        { mounted: true, same: true, focused: true, text },
+        when,
+      );
+    const focusOn = async (at) => {
+      await app.until(`!!${inputOf(at)}`);
+      await app.run(`(() => { const e = window.__field = ${inputOf(at)}; e.focus(); e.select(); return true; })()`);
+      if (await app.run(`window.__field.value`)) await press(app, "Backspace");
+    };
+    const typed = async (keys) => {
+      for (const k of keys) await press(app, k);
+      await drawn();
+    };
+
+    await focusOn(part);
+    await typed("0.0");
+    await kept(part, "0.0", "typed while the pricing read is out");
+    assert.equal(await app.run(`window.__landed.length`), 0, "the pricing read is still held");
+    // Let go: it lands, naming the model by the usage's own id beside its name.
+    await app.run(`(() => { window.__hold = false; const held = window.__held.splice(0); window.__out = held.length; for (const go of held) go(); return true; })()`);
+    await app.until(`window.__landed.length >= window.__out`, 20_000);
+    assert.ok(await app.run(`window.__landed.every((r) => r.unpricedModels.includes('kimi-k3') && r.modelPricing.some((m) => m.name === 'kimi-k3' && String(m.model) !== m.name))`), "the read that landed asks for the model's price");
+    await drawn();
+    await kept(part, "0.0", "the pricing read landed");
+    await typed("5");
+    await kept(part, "0.05", "typed on after the pricing read landed");
+
+    // The settings read again, as when another device changes a price: a listed model's new price shows, the field stays.
+    const other = await app.run(`__pill.the().usageSettings().then((s) => { const names = [...${list}.querySelectorAll('.r5p-pick .r5p-name .one')].map((n) => n.textContent); const m = s.models.find((m) => m[1] === names.at(-1)); return { id: m[0], name: m[1] }; })`);
+    const row = `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-name .one').textContent === ${J(other.name)})`;
+    const priced = async (usd_in) => {
+      await app.run(`__pill.the().usageSettings(${J({ op: "price", model: other.id, tier: 0, from: "2020-01-01", usd_in, usd_out: 9.5 })}).then(() => true)`);
+      const landed = await app.run(`window.__landed.length`);
+      await app.run(`(() => { for (const fn of [...__pill.the().usageListeners]) fn({ changed: true }); return true; })()`);
+      await app.until(`(${row}?.querySelector('.r5p-sum').textContent ?? '').includes(${J(`$${usd_in}`)}) && window.__landed.length > ${landed}`, 20_000);
+      await drawn();
+    };
+    await priced(7.25);
+    await kept(part, "0.05", "the settings read again");
+    await typed("1");
+    await kept(part, "0.051", "typed on after the settings were read again");
+
+    // A listed model's own editor is kept the same way.
+    const mine = `[...${list}.querySelectorAll('.r5p-row')].find((r) => r.querySelector('.r5p-name .one').textContent !== ${J(other.name)})`;
+    await app.run(`${mine}.querySelector('.r5p-pick').click()`);
+    const opened = `${list}.querySelector('.r5p-row:has(form.r5p-ed)')`;
+    await focusOn(opened);
+    await typed("3.");
+    await priced(7.75);
+    await kept(opened, "3.", "a listed model's editor, the settings read again");
+    await typed("5");
+    await kept(opened, "3.5", "a listed model's editor, typed on");
+  } finally {
+    await app.close();
+  }
+});
+
 test("Usage in a comma locale (de-DE): a comma is the decimal separator, full-width digits type too, and the price saves exactly", { skip: !live && "needs pill-hub and CHROME" }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const app = await openApp({ width: 390, height: 844, signal: t.signal });
