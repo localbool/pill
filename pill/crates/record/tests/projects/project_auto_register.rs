@@ -984,7 +984,8 @@ fn a_members_own_what_happened_stays_as_the_record_opens() {
 
 /// Registered from the hub's word with no name of its own, then named: the
 /// name went over the title in the registration, while the event of its first
-/// revision still quoted the ask. That goes too.
+/// revision still quoted the ask. That goes too, though a title is cut
+/// shorter than the description, so neither is found by the other.
 #[test]
 fn the_event_of_a_registration_renamed_since_is_put_right_on_open() {
     let disk = Disk::new("renamed-since");
@@ -992,9 +993,9 @@ fn the_event_of_a_registration_renamed_since_is_put_right_on_open() {
     let launch = runnable_project(&mut w, "Spring launch");
     let desk = w.thread(Some(&launch), "Parcel desk");
     assert_eq!(w.hub(wants(&desk)).unwrap().output, Output::Started);
-    for field in ["title", "short_desc"] {
-        disk.registered_as(&desk, field, "Parcel desk", &told_line());
-    }
+    let cut = "What happened: - The member answered your ask \u{201c}Embargoed parcel\u{2026}";
+    disk.registered_as(&desk, "title", "Parcel desk", cut);
+    disk.registered_as(&desk, "short_desc", "Parcel desk", &told_line());
     w.ok(w.member(), rename(&desk, "Flyer run"));
     assert_eq!(history(&w, &desk)[0].title, "Flyer run", "the premise: renamed in place");
     assert!(events_about(&w, &desk).iter().any(|e| e["title"].as_str().is_some_and(|t| t.contains("Embargoed"))), "the premise: its event was not");

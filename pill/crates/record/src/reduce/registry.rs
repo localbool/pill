@@ -1610,7 +1610,7 @@ fn unquote_thread(conn: &Connection, thread: &str) -> rusqlite::Result<()> {
         Some(item) => conn.query_row("SELECT json_extract(body, '$.title') FROM r_item WHERE id = ?1", [item.as_str()], |r| r.get::<_, Option<String>>(0)).optional()?.flatten(),
         None => None,
     };
-    let given: Vec<String> = [Some(&title).filter(|_| by_member), of_item.as_ref()].into_iter().flatten().flat_map(|name| [name.clone(), clipped_line(name, MAX_REG_TITLE_CHARS)]).collect();
+    let given: Vec<String> = [by_member.then_some(&title), of_item.as_ref()].into_iter().flatten().flat_map(|name| [name.clone(), clipped_line(name, MAX_REG_TITLE_CHARS)]).collect();
     let mut quoting: Vec<String> = descs.into_iter().filter(|desc| reads_told(desc) || desc.contains(APPROVED_HEAD)).collect();
     // A title made of a job's or a setting's refusal is cut before the words
     // that tell it from anyone's: known by the hub having made it.
