@@ -4928,7 +4928,7 @@ test("#74653 each pill-link vectors file on its own plans the crypto crate's cli
     "pill/vendor/pill-link/crates/crypto/Cargo.toml": '[package]\nname = "pill-link-crypto"\n',
     "pill/scripts/boat-rust-env.sh": "",
   });
-  for (const file of ["vectors.json", "vectors-v2.json"]) {
+  for (const file of ["vectors.json", "vectors-v2.json", "vectors-v3.json"]) {
     const plan = planVerification([`pill/vendor/pill-link/web/test/${file}`], fs);
     assert.deepEqual(plan.map((s) => s.name), ["rust: clippy pill-link-crypto", "rust: tests pill-link-crypto"], file);
   }

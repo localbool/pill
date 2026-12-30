@@ -1877,6 +1877,8 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/client/app/test/fixtures/telegram-before-in-app-login.json", ["pill/crates/hub"]],
   // pill-hub's sidebar_page_lint tests compile in this one fixture, not the folder (#40235).
   ["pill/client/app/test/fixtures/sidebar-pages-lint.json", ["pill/crates/hub"]],
+  // They lint this one demo View too, not the folder.
+  ["pill/client/app/demo/views/pull-requests/index.html", ["pill/crates/hub"]],
   // The page a sign-in comes back to: pill-proto's tests hold its look, pill-hub's the hashes its policy pins.
   ["pill/client/app/public/oauth/callback.html", ["pill/crates/hub", "pill/crates/proto"]],
   ["pill/mobile/test-vectors/", ["pill/crates/hub"]],
@@ -1889,6 +1891,7 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/desktop/tauri.windows.conf.json", ["pill/crates/shim"]],
   ["pill/vendor/pill-link/web/test/vectors.json", ["pill/vendor/pill-link/crates/crypto"]],
   ["pill/vendor/pill-link/web/test/vectors-v2.json", ["pill/vendor/pill-link/crates/crypto"]],
+  ["pill/vendor/pill-link/web/test/vectors-v3.json", ["pill/vendor/pill-link/crates/crypto"]],
   // In another crate.
   ["crates/proto/src/agent.rs", ["pill/crates/hub"]],
   ["crates/harness/src/acp/mod.rs", ["pill/crates/hub"]],
@@ -1977,7 +1980,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/crates/hub/src/sandboxes.rs", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/crates/node/src/node.rs", ["crates/harness/tests/harness_contracts.rs"]],
   ["pill/crates/plugin/tests/fixtures/spec2/", ["pill/crates/hub/tests/channels/released_files.rs", "pill/crates/hub/tests/channels/sendblue_spec2.rs", "pill/crates/hub/tests/channels/staged_reads.rs"]],
-  ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
+  ["pill/crates/plugin/tests/fixtures/webhook-channel/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/tests/channels/channel_actions.rs", "pill/crates/hub/tests/channels/channel_cards.rs", "pill/crates/hub/tests/channels/channel_check.rs", "pill/crates/hub/tests/channels/channel_files.rs", "pill/crates/hub/tests/channels/channel_location.rs", "pill/crates/hub/tests/channels/channel_react.rs", "pill/crates/hub/tests/channels/channel_send.rs", "pill/crates/hub/tests/channels/channel_steer.rs", "pill/crates/hub/tests/channels/channels.rs", "pill/crates/hub/tests/channels/pair_finish_lane.rs", "pill/crates/hub/tests/duplicate_work/call_admission.rs", "pill/crates/hub/tests/nodes/places.rs", "pill/crates/hub/tests/restarts/startup_gate.rs"]],
   // The bridge's test looks each row type's fields up in the protocol's own source, wherever it is.
   ["pill/crates/proto/src/", ["pill/crates/hub/src/sidebar_page_bridge.rs"]],
   ["pill/crates/proto/tests/fixtures/bsk/", ["pill/crates/hub/src/integrations/tests/setup.rs", "pill/crates/node/src/integrations.rs"]],
@@ -2004,7 +2007,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/flighty/pill-plugin.json", ["pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/github/pill-plugin.json", ["pill/crates/hub/src/integrations/tests/catalog.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/google-analytics/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs"]],
+  ["pill/plugins/integrations/google-workspace/pill-plugin.json", ["pill/crates/hub/src/remote_mcp_oauth.rs", "pill/crates/hub/tests/integration_subscriptions.rs", "pill/crates/plugin/tests/schema_validation.rs"]],
   ["pill/plugins/integrations/imessage/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs"]],
   ["pill/plugins/integrations/jira/pill-plugin.json", ["pill/crates/hub/tests/integration_subscriptions.rs"]],
   ["pill/plugins/integrations/microsoft-365/pill-plugin.json", ["pill/crates/hub/tests/plugins/mcp_integrations_bridge.rs"]],
@@ -2029,7 +2032,7 @@ export const RUNTIME_READS = Object.freeze([
   ["pill/plugins/integrations/your-browser/pill-plugin.json", ["pill/crates/hub/tests/integrations/integrations_proxy.rs", "pill/crates/plugin/tests/a3b2_profiles.rs"]],
   ["pill/plugins/integrations/zendesk/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
   ["pill/plugins/integrations/zoho-cliq/pill-plugin.json", ["pill/crates/hub/tests/oauth_pkce_cli.rs"]],
-  ["pill/plugins/linq/", ["pill/crates/plugin/src/bin/pill-linq.rs"]],
+  ["pill/plugins/linq/", ["pill/crates/hub/src/channels.rs", "pill/crates/plugin/src/bin/pill-linq.rs"]],
   ["pill/plugins/photon/", ["pill/crates/plugin/src/bin/pill-photon.rs"]],
   ["pill/plugins/sendblue/", ["pill/crates/hub/src/channels.rs", "pill/crates/hub/src/notifications/tests.rs", "pill/crates/hub/tests/channels/replies.rs"]],
   ["pill/plugins/template-integration/README.md", ["pill/crates/plugin/tests/agent_managed_nodes.rs"]],
