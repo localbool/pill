@@ -68,7 +68,8 @@ fn answer(mut stream: std::net::TcpStream, noted: &Mutex<Vec<String>>) -> Option
             let muse = json!({ "name": id, "release_date": format!("2026-10-{}", 20 - at), "is_hidden": false, "reasoning": true, "tool_call": true, "limit": { "context": 200_000, "output": 32_000 } });
             json!({ "id": id, "object": "model", "created": 1, "owned_by": "a-test", "metadata": { "muse-code": muse } })
         };
-        ("application/json", json!({ "object": "list", "data": [MUSES_DEFAULT, ANOTHER].iter().enumerate().map(row).collect::<Vec<_>>() }).to_string())
+        let rows: Vec<Value> = [MUSES_DEFAULT, ANOTHER].iter().enumerate().map(row).collect();
+        ("application/json", json!({ "object": "list", "data": rows }).to_string())
     } else {
         ("application/json", "{}".to_owned())
     };
