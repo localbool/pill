@@ -46,6 +46,11 @@ use crate::scope::ThreadOffers;
 use crate::transcripts::Transcripts;
 use crate::way_in::WayIn;
 
+/// Whether a call has started its work, kept beside its task
+/// ([`crate::record::CALL_START`]): a command is begun by the record's
+/// writer as it takes it, never before.
+pub use crate::record::CallStart;
+
 /// How many answers are kept for calls that may be sent again.
 const KEEP: usize = 8_192;
 
@@ -7067,65 +7072,20 @@ fn calling_in(kept: &Kept, thread: &ThreadId, turn: u64, most: std::time::Durati
     node.chain(socket).min().is_some_and(|oldest| oldest.elapsed() < most)
 }
 
-/// Whether a call has started its work (a command sent to the record, a
-/// read that writes run, a consult asked), or was cancelled before it did.
-/// Until then it waits for its turn, its caller and its arguments checked,
-/// and nothing of it is done: a cancel from its node stops it there, a
-/// command too ([`Tools::cancel`]). The two race in one step: exactly one
-/// of [`CallStart::begin`] and [`CallStart::cancel_unstarted`] wins.
-#[derive(Debug, Default)]
-pub struct CallStart {
-    at: std::sync::atomic::AtomicU8,
-    /// It came over the link of its thread's cloud sandbox, or from the node
-    /// whose Isolated VM its thread's turn was sent to: read as it came in,
-    /// so what the call does is held as from there though its thread is
-    /// placed on a machine before it is done ([`pill_proto::Shown::KeptOff`]).
-    kept_off: bool,
-}
-
 impl CallStart {
-    const QUEUED: u8 = 0;
-    const STARTED: u8 = 1;
-    const CANCELLED: u8 = 2;
-
     /// A call just in from `node`, which runs its thread as `view` says.
     fn come_from(node: &NodeId, view: &crate::transcripts::ThreadView) -> CallStart {
         let over_a_link = view.node.as_ref() != Some(node);
-        CallStart { kept_off: over_a_link || view.sent_to_vm.as_deref() == Some(node), ..CallStart::default() }
+        CallStart::queued(over_a_link || view.sent_to_vm.as_deref() == Some(node))
     }
 
     /// What the call's `command` shows of where it came from: a View's
     /// publish alone is held by it.
     fn shown(&self, command: &str) -> pill_proto::Shown {
-        match self.kept_off && command == "sidebar_page.upsert" {
+        match self.is_kept_off() && command == "sidebar_page.upsert" {
             true => pill_proto::Shown::KeptOff { on: None },
             false => pill_proto::Shown::Unsaid,
         }
-    }
-
-    /// The call is about to do its work: true, and from now on it is let
-    /// finish; false if it was cancelled first, and it must do nothing.
-    pub fn begin(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        match self.at.compare_exchange(Self::QUEUED, Self::STARTED, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => true,
-            Err(now) => now == Self::STARTED,
-        }
-    }
-
-    /// Its node gave it up: true if it had not started (it never will, and
-    /// may be stopped where it stands), false if it had.
-    pub fn cancel_unstarted(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        match self.at.compare_exchange(Self::QUEUED, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => true,
-            Err(now) => now == Self::CANCELLED,
-        }
-    }
-
-    /// Whether it started its work.
-    pub fn started(&self) -> bool {
-        self.at.load(std::sync::atomic::Ordering::Acquire) == Self::STARTED
     }
 }
 
@@ -7717,7 +7677,7 @@ impl Tools {
         // A `tool_run` call is the tool it names, as a node's is (one of
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
-        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
@@ -8377,7 +8337,7 @@ impl Tools {
     /// Does a call once it is let in, timed (`timing`): a read that may be
     /// stopped is given the hub's deadline, and answers where it stalled if
     /// it passes; a command is never cut short. A slow call is logged.
-    async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &CallStart) -> Ran {
+    async fn timed_run(&self, frame: &ToolCallFrame, via: &Via, timing: Arc<crate::record::CallTiming>, start: &Arc<CallStart>) -> Ran {
         let (_active, _) = Counted::enter(&self.active);
         let held = Held::of(&frame.tool, &frame.arguments);
         let long = held.long();
@@ -8398,8 +8358,10 @@ impl Tools {
             drop(turn);
             Ran { content, error, transient: false }
         };
+        // Its timing, and its start: a command it sends is begun by the
+        // record's writer as it takes it ([`crate::record::Record::apply`]).
         let ran = crate::record::CALL_TIMING
-            .scope(timing.clone(), async {
+            .scope(timing.clone(), crate::record::CALL_START.scope(start.clone(), async {
                 match deadline {
                     // From when the call came in: time it waited to be
                     // started at all counts against the deadline too. The
@@ -8419,7 +8381,7 @@ impl Tools {
                     }
                     None => (run.await, None),
                 }
-            })
+            }))
             .await;
         let (ran, stalled) = ran;
         let bytes = ran.content.len() + ran.error.as_ref().map_or(0, String::len);
@@ -8465,7 +8427,9 @@ impl Tools {
     /// answered; dropped with it is what it waited on: a Memory answer's
     /// job is stopped on the node running it (`asker`'s `CancelAsk`). So is
     /// any call that has not started its work ([`CallStart`]): a command
-    /// still waiting for its turn or being checked is never sent. A command
+    /// still waiting for its turn, being checked, or waiting in the record
+    /// writer's queue (`store_write_wait`) is never done, the writer
+    /// skipping it as it comes to it. A command
     /// that started (an `op_wait` too) is let finish as it would have, its
     /// answer kept (and sent, for nobody to read). Of a call answered
     /// already, whose answer is still on its way, nothing is let go
@@ -8495,6 +8459,12 @@ impl Tools {
         match kept.in_flight.get(&key).map(|call| stops_on_cancel(call.stoppable, &call.start)) {
             Some(true) => {
                 if let Some(call) = kept.in_flight.remove(&key) {
+                    // Nothing kept of it outlives it, told under the lock
+                    // as its end is: its task's own letting go
+                    // ([`Tools::answer`]) finds it gone.
+                    self.peer_waits.call_done(&cancel.thread, &cancel.call);
+                    self.consults.call_done(&cancel.thread, &cancel.call);
+                    self.ops.call_done(&cancel.thread, &cancel.call);
                     drop(kept);
                     let stood = stood(&call.timing);
                     let how = if call.stoppable { "it is stopped" } else { "not started yet, it is stopped and never done" };
@@ -8895,8 +8865,9 @@ impl Tools {
     /// does it: its answer, or its error and how that error bears on its
     /// arguments ([`ArgsWrong`]: not at all, their shape, or refused for
     /// what they asked).
-    /// Nothing of it is done before `start` lets it begin ([`begun`]): a
-    /// call its node gave up on before then is never done.
+    /// Nothing of it is done before `start` lets it begin ([`begun`]; a
+    /// command's by the record's writer, as it takes it): a call its node
+    /// gave up on before then is never done.
     async fn dispatch(&self, frame: &ToolCallFrame, caller: &AssistantCaller, start: &CallStart) -> (String, Option<String>, ArgsWrong) {
         // A tool held from a thread's list is refused when called anyway.
         // A sandbox's own tools are any thread's but a contact's, whatever
@@ -9202,17 +9173,21 @@ impl Tools {
         }
         // Its leases, once it may be called at all: each checked, then held
         // for this job alone, named in its `secrets` as `lease:<id>` before
-        // the record reads it, and taken only as the job starts.
+        // the record reads it, and taken only as the job starts. Holding
+        // them is the hub's own doing, begun first: such a call is let
+        // finish, never given up in the writer's queue with them held.
+        if !job_leases.is_empty() {
+            begun(start).await;
+        }
         let staged_by = match self.staged_on_heap(frame, key.as_deref(), &job_leases, &mut arguments).await {
             Ok(by) => by,
             Err(why) => return (String::new(), Some(why), ArgsWrong::None),
         };
-        // From here the call does its work: a read (one that writes too),
-        // or a command sent to the record. Given up on by its node before
-        // now, it does nothing.
-        begun(start).await;
         // A read changes nothing and tells nobody: answered from the record.
+        // From here it does its work (a read that writes, too): given up on
+        // by its node before now, it does nothing.
         if let Some(read) = read {
+            begun(start).await;
             let actor = Actor::Thread { thread: frame.thread.clone() };
             let with = crate::registry::ReadWith {
                 now: self.way.clock.now(),
@@ -9252,6 +9227,17 @@ impl Tools {
         // idempotency key, the change, so it is done once whatever call
         // asks for it again.
         let id = command_id(&frame.thread, &frame.call, command, key.as_deref());
+        // A command is not begun here. One known to stay cancellable while
+        // it waits ([`crate::way_in::CANCELLABLE_QUEUED`]) is begun by the
+        // record's writer as it takes it ([`crate::record::Record::apply`]),
+        // or by the hub before anything it does of it outside the record
+        // ([`crate::record::begin_call`]): given up on by its node while it
+        // is checked or waits in the writer's queue, it is never done. Any
+        // other is begun as it is sent ([`crate::way_in::WayIn::send`]).
+        // One given up on already watches for nothing.
+        if start.cancelled() {
+            std::future::pending::<()>().await;
+        }
         // A blocking peer question is watched for before it is sent: an
         // answer however quick is never missed.
         let watch = (frame.tool == "thread_ask_peer" && arguments["blocking"] == json!(true)).then(|| self.peer_waits.watch(&frame.thread, &frame.call));
@@ -9495,7 +9481,7 @@ impl Tools {
         let serial = self.serials.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.kept().socket.insert(serial, SocketFlight { thread: thread.clone(), turn, since: std::time::Instant::now() });
         let _held = SocketCall { tools: self, serial };
-        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
@@ -18000,7 +17986,7 @@ pub(crate) mod tests {
     /// ([`Tools::admit`]) and done as any call is.
     async fn direct_call(tools: &Tools, thread: &ThreadId, call: &str, tool: &str, arguments: Value) -> (String, Option<String>) {
         let frame = ToolCallFrame { call: call.into(), thread: thread.clone(), tool: tool.into(), arguments, at: 1_900_000_000_000 };
-        let Ran { content, error, .. } = Box::pin(tools.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
+        let Ran { content, error, .. } = Box::pin(tools.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &Arc::new(CallStart::default()))).await;
         (content, error)
     }
 

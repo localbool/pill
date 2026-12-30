@@ -580,6 +580,91 @@ fn current_timing() -> Option<Arc<CallTiming>> {
     CALL_TIMING.try_with(Arc::clone).ok()
 }
 
+/// Whether a call has started its work (a command taken by the record's
+/// writer, a read that writes run, a consult asked), or was cancelled
+/// before it did. Until then it waits for its turn, its caller and its
+/// arguments checked, its command waiting in the writer's queue, and
+/// nothing of it is done: a cancel from its node stops it there
+/// (`Tools::cancel`). The two race in one step: exactly one of
+/// [`CallStart::begin`] and [`CallStart::cancel_unstarted`] wins.
+#[derive(Debug, Default)]
+pub struct CallStart {
+    at: AtomicU8,
+    /// It came over the link of its thread's cloud sandbox, or from the node
+    /// whose Isolated VM its thread's turn was sent to: read as it came in,
+    /// so what the call does is held as from there though its thread is
+    /// placed on a machine before it is done ([`pill_proto::Shown::KeptOff`]).
+    kept_off: bool,
+}
+
+impl CallStart {
+    const QUEUED: u8 = 0;
+    const STARTED: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    /// One not started yet, of a call that came in as `kept_off` says.
+    pub(crate) fn queued(kept_off: bool) -> CallStart {
+        CallStart { at: AtomicU8::new(Self::QUEUED), kept_off }
+    }
+
+    /// Whether it came from off the machine its thread is placed on.
+    pub(crate) fn is_kept_off(&self) -> bool {
+        self.kept_off
+    }
+
+    /// The call is about to do its work: true, and from now on it is let
+    /// finish; false if it was cancelled first, and it must do nothing.
+    pub fn begin(&self) -> bool {
+        match self.at.compare_exchange(Self::QUEUED, Self::STARTED, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(now) => now == Self::STARTED,
+        }
+    }
+
+    /// Its node gave it up: true if it had not started (it never will, and
+    /// may be stopped where it stands), false if it had.
+    pub fn cancel_unstarted(&self) -> bool {
+        match self.at.compare_exchange(Self::QUEUED, Self::CANCELLED, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(now) => now == Self::CANCELLED,
+        }
+    }
+
+    /// Whether it started its work.
+    pub fn started(&self) -> bool {
+        self.at.load(Ordering::Acquire) == Self::STARTED
+    }
+
+    /// Whether its node gave it up before it started: it never will.
+    pub fn cancelled(&self) -> bool {
+        self.at.load(Ordering::Acquire) == Self::CANCELLED
+    }
+}
+
+tokio::task_local! {
+    /// Whether the tool call this task is doing, when it does one, has
+    /// started its work: a command it sends is begun by the record's
+    /// writer as it takes it ([`Record::apply`]), never before, so one its
+    /// node gave up while it waited in the writer's queue is never done.
+    pub static CALL_START: Arc<CallStart>;
+}
+
+/// The start of the tool call this task is doing, when it does one.
+pub(crate) fn current_start() -> Option<Arc<CallStart>> {
+    CALL_START.try_with(Arc::clone).ok()
+}
+
+/// Begins the tool call this task is doing, when it does one, before the
+/// hub does anything of it outside the record (a key kept, a file
+/// written, a server asked): at once if it may; never, if its node
+/// cancelled it first, for then its task was stopped (`Tools::cancel`) and
+/// ends at this wait, having done nothing.
+pub(crate) async fn begin_call() {
+    if current_start().is_some_and(|start| !start.begin()) {
+        std::future::pending::<()>().await;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpKind {
     Read,
@@ -736,6 +821,10 @@ impl Drop for Depth {
 /// taken.
 struct Queued {
     op: Option<Arc<StoreOp>>,
+    /// The start of the call that sends it, when a call does: begun by the
+    /// writer as it takes the command, which is skipped, never applied, if
+    /// the call's node gave it up while it waited ([`apply_batch`]).
+    start: Option<Arc<CallStart>>,
     _depth: Depth,
     /// When it was handed to the writer: how long it waited, said when a
     /// batch is slow ([`slow_apply`]).
@@ -780,7 +869,8 @@ impl Reply {
             Reply::WaitCancellable(done) => {
                 let _ = done.send(None);
             }
-            // Only a cancellable command is ever skipped.
+            // A tool call's, given up by its node ([`CallStart`]): its task
+            // was stopped, so nobody reads this.
             other => other.send(Err(Rejected::Failed { error: "the command was given up before it was applied".into() })),
         }
     }
@@ -1377,12 +1467,20 @@ impl Record {
             return Err(self.frozen_out());
         }
         let demotes = matches!(command.command, Command::HubDemoted(_));
+        // Begun by the writer as it takes it, for the tool call that sends
+        // it, when one does: a call its node gave up already queues nothing,
+        // its task stopped (`Tools::cancel`) and ending at this wait.
+        let start = current_start();
+        if start.as_ref().is_some_and(|start| start.cancelled()) {
+            std::future::pending::<()>().await;
+        }
         let (done, wait) = oneshot::channel();
         // Timed for the tool call that writes, when one does. A command whose
-        // caller stops waiting is still done; only its timing is let go.
+        // caller stops waiting after the writer took it is still done; only
+        // its timing is let go.
         let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
         let _held = OpHeld(op.clone());
-        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
+        let queued = Queued { op, start, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
         if self.queue_apply(command, Reply::Wait(done), queued, priority).is_err() {
             return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
         }
@@ -1445,9 +1543,12 @@ impl Record {
         }
     }
 
-    /// Returns once the writer has committed every command handed to it
-    /// before this: one whose caller has since gone (its task aborted) is
-    /// in the writer's queue all the same, and on disk once this returns.
+    /// Returns once the writer has taken every command handed to it before
+    /// this: each is committed and on disk once this returns, but for one
+    /// whose call its node gave up before the writer took it
+    /// ([`CallStart::cancel_unstarted`]), which is skipped, never applied.
+    /// One whose caller went otherwise (its task aborted, its call already
+    /// begun) is committed all the same.
     pub(crate) async fn barrier(&self) {
         let (done, wait) = oneshot::channel();
         if self.tx.send(Job::Barrier(done)).is_ok() {
@@ -1533,7 +1634,7 @@ impl Record {
         let (done, wait) = oneshot::channel();
         let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
         let _held = OpHeld(op.clone());
-        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: Some(cancelled) };
+        let queued = Queued { op, start: current_start(), _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: Some(cancelled) };
         if self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::WaitCancellable(done), queued, false).is_err() {
             return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
         }
@@ -1561,7 +1662,7 @@ impl Record {
             return;
         }
         // Counted in the writer's queue, but in no call's timing.
-        let queued = Queued { op: None, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
+        let queued = Queued { op: None, start: None, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
         if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::Detached(on_err), queued, false) {
             eprintln!("pill-hub: {on_err}: the record's writer has stopped");
         }
@@ -2174,11 +2275,12 @@ impl WriteQueue {
 }
 
 /// A batch's line when it waited or ran long: how many commands, how many
-/// a member's, the longest wait, the run, what kinds they were (each
+/// skipped as their calls were given up while they waited (`given_up`),
+/// how many a member's, the longest wait, the run, what kinds they were (each
 /// command's name, counted) and where its run went (`phases=[...]`, each
 /// phase's name and milliseconds, and its slowest command's name). Never
 /// what they carry. Nothing is formatted for a quick one.
-fn slow_apply(commands: &[Envelope], wait: Duration, run: Duration, timing: &ApplyTiming) -> Option<String> {
+fn slow_apply(commands: &[Envelope], given_up: usize, wait: Duration, run: Duration, timing: &ApplyTiming) -> Option<String> {
     let (wait_ms, run_ms) = (wait.as_millis(), run.as_millis());
     if wait_ms < SLOW_MS && run_ms < SLOW_MS {
         return None;
@@ -2196,7 +2298,7 @@ fn slow_apply(commands: &[Envelope], wait: Duration, run: Duration, timing: &App
     let more = if kinds.len() > 8 { format!(" +{} more", kinds.len() - 8) } else { String::new() };
     let members = commands.iter().filter(|command| by_member(command)).count();
     Some(format!(
-        "pill-hub: slow apply: count={} member_count={members} wait_ms={wait_ms} run_ms={run_ms} commands=[{}{more}] phases=[{}]",
+        "pill-hub: slow apply: count={} given_up={given_up} member_count={members} wait_ms={wait_ms} run_ms={run_ms} commands=[{}{more}] phases=[{}]",
         commands.len(),
         shown.join(","),
         timing.format_phases()
@@ -2444,32 +2546,53 @@ fn apply_batch(
     let mut ops = Vec::new();
     let began = Instant::now();
     let mut waited = Duration::ZERO;
+    let mut given_up_count = 0usize;
     for (command, done, queued) in batch {
-        let Queued { op, _depth: depth, at, cancelled } = queued;
+        let Queued { op, start, _depth: depth, at, cancelled } = queued;
         drop(depth);
         waited = waited.max(began.saturating_duration_since(at));
-        if let Some(op) = &op {
-            op.begin(began);
-        }
         if cancelled.as_ref().is_some_and(|given_up| *given_up.borrow()) {
             // Given up while it waited: never applied, nothing kept of it,
             // and no refusal of a freeze that came meanwhile.
             if let Some(op) = &op {
+                op.begin(began);
                 op.finish(Duration::ZERO);
             }
+            given_up_count += 1;
             done.skipped();
         } else if frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
             if let Some(op) = &op {
+                op.begin(began);
                 op.finish(Duration::ZERO);
             }
             done.send(Err(frozen_out()));
+        } else if start.as_ref().is_some_and(|start| !start.begin()) {
+            // Its call's node gave it up while it waited here, and its task
+            // was stopped (`Tools::cancel`): never applied, no event told,
+            // nobody waits for its answer. Its wait was counted as its call
+            // let go of it (`OpHeld`); given up here too, should that not
+            // have come yet.
+            if let Some(op) = &op {
+                op.abandon();
+            }
+            given_up_count += 1;
+            done.skipped();
         } else {
+            // Begun: from here a cancel from its node lets it finish.
+            if let Some(op) = &op {
+                op.begin(began);
+            }
             commands.push(*command);
             waiting.push(done);
             ops.extend(op);
         }
     }
     if commands.is_empty() {
+        // Only given-up commands, after a long wait: said, so a stalled
+        // writer that skipped them is seen too.
+        if given_up_count > 0 {
+            say(slow_apply(&commands, given_up_count, waited, Duration::ZERO, &ApplyTiming::default()));
+        }
         return;
     }
     let now = clock.now();
@@ -2501,7 +2624,7 @@ fn apply_batch(
         done.send(result);
     }
     // Said once its callers have their answers.
-    say(slow_apply(&commands, waited, took, &timing));
+    say(slow_apply(&commands, given_up_count, waited, took, &timing));
     tidy(store);
 }
 
@@ -3171,7 +3294,7 @@ mod tests {
 
     fn job_of(command: Envelope, priority: bool, depth: &Arc<AtomicUsize>) -> (Job, oneshot::Receiver<Result<Applied, Rejected>>) {
         let (done, wait) = oneshot::channel();
-        let queued = Queued { op: None, _depth: Depth::enter(depth), at: Instant::now(), cancelled: None };
+        let queued = Queued { op: None, start: None, _depth: Depth::enter(depth), at: Instant::now(), cancelled: None };
         (Job::Apply(Box::new(command), Reply::Wait(done), queued, priority), wait)
     }
 
@@ -3556,6 +3679,219 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ------------------------------------- a call given up in the queue
+
+    /// A record of its own in a folder of its own, its owner made, and
+    /// every event it appends kept; the folder removed once dropped.
+    struct Opened {
+        record: Record,
+        owner: Actor,
+        told: Arc<Mutex<Vec<Event>>>,
+        _transcripts: crate::transcripts::Transcripts,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Opened {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn opened(name: &str) -> Opened {
+        let dir = std::env::temp_dir().join(format!("pill-hub-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_000));
+        let path = dir.join("record.db");
+        let owner = init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts =
+            crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(16), tx.clone()).unwrap();
+        let record =
+            Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let told: Arc<Mutex<Vec<Event>>> = Arc::default();
+        let keep = told.clone();
+        record.subscribe(move |events| keep.lock().unwrap().extend_from_slice(events));
+        Opened { record, owner: Actor::Member { member: owner }, told, _transcripts: transcripts, dir }
+    }
+
+    /// The record's one writer held, known to be inside the hold before
+    /// this returns: every command sent after waits in its queue until the
+    /// sender given back is dropped.
+    async fn hold_writer(record: &Record) -> std_mpsc::Sender<()> {
+        let (inside, entered) = oneshot::channel();
+        let (release, held) = std_mpsc::channel::<()>();
+        let record = record.clone();
+        tokio::spawn(async move {
+            let _ = record
+                .maintain(move |_| {
+                    let _ = inside.send(());
+                    let _ = held.recv();
+                    Ok(())
+                })
+                .await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered).await.expect("the writer held").unwrap();
+        release
+    }
+
+    async fn until_queued(record: &Record, depth: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while record.write_queue_depth() < depth {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{depth} commands queued: {}", record.write_queue_depth()));
+    }
+
+    fn project(id: &str, owner: &Actor, name: &str) -> Envelope {
+        Envelope::new(id, owner.clone(), Command::ProjectCreate(serde_json::from_value(serde_json::json!({ "name": name })).unwrap()))
+    }
+
+    /// A command sent as a call's (`CALL_START`, `CALL_TIMING`), in a task
+    /// of its own, as the hub's tools send one.
+    fn sent_by_call(record: &Record, envelope: Envelope, start: &Arc<CallStart>, timing: &Arc<CallTiming>) -> tokio::task::JoinHandle<Result<Applied, Rejected>> {
+        let (record, start, timing) = (record.clone(), start.clone(), timing.clone());
+        tokio::spawn(CALL_TIMING.scope(timing, CALL_START.scope(start, async move { record.apply(envelope).await })))
+    }
+
+    /// A call's start and timing as the hub's tools keep them, let in.
+    fn a_call() -> (Arc<CallStart>, Arc<CallTiming>) {
+        let timing = Arc::new(CallTiming::new());
+        timing.admitted(Duration::ZERO, 1);
+        (Arc::new(CallStart::default()), timing)
+    }
+
+    async fn is_recorded(record: &Record, id: &str) -> bool {
+        let id = id.to_owned();
+        record.read(move |store| store.recorded(&id)).await.unwrap()
+    }
+
+    fn told_of(told: &Mutex<Vec<Event>>, id: &str) -> usize {
+        told.lock().unwrap().iter().filter(|event| matches!(&event.cause, pill_proto::Cause::Command { id: of } if of == id)).count()
+    }
+
+    /// Nothing of a call's writes is left counted in its timing: neither
+    /// waiting nor being done.
+    fn counted_out(timing: &CallTiming) {
+        let (waiting, running, ..) = timing.counters(OpKind::Write);
+        assert_eq!((waiting.load(Ordering::Acquire), running.load(Ordering::Acquire)), (0, 0), "nothing left counted");
+        assert_eq!(timing.phase(), CallPhase::Handler, "back in the hub's own work");
+    }
+
+    /// The zombie command (itm_01MA6NB17KAP2V31W3AJHSYRT9): a call's command
+    /// waiting in the writer's queue (`store_write_wait`) whose node gives
+    /// it up is never applied once the writer comes to it: no row, no
+    /// event, nothing recorded under its id, and nothing of it left counted
+    /// in its call's timing. The next command is applied as ever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_given_up_while_it_waits_for_the_writer_is_never_applied() {
+        let o = opened("given-up-queued");
+        let release = hold_writer(&o.record).await;
+        let (start, timing) = a_call();
+        let task = sent_by_call(&o.record, project("zombie-1", &o.owner, "Zombie"), &start, &timing);
+        until_queued(&o.record, 1).await;
+        assert!(!start.started(), "waiting for the writer, it has not begun");
+        assert_eq!(timing.phase(), CallPhase::StoreWriteWait);
+        // The node gives it up: as `Tools::cancel` does, the cancel wins
+        // and its task is stopped where it stands.
+        assert!(start.cancel_unstarted());
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(o.record.write_queue_depth(), 1, "still in the writer's queue");
+        drop(release);
+        // A command after it: applied, so the writer has come past it.
+        let control = o.record.apply(project("control-1", &o.owner, "Control")).await;
+        assert!(control.is_ok(), "{control:?}");
+        assert!(!is_recorded(&o.record, "zombie-1").await, "never applied");
+        assert!(is_recorded(&o.record, "control-1").await);
+        assert_eq!(told_of(&o.told, "zombie-1"), 0, "no event told");
+        assert!(told_of(&o.told, "control-1") > 0);
+        assert!(!start.started(), "it never began");
+        counted_out(&timing);
+        assert_eq!(o.record.write_queue_depth(), 0);
+    }
+
+    /// A call given up before its command is sent queues nothing at all:
+    /// its task waits where it stands, for the stop that follows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_given_up_already_queues_nothing() {
+        let o = opened("given-up-before");
+        let (start, timing) = a_call();
+        assert!(start.cancel_unstarted());
+        let task = sent_by_call(&o.record, project("early-1", &o.owner, "Early"), &start, &timing);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!task.is_finished(), "it waits, never sent");
+        assert_eq!(o.record.write_queue_depth(), 0, "nothing queued");
+        task.abort();
+        o.record.barrier().await;
+        assert!(!is_recorded(&o.record, "early-1").await);
+        counted_out(&timing);
+    }
+
+    /// Commands taken together under one commit (a batch of a member's),
+    /// one given up while they waited: it alone is skipped; the others are
+    /// applied and answered as ever, each call's timing counted out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_batch_skips_only_the_command_given_up() {
+        let o = opened("given-up-batch");
+        let release = hold_writer(&o.record).await;
+        let calls: Vec<(Arc<CallStart>, Arc<CallTiming>)> = (0..3).map(|_| a_call()).collect();
+        let tasks: Vec<_> = ["live-a", "zombie-b", "live-c"]
+            .iter()
+            .zip(&calls)
+            .map(|(id, (start, timing))| sent_by_call(&o.record, project(id, &o.owner, id), start, timing))
+            .collect();
+        until_queued(&o.record, 3).await;
+        let mut tasks = tasks.into_iter();
+        let (a, b, c) = (tasks.next().unwrap(), tasks.next().unwrap(), tasks.next().unwrap());
+        assert!(calls[1].0.cancel_unstarted());
+        b.abort();
+        drop(release);
+        let (a, c) = (a.await.unwrap(), c.await.unwrap());
+        assert!(a.is_ok() && c.is_ok(), "{a:?} {c:?}");
+        assert!(calls[0].0.started() && calls[2].0.started(), "begun by the writer as it took them");
+        assert!(!calls[1].0.started());
+        assert!(is_recorded(&o.record, "live-a").await && is_recorded(&o.record, "live-c").await);
+        assert!(!is_recorded(&o.record, "zombie-b").await, "the one given up is never applied");
+        assert_eq!(told_of(&o.told, "zombie-b"), 0);
+        for (_, timing) in &calls {
+            counted_out(timing);
+        }
+        assert_eq!(o.record.write_queue_depth(), 0);
+    }
+
+    /// Once the writer took a call's command it has begun: a cancel that
+    /// comes after (here, while the commit is told, on the writer itself)
+    /// loses, and the command is applied and answered whole.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancel_after_the_writer_took_the_command_lets_it_finish() {
+        let o = opened("given-up-late");
+        let (start, timing) = a_call();
+        let late: Arc<Mutex<Option<bool>>> = Arc::default();
+        {
+            let (start, late) = (start.clone(), late.clone());
+            o.record.subscribe(move |events| {
+                if events.iter().any(|event| matches!(&event.cause, pill_proto::Cause::Command { id } if id == "late-1")) {
+                    *late.lock().unwrap() = Some(start.cancel_unstarted());
+                }
+            });
+        }
+        let release = hold_writer(&o.record).await;
+        let task = sent_by_call(&o.record, project("late-1", &o.owner, "Late"), &start, &timing);
+        until_queued(&o.record, 1).await;
+        assert!(!start.started());
+        drop(release);
+        let applied = task.await.unwrap();
+        assert!(applied.is_ok(), "{applied:?}");
+        assert_eq!(*late.lock().unwrap(), Some(false), "the cancel lost: it had begun");
+        assert!(start.started());
+        assert!(is_recorded(&o.record, "late-1").await);
+        counted_out(&timing);
+    }
+
     /// A slow batch is said with its counts, its wait and run, and the
     /// names of its commands, never what they carry; a quick one is not.
     #[test]
@@ -3571,9 +3907,9 @@ mod tests {
         ];
         let ms = Duration::from_millis;
         let timing = ApplyTiming { reduce_ms: 7, slowest_command: Some((commands[0].command.name(), 8)), ..Default::default() };
-        assert_eq!(slow_apply(&commands, ms(199), ms(10), &timing), None, "quick");
-        let line = slow_apply(&commands, ms(250), ms(10), &timing).expect("a long wait is said");
-        assert!(line.starts_with("pill-hub: slow apply: count=3 member_count=2 wait_ms=250 run_ms=10 "), "{line}");
+        assert_eq!(slow_apply(&commands, 0, ms(199), ms(10), &timing), None, "quick");
+        let line = slow_apply(&commands, 0, ms(250), ms(10), &timing).expect("a long wait is said");
+        assert!(line.starts_with("pill-hub: slow apply: count=3 given_up=0 member_count=2 wait_ms=250 run_ms=10 "), "{line}");
         assert!(line.ends_with(&format!("] phases=[reduce=7ms slowest={}:8ms]", commands[0].command.name())), "{line}");
         let send = Command::ThreadSend(pill_proto::command::ThreadText {
             thread: pill_proto::ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap(),
@@ -3585,16 +3921,21 @@ mod tests {
         .name();
         assert!(line.contains(&format!("{send}x2")), "{line}");
         assert!(!line.contains(secret) && !line.contains("my key"), "{line}");
-        assert!(slow_apply(&commands, ms(0), ms(200), &timing).is_some(), "a long run is said");
+        assert!(slow_apply(&commands, 0, ms(0), ms(200), &timing).is_some(), "a long run is said");
         // A turn wanted for a person goes with them, and is still the hub's:
         // counted among the commands, not as a member's.
         let mut with_turn = commands.clone();
         with_turn.push(Envelope::new("c4", Actor::Hub, wanted(true, false)));
-        let line = slow_apply(&with_turn, ms(250), ms(10), &timing).expect("a long wait is said");
-        assert!(line.starts_with("pill-hub: slow apply: count=4 member_count=2 wait_ms=250 run_ms=10 "), "{line}");
+        let line = slow_apply(&with_turn, 0, ms(250), ms(10), &timing).expect("a long wait is said");
+        assert!(line.starts_with("pill-hub: slow apply: count=4 given_up=0 member_count=2 wait_ms=250 run_ms=10 "), "{line}");
         assert!(line.contains(&format!("{}x1", with_turn[3].command.name())), "{line}");
-        let quick = slow_apply(&commands, ms(300), ms(0), &ApplyTiming::default()).expect("a long wait is said");
+        let quick = slow_apply(&commands, 0, ms(300), ms(0), &ApplyTiming::default()).expect("a long wait is said");
         assert!(quick.ends_with(" phases=[all<1ms]"), "{quick}");
+        // A batch whose every command was given up while it waited: said,
+        // with how many.
+        assert_eq!(slow_apply(&[], 2, ms(199), ms(0), &ApplyTiming::default()), None, "a quick skip says nothing");
+        let skipped = slow_apply(&[], 2, ms(400), ms(0), &ApplyTiming::default()).expect("a long wait is said");
+        assert!(skipped.starts_with("pill-hub: slow apply: count=0 given_up=2 member_count=0 wait_ms=400 run_ms=0 commands=[]"), "{skipped}");
         assert_eq!(slow_job("tick", ms(199), ""), None);
         let tick = TickTiming {
             hub: pill_record::HubTickTiming { age_notices_ms: 180, ..Default::default() },

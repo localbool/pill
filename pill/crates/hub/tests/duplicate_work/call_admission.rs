@@ -49,6 +49,11 @@ async fn start(name: &str) -> World {
 
 /// A thread in the project's workhorse role, its turn under way.
 async fn worker(w: &mut World, title: &str) -> ThreadId {
+    worker_in(w, title, None).await
+}
+
+/// [`worker`], working in `folder` when one is given.
+async fn worker_in(w: &mut World, title: &str, folder: Option<&str>) -> ThreadId {
     let roles = w.member.get("rows", json!({ "kind": "role" }));
     let role = roles
         .as_array()
@@ -58,6 +63,7 @@ async fn worker(w: &mut World, title: &str) -> ThreadId {
         .to_owned();
     w.member.done("role.update", json!({ "role": role, "harness": "a-harness" }));
     let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": title, "project": w.project, "role": role })).unwrap();
+    create.folder = folder.map(str::to_owned);
     create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a role's work".into(), hidden: false, scope: None });
     let applied = w.hub.record.apply(pill_proto::Envelope::new(format!("make-{title}"), pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.expect("the thread is made");
     let thread = match applied.output {
@@ -435,7 +441,9 @@ async fn a_read_past_the_hubs_deadline_says_where_it_stalled_and_a_command_is_ne
     w.node.send(&frame("w1", &thread, "board_post", json!({ "channel": "chores/todo", "body": "made after the stall" }))).await;
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(w.hub.tools.in_flight_for_tests(), 1, "the command still waits, three deadlines on");
-    assert_eq!(w.hub.tools.started_for_tests(&thread, "w1"), Some(true), "begun: it waits on the writer, not for its turn");
+    // Not begun either: until the writer takes it, only its node's giving up
+    // on it stops it (`a_command_given_up_while_it_waits_for_the_writer_is_never_done`).
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "w1"), Some(false), "a post waiting for the writer has not begun");
     writer.release().await;
     let posted = answers(&mut w, &["w1"]).await.remove("w1").unwrap();
     assert_eq!(posted.error, None, "{posted:?}");
@@ -849,6 +857,295 @@ async fn a_call_given_up_by_its_node_lets_go_of_everything_and_says_where_it_sto
     let claimed: Value = serde_json::from_str(&claimed.content).unwrap();
     assert_eq!(claimed["output"]["board"]["claim"]["seq"], task, "{claimed}");
     wait("nothing in flight", Duration::from_secs(5), || (w.hub.tools.in_flight_for_tests() == 0 && w.hub.tools.active_calls() == 0).then_some(()));
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// How many jobs, and asks for one, the record holds whose command is
+/// `command`: a `job_start` from a thread makes one or the other.
+async fn jobs_for(w: &World, command: &str) -> usize {
+    let command = command.to_owned();
+    w.hub
+        .record
+        .read(move |store| {
+            let names = |row: Value| row.to_string().contains(&command);
+            let jobs = store.all::<pill_proto::Job>()?.into_iter().filter(|job| names(serde_json::to_value(job).unwrap())).count();
+            let asks = store.all::<pill_proto::Ask>()?.into_iter().filter(|ask| names(serde_json::to_value(ask).unwrap())).count();
+            Ok(jobs + asks)
+        })
+        .await
+        .unwrap()
+}
+
+/// The zombie job (itm_01MA6NB17KAP2V31W3AJHSYRT9): commands that passed
+/// their checks and wait in the record writer's queue (`store_write_wait`)
+/// when their node gives up on them are stopped there and never done once
+/// the writer comes to them: no answer, no job (nor an ask for one), nothing
+/// on the board. Each cancel is logged with where it stood. The same job
+/// asked for again is made once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_given_up_while_it_waits_for_the_writer_is_never_done() {
+    const COMMAND: &str = "echo made-at-most-once";
+    let mut w = start("busy-cancel-queued").await;
+    let thread = worker(&mut w, "Zombies").await;
+    w.member.done("board.create_channel", json!({ "project": w.project, "path": "chores/todo" }));
+    let cancel = |call: &str, thread: &ThreadId| NodeFrame::CancelToolCall(pill_proto::wire::CancelToolCall { call: call.into(), thread: thread.clone() });
+
+    // The writer held, its readers free: both commands are checked and
+    // wait in the writer's queue, not begun.
+    let held = hold_writer(&w).await;
+    w.node.send(&frame("j1", &thread, "job_start", json!({ "thread": thread, "command": COMMAND }))).await;
+    w.node.send(&frame("w1", &thread, "board_post", json!({ "channel": "chores/todo", "body": "zombie-post" }))).await;
+    for call in ["j1", "w1"] {
+        wait("the command, waiting for the writer", Duration::from_secs(10), || {
+            w.hub.tools.in_flight_times_for_tests(&thread, call).filter(|times| times.phase == pill_hub::record::CallPhase::StoreWriteWait).map(|_| ())
+        });
+        assert_eq!(w.hub.tools.started_for_tests(&thread, call), Some(false), "{call}: waiting for the writer, it has not begun");
+    }
+    assert!(w.hub.record.write_queue_depth() >= 2, "{}", w.hub.record.write_queue_depth());
+    assert_eq!(w.hub.tools.in_flight_for_tests(), 2);
+
+    // Given up by the node: stopped where they stand, and logged so.
+    w.node.send(&cancel("j1", &thread)).await;
+    w.node.send(&cancel("w1", &thread)).await;
+    wait("both stopped and let go", Duration::from_secs(10), || (w.hub.tools.in_flight_for_tests() == 0 && w.hub.tools.active_calls() == 0).then_some(()));
+    let log = w.hub.tools.call_log_for_tests();
+    for (call, tool) in [("j1", "job_start"), ("w1", "board_post")] {
+        let said = format!("call {call} is no longer waited for by its node: not started yet, it is stopped and never done (tool={tool} phase=store_write_wait");
+        assert!(log.iter().any(|line| line.contains(&said)), "{said}: {log:?}");
+    }
+
+    // The writer let go: it comes to both and skips them.
+    held.release().await;
+    w.hub.record.maintain(|_| Ok(())).await.expect("every command before it is done");
+    let quiet_until = Instant::now() + Duration::from_secs(1);
+    loop {
+        let left = quiet_until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match w.node.next(left).await {
+            Ok(HubFrame::ToolResult(result)) if result.call == "j1" || result.call == "w1" => panic!("a command given up in the writer's queue was answered: {result:?}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(jobs_for(&w, COMMAND).await, 0, "no job was made, nor asked for");
+    let board = call(&mut w, "r1", &thread, "board_read", json!({ "channel": "chores/todo", "view": "full" })).await.unwrap().to_string();
+    assert!(!board.contains("zombie-post"), "a command given up in the writer's queue was done: {board}");
+
+    // Asked for again: made once.
+    let retried = call(&mut w, "j2", &thread, "job_start", json!({ "thread": thread, "command": COMMAND })).await.unwrap_or_else(|why| panic!("{why}"));
+    assert!(retried["output"]["kind"] == "created" || retried["output"]["kind"] == "raised", "{retried}");
+    assert_eq!(jobs_for(&w, COMMAND).await, 1, "the retry made exactly one: {retried}");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// The ids the hub keeps files under (`uploads/.index`).
+fn kept_ids(w: &World) -> Vec<String> {
+    let index = w.hub.config.data.join("uploads").join(".index");
+    let mut ids: Vec<String> = std::fs::read_dir(index).map(|dir| dir.flatten().filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").map(str::to_owned)).collect()).unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// The smallest PNG there is: one transparent pixel.
+const PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+];
+
+/// An ask as a thread raises it, its blocks given.
+fn an_ask(title: &str, blocks: Value) -> Value {
+    json!({
+        "title": title,
+        "context": "The landing page needs its hero picked before Friday's launch; each answer ships that one.",
+        "blocks": blocks,
+        "parts": [{ "kind": "choice", "question": "Which hero?", "options": [{ "id": "bold", "label": "Bold", "consequence": "Ships Friday." }, { "id": "calm", "label": "Calm", "consequence": "Ships Monday." }] }],
+    })
+}
+
+/// The other half of the zombie fix (itm_01MA6NB17KAP2V31W3AJHSYRT9): a
+/// command whose way in does work outside the record before it (a page's
+/// content kept, an ask's file read and kept) is begun before that work,
+/// so once it waits for the writer a cancel from its node lets it finish,
+/// and the writer applies it with what was kept named by it: nothing kept
+/// is left that no row names. A plain ask, with no file, beside them is
+/// not begun there, and is stopped and never done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_with_work_outside_the_record_is_let_finish_with_what_it_kept() {
+    let mut w = start("busy-cancel-begun").await;
+    let thread = worker_in(&mut w, "Keepers", Some("/work/brand")).await;
+    let cancel = |call: &str, thread: &ThreadId| NodeFrame::CancelToolCall(pill_proto::wire::CancelToolCall { call: call.into(), thread: thread.clone() });
+    let before = kept_ids(&w);
+
+    // The writer held, its readers free.
+    let held = hold_writer(&w).await;
+    w.node.send(&frame("p1", &thread, "page_create", json!({ "title": "kept-page.md", "kind": "markdown", "content": "# Kept while queued" }))).await;
+    w.node.send(&frame("a1", &thread, "ask_raise", an_ask("Ask with its file", json!([{ "kind": "media", "src": "shots/hero.png", "caption": "The bold one" }])))).await;
+    // The ask's file, read on the thread's machine.
+    let order = w
+        .node
+        .until("the ask's file, read on the machine", |frame| match frame {
+            HubFrame::ReadFile(order) => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(order.path.ends_with("/work/brand/shots/hero.png"), "{}", order.path);
+    let piece = pill_proto::wire::FilePiece {
+        id: order.id.clone(),
+        path: order.path.clone(),
+        size: PIXEL.len() as u64,
+        base64: Some(pill_hub::pictures::base64_encode(PIXEL)),
+        length: PIXEL.len() as u64,
+        ..Default::default()
+    };
+    w.node.send(&NodeFrame::FilePiece(piece)).await;
+    w.node.send(&frame("a2", &thread, "ask_raise", an_ask("Plain ask", json!([])))).await;
+    for call in ["p1", "a1", "a2"] {
+        wait("the command, waiting for the writer", Duration::from_secs(10), || {
+            w.hub.tools.in_flight_times_for_tests(&thread, call).filter(|times| times.phase == pill_hub::record::CallPhase::StoreWriteWait).map(|_| ())
+        });
+    }
+    // Its work outside the record done: begun. The plain ask: not.
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "p1"), Some(true), "a page's content kept: begun");
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "a1"), Some(true), "an ask's file kept: begun");
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "a2"), Some(false), "a plain ask, waiting for the writer, has not begun");
+    let kept_now: Vec<String> = kept_ids(&w).into_iter().filter(|id| !before.contains(id)).collect();
+    assert_eq!(kept_now.len(), 1, "the ask's file kept before the writer took it: {kept_now:?}");
+
+    // Given up by the node: the begun ones let finish, the plain ask stopped.
+    for call in ["p1", "a1", "a2"] {
+        w.node.send(&cancel(call, &thread)).await;
+    }
+    wait("the plain ask stopped and let go", Duration::from_secs(10), || (w.hub.tools.in_flight_for_tests() == 2).then_some(()));
+    let log = w.hub.tools.call_log_for_tests();
+    for call in ["p1", "a1"] {
+        let said = format!("call {call} is no longer waited for by its node: a command, it is let finish");
+        assert!(log.iter().any(|line| line.contains(&said)), "{said}: {log:?}");
+    }
+    let stopped = "call a2 is no longer waited for by its node: not started yet, it is stopped and never done (tool=ask_raise phase=store_write_wait";
+    assert!(log.iter().any(|line| line.contains(stopped)), "{stopped}: {log:?}");
+
+    // The writer let go: the begun two applied and answered; the plain ask
+    // never.
+    held.release().await;
+    let got = answers(&mut w, &["p1", "a1"]).await;
+    for call in ["p1", "a1"] {
+        assert!(got[call].error.is_none(), "{call}: {:?}", got[call]);
+    }
+    w.hub.record.maintain(|_| Ok(())).await.expect("every command before it is done");
+    let quiet_until = Instant::now() + Duration::from_secs(1);
+    loop {
+        let left = quiet_until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match w.node.next(left).await {
+            Ok(HubFrame::ToolResult(result)) if result.call == "a2" => panic!("a plain ask given up in the writer's queue was answered: {result:?}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    // The page names its content, kept.
+    let page = w
+        .hub
+        .record
+        .read(|store| Ok(store.all::<pill_proto::Page>()?.into_iter().find(|page| page.title == "kept-page.md")))
+        .await
+        .unwrap()
+        .expect("the page, made");
+    let read = w.member.ask(json!({ "do": "read", "name": "page.read", "args": { "page": page.id } }));
+    assert_eq!(read["ok"], true, "{read}");
+    assert!(read["result"].to_string().contains("Kept while queued"), "the page reads its kept content: {read}");
+    // The ask names the file kept for it, and no file is kept that it
+    // does not name. The plain ask was never raised.
+    let asks = w.hub.record.read(|store| store.all::<pill_proto::Ask>()).await.unwrap();
+    let ask = asks.iter().find(|ask| ask.title == "Ask with its file").expect("the ask with its file, raised");
+    let pill_proto::ReviewBlock::Media(media) = &ask.blocks[0] else { panic!("{:?}", ask.blocks[0]) };
+    let named = media.src.strip_prefix("pill-att://").unwrap_or_else(|| panic!("kept as an attachment: {}", media.src)).to_owned();
+    let kept_after: Vec<String> = kept_ids(&w).into_iter().filter(|id| !before.contains(id)).collect();
+    assert_eq!(kept_after, vec![named], "the one file kept is the one the ask names: no orphan");
+    assert!(!asks.iter().any(|ask| ask.title == "Plain ask"), "a plain ask given up in the writer's queue was raised");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// A message naming a file its thread keeps, and an ask naming a wiki's
+/// picture, are begun before either is kept: waiting for the writer, a
+/// cancel from their node lets them finish, what they kept named by them. A
+/// message of words alone beside them is stopped and never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_or_an_ask_that_keeps_a_file_is_let_finish_with_it() {
+    let mut w = start("busy-cancel-kept").await;
+    let to = worker(&mut w, "Receiver").await;
+    let thread = worker_in(&mut w, "Sender", Some("/work/brand")).await;
+    let cancel = |call: &str, thread: &ThreadId| NodeFrame::CancelToolCall(pill_proto::wire::CancelToolCall { call: call.into(), thread: thread.clone() });
+    let made = call(&mut w, "u1", &thread, "wiki_asset_upload", json!({ "data_base64": pill_hub::pictures::base64_encode(PIXEL), "filename": "pixel.png" })).await.unwrap_or_else(|why| panic!("{why}")).to_string();
+    let at = made.find("was_").unwrap_or_else(|| panic!("the picture's id: {made}"));
+    let picture = format!("pill-wiki-asset://{}", &made[at..at + 30]);
+    let before = kept_ids(&w);
+
+    // The writer held, its readers free.
+    let held = hold_writer(&w).await;
+    w.node.send(&frame("s1", &thread, "thread_send", json!({ "thread": to, "text": "Here [[pill:file::/work/brand/shots/hero.png]] it is" }))).await;
+    let order = w
+        .node
+        .until("the message's file, read on the machine", |frame| match frame {
+            HubFrame::ReadFile(order) => Some(order.clone()),
+            _ => None,
+        })
+        .await;
+    let piece = pill_proto::wire::FilePiece {
+        id: order.id.clone(),
+        path: order.path.clone(),
+        size: PIXEL.len() as u64,
+        base64: Some(pill_hub::pictures::base64_encode(PIXEL)),
+        length: PIXEL.len() as u64,
+        ..Default::default()
+    };
+    w.node.send(&NodeFrame::FilePiece(piece)).await;
+    w.node.send(&frame("a1", &thread, "ask_raise", an_ask("Ask with a wiki picture", json!([{ "kind": "media", "src": picture }])))).await;
+    w.node.send(&frame("s2", &thread, "thread_send", json!({ "thread": to, "text": "words alone" }))).await;
+    for call in ["s1", "a1", "s2"] {
+        wait("the command, waiting for the writer", Duration::from_secs(10), || {
+            w.hub.tools.in_flight_times_for_tests(&thread, call).filter(|times| times.phase == pill_hub::record::CallPhase::StoreWriteWait).map(|_| ())
+        });
+    }
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "s1"), Some(true), "a message's file kept: begun");
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "a1"), Some(true), "an ask's wiki picture kept: begun");
+    assert_eq!(w.hub.tools.started_for_tests(&thread, "s2"), Some(false), "words alone, waiting for the writer: not begun");
+    let kept_now: Vec<String> = kept_ids(&w).into_iter().filter(|id| !before.contains(id)).collect();
+    assert_eq!(kept_now.len(), 2, "each kept before the writer took it: {kept_now:?}");
+
+    for call in ["s1", "a1", "s2"] {
+        w.node.send(&cancel(call, &thread)).await;
+    }
+    wait("the words alone stopped and let go", Duration::from_secs(10), || (w.hub.tools.in_flight_for_tests() == 2).then_some(()));
+    let log = w.hub.tools.call_log_for_tests();
+    for call in ["s1", "a1"] {
+        let said = format!("call {call} is no longer waited for by its node: a command, it is let finish");
+        assert!(log.iter().any(|line| line.contains(&said)), "{said}: {log:?}");
+    }
+    let stopped = "call s2 is no longer waited for by its node: not started yet, it is stopped and never done (tool=thread_send phase=store_write_wait";
+    assert!(log.iter().any(|line| line.contains(stopped)), "{stopped}: {log:?}");
+
+    held.release().await;
+    let got = answers(&mut w, &["s1", "a1"]).await;
+    for call in ["s1", "a1"] {
+        assert!(got[call].error.is_none(), "{call}: {:?}", got[call]);
+    }
+    w.hub.record.maintain(|_| Ok(())).await.expect("every command before it is done");
+    let mut kept_after: Vec<String> = kept_ids(&w).into_iter().filter(|id| !before.contains(id)).collect();
+    let mut kept_now = kept_now;
+    kept_after.sort();
+    kept_now.sort();
+    assert_eq!(kept_after, kept_now, "what each kept stays kept, once");
+    let asks = w.hub.record.read(|store| store.all::<pill_proto::Ask>()).await.unwrap();
+    let ask = asks.iter().find(|ask| ask.title == "Ask with a wiki picture").expect("the ask, raised");
+    let row = serde_json::to_string(ask).unwrap();
+    assert!(kept_now.iter().any(|id| row.contains(id.as_str())), "the ask names the picture kept for it: {row}");
     w.node.close().await;
     w.hub.stop().await;
 }
