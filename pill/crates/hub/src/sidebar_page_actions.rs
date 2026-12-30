@@ -2013,6 +2013,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
+    /// Waits until the flights under way have, in order of size, `askers`
+    /// waiting on each, and each was sent to its machine: an asker joins
+    /// only after reads of the record, however long those take.
+    async fn flown(s: &Setup, askers: &[usize]) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut waiting: Vec<usize> = s.actions.state().flights.values().map(|flying| flying.answers.len()).collect();
+            waiting.sort_unstable();
+            if waiting == askers && s.link.calls() >= askers.len() {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "askers on each flight: {waiting:?}, not {askers:?}, after {} runs", s.link.calls());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn runs_with_the_same_arguments_share_one_flight() {
         let s = setup("single-flight", |_| {}).await;
@@ -2022,18 +2038,19 @@ mod tests {
         let (p1, p2, p3) = (s.page.clone(), s.page.clone(), s.page.clone());
         let (o1, o2, o3) = (owner.clone(), owner.clone(), owner.clone());
         let first = tokio::spawn(async move { a.run(&p1, "prs", json!({ "repo": "pill", "n": 1 }), o1, &Shown::Unsaid).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        flown(&s, &[1]).await;
         // The same arguments, written in another order: the same flight.
         let second = tokio::spawn(async move { b.run(&p2, "prs", json!({ "n": 1, "repo": "pill" }), o2, &Shown::Unsaid).await });
         // Other arguments: a flight of their own.
         let third = tokio::spawn(async move { c.run(&p3, "prs", json!({ "repo": "other" }), o3, &Shown::Unsaid).await });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        flown(&s, &[1, 2]).await;
         assert_eq!(s.link.calls(), 2, "one run for the two alike, one for the other");
         assert_eq!(s.actions.pending().0, 2);
         drop(held);
         let (one, two) = (first.await.unwrap().unwrap(), second.await.unwrap().unwrap());
         assert_eq!(one, two, "both told what the one run came to");
         third.await.unwrap().unwrap();
+        assert_eq!(s.link.calls(), 2, "and none since");
         assert_eq!(s.actions.pending(), (0, 0));
         let _ = std::fs::remove_dir_all(&s.dir);
     }
@@ -2651,12 +2668,13 @@ mod tests {
             tokio::spawn(async move { actions.run(&page, "prs", json!({}), asker, &Shown::Unsaid).await })
         };
         let (mine, mine_too, beas) = (run(&s.owner), run(&s.owner), run(&bea));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        flown(&s, &[1, 2]).await;
         assert_eq!(s.link.calls(), 2, "the owner's two runs share a flight; Bea's is her own");
         drop(held);
         for done in [mine, mine_too, beas] {
             done.await.unwrap().unwrap();
         }
+        assert_eq!(s.link.calls(), 2, "and none since");
         let sent = s.link.sent.lock().unwrap().clone();
         let givens: HashSet<String> = sent.iter().map(|o| o.auth_inputs[0].bundle.secret.clone().unwrap()).collect();
         assert_eq!(givens, [format!("tok_{}", s.owner), format!("tok_{bea}")].into());

@@ -11828,6 +11828,18 @@ esac
         read()
     }
 
+    /// Waits until `done`, looking often; one that never comes true within
+    /// a bound far past any machine's load fails the test there, saying
+    /// `what`, never carried on from as if it had.
+    #[cfg(target_os = "linux")]
+    async fn comes_true(what: &str, done: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < until, "never came true: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// A thread's machine reading its files for the hub, as a node does
     /// (`pill_files::read_for`, inside the thread's folder or the thread's
     /// own folder for archives in its node's state), a piece at a time;
@@ -23578,13 +23590,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(row.state, JobState::Stopped, "{}", all_text(&again, &job));
         assert_eq!(lines(&plugin.join("destroyed")), std::slice::from_ref(&noted.sandbox_id));
         let pid = std::fs::read_to_string(w.dir.join("pid")).unwrap().trim().to_owned();
-        for _ in 0..100 {
-            if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "its command was ended");
+        // Asked to end, then a second later killed: ended once it is gone,
+        // or has only its parent's reading of its end left (a zombie).
+        comes_true("its command was ended", || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')))).await;
         std::fs::remove_file(&gate).unwrap();
         let journaled = emptied(|| journal(&w).all()).await;
         assert!(journaled.is_empty(), "{journaled:?}");
@@ -25792,12 +25800,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         // It exited, its exit noted, and its files dropped, as the hub stopped.
         std::fs::remove_file(&gate).unwrap();
         let dir = w.dir.join("state").join(format!("pill-job-{job}"));
-        for _ in 0..200 {
-            if dir.join("exit").exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        comes_true("its command exited, its exit noted there", || dir.join("exit").exists()).await;
         journal(&w).update(job.as_str(), |a| a.exited = Some(0));
         std::fs::remove_dir_all(&dir).unwrap();
         let again = w.sandboxed_again(&machine).await;
@@ -25846,12 +25849,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             // It exited as the hub stopped, its exit noted.
             std::fs::remove_file(&gate).unwrap();
             let dir = w.dir.join("state").join(format!("pill-job-{job}"));
-            for _ in 0..200 {
-                if dir.join("exit").exists() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
+            comes_true("its command exited, its exit noted there", || dir.join("exit").exists()).await;
             journal(&w).update(job.as_str(), |a| a.exited = Some(0));
             if !pulled {
                 let archive: Command = serde_json::from_value(json!({ "name": "thread.archive", "args": { "thread": thread } })).unwrap();
