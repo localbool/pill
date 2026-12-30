@@ -1040,10 +1040,6 @@ pub struct SandboxLinks {
     /// How the last sandboxes made for threads went, oldest first
     /// ([`TIMINGS_KEPT`]): in memory alone.
     timings: Mutex<VecDeque<SandboxTiming>>,
-    /// Held while providers' warm bases are looked at ahead of need: a sweep
-    /// that finds it held leaves them to the one under way
-    /// ([`SandboxLinks::warm_ahead`]).
-    warming: tokio::sync::Mutex<()>,
 }
 
 /// Where one that asks for room ([`SandboxLinks::room_for`]) stands to the
@@ -2234,7 +2230,6 @@ impl SandboxLinks {
             looks: AtomicU64::new(0),
             letting_in: tokio::sync::Mutex::default(),
             timings: Mutex::default(),
-            warming: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -5300,7 +5295,7 @@ impl SandboxLinks {
         let now = match unmade.base {
             BaseFault::None => return Err(unmade),
             BaseFault::Missing => {
-                self.warm.forget(&provider.id);
+                self.warm.forget(&provider.id, &base);
                 "looked for again at the next sandbox"
             }
             BaseFault::Unfit => {
@@ -7027,18 +7022,52 @@ impl SandboxLinks {
 
     /// Looks for idle sandboxes now and then, the first time at once: started
     /// after [`SandboxLinks::prepare_recovering`] has marked those to be
-    /// reached again.
+    /// reached again. Beside it, and never behind a sweep that takes a while,
+    /// warm bases are begun as the hub starts and as the release sandboxes
+    /// are given moves on ([`SandboxLinks::warm_as_released`]).
     pub fn reaping(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         self.note_start(|order, now| order.reaping = Some(now));
         let me = self.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(me.config.check_every);
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                ticker.tick().await;
-                me.reap_now().await;
-            }
+            let sweeps = async {
+                let mut ticker = tokio::time::interval(me.config.check_every);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    me.reap_now().await;
+                }
+            };
+            let warms = async {
+                let mut ticker = tokio::time::interval(RELEASE_LOOK_EVERY);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut warmed = None;
+                loop {
+                    ticker.tick().await;
+                    me.warm_as_released(&mut warmed, me.released()).await;
+                }
+            };
+            tokio::join!(sweeps, warms);
         })
+    }
+
+    /// The release cloud sandboxes are given now
+    /// ([`crate::sandbox_bin::sandbox_release`]). None while the hub starts
+    /// and has not read yet what its machines took: its own would be taken
+    /// for it, and bases made of a release the sandboxes moved on from.
+    fn released(&self) -> Option<String> {
+        (self.places.config.sandbox_node_bin.is_some() || self.places.fleet.get().is_some()).then(|| crate::sandbox_bin::sandbox_release(&self.places))
+    }
+
+    /// Has warm bases begun ([`SandboxLinks::warm_ahead`]) where `released`,
+    /// once known, is not the release they were last begun for (`warmed`): as
+    /// the hub starts, and as that moves on. Whether it did.
+    async fn warm_as_released(self: &Arc<Self>, warmed: &mut Option<String>, released: Option<String>) -> bool {
+        let Some(released) = released.filter(|now| warmed.as_ref() != Some(now)) else { return false };
+        // Not read: at the next look.
+        let Ok(workspace) = self.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await else { return false };
+        self.warm_ahead(&workspace.map(|w| w.sandbox_providers).unwrap_or_default());
+        *warmed = Some(released);
+        true
     }
 
     /// Looks for threads' sandboxes left being made
@@ -7369,30 +7398,38 @@ impl SandboxLinks {
         // Never waited for: a provider slow to answer holds up no sweep.
         let (me, at) = (self.clone(), providers.clone());
         tokio::spawn(async move { me.renew_used(&at).await });
-        let me = self.clone();
-        tokio::spawn(async move { me.warm_ahead(&providers).await });
+        self.warm_ahead(&providers);
         slept
     }
 
     /// Has a warm base of the release sandboxes are given now ready, or
-    /// begun, at each provider threads have sandboxes at: once that release
-    /// moves on, its base is made then, not as the next thread waits for a
-    /// sandbox. Nothing is made at a provider no thread uses, which would be
-    /// billed for nothing, nor where a template of its own is what they
-    /// start from, so no base is ever booted. A base ready, being made, or
-    /// waiting out a failure is left as it is
-    /// ([`crate::sandbox_warm::Warm::ready_base`]).
-    async fn warm_ahead(&self, providers: &[SandboxProvider]) {
-        let Ok(_one) = self.warming.try_lock() else { return };
-        for provider in providers {
-            let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id);
-            let used = provider.supports_threads() && provider.default_base().is_none() && self.store.any_at(&provider.id).unwrap_or(false);
-            if leaving || !used || self.sandboxes().provider_paused_reason(&provider.id).is_some() {
-                continue;
-            }
-            self.warm.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id));
-            self.warm.ready_base(&self.places, provider).await;
+    /// begun, at each provider that is to have one
+    /// ([`SandboxLinks::warmed_ahead`]): once that release moves on, its base
+    /// is made then, not as the next thread waits for a sandbox. A base
+    /// ready, being made, or waiting out a failure is left as it is. Never
+    /// waited for: a few providers' are made at once, off the caller's way,
+    /// none held up by another's, and each is asked again whether it is to
+    /// have one as its turn comes
+    /// ([`crate::sandbox_warm::Warm::ensure_in_background`]). Nothing is
+    /// begun before that release is known ([`SandboxLinks::released`]).
+    fn warm_ahead(self: &Arc<Self>, providers: &[SandboxProvider]) {
+        if self.released().is_none() {
+            return;
         }
+        for provider in providers.iter().filter(|p| self.warmed_ahead(p)) {
+            let (links, asked) = (Arc::downgrade(self), provider.clone());
+            self.warm.ensure_in_background(&self.places, provider.clone(), move || links.upgrade().is_some_and(|links| links.warmed_ahead(&asked)));
+        }
+    }
+
+    /// Whether `provider`'s warm base is made ahead of need: only where
+    /// threads have sandboxes (it would be billed for nothing elsewhere), and
+    /// not where a template of its own is what they start from, so no base is
+    /// ever booted; nor at one being removed, or paused.
+    fn warmed_ahead(&self, provider: &SandboxProvider) -> bool {
+        let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id);
+        let used = provider.supports_threads() && provider.default_base().is_none() && self.store.any_at(&provider.id).unwrap_or(false);
+        !leaving && used && self.sandboxes().provider_paused_reason(&provider.id).is_none()
     }
 
     /// Has the provider of each running sandbox in use move on the time it
@@ -7552,6 +7589,11 @@ pub const STOP_FAILED_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// ([`SandboxLinks::renew_used`]): several times within the shortest time
 /// one gives (boat.dev's trial, two hours), so one that fails is made up for.
 pub const RENEW_EVERY: Duration = Duration::from_secs(20 * 60);
+
+/// How often the release sandboxes are given is looked at, for warm bases to
+/// be begun as it moves on ([`SandboxLinks::warm_as_released`]): read from
+/// memory alone.
+const RELEASE_LOOK_EVERY: Duration = Duration::from_secs(2);
 
 /// How many are renewed at once: each runs its provider's plugin.
 const RENEWALS_AT_ONCE: usize = 4;
@@ -9789,7 +9831,9 @@ pub(crate) mod tests {
         /// `base`: the warm base it lists as ready; a sandbox made from it
         /// notes so in `from-base`, does not run with `base-breaks`, runs a
         /// server that takes no connection with `base-refuses`, and is not
-        /// made at all with `base-gone`. A base saved is noted in `saved`. What is destroyed is noted in
+        /// made at all with `base-gone`. A base saved is noted in `saved`, and
+        /// which plugin's in `saved-by`; a plugin's bases are not listed while
+        /// `list-held-<its name>` is there. What is destroyed is noted in
         /// `destroyed`. With `runs-at-once`, `create` says it runs already,
         /// and with `create-endpoint` its address too, as that file has it;
         /// `statuses` and `endpoints` note each time those are asked.
@@ -9851,7 +9895,8 @@ stop) shift; id="$1"; [ -d "$root/$id" ] || gone; echo stopped > "$root/$id/stat
 destroy) shift; rm -rf "$root/$1"; echo "$1" >> "$here/destroyed"; echo "{\"id\":\"$1\",\"state\":\"destroyed\"}" ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
 warm)
-  if [ "$1" = save ]; then echo "$3" >> "$here/saved"; echo "{\"name\":\"$3\",\"state\":\"ready\"}"; exit 0; fi
+  me=$(basename "$0"); while [ -f "$here/list-held-$me" ]; do sleep 0.02; done
+  if [ "$1" = save ]; then echo "$me" >> "$here/saved-by"; echo "$3" >> "$here/saved"; echo "{\"name\":\"$3\",\"state\":\"ready\"}"; exit 0; fi
   if [ -f "$here/base" ]; then echo "{\"bases\":[{\"name\":\"$(cat "$here/base")\",\"state\":\"ready\"}],\"next\":null}"; else echo '{"bases":[],"next":null}'; fi ;;
 count) echo '{"active":0}' ;;
 *) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
@@ -10204,11 +10249,16 @@ esac
             /// A provider that keeps warm bases, one of the hub's release
             /// ready there.
             async fn warm_provider(&mut self) -> SandboxProvider {
-                let program = self.here.join("pill-sandbox-warm");
+                self.warm_provider_named("Warm Cloud", "pill-sandbox-warm").await
+            }
+
+            /// [`World::warm_provider`], called `name`, its plugin `plugin`.
+            async fn warm_provider_named(&mut self, name: &str, plugin: &str) -> SandboxProvider {
+                let program = self.here.join(plugin);
                 std::os::unix::fs::symlink(self.here.join("pill-sandbox-mock"), &program).unwrap();
                 self.tell("base", self.links().warm().base());
-                self.said("sandbox_provider.add", json!({ "kind": "custom", "plugin": program, "name": "Warm Cloud", "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } })).await;
-                self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Warm Cloud").expect("the provider")
+                self.said("sandbox_provider.add", json!({ "kind": "custom", "plugin": program, "name": name, "fields": { "live_sandboxes": true, "stop_action": true, "warm_bases": true }, "capabilities": { "endpoint": true, "resume": true } })).await;
+                self.hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).expect("the provider")
             }
 
             /// Every turn `provider`'s pushes have at once, held until this is
@@ -11854,21 +11904,85 @@ esac
             };
             // Its base gone, as when the release moves on.
             std::fs::remove_file(w.here.join("base")).unwrap();
-            w.links().warm().forget(&warm.id);
+            w.links().warm().forget(&warm.id, &base);
             let at = std::slice::from_ref(&warm);
             let kept = w.links().binding(&thread).unwrap();
             w.links().store.remove(&thread);
-            w.links().warm_ahead(at).await;
-            assert!(!w.links().warm().making_now(&warm.id) && w.noted("saved").is_empty(), "no thread uses it");
+            let none_begun = || !w.links().warm().pending_in_background(&warm.id) && !w.links().warm().making_now(&warm.id) && w.noted("saved").is_empty();
+            w.links().warm_ahead(at);
+            assert!(none_begun(), "no thread uses it");
 
             w.links().store.put(&kept).unwrap();
             let templated = SandboxProvider { default_image: Some("mine".into()), ..warm.clone() };
-            w.links().warm_ahead(std::slice::from_ref(&templated)).await;
-            assert!(!w.links().warm().making_now(&warm.id) && w.noted("saved").is_empty(), "its own template is what they start from");
+            w.links().warm_ahead(std::slice::from_ref(&templated));
+            assert!(none_begun(), "its own template is what they start from");
+            w.leaves(&warm);
+            w.links().warm_ahead(at);
+            assert!(none_begun(), "it is being removed");
+            w.links().leaving.lock().unwrap().clear();
 
             w.links().reap_now().await;
             let here = w.here.clone();
             until("saved", || lines(&here.join("saved")) == [base.clone()]).await;
+        }
+
+        /// A provider slow to say what bases it has holds up no other's: the
+        /// next one's is made meanwhile, and the slow one's once it answers.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_slow_providers_warm_base_holds_up_no_others() {
+            let mut w = World::start("warm-ahead-slow").await;
+            let slow = w.warm_provider().await;
+            let quick = w.warm_provider_named("Quick Cloud", "pill-sandbox-quick").await;
+            let base = w.links().warm().base().to_owned();
+            for provider in [&slow, &quick] {
+                let thread = w.thread("Build").await;
+                w.ready(&thread, std::slice::from_ref(provider)).await.unwrap();
+            }
+            std::fs::remove_file(w.here.join("base")).unwrap();
+            for provider in [&slow, &quick] {
+                w.links().warm().forget(&provider.id, &base);
+            }
+            w.tell("list-held-pill-sandbox-warm", "");
+            w.links().warm_ahead(&[slow.clone(), quick.clone()]);
+            let here = w.here.clone();
+            let saved_by = || lines(&here.join("saved-by"));
+            until("the quick one's saved", || saved_by() == ["pill-sandbox-quick"]).await;
+            assert!(w.links().warm().pending_in_background(&slow.id), "the slow one asked still");
+            std::fs::remove_file(w.here.join("list-held-pill-sandbox-warm")).unwrap();
+            until("the slow one's saved too", || saved_by() == ["pill-sandbox-quick", "pill-sandbox-warm"]).await;
+        }
+
+        /// Warm bases are begun once as the hub starts, as soon as the
+        /// release sandboxes are given is known and never before, and again
+        /// each time it moves on: with no sweep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn warm_bases_are_begun_as_the_hub_starts_and_as_the_release_moves_on() {
+            let mut w = World::start("warm-released").await;
+            let warm = w.warm_provider().await;
+            let base = w.links().warm().base().to_owned();
+            let thread = w.thread("Build").await;
+            w.ready(&thread, std::slice::from_ref(&warm)).await.unwrap();
+            std::fs::remove_file(w.here.join("base")).unwrap();
+            let here = w.here.clone();
+            let saved = || lines(&here.join("saved"));
+
+            let links = w.links().clone();
+            let mut warmed = None;
+            for released in [None, Some("1.0.0"), Some("1.0.0"), None, Some("1.0.1")] {
+                links.warm().forget(&warm.id, &base);
+                let before = saved().len();
+                let moved = released.is_some_and(|now| warmed.as_deref() != Some(now));
+                assert_eq!(links.warm_as_released(&mut warmed, released.map(str::to_owned)).await, moved, "{released:?}");
+                if !moved {
+                    assert!(!links.warm().pending_in_background(&warm.id) && !links.warm().making_now(&warm.id), "{released:?}");
+                    continue;
+                }
+                assert_eq!(warmed.as_deref(), released);
+                until("saved", || saved().len() == before + 1).await;
+                until("its make over", || !links.warm().pending_in_background(&warm.id) && !links.warm().making_now(&warm.id)).await;
+            }
+            assert_eq!(saved(), [base.clone(), base.clone()]);
+            assert_eq!(links.released(), Some(crate::sandbox_bin::sandbox_release(&links.places)));
         }
 
         /// The last [`TIMINGS_KEPT`] alone are kept, a making given up part

@@ -111,12 +111,19 @@ pub const STAGE_MORE: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; base64 -d
 /// a `.tmp.<pid>` of its own moved over it, so a part sent again (a try again after a
 /// failure on the way) replaces itself and never adds to what is there.
 /// Part 0 begins anew, so it is there before any other is sent; the rest
-/// come in any order, several at once. Shell built-ins and `base64`,
-/// `mkdir`, `rm`, `mv` alone.
-pub const STAGE_PART: &str = r#"umask 077; case "$1" in ''|*[!0-9]*) echo "not a part's number: $1" >&2; exit 2 ;; esac; d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; p="$d/bin/.pill-node.parts"; if [ "$1" = 0 ]; then rm -rf "$p"; fi; mkdir -p "$p" && base64 -d > "$p/$1.tmp.$$" && mv -f "$p/$1.tmp.$$" "$p/$1""#;
+/// come in any order, several at once. Part 0 alone makes their folder:
+/// another that finds none is refused (3), so one still running in the
+/// sandbox after its send was given up never makes it again once
+/// [`STAGE_CLEAN`] (or [`FINISH`]) let it go. It is let go moved aside
+/// whole first (`.pill-node.parts.gone.<pid>`), in one step, so nothing is
+/// put in it while it is removed. Shell built-ins and `base64`, `mkdir`,
+/// `rm`, `mv` alone.
+pub const STAGE_PART: &str = r#"umask 077; case "$1" in ''|*[!0-9]*) echo "not a part's number: $1" >&2; exit 2 ;; esac; d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; p="$d/bin/.pill-node.parts"; if [ "$1" = 0 ]; then mv -f "$p" "$p.gone.$$" 2>/dev/null; rm -rf "$p" "$p".gone.*; mkdir -p "$p" || exit 1; elif [ ! -d "$p" ]; then echo "part $1 came after the others were let go" >&2; exit 3; fi; base64 -d > "$p/$1.tmp.$$" && mv -f "$p/$1.tmp.$$" "$p/$1""#;
 
-/// Lets go of the parts of a send that failed before [`FINISH`].
-const STAGE_CLEAN: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; rm -rf "$d/bin/.pill-node.parts""#;
+/// Lets go of the parts of a send that failed before [`FINISH`], moved
+/// aside first: one of them still on its way fails, and leaves nothing
+/// ([`STAGE_PART`]).
+const STAGE_CLEAN: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; p="$d/bin/.pill-node.parts"; mv -f "$p" "$p.gone.$$" 2>/dev/null; rm -rf "$p" "$p".gone.*"#;
 
 /// What was sent, checked (`$1`, its SHA-256, where the sandbox has
 /// `sha256sum`, else `$3`, its size in bytes, by `wc -c`), unpacked (`$2`:
@@ -145,6 +152,11 @@ const STAGE_CLEAN: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; rm -rf "$d/b
 /// or `mv` refused) lets go of what it left half-made; a signal that ends
 /// it (its transport cut) is never trapped, so its parts are kept for a
 /// try again.
+///
+/// The program is written to a file of its own run (`.pill-node.tmp.<pid>`),
+/// so one cut off that runs on in the sandbox and the try again beside it
+/// never write to, check or put in place each other's. What a run no longer
+/// there left is let go by the next.
 pub const FINISH: &str = r#"set -e
 umask 077
 want="$1"
@@ -155,16 +167,28 @@ program="${5:-}"
 bytes="${6:-}"
 d="${PILL_SANDBOX_HOME:-$HOME/.pill}"
 s="$d/bin/.pill-node.stage"
-t="$d/bin/.pill-node.tmp"
+o="$d/bin/.pill-node.tmp"
+t="$o.$$"
 p="$d/bin/.pill-node.parts"
 k="$d/bin/.pill-node.sent"
 cleanup() {
   rc=$?
   if [ "$rc" -ne 0 ]; then
-    rm -rf "$s" "$t" "$p"
+    mv -f "$p" "$p.gone.$$" 2>/dev/null || true
+    rm -rf "$s" "$o" "$t" "$p" "$p".gone.*
   fi
 }
 trap cleanup EXIT
+sweep_tmp() {
+  for f in "$o".*; do
+    case "${f##*.}" in
+      *[!0-9]*) ;;
+      *) if [ "$f" != "$t" ] && kill -0 "${f##*.}" 2>/dev/null; then continue; fi ;;
+    esac
+    rm -f "$f"
+  done
+  rm -f "$o"
+}
 sent_mark() {
   if command -v wc >/dev/null 2>&1; then
     sz=$(wc -c < "$d/bin/pill-node" 2>/dev/null) || return 1
@@ -195,7 +219,7 @@ if [ -n "$count" ]; then
     fi
     i=$((i + 1))
   done
-  rm -f "$t"
+  sweep_tmp
   if [ "$kind" = gz ]; then
     bad=
     if ! stream_parts | gzip -dc > "$t"; then
@@ -268,7 +292,7 @@ else
       exit 3
     fi
   fi
-  rm -f "$t"
+  sweep_tmp
   if [ "$kind" = gz ]; then
     if ! gzip -dc < "$s" > "$t"; then
       echo "the pill-node sent could not be unpacked" >&2
@@ -286,7 +310,8 @@ if ! said="$("$t" --version 2>&1 >/dev/null)"; then
 fi
 mv -f "$t" "$d/bin/pill-node"
 sent_mark > "$k" || rm -f "$k" || true
-rm -rf "$p"
+mv -f "$p" "$p.gone.$$" 2>/dev/null || true
+rm -rf "$p" "$p".gone.*
 if [ -z "${PILL_SANDBOX_NO_LINK:-}" ] && [ -d /usr/local/bin ] && [ -w /usr/local/bin ] && [ ! -e /usr/local/bin/pill-node ] && [ ! -L /usr/local/bin/pill-node ]; then
   ln -sf "$d/bin/pill-node" /usr/local/bin/pill-node 2>/dev/null || true
 fi
@@ -2345,7 +2370,7 @@ mod tests {
             }
             upload(&local, &made, chunk, NO_WAIT).await.unwrap_or_else(|why| panic!("gzip {gzip}, parts of {chunk}: {why}"));
             assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "whole, gzip {gzip}");
-            assert!(!home.join("bin/.pill-node.stage").exists() && !home.join("bin/.pill-node.tmp").exists() && !home.join("bin/.pill-node.parts").exists(), "nothing left beside it");
+            assert_eq!(left_in_bin(&home, ".pill-node."), [".pill-node.sent"], "nothing left beside it");
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -3652,6 +3677,181 @@ mod tests {
             assert_eq!(code, None, "ended by its signal: {err}");
             assert!(home.join("bin/.pill-node.parts/0").is_file(), "its parts kept for a try again");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is in `home`'s `bin` that begins with `name`.
+    fn left_in_bin(home: &Path, name: &str) -> Vec<String> {
+        let Ok(all) = std::fs::read_dir(home.join("bin")) else { return Vec::new() };
+        all.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(name)).collect()
+    }
+
+    /// A script begun in `home`, what it is sent held back: write to its
+    /// stdin, and drop it, to let it go on.
+    #[cfg(unix)]
+    fn begun(home: &Path, script: &str, args: &[&str], path: Option<&Path>) -> std::process::Child {
+        let mut command = std::process::Command::new("/bin/sh");
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let piped = std::process::Stdio::piped;
+        command.args(["-c", script, "pill"]).args(args).env("PILL_SANDBOX_HOME", home).env("PILL_SANDBOX_NO_LINK", "1").stdin(piped()).stdout(piped()).stderr(piped()).spawn().unwrap()
+    }
+
+    /// Waits for `so`, 20 s at most.
+    #[cfg(unix)]
+    async fn until(what: &str, so: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !so() {
+            assert!(Instant::now() < end, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A part that runs on in the sandbox after its send was let go (its
+    /// `exec` dropped, not what it ran there) leaves nothing: neither one
+    /// that was being written as the parts were let go, nor one begun after.
+    /// The next send's first part begins anew all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_part_that_comes_after_its_send_was_let_go_leaves_nothing() {
+        use std::io::Write;
+        if !tools_present(&["base64"]) {
+            eprintln!("skipped: this machine has no base64");
+            return;
+        }
+        let home = scratch("late-part");
+        let local = Local { home: home.clone(), path: None };
+        let part = async |n: &str| local.run(STAGE_PART, &[n], Some(base64_lines(b"a part")), STEP_WITHIN).await.unwrap();
+        assert_eq!(part("0").await.0, Some(0));
+        let mut late = begun(&home, STAGE_PART, &["1"], None);
+        until("the late part begun", || std::fs::read_dir(home.join("bin/.pill-node.parts")).unwrap().count() == 2).await;
+
+        assert_eq!(local.run(STAGE_CLEAN, &[], None, CLEAN_WITHIN).await.unwrap().0, Some(0));
+        assert_eq!(left_in_bin(&home, ".pill-node"), [""; 0], "let go whole, the late one's file too");
+        late.stdin.take().unwrap().write_all(&base64_lines(b"late")).unwrap();
+        assert!(!late.wait_with_output().unwrap().status.success(), "never taken for sent");
+        let (code, _, err) = part("2").await;
+        assert_eq!(code, Some(3), "{err}");
+        assert!(err.contains("part 2 came after the others were let go"), "{err}");
+        assert_eq!(left_in_bin(&home, ".pill-node"), [""; 0], "never made again");
+
+        // Let go with none there, and begun anew after.
+        assert_eq!(local.run(STAGE_CLEAN, &[], None, CLEAN_WITHIN).await.unwrap().0, Some(0));
+        assert_eq!((part("0").await.0, part("1").await.0), (Some(0), Some(0)));
+        assert_eq!(std::fs::read_dir(home.join("bin/.pill-node.parts")).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A sandbox whose parts run on once their `exec` is dropped, each from
+    /// the third on begun only once `gate` opens; the second is refused as
+    /// soon as another is on its way.
+    #[cfg(unix)]
+    struct RunsOn {
+        home: PathBuf,
+        gate: Arc<tokio::sync::Semaphore>,
+        late: Mutex<Vec<tokio::task::JoinHandle<Option<i32>>>>,
+    }
+
+    #[cfg(unix)]
+    impl Exec for RunsOn {
+        async fn run(&self, script: &str, args: &[&str], stdin: Option<Vec<u8>>, within: Duration) -> Result<(Option<i32>, String, String), String> {
+            let local = Local { home: self.home.clone(), path: None };
+            match args.first() {
+                Some(&"1") if script == STAGE_PART => {
+                    until("another part on its way", || !self.late.lock().unwrap().is_empty()).await;
+                    Ok((Some(1), String::new(), "No space left on device".into()))
+                }
+                Some(&at) if script == STAGE_PART && at != "0" => {
+                    let (gate, at) = (self.gate.clone(), at.to_owned());
+                    let runs = tokio::spawn(async move {
+                        let _open = gate.acquire().await.unwrap();
+                        local.run(STAGE_PART, &[&at], stdin, within).await.unwrap().0
+                    });
+                    self.late.lock().unwrap().push(runs);
+                    std::future::pending().await
+                }
+                _ => local.run(script, args, stdin, within).await,
+            }
+        }
+    }
+
+    /// A send one part of which the sandbox refused lets its parts go, and
+    /// those on their way beside it, that reach the sandbox after, do not
+    /// bring them back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn parts_given_up_with_their_send_never_bring_its_folder_back() {
+        if !tools_present(&["base64"]) {
+            eprintln!("skipped: this machine has no base64");
+            return;
+        }
+        let dir = scratch("given-up");
+        let bin = dir.join("pill-node-src");
+        fake_node(&bin, true, 40_000);
+        let made = payload(&dir.join("hub"), &bin, false).unwrap();
+        let sandbox = RunsOn { home: dir.join("sandbox"), gate: Arc::new(tokio::sync::Semaphore::new(0)), late: Mutex::default() };
+        let why = upload(&sandbox, &made, 5_000, NO_WAIT).await.unwrap_err();
+        assert!(why.kind == EnsureErrorKind::Guest && why.message.contains("part 2 of"), "{why}");
+        assert_eq!(left_in_bin(&sandbox.home, ".pill-node"), [""; 0], "its parts let go");
+        sandbox.gate.add_permits(UPLOAD_CONCURRENCY);
+        let late = std::mem::take(&mut *sandbox.late.lock().unwrap());
+        assert!(!late.is_empty());
+        for part in late {
+            assert_eq!(part.await.unwrap(), Some(3), "refused");
+        }
+        assert_eq!(left_in_bin(&sandbox.home, ".pill-node"), [""; 0], "nor come back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each `FINISH` writes the program to a file of its own: one cut off
+    /// that runs on in the sandbox keeps its own while the try again puts the
+    /// program in place, and never spoils it. What one no longer there left
+    /// (or a hub that named it for all) is let go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_finish_writes_a_file_of_its_own_and_lets_go_what_a_dead_one_left() {
+        if !tools_present(&["base64", "gzip", "sha256sum"]) {
+            eprintln!("skipped: this machine has no base64, gzip or sha256sum");
+            return;
+        }
+        let dir = scratch("finish-own-file");
+        let bin = dir.join("pill-node-src");
+        let body = fake_node(&bin, true, 20_000);
+        let made = payload(&dir.join("hub"), &bin, true).unwrap();
+        let (size, bin_len) = (made.gz_len.to_string(), made.bin_len.to_string());
+        let args: [&str; 6] = [&made.sha256, "gz", &size, "1", &made.bin_sha256, &bin_len];
+        let home = dir.join("sandbox");
+        let local = Local { home: home.clone(), path: None };
+        let (code, _, err) = local.run(STAGE_PART, &["0"], Some(base64_lines(&sent(&made))), STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(0), "{err}");
+
+        let mut ended = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let dead = format!(".pill-node.tmp.{}", ended.id());
+        ended.wait().unwrap();
+        for left in [dead.as_str(), ".pill-node.tmp"] {
+            std::fs::write(home.join("bin").join(left), "half").unwrap();
+        }
+
+        // One held as it unpacks, its program half written.
+        let tools = tools_only(&dir, &["sh", "base64", "sha256sum", "mkdir", "rm", "mv", "chmod", "cat", "printf", "sleep", "wc"]);
+        let (gate, gzip) = (dir.join("gate"), tools.join("gzip"));
+        std::fs::write(&gate, "").unwrap();
+        std::fs::write(&gzip, format!("#!/bin/sh\nprintf half\nwhile [ -e '{}' ]; do sleep 0.02; done\nexit 1\n", gate.display())).unwrap();
+        set_mode(&gzip, 0o755).unwrap();
+        let held = begun(&home, FINISH, &args, Some(&tools));
+        let own = format!(".pill-node.tmp.{}", held.id());
+        until("half written", || std::fs::read(home.join("bin").join(&own)).is_ok_and(|b| b == b"half")).await;
+        assert_eq!(left_in_bin(&home, ".pill-node.tmp"), [own.as_str()], "what the dead one left is let go");
+
+        let (code, _, err) = local.run(FINISH, &args, None, STEP_WITHIN).await.unwrap();
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(left_in_bin(&home, ".pill-node.tmp"), [own.as_str()], "its own gone, the other's not touched");
+        assert_eq!(std::fs::read(home.join("bin").join(&own)).unwrap(), b"half");
+        std::fs::remove_file(&gate).unwrap();
+        assert!(!held.wait_with_output().unwrap().status.success());
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body, "whole, whatever the other did");
+        assert_eq!(left_in_bin(&home, ".pill-node."), [".pill-node.sent"], "nothing else left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

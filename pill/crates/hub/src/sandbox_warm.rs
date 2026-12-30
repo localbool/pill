@@ -541,6 +541,10 @@ struct State {
     boot_failures: HashMap<SandboxProviderId, (String, u32)>,
     /// Providers with no ready base, not asked again before then.
     quiet: HashMap<SandboxProviderId, Instant>,
+    /// Providers a base was asked for in the background
+    /// ([`Warm::ensure_in_background`]) that is not begun yet, nor known not
+    /// to be needed: waiting for their turn, or looked at now.
+    pending_background: HashSet<SandboxProviderId>,
     /// Providers whose older bases were retired while the hub runs.
     retired: HashSet<SandboxProviderId>,
     /// The staging sandboxes bases are being made in now, by provider and
@@ -581,6 +585,19 @@ struct StagingInUse<'a> {
 impl Drop for StagingInUse<'_> {
     fn drop(&mut self) {
         self.warm.state().staging_in_use.remove(&self.key);
+    }
+}
+
+/// A provider's place among those [`Warm::ensure_in_background`] waits for or
+/// looks at, let go as this is dropped: its look over, cancelled or panicked.
+struct PendingBackground {
+    warm: Arc<Warm>,
+    provider: SandboxProviderId,
+}
+
+impl Drop for PendingBackground {
+    fn drop(&mut self) {
+        self.warm.state().pending_background.remove(&self.provider);
     }
 }
 
@@ -724,15 +741,28 @@ impl Warm {
     /// beside a thread asking, it is made once; not while it waits out a
     /// failure, nor at a provider that keeps no warm bases. At
     /// [`BACKGROUND_PROVIDERS`] at once, the others after: a thread asking
-    /// meanwhile never waits for their turn.
-    pub fn ensure_in_background(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: SandboxProvider) {
+    /// meanwhile never waits for their turn. A provider waits for one turn
+    /// alone, however often it is asked for, and as it comes (others' makes
+    /// may take a while) is looked at as it is then: only while `still` says
+    /// so, and for the release its sandboxes are given then, never one they
+    /// were moved on from meanwhile.
+    pub fn ensure_in_background(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: SandboxProvider, still: impl Fn() -> bool + Send + 'static) {
         if !self.config.enabled || !provider.fields.warm_bases {
             return;
         }
-        let (me, places) = (self.clone(), places.clone());
+        self.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(places, &provider.id));
+        if !self.state().pending_background.insert(provider.id.clone()) {
+            return;
+        }
+        let pending = PendingBackground { warm: self.clone(), provider: provider.id.clone() };
+        let places = places.clone();
         tokio::spawn(async move {
-            me.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&places, &provider.id));
+            let me = &pending.warm;
             let Ok(turn) = me.background.clone().acquire_owned().await else { return };
+            if !still() {
+                return;
+            }
+            me.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&places, &provider.id));
             if me.eligible(&places.sandboxes, &provider).await {
                 me.base_now(&places, &provider, Some(turn)).await;
             }
@@ -894,15 +924,21 @@ impl Warm {
         self.state().quiet.insert(provider.clone(), Instant::now() + self.config.miss_quiet);
     }
 
-    /// The base turned out not to boot (gone, or refused): forgotten, so
-    /// the next thread looks again. The one that stands in, where the one
-    /// followed is not ready.
-    pub fn forget(&self, provider: &SandboxProviderId) {
+    /// The base `base` turned out to be gone from the provider: forgotten,
+    /// whether it was the one followed or stood in, so the next thread looks
+    /// again. Any other changes nothing: one made ready since a sandbox was
+    /// asked for from `base` is booted from still.
+    pub fn forget(&self, provider: &SandboxProviderId, base: &str) {
         let mut state = self.state();
-        if state.ready.remove(provider).is_none() {
+        if state.ready.get(provider).map(String::as_str) == Some(base) {
+            state.ready.remove(provider);
+        }
+        if state.fallback.get(provider).map(String::as_str) == Some(base) {
             state.fallback.remove(provider);
         }
-        state.boot_failures.remove(provider);
+        if state.boot_failures.get(provider).is_some_and(|(of, _)| of == base) {
+            state.boot_failures.remove(provider);
+        }
     }
 
     /// The base `base` gave a sandbox that would not run: forgotten, and
@@ -1156,6 +1192,13 @@ impl Warm {
     #[doc(hidden)]
     pub fn making_now(&self, provider: &SandboxProviderId) -> bool {
         self.state().making.contains_key(provider)
+    }
+
+    /// Whether `provider` waits for its turn in the background, or is looked
+    /// at there now ([`Warm::ensure_in_background`]): tests alone.
+    #[doc(hidden)]
+    pub fn pending_in_background(&self, provider: &SandboxProviderId) -> bool {
+        self.state().pending_background.contains(provider)
     }
 
     /// How long `provider`'s last failure set it to wait, kept (over or
@@ -1477,7 +1520,7 @@ mod tests {
         let make = || assert_eq!(warm.settle_made(&a, &target, Ok(base.clone())), MakeEnd::Ready);
         make();
         assert!(!warm.note_boot_failed(&a, "another-base"), "one it no longer follows");
-        let clears: [&dyn Fn(); 4] = [&|| warm.note_boot_ok(&a, &base), &make, &|| warm.forget(&a), &|| {
+        let clears: [&dyn Fn(); 4] = [&|| warm.note_boot_ok(&a, &base), &make, &|| warm.forget(&a, &base), &|| {
             warm.follow(&a, "0.2.0");
             warm.follow(&a, "0.1.0");
         }];
@@ -1534,7 +1577,7 @@ mod tests {
 
         // Gone from the provider.
         begin();
-        warm.forget(&a);
+        warm.forget(&a, &old);
         assert_eq!(fallback(), None);
 
         // Moved past twice before a base was made.
@@ -1560,6 +1603,36 @@ mod tests {
         for name in [base_name("1.0.0-stage.1"), base_name("1.0.0"), format!("{}-s1234567g", base_name("1.0.0"))] {
             assert!(!may_stand_in(&name, "1.0.0"), "{name}");
         }
+    }
+
+    /// A base found gone is forgotten alone: one that stood in, gone after the
+    /// one followed was made ready, never takes that one with it, nor what
+    /// its boots counted; nor the one followed the one that stands in.
+    #[test]
+    fn a_base_found_gone_never_takes_another_with_it() {
+        let warm = Warm::new(follow_config());
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let old = warm.target(&a).base;
+        warm.state().ready.insert(a.clone(), old.clone());
+        warm.follow(&a, "0.2.0");
+        let new = warm.target(&a);
+        assert_eq!(warm.boots_from(&a).as_ref(), Some(&old), "a sandbox asked for from the one that stands in");
+        assert_eq!(warm.settle_made(&a, &new, Ok(new.base.clone())), MakeEnd::Ready);
+        assert!(!warm.note_boot_failed(&a, &new.base));
+        warm.forget(&a, &old);
+        assert_eq!(warm.boots_from(&a).as_ref(), Some(&new.base), "the one just made ready is kept");
+        assert!(warm.note_boot_failed(&a, &new.base), "its first failed boot counted still");
+
+        // The one followed gone, another standing in: that one is kept.
+        *warm.state() = State::default();
+        warm.state().ready.insert(a.clone(), new.base.clone());
+        warm.state().fallback.insert(a.clone(), old.clone());
+        warm.state().boot_failures.insert(a.clone(), (new.base.clone(), 1));
+        warm.forget(&a, &new.base);
+        assert_eq!(warm.boots_from(&a).as_ref(), Some(&old));
+        assert!(warm.state().ready.is_empty() && warm.state().boot_failures.is_empty(), "counted anew once it is back");
+        warm.forget(&a, &old);
+        assert_eq!(warm.boots_from(&a), None);
     }
 
     /// The base followed that gave sandboxes that do not run never stands in
@@ -1717,9 +1790,9 @@ esac
         let made = || std::fs::read_to_string(dir.join("made")).unwrap_or_default().lines().count();
 
         let off = Warm::new(WarmConfig { enabled: false, ..config.clone() });
-        off.ensure_in_background(&places, provider.clone());
+        off.ensure_in_background(&places, provider.clone(), || true);
         let warm = Warm::new(config);
-        warm.ensure_in_background(&places, mock_provider(&program));
+        warm.ensure_in_background(&places, mock_provider(&program), || true);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(made() == 0 && !warm.making_now(&provider.id) && !off.making_now(&provider.id));
 
@@ -1727,7 +1800,7 @@ esac
         std::fs::write(dir.join("bases").join(&last), "").unwrap();
         warm.made.as_ref().unwrap().add(provider.id.as_str(), &last);
         for _ in 0..5 {
-            warm.ensure_in_background(&places, provider.clone());
+            warm.ensure_in_background(&places, provider.clone(), || true);
         }
         let until = Instant::now() + Duration::from_secs(20);
         while made() == 0 {
@@ -1832,7 +1905,7 @@ esac
             })
             .collect();
         for provider in &providers {
-            warm.ensure_in_background(&places, provider.clone());
+            warm.ensure_in_background(&places, provider.clone(), || true);
         }
         let making = || warm.state().making.len();
         until("as many as may be", || making() == BACKGROUND_PROVIDERS).await;
@@ -1847,6 +1920,51 @@ esac
         for n in 21..25 {
             assert_eq!(std::fs::read_to_string(dir.join(n.to_string()).join("made")).unwrap().lines().count(), 1, "{n}: made once");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Asked for again and again while it waits for its turn, a provider's
+    /// base waits once; as its turn comes it is made of the release followed
+    /// then, never the one left behind meanwhile, and not at all where it is
+    /// not to be any more. Its look over, it may be asked for again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_waits_for_one_turn_and_is_made_of_the_release_followed_then() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-turn");
+        let (places, _held) = places_at(&dir);
+        let version = crate::sandbox_bin::hub_release();
+        let config = WarmConfig { base_name: base_name_for(&version, "exit 0"), staging: Some("exit 0".into()), version, miss_quiet: Duration::ZERO, ..follow_config() };
+        let warm = Warm::new(config);
+        let [provider, unused] = ["31", "32"].map(|n| {
+            let mut provider = mock_provider(&keeps_bases(&dir.join(n)));
+            provider.fields.warm_bases = true;
+            provider.id = SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n}")).unwrap();
+            provider
+        });
+        let turns = warm.background.clone().acquire_many_owned(BACKGROUND_PROVIDERS as u32).await.unwrap();
+        for _ in 0..50 {
+            warm.ensure_in_background(&places, provider.clone(), || true);
+            warm.ensure_in_background(&places, unused.clone(), || false);
+        }
+        assert_eq!(warm.state().pending_background.len(), 2);
+        assert_eq!(Arc::strong_count(&warm), 3, "one waiting for each provider, never one for each ask");
+
+        // What it followed as it was asked for is not what is followed now.
+        warm.follow(&provider.id, "0.0.1");
+        let behind = warm.target(&provider.id).base;
+        assert_ne!(behind, warm.base());
+        drop(turns);
+        until("made ready", || warm.state().ready.contains_key(&provider.id)).await;
+        assert_eq!(warm.boots_from(&provider.id).as_deref(), Some(warm.base()), "of the release followed as its turn came");
+        assert!(dir.join("31/bases").join(warm.base()).exists() && !dir.join("31/bases").join(&behind).exists());
+        assert_eq!(std::fs::read_to_string(dir.join("31/made")).unwrap().lines().count(), 1, "made once");
+        until("none pending", || warm.state().pending_background.is_empty()).await;
+        assert!(!dir.join("32/made").exists() && !warm.making_now(&unused.id), "not to be made any more");
+
+        warm.ensure_in_background(&places, unused.clone(), || true);
+        until("asked for again", || warm.state().ready.contains_key(&unused.id)).await;
+        until("every turn back", || warm.background.available_permits() == BACKGROUND_PROVIDERS).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
