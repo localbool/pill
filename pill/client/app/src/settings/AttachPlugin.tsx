@@ -100,6 +100,17 @@ const validationOf = (a: Row): Validation => ({
   checks: ((a.checks as Row[] | undefined) ?? []).map((c) => ({ name: str(c.name), ok: c.ok === true, detail: str(c.detail) })),
 });
 
+/**
+ * Whether what was checked can be attached: every check passed, or only a sandbox plugin's own name failed and another
+ * is typed (the hub checks that one as it attaches).
+ */
+export function attachable(kind: "sandbox" | "channel", v: Pick<Validation, "ok" | "checks"> | null, name: string): boolean {
+  if (!v) return false;
+  if (v.ok) return true;
+  const failed = v.checks.filter((c) => !c.ok);
+  return kind === "sandbox" && !!name.trim() && failed.length > 0 && failed.every((c) => c.name === "name");
+}
+
 /** The checks as rows: passed or failed, what it is, and what the hub saw. */
 function Checks(props: { v: Validation }): JSX.Element {
   return (
@@ -154,15 +165,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
   const other = () => found() !== null && (!found()!.length || picked() === "");
   const at = () => path().trim();
   const current = () => (checked()?.path === at() ? checked()!.v : null);
-  // Whether it can be attached: every check passed, or only a sandbox plugin's own name failed and another is typed
-  // (the hub checks that one as it attaches).
-  const ready = () => {
-    const v = current();
-    if (!v) return false;
-    if (v.ok) return true;
-    const failed = v.checks.filter((c) => !c.ok);
-    return props.kind === "sandbox" && !!name().trim() && failed.length > 0 && failed.every((c) => c.name === "name");
-  };
+  const ready = () => attachable(props.kind, current(), name());
   let n = 0;
   const validate = async () => {
     if (!at() || checking()) return;

@@ -251,7 +251,8 @@ test("Assistant 2: Attach a plugin and Create a plugin with an agent keep their 
   assert.match(attach, /setWhy\(hubWords\(\(a as \{ reason\?: unknown \}\)\.reason, NOT_ATTACHED\(\)\)\)/, "the hub's own reason when it sends one");
   assert.doesNotMatch(attach, /"Not attached"/);
   assert.match(attach, /"Couldn't check it\. Try again\."/, "no answer, as shipped");
-  assert.match(attach, /disabled=\{!current\(\)\?\.ok \|\| attaching\(\)\}/, "Attach is off until every check passed");
+  assert.match(attach, /disabled=\{!ready\(\) \|\| attaching\(\)\}/, "Attach is off until it can be attached");
+  assert.match(attach, /const ready = \(\) => attachable\(props\.kind, current\(\), name\(\)\);/, "by its checks (sandboxes-sizing-ui.test.mjs runs `attachable`)");
 });
 
 test("Channels and routines on the Channels tab: the list's two groups and their ways on, Sharing with cards on, no Plugins", () => {

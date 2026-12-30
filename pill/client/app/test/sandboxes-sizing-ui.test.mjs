@@ -429,3 +429,20 @@ test("Attach a plugin: GPU and macOS badges where a sandbox plugin's manifest sa
     assert.doesNotMatch(c.parts.join(" "), /\.\s|\b(is|are|has|have|runs|takes)\b/, `no prose: ${c.parts}`);
   }
 });
+
+test("Attach a plugin: off until every check passed, but for a sandbox plugin's own bad name with another typed", async () => {
+  const { attachable } = await loadTsx("settings/AttachPlugin");
+  const v = (...failed) => ({ ok: failed.length === 0, checks: [{ name: "manifest", ok: true, detail: "" }, ...failed.map((name) => ({ name, ok: false, detail: "" }))] });
+  for (const kind of ["sandbox", "channel"]) {
+    assert.equal(attachable(kind, null, "Lab"), false, `${kind}: not checked, or its path changed since`);
+    assert.equal(attachable(kind, v(), ""), true, `${kind}: every check passed`);
+    for (const failed of ["path", "manifest", "program", "secret", "describe", "errors", "count", "probe"]) {
+      assert.equal(attachable(kind, v(failed), "Lab"), false, `${kind}: ${failed} failed`);
+    }
+    assert.equal(attachable(kind, v("name", "errors"), "Lab"), false, `${kind}: more than its name failed`);
+    assert.equal(attachable(kind, { ok: false, checks: [] }, "Lab"), false, `${kind}: not checked whole`);
+    for (const blank of ["", "  "]) assert.equal(attachable(kind, v("name"), blank), false, `${kind}: no other name`);
+  }
+  assert.equal(attachable("sandbox", v("name"), "Lab"), true);
+  assert.equal(attachable("channel", v("name"), "Lab"), false, "a channel plugin's checks are all needed");
+});
