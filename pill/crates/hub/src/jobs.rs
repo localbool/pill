@@ -352,9 +352,8 @@ impl ParkedPulls {
         (line.count, line.bytes)
     }
 
-    // Mostly Unix-only tests use it: unused elsewhere.
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
+    // Only tests that run on Linux alone use it.
+    #[cfg(all(test, target_os = "linux"))]
     fn set_limits(&self, max_count: usize, max_bytes: u64) {
         let mut line = self.line();
         (line.max_count, line.max_bytes) = (max_count, max_bytes);
@@ -4816,9 +4815,8 @@ impl Jobs {
     /// sandbox job's run ends where it is, nothing said, nothing cleaned
     /// up, the journal and the ledger as they were. What its sandboxes run
     /// goes on there.
-    // Mostly Unix-only tests use it: unused elsewhere.
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
+    // Only tests that run on Linux alone use it.
+    #[cfg(all(test, target_os = "linux"))]
     fn crash(&self) {
         self.crashed.store(true, Ordering::Release);
         if let Some(setup) = self.sandboxes.get() {
@@ -9441,7 +9439,7 @@ mod kept_probe {
     }
 
     /// Whether `sandbox` was in the ledger as the record heard of it.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(target_os = "linux")]
     pub(super) fn noted(sandbox: &str) -> Option<bool> {
         SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(sandbox).copied()
     }
@@ -11908,9 +11906,9 @@ esac
             self.sandboxed_at(test_pace(at_once, progress_every), damage).await
         }
 
-        #[cfg(unix)]
         /// As [`World::sandboxed_paced`], the hub holding at most
         /// `spool_permits` archives of jobs that wait for a provider.
+        #[cfg(target_os = "linux")]
         async fn sandboxed_spooling(&mut self, at_once: usize, spool_permits: usize, progress_every: Duration) -> (Arc<Jobs>, std::path::PathBuf, Arc<Machine>) {
             self.sandboxed_at(SandboxPace { spool_permits, ..test_pace(at_once, progress_every) }, false).await
         }
@@ -11920,14 +11918,14 @@ esac
             self.sandboxed_reporting(pace, damage, json!({})).await
         }
 
-        #[cfg(unix)]
         /// As [`World::sandboxed`], by a provider that lists its sandboxes,
         /// each with the job it was made for.
+        #[cfg(target_os = "linux")]
         async fn sandboxed_listing(&mut self) -> (Arc<Jobs>, std::path::PathBuf, Arc<Machine>) {
             self.sandboxed_listing_at(test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY)).await
         }
 
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         async fn sandboxed_listing_at(&mut self, pace: SandboxPace) -> (Arc<Jobs>, std::path::PathBuf, Arc<Machine>) {
             let fields = json!({ "live_sandboxes": true, "owning_thread": true });
             let got = self.sandboxed_reporting(pace, false, fields.clone()).await;
@@ -11966,12 +11964,14 @@ esac
         /// The hub started again: new jobs over the same record, disk,
         /// sandbox provider and `machine`, keeping their output and
         /// receipts on the same disk, swept as a hub's start sweeps them.
+        #[cfg(target_os = "linux")]
         async fn sandboxed_again(&self, machine: &Arc<Machine>) -> Arc<Jobs> {
             self.sandboxed_again_with(machine, |_| {}).await
         }
 
         /// [`World::sandboxed_again`], `ready` done to its jobs before they
         /// sweep (their hand-overs' pace set, say).
+        #[cfg(target_os = "linux")]
         async fn sandboxed_again_with(&self, machine: &Arc<Machine>, ready: impl FnOnce(&Arc<Jobs>)) -> Arc<Jobs> {
             let keys = Arc::new(Keys::open(&self.dir.join("keys.db"), &self.dir.join("local.key")).unwrap());
             let jobs = self.jobs(START_WITHIN);
@@ -12024,6 +12024,7 @@ esac
 
         /// A sandbox job for `thread` that `by` started (asked of the
         /// member and said yes to, when it must be): its end wakes `by`.
+        #[cfg(target_os = "linux")]
         async fn sandbox_job_as(&mut self, by: &ThreadId, thread: &ThreadId, command: &str, sandbox: Value) -> JobId {
             self.job_as(by, json!({ "thread": thread, "command": command, "sandbox": sandbox })).await
         }
@@ -12135,6 +12136,7 @@ esac
 
     /// The names in a folder on the thread's machine; none where it is not
     /// there.
+    #[cfg(target_os = "linux")]
     fn names_in(dir: &std::path::Path) -> Vec<String> {
         std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
     }
@@ -12206,6 +12208,7 @@ esac
     /// Answers every order sent to the thread's machine (run with `sh -c`
     /// in `folder`) until `job` has ended and a line that removes what its
     /// pull left there has run: each order's command, in the order run.
+    #[cfg(target_os = "linux")]
     async fn answer_until_pulled(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path) -> Vec<String> {
         answer_until_pulled_but(w, jobs, job, folder, |_| false, (None, false, "")).await
     }
@@ -12214,6 +12217,7 @@ esac
     /// picks is never run: its machine says it started, printed `err` on
     /// stderr (if any) and ended as `end` (its exit code, and whether its
     /// node stopped it).
+    #[cfg(target_os = "linux")]
     async fn answer_until_pulled_but(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, scripted: impl Fn(&str) -> bool, end: (Option<i32>, bool, &str)) -> Vec<String> {
         let (exit_code, stopped, err) = end;
         let home = w.dir.clone();
@@ -12652,11 +12656,13 @@ esac
     }
 
     /// The sandboxes asked for and not answered, as the disk has them.
+    #[cfg(target_os = "linux")]
     fn left_creating(w: &World) -> Vec<crate::sandboxes::PendingCreate> {
         crate::sandboxes::PendingCreates::new(w.dir.join("data/sandbox-creating-jobs.json")).unanswered()
     }
 
     /// The lines of `path` once there are `n`, within bounds; else as last read.
+    #[cfg(target_os = "linux")]
     async fn lines_of(path: &std::path::Path, n: usize) -> Vec<String> {
         for _ in 0..400 {
             let got = lines(path);
@@ -12669,12 +12675,14 @@ esac
     }
 
     /// How often the plugin was asked for its list.
+    #[cfg(target_os = "linux")]
     fn lists(plugin: &std::path::Path) -> usize {
         lines(&plugin.join("calls")).iter().filter(|c| *c == "list").count()
     }
 
     /// Waits until the plugin was asked for its list `n` times more: every
     /// look but the last is over by then.
+    #[cfg(target_os = "linux")]
     async fn listed_again(plugin: &std::path::Path, n: usize) {
         let from = lists(plugin);
         for _ in 0..1_000 {
@@ -12689,6 +12697,7 @@ esac
     impl World {
         /// The world's clock moved on until a sandbox asked for up to now,
         /// and none left of it, is let go at the next look.
+        #[cfg(target_os = "linux")]
         fn settles(&self) {
             self.clock.advance(SETTLE_AFTER.as_millis() as pill_proto::Millis);
         }
@@ -13931,6 +13940,7 @@ esac
     }
 
     /// The sandbox a job's output says it made (`made <id> on <provider>`).
+    #[cfg(target_os = "linux")]
     fn made_for(jobs: &Jobs, job: &JobId) -> String {
         let text = all_text(jobs, job);
         let line = text.lines().find(|l| l.starts_with("sandbox: made ")).unwrap_or_else(|| panic!("no sandbox made for {job}: {text}"));
@@ -14317,8 +14327,8 @@ esac
             self.two_providers_with(primary_secret, secondary_secret, test_pace(SANDBOX_JOBS_AT_ONCE, WAIT_PROGRESS_EVERY)).await
         }
 
-        #[cfg(unix)]
         /// As [`World::two_providers`], its sandbox jobs run at `pace`.
+        #[cfg(target_os = "linux")]
         async fn two_providers_paced(&mut self, pace: SandboxPace) -> (Arc<Jobs>, std::path::PathBuf, std::path::PathBuf, Arc<Machine>) {
             self.two_providers_with(PRIMARY_SECRET, SECONDARY_SECRET, pace).await
         }
@@ -14368,6 +14378,7 @@ esac
         }
 
         /// `provider`'s default template set (`""` clears it).
+        #[cfg(target_os = "linux")]
         async fn default_image(&mut self, provider: &pill_proto::SandboxProviderId, image: &str) {
             let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": provider, "default_image": image } })).unwrap();
             self.member(set).await;
@@ -14378,6 +14389,7 @@ esac
         }
 
         /// Answers the job's pack and clean-up as its machine does.
+        #[cfg(target_os = "linux")]
         async fn pack_once(&mut self, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path) {
             let home = self.dir.clone();
             let pack = self.next_run().await;
@@ -14529,6 +14541,7 @@ esac
 
     /// The two providers described with `resources` and `create` as given,
     /// each one's macOS allowed (or not) by the member.
+    #[cfg(target_os = "linux")]
     async fn describe_both(w: &mut World, primary: (&Path, Value, &str, bool), secondary: (&Path, Value, &str, bool)) {
         for (name, (dir, resources, create, allow)) in [("Primary", primary), ("Secondary", secondary)] {
             // Said by its plugin too, as the hub would record it.
@@ -14701,14 +14714,16 @@ esac
 
     // How often a piece of a folder is sent before its job's sandbox is
     // said not to answer.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     use crate::sandboxes::UPLOAD_PART_TRIES;
 
     /// The line a job says as it makes a fresh sandbox on `provider`.
+    #[cfg(target_os = "linux")]
     fn fresh_line(provider: &str) -> String {
         format!("sandbox: {provider} sandbox unresponsive before start (")
     }
 
+    #[cfg(target_os = "linux")]
     const FRESH_TAIL: &str = "); retrying once on a fresh sandbox\n";
 
     #[cfg(unix)]
@@ -16235,6 +16250,7 @@ esac
 
     /// `Secondary` at its cap of one, its slot held by a job until the gate
     /// (given back with that job) goes.
+    #[cfg(target_os = "linux")]
     async fn secondary_held(w: &mut World, jobs: &Arc<Jobs>) -> (std::path::PathBuf, JobId) {
         let second = w.provider_id("Secondary").await;
         let set: Command = serde_json::from_value(json!({ "name": "sandbox_provider.update", "args": { "provider": second, "max_jobs": 1 } })).unwrap();
@@ -16247,6 +16263,7 @@ esac
         (gate, holder)
     }
 
+    #[cfg(target_os = "linux")]
     fn creates(dir: &std::path::Path) -> usize {
         lines(&dir.join("calls")).iter().filter(|c| *c == "create").count()
     }
@@ -17526,6 +17543,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     impl World {
         /// The next order to pack a folder, its start said as the machine
         /// says it, and the pack left going until [`World::pack_done`].
+        #[cfg(target_os = "linux")]
         async fn pack_started(&mut self, jobs: &Arc<Jobs>) -> RunJob {
             let pack = self.next_run().await;
             assert!(pack.command.contains("pill-pack"), "{}", pack.command);
@@ -17535,6 +17553,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
         /// Ends a pack [`World::pack_started`] began as its machine would,
         /// then answers the clean-up that follows it for `job`.
+        #[cfg(target_os = "linux")]
         async fn pack_done(&mut self, jobs: &Arc<Jobs>, pack: &RunJob, job: &JobId, folder: &std::path::Path) {
             let home = self.dir.clone();
             let out = self.machine_command(pack, folder, &home).output().unwrap();
@@ -20112,6 +20131,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     // ------------------------- the hub's turns for archives on its disk
 
     /// Whether a command run on the machine packs `job`'s folder.
+    #[cfg(target_os = "linux")]
     fn packs(command: &str, job: &JobId) -> bool {
         command.contains("pill-pack") && command.contains(&format!("sandbox-{job}.tgz")) && !cleans(command, job)
     }
@@ -20119,6 +20139,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     impl World {
         /// Answers every order sent to the machine so far as it does (packs
         /// and clean-ups alike); the commands answered.
+        #[cfg(target_os = "linux")]
         async fn answer_sent(&mut self, jobs: &Arc<Jobs>, folder: &std::path::Path) -> Vec<String> {
             let home = self.dir.clone();
             let read: Vec<RunJob> = self.sent().into_iter().filter_map(|f| match f {
@@ -20137,6 +20158,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         /// Answers the machine's orders as they come until `done`; the
         /// commands answered, and the most archives seen on the hub at once
         /// meanwhile.
+        #[cfg(target_os = "linux")]
         async fn answer_until(&mut self, jobs: &Arc<Jobs>, folder: &std::path::Path, what: &str, done: impl Fn() -> bool) -> (Vec<String>, usize) {
             let (mut answered, mut most) = (Vec::new(), 0);
             for _ in 0..1000 {
@@ -20153,6 +20175,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Starts a sandbox job of `thread` that sends its folder, and waits
     /// until it says `line`.
+    #[cfg(target_os = "linux")]
     async fn started_saying(w: &mut World, jobs: &Arc<Jobs>, thread: &ThreadId, line: &str) -> JobId {
         let job = w.sandbox_job_of(thread, "cat hello.txt", json!({})).await;
         jobs.start(job.clone()).await;
@@ -20858,6 +20881,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     impl World {
         /// A thread on `node`, as [`World::thread_on_the_node`] makes one on
         /// the world's own.
+        #[cfg(target_os = "linux")]
         async fn thread_on(&mut self, node: &NodeId) -> ThreadId {
             let thread: ThreadId = IdGen::new().id(9);
             let create: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "id": thread, "title": "Build" } })).unwrap();
@@ -20869,6 +20893,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
         /// Answers every order sent on another machine's line so far as that
         /// machine does ([`World::machine_command`]); the commands answered.
+        #[cfg(target_os = "linux")]
         async fn answer_on(&self, jobs: &Arc<Jobs>, node: &NodeId, rx: &mut mpsc::Receiver<Line>, folder: &std::path::Path) -> Vec<String> {
             let home = self.dir.clone();
             let mut answered = Vec::new();
@@ -20889,6 +20914,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Starts a sandbox job of `thread` asking `sandbox`, and waits until it
     /// says `line`.
+    #[cfg(target_os = "linux")]
     async fn started_asking(w: &mut World, jobs: &Arc<Jobs>, thread: &ThreadId, sandbox: Value, line: &str) -> JobId {
         let job = w.sandbox_job_of(thread, "cat hello.txt", sandbox).await;
         jobs.start(job.clone()).await;
@@ -21796,6 +21822,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         /// A sandbox job for `thread` run to its end: its folder (`folder`
         /// on the machine) packed, its archive removed there. Its row, and
         /// all it printed.
+        #[cfg(target_os = "linux")]
         async fn sandbox_run(&mut self, jobs: &Arc<Jobs>, folder: &std::path::Path, thread: &ThreadId, command: &str, sandbox: Value) -> (Job, String) {
             let job = self.sandbox_job_of(thread, command, sandbox).await;
             jobs.start(job.clone()).await;
@@ -21812,6 +21839,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
 
         /// A thread on the node, in `project` when named.
+        #[cfg(target_os = "linux")]
         async fn thread_in(&mut self, project: Option<&str>) -> ThreadId {
             let thread: ThreadId = IdGen::new().id(9);
             let mut args = json!({ "id": thread, "title": "Build" });
@@ -21825,6 +21853,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
     }
 
+    #[cfg(target_os = "linux")]
     async fn receipt_of(jobs: &Jobs, job: &JobId) -> Option<crate::job_receipts::Receipt> {
         jobs.receipt(job).await.unwrap()
     }
@@ -22064,6 +22093,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// Runs `git` in `at` for a test, as an author of its own.
+    #[cfg(target_os = "linux")]
     fn git_in(at: &std::path::Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=pill", "-c", "user.email=pill@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"])
@@ -22079,6 +22109,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// What a sandbox job's command prints of the Git variables it is given.
+    #[cfg(target_os = "linux")]
     const SHOW_GIT: &str = "echo \"head=${PILL_JOB_GIT_HEAD-unset} tree=${PILL_JOB_GIT_TREE-unset} dirty=${PILL_JOB_GIT_DIRTY-unset}\"; echo 'test result: ok'";
 
     #[cfg(unix)]
@@ -22218,6 +22249,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Its machine back, on `line`, saying as it is welcomed that it runs
     /// nothing: what the hub was waiting on there is lost.
+    #[cfg(target_os = "linux")]
     async fn came_back(w: &World, jobs: &Jobs, line: &crate::outbox::Line) {
         let mark = jobs.hello_mark();
         w.outbox.put(&w.node, w.outbox.next_conn(&w.node), line.clone());
@@ -22227,6 +22259,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// A wake of the thread's cloud sandbox, as the hub's links make it,
     /// for every transfer over the node: its line put back when it is down
     /// (`woken` counts those), or `refused`'s words when it cannot be.
+    #[cfg(target_os = "linux")]
     fn waking_seam(w: &World, line: &crate::outbox::Line, woken: &Arc<AtomicUsize>, refused: Option<&'static str>) -> LinkSeam {
         let (outbox, link, line, woken) = (w.outbox.clone(), w.node.clone(), line.clone(), woken.clone());
         Box::new(move |_: &ThreadId, node: &NodeId| {
@@ -22250,6 +22283,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// Nothing of a job's pull left on the hub, and its disk turn let go.
+    #[cfg(target_os = "linux")]
     fn nothing_left_on_the_hub(w: &World, jobs: &Jobs) {
         let on_hub: Vec<String> = std::fs::read_dir(w.dir.join("data/sandbox-uploads")).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
         assert!(on_hub.is_empty(), "left on the hub: {on_hub:?}");
@@ -22258,6 +22292,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// Waits until the job has said `line`.
+    #[cfg(target_os = "linux")]
     async fn said_line(jobs: &Jobs, job: &JobId, line: &str) {
         let until = std::time::Instant::now() + LONGEST_WAIT;
         while !all_text(jobs, job).contains(line) {
@@ -22269,11 +22304,13 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// Answers every order as [`answer_until_pulled`] does, but the first
     /// that `drop_on` picks is never run: its machine goes away with it and
     /// comes back, saying it runs nothing.
+    #[cfg(target_os = "linux")]
     async fn answer_dropping_once(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, line: &crate::outbox::Line, drop_on: impl Fn(&str) -> bool) -> Vec<String> {
         answer_dropping(w, jobs, job, folder, line, drop_on, 1).await
     }
 
     /// [`answer_dropping_once`], for the first `drops` orders it picks.
+    #[cfg(target_os = "linux")]
     async fn answer_dropping(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, line: &crate::outbox::Line, drop_on: impl Fn(&str) -> bool, drops: usize) -> Vec<String> {
         let home = w.dir.clone();
         let mut ran = Vec::new();
@@ -22306,10 +22343,12 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         panic!("the job's pull never ended and was cleaned up: {ran:?}");
     }
 
+    #[cfg(target_os = "linux")]
     fn is_piece(command: &str) -> bool {
         command.contains("base64") && command.contains(".part") && !command.contains(pill_proto::sandbox_jobs::PULLED_SAID)
     }
 
+    #[cfg(target_os = "linux")]
     fn is_unpack(command: &str) -> bool {
         command.contains(pill_proto::sandbox_jobs::PULLED_SAID)
     }
@@ -22397,6 +22436,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// started as it comes, but those `never` picks: its machine, on the
     /// same connection all along, says nothing of them, kept here as `not
     /// started: <command>`.
+    #[cfg(target_os = "linux")]
     async fn answer_not_starting(w: &mut World, jobs: &Arc<Jobs>, job: &JobId, folder: &std::path::Path, mut never: impl FnMut(&str) -> bool) -> Vec<String> {
         let home = w.dir.clone();
         let conn = w.outbox.connection(&w.node);
@@ -22847,10 +22887,12 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Whether a thread's `n`th wake (0-based, of all threads') is refused,
     /// and why.
+    #[cfg(target_os = "linux")]
     type Refuse = Arc<dyn Fn(&ThreadId, usize) -> Option<&'static str> + Send + Sync>;
 
     /// [`waking_seam`], each wake refused as `refuse` says (`woken` counts
     /// every one asked), else woken.
+    #[cfg(target_os = "linux")]
     fn waking_by_seam(w: &World, line: &crate::outbox::Line, woken: &Arc<AtomicUsize>, refuse: Refuse) -> LinkSeam {
         let (outbox, link, line, woken) = (w.outbox.clone(), w.node.clone(), line.clone(), woken.clone());
         Box::new(move |thread: &ThreadId, node: &NodeId| {
@@ -22874,11 +22916,13 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
 
     /// Its first `refusals` wakes refused for `why`, every one after woken;
     /// `None`, all refused.
+    #[cfg(target_os = "linux")]
     fn waking_after_seam(w: &World, line: &crate::outbox::Line, woken: &Arc<AtomicUsize>, refusals: Option<usize>, why: &'static str) -> LinkSeam {
         waking_by_seam(w, line, woken, Arc::new(move |_: &ThreadId, n: usize| refusals.is_none_or(|refusals| n < refusals).then_some(why)))
     }
 
     /// Waits until `count` hand-overs are parked.
+    #[cfg(target_os = "linux")]
     async fn parked_until(jobs: &Jobs, count: usize) {
         let parked = jobs.sandboxes.get().unwrap().parked.clone();
         for _ in 0..1_000 {
@@ -23504,11 +23548,13 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     // ------------------------------------- reattached after a restart (#39173)
 
     /// The hub's journal of the sandbox jobs it runs, as a test reads it.
+    #[cfg(target_os = "linux")]
     fn journal(w: &World) -> crate::sandboxes::ActiveJobs {
         crate::sandboxes::ActiveJobs::new(w.dir.join("data/sandbox-active-jobs.json"))
     }
 
     /// Waits until `job` said `line` and its journal notes its output read.
+    #[cfg(target_os = "linux")]
     async fn noted_running(w: &World, jobs: &Jobs, job: &JobId, line: &str) -> crate::sandboxes::ActiveJob {
         said_line(jobs, job, line).await;
         let until = std::time::Instant::now() + LONGEST_WAIT;
@@ -23522,6 +23568,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     }
 
     /// Waits until the disk holds all `job` printed so far.
+    #[cfg(target_os = "linux")]
     async fn saved_all(w: &World, jobs: &Jobs, job: &JobId) {
         let end = jobs.progress(job).unwrap().output_bytes;
         on_disk(&w.output_path(), job, end).await;
@@ -23744,6 +23791,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     // ---------------------------- after a rollback of the hub's databases
 
     /// The hub's jobs' journal, as a test reads it.
+    #[cfg(target_os = "linux")]
     fn rollbacks(w: &World) -> crate::sandboxes::JobRollbackJournal {
         crate::sandboxes::JobRollbackJournal::new(w.dir.join("data/sandbox-job-journal.json"))
     }
@@ -23752,6 +23800,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         /// The watchdog's copy of the hub's databases, made between two hubs
         /// as an update is put in place, and when. What was asked for before
         /// it is well before it, and what is after, after.
+        #[cfg(target_os = "linux")]
         fn copied(&self) -> (std::path::PathBuf, pill_proto::Millis) {
             let at = self.clock.advance(600_000);
             let copy = pill_watchdog::snapshot(&self.dir, &format!("0.2.{at}")).unwrap();
@@ -23763,6 +23812,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         /// back and says so as rollback `id`, and the hub's record and
         /// transcripts are opened again on it, told of it as its start does.
         /// Its notes outside its databases stay as they are.
+        #[cfg(target_os = "linux")]
         fn rolled_back(&mut self, id: &str, (copy, copy_at): &(std::path::PathBuf, pill_proto::Millis)) {
             let at = self.clock.advance(60_000);
             let aside = pill_watchdog::failed_folder(&self.dir, "0.2.0", at);
@@ -23782,17 +23832,20 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
 
         /// What waits in `thread`'s queue.
+        #[cfg(target_os = "linux")]
         async fn queued(&self, thread: &ThreadId) -> Vec<pill_proto::QueuedMessage> {
             let of = thread.clone();
             self.record.read(move |store| store.find::<Thread>(of.as_str())).await.unwrap().map(|row| row.queued).unwrap_or_default()
         }
 
         /// What `thread` was told of a rollback, message by message.
+        #[cfg(target_os = "linux")]
         async fn told_of_rollback(&self, thread: &ThreadId) -> Vec<String> {
             self.queued(thread).await.into_iter().map(|m| m.text).filter(|text| text.contains("was rolled back to an earlier copy")).collect()
         }
 
         /// Waits until the hub put its jobs right after rollback `id`.
+        #[cfg(target_os = "linux")]
         async fn put_right(&self, id: &str) {
             for _ in 0..400 {
                 if rollbacks(self).reconciled(id).unwrap_or(false) {
@@ -23804,6 +23857,7 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
 
         /// Whether the record has a row of `job`.
+        #[cfg(target_os = "linux")]
         async fn has_row(&self, job: &JobId) -> bool {
             let of = job.clone();
             self.record.read(move |store| store.find::<Job>(of.as_str())).await.unwrap().is_some()
@@ -26220,11 +26274,11 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     // sandbox server that runs what it is sent as a sandbox's `pill-node`
     // does ([`crate::sandbox_links::tests::transfers`]).
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     use crate::sandbox_links::tests::transfers;
 
-    #[cfg(unix)]
     /// The hub's own jobs, wired to its links.
+    #[cfg(target_os = "linux")]
     fn hub_jobs(h: &transfers::World) -> Arc<Jobs> {
         h.hub.places.jobs.get().expect("the hub's jobs").clone()
     }
@@ -26355,10 +26409,10 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(!to.exists());
     }
 
-    #[cfg(unix)]
     /// `row`'s job as a hub that stopped while it handed its files over
     /// left it (running in the record, its command's exit 0 noted, its
     /// files on the hub), taken up as the hub starts.
+    #[cfg(target_os = "linux")]
     async fn restarted_delivering(h: &transfers::World, jobs: &Arc<Jobs>, row: &Job, node: &NodeId) {
         let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
         db.busy_timeout(Duration::from_secs(10)).unwrap();
@@ -26386,8 +26440,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         jobs.sweep().await;
     }
 
-    #[cfg(unix)]
     /// `job`'s row once it ended.
+    #[cfg(target_os = "linux")]
     async fn ended_in(h: &transfers::World, job: &JobId) -> Job {
         for _ in 0..1_500 {
             let id = job.clone();
@@ -26400,8 +26454,8 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         panic!("never ended");
     }
 
-    #[cfg(unix)]
     /// Nothing of `job`'s pull left on the hub, nor parked.
+    #[cfg(target_os = "linux")]
     fn no_archive_left(jobs: &Jobs, job: &JobId) {
         let setup = jobs.sandboxes.get().unwrap();
         assert!(!pulled_on_hub(setup, job).exists() && !remade_on_hub(setup, job).exists(), "left on the hub");

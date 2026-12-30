@@ -2290,7 +2290,7 @@ mod tests {
         let held = s.link.hold.clone().acquire_many_owned(1_000).await.unwrap();
         let (actions, page, owner) = (s.actions.clone(), s.page.clone(), s.owner.clone());
         let leader = tokio::spawn(async move { actions.run(&page, "prs", json!({}), Asker::Member(owner), &Shown::Unsaid).await });
-        until(|| async { s.link.calls() == 1 }).await;
+        until_with(|| async { s.link.calls() }, |calls| *calls == 1).await;
         // The asker's line closes: its task is aborted mid-flight.
         leader.abort();
         assert!(leader.await.unwrap_err().is_cancelled());
@@ -2725,23 +2725,9 @@ mod tests {
     /// what a loaded machine takes. Only a failing test ever waits it out.
     const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
-    /// Waits for a condition the hub's own tasks bring about; one that never
-    /// comes true within [`LONGEST_WAIT`] fails the test, saying which wait
-    /// it was, never carried on from as if it had.
-    #[track_caller]
-    fn until<F: std::future::Future<Output = bool>>(mut done: impl FnMut() -> F) -> impl std::future::Future<Output = ()> {
-        let asked_at = std::panic::Location::caller();
-        async move {
-            let until = std::time::Instant::now() + LONGEST_WAIT;
-            while !done().await {
-                assert!(std::time::Instant::now() < until, "never came true within {LONGEST_WAIT:?}: the wait at {asked_at}");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
-    }
-
-    /// [`until`], for a wait on what `look` reads: one whose reading is never
-    /// `done` with fails the test saying what it last read, too.
+    /// Waits on what `look` reads until `done` holds; after
+    /// [`LONGEST_WAIT`] it fails the test, saying where the wait was asked
+    /// for and the value last read.
     #[track_caller]
     fn until_with<S: std::fmt::Debug, F: std::future::Future<Output = S>>(mut look: impl FnMut() -> F, done: impl Fn(&S) -> bool) -> impl std::future::Future<Output = ()> {
         let asked_at = std::panic::Location::caller();
