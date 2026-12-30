@@ -592,12 +592,11 @@ pub struct RunsIn {
 
 impl RunsIn {
     /// `over_link`: what runs it now is a sandbox's link, another thread's
-    /// ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]) or its own
-    /// ([`crate::sandbox_links::SandboxLinks::runs_in_own`]), whatever node
+    /// or its own ([`crate::files::Files::runs_over_link`]), whatever node
     /// its row names; `bound`: it has a sandbox of its own, in any state;
-    /// `link`: the link of the one it has or helps in. One moved onto a
-    /// machine that has run it since keeps its own sandbox asleep, and runs
-    /// in it no more: its row's node says so.
+    /// `link`: the link that runs it, else of the one it has or helps in.
+    /// One moved onto a machine that has run it since keeps its own sandbox
+    /// asleep, and runs in it no more: its row's node says so.
     pub fn of(row: &pill_proto::Thread, over_link: bool, bound: bool, link: Option<pill_proto::NodeId>) -> RunsIn {
         let away = row.node.is_none() && (bound || link.is_some() || row.sandbox_provider.is_some() || row.turn_in_sandbox);
         let sandbox = over_link || away;

@@ -3099,13 +3099,15 @@ impl SandboxLinks {
         self.binding(thread).is_none() && self.binding_for(thread).is_some()
     }
 
-    /// Whether `thread`'s own cloud sandbox is what runs it, as the hub's
-    /// transcripts have it, connected or not: whatever its row says, which
-    /// may name a machine it was set to run on as this turn was placed.
-    /// Never by a sandbox merely kept for it, left for a machine that has
+    /// The cloud sandbox's link that is what runs `thread`, as the hub's
+    /// transcripts have it, connected or not: its own, or another thread's
+    /// it helps over, though it has a sandbox of its own too. Whatever its
+    /// row says, which may name a machine it was set to run on as this turn
+    /// was placed. Never one merely kept for it, left for a machine that has
     /// run it since.
-    pub fn runs_in_own(&self, thread: &ThreadId) -> bool {
-        self.binding(thread).is_some_and(|own| self.transcripts.view(thread).and_then(|view| view.runner()) == Some(own.link))
+    pub fn running_link(&self, thread: &ThreadId) -> Option<NodeId> {
+        let runner = self.transcripts.view(thread)?.runner()?;
+        self.store.by_link(&runner).map(|b| b.link)
     }
 
     /// The warm bases its sandboxes boot from.
@@ -12094,6 +12096,49 @@ esac
             let (at, pin) = w.links().ensure_connected_or_replaced_for_pull(&child).await.unwrap();
             assert_eq!(pin.owner(), &child);
             assert_eq!(w.links().binding(&child).map(|b| b.link), Some(at), "its own, never its parent's");
+        }
+
+        /// A helper with a sandbox of its own that its parent's agent runs
+        /// over the parent's link runs in that one's sandbox, whatever node
+        /// its row names: never in its own, nor on a machine, until its own
+        /// or a machine is what runs it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_helper_with_a_sandbox_of_its_own_runs_where_its_parents_link_does() {
+            use crate::sidebar_pages::RunsIn;
+            let mut w = World::start("runs-over-parents").await;
+            let (parent, link) = w.placed("Build").await;
+            let (helper, own) = w.made("Helper").await;
+            let mac: NodeId = IdGen::new().id(3);
+            let files = w.hub.nodes.files();
+            let id = helper.clone();
+            let away = w.hub.record.read(move |s| s.find::<pill_proto::Thread>(id.as_str())).await.unwrap().unwrap();
+            let on_mac = pill_proto::Thread { node: Some(mac.clone()), ..away.clone() };
+            let both = || (files.runs_in_of(&away), files.runs_in_of(&on_mac));
+            let over = |link: &NodeId| RunsIn { sandbox: true, link: Some(link.clone()) };
+
+            w.hub.transcripts.set(&helper, Meta::Link(Some(own.clone())));
+            assert!(files.runs_over_link(&helper));
+            assert_eq!(both(), (over(&own), over(&own)), "its own runs it");
+
+            w.links().bind_helper(&helper, &link);
+            w.hub.transcripts.set(&helper, Meta::Link(Some(link.clone())));
+            assert!(!files.helps_in_sandbox(&helper), "the premise: it has one of its own");
+            assert!(files.runs_over_link(&helper));
+            assert_eq!(both(), (over(&link), over(&link)), "its parent's runs it");
+
+            // The parent's let go: in no sandbox it can reach, never its own.
+            let b = w.links().binding(&parent).unwrap();
+            w.links().put_binding_for_tests(&Binding { state: BindingState::Destroying, ..b.clone() }).unwrap();
+            assert!(files.runs_over_link(&helper));
+            let going = RunsIn { sandbox: true, link: None };
+            assert_eq!(both(), (going.clone(), going));
+            w.links().put_binding_for_tests(&b).unwrap();
+
+            // A machine took it: its own is asleep, its parent's another's.
+            w.hub.transcripts.set(&helper, Meta::Link(None));
+            w.hub.transcripts.set(&helper, Meta::Node(mac));
+            assert!(!files.runs_over_link(&helper));
+            assert_eq!(files.runs_in_of(&on_mac), RunsIn::default());
         }
 
         /// A helper moved behind a sealed wall keeps its parent, the turn it
