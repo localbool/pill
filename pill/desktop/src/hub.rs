@@ -1279,6 +1279,7 @@ mod tests {
             let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
             std::thread::scope(|scope| {
                 let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+                let _quits = crate::test_programs::QuitsOnDrop(&quitting);
                 let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
                 assert!(alive(pid));
                 let began = Instant::now();
@@ -1303,6 +1304,7 @@ mod tests {
         let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+            let _quits = crate::test_programs::QuitsOnDrop(&quitting);
             let pid = crate::test_programs::wait_for(&dir.join("run")).trim().parse().unwrap();
             quitting.store(true, Ordering::SeqCst);
             assert_eq!(booting.join().unwrap().as_deref(), Some(TOLD_TO_STOP));
@@ -1325,6 +1327,7 @@ mod tests {
         let (starts, quitting) = (Starts::default(), AtomicBool::new(false));
         std::thread::scope(|scope| {
             let booting = scope.spawn(|| boot(&dir.join("data"), &programs, &starts, &quitting).err());
+            let _quits = crate::test_programs::QuitsOnDrop(&quitting);
             crate::test_programs::wait_for(&dir.join("making"));
             quitting.store(true, Ordering::SeqCst);
             starts.stop();
