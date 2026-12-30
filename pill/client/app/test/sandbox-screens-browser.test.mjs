@@ -54,6 +54,10 @@ async function world(opts) {
       await app.send("Input.dispatchKeyEvent", { type: text.text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: more.vk ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0), ...text, ...more });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, ...more });
     },
+    // Once a frame was painted since: what a person sees, and so aims at.
+    painted: () => app.run(`new Promise((r) => requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = () => r(true); c.port2.postMessage(0); }))`),
+    // Where the screen is drawn, in what, and at what size of its own: said beside a press that landed elsewhere.
+    drawn: () => app.run(`(() => { const at = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 10) / 10); }; const c = document.querySelector('.lsp-vnc-in>div:not(.lsp-vnc-last) canvas'); return { canvas: at(c), style: c && [c.style.width, c.style.height], own: c && [c.width, c.height], host: at(document.querySelector('.lsp-vnc')), stage: at(document.querySelector('.lsp-big .cua-pic-big')), window: [innerWidth, innerHeight], big: !!document.querySelector('.lsp-big') }; })()`),
     head: () => app.run(`document.querySelector('.lsp-big > .cua-hd')?.innerText.replace(/\\s+/g, ' ').trim()`),
   };
   return w;
@@ -107,16 +111,45 @@ describe("a cloud sandbox's screen, with a mouse", { skip: process.env.CHROME ? 
     await w.show("win");
     await w.big();
     await w.take();
+    await w.painted();
+    const before = await w.drawn();
     const r = await w.app.run(`(() => { const r = document.querySelector('.lsp-big canvas').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
     const at = { x: r.x + r.w / 4, y: r.y + r.h / 2 };
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await w.app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
     await wait(200);
     const down = (await w.sent("vnc.pointer")).find((p) => p.buttons === 1);
-    assert.ok(down && Math.abs(down.x - 320) <= 3 && Math.abs(down.y - 400) <= 3, J(down));
+    assert.ok(down && Math.abs(down.x - 320) <= 3 && Math.abs(down.y - 400) <= 3, `${J(down)} for a press at ${J(at)}; drawn when it was aimed ${J(before)}, now ${J(await w.drawn())}`);
     assert.equal((await w.sent("vnc.pointer")).at(-1).buttons, 0, "let up");
     await w.app.run(`(() => { const d = new DataTransfer(); d.setData("text/plain", "INV-1044"); document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d, bubbles: true, cancelable: true })); return true; })()`);
     await wait(200);
     assert.deepEqual((await w.sent("vnc.paste")).map((p) => p.text), ["INV-1044"]);
+  });
+
+  test("enlarged and closed again, every frame painted has the screen at its stage's size, so a press at once lands where it was made", async () => {
+    await w.show("win");
+    await w.app.until(LIVE, 10_000);
+    // The canvas beside what holds it, in each of the ten frames after a press, read once the frame was painted.
+    const frames = (sel) => w.app.run(`(async () => {
+      const seen = [];
+      const el = ${shown(sel)};
+      if (!el) return null;
+      el.click();
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }));
+        const c = document.querySelector('.lsp-vnc-in>div:not(.lsp-vnc-last) canvas')?.getBoundingClientRect(), h = document.querySelector('.lsp-vnc')?.getBoundingClientRect();
+        if (c && h && h.width) seen.push([!!document.querySelector('.lsp-big .lsp-vnc'), Math.round(c.width), Math.round(h.width), Math.round(c.left - h.left), Math.round(c.top - h.top)]);
+      }
+      return seen;
+    })()`);
+    const off = (seen) => seen.filter(([, c, h, x, y]) => Math.abs(c - h) > 2 || Math.abs(x) > 2 || Math.abs(y) > 2);
+    const card = await w.drawn();
+    const opened = await frames((await w.app.run(`!!${shown(".lsp .cua-open")}`)) ? ".lsp .cua-open" : ".lsp .lsp-expand");
+    assert.ok(opened?.some(([big]) => big), J(opened));
+    assert.ok(opened.at(-1)[2] > card.host[2] * 1.5, `it grew from ${J(card)}: ${J(opened)}`);
+    assert.deepEqual(off(opened), [], `enlarged: ${J(opened)}`);
+    const closed = await frames(".lsp-big .cua-big-x");
+    assert.ok(closed?.some(([big]) => !big), J(closed));
+    assert.deepEqual(off(closed), [], `closed: ${J(closed)}`);
   });
 
   test("left Control and left Alt leave the screen for Hand back; handed back, nothing more is sent", async () => {
@@ -362,6 +395,9 @@ describe("a cloud sandbox's screen, under a finger", { skip: process.env.CHROME 
     await touch("touchEnd");
     await wait(200);
     assert.ok((await zoom()) > 1.5, `zoomed ${await zoom()}`);
+    // Zoomed, the screen is drawn at the size it is pressed at, in the very task that zooms it.
+    const z = await w.drawn();
+    assert.ok(Math.abs(z.canvas[2] / z.host[2] - (await zoom())) < 0.02, J(z));
     const left = () => w.app.run(`document.querySelector('.lsp-vnc-in').getBoundingClientRect().left`);
     const from = await left();
     await touch("touchStart", at);

@@ -92,6 +92,18 @@ export function createVncScreen(o: VncScreenOptions): VncScreen {
    */
   const hideCursor = () => void canvas?.dispatchEvent(new MouseEvent("mouseleave", { relatedTarget: null }));
 
+  /**
+   * Draws the screen at the size of what holds it, now. noVNC does so itself a frame or more late: moved to the enlarged
+   * view, the screen stood at its card's size in the middle of the stage until then, and a press where it was about to be
+   * landed elsewhere on the machine. Heard here in the same frame, before it is painted, so what is seen is what is pressed.
+   */
+  const fit = () => {
+    if (rfb && inner.clientWidth && inner.clientHeight) rfb.scaleViewport = true;
+  };
+  const sized = new ResizeObserver(fit);
+  sized.observe(inner);
+  onCleanup(() => sized.disconnect());
+
   // ── The view, zoomed by a finger ──
   let view: View = WHOLE;
   const show = (next: View) => {
@@ -100,6 +112,7 @@ export function createVncScreen(o: VncScreenOptions): VncScreen {
     const whole = next.zoom === 1;
     inner.style.width = inner.style.height = whole ? "" : `${next.zoom * 100}%`;
     inner.style.transform = whole ? "" : `translate(${next.x}px,${next.y}px)`;
+    fit();
   };
   const box = () => host.getBoundingClientRect();
 
