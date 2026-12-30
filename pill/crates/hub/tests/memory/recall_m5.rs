@@ -61,6 +61,10 @@ struct Script {
     plan_extra_ids: Vec<String>,
     plan_as_of: String,
     plan_delay: Duration,
+    /// While set, the planner is not answered; how many times it was asked,
+    /// answered or not.
+    plan_held: Arc<AtomicBool>,
+    plan_begun: Arc<AtomicUsize>,
     /// An enrichment's aliases, and the candidate titles it replaces.
     enrich_aliases: Vec<String>,
     enrich_replaces: Vec<String>,
@@ -164,7 +168,11 @@ fn serve(stream: std::net::TcpStream, kept: &Mutex<Vec<Seen>>, script: &Mutex<Sc
     };
     let script = script.lock().unwrap().clone();
     let text = if system.contains(PLANNER) {
+        script.plan_begun.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(script.plan_delay);
+        while script.plan_held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let mut ids = ids_titled(&block(&user, "catalogue_json"), &script.plan_titles);
         ids.extend(script.plan_extra_ids.iter().cloned());
         json!({ "terms": script.plan_terms, "curated_ids": ids, "as_of": script.plan_as_of }).to_string()
@@ -1443,5 +1451,63 @@ async fn the_planner_is_never_shown_an_ask_kept_from_the_thread_that_asks() {
     assert!(shown.iter().all(|e| !e["title"].as_str().unwrap().contains("Cormorant")), "shown an ask kept from the asker: {shown:?}");
     assert!(shown.iter().any(|e| e["title"] == "Garden plan"), "the page it sees kept its place: {shown:?}");
     assert!(!asked.to_string().contains("Cormorant") && !asked.to_string().contains(&kept[44]), "read by its id: {asked}");
+    hub.stop().await;
+}
+
+/// An ask the planner was shown, kept from the thread that asks while the
+/// planner chose: what it names is weighed again as it is read, so the ask
+/// is not told, and the page named beside it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_kept_from_the_thread_that_asks_while_the_planner_chose_is_never_read() {
+    let _timing = timing().await;
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, hub, mut member, owner: _owner } = start("recall-m5-kept-since", t0).await;
+    let acme = member.created("project.create", json!({ "name": "Acme" }));
+    let vault = member.created("project.create", json!({ "name": "Vault" }));
+    let compartment = member.created("compartment.create", json!({ "name": "Vault's", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+    // Registered by its own words, never by the answer it is told.
+    let lead = member.created("thread.create", json!({ "title": "Lead", "short_desc": "Leads the work", "project": acme }));
+    let asking = member.created("thread.create", json!({ "title": "Asks", "project": acme }));
+    let other = member.created("thread.create", json!({ "title": "Side helper", "project": acme, "parent": { "thread": lead, "as": "helper" } }));
+    wiki_page(&mut member, &acme, "garden", "Garden plan", "# Garden\nCompost goes in the north bed.");
+    let raised = connect_thread(&hub, &ThreadId::parse(&other).unwrap(), t0).done("ask.raise", json!({ "thread": lead, "title": "Cormorant shelf", "context": "A test fixture.", "blocking": false, "parts": [{ "id": "p1", "kind": "text", "question": "Which shelf?" }] }));
+    let kept = raised["output"]["ask"]["id"].as_str().unwrap_or_else(|| panic!("{raised}")).to_owned();
+    member.done("ask.answer", json!({ "ask": kept, "part": "p1", "value": { "kind": "text", "text": "The sablemark shelf" }, "through": "web" }));
+
+    // It names both by the ids its catalogue gave it, and searches no words.
+    let script = Script { plan_titles: vec!["Cormorant".into(), "Garden".into()], plan_as_of: "current".into(), ..Script::default() };
+    let (held, begun) = (script.plan_held.clone(), script.plan_begun.clone());
+    let model = Model::start(script);
+    let decider = model.decider(&hub);
+    decider.use_memory_assist();
+    let actor = Actor::Thread { thread: ThreadId::parse(&asking).unwrap() };
+    let question = json!({ "question": "where do the accounts live?", "include_raw": true });
+    let before = ask(&hub, Some(&decider), t0 + MINUTE, &actor, question.clone()).await.to_string();
+    assert!(before.contains("Cormorant") && before.contains("Garden plan"), "the premise: both are read by their ids: {before}");
+
+    held.store(true, Ordering::SeqCst);
+    let first = begun.load(Ordering::SeqCst);
+    let sealed_meanwhile = async {
+        let began = Instant::now();
+        while begun.load(Ordering::SeqCst) == first {
+            assert!(began.elapsed() < Duration::from_secs(10), "the premise: the planner is asked again");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        member.done("thread.move", json!({ "thread": other, "project": vault }));
+        held.store(false, Ordering::SeqCst);
+    };
+    let (after, ()) = tokio::join!(ask(&hub, Some(&decider), t0 + 2 * MINUTE, &actor, question), sealed_meanwhile);
+    let shown = {
+        let seen = model.seen.lock().unwrap();
+        let planner = seen.iter().rfind(|s| s.system.contains(PLANNER)).expect("the planner was asked");
+        block(&planner.user, "catalogue_json")
+    };
+    assert!(shown.iter().any(|e| e["title"].as_str().unwrap().contains("Cormorant")), "the premise: shown it before it was kept: {shown:?}");
+    let after = after.to_string();
+    assert!(after.contains("Garden plan"), "the premise: the plan is used: {after}");
+    for mark in ["Cormorant", "sablemark", kept.as_str()] {
+        assert!(!after.contains(mark), "told `{mark}` of an ask kept from it since: {after}");
+    }
     hub.stop().await;
 }
