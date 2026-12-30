@@ -435,6 +435,122 @@ test("symbols among links, tracked changes and a cell's words: each where it sta
   assert.deepEqual([M.cellSymbols(table, 0, 2, 3, "plain"), M.cellSymbols(null, 0, 0, 1, "")], [[], []]);
 });
 
+test("the real engines: words typed in a cell that holds a symbol are written round it, line by line, and the symbol stays", async () => {
+  const [O] = await loadMany(["deliverables/office/officeOps"]);
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { docxOf, para: p, section, symbol, words } = await import("./docx-fixture.mjs");
+  const { zipEntries } = await import("./zip.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const TICK = symbol("Wingdings", "F0FC");
+  const STAR = symbol("Wingdings", "F0AB");
+  const BR = "<w:r><w:br/></w:r>";
+  const tc = (inner, props = "") => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${props}</w:tcPr>${inner}</w:tc>`;
+  const tr = (...cells) => `<w:tr>${cells.join("")}</w:tr>`;
+  const file = docxOf(
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>${[
+      tr(tc(p(words("Yes ") + TICK + words(" No"))), tc(p(TICK)), tc(p(TICK + words(" Done")))),
+      tr(tc(p(words("One ") + TICK) + p(words("two") + BR + words("three ") + STAR + words(" four"))), tc(p(words("plain"))), tc(p(words("a") + TICK + words("b") + STAR + words("c")))),
+      tr(tc(p(words("Wide ") + TICK), '<w:gridSpan w:val="2"/>'), tc(p(words("end")))),
+      tr(tc(p(words("top")), '<w:vMerge w:val="restart"/>'), tc(p(words("Up ") + TICK)), tc(p(words("x")))),
+      tr(tc(p(""), "<w:vMerge/>"), tc(p(words("Low ") + TICK)), tc(p(words("y")))),
+    ].join("")}</w:tbl>${p(words("After"))}${section(11906, 16838)}`,
+    Buffer.alloc(0),
+  );
+  const draw = async (bytes) => {
+    const drawn = [];
+    const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+    try {
+      await engine.open(bytes.slice().buffer, { name: "cells.docx" });
+      await engine.call("docx.start");
+    } finally {
+      engine.dispose();
+    }
+    return drawn.find((b) => b.t === "tbl");
+  };
+  const tableOf = (bytes) => glue.inspect_document(bytes).document.tables[0];
+  const cellsOf = (bytes) => M.tableCells(tableOf(bytes));
+  const xml = (bytes) => zipEntries(bytes).find((e) => e.name === "word/document.xml").data.toString("utf8");
+  /** A cell as the file has it: its words, `*` for each symbol, `|` a line break, `/` between paragraphs. */
+  const reads = (bytes, r, c) => {
+    const cell = xml(bytes).split("<w:tr>")[r + 1].split("<w:tc>")[c + 1];
+    return cell.split("</w:p>").slice(0, -1).map((q) => [...q.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>|<w:sym |<w:br\/>/g)].map((m) => m[1] ?? (m[0] === "<w:br/>" ? "|" : "*")).join("")).join("/");
+  };
+  const table = await draw(file);
+  /** `after` left in a cell's box, over the drawing `drawn`: what is staged, and the file then. */
+  const type = (bytes, r, c, after, drawn = table) => {
+    const cells = cellsOf(bytes);
+    const spans = M.cellSpans(drawn, r, c, cells[r].length, cells[r][c]);
+    assert.ok(spans, `${r}:${c} is written in place`);
+    const ops = O.cellSpanOps(0, r, c, spans, after);
+    return ops.length ? glue.apply_operations(bytes, JSON.stringify(ops)) : bytes;
+  };
+
+  // Why it is: the engine writes no whole cell that holds one, nor a range across it.
+  const refused = (ops) => assert.throws(() => glue.apply_operations(file, JSON.stringify(ops)), (e) => e.code === "unsupported");
+  assert.equal(cellsOf(file)[0][0], "Yes  No");
+  refused(O.tableCellOps(0, 0, 0, "Yes  No", "Yes  Now"));
+  refused(O.tableCellRangeOps(0, 0, 0, 0, "Yes  No", 0, 7, "Maybe"));
+
+  for (const [r, c, after, want] of [
+    [0, 0, "Yes  Now", "Yes * Now"],
+    [0, 0, "Yes, it  No", "Yes, it * No"],
+    [0, 0, "Maybe", "Maybe*"],
+    [0, 0, "Maybe so", "Maybe so*"],
+    // Put right on both sides of it before the box saved itself: it stays between the same words.
+    [0, 0, "Yes!  No way", "Yes! * No way"],
+    [0, 0, "Yess  Go", "Yess * Go"],
+    [0, 0, "", "*"],
+    [0, 1, "Passed", "*Passed"],
+    [0, 2, "It is Done", "*It is Done"],
+    [1, 0, "One twothree  fours", "One */two|three * fours"],
+    [1, 0, "One 2three  four", "One */2|three * four"],
+    [1, 0, "New", "New*/|*"],
+    [1, 0, "Ones two!three  4", "Ones */two!|three * 4"],
+    [1, 2, "", "**"],
+    [1, 2, "aXc", "a*X*c"],
+    [2, 0, "Wide open", "Wide open*"],
+    [3, 1, "Up on", "Up on*"],
+    [4, 1, "Low on", "Low on*"],
+  ])
+    assert.equal(reads(type(file, r, c, after), r, c), want, `${r}:${c} ${JSON.stringify(after)}`);
+
+  // The box holds no line breaks, so a cell of more than one line that nobody typed in, or one already saved, is no edit.
+  const lines = cellsOf(file)[1][0];
+  assert.deepEqual(O.cellSpanOps(0, 1, 0, M.cellSpans(table, 1, 0, 3, lines), lines.replaceAll("\n", "")), []);
+  // A cell without one is written whole, as ever; so is one the drawing says nothing of.
+  assert.equal(M.cellSpans(table, 1, 1, 3, "plain"), null);
+  assert.deepEqual([M.cellSpans(null, 0, 0, 3, "Yes  No"), M.cellSpans(undefined, 0, 0, 3, "Yes  No"), M.cellSpans(table, 9, 0, 3, "")], [null, null, null]);
+
+  // Typed on while the page still draws what was there before (the box saves itself at each pause).
+  let bytes = file;
+  for (const [after, want] of [["Yes!  No", "Yes! * No"], ["Yes!!  No", "Yes!! * No"], ["Yes!!  No way", "Yes!! * No way"], ["Gone", "Gone*"], ["Gone home", "Gone home*"]]) {
+    bytes = type(bytes, 0, 0, after);
+    assert.equal(reads(bytes, 0, 0), want, "over the first drawing");
+  }
+  for (const [r, c, first, then, want] of [[0, 1, "Pas", "Passed", "*Passed"], [0, 2, "It is Done", "It is all Done", "*It is all Done"], [1, 0, "One twothree  fours", "One and twothree  fours", "One and */two|three * fours"], [1, 2, "aXc", "aXYc", "a*XY*c"]])
+    assert.equal(reads(type(type(file, r, c, first), r, c, then), r, c), want, `${r}:${c} typed on`);
+
+  // While changes are tracked: struck and put in round the symbol, which stays.
+  const who = { author: "Me", date: "2026-12-30T00:00:00Z" };
+  const doc = { ...glue.inspect_document(file).document, tables: [tableOf(file)], tracked_changes: { track_revisions_enabled: true, revisions: [] } };
+  const tracked = RL.redlineOps(O.cellSpanOps(0, 0, 0, M.cellSpans(table, 0, 0, 3, "Yes  No"), "Maybe"), doc, who);
+  assert.ok(tracked.length > 1 && tracked.every((o) => o.track_changes));
+  const redlined = glue.apply_operations(file, JSON.stringify(tracked));
+  assert.equal(cellsOf(redlined)[0][0], "Maybe");
+  assert.equal(xml(redlined).split("<w:sym ").length, xml(file).split("<w:sym ").length);
+  assert.match(xml(redlined).split("<w:tc>")[1], /<w:del /);
+});
+
+test("a cell's box: its commit, its pause, its draft flag and Undo all go by what would be written over the cell", () => {
+  const src = code("DocumentEditor.tsx");
+  assert.match(src, /const ops = writeCell\(e, before, after\);/);
+  assert.match(src, /return before === null \? \[\] : writeCell\(e, before, words\);/);
+  assert.match(src, /before !== null && writeCell\(c, before, cellDraftNow\)\.length > 0/);
+  assert.match(src, /held === null \|\| !writeCell\(c, held, cellDraftNow\)\.length/);
+  assert.match(src, /return spans \? cellSpanOps\(at\.block, at\.row, at\.col, spans, after\) : tableCellOps\(at\.block, at\.row, at\.col, before, after\);/);
+});
+
 test("a symbol as drawn: its font on the glyph alone, an unknown one said to be so, and symbols alone still seen in the open box", () => {
   const src = code("DocumentEditor.tsx");
   assert.match(src, /placeholder=\{keptSymbols\(runs\(\)\)\}\s*value=\{draft\(\)\}/);

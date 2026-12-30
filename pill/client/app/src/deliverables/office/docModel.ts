@@ -6,7 +6,7 @@
 
 import type { OutlineItem } from "../adapterContract";
 import { decodeText } from "../adapters/textEdit";
-import { codePointOffset, isRtlText, tableCellRangeOps } from "./officeOps";
+import { boxLine, codePointOffset, isRtlText, restretch, tableCellRangeOps, type CellSpan } from "./officeOps";
 import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
 import { symbolChar } from "./symbolFonts";
@@ -284,6 +284,49 @@ export function cellSymbols(table: EngineDocBlock | null | undefined, row: numbe
   if (!paras.some((p) => p.runs?.some((x) => x.sym))) return [];
   const out = paras.flatMap((p, i) => [...(i ? [{ text: "\n", css: "" }] : []), ...shownRuns(p).map((x) => (x.sym ? x : { text: x.text, css: "" }))]);
   return out.map((x) => x.text).join("") === text ? out : [];
+}
+
+/**
+ * The stretches of words in a table cell that holds a symbol, cut at each symbol and at the end of each line: what
+ * `cellSpanOps` writes in place. Null for any other cell, written whole (`tableCellOps`). `text` is the cell as it reads
+ * now; a drawing still behind it says where its symbols were, and the words typed since fall round them as they were
+ * written (`restretch`). In a merged row (`cells` as `cellSymbols` has it) the drawing does not say which cell holds the
+ * symbol: the cell is one stretch.
+ */
+export function cellSpans(table: EngineDocBlock | null | undefined, row: number, col: number, cells: number, text: string): CellSpan[] | null {
+  const r = table?.rows?.[row];
+  const marked = (blocks: readonly EngineDocBlock[]) => blocks.some((p) => p.runs?.some((x) => x.sym));
+  if (!r) return null;
+  if (r.cells.length !== cells) return !text.includes("\n") && r.cells.some((c) => marked(c.blocks)) ? [{ para: 0, start: 0, text }] : null;
+  const paras = r.cells[col]?.blocks ?? [];
+  if (!marked(paras) || paras.some((p) => p.t !== "p")) return null;
+
+  // Each stretch as drawn, and what ends it: a symbol (nothing in the text), a line break, or its paragraph.
+  const drawn: { para: number; text: string; end: "" | "\n" | "\n\n" }[] = [];
+  paras.forEach((p, para) => {
+    let words = "";
+    const cut = (end: "" | "\n" | "\n\n") => {
+      drawn.push({ para, text: words, end });
+      words = "";
+    };
+    for (const x of p.runs ?? []) {
+      if (x.sym) cut("");
+      const lines = textOf({ t: "p", runs: [x] }).split("\n");
+      lines.forEach((line, i) => {
+        words += line;
+        if (i < lines.length - 1) cut("\n");
+      });
+    }
+    cut(para < paras.length - 1 ? "\n\n" : "");
+  });
+  const now = restretch(drawn.map((s) => s.text), boxLine(text));
+  if (drawn.map((s, i) => now[i] + s.end.slice(0, 1)).join("") !== text) return null;
+  let start = 0;
+  return drawn.map((s, i) => {
+    const span = { para: s.para, start, text: now[i]! };
+    start = s.end === "\n\n" ? 0 : start + [...span.text].length + s.end.length;
+    return span;
+  });
 }
 
 export interface SelectionFormat {

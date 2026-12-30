@@ -53,6 +53,7 @@ import {
   bodyFontCss,
   bodySizePt,
   cellBidi,
+  cellSpans,
   cellSymbols,
   columnsRtl,
   countWord,
@@ -104,6 +105,7 @@ import {
   tableFontCss,
   cellAfterTableTool,
   tableCellDrawn,
+  tableCells,
   tableOverflow,
   tableOverflowWords,
   tablePickStep,
@@ -183,6 +185,7 @@ import {
   removeLinkOps,
   safeLinkUrl,
   setLinkOps,
+  cellSpanOps,
   indentOps,
   insertParagraphOps,
   insertTableOps,
@@ -1214,6 +1217,15 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return !!cellNow && cellNow.block === index && cellNow.row === row && cellNow.col === col;
   }
 
+  /**
+   * What writes `after` over a cell that reads `before`: its whole text, or in place where it holds a symbol, which the
+   * engine never writes over. Nothing where the cell already says it (its box holds no line breaks: `cellSpanOps`).
+   */
+  const writeCell = (at: { block: number; row: number; col: number }, before: string, after: string) => {
+    if (before === after) return [];
+    const spans = cellSpans(untrack(shownOf).get(at.block), at.row, at.col, tableCells(liveTable(at.block))[at.row]?.length ?? 0, before);
+    return spans ? cellSpanOps(at.block, at.row, at.col, spans, after) : tableCellOps(at.block, at.row, at.col, before, after);
+  };
   function commitCell(): void {
     const e = cellNow;
     if (!e) return;
@@ -1230,7 +1242,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
         props.api.refused?.(entered);
         return;
       }
-      const ops = tableCellOps(e.block, e.row, e.col, before, after);
+      const ops = writeCell(e, before, after);
       if (ops.length) return props.api.stage("Edit cell", ops, entered);
     });
     syncDraft();
@@ -1271,7 +1283,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       const words = cellDraftNow;
       const opsNow = () => {
         const before = editableCellText(liveTable(e.block), e.row, e.col);
-        return before === null ? [] : tableCellOps(e.block, e.row, e.col, before, words);
+        return before === null ? [] : writeCell(e, before, words);
       };
       if (!opsNow().length) return null;
       const entered = props.api.asked?.();
@@ -1292,7 +1304,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const para = !!e && draftNow !== (blockAt(e.block)?.text ?? draftNow);
     const before = c ? editableCellText(liveTable(c.block), c.row, c.col) : null;
     // A box already closed whose commit is still being staged is a draft too, until it lands (`#48240` m-a).
-    props.api.draft?.(commits.active() || para || (!!c && before !== null && before !== cellDraftNow) || altUnsaved() !== null);
+    props.api.draft?.(commits.active() || para || (!!c && before !== null && writeCell(c, before, cellDraftNow).length > 0) || altUnsaved() !== null);
   }
 
   /** A table as the session holds it now. */
@@ -1504,7 +1516,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     }
     const c = cellNow;
     const held = c ? editableCellText(liveTable(c.block), c.row, c.col) : null;
-    if (c && (held === null || held === cellDraftNow)) {
+    if (c && (held === null || !writeCell(c, held, cellDraftNow).length)) {
       cellStage.cancel();
       editCell(null);
     }
