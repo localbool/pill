@@ -146,6 +146,27 @@ propTest(
 );
 
 propTest(
+  "a line's last point never reads a day before the one ahead of it, on either side of UTC",
+  property(gen.constantFrom("Pacific/Pago_Pago", "Pacific/Honolulu", "America/New_York", "America/St_Johns", "Europe/London", "Asia/Dubai", "Asia/Kolkata", "Pacific/Kiritimati"), gen.int({ min: 0, max: 700 }), gen.array(gen.int({ min: 1, max: 60 }), { minLength: 1, maxLength: 12 }), gen.int({ min: 0, max: 3 * 1440 }), gen.constantFrom(true, false), (zone, from, steps, after, end) => {
+    const was = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      const plain = steps.reduce((all, s) => [...all, all.at(-1) + s * 86_400_000], [Date.UTC(2025, 0, 1 + from)]);
+      const ats = [...plain, plain.at(-1) + after * 60_000];
+      const [ahead, last] = ats.slice(-2).map((at) => {
+        const said = W.whenAt(at, ats[0], ats.at(-1), end, W.datedBy(ats)).split(",")[0];
+        return Date.parse(`${/ \d{4}$/.test(said) ? `1 ${said}` : `${said} 2025`} UTC`);
+      });
+      // With no year said, January after December is the next one's.
+      assert.ok(last >= ahead || ahead - last > 180 * 86_400_000, `${new Date(ats.at(-2)).toISOString()} then ${new Date(ats.at(-1)).toISOString()}`);
+    } finally {
+      if (was === undefined) delete process.env.TZ;
+      else process.env.TZ = was;
+    }
+  }),
+);
+
+propTest(
   "points all at midnight UTC say their UTC date, whatever zone this runs in, how long their line is and where they stand",
   property(gen.int({ min: 0, max: 20_000 }), gen.array(gen.int({ min: 1, max: 400 }), { minLength: 1, maxLength: 8 }), gen.constantFrom(1, 1000), gen.constantFrom(true, false), (from, steps, unit, end) => {
     const ats = steps.reduce((all, s) => [...all, all.at(-1) + s], [9000 + from]).map((d) => (d * 86_400_000) / unit);
