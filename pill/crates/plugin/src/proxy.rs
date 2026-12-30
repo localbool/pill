@@ -51,9 +51,23 @@ pub enum Why {
     /// One does, but not this port of it.
     Port(u16),
     /// It is approved, but its name led to this machine or a private network
-    /// as it was looked up. Alone of these it may pass by itself: a sign-in
-    /// page, a DNS filter or a VPN answers so for a while.
+    /// as it was looked up: a sign-in page, a DNS filter or a VPN answers so
+    /// for a while.
     Address,
+    /// The TLS of a tunnel opened for another host named it. It may well be
+    /// approved: what was refused is that connection, not the host.
+    TlsName,
+}
+
+impl Why {
+    /// Whether it may be over while the plugin still runs. What its
+    /// permissions refuse, they refuse as long as it does.
+    pub(crate) fn may_pass(self) -> bool {
+        match self {
+            Why::Host | Why::Port(_) => false,
+            Why::Address | Why::TlsName => true,
+        }
+    }
 }
 
 /// A host the plugin tried and was refused, for one reason.
@@ -72,7 +86,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.why {
             Why::Port(port) => write!(f, "{}:{port}", self.host),
-            Why::Host | Why::Address => f.write_str(&self.host),
+            Why::Host | Why::Address | Why::TlsName => f.write_str(&self.host),
         }
     }
 }
@@ -246,7 +260,7 @@ async fn serve(mut client: TcpStream, rules: &Rules) -> Option<()> {
                     Err(named) => {
                         // Told by its end: TLS was already to begin.
                         if let Some(named) = named {
-                            rules.refused.keep(&named, Why::Host);
+                            rules.refused.keep(&named, Why::TlsName);
                         }
                         return Some(());
                     }
@@ -591,7 +605,7 @@ mod tests {
             }
         }
         assert!(seen.lock().unwrap().iter().all(Vec::is_empty), "not one byte went on");
-        assert_eq!(proxy.refused().iter().map(|one| (one.to_string(), one.why)).collect::<Vec<_>>(), [("evil.example.net".to_owned(), Why::Host)], "the host it named is told");
+        assert_eq!(proxy.refused().iter().map(|one| (one.to_string(), one.why)).collect::<Vec<_>>(), [("evil.example.net".to_owned(), Why::TlsName)], "the host it named is told");
         let hello = client_hello::for_tests(Some("api.example.com"), &[], whole);
         let (mut stream, _) = ask(&proxy, connect).await;
         stream.write_all(&hello).await.unwrap();
@@ -606,6 +620,30 @@ mod tests {
         stream.write_all(b"hello").await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut two)).await.unwrap().unwrap();
         assert_eq!(&two, b"ok");
+    }
+
+    /// Two approved hosts, one's tunnel used for the other: refused, and kept
+    /// as that, never as a host no entry names.
+    #[tokio::test]
+    async fn an_approved_host_named_in_anothers_tunnel_is_not_kept_as_unapproved() {
+        let (far, seen) = far_end().await;
+        let proxy = proxy(&["api.example.com", "files.example.com"], &[("api.example.com", &[PUBLIC]), ("files.example.com", &[PUBLIC])], far);
+        let hello = client_hello::for_tests(Some("files.example.com"), &[], 1 << 14);
+        let (mut stream, said) = ask(&proxy, b"CONNECT api.example.com:443 HTTP/1.1\r\n\r\n").await;
+        assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+        stream.write_all(&hello).await.unwrap();
+        let mut byte = [0u8; 1];
+        let ended = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await.expect("it ends at once");
+        assert!(matches!(ended, Ok(0) | Err(_)), "{ended:?}");
+        assert!(seen.lock().unwrap().iter().all(Vec::is_empty), "not one byte went on");
+        assert_eq!(proxy.refused(), [Refusal { host: "files.example.com".into(), why: Why::TlsName, last: 1 }]);
+        // By a tunnel of its own it is reached, and nothing more is refused.
+        let (mut stream, said) = ask(&proxy, b"CONNECT files.example.com:443 HTTP/1.1\r\n\r\n").await;
+        assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+        stream.write_all(&hello).await.unwrap();
+        let mut two = [0u8; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut two)).await.unwrap().unwrap();
+        assert_eq!((&two, proxy.refusals()), (b"ok", 1));
     }
 
     #[tokio::test]
