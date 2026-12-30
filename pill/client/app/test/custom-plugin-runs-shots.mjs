@@ -467,6 +467,8 @@ async function declared(app, scope, name, tag, { others, help = "", take = true 
 
 /** What Approve's confirm says of other machines, unfolded: the value, and the reason under it where its machine is one. */
 const approveOthers = `(() => { const d = [...document.querySelectorAll('.um-int-approve-cf > .u-facts dt')].find((d) => d.textContent === 'Other machines'); return d ? [...d.parentElement.querySelectorAll('dd')].map((e) => [...e.querySelectorAll('.um-int-runs-l')].map((l) => l.textContent).join(' / ') || e.textContent).join(' | ') : ''; })()`;
+/** Once what is coming in has come: a confirm grows into its place, and what is in it moves until it has. */
+const atRest = (app) => app.run(`Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => true)`);
 const cancel = async (app) => {
   await press(app, ".u-sheet", "Cancel");
   await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
@@ -788,7 +790,7 @@ async function uses(app, tag, mode, conn) {
     };
     await app.until(`(document.querySelector('.u-sheet ${APPROVE}')?.textContent ?? '').includes(${J(want[1])})`, 12_000).catch(() => {});
     // Measured at rest: the confirm comes in from 0.985 of its size, and a line in it is under 44px until it has.
-    await app.run(`Promise.all(document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => true)`);
+    await atRest(app);
     await folded(app, APPROVE, name, tag);
     await agreedTo(app, `document.querySelector('${APPROVE}')`, name, tag);
     await lines("Other machines");
@@ -816,7 +818,7 @@ async function uses(app, tag, mode, conn) {
 async function installs(app, tag) {
   for (const [id, slug, want] of [[PYDESK, "pinned", "Python package pydesk-cli==2.3.0, with uv on Python 3.13"], [PYDESK_PLAIN, "unpinned", "Python package pydesk-cli==2.3.0, with uv"]]) {
     const says = async (scope, name) => {
-      const said = await app.run(`(() => { const d = [...document.querySelectorAll('${scope} .um-int-tech dt')].find((d) => d.textContent === 'Installs'); d?.scrollIntoView({ block: 'center' }); return d?.nextElementSibling?.querySelector('.um-int-runs-l > *')?.textContent ?? d?.nextElementSibling?.textContent ?? null; })()`);
+      const said = await app.run(`(() => { const d = [...document.querySelectorAll('${scope} .um-int-tech dt')].find((d) => d.textContent === 'Installs'); d?.scrollIntoView({ block: 'center' }); return d?.nextElementSibling?.querySelector('.um-int-runs-l')?.textContent ?? d?.nextElementSibling?.textContent ?? null; })()`);
       if (said !== want) failed.push(`${name}-${tag}: Installs says ${said}`);
       await shot(app, name, null, tag);
     };
@@ -829,6 +831,7 @@ async function installs(app, tag) {
     await app.run(`window.scrollTo(0, 0)`);
     if (await press(app, PAGE, "Approve")) {
       await app.until(`!!document.querySelector('.u-sheet ${APPROVE}')`, 12_000).catch(() => {});
+      await atRest(app);
       await unfold(app, APPROVE, `p-${slug}-approve`, tag);
       await says(APPROVE, `p-${slug}-approve-installs`);
     } else missed.push(`p-${slug}-approve-${tag}: no Approve`);
