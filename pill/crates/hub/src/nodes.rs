@@ -3818,6 +3818,7 @@ impl Inner {
                 // never told twice.
                 if let Some(grants) = self.grants.get() {
                     grants.node_welcomed(&node, &hello.version);
+                    grants.note_google(&node, crate::grants::GoogleGrant::of(machine == Some(true), &features_now));
                 }
                 // What it is to install by this is read, and sent, below.
                 self.settings.carried(&node, hello.carries.clone());
@@ -4363,6 +4364,7 @@ impl Inner {
                 // more. Forgotten before it is said up, as a node's is.
                 if let Some(grants) = self.grants.get() {
                     grants.node_welcomed(&link, &hello.version);
+                    grants.note_google(&link, crate::grants::GoogleGrant::of(false, &link_features));
                 }
                 // A sandbox's terminals as a machine's: its viewers hear it
                 // is back.

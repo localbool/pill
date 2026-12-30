@@ -2001,12 +2001,12 @@ struct ProxiedLease {
 }
 
 /// `grant` as a lease Antigravity's Cloud Code proxy serves, where it is
-/// one: a leased account's ([`is_leased_account`]), the node's proxy
+/// one: a leased account's or the hub's own sign-in, the node's proxy
 /// running, its `acp_token.json` written whole with an access token and no
-/// refresh token. None for any other (a sign-in the hub keeps, with its
-/// refresh token, is renewed by Antigravity itself).
+/// refresh token. None for any other (one with its refresh token is renewed
+/// by Antigravity itself).
 fn proxied_lease(paths: &Paths, harness: &str, grant: &HarnessGrant) -> Option<ProxiedLease> {
-    if !is_leased_account(&grant.account) || !antigravity_ccpa_proxy::is_active(paths) {
+    if !antigravity_ccpa_proxy::is_active(paths) {
         return None;
     }
     let wanted = paths.harness_home(harness).ok()?.join(ANTIGRAVITY_SIGN_IN);
@@ -2350,7 +2350,7 @@ pub fn rehydrate_antigravity_proxy(paths: &Paths) {
     };
     for harness in held.into_iter().filter(|harness| is_antigravity(harness)) {
         let Ok(Some(mut held)) = read_held(paths, &harness) else { continue };
-        if !is_leased_account(&held.account) || is_put_back_pending(paths, &harness, &held) {
+        if is_put_back_pending(paths, &harness, &held) {
             continue;
         }
         let Ok(home) = paths.harness_home(&harness) else { continue };
@@ -2844,7 +2844,6 @@ fn held_sign_in(paths: &Paths, name: &str, file: &SignInFile) -> SignedIn {
     // Antigravity's lease as its proxy serves it: written with the proxy's
     // expiry, the proxy running.
     let proxied = file.path == ANTIGRAVITY_SIGN_IN
-        && is_leased_account(&held.account)
         && token.get("expiry").and_then(Value::as_str) == Some(antigravity_ccpa_proxy::SENTINEL_EXPIRY)
         && antigravity_ccpa_proxy::is_active(paths);
     SignedIn::Leased { account: held.account, token: digest_of(&access), proxied }
@@ -3133,9 +3132,18 @@ fn note_doubt(chat: &str, doubted: bool) {
 /// one the hub granted and only the hub renews, a lease among them: its
 /// note says so, cannot be read, or was only part written
 /// ([`holds_non_renewable_grant`]), or one taken back may be left there
-/// ([`copies_left`]). Read under [`WRITING`].
+/// ([`copies_left`]). Not the person's own ([`holds_own_proxied`]). Read
+/// under [`WRITING`].
 fn may_hold_the_hubs(paths: &Paths, harness: &str) -> bool {
-    holds_non_renewable_grant(paths, harness) || copies_left(paths, harness)
+    (holds_non_renewable_grant(paths, harness) && !holds_own_proxied(paths, harness)) || copies_left(paths, harness)
+}
+
+/// Whether Antigravity's sign-in here is the person's own with no refresh
+/// token: its note, its file and its proxy all name the same one.
+fn holds_own_proxied(paths: &Paths, harness: &str) -> bool {
+    let Some(file) = sign_in_file(harness) else { return false };
+    let SignedIn::Leased { account, token, proxied: true } = held_sign_in(paths, harness, &file) else { return false };
+    !is_leased_account(&account) && antigravity_ccpa_proxy::lease_of(paths).is_some_and(|(of, digest, ..)| of == account && digest == token)
 }
 
 /// The key of the hub's grant each thread's next turn runs on, by the
@@ -3353,7 +3361,7 @@ fn proxied_token(paths: &Paths, chat: &str, harness: &str) -> Option<String> {
     }
     // Read out: the proxy's lease is never locked under STARTED_ON.
     match STARTED_ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(chat) {
-        Some(SignedIn::Leased { account, token, .. }) if is_leased_account(account) => Some(token.clone()),
+        Some(SignedIn::Leased { token, .. }) => Some(token.clone()),
         _ => None,
     }
 }
