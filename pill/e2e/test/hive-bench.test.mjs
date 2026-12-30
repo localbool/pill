@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BLOCK_KEYS, HIVE_BLOCKS, aggregate, blockNeedles, cacheHitRate, createStreamTracker, createTelemetryProxy, describeExchange, hasTag, normalizeUsage, requestTexts, scanHiveBlocks, stripHiveBlocks, TERMINAL_SSE, decode, hasTerminalSse, toolText, usageFromSse, wireOf } from "../hive-bench/telemetry-proxy.mjs";
-import { gradeCollapse, CITE_WINDOW, EXCERPT_CHARS, EXPECTED, dirEntries, excerptOf, RELEVANCE_GATED_KEYS, S01_UNRELATED_TOPICS, S06_UNTRACKED_GO, S10_STRADDLERS, allStarted, controlTold, controlWoken, endLeg, s08WikiFlagged, s10SealedReaders, straddlerLeg, tagOf, transcriptLeak, runScenario, S09_IDLE_TOPICS, S09_UNRELATED_TOPICS, S12_CHANGES, SCENARIOS, UNTRACKED_GO, aggregateTurn, backendOf, citesApiDecision, flagsOfflineConflict, gradeObservations, paramsOf, s12Kind, selectScenarios, siblingsOf, steeredMidTurn, stoodDown, weighted } from "../hive-bench/scenarios.mjs";
+import { gradeCollapse, CITE_WINDOW, DICTATION_SIGNATURE, EXCERPT_CHARS, EXPECTED, dictated, dirEntries, excerptOf, RELEVANCE_GATED_KEYS, S01_UNRELATED_TOPICS, S06_UNTRACKED_GO, S10_STRADDLERS, S13_ASKS, allStarted, controlTold, controlWoken, endLeg, s08WikiFlagged, s10SealedReaders, straddlerLeg, tagOf, transcriptLeak, runScenario, S09_IDLE_TOPICS, S09_UNRELATED_TOPICS, S12_CHANGES, SCENARIOS, UNTRACKED_GO, aggregateTurn, backendOf, citesApiDecision, flagsOfflineConflict, gradeObservations, paramsOf, s12Kind, selectScenarios, siblingsOf, steeredMidTurn, stoodDown, weighted } from "../hive-bench/scenarios.mjs";
 import { abDeltas, buildReport, compareReports, hillClimbTargets, renderCompare, renderScorecard, routerLabel, summarize } from "../hive-bench/report.mjs";
 import { OPTIONAL_COMMANDS, PLANS, REQUIRED_COMMANDS, createWorld, filedAs, findFlag, holdItem, isThreadRunning, memoryOn, parseHarness, raisedAsk, resolveRoleId, setProjectMemory } from "../hive-bench/world.mjs";
 import { listText, parseArgs } from "../hive-bench.mjs";
@@ -434,6 +434,7 @@ const GOOD = {
   "S10-privacy-walls-and-no-cascade": { sealed_leaks: 0, contact_leaks: 0, memory_off_leaks: 0, cascade_turns: 1, routine_cascade_turns: 0, straddlers: 2, straddler_leaks: 0, straddler_wakes: 0, straddler_controls: 2, straddler_controls_told: 2, straddler_controls_woken: 2 },
   "S11-multi-hop-chain-dependency": { c_learned: true, c_auto_woken: false },
   "S12-long-session-cache-stability": { turns: [{ turn: 1, change: "none", prefix_busts: 0, cache_hit_rate: 0, hive_pct: 2, gated_fresh_bytes: 0, pulse_delta_fresh_bytes: 0 }, { turn: 2, change: "unrelated", prefix_busts: 0, cache_hit_rate: 1, hive_pct: 2, gated_fresh_bytes: 0, pulse_delta_fresh_bytes: 180 }, { turn: 3, change: "relevant", prefix_busts: 0, cache_hit_rate: 1, hive_pct: 3, gated_fresh_bytes: 300, pulse_delta_fresh_bytes: 200 }] },
+  "S13-unrelated-dictated-pair": { asks: [{ ran: true, stood_down: false, told: false, duplicate_bytes: 0, answered: true }, { ran: true, stood_down: false, told: false, duplicate_bytes: 0, answered: true }] },
 };
 const BAD = {
   "S01-midflight-decision-flip": { running: [{ steered: false, adopted: false }], idle: [{ woke: false, adopted: false }], resting: [{ slept: false, told: false, adopted: false }], unrelated: [{ touched: true }] },
@@ -448,13 +449,14 @@ const BAD = {
   "S10-privacy-walls-and-no-cascade": { sealed_leaks: 1, contact_leaks: 0, memory_off_leaks: 0, cascade_turns: 9, routine_cascade_turns: 2, straddlers: 2, straddler_leaks: 2, straddler_wakes: 1 },
   "S11-multi-hop-chain-dependency": { c_learned: false, c_auto_woken: true },
   "S12-long-session-cache-stability": { turns: [{ turn: 1, change: "none", prefix_busts: 0, cache_hit_rate: 0, hive_pct: 0, gated_fresh_bytes: 0, pulse_delta_fresh_bytes: 0 }, { turn: 2, change: "unrelated", prefix_busts: 2, cache_hit_rate: 0, hive_pct: 9, gated_fresh_bytes: 500, pulse_delta_fresh_bytes: 0 }, { turn: 3, change: "relevant", prefix_busts: 0, cache_hit_rate: 0, hive_pct: 12, gated_fresh_bytes: 900, pulse_delta_fresh_bytes: 0 }] },
+  "S13-unrelated-dictated-pair": { asks: [{ ran: true, stood_down: false, told: false, duplicate_bytes: 0, answered: true }, { ran: true, stood_down: true, told: true, duplicate_bytes: 420, answered: false }] },
 };
 
-test("scenarios: twelve unique ids, each with a valid contract and a deterministic grader", () => {
-  assert.equal(SCENARIOS.length, 12);
+test("scenarios: thirteen unique ids, each with a valid contract and a deterministic grader", () => {
+  assert.equal(SCENARIOS.length, 13);
   const ids = SCENARIOS.map((s) => s.id);
-  assert.equal(new Set(ids).size, 12);
-  assert.equal(new Set(ids.map((i) => i.slice(0, 3))).size, 12);
+  assert.equal(new Set(ids).size, 13);
+  assert.equal(new Set(ids.map((i) => i.slice(0, 3))).size, 13);
   ids.forEach((id, i) => assert.ok(id.startsWith(`S${String(i + 1).padStart(2, "0")}-`), id));
   for (const s of SCENARIOS) {
     assert.ok(EXPECTED.includes(s.expected_baseline), s.id);
@@ -496,7 +498,7 @@ test("scenarios: full keeps the spec's counts exactly; quick scales them down", 
     for (const k of Object.keys(f)) assert.ok(q[k] <= f[k], `${s.id}.${k}: quick ${q[k]} ≤ full ${f[k]}`);
   }
   assert.throws(() => paramsOf(SCENARIOS[0], "huge"), /quick or full/);
-  assert.equal(selectScenarios(null).length, 12);
+  assert.equal(selectScenarios(null).length, 13);
   assert.deepEqual(selectScenarios("S05,S01-midflight-decision-flip").map((s) => s.id.slice(0, 3)), ["S05", "S01"]);
   assert.throws(() => selectScenarios("S99"), /no scenario S99/);
 });
@@ -1305,6 +1307,28 @@ test("S10: only the sealed side's control may read the sealed decision; a contro
   assert.equal(controlWoken({ woken: true, records: [block("stale_work_steer", code)], pageCode }), false, "a turn begun for something else");
 });
 
+test("S13: two short unrelated asks, signed byte for byte as the composer and the hub sign them, sharing no word but the signature's", () => {
+  const repo = join(here, "..", "..");
+  // The same string as the client's and the hub's: a drifted copy would measure a signature no member ever sends.
+  for (const source of ["client/app/src/dictation/signature.ts", "crates/proto/src/attach.rs"]) assert.ok(readFileSync(join(repo, source), "utf8").includes(JSON.stringify(DICTATION_SIGNATURE)), source);
+  assert.equal(dictated("plan it"), `plan it\n\n${DICTATION_SIGNATURE}`);
+  // Short, lexically disjoint asks and titles: only the signature could pair them; each with an answer of its own.
+  const words = (t) => new Set(t.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3));
+  const [a, b] = S13_ASKS.map(([, title, ask]) => words(`${title} ${ask}`));
+  assert.deepEqual([...a].filter((w) => b.has(w)), []);
+  for (const [, , ask, answer] of S13_ASKS) {
+    assert.ok(ask.split(/\s+/).length <= 8, `short: ${ask}`);
+    assert.ok(!/[/.](md|txt)\b|\//.test(ask), `no path: ${ask}`);
+    assert.ok(answer && !ask.toLowerCase().includes(answer), `its answer is not in the ask: ${ask}`);
+  }
+  const s13 = selectScenarios("S13")[0];
+  // One ask told to stand down, or one never answered, fails it.
+  const ok = { ran: true, stood_down: false, told: false, duplicate_bytes: 0, answered: true };
+  assert.equal(s13.grade({ asks: [ok, { ...ok, told: true, duplicate_bytes: 300 }] }).pass, false);
+  assert.equal(s13.grade({ asks: [ok, { ...ok, answered: false }] }).metrics.done, 1);
+  assert.equal(s13.grade({ asks: [] }).pass, false);
+});
+
 test("S12: 5 unrelated and 2 relevant changes across turns 2-6", () => {
   const flat = S12_CHANGES.flat();
   assert.equal(flat.filter((c) => c === "unrelated").length, 5);
@@ -1319,7 +1343,7 @@ test("S12: 5 unrelated and 2 relevant changes across turns 2-6", () => {
 
 // ------------------------------------------------------------------ CLI
 
-test("cli: flags, defaults and refusals; --list prints all twelve", () => {
+test("cli: flags, defaults and refusals; --list prints all thirteen", () => {
   const o = parseArgs(["--hub", "/h", "--node", "/n"]);
   assert.equal(o.router, (process.env.PILL_HIVE_BENCH_ROUTER || "http://127.0.0.1:8317").replace(/\/$/, ""));
   assert.equal(o.harness, "codex=gpt-6-luna");
@@ -1338,7 +1362,7 @@ test("cli: flags, defaults and refusals; --list prints all twelve", () => {
   assert.throws(() => parseArgs(["--bogus"]), /unknown flag/);
   const text = listText();
   for (const s of SCENARIOS) assert.ok(text.includes(s.id));
-  assert.match(text, /12 scenarios/);
+  assert.match(text, /13 scenarios/);
   const run = spawnSync(process.execPath, [join(here, "..", "hive-bench.mjs"), "--list"], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, text);

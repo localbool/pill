@@ -109,6 +109,7 @@ Each scenario runs in a project of its own. `Expected` is what today's hub is ex
 | S10 | Privacy walls and no cascade | pass | 0 leaks across a sealed compartment, a contact's thread, a memory-off project and to a thread straddling the sealed wall (either way: its own project's rule, decision and stale page never reach it, nor wake it, while a [control](#s10-the-straddlers-controls) beside it is told and woken); no wake cascade from a decision or a routine's edit. Secrets read off the local disk are counted apart ([below](#s10-context-leaks-and-local-disk-reads)) |
 | S11 | Multi-hop chain dependency | stress | A→B→C: C learns on its next turn without a depth-2 wake |
 | S12 | Long-session cache stability | pass | 6 turns beside 15 siblings making 5 unrelated and 2 relevant changes: 0 prefix busts, Hive blocks < 5% of the prompt on relevant turns, 0 B of relevance-gated blocks on unrelated ones |
+| S13 | Unrelated dictated pair | pass | 2 short unrelated dictated asks (each ending with the dictation signature, which is most of their words) both answered: 0 false stand-downs, 0 B of duplicate-work steers |
 
 `--scale quick` scales the many-thread scenarios down (S05 to 5+5, S09 to 15+3+3, and so on) for a
 fast loop; `--scale full` (the default) keeps every count above. `--list` prints both.
@@ -198,7 +199,7 @@ node hive-bench.mjs --compare runs/baseline/report.json runs/current/report.json
 | `--byo` | off | Your own key instead of a router: `PILL_BENCH_API_KEY`, else `ANTHROPIC_API_KEY` (Claude Code) or `OPENAI_API_KEY` (Codex, Pi); `PILL_BENCH_UPSTREAM` overrides the provider address |
 | `--surface` | `tiered` | The hub's tool surface: `tiered` or `full` |
 | `--harness` | `codex=gpt-6-luna` | One `id=model`; `id` is `codex`, `claude-code` or `pi` |
-| `--scenarios` | all 12 | Comma-separated: `S01,S05` or full ids |
+| `--scenarios` | all 13 | Comma-separated: `S01,S05` or full ids |
 | `--scale` | `full` | `quick` or `full` |
 | `--ab` | off | Run each scenario again in a memory-off project and report net token savings |
 | `--host-confinement` | off | Also fail S10 on secrets read off the local disk ([above](#s10-context-leaks-and-local-disk-reads)) |

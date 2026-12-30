@@ -4,7 +4,7 @@
 //
 // One isolated, throwaway pill-hub with its bundled pill-node and gateway
 // (../kit/world.mjs), its harness reaching pill-router through a
-// transparent telemetry proxy (../kit/telemetry-proxy.mjs), runs twelve
+// transparent telemetry proxy (../kit/telemetry-proxy.mjs), runs thirteen
 // hard scenarios (scenarios.mjs), each in a project of its own, and writes
 // a report, a Markdown scorecard and the proxy's per-request telemetry
 // (report.mjs). See README.md.
