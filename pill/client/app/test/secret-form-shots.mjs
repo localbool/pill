@@ -3,14 +3,15 @@
 // served with its own `_headers`, opened at a link as `https://secrets.pill.link/<hub>#k=&t=` is, and answered through
 // the real end-to-end handshake (sync/src/pill_link/tunnel.ts, version 2) by a hub made up in the page, behind the one
 // socket the form dials. Filled and sent by its own fields and button. Desktop (1440x900, mouse), Tablet (834x1194,
-// finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `narrow` (360x740, finger) when asked for. Each
+// finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `low` (1440x800, mouse) and `narrow` (360x740,
+// finger) when asked for, but for the shots where an answer must stand still as it fails, which are drawn at them always. Each
 // frame is measured: no sideways scroll, no control under 44px on a finger, nothing said by the page, whom it goes to the
 // largest words on it (the assistant its hub names, with its picture where it has one and no mark where it has none; the
 // hub, where it names none), the hub's id always shown, no corner open under its band, the Vault's forms where the page
 // connected and their fields as tall as their answers, no focus ring and a tone on each button the keyboard reaches; the findings go to `audit.json`, any is a failure (exit 1).
 //
 //   npx vite build -c vite.secrets.config.ts && CHROME=/path/to/chrome node test/secret-form-shots.mjs --out /tmp/shots
-//     [--frames desk,tablet,phone,narrow] [--modes ink,paper] [--only card,card-filled,card-done]
+//     [--frames desk,low,tablet,phone,narrow] [--modes ink,paper] [--only card,card-filled,card-done]
 //     [--each-focus]: every control drawn with the keyboard on it, not the primary alone
 
 import { spawn } from "node:child_process";
@@ -37,10 +38,13 @@ mkdirSync(OUT, { recursive: true });
 
 const FRAMES = [
   { name: "desktop", key: "desk", width: 1440, height: 900, finger: false },
+  { name: "low", key: "low", width: 1440, height: 800, finger: false, asked: true },
   { name: "tablet", key: "tablet", width: 834, height: 1194, finger: true },
   { name: "phone", key: "phone", width: 390, height: 844, finger: true },
-  { name: "narrow", key: "narrow", width: 360, height: 740, finger: true },
-].filter((f) => list("frames", "desk,tablet,phone").includes(f.key));
+  { name: "narrow", key: "narrow", width: 360, height: 740, finger: true, asked: true },
+].filter((f) => list("frames", "desk,low,tablet,phone,narrow").includes(f.key));
+/** Whether a shot is drawn at a frame: at one drawn only when asked for, those that must stand still there. */
+const drawnAt = (f, shot) => !f.asked || shot.still || argv.includes("--frames");
 const MODES = list("modes", "ink,paper");
 
 /** A picture as a member might upload one: a planet over a warm sky, 256px square, as a PNG. */
@@ -95,7 +99,7 @@ const ANSWERED = { see: '.vpf-why:not([hidden]), [data-state="fault"]' };
 // Pressed with a pointer, as a person does: the button has the focus after, unless the form moves it.
 const DENY = { click: ".vf-send .quiet" };
 const UNREAD = "the hub could not read this request: try again";
-// An answer to a card's share: its line is under the answers, or under its password's field.
+// An answer to a card's share: its line is under its password's field, over the answers.
 const PRESS = (choice) => ({ click: `[data-choice="${choice}"]` });
 const TOLD = { see: '.vf-err:not([hidden]), .vpf-why:not([hidden]), [data-state="fault"]' };
 const CARD_PASSWORD = { type: "not a real one", in: "#cs-password" };
@@ -162,18 +166,26 @@ const SHOTS = [
   { name: "share-short", spec: SHARE, steps: [{ type: "abc", in: "#cs-password" }, SENT, { see: ".vpf-why:not([hidden])" }] },
   { name: "share-done", spec: SHARE, steps: [SENT, { state: "done" }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", meta: { choice: "allow_once", password_set: false } } },
   { name: "share-declined", spec: SHARE, steps: [{ press: '[data-choice="decline"]' }, { state: "done" }], kept: DECLINED },
-  // Its answer not read, a hub sends no form back: the form stays, with what the answer pressed is called and the focus on
+  // Its answer not read, a hub mostly sends no form back: the form stays, with what the answer pressed is called and the focus on
   // it. Each no is said as itself, and nothing is said of the card's link.
   { name: "share-allow-untold", spec: SHARE, steps: [PRESS("allow_once"), TOLD], why: "\u201cAllow once\u201d not sent. Try again", focus: PRESS("allow_once").click, replies: [{ ok: false, error: UNREAD }] },
-  // With *Always* too the form fills the desktop's window, and any line under it takes the room over the card: a finger's.
-  { name: "share-always-untold", finger: true, spec: ALWAYS, steps: [PRESS("always"), TOLD], why: "\u201cAlways in Assistant\u201d not sent. Try again", focus: PRESS("always").click, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-always-untold", spec: ALWAYS, steps: [PRESS("always"), TOLD], why: "\u201cAlways in Assistant\u201d not sent. Try again", focus: PRESS("always").click, replies: [{ ok: false, error: UNREAD }] },
   { name: "share-in-app-untold", spec: SHARE, steps: [PRESS("in_app_only"), TOLD], why: "\u201cKeep in-app\u201d not sent. Try again", focus: PRESS("in_app_only").click, replies: [{ ok: false, error: UNREAD }] },
   { name: "share-decline-untold", spec: SHARE, steps: [PRESS("decline"), TOLD], why: "\u201cDecline\u201d not sent. Try again", focus: PRESS("decline").click, replies: [{ ok: false, error: UNREAD }] },
   { name: "share-decline-untold-then-declined", title: "Declined", spec: SHARE, steps: [PRESS("decline"), TOLD, PRESS("decline"), { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: DECLINED },
   // A password went with it, and left its field: said there, to be typed again; and no yes goes without one unasked.
-  { name: "share-password-untold", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD], why: "\u201cAllow once\u201d not sent. Try again", focus: CARD_PASSWORD.in, replies: [{ ok: false, error: UNREAD }] },
+  { name: "share-password-untold", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD], why: "Not sent. Enter it again.", focus: CARD_PASSWORD.in, replies: [{ ok: false, error: UNREAD }] },
   { name: "share-password-untold-then-none", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD, PRESS("allow_once")], why: "Type it again, or press again for no password", focus: CARD_PASSWORD.in, replies: [{ ok: false, error: UNREAD }] },
   { name: "share-password-untold-then-done", title: "Allowed once", spec: SHARE, steps: [CARD_PASSWORD, PRESS("allow_once"), TOLD, CARD_PASSWORD, PRESS("allow_once"), { state: "done" }], replies: [{ ok: false, error: UNREAD }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", meta: { choice: "allow_once", password_set: true } } },
+  // Emptied by a no that was not taken: asked for again too.
+  { name: "share-password-declined-then-allowed", spec: SHARE, steps: [CARD_PASSWORD, PRESS("decline"), TOLD, PRESS("allow_once")], why: "Type it again, or press again for no password", focus: CARD_PASSWORD.in, ops: ["get_spec", "submit"], replies: [{ ok: false, error: UNREAD }] },
+  // Not read, and its terms sent again with it, changed: the form says them as they are now.
+  { name: "share-untold-changed", title: "Change the public link of \u201cLisbon offsite costs\u201d?", spec: SHARE, steps: [PRESS("allow_once"), TOLD], why: "\u201cAllow once\u201d not sent. Try again", focus: PRESS("allow_once").click, replies: [{ ok: false, error: UNREAD, spec: { card: { ...SHARE.card, already_public: true } } }] },
+  // Whichever answer is pressed, and however it fails, it stands where it stood: pressed again there, it is the same one.
+  ...ALWAYS.card.options.flatMap(({ id, label }) => [
+    { name: `share-still-${id}-untold`, still: PRESS(id).click, spec: ALWAYS, steps: [PRESS(id), TOLD], why: `\u201c${label}\u201d not sent. Try again`, focus: PRESS(id).click, replies: [{ ok: false, error: UNREAD }] },
+    { name: `share-still-${id}-lost`, still: PRESS(id).click, spec: ALWAYS, steps: [PRESS(id), TOLD], why: "No answer from your hub. Check Pill, or try again", focus: PRESS(id).click, replies: [{ lost: true }] },
+  ]),
   // A secret sent and not read: its link is not spent, so its form stays, emptied.
   { name: "card-untold", ...CARD, fill: FILL, steps: [SENT, TOLD], why: "Not sent. Enter it again.", replies: [{ ok: false, error: UNREAD }], kept: undefined },
   { name: "expired", refuse: "the link expired" },
@@ -361,7 +373,7 @@ for (const finger of [false, true]) {
   };
   const raw = (method, params = {}, sessionId) => new Promise((resolve, reject) => (waiting.set(++n, { resolve, reject }), ws.send(J({ id: n, method, params, ...(sessionId ? { sessionId } : {}) }))));
   for (const f of frames) for (const mode of MODES) for (const shot of SHOTS) {
-    if (shot.finger && !f.finger) continue;
+    if (!drawnAt(f, shot)) continue;
     // A tab each: a fresh page, as a link opened is.
     const { targetId } = await raw("Target.createTarget", { url: "about:blank" });
     const { sessionId } = await raw("Target.attachToTarget", { targetId, flatten: true });
@@ -389,6 +401,7 @@ for (const finger of [false, true]) {
     // Sent, the band stays as it was, wherever the page is scrolled: its edges, its chips and what stands under it.
     const stands = () => run(`[".vf-band", ".vf-band-b", ".vf-band-c", ".vf-card"].flatMap((s) => { const b = document.querySelector(s).getBoundingClientRect(); const y = document.querySelector(".vf-page").scrollTop; return s === ".vf-band" ? [b.top + y, b.bottom + y] : [b.top + y]; }).map(Math.round)`);
     let moved = "";
+    let pressedAt = NaN;
     if (shot.send) {
       const before = await stands();
       await run(`document.querySelector(".vf-send button").click()`);
@@ -405,7 +418,10 @@ for (const finger of [false, true]) {
           await sleep(50);
         }
       } else if (s.click) {
+        // In its own face first: a line that wraps in the fallback's moves what is under it as the face comes.
+        await run(`(document.body.offsetHeight, document.fonts.ready.then(() => true))`);
         const at = await run(`(() => { const el = document.querySelector(${J(s.click)}); el.scrollIntoView({ block: "nearest" }); const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+        if (s.click === shot.still) pressedAt = at.y;
         for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
         await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
       } else if (s.press) await run(`document.querySelector(${J(s.press)}).click()`);
@@ -444,6 +460,10 @@ for (const finger of [false, true]) {
     if (shot.title) {
       const drawn = await run(`document.querySelector("#vf-h")?.textContent.trim()`);
       if (drawn !== shot.title) findings.push(`its title: ${J(drawn)}`);
+    }
+    if (shot.still) {
+      const by = (await run(`(() => { const b = document.querySelector(${J(shot.still)}).getBoundingClientRect(); return b.top + b.height / 2; })()`)) - pressedAt;
+      if (!(Math.abs(by) <= 1)) findings.push(`the answer moved ${by}px as it failed`);
     }
     if (shot.retry && (await run(`document.querySelector(${J(RETRY)})?.textContent.trim()`)) !== "Retry") findings.push("no Retry");
     if (shot.focus && !(await run(`document.activeElement.matches(${J(shot.focus)})`))) findings.push(`the focus is not on ${shot.focus}: ${await run("document.activeElement.id || document.activeElement.outerHTML.slice(0, 80)")}`);

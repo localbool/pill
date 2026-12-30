@@ -30,8 +30,8 @@
   min-width: 0;
   text-wrap: pretty;
 }
-/* What is wrong with the password has its line kept under the field: it comes as the field is left, which is as an answer
-   is pressed, and an answer that moved then would miss the press. */
+/* What is wrong, with the password or with an answer, has its line kept under the field: it comes as an answer is pressed,
+   or is about to be pressed again, and an answer that moved then would miss the press. */
 .cs-form {
   gap: 8px;
 }
@@ -81,13 +81,6 @@
   flex: none;
   color: var(--u-text-2);
   font: var(--u-t-small);
-}
-.cs-form > .vf-err {
-  margin: 8px 0 0;
-  scroll-margin-block: 24px;
-}
-.cs-form > .vf-err > span {
-  text-wrap: pretty;
 }
 .vf-page.phn .cs-kv {
   gap: 8px 16px;
