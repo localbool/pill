@@ -1372,7 +1372,7 @@ fn may_use_exists(ctx: &Ctx, may_use: &MayUse) -> R<()> {
 }
 
 /// A gate a project hands to a role: its name, and its project's, only where
-/// the caller reads that project's name (`setting::caller_sees_project`).
+/// the reader may be told that project's name (`setting::reader_sees_project`).
 struct Handed {
     gate: String,
     by: Option<String>,
@@ -1387,7 +1387,7 @@ fn handed_to(ctx: &Ctx, role: &RoleId) -> R<Vec<Handed>> {
     for project in ctx.list::<Project>("1", &[])? {
         for gate in &project.settings.gates {
             if matches!(&gate.decides, Decides::Role { role: decider } if decider == role) {
-                let by = super::setting::caller_sees_project(ctx, &project.id)?.then(|| project.name.clone());
+                let by = super::setting::reader_sees_project(ctx, &project.id)?.then(|| project.name.clone());
                 handed.push(Handed { gate: gate.name.clone(), by });
             }
         }

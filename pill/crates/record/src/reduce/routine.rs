@@ -7194,17 +7194,18 @@ fn read_through(ctx: &Ctx, connection: &ConnectionId) -> R<Vec<Routine>> {
         .collect())
 }
 
-/// The routines that read through a connection, as the actor may be told
-/// them: the member is told each by name; a thread only those whose work it
+/// The routines that read through a connection, as whoever reads the refusal
+/// ([`reading_thread`]) may be told them: the member is told each by name; a
+/// thread, the assistant's answering for him too, only those whose work it
 /// sees, and the rest as a count, so a connection shared with a sealed
 /// compartment never names its routines to a thread outside it.
 fn readers_named(ctx: &Ctx, readers: &[Routine]) -> R<Vec<String>> {
-    let mine = match &ctx.actor {
-        Actor::Thread { thread } => {
+    let mine = match reading_thread(ctx) {
+        Some(thread) => {
             let row: Thread = ctx.need(thread.as_str())?;
             Some(super::reach::reaching(ctx, &row)?)
         }
-        _ => None,
+        None => None,
     };
     let mut names = Vec::new();
     let mut unseen = 0usize;

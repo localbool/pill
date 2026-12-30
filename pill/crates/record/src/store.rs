@@ -4825,13 +4825,32 @@ impl SqliteStore {
         asked: &pill_proto::reads::CheckInStateArgs,
         sees_rules: bool,
     ) -> Result<(crate::check_in::CheckInDigest, String), StoreError> {
+        self.check_in_digest_told(project, now, sees, board, reaches, sees_routine, None, asked, sees_rules)
+    }
+
+    /// [`SqliteStore::check_in_digest_filtered`], why a routine, a watcher
+    /// or a thread's turn went wrong said as the caller is told it (`why`:
+    /// none for the member), in the digest and in its text alike.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_in_digest_told(
+        &self,
+        project: &ProjectId,
+        now: Millis,
+        sees: Option<&dyn Fn(&ThreadId) -> bool>,
+        board: Option<&crate::board::ReadGate>,
+        reaches: Option<&dyn Fn(&Reach) -> bool>,
+        sees_routine: Option<&dyn Fn(&Routine) -> bool>,
+        why: Option<crate::check_in::WhyTold<'_>>,
+        asked: &pill_proto::reads::CheckInStateArgs,
+        sees_rules: bool,
+    ) -> Result<(crate::check_in::CheckInDigest, String), StoreError> {
         // Asked for nothing past the project: the digest as it is, no page
         // said beside it.
         let filter = crate::check_in::ReadyFilter::from(asked);
         let filter = (filter != crate::check_in::ReadyFilter::default()).then_some(filter);
         self.reading(now, |ctx| {
             let row: Project = ctx.need(project.as_str())?;
-            let digest = crate::check_in::digest_filtered(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, sees_routine, filter.as_ref(), sees_rules)?;
+            let digest = crate::check_in::digest_filtered(ctx, &row, row.last_check_in_rev, row.last_check_in_at, sees, board, reaches, sees_routine, why, filter.as_ref(), sees_rules)?;
             let text = crate::check_in::render(&digest);
             Ok((digest, text))
         })

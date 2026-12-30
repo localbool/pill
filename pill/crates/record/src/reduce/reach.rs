@@ -231,11 +231,38 @@ impl InTheWay {
         Ok(())
     }
 
+    /// Whether the reader is told of what a reach is kept on: a machine by
+    /// its Isolated VM and a sandbox provider as a target naming either says
+    /// it (`plain::machine_seen`, `plain::sandbox_provider_name`), anything
+    /// else as a reach names it to a thread ([`Viewer::sees_target`]).
+    fn told(&self, ctx: &Ctx, target: &ReachTarget) -> R<bool> {
+        self.sees(|viewer| {
+            let sight = super::plain::Sight::of_viewer(viewer);
+            Ok(match (target, &sight) {
+                (ReachTarget::NodeVm { .. } | ReachTarget::SandboxProvider { .. }, None) => false,
+                (ReachTarget::NodeVm { node }, sight) => super::plain::machine_seen(ctx, node.as_str(), true, sight.as_ref())?.is_some(),
+                (ReachTarget::SandboxProvider { provider }, sight) => super::plain::sandbox_provider_name(ctx, provider.as_str(), sight.as_ref())?.is_some(),
+                _ => viewer.sees_target(ctx, target)?,
+            })
+        })
+    }
+
+    /// The name of what a reach is kept on, where the reader is told of it
+    /// ([`InTheWay::told`]), else `untold`.
+    fn name_of(&self, ctx: &Ctx, target: &ReachTarget, name: String, untold: &str) -> R<String> {
+        Ok(if self.told(ctx, target)? { name } else { untold.to_owned() })
+    }
+
     /// Each by name, then the rest unnamed; empty when nothing is in the way.
-    fn words(mut self) -> Vec<String> {
+    fn words(self) -> Vec<String> {
+        self.words_of("work")
+    }
+
+    /// [`InTheWay::words`], those unnamed said as `what` they are.
+    fn words_of(mut self, what: &str) -> Vec<String> {
         if self.unseen {
             let other = if self.names.is_empty() { "" } else { "other " };
-            self.names.push(format!("{other}work this thread is not told of"));
+            self.names.push(format!("{other}{what} this thread is not told of"));
         }
         self.names
     }
@@ -913,9 +940,12 @@ pub(crate) fn resource_used_by(ctx: &Ctx, resource: &ResourceId, runner: &Runner
 }
 
 /// Every project's places for threads still reach it: what a reach or a
-/// compartment change would leave listed but out of reach.
+/// compartment change would leave listed but out of reach. A thread the
+/// refusal answers is named only the projects it sees ([`InTheWay`]), and
+/// only a place it is told of.
 fn listed_out_of_reach(ctx: &Ctx, only: Option<&ProjectId>) -> R<Vec<String>> {
-    let mut names = Vec::new();
+    let mut left = InTheWay::new(ctx)?;
+    let named = |left: &InTheWay, place: Place| left.name_of(ctx, &ReachTarget::Place { place: place.id }, place.name, "a place this thread is not told of");
     for project in ctx.list::<Project>("1", &[])? {
         if project.state == ProjectState::Archived || only.is_some_and(|p| p != &project.id) {
             continue;
@@ -924,19 +954,21 @@ fn listed_out_of_reach(ctx: &Ctx, only: Option<&ProjectId>) -> R<Vec<String>> {
         for switch in &project.settings.task_places {
             if let Some(place) = ctx.get::<Place>(switch.place.as_str())? {
                 if !work.covers(&place.reach) {
-                    names.push(format!("{} in the project {}'s places for threads", place.name, project.name));
+                    let place = named(&left, place)?;
+                    left.project(ctx, &project, format!("{place} in the project {}'s places for threads", project.name))?;
                 }
             }
         }
         for switch in &project.settings.job_places {
             if let Some(place) = ctx.get::<Place>(switch.place.as_str())? {
                 if place.kind.takes_threads() && !work.covers(&place.reach) {
-                    names.push(format!("{} in the project {}'s places for jobs", place.name, project.name));
+                    let place = named(&left, place)?;
+                    left.project(ctx, &project, format!("{place} in the project {}'s places for jobs", project.name))?;
                 }
             }
         }
     }
-    Ok(names)
+    Ok(left.words())
 }
 
 /// Unbinds a stranded thread from what no longer reaches it, and says so
@@ -1263,7 +1295,8 @@ fn in_compartment(ctx: &Ctx, compartment: &CompartmentId) -> R<Vec<Project>> {
 /// threads, its repositories through a Git account, owed work or a routine
 /// of it waiting on a resource, or a thread of it running on what no longer
 /// reaches it; otherwise each thread of it bound to such a thing is unbound
-/// and told.
+/// and told. A thread the refusal answers is named only what it sees
+/// ([`InTheWay`]), the project itself among it.
 pub(crate) fn settle_project(ctx: &mut Ctx, project: &Project, what: &str, why: &str) -> R<()> {
     let out = listed_out_of_reach(ctx, Some(&project.id))?;
     if !out.is_empty() {
@@ -1274,11 +1307,9 @@ pub(crate) fn settle_project(ctx: &mut Ctx, project: &Project, what: &str, why: 
     }
     let fixed = fixed_of_project(ctx, project)?;
     if !fixed.is_empty() {
-        return conflict(format!(
-            "{what} would leave out the project {}'s {}: move or clear them first",
-            project.name,
-            fixed.join(", ")
-        ));
+        let seen = InTheWay::new(ctx)?.sees(|viewer| viewer.sees_project(ctx, &project.id))?;
+        let whose = if seen { format!("the project {}'s ", project.name) } else { String::new() };
+        return conflict(format!("{what} would leave out {whose}{}: move or clear them first", fixed.join(", ")));
     }
     // Its setup discussion's first turn, no person in it yet, never holds
     // up sealing or moving a project just made: it is stopped, and its next
@@ -1287,39 +1318,45 @@ pub(crate) fn settle_project(ctx: &mut Ctx, project: &Project, what: &str, why: 
     settle_strands_but(ctx, Among::Project(&project.id), true, false, why, what, stopped.as_ref())
 }
 
-/// The resources whose reach names a compartment, by name.
+/// The resources whose reach names a compartment, by name, as whoever reads
+/// the refusal may be told each ([`InTheWay::told`]).
 fn naming(ctx: &Ctx, compartment: &CompartmentId) -> R<Vec<String>> {
     let names_it = |reach: &Reach| matches!(&reach.projects, ProjectReach::Compartments { compartments } if compartments.contains(compartment));
-    let mut out = Vec::new();
-    out.extend(ctx.list::<Account>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
-    out.extend(ctx.list::<Place>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
-    out.extend(ctx.list::<Connection>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
-    out.extend(
+    let mut found: Vec<(String, ReachTarget)> = Vec::new();
+    found.extend(ctx.list::<Account>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| (r.name.clone(), ReachTarget::Account { account: r.name })));
+    found.extend(ctx.list::<Place>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| (r.name, ReachTarget::Place { place: r.id })));
+    found.extend(ctx.list::<Connection>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| (r.name, ReachTarget::Connection { connection: r.id })));
+    found.extend(
         ctx.list::<GitAccount>("1", &[])?
             .into_iter()
             .filter(|r| names_it(&r.reach))
-            .map(|r| format!("{}@{}", r.login, r.host)),
+            .map(|r| (format!("{}@{}", r.login, r.host), ReachTarget::GitAccount { git_account: r.id })),
     );
-    out.extend(ctx.list::<Channel>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
-    out.extend(ctx.list::<Resource>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| r.name));
-    out.extend(ctx.list::<Node>("1", &[])?.into_iter().filter(|n| n.vm_reach.as_ref().is_some_and(names_it)).map(|n| format!("{}'s Isolated VM", n.name)));
+    found.extend(ctx.list::<Channel>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| (r.name.clone(), ReachTarget::Channel { channel: r.name })));
+    found.extend(ctx.list::<Resource>("1", &[])?.into_iter().filter(|r| names_it(&r.reach)).map(|r| (r.name, ReachTarget::Resource { resource: r.id })));
+    found.extend(ctx.list::<Node>("1", &[])?.into_iter().filter(|n| n.vm_reach.as_ref().is_some_and(names_it)).map(|n| (format!("{}'s Isolated VM", n.name), ReachTarget::NodeVm { node: n.id })));
     if let Some(ws) = ctx.get::<Workspace>(WORKSPACE_KEY)? {
-        out.extend(ws.sandbox_providers.into_iter().filter(|p| p.reach.as_ref().is_some_and(names_it)).map(|p| p.name));
+        found.extend(ws.sandbox_providers.into_iter().filter(|p| p.reach.as_ref().is_some_and(names_it)).map(|p| (p.name, ReachTarget::SandboxProvider { provider: p.id })));
     }
-    out.sort();
-    Ok(out)
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut named = InTheWay::new(ctx)?;
+    for (name, target) in found {
+        let told = named.told(ctx, &target)?;
+        named.add(told, name);
+    }
+    Ok(named.words_of("resources"))
 }
 
 pub(crate) fn compartment_remove(ctx: &mut Ctx, a: &OnCompartment) -> R<Output> {
     let row: Compartment = ctx.need(a.compartment.as_str())?;
-    let mut projects: Vec<String> = ctx
-        .list::<Project>("1", &[])?
-        .into_iter()
-        .filter(|p| p.compartment.as_ref() == Some(&row.id))
-        .map(|p| p.name)
-        .collect();
+    let mut held: Vec<Project> = ctx.list::<Project>("1", &[])?.into_iter().filter(|p| p.compartment.as_ref() == Some(&row.id)).collect();
+    held.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut projects = InTheWay::new(ctx)?;
+    for project in &held {
+        projects.project(ctx, project, project.name.clone())?;
+    }
+    let projects = projects.words_of("projects");
     if !projects.is_empty() {
-        projects.sort();
         return conflict(format!(
             "{} holds {}: move them out first",
             row.name,
@@ -1381,16 +1418,19 @@ pub(crate) fn project_set_compartment(ctx: &mut Ctx, a: &ProjectSetCompartment) 
 /// What a project's work waits on, or reaches its repositories through,
 /// that no longer covers it: its repositories through a Git account, owed
 /// work and routines of it waiting on a resource, and its threads' holds
-/// and queue entries on a resource ([`resource_strands`]).
+/// and queue entries on a resource ([`resource_strands`]). A thread the
+/// refusal answers is named only what it sees ([`InTheWay`]).
 fn fixed_of_project(ctx: &Ctx, project: &Project) -> R<Vec<String>> {
     let work = of_work(ctx, Some(&project.id))?;
-    let mut names = Vec::new();
+    let mut left = InTheWay::new(ctx)?;
+    let mut accounts = BTreeSet::new();
     for repo in &project.settings.repos {
         let Some(id) = &repo.git_account else { continue };
         if let Some(account) = ctx.get::<GitAccount>(id.as_str())? {
-            let words = format!("repositories through {}@{}", account.login, account.host);
-            if !work.covers(&account.reach) && !names.contains(&words) {
-                names.push(words);
+            if !work.covers(&account.reach) && accounts.insert(id.clone()) {
+                let target = ReachTarget::GitAccount { git_account: id.clone() };
+                let account = left.name_of(ctx, &target, format!("{}@{}", account.login, account.host), "a Git account this thread is not told of")?;
+                left.project(ctx, project, format!("repositories through {account}"))?;
             }
         }
     }
@@ -1400,11 +1440,12 @@ fn fixed_of_project(ctx: &Ctx, project: &Project) -> R<Vec<String>> {
     )?;
     for item in items.into_iter().filter(|i| i.state.owed()) {
         if let Some(name) = first_out_of_reach(ctx, &work, item.waits_on.iter().map(|w| &w.on))? {
-            names.push(format!("{} ({}) waiting on {name}", item.title, item.id));
+            let name = name_told(ctx, &left, name)?;
+            left.item(ctx, &item, format!("{} ({}) waiting on {name}", item.title, item.id))?;
         }
         if let Some(target) = &item.target {
             if !super::targets::target_reaches(ctx, Some(&project.id), target)? {
-                names.push(format!("target for {} ({})", item.title, item.id));
+                left.item(ctx, &item, format!("target for {} ({})", item.title, item.id))?;
             }
         }
     }
@@ -1419,11 +1460,12 @@ fn fixed_of_project(ctx: &Ctx, project: &Project) -> R<Vec<String>> {
         }
     };
     if off(&project.target)? {
-        names.push("target for its threads".to_owned());
+        left.project(ctx, project, "target for its threads".to_owned())?;
     }
     for role in ctx.list::<Role>("1", &[])? {
         if matches!(&role.scope, Scope::Project { project: p } if p == &project.id) && off(&role.target)? {
-            names.push(format!("role {}'s target", role.name));
+            let seen = left.sees(|viewer| viewer.sees_role(ctx, &role))?;
+            left.add(seen, format!("role {}'s target", role.name));
         }
     }
     for routine in ctx.list::<Routine>("1", &[])? {
@@ -1431,14 +1473,25 @@ fn fixed_of_project(ctx: &Ctx, project: &Project) -> R<Vec<String>> {
             continue;
         }
         if let Some(name) = first_out_of_reach(ctx, &work, routine.waits_on.iter().map(|w| &w.on))? {
-            names.push(format!("the routine {} ({}) waiting on {name}", routine.name, routine.id));
+            let name = name_told(ctx, &left, name)?;
+            let seen = left.sees(|viewer| viewer.sees_routine(ctx, &routine))?;
+            left.add(seen, format!("the routine {} ({}) waiting on {name}", routine.name, routine.id));
         }
     }
     // The project's threads and their jobs holding a resource, or waiting
     // for one in the queue, that no longer reaches them.
-    names.extend(resource_strands(ctx, Among::Project(&project.id))?);
-    Ok(names)
+    strand_resources(ctx, Among::Project(&project.id), &mut left)?;
+    Ok(left.words())
 }
+
+/// The name of a resource waited on, out of the work's reach
+/// ([`first_out_of_reach`]), as the reader is told it.
+fn name_told(ctx: &Ctx, left: &InTheWay, (target, name): (ReachTarget, String)) -> R<String> {
+    left.name_of(ctx, &target, name, RESOURCE_UNTOLD)
+}
+
+/// A resource, to a thread not told of it.
+const RESOURCE_UNTOLD: &str = "a resource this thread is not told of";
 
 /// The threads (and their jobs) among `which` holding a resource, or
 /// waiting for one in the queue, that no longer reaches them, as the record
@@ -1448,6 +1501,12 @@ fn fixed_of_project(ctx: &Ctx, project: &Project) -> R<Vec<String>> {
 /// it is told of.
 pub(crate) fn resource_strands(ctx: &Ctx, which: Among) -> R<Vec<String>> {
     let mut left = InTheWay::new(ctx)?;
+    strand_resources(ctx, which, &mut left)?;
+    Ok(left.words())
+}
+
+/// [`resource_strands`], each added to what else stands in the way.
+fn strand_resources(ctx: &Ctx, which: Among, left: &mut InTheWay) -> R<()> {
     for resource in ctx.list::<Resource>("1", &[])? {
         for runner in resource_runners(ctx, &resource.id)? {
             let Some((words, thread, reaching)) = runner_reaching(ctx, &runner)? else {
@@ -1457,12 +1516,11 @@ pub(crate) fn resource_strands(ctx: &Ctx, which: Among) -> R<Vec<String>> {
                 continue;
             }
             let holds = resource.holders.iter().any(|h| h.by == runner);
-            let told = left.sees(|viewer| viewer.sees_target(ctx, &ReachTarget::Resource { resource: resource.id.clone() }))?;
-            let what = if told { resource.name.as_str() } else { "a resource this thread is not told of" };
+            let what = left.name_of(ctx, &ReachTarget::Resource { resource: resource.id.clone() }, resource.name.clone(), RESOURCE_UNTOLD)?;
             left.thread(ctx, &thread, format!("{words} {} {what}", if holds { "holding" } else { "waiting for" }))?;
         }
     }
-    Ok(left.words())
+    Ok(())
 }
 
 /// Whether a thread or a job (by its thread) is among `which`.
@@ -1480,10 +1538,10 @@ fn runner_among(ctx: &Ctx, runner: &Runner, which: Among) -> R<bool> {
     }
 }
 
-/// The first resource waited on that no longer covers the work, by name.
+/// The first resource waited on that no longer covers the work, and its name.
 /// A wait on one since removed holds nothing in or out of reach (a record
 /// from before removals took such waits off may still hold one).
-fn first_out_of_reach<'a>(ctx: &Ctx, work: &Reaching, waits: impl Iterator<Item = &'a WaitOn>) -> R<Option<String>> {
+fn first_out_of_reach<'a>(ctx: &Ctx, work: &Reaching, waits: impl Iterator<Item = &'a WaitOn>) -> R<Option<(ReachTarget, String)>> {
     for on in waits {
         let target = match on {
             WaitOn::Needs { of } => target_of(of),
@@ -1498,7 +1556,7 @@ fn first_out_of_reach<'a>(ctx: &Ctx, work: &Reaching, waits: impl Iterator<Item 
             };
             if !work.covers(&reach) {
                 let (name, _) = reach_of(ctx, &target)?;
-                return Ok(Some(name));
+                return Ok(Some((target, name)));
             }
         }
     }

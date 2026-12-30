@@ -262,11 +262,15 @@ async fn a_routines_log_names_no_machine_its_readers_are_not_told_of() {
 /// hub says of a run that waited there, and of a watcher it cannot start
 /// there, is read by the member and the project's own thread as it was said,
 /// and by another open project's thread, which reads both rows, by no name.
-/// So of a program pinned nowhere, whose words name the machine; and of the
-/// ask and notices such a failure leaves, one wording for every reader.
+/// So of a program pinned nowhere, whose words name the machine; of the
+/// ask and notices such a failure leaves, one wording for every reader; of
+/// why a thread's last turn failed; and of what the project's check-in state
+/// repeats of each, in its digest and its Markdown. What a run that went well
+/// says of itself is no failure's words, and is told as it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
     use pill_proto::command::{RoutineScriptFinished, RoutineWatchStateChanged};
+    use pill_proto::{Actor, Command, Envelope, HowEnded, Thread, TurnOver};
 
     const KEPT: &str = "SECRET Office Mac";
     let scratch = Scratch::new("thread-run-log-readers");
@@ -294,6 +298,26 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
         let thread = member.created("thread.create", json!({ "project": project, "title": "Work" }));
         connect_thread(&hub, &ThreadId::parse(&thread).unwrap(), t0)
     });
+
+    // Two of the project's threads at work on tasks, whose turns failed: one
+    // for what names the machine, one for what names nothing. Only then is
+    // the machine where the project's threads run.
+    const FULL: &str = "its disk is full";
+    let named = format!("{KEPT} went away");
+    let mut workers = Vec::new();
+    for (title, why) in [("Figures", named.as_str()), ("Letters", FULL)] {
+        let worker = ThreadId::parse(&member.created("thread.create", json!({ "project": office, "title": title }))).unwrap();
+        let item = member.done("item.file", json!({ "project": office, "title": title, "thread": worker }))["output"]["item"].as_str().unwrap().to_owned();
+        connect_thread(&hub, &worker, t0).done("item.claim", json!({ "item": item, "lease": 3_600_000 }));
+        let key = worker.to_string();
+        let mut row = hub.record.read(move |store| store.find::<Thread>(&key)).await.unwrap().expect("the worker's row");
+        row.last_turn = Some(TurnOver { turn: IdGen::new().id(t0), how: HowEnded::Failed, reason: Some(why.to_owned()), at: t0 });
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute("UPDATE r_thread SET body = ?2 WHERE id = ?1", rusqlite::params![worker.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+        workers.push(worker);
+    }
+    member.done("project.set_target", json!({ "project": office, "target": format!("node:{node}") }));
 
     let script = json!({ "kind": "argv", "program": "sweep" });
     let mut made = Vec::new();
@@ -332,14 +356,54 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
         assert!(run["error"].as_str().is_some_and(|why| why.contains("which this thread is not told of")) && run["error"] == run["outcome"]["message"], "{run}");
     }
     assert_eq!(watch_of(&mut outside)["state"], "waiting");
+    // Why each worker's last turn failed: as it was said to the member, the
+    // project's own thread and the worker itself; to the other's, that it did.
+    let reasons = |client: &mut Client| -> Vec<String> {
+        let threads = all(client, "threads");
+        let last = |worker: &ThreadId| threads.iter().find(|row| row["id"] == json!(worker)).unwrap_or_else(|| panic!("the worker is not seen: {threads:?}"))["last_turn"].clone();
+        workers.iter().map(last).inspect(|last| assert_eq!(last["how"], "failed", "{last}")).map(|last| last["reason"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let said = [named.as_str(), FULL];
+    assert_eq!(reasons(&mut member), said);
+    assert_eq!(reasons(&mut inside), said);
+    assert_eq!(reasons(&mut connect_thread(&hub, &workers[0], t0)), said);
+    let withheld = "it ran, or was to run, where this thread is not told of";
+    assert_eq!(reasons(&mut outside), [withheld, withheld]);
+    for worker in &workers {
+        let one = read_off(&mut outside, "record.rows", json!({ "collection": "threads", "id": worker })).expect("the worker's row");
+        assert_eq!(one["rows"][0]["last_turn"]["reason"], withheld, "{one}");
+    }
+    let check_in = |client: &mut Client| read_off(client, "project.check_in_state", json!({ "project": office })).expect("project.check_in_state");
     let unnamed = |client: &mut Client, at: &str| {
-        for collection in ["runs", "routines", "asks", "notices"] {
+        for collection in ["runs", "routines", "asks", "notices", "threads"] {
             for view in ["brief", "full"] {
                 let told = rows(client, collection, view);
                 assert!(!told.to_string().contains("SECRET Office"), "{at}, {collection} {view}: {told}");
             }
         }
+        // Its digest and its Markdown: that each failed, and where by no name.
+        let state = check_in(client);
+        assert!(!state.to_string().contains("SECRET Office") && !state.to_string().contains(FULL), "{at}: {state}");
+        // A thread's answer is held to a page, so a list may be left out of
+        // the digest: its Markdown, drawn from the same rows, says them.
+        assert!(state["digest"]["failed_routines_count"].as_u64().is_some_and(|failed| failed >= 3) && state["digest"]["stalled_count"] == 2, "{at}: {state}");
+        for row in state["digest"]["failed_routines"].as_array().into_iter().flatten() {
+            assert!(row["last_error"].as_str().is_some_and(|why| why.contains("which this thread is not told of")), "{at}: {row}");
+        }
+        for claim in state["digest"]["stalled"].as_array().into_iter().flatten() {
+            assert_eq!(claim["failure_reason"], withheld, "{at}: {claim}");
+        }
+        let text = state["digest_markdown"].as_str().unwrap();
+        assert!(text.contains("which this thread is not told of") && text.contains(withheld), "{at}: {text}");
     };
+    // The project's own thread, and the member, read each as it was said.
+    for (client, whole) in [(&mut inside, false), (&mut member, true)] {
+        let state = check_in(client);
+        for why in [named.as_str(), FULL, "SECRET Office Mac is updating", "SECRET Office Place is off"] {
+            assert!(!whole || state["digest"].to_string().contains(why), "{why}: {state}");
+            assert!(state["digest_markdown"].as_str().unwrap().contains(why), "{why}: {state}");
+        }
+    }
     unnamed(&mut outside, "waiting");
 
     // Backing off, then crashed: the ask that it stopped too.
@@ -350,8 +414,22 @@ async fn a_routines_log_names_its_machine_only_to_readers_told_of_it() {
         assert!(watch_of(&mut member)["last_error"].as_str().is_some_and(|why| why.contains(KEPT)), "{state}: {}", watch_of(&mut member));
         assert_eq!(watch_of(&mut inside)["last_error"], watch_of(&mut member)["last_error"], "{state}");
         assert_eq!(watch_of(&mut outside)["state"], state);
+        assert!(check_in(&mut inside)["digest_markdown"].as_str().unwrap().contains(&format!("{KEPT} could not start it")), "{state}");
         unnamed(&mut outside, state);
     }
     let asks = rows(&mut member, "asks", "full").to_string();
     assert!(asks.contains("its machine could not start it"), "the member's ask says why: {asks}");
+
+    // A run that went well, whose program names the place it ran at.
+    const DONE: &str = "Synced the SECRET Office Place calendar";
+    let does = json!({ "kind": "script", "script": script, "runs_on": { "kind": "place", "place": place } });
+    let routine = member.created("routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": "Calendar", "when": { "kind": "manual" }, "does": does }));
+    let run = member.created("routine.run_now", json!({ "routine": routine }));
+    let end = RoutineScriptFinished { run: run.parse().unwrap(), exit_code: Some(0), timed_out: false, duration_ms: 1, summary: Some(DONE.into()), error: None, node: None, infra: false };
+    hub.record.apply(Envelope::new("ended-well", Actor::Hub, Command::HubRoutineScriptFinished(end))).await.unwrap();
+    for client in [&mut member, &mut inside, &mut outside] {
+        let row = all(client, "runs").into_iter().find(|row| row["id"] == json!(run)).expect("the run is seen");
+        assert_eq!((row["result"].as_str(), row["summary"].as_str(), row["outcome"]["summary"].as_str()), (Some("ok"), Some(DONE), Some(DONE)), "{row}");
+        assert!(row["error"].is_null(), "{row}");
+    }
 }
