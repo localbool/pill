@@ -4,10 +4,12 @@
 //   drawn   its ground (by what is painted), words, fields, chart and tabs are the native card's colours
 //   live    another theme, then the other mode, then Pill Default, taken on with the page open: it follows, and keeps what
 //           was typed in it
+//   parent  a page that calls something of its own `parent` follows too, and hears nothing of it
+//   sheet   Expand's, on a phone
 //   own     a page's own `:root` colours win over the theme; a mini-app without the kit is handed as it came
 //   night   a member's own theme with a dark ground named Light: read by the ground
 //
-//   node test/card-kit-theme-engines.mjs <out folder>     (ENGINES=chromium,webkit; a build, pill-hub and the stand-in node)
+//   node test/card-kit-theme-engines.mjs <out folder>     (ENGINES=chromium,webkit ONLY=desktop-dark; a build, pill-hub and the stand-in node)
 //
 // The engines come from playwright-core: `npx playwright-core install --with-deps chromium webkit` first. Writes pictures
 // and notes.json. Exits 1 when a check failed, 2 when nothing could be measured.
@@ -32,13 +34,14 @@ const FINGER = "primaryPointerType=2,availablePointerTypes=2,primaryHoverType=1,
 const NONE = { theme: null, accent: null, custom_themes: null };
 const NIGHT = { ground: "#10141F", panel: "#181D2B", control: "#252C3F", text: "#E6EAF4", text_muted: "#A3ACC2", button: "#F5C542" };
 const own = { ...NONE, theme: "custom:night", custom_themes: [{ id: "night", name: "Night both ways", base: "pill", dark: NIGHT, light: NIGHT }] };
-const [SAVINGS, LOAN, NATIVE, OWN, PLAIN] = [72, 73, 2, 90, 91];
+const [SAVINGS, LOAN, NATIVE, OWN, PLAIN, PARENT] = [72, 73, 2, 90, 91, 92];
 const made = (n, title, page, kit) => ({ card: view(n, "interactive_html", null, title), content: { kind: "interactive_html", title, caption: "", subcaption: "", summary: "", page, ...(kit ? { kit } : {}) } });
 const CARDS = [
   cardsV2().find((c) => c.card.id === id(NATIVE)),
   ...kitCards().filter((c) => [id(SAVINGS), id(LOAN)].includes(c.card.id)),
   made(OWN, "Its own colours", withKit(`<style>:root{--text:rgb(1, 2, 3)}</style><p id="w">Words</p>`), 1),
   made(PLAIN, "A poll", POLL),
+  made(PARENT, "A tree", withKit(`<div style="height:140px"><p>Words</p><p class="soft">Quiet</p></div><script>const parent = { name: "Root" }; window.heard = 0; addEventListener("message", (e) => { if (e.data && e.data.pillCard) window.heard++; });</script>`), 1),
 ];
 const notes = [];
 const runs = [];
@@ -86,8 +89,8 @@ async function run(engine, port, [name, width, height, touch], mode) {
       for (let i = 0; i < 3; i++) (await js(`(document.querySelector('.iac [data-card="${id(n)}"]').scrollIntoView({ block: ${J(block)} }), true)`), await wait(350));
     };
     const inside = async (n) => (await page.$(FRAME(n))).contentFrame();
-    const seen = async (n) => {
-      const box = await js(`(() => { const r = document.querySelector('${FRAME(n)}').getBoundingClientRect(), l = document.querySelector('.iac-log').getBoundingClientRect(); return { x: r.x + r.width - 5, y: Math.max(r.y, l.y) + 40 }; })()`);
+    const seen = async (at) => {
+      const box = await js(`(() => { const r = document.querySelector('${at}').getBoundingClientRect(), l = document.querySelector('.iac-log').getBoundingClientRect(); return { x: r.x + r.width - 5, y: Math.max(r.y, l.y) + 40 }; })()`);
       const png = (await page.screenshot({ clip: { ...box, width: 2, height: 2 } })).toString("base64");
       return js(`(async () => { const at = document.createElement('canvas').getContext('2d'), img = new Image(); img.src = 'data:image/png;base64,${png}'; await img.decode(); at.drawImage(img, 0, 0); return [...at.getImageData(0, 0, 1, 1).data].slice(0, 3).join(); })()`);
     };
@@ -95,7 +98,7 @@ async function run(engine, port, [name, width, height, touch], mode) {
     const check = async (what, n = SAVINGS, tones = true) => {
       const want = await js(WANT);
       const got = await (await inside(n)).evaluate(GOT(want.card));
-      const ground = await seen(n);
+      const ground = await seen(FRAME(n));
       const bad = [];
       if (!near(ground, want.card)) bad.push(`its ground is painted ${ground}, the card's is ${want.card}`);
       if (contrast(got.text, ground) < 4.5) bad.push(`its words are ${contrast(got.text, ground).toFixed(1)}:1`);
@@ -122,13 +125,28 @@ async function run(engine, port, [name, width, height, touch], mode) {
     await js(`__pill.inApp.standIn(${J({ feed: { rev: 9, thread: "thr_stand_in", typing: false, reactions: {}, messages } })})`);
     await js(`__pill.go(${J({ project: null, screen: { kind: "in-app" } })})`);
     await until(`document.querySelectorAll('.iac .iac-frame iframe').length === ${CARDS.length - 1} && !document.querySelector('.iac-card.wait')`);
-    for (const n of [LOAN, OWN, PLAIN, SAVINGS]) (await to(n), await wait(700));
+    for (const n of [LOAN, OWN, PLAIN, PARENT, SAVINGS]) (await to(n), await wait(700));
     await check("solarized");
     await to(SAVINGS, "end");
     await shot("solarized-savings");
     await to(LOAN);
     await check("solarized", LOAN);
     await shot("solarized-loan");
+    if (name === "phone") {
+      const sheet = ".iac-card-sheet .iac-frame iframe";
+      await js(`(document.querySelector('.iac [data-card="${id(LOAN)}"] .iac-frame-more').click(), true)`);
+      await until(`!!document.querySelector('${sheet}')`);
+      await wait(1500);
+      const want = await js(WANT);
+      const got = await (await (await page.$(sheet)).contentFrame()).evaluate(GOT(want.card));
+      const ground = await seen(sheet);
+      const bad = near(ground, want.card) && got.text === want.text && got.soft === want.soft && got.field === want.raised ? "" : `ground ${ground}, not ${want.card}; ${J(got)}`;
+      console.log(`${bad ? "FAIL" : "PASS"} ${tag} solarized, expanded (${LOAN}): ground ${ground}, words ${contrast(got.text, ground).toFixed(1)}:1 ${bad}`);
+      if (bad) miss(`expanded: ${bad}`);
+      await shot("solarized-loan-expanded");
+      await js(`(document.querySelector('.iac-card-sheet .u-sheet-x').click(), true)`);
+      await until(`!document.querySelector('.iac-card-sheet')`);
+    }
 
     // Its own colours are its own; a page without the kit has nothing put in it.
     const words = await (await inside(OWN)).evaluate("getComputedStyle(document.getElementById('w')).color");
@@ -146,6 +164,13 @@ async function run(engine, port, [name, width, height, touch], mode) {
       const kept = await frame.evaluate("[window.__kept, document.getElementById('m').value, document.getElementById('mo').textContent].join()").catch((e) => String(e.message));
       if (kept !== "1,7500,AED 7,500") miss(`${what}: the page was loaded anew (${kept})`);
       if (what === "catppuccin") (await to(SAVINGS, "end"), await shot("catppuccin-savings"), await to(SAVINGS));
+      if (what.startsWith("catppuccin")) {
+        await to(PARENT);
+        await check(`${what}, a page with a \`parent\` of its own`, PARENT, false);
+        const heard = await (await inside(PARENT)).evaluate("[parent.name, window.heard].join()");
+        if (heard !== "Root,0") miss(`${what}: the page with a \`parent\` of its own heard of it (${heard})`);
+        await to(SAVINGS);
+      }
       if (what === "Pill Default") (await to(SAVINGS, "end"), await shot("pill-savings"), await to(SAVINGS));
     }
     // By the ground's tone: the data's hues are the kit's own for a dark ground there, a native card's for its mode's name.
@@ -172,7 +197,7 @@ try {
     demo.on("exit", (c) => rej(new Error(`the demo stopped (${c}): ${log.slice(-2000)}`)));
     setTimeout(() => rej(new Error(`the demo said no port in 90s: ${log.slice(-2000)}`)), 90_000).unref();
   });
-  for (const engine of ENGINES) for (const f of FRAMES) for (const mode of ["dark", "light"]) await run(engine, port, f, mode).catch((e) => notes.push(`${engine}-${f[0]}-${mode}: ${String(e?.message ?? e).slice(0, 600)}`));
+  for (const engine of ENGINES) for (const f of FRAMES) for (const mode of ["dark", "light"]) if (!process.env.ONLY || process.env.ONLY === `${f[0]}-${mode}`) await run(engine, port, f, mode).catch((e) => notes.push(`${engine}-${f[0]}-${mode}: ${String(e?.message ?? e).slice(0, 600)}`));
   code = notes.length ? 1 : 0;
 } catch (e) {
   notes.push(String(e?.message ?? e));

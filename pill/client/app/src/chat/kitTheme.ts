@@ -55,16 +55,19 @@ function kitSheet(page: string): { from: number; end: number } | null {
 
 /** How the kit's sheet starts (`gen-card-kit.mjs` `tokensCss`): Dark's on the root, then those of Light that differ. */
 const MODES = /^:root\{([^{}]*)\}@media \(prefers-color-scheme: ?light\)\{:root\{([^{}]*)\}\}/;
-const said = (block = ""): Record<string, string> =>
+const said = (block: string): Record<string, string> =>
   Object.fromEntries(block.split(";").flatMap((d) => (d.includes(":") ? [[d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]] : [])));
 
-/** The theme as the sheet `page` takes: its scheme, the kit's own colours for it, and a palette's over them. */
+/** The theme as the sheet `page` takes: its scheme, the kit's own colours for it, and a palette's over them. Nothing where
+ *  the kit's sheet does not start so (a hub of another version): a scheme without its colours is dark words on a dark card. */
 export function kitTheme(page: string, p: Palette, shade: Shade): string {
   const sheet = kitSheet(page);
   if (!sheet) return "";
   const tone = toneIn(p, shade);
-  const [, d, l] = MODES.exec(page.slice(sheet.from, sheet.end)) ?? [];
-  const [dark, light] = [said(d), said(l)];
+  const modes = MODES.exec(page.slice(sheet.from, sheet.end));
+  const [inDark, inLight] = [modes?.[1], modes?.[2]];
+  if (!inDark || !inLight) return "";
+  const [dark, light] = [said(inDark), said(inLight)];
   const own = tone === "light" ? light : Object.fromEntries(Object.keys(light).map((k) => [k, dark[k] ?? ""]));
   const m = p[shade];
   // A colour that is none reaches no page.
@@ -75,11 +78,12 @@ export function kitTheme(page: string, p: Palette, shade: Shade): string {
 /** What tells a kit page its theme has changed; heard by {@link afterKit}'s script and by nothing of the page's own. */
 export const themeMessage = (css: string): { pillCard: "theme"; css: string } => ({ pillCard: "theme", css });
 
-const HEAR = `<script>(function(s){addEventListener("message",function(e){var d=e.data;if(e.source!==parent||!d||d.pillCard!=="theme")return;e.stopImmediatePropagation();s.textContent=String(d.css)})})(document.currentScript.previousElementSibling)</script>`;
+/** Its `parent` is taken as it starts, before the page can give that name to something of its own (`const parent`). */
+const HEAR = `<script>(function(s,p){addEventListener("message",function(e){var d=e.data;if(e.source!==p||!d||d.pillCard!=="theme")return;e.stopImmediatePropagation();s.textContent=d.css})})(document.currentScript.previousElementSibling,parent)</script>`;
 
-/** `page` with `css` in a sheet of its own right after the kit's, and what hears it change. As it came where it does not
- *  start as the hub starts a kit page. */
+/** `page` with `css` in a sheet of its own right after the kit's, and what hears it change. As it came where there is no
+ *  `css` to say, or it does not start as the hub starts a kit page. */
 export function afterKit(page: string, css: string): string {
   const end = kitSheet(page)?.end;
-  return end === undefined ? page : `${page.slice(0, end)}<style>${css}</style>${HEAR}${page.slice(end)}`;
+  return end === undefined || !css ? page : `${page.slice(0, end)}<style>${css}</style>${HEAR}${page.slice(end)}`;
 }

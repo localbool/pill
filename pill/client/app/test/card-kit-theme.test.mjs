@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { SHEETS, TOKENS, resolved, rootTokens } from "../tools/gen-card-kit.mjs";
 import { BRIDGE, KIT, POLICY, withKit } from "./cards-fixture.mjs";
 import { loadMany } from "./ts.mjs";
@@ -54,6 +55,10 @@ test("it says which of Dark and Light it is outright, never leaving it to the de
   const bad = { ...P.PALETTES[1], dark: { ...P.PALETTES[1].dark, text: "red}</style><script>" } };
   assert.equal(K.kitTheme(page, bad, "dark"), K.kitTheme(page, P.PILL, "dark"));
   assert.equal(K.kitTheme("<p>x</p>", P.PALETTES[1], "dark"), "");
+  // Nor one whose kit starts another way: its scheme is not said without its colours, and the page is as it came.
+  const other = page.replace("@media (prefers-color-scheme", "@media screen and (prefers-color-scheme");
+  assert.notEqual(other, page);
+  for (const p of [P.PILL, P.PALETTES[1]]) assert.equal(K.afterKit(other, K.kitTheme(other, p, "dark")), other);
 });
 
 test("what is written reads on what it stands on, in a member's own theme too, whatever its button and its mode's name", () => {
@@ -106,6 +111,22 @@ test("its script takes a theme from the app alone, and keeps it from the page", 
   assert.equal(sheet.textContent, ":root{--text:#FFFFFF}");
   assert.equal(say(parent, K.themeMessage("")), true);
   assert.equal(sheet.textContent, "");
+});
+
+test("a page that calls something of its own `parent` is still told, and still hears nothing of it", () => {
+  const [, script] = /<style>a<\/style><script>([\s\S]*?)<\/script>/.exec(K.afterKit(withKit(""), "a"));
+  for (const own of ["const parent = {};", "let parent = 1;", "var parent = {};", "function parent() {}", "parent = null;"]) {
+    const app = {};
+    const sheet = { textContent: "a" };
+    let hear;
+    // As a frame has it: a global the page may replace, and one scope for all of the page's scripts.
+    const frame = vm.createContext({ parent: app, document: { currentScript: { previousElementSibling: sheet } }, addEventListener: (_, f) => (hear = f) });
+    vm.runInContext(script, frame);
+    vm.runInContext(own, frame);
+    let kept = false;
+    hear({ source: app, data: K.themeMessage("b"), stopImmediatePropagation: () => (kept = true) });
+    assert.deepEqual([sheet.textContent, kept], ["b", true], own);
+  }
 });
 
 test("a frame is told of a theme only once its page is there to hear, and only one of the card kit's", () => {
