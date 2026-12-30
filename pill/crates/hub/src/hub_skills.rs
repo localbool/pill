@@ -302,9 +302,12 @@ pub fn read_piece(blobs: &crate::skill_blobs::SkillBlobs, entry: &SkillFileEntry
 }
 
 /// The most bytes of packed bundles kept at once, and the most of them:
-/// past either, those read longest ago go first.
+/// past either, those read longest ago go first. As many as a workspace
+/// keeps skills: nodes read all of a turn's in one order, so with fewer kept
+/// than read each would be gone just before it is read again. The bytes are
+/// what bounds the memory.
 pub const PACKS_MAX_BYTES: usize = 32 * 1024 * 1024;
-pub const PACKS_MOST: usize = 32;
+pub const PACKS_MOST: usize = pill_proto::SKILLS_MOST;
 
 /// The bundles packed last, by their hash, in memory: a node reads one in
 /// pieces, and a new sandbox asks for the ones the last did. Whether a node
@@ -709,6 +712,12 @@ mod tests {
         let refused = read_bundle_piece(&packs, &blobs, &gone, &ReadSkillBundle { bundle_hash: skill_bundle_hash(&gone), ..req(0, 0) });
         assert_eq!((refused.error.as_deref(), refused.base64.as_str()), (Some(NOT_KEPT), ""));
         assert_eq!(packs.kept.lock().unwrap().len(), 1);
+
+        // Every skill a workspace keeps, read in one order turn after turn:
+        // each is packed once, while their bytes are within the cap.
+        let turn = Packs::default();
+        let read = || (0..pill_proto::SKILLS_MOST).map(|n| turn.packed(&blobs, &format!("skill-{n}"), &files).unwrap()).collect::<Vec<_>>();
+        assert!(read().iter().zip(read()).all(|(first, again)| Arc::ptr_eq(first, &again)), "packed again");
 
         // Past the count, the one read longest ago goes.
         for n in 0..PACKS_MOST - 1 {

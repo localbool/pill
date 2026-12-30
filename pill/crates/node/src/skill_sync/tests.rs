@@ -99,7 +99,7 @@ async fn a_bundle_is_fetched_once_checked_and_kept_read_only_with_its_runnable_b
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::remove_file(at.join(SKILL_MD)).unwrap();
     std::os::unix::fs::symlink("/etc/hosts", at.join(SKILL_MD)).unwrap();
-    let (again, fetched) = cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    let (again, fetched) = cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
     assert!(std::fs::symlink_metadata(again.join(SKILL_MD)).unwrap().file_type().is_file(), "made whole again");
     assert!(!fetched, "from what the node keeps");
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 4);
@@ -276,7 +276,7 @@ async fn a_large_skill_is_fetched_a_few_files_at_once_and_goes_on_from_where_it_
     let asked_before = blobs.asked.load(Ordering::SeqCst);
     assert_eq!(asked_before, 100);
     // Again: only the rest is asked for.
-    let (at, fetched) = cache.ensure_fetched(&big, slow(blobs.clone(), now.clone(), most.clone(), usize::MAX), never).await.unwrap();
+    let (at, fetched) = cache.ensure_fetched(&big, slow(blobs.clone(), now.clone(), most.clone(), usize::MAX), never, up).await.unwrap();
     assert!(fetched);
     assert_eq!(blobs.asked.load(Ordering::SeqCst) - asked_before, big.files.len() - before, "never a file kept already");
     assert_eq!(std::fs::read_to_string(at.join("refs/r459.md")).unwrap(), "reference 459\n");
@@ -343,6 +343,11 @@ async fn turns_fetching_at_once_ask_the_hub_a_few_pieces_at_once_in_all() {
     let most = most.load(Ordering::SeqCst);
     assert!(most > BLOB_FETCH_AT_ONCE && most <= PIECES_AT_ONCE, "pieces asked at once, every turn together: {most}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A line to the hub that stands.
+fn up() -> bool {
+    true
 }
 
 /// A hub that is never to be asked for a bundle whole.
@@ -450,7 +455,7 @@ async fn a_bundle_comes_whole_from_a_hub_that_packs_it() {
     let whole = skill("whole", vec![entry(SKILL_MD, &md, false), entry("run.sh", &tool, true), entry("run.txt", &tool, false), entry(&long, &md, false), entry("data.bin", &big, false)]);
     let packed = Packed::new(archive(&said(&whole, &blobs)));
     cache.hub_packs(true);
-    let (at, fetched) = cache.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req))).await.unwrap();
+    let (at, fetched) = cache.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req)), up).await.unwrap();
     assert!(fetched);
     assert_eq!((blobs.asked.load(Ordering::SeqCst), packed.asked.load(Ordering::SeqCst)), (0, 2), "two pieces of one archive, no file");
     for file in &whole.files {
@@ -464,32 +469,33 @@ async fn a_bundle_comes_whole_from_a_hub_that_packs_it() {
     assert_eq!(inode(&at.join("run.txt")), inode(&blob(&tool)));
     assert_ne!(inode(&at.join("run.sh")), inode(&blob(&tool)), "one that runs is a file of its own");
     // Kept: nothing asked again.
-    cache.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    cache.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
 
     // The next version, one file new: that file by itself.
     let fresh = b"# Fresh\n".to_vec();
     blobs.keep(&fresh);
     let mut files = whole.files.clone();
     files.push(entry("fresh.md", &fresh, false));
-    cache.ensure_fetched(&skill("whole", files.clone()), |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    cache.ensure_fetched(&skill("whole", files.clone()), |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 1);
     // The one after, two small files new in a large skill: those alone too.
     for (path, bytes) in [("a.md", b"# A\n"), ("b.md", b"# B\n")] {
         blobs.keep(bytes);
         files.push(entry(path, bytes, false));
     }
-    cache.ensure_fetched(&skill("whole", files), |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    cache.ensure_fetched(&skill("whole", files), |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 3);
 
     // A hub from before: never asked for one whole.
     let older = Cache::new(dir.join("older"));
-    older.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    older.ensure_fetched(&whole, |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 3 + 4, "its three distinct files, the big one in two pieces");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The whole archive is worth it for half the skill's bytes or many of its
-/// files, never for one file, nor for a few small ones of a large skill.
+/// The whole archive is worth it for half the skill's bytes, or for many of
+/// its files with little beside them; never for one file, nor for small ones
+/// of a large skill, few or many.
 #[test]
 fn an_archive_is_asked_for_only_when_enough_of_it_is_lacking() {
     let sized = |sizes: &[u64]| -> Vec<SkillFileEntry> { sizes.iter().enumerate().map(|(n, size)| SkillFileEntry { path: format!("f{n}"), sha256: format!("{n:064}"), size: *size, executable: false }).collect() };
@@ -500,8 +506,13 @@ fn an_archive_is_asked_for_only_when_enough_of_it_is_lacking() {
     assert!(!packed_pays(&large[..1], &large), "one file, most of it as it is");
     assert!(packed_pays(&large[..2], &large), "most of its bytes");
     assert!(!packed_pays(&large[1..3], &large), "two small ones");
-    assert!(!packed_pays(&large[1..PACKED_MANY], &large), "one short of many");
-    assert!(packed_pays(&large[1..=PACKED_MANY], &large), "many");
+    assert!(!packed_pays(&large[1..=PACKED_MANY], &large), "many small ones, ten megabytes beside them");
+    // Many, with as much beside them as they spare asking for, and more.
+    let beside = |more: u64| sized(&[vec![1_000; PACKED_MANY], vec![PACKED_SPARED; PACKED_MANY - 1], vec![PACKED_SPARED + more]].concat());
+    let (enough, over) = (beside(0), beside(1));
+    assert!(packed_pays(&enough[..PACKED_MANY], &enough), "many");
+    assert!(!packed_pays(&enough[..PACKED_MANY - 1], &enough), "one short of many");
+    assert!(!packed_pays(&over[..PACKED_MANY], &over), "a byte too many beside them");
     let even = sized(&[10; 6]);
     assert!(!packed_pays(&even[..2], &even) && packed_pays(&even[..3], &even), "from half its bytes on");
     assert!(!packed_pays(&[], &even));
@@ -559,10 +570,10 @@ async fn an_archive_that_is_not_the_skill_is_refused_whole() {
         // With no file to be had by itself: nothing of the archive was kept.
         let none = Blobs::default();
         let packed = Packed::new(bytes);
-        assert!(cache.ensure_fetched(&notes, |req| std::future::ready(none.answer(req)), |req| std::future::ready(packed.answer(req))).await.is_err(), "{what}");
+        assert!(cache.ensure_fetched(&notes, |req| std::future::ready(none.answer(req)), |req| std::future::ready(packed.answer(req)), up).await.is_err(), "{what}");
         assert!(!root.exists() || std::fs::read_dir(root.join(BLOBS)).map(|kept| kept.count()).unwrap_or(0) == 0, "{what}: something of it is kept");
         // Asked again: file by file at once, the archive not tried again.
-        cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never).await.unwrap_or_else(|why| panic!("{what}: {why}"));
+        cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap_or_else(|why| panic!("{what}: {why}"));
         assert!(!dir.join(format!("{n}")).join("escape.md").exists() && !root.join("escape.md").exists() && !Path::new("/tmp/escape.md").exists(), "{what}");
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -595,7 +606,7 @@ async fn a_bundle_a_hub_will_not_send_whole_is_fetched_file_by_file() {
         let cache = Cache::new(dir.join(n.to_string()));
         cache.hub_packs(true);
         let (packs, files) = (packed.asked.load(Ordering::SeqCst), blobs.asked.load(Ordering::SeqCst));
-        let (at, _) = cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req).and_then(change))).await.unwrap_or_else(|why| panic!("{what}: {why}"));
+        let (at, _) = cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req).and_then(change)), up).await.unwrap_or_else(|why| panic!("{what}: {why}"));
         assert_eq!(cached_bundle_files(&at), notes.files.len(), "{what}");
         assert_eq!(packed.asked.load(Ordering::SeqCst) - packs, 1, "{what}: never asked twice");
         assert_eq!(blobs.asked.load(Ordering::SeqCst) - files, 4, "{what}: each file by itself");
@@ -605,7 +616,7 @@ async fn a_bundle_a_hub_will_not_send_whole_is_fetched_file_by_file() {
     cache.hub_packs(true);
     let files = blobs.asked.load(Ordering::SeqCst);
     let answer = |req: ReadSkillBundle| std::future::ready(if busy.swap(false, Ordering::SeqCst) { Ok(SkillBundlePiece { id: req.id, busy: true, error: Some("busy".into()), ..SkillBundlePiece::default() }) } else { packed.answer(req) });
-    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), answer).await.unwrap();
+    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), answer, up).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), files, "busy, then whole");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -622,29 +633,119 @@ async fn an_archive_cut_off_is_not_waited_for_again() {
     let blobs = Blobs::default();
     let (notes, _) = bundle(&blobs);
     let quiet = |_: ReadSkillBundle| std::future::pending::<Result<SkillBundlePiece, String>>();
-    let cut = tokio::time::timeout(Duration::from_millis(200), cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), quiet)).await;
+    let cut = tokio::time::timeout(Duration::from_millis(200), cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), quiet, up)).await;
     assert!(cut.is_err() && blobs.asked.load(Ordering::SeqCst) == 0);
-    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
+    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
     assert_eq!(blobs.asked.load(Ordering::SeqCst), 4);
-    assert!(cache.unpacked().is_empty(), "forgotten once it is here");
+    assert!(cache.unpacked().asked.is_empty(), "forgotten once it is here");
     // Noted, though it is here (its turn given up as it landed): forgotten
     // as it is found.
     let name = skill_cache_name(&notes.bundle_hash).unwrap();
-    cache.unpacked().insert(name.clone());
-    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never).await.unwrap();
-    assert!(cache.unpacked().is_empty());
+    cache.unpacked().asked.insert(name.clone(), true);
+    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), never, up).await.unwrap();
+    assert!(cache.unpacked().asked.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    // Cut off with the line, not by its slowness: once the hub welcomes the
-    // node again, the archive is asked for again.
-    let cache = Cache::new(dir.join("redialled"));
-    cache.hub_packs(true);
-    let cut = tokio::time::timeout(Duration::from_millis(200), cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), quiet)).await;
-    assert!(cut.is_err() && cache.unpacked().contains(&name));
-    cache.hub_packs(true);
+/// Once the hub welcomes the node anew, an archive cut off with the line, or
+/// refused, is asked for again; one the line was too slow for is not,
+/// however often it comes back.
+#[tokio::test]
+async fn only_an_archive_the_line_was_too_slow_for_is_not_asked_for_on_the_next() {
+    let dir = scratch("packed-redialled");
+    let blobs = Blobs::default();
+    // Its archive is two pieces.
+    let (md, big) = (b"# Notes\n".to_vec(), noise(SKILL_BLOB_PIECE_MOST as usize + 777, 5));
+    for bytes in [&md, &big] {
+        blobs.keep(bytes);
+    }
+    let notes = skill("notes", vec![entry(SKILL_MD, &md, false), entry("data.bin", &big, false)]);
+    let name = skill_cache_name(&notes.bundle_hash).unwrap();
     let packed = Packed::new(archive(&said(&notes, &blobs)));
-    let asked = blobs.asked.load(Ordering::SeqCst);
-    cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req))).await.unwrap();
-    assert_eq!(blobs.asked.load(Ordering::SeqCst), asked, "whole, no file by itself");
+    // No file to be had by itself, so that the bundle is not here after.
+    let none = Blobs::default();
+    let line = AtomicBool::new(true);
+    let up = || line.load(Ordering::SeqCst);
+    let given_up = Duration::from_millis(100);
+    type Asked = std::pin::Pin<Box<dyn Future<Output = Result<SkillBundlePiece, String>>>>;
+    type Hub<'a> = Box<dyn Fn(&Cache, ReadSkillBundle) -> Asked + 'a>;
+    let quiet = || -> Asked { Box::pin(std::future::pending()) };
+    let says = |said: Result<SkillBundlePiece, String>| -> Asked { Box::pin(std::future::ready(said)) };
+    // How the hub answers, what becomes of the line meanwhile, and whether
+    // the archive is asked for again on the next one.
+    let ways: Vec<(&str, Hub, bool)> = vec![
+        ("given up with its turn, the line standing", Box::new(|_, _| quiet()), false),
+        ("not answered in time, the line standing", Box::new(|_, _| says(Err("the hub did not answer within 20 s".into()))), false),
+        ("its first piece alone in time", Box::new(|_, req| if req.offset == 0 { says(packed.answer(req)) } else { quiet() }), false),
+        ("given up, the line gone", Box::new(|_, _| {
+            line.store(false, Ordering::SeqCst);
+            quiet()
+        }), true),
+        ("not answered, the line gone", Box::new(|_, _| {
+            line.store(false, Ordering::SeqCst);
+            says(Err("the hub is not connected".into()))
+        }), true),
+        ("given up, the line gone and back meanwhile", Box::new(|cache, _| {
+            cache.hub_packs(true);
+            quiet()
+        }), true),
+        ("refused", Box::new(|_, req| says(Ok(SkillBundlePiece { id: req.id, bundle_hash: req.bundle_hash, error: Some("not kept whole".into()), ..SkillBundlePiece::default() }))), true),
+    ];
+    for (n, (what, hub, again)) in ways.iter().enumerate() {
+        let cache = Cache::new(dir.join(n.to_string()));
+        cache.hub_packs(true);
+        line.store(true, Ordering::SeqCst);
+        let cut = tokio::time::timeout(given_up, cache.ensure_fetched(&notes, |req| std::future::ready(none.answer(req)), |req| hub(&cache, req), up)).await;
+        assert!(!matches!(cut, Ok(Ok(_))), "{what}");
+        line.store(true, Ordering::SeqCst);
+        // Welcomed anew, before every turn.
+        for _ in 0..3 {
+            cache.hub_packs(true);
+        }
+        assert_eq!(!cache.unpacked().asked.contains_key(&name), *again, "{what}");
+        let (packs, files) = (packed.asked.load(Ordering::SeqCst), blobs.asked.load(Ordering::SeqCst));
+        cache.ensure_fetched(&notes, |req| std::future::ready(blobs.answer(req)), |req| std::future::ready(packed.answer(req)), up).await.unwrap();
+        assert_eq!((packed.asked.load(Ordering::SeqCst) > packs, blobs.asked.load(Ordering::SeqCst) == files), (*again, *again), "{what}");
+        assert!(cache.unpacked().asked.is_empty(), "{what}: forgotten once it is here");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A kept file found not to be what it names is left for the right one to be
+/// moved onto, never taken away: a bundle that finds it so never takes away
+/// the right one another bundle has just put there.
+#[test]
+fn a_bad_kept_file_is_replaced_never_taken_away() {
+    let dir = scratch("bad-blob");
+    let kept = dir.join(BLOBS);
+    let bytes = noise(64 * 1024, 11);
+    let file = entry("data.bin", &bytes, false);
+    let spoilt = vec![0; bytes.len()];
+    put_blob(&kept, &file.sha256, &spoilt).unwrap();
+    assert!(!blob_whole(&kept, &file));
+    assert_eq!(std::fs::read(kept.join(&file.sha256)).unwrap(), spoilt, "left where it is");
+    put_blob(&kept, &file.sha256, &bytes).unwrap();
+    assert!(blob_whole(&kept, &file));
+
+    // One bundle looks at it all the while another puts the right one there.
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                blob_whole(&kept, &file);
+            }
+        });
+        let lost = (0..300).filter(|_| {
+            put_blob(&kept, &file.sha256, &spoilt).unwrap();
+            std::thread::sleep(Duration::from_micros(100));
+            put_blob(&kept, &file.sha256, &bytes).unwrap();
+            std::thread::sleep(Duration::from_micros(100));
+            !blob_whole(&kept, &file)
+        });
+        let lost = lost.count();
+        done.store(true, Ordering::SeqCst);
+        assert_eq!(lost, 0, "the right one was taken away");
+    });
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -763,7 +864,7 @@ async fn a_large_bundle_is_here_in_well_under_a_second() {
             tokio::time::sleep(AWAY).await;
             packed.answer(req)
         };
-        let (at, _) = cache.ensure_fetched(&large, file, whole).await.unwrap();
+        let (at, _) = cache.ensure_fetched(&large, file, whole, up).await.unwrap();
         times.push(began.elapsed());
         assert_eq!(cached_bundle_files(&at), 500);
     }
