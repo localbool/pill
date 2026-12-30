@@ -1866,6 +1866,7 @@
           "remote_browser",
           "allow_input_files",
           "blocked_input_files",
+          "tier_tools",
           "tier_runtime",
           "proxy_max_tier",
           "output_redaction"
@@ -2629,6 +2630,28 @@
             }
           }
         },
+        "tier_tools": {
+          "description": "Per level, the only tools of an MCP server a grant at that level may list and call, by name: `{ \"read_only\": [\"search\", \"fetch\"], \"standard\": [\"search\", \"fetch\", \"create_page\"] }`. The hub holds it at every level, on its own machine too: a level left out is held to the next level up that lists its tools (`read_only` within `standard` within `admin`), one with none listed above it to whatever else holds it. At Read-only, a write or a tool the server annotates `destructiveHint: true` stays refused where tool annotations, `both`, an API key or a `read_only` list hold the grant (`read_only` here takes the place of tool annotations as the list of reads, never a destructive one); under `read_only_enforcement` `oauth_scopes` alone, with no `read_only` list, the hub holds the names to the ceiling and the sign-in's verified Read-only scopes hold the rest, on the server. Each level listed is one `capability_tiers` offers, names 1 to 256 tools once each, and names every tool each lower listed level does. Only with `mode: remote_mcp` (one server, never `remote_mcp_servers`) or `stdio_mcp`, with `capability_tiers`. Read-only tools are said in one place: here, or an API key's `auth.remote_mcp_api_key.read_only_tools` (which `standard` and `admin` here then name too). Every `test_mcp_tool`, and every `mcp_poll` trigger's `tool_name`, is one a Read-only grant may call under it.",
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "read_only",
+              "standard",
+              "admin"
+            ]
+          },
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+            }
+          }
+        },
         "tier_runtime": {
           "description": "Per level, the long flags and variables pill pins on an agent's run at that level, the tool's own switch holding the level: `{ \"read_only\": { \"env\": { \"WACLI_READONLY\": \"1\" } } }` (wacli), `{ \"read_only\": { \"args\": [\"--mode=read\"] } }` (a tool whose switch is a flag). The flags go after the profile's own flag, ahead of every word of the caller's; the variables are set beside `env_overrides` (never one it, a profile, a secret, the isolation or the telemetry baseline sets). A run whose caller's level is unknown takes the lowest level offered. A caller may never pass a flag any level pins. Never on the host's own setup steps (sign-in, tests). For a `cli`, or a `stdio_mcp` server, which the hub then hosts once more for each level that pins something (`{ \"read_only\": { \"args\": [\"--read-only\"] } }`, Microsoft 365); its Read-only calls are still held to tools it lists as read-only. With `capability_tiers`.",
           "type": "object",
@@ -3089,6 +3112,33 @@
                 }
               }
             }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "required": [
+              "tier_tools"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "enum": [
+                  "remote_mcp",
+                  "stdio_mcp"
+                ]
+              },
+              "remote_mcp_servers": false,
+              "capability_tiers": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "mode",
+              "capability_tiers"
+            ]
           }
         }
       ]

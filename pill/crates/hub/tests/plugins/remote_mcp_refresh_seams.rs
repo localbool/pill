@@ -511,6 +511,8 @@ fn plan(n: u32, tier: CapabilityTier, enforcement: ReadOnlyEnforcement) -> Remot
         auth: RemoteMcpAuth { signs_in: true, enforcement, read_only_scopes: vec!["read".into()], require_granted_scope: false, api_key: None },
         // The hub's own calls: no harness lists the server's tools.
         tool_most: usize::MAX,
+        read_only_tools: None,
+        tier_tools: None,
     }
 }
 

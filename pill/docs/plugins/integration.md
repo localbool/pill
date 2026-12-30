@@ -709,6 +709,36 @@ keeps the defaults.
   folder of that name with all it holds. The hub and the hosting node both
   hold it. No run is ever given `.git`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`,
   `bunfig.toml`, `.env`, `.env.*` or `.envrc`, at any depth: leave those out.
+- `tier_tools`: per level, the only tools of an MCP server a grant at
+  that level may list and call, by name:
+  `{ "read_only": ["search", "fetch"], "standard": ["search", "fetch", "create_page"] }`.
+  The hub holds it at every level, on the server's own machine too (a
+  `stdio_mcp` server whose level is listed is reached through the hub
+  there). A level left out is held to the next level up that lists its
+  tools, so `read_only` stays within `standard` within `admin`; one with
+  no level listed above it is held by whatever else holds it (tool
+  annotations or scopes at Read-only, nothing more at Standard or Admin).
+  At Read-only, a write or a tool the server annotates
+  `destructiveHint: true` stays refused wherever tool annotations
+  (`tool_annotations`, the default), `both`, an API key or a `read_only`
+  list here hold the grant: `read_only` here takes the place of tool
+  annotations as the list of reads (never a destructive one), and a
+  `standard` list alone never lets such a grant call a write. Under
+  `read_only_enforcement` `oauth_scopes` alone, with no `read_only` list,
+  the hub holds the names to the ceiling and the sign-in's verified
+  Read-only scopes hold the rest, on the server. A `stdio_mcp` server's
+  setup check (`test_mcp_tool`) is still run by its hosting machine only
+  when the server annotates the tool `readOnlyHint: true`, whatever
+  `read_only` here names. Each level listed is one
+  `capability_tiers` offers and names 1 to 256 tools, each once (1 to 128
+  letters, digits, `_`, `-` or `.`), and every tool a lower listed level
+  names. Only for `remote_mcp` (one server, never `remote_mcp_servers`,
+  whose servers may share a tool's name) or `stdio_mcp`, with
+  `capability_tiers`. Read-only tools are said in one place: here, or an
+  API key's `auth.remote_mcp_api_key.read_only_tools` (which `standard`
+  and `admin` here then name too). Every way's `test_mcp_tool`, and every
+  `mcp_poll` trigger's `tool_name`, is one a Read-only grant may call
+  under it.
 - `proxy_max_tier`: the highest level a call from another machine or a
   sandbox runs at, whatever its grant (`read_only`, `standard` or `admin`).
   The hub holds the grant down to it before it reads `tier_subcommands`,
@@ -2380,6 +2410,8 @@ its tools are held to these rules, whatever the server says:
   if called. `_meta` is taken out of every tool agents see and out
   of every call's result and content, so a token meant for an app's view
   never reaches a model. A tool that is unknown or listed twice is refused.
+  Where `runtime.tier_tools` lists the grant's level (or one above it),
+  only the tools it names are listed or called, at every level.
 - **Fixed headers.** `runtime.remote_mcp_headers` names up to 16 headers
   the hub sends with every MCP request to the server (each of a
   bundle's), for a switch the vendor reads from one:
@@ -2485,7 +2517,7 @@ may be left out: the way's one secret, sent as `Authorization: Bearer
 | `secret` | The secret sent, by name: one required text secret of the way. Left out: the way's only secret. |
 | `header` | The header it goes in, written exactly in lower case: `authorization` (left out, as `Bearer <key>`), `x-api-key`, `api-key` or `x-browser-use-api-key` (each the key bare). No other header is taken. |
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`) or `tool_allowlist` (only the tools `read_only_tools` names, and never one with `destructiveHint: true`, for a server that annotates nothing). |
-| `read_only_tools` | The tools a Read-only grant may list and call: 1 to 64 tool names, each named once. Needed with `tool_allowlist`, refused otherwise; the way's `test_mcp_tool` must be one of them. |
+| `read_only_tools` | The tools a Read-only grant may list and call: 1 to 64 tool names, each named once. Needed with `tool_allowlist`, refused otherwise; the way's `test_mcp_tool` must be one of them. Never beside `runtime.tier_tools.read_only` (with `tool_annotations`, that list holds a Read-only grant instead), and every one is named by `runtime.tier_tools.standard` and `admin` where they are listed. |
 | `allow_custom_host` | `true`: the server is the member's own, named in `runtime.remote_mcp_url` by a `url` or `host` field (see **Its address** above). Left out (`false`): the address is the manifest's. |
 
 ```json

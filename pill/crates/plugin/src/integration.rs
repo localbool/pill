@@ -1804,6 +1804,20 @@ pub struct IntegrationRuntime {
     /// ([`pill_proto::integrations_exec::blocked_input_file_check`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_input_files: Vec<String>,
+    /// Per level, the only tools of an MCP server (`remote_mcp` or
+    /// `stdio_mcp`, never a bundle) a grant at that level may list and
+    /// call, held by the hub at every level ([`TierTools::ceiling`]). A
+    /// level left out is held to the next level up that lists its tools;
+    /// one with none listed above it, to whatever else holds it. A level
+    /// listed refuses everything it does not list. At Read-only, a write
+    /// or a tool the server annotates `destructiveHint: true` stays
+    /// refused where tool annotations, `both`, an API key or a `read_only`
+    /// list hold the grant; under `read_only_enforcement` `oauth_scopes`
+    /// alone (no `read_only` list), the hub holds the names to the ceiling
+    /// and the sign-in's verified Read-only scopes hold the rest, on the
+    /// server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_tools: Option<TierTools>,
     /// Per level, the flags and variables pill pins on a run at that level
     /// (`{"read_only": {"env": {"WACLI_READONLY": "1"}}}` for wacli,
     /// `{"read_only": {"args": ["--mode=read"]}}` for a tool whose switch
@@ -1892,6 +1906,41 @@ impl TierSubcommands {
             CapabilityTier::Standard => self.standard.as_deref(),
             CapabilityTier::Admin => self.admin.as_deref(),
         }
+    }
+}
+
+/// The most tools one level of `runtime.tier_tools` may name.
+pub const TIER_TOOLS_MOST: usize = 256;
+
+/// `runtime.tier_tools`: an MCP server's tools, by name, a grant at each
+/// level may list and call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TierTools {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin: Option<Vec<String>>,
+}
+
+impl TierTools {
+    /// The tools a level was given, `None` where it is left out.
+    pub fn given(&self, tier: CapabilityTier) -> Option<&[String]> {
+        match tier {
+            CapabilityTier::ReadOnly => self.read_only.as_deref(),
+            CapabilityTier::Standard => self.standard.as_deref(),
+            CapabilityTier::Admin => self.admin.as_deref(),
+        }
+    }
+
+    /// The most a grant at `tier` may list and call: the level's own list,
+    /// else the lowest level above it that has one (so a level never
+    /// reaches past a higher one: `read_only` within `standard` within
+    /// `admin`). `None`: no level at or above `tier` lists its tools.
+    pub fn ceiling(&self, tier: CapabilityTier) -> Option<&[String]> {
+        CapabilityTier::ALL.into_iter().filter(|level| *level >= tier).find_map(|level| self.given(level))
     }
 }
 
@@ -3419,8 +3468,9 @@ pub struct RemoteMcpApiKey {
     /// One of [`REMOTE_MCP_API_KEY_HEADERS`]: `authorization` carries
     /// `Bearer <key>`, every other the key bare.
     pub header: &'static str,
-    /// `Some`: a Read-only grant may list and call these tools alone
-    /// (`tool_allowlist`). `None`: tool annotations hold it.
+    /// `Some`: a Read-only grant may list and call these tools alone (the
+    /// way's `tool_allowlist`, else the manifest's
+    /// `runtime.tier_tools.read_only`). `None`: tool annotations hold it.
     pub read_only_tools: Option<Vec<String>>,
     /// The read-only call that proves the key (`auth.test_mcp_tool`).
     pub test_tool: Option<McpTestTool>,
@@ -6129,6 +6179,9 @@ impl IntegrationManifest {
         }
         self.check_install(allow_built_in, &mut wrong);
         self.check_runtime(&mut wrong);
+        if let Some(levels) = &self.runtime.tier_tools {
+            self.check_tier_tools(levels, &mut wrong);
+        }
         // A bundle sends one sign-in to every server it names, and the
         // owner's approval of a plugin of their own does not list each of
         // those hosts yet: only packages pill ships may name one.
@@ -6794,6 +6847,88 @@ impl IntegrationManifest {
         for tier in CapabilityTier::ALL.into_iter().filter(|tier| *tier <= most && (offered.is_empty() || offered.contains(tier))) {
             if runtime.tier_subcommands.as_ref().and_then(|levels| levels.given(tier)).is_none_or(<[Vec<String>]>::is_empty) {
                 wrong.push(format!("{field} needs runtime.tier_subcommands.{} to list what a call from elsewhere may run there", tier.as_str()));
+            }
+        }
+    }
+
+    /// `runtime.tier_tools`: for one MCP server (`remote_mcp` or
+    /// `stdio_mcp`, never a bundle, whose servers' tool names may meet)
+    /// that names the levels it offers; each level listed one it offers,
+    /// naming 1 to [`TIER_TOOLS_MOST`] tools, each once and each a tool's
+    /// name; every level's tools among each higher listed level's; the
+    /// Read-only tools said in one place (here, or a way's
+    /// `remote_mcp_api_key.read_only_tools`, which every higher level
+    /// listed here holds too); and every way's `test_mcp_tool`, and every
+    /// `mcp_poll` trigger's `tool_name`, one a Read-only grant may call.
+    fn check_tier_tools(&self, levels: &TierTools, wrong: &mut Vec<String>) {
+        const FIELD: &str = "runtime.tier_tools";
+        let runtime = &self.runtime;
+        if !matches!(runtime.mode, RuntimeMode::RemoteMcp | RuntimeMode::StdioMcp) {
+            wrong.push(format!("{FIELD} is for an MCP server (runtime.mode remote_mcp or stdio_mcp): a cli is held by runtime.tier_subcommands"));
+        }
+        if !runtime.remote_mcp_servers.is_empty() {
+            wrong.push(format!("{FIELD} is for one server: a bundle's servers (runtime.remote_mcp_servers) may name the same tool"));
+        }
+        let offered = &runtime.capability_tiers;
+        if offered.is_empty() {
+            wrong.push(format!("{FIELD} needs runtime.capability_tiers: say which levels it offers"));
+        }
+        let listed: Vec<(CapabilityTier, &[String])> = CapabilityTier::ALL.into_iter().filter_map(|tier| levels.given(tier).map(|tools| (tier, tools))).collect();
+        if listed.is_empty() {
+            wrong.push(format!("{FIELD} lists no level: leave it out"));
+        }
+        for (tier, tools) in &listed {
+            let field = format!("{FIELD}.{}", tier.as_str());
+            if !offered.is_empty() && !offered.contains(tier) {
+                wrong.push(format!("{field}: runtime.capability_tiers does not offer that level"));
+            }
+            if tools.is_empty() {
+                wrong.push(format!("{field} lists no tool, which would refuse every call: leave the level out, or leave it out of capability_tiers"));
+            }
+            if tools.len() > TIER_TOOLS_MOST {
+                wrong.push(format!("{field} names more than {TIER_TOOLS_MOST} tools"));
+            }
+            unique(&field, tools, wrong);
+            for name in tools.iter().filter(|name| !is_tool_name(name)) {
+                wrong.push(format!("{field} {name:?} is not a tool's name (1 to 128 letters, digits, _, - or .)"));
+            }
+        }
+        for (at, (lower, lower_tools)) in listed.iter().enumerate() {
+            for (higher, higher_tools) in &listed[at + 1..] {
+                for name in lower_tools.iter().filter(|name| !higher_tools.contains(name)) {
+                    wrong.push(format!("{FIELD}.{} names {name}, which {FIELD}.{} does not: a higher level may call whatever a lower one may", lower.as_str(), higher.as_str()));
+                }
+            }
+        }
+        let read_ceiling = levels.ceiling(CapabilityTier::ReadOnly);
+        for way in self.auth.ways() {
+            let at = way.at();
+            if let Some(spec) = way.remote_mcp_api_key.filter(|spec| !spec.read_only_tools.is_empty()) {
+                if levels.read_only.is_some() {
+                    wrong.push(format!("{at}.remote_mcp_api_key.read_only_tools and {FIELD}.read_only both name the Read-only tools: declare Read-only tools in one place"));
+                }
+                for (tier, tools) in listed.iter().filter(|(tier, _)| *tier > CapabilityTier::ReadOnly) {
+                    for name in spec.read_only_tools.iter().filter(|name| !tools.contains(name)) {
+                        wrong.push(format!("{at}.remote_mcp_api_key.read_only_tools names {name}, which {FIELD}.{} does not: a higher level may call whatever Read-only may", tier.as_str()));
+                    }
+                }
+            }
+            // The key or server is proved at Read-only: with a tool that
+            // level may call.
+            if let (Some(tool), Some(tools)) = (way.test_mcp_tool, read_ceiling) {
+                if !tools.contains(&tool.name) {
+                    wrong.push(format!("{at}.test_mcp_tool {} is not among the tools {FIELD} lets a Read-only grant call: it is proved with a read", tool.name));
+                }
+            }
+        }
+        // A trigger only reads, and runs at whatever level its place is
+        // given: every level's ceiling holds the Read-only one. Said here
+        // for a `stdio_mcp` too, whose machine polls it and is told no list.
+        if let Some(tools) = read_ceiling {
+            for trigger in &self.triggers {
+                if let Some(tool) = trigger.tool_name.as_ref().filter(|tool| !tools.contains(tool)) {
+                    wrong.push(format!("triggers.{}: tool_name {tool} is not among the tools {FIELD} lets a Read-only grant call: a trigger calls only what reads", trigger.id));
+                }
             }
         }
     }
@@ -8139,7 +8274,13 @@ impl IntegrationManifest {
         }
         .ok_or("auth.remote_mcp_api_key.secret is not one text secret of this way")?;
         let header = spec.header().ok_or("auth.remote_mcp_api_key.header is not one a key may be sent in")?;
-        let read_only_tools = (spec.read_only_enforcement() == ApiKeyReadOnlyEnforcement::ToolAllowlist).then(|| spec.read_only_tools.clone());
+        // The way's own allowlist, else the manifest's Read-only tools
+        // (`runtime.tier_tools.read_only`): the check refuses both at once.
+        let read_only_tools = if spec.read_only_enforcement() == ApiKeyReadOnlyEnforcement::ToolAllowlist {
+            Some(spec.read_only_tools.clone())
+        } else {
+            self.runtime.tier_tools.as_ref().and_then(|levels| levels.read_only.clone())
+        };
         Ok(RemoteMcpApiKey { secret: secret.name.clone(), env: secret.env.clone(), header, read_only_tools, test_tool: way.test_mcp_tool.cloned() })
     }
 

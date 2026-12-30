@@ -2550,12 +2550,27 @@ pub struct ToolPolicy {
     tier: CapabilityTier,
     enforcement: ReadOnlyEnforcement,
     read_only_scopes_verified: bool,
-    /// An API key's Read-only allowlist (`tool_allowlist`): at Read-only,
-    /// these tools alone ([`ToolPolicy::for_api_key`]).
+    /// The Read-only allowlist (an API key's `tool_allowlist`, or the
+    /// manifest's `runtime.tier_tools.read_only`): at Read-only, these
+    /// tools alone ([`ToolPolicy::for_api_key`], [`ToolPolicy::with_tier_tools`]).
     read_only_tools: Option<Arc<[String]>>,
     /// Spoken to in 2026-07-28: a tool whose schema marks its headers wrong
     /// ([`marks_hold`]) is none of its server's.
     held_to_marks: bool,
+    /// The most this grant's level may list and call, at every level
+    /// (`runtime.tier_tools`, [`pill_plugin::integration::TierTools::ceiling`]).
+    tier_tools: Option<Arc<[String]>>,
+}
+
+/// `held` narrowed by `given`: never wider than either. Where nothing is
+/// held yet, `given` is kept as it is: shared, never copied.
+fn narrowed(held: Option<Arc<[String]>>, given: Option<&Arc<[String]>>) -> Option<Arc<[String]>> {
+    match (held, given) {
+        (held, None) => held,
+        (None, Some(given)) => Some(given.clone()),
+        (Some(held), Some(given)) if Arc::ptr_eq(&held, given) => Some(held),
+        (Some(held), Some(given)) => Some(held.iter().filter(|name| given.contains(name)).cloned().collect()),
+    }
 }
 
 impl ToolPolicy {
@@ -2588,7 +2603,7 @@ impl ToolPolicy {
         let read_only: HashSet<&str> = read_only_scopes.iter().map(String::as_str).collect();
         let granted_within = if require_granted_scope { granted.within_required(signed_in_with) } else { granted.within(signed_in_with) };
         let read_only_scopes_verified = !signed_in_with.is_empty() && !read_only.is_empty() && signed_in_with.iter().all(|scope| read_only.contains(scope.as_str())) && granted_within;
-        ToolPolicy { tier, enforcement, read_only_scopes_verified, read_only_tools: None, held_to_marks: false }
+        ToolPolicy { tier, enforcement, read_only_scopes_verified, read_only_tools: None, tier_tools: None, held_to_marks: false }
     }
 
     /// The policy of a grant at `tier` on a profile signed in with an API
@@ -2598,12 +2613,12 @@ impl ToolPolicy {
     /// `destructiveHint: true`; else by annotations, as
     /// [`ReadOnlyEnforcement::ToolAnnotations`].
     pub fn for_api_key(tier: CapabilityTier, read_only_tools: Option<&[String]>) -> ToolPolicy {
-        ToolPolicy { tier, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: read_only_tools.map(Arc::from), held_to_marks: false }
+        ToolPolicy { tier, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: read_only_tools.map(Arc::from), tier_tools: None, held_to_marks: false }
     }
 
     /// A Standard grant: every tool the model may see.
     pub fn standard() -> ToolPolicy {
-        ToolPolicy { tier: CapabilityTier::Standard, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: None, held_to_marks: false }
+        ToolPolicy { tier: CapabilityTier::Standard, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: None, tier_tools: None, held_to_marks: false }
     }
 
     /// It for a server spoken to as `era`: a 2026-07-28 one's tools are held
@@ -2611,6 +2626,32 @@ impl ToolPolicy {
     /// marks mean nothing.
     pub fn speaking(self, era: McpEra) -> ToolPolicy {
         ToolPolicy { held_to_marks: era.stateless(), ..self }
+    }
+
+    /// The manifest's tool lists held too (`runtime.tier_tools`,
+    /// [`crate::integrations::Entry::mcp_tier_tools`]): `read_only_tools`,
+    /// the Read-only allowlist (where the grant is Read-only), and
+    /// `tier_tools`, the most the grant's level may list and call at any
+    /// level. A list already held is kept to the tools both name.
+    ///
+    /// The ceiling (`tier_tools`) only ever narrows. A Read-only list given
+    /// where none was held does more than narrow under
+    /// [`ReadOnlyEnforcement::ToolAnnotations`]: it becomes the list of
+    /// reads in place of the annotations, so a tool it names that the
+    /// server leaves unannotated is admitted at Read-only (never one
+    /// annotated `destructiveHint: true`), as the manifest says. Under
+    /// `oauth_scopes` and `both` it only narrows.
+    pub fn with_tier_tools(self, read_only_tools: Option<&[String]>, tier_tools: Option<&[String]>) -> ToolPolicy {
+        self.with_tier_tools_arc(read_only_tools.map(Arc::from).as_ref(), tier_tools.map(Arc::from).as_ref())
+    }
+
+    /// [`ToolPolicy::with_tier_tools`] of lists already shared (a plan's,
+    /// [`crate::mcp_proxy::RemotePlan`]): kept as they are where nothing
+    /// is held, so a policy made per message copies no names.
+    pub fn with_tier_tools_arc(mut self, read_only_tools: Option<&Arc<[String]>>, tier_tools: Option<&Arc<[String]>>) -> ToolPolicy {
+        self.read_only_tools = narrowed(self.read_only_tools.take(), read_only_tools);
+        self.tier_tools = narrowed(self.tier_tools.take(), tier_tools);
+        self
     }
 
     pub fn tier(&self) -> CapabilityTier {
@@ -2633,19 +2674,27 @@ impl ToolPolicy {
     }
 
     /// Whether this grant may see and call `tool`: never one hidden from
-    /// the model, nor one a 2026-07-28 server marks wrong; at Read-only, only
-    /// as `enforcement` holds it.
+    /// the model, nor one a 2026-07-28 server marks wrong, nor one off its
+    /// level's `tier_tools` at any level; at Read-only, only as `enforcement`
+    /// holds it besides.
     pub fn allows(&self, tool: &Value) -> bool {
-        if tool.get("name").and_then(Value::as_str).is_none_or(str::is_empty) || !visible_to_model(tool) || !self.marked_right(tool) {
+        let named = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+        if named.is_empty() || !visible_to_model(tool) || !self.marked_right(tool) {
+            return false;
+        }
+        // The level's ceiling, where the manifest lists one, at every
+        // level: an empty one refuses everything.
+        if self.tier_tools.as_deref().is_some_and(|ceiling| !ceiling.iter().any(|allowed| allowed == named)) {
             return false;
         }
         if self.tier != CapabilityTier::ReadOnly {
             return true;
         }
         // An allowlist, where one is held, is the only list of reads: a
-        // tool off it is refused whatever the server annotates.
+        // tool off it is refused whatever the server annotates. A ceiling
+        // alone is no list of reads: a write it names is still held by
+        // annotations or scopes here.
         let listed = || {
-            let named = tool.get("name").and_then(Value::as_str).unwrap_or_default();
             let destructive = tool.get("annotations").and_then(|a| a.get("destructiveHint")).and_then(Value::as_bool) == Some(true);
             self.read_only_tools.as_deref().is_some_and(|tools| tools.iter().any(|allowed| allowed == named)) && !destructive
         };
@@ -8593,5 +8642,139 @@ mod tests {
         // An allowlist only ever narrows scope-held grants.
         let scoped = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::OauthScopes, &["r".to_owned()], &GrantedScope::Unsaid, &["r".to_owned()]);
         assert_eq!(names(&tools_for_model(&json!({ "tools": tools }), &scoped).unwrap()).len(), 5);
+    }
+
+    /// The tools `runtime.tier_tools` tests its grants on: two reads, a
+    /// write, a destructive one, an unannotated read and an app's control.
+    fn tiered_tools() -> Vec<Value> {
+        vec![
+            tool("read_a", json!({ "readOnlyHint": true }), Value::Null),
+            tool("admin_read_c", json!({ "readOnlyHint": true }), Value::Null),
+            tool("write_b", Value::Null, Value::Null),
+            tool("drop_d", json!({ "destructiveHint": true }), Value::Null),
+            tool("plain_e", Value::Null, Value::Null),
+            tool("hidden", json!({ "readOnlyHint": true }), json!({ "ui": { "visibility": ["app"] } })),
+        ]
+    }
+
+    fn listed(tools: &[Value], policy: &ToolPolicy) -> Vec<String> {
+        names(&tools_for_model(&json!({ "tools": tools }), policy).unwrap())
+    }
+
+    fn words(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// A level's ceiling holds at every level: Standard and Admin list and
+    /// call only what it names, writes and destructive tools included, and
+    /// never a tool hidden from the model.
+    #[test]
+    fn tier_tools_hold_standard_and_admin_to_their_lists() {
+        let tools = tiered_tools();
+        let ceiling = words(&["read_a", "write_b", "drop_d", "hidden"]);
+        for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
+            let policy = ToolPolicy::standard();
+            let policy = ToolPolicy { tier, ..policy }.with_tier_tools(None, Some(&ceiling));
+            assert_eq!(listed(&tools, &policy), vec!["read_a", "write_b", "drop_d"], "{tier:?}");
+            for allowed in ["read_a", "write_b", "drop_d"] {
+                assert!(authorize_tool_call(allowed, &tools, &policy).is_ok(), "{tier:?} {allowed}");
+            }
+            for refused in ["admin_read_c", "plain_e", "hidden", "unknown"] {
+                assert!(authorize_tool_call(refused, &tools, &policy).is_err(), "{tier:?} {refused}");
+            }
+            // Under every sign-in: scopes, annotations or a key.
+            for policy in [
+                ToolPolicy::new(tier, ReadOnlyEnforcement::Both, &[], &GrantedScope::Unsaid, &[]),
+                ToolPolicy::new(tier, ReadOnlyEnforcement::OauthScopes, &[], &GrantedScope::Unsaid, &[]),
+                ToolPolicy::for_api_key(tier, Some(&words(&["read_a"]))),
+            ] {
+                assert_eq!(listed(&tools, &policy.with_tier_tools(None, Some(&ceiling))), vec!["read_a", "write_b", "drop_d"], "{tier:?}");
+            }
+        }
+        // An empty ceiling refuses everything.
+        let none = ToolPolicy::standard().with_tier_tools(None, Some(&[]));
+        assert!(listed(&tools, &none).is_empty());
+        // No ceiling: as before, every tool the model may see.
+        assert_eq!(listed(&tools, &ToolPolicy::standard().with_tier_tools(None, None)), vec!["read_a", "admin_read_c", "write_b", "drop_d", "plain_e"]);
+    }
+
+    /// The critical one: a `standard`-only list (`read_only` left out) holds
+    /// a Read-only grant to it too, and never lets a write it names through
+    /// there: `write_b` is still held by annotations or scopes, and
+    /// `admin_read_c`, a read off the list, is refused by the ceiling.
+    #[test]
+    fn a_standard_ceiling_alone_never_widens_read_only() {
+        let tools = tiered_tools();
+        let standard = words(&["read_a", "write_b", "drop_d"]);
+        let annotated = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::ToolAnnotations, &[], &GrantedScope::Unsaid, &[]).with_tier_tools(None, Some(&standard));
+        assert_eq!(listed(&tools, &annotated), vec!["read_a"]);
+        for refused in ["write_b", "drop_d", "admin_read_c", "plain_e", "hidden"] {
+            assert!(authorize_tool_call(refused, &tools, &annotated).is_err(), "{refused}");
+        }
+        // Scopes verified: the ceiling still holds, and so do annotations
+        // under `both`.
+        let read = vec!["r".to_owned()];
+        let scoped = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::OauthScopes, &read, &GrantedScope::Unsaid, &read).with_tier_tools(None, Some(&standard));
+        assert!(scoped.read_only_scopes_verified());
+        assert_eq!(listed(&tools, &scoped), vec!["read_a", "write_b", "drop_d"], "scopes hold the grant; the ceiling holds the names");
+        assert!(authorize_tool_call("admin_read_c", &tools, &scoped).is_err(), "off the ceiling");
+        let both = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::Both, &read, &GrantedScope::Unsaid, &read).with_tier_tools(None, Some(&standard));
+        assert_eq!(listed(&tools, &both), vec!["read_a"]);
+        // Scopes not verified: nothing, ceiling or not.
+        let unverified = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::OauthScopes, &["w".to_owned()], &GrantedScope::Unsaid, &read).with_tier_tools(None, Some(&standard));
+        assert!(listed(&tools, &unverified).is_empty());
+        let both_unverified = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::Both, &["w".to_owned()], &GrantedScope::Unsaid, &read).with_tier_tools(None, Some(&standard));
+        assert!(listed(&tools, &both_unverified).is_empty());
+        // A key with annotations: the same as `tool_annotations`.
+        let key = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, None).with_tier_tools(None, Some(&standard));
+        assert_eq!(listed(&tools, &key), vec!["read_a"]);
+    }
+
+    /// A Read-only allowlist (`tier_tools.read_only`) is the list of reads:
+    /// an unannotated read it names is called, a destructive one never; and
+    /// scopes still hold the grant where the manifest says so.
+    #[test]
+    fn a_read_only_list_is_the_list_of_reads_never_a_destructive_one() {
+        let tools = tiered_tools();
+        let read_only = words(&["read_a", "plain_e", "drop_d"]);
+        let annotated = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::ToolAnnotations, &[], &GrantedScope::Unsaid, &[]).with_tier_tools(Some(&read_only), Some(&read_only));
+        assert_eq!(listed(&tools, &annotated), vec!["read_a", "plain_e"]);
+        assert!(authorize_tool_call("drop_d", &tools, &annotated).is_err(), "listed, yet destructive");
+        assert!(authorize_tool_call("admin_read_c", &tools, &annotated).is_err(), "annotated a read, yet off the list");
+        let read = vec!["r".to_owned()];
+        let scoped = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::OauthScopes, &read, &GrantedScope::Unsaid, &read).with_tier_tools(Some(&read_only), Some(&read_only));
+        assert_eq!(listed(&tools, &scoped), vec!["read_a", "plain_e"]);
+        let both = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::Both, &read, &GrantedScope::Unsaid, &read).with_tier_tools(Some(&read_only), Some(&read_only));
+        assert_eq!(listed(&tools, &both), vec!["read_a"], "both: annotated reads alone");
+        let unverified = ToolPolicy::new(CapabilityTier::ReadOnly, ReadOnlyEnforcement::OauthScopes, &["w".to_owned()], &GrantedScope::Unsaid, &read).with_tier_tools(Some(&read_only), Some(&read_only));
+        assert!(listed(&tools, &unverified).is_empty());
+        // At Standard the Read-only list says nothing: the ceiling alone.
+        let standard = ToolPolicy::standard().with_tier_tools(Some(&read_only), Some(&words(&["read_a", "drop_d"])));
+        assert_eq!(listed(&tools, &standard), vec!["read_a", "drop_d"]);
+    }
+
+    /// Lists only ever narrow: a second list is kept to the tools both
+    /// name, a key's own allowlist included, and `None` keeps what is held.
+    #[test]
+    fn tier_tools_only_ever_narrow() {
+        let tools = tiered_tools();
+        let key = ToolPolicy::for_api_key(CapabilityTier::ReadOnly, Some(&words(&["read_a", "plain_e"])));
+        assert_eq!(listed(&tools, &key), vec!["read_a", "plain_e"]);
+        let narrowed = key.clone().with_tier_tools(Some(&words(&["plain_e", "admin_read_c"])), None);
+        assert_eq!(listed(&tools, &narrowed), vec!["plain_e"], "never admin_read_c: the key's list did not name it");
+        assert_eq!(key.clone().with_tier_tools(None, None), key, "nothing given: as it was");
+        let twice = ToolPolicy::standard().with_tier_tools(None, Some(&words(&["read_a", "write_b"]))).with_tier_tools(None, Some(&words(&["write_b", "drop_d"])));
+        assert_eq!(listed(&tools, &twice), vec!["write_b"]);
+        let kept = twice.clone().with_tier_tools(None, None);
+        assert_eq!(kept, twice);
+        // Shared lists are kept as they are, never copied, and narrow alike.
+        let shared: Arc<[String]> = Arc::from(words(&["read_a", "write_b"]));
+        let arc = ToolPolicy::standard().with_tier_tools_arc(None, Some(&shared));
+        assert!(arc.tier_tools.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shared)), "not copied");
+        assert_eq!(arc, ToolPolicy::standard().with_tier_tools(None, Some(&shared[..])));
+        let again = arc.clone().with_tier_tools_arc(None, Some(&shared));
+        assert!(again.tier_tools.as_ref().is_some_and(|held| Arc::ptr_eq(held, &shared)), "the same list again: as it was");
+        let narrower = arc.with_tier_tools_arc(None, Some(&Arc::from(words(&["write_b", "drop_d"]))));
+        assert_eq!(listed(&tools, &narrower), vec!["write_b"]);
     }
 }

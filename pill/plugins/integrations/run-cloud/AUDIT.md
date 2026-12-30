@@ -58,7 +58,7 @@ The documentation and the server's own `instructions` list these tools:
 - Xcode builds for the simulator. These send the project's source to Run Cloud.
 
 `capability_tiers` is `["read_only", "standard"]`:
-- **Read-only grants** are held three ways, never advisory alone (`auth.remote_mcp_oauth.read_only_enforcement: "both"`; see `notion/AUDIT.md:28` on per-tool filtering):
+- **Read-only grants** are held three ways, never advisory alone (`auth.remote_mcp_oauth.read_only_enforcement: "both"`):
   - **The safety note.** On a Read-only grant, agents are told to only list and look at simulators, apps and builds, and never to start, drive, install on or stop a simulator. The hub's engine holds it too (the two points below).
   - **Scopes.** A Read-only sign-in asks only for `simulators.read`, `apps.read`, `builds.read` and `offline_access` (`auth.remote_mcp_oauth.scopes.read_only`); Standard adds the three `.write` scopes. The hub's engine checks the token answer's `scope` against what was asked. Every scope named is one the server's RFC 9728 and RFC 8414 metadata list (re-read in a clean cloud sandbox, 2026-12-15 00:04 UTC).
   - **Annotations.** Run Cloud's live `tools/list` (read without sign-in during the audit) has **47 tools, all annotated: 16 with `readOnlyHint: true`** (`list_simulators`, `get_simulator`, `take_screenshot`, `read_screen`, `get_device_logs`, `list_apps`, and the build and recording getters) and 31 without. Each tool also names its own OAuth scopes in `_meta.securitySchemes`. The engine lists and calls only the 16, and refuses the rest. "What it can do" above matches that list. A re-read of `tools/list` on 2026-12-15 (same sandbox) got `initialize` 200 but `tools/list` HTTP 502, so the counts are from the earlier read.

@@ -821,6 +821,9 @@ async fn remote_check_within(way: &WayIn, entry: &Entry, row: &IntegrationProfil
     let Some(endpoint) = endpoints.into_iter().next() else { return Found::Unknown("it names no server".into()) };
     let Some(mcp) = way.mcp.get() else { return Found::Unknown("the hub is still starting".into()) };
     let keyed = auth.api_key.is_some();
+    // The check is a Read-only call whatever the profile's level: held to
+    // the Read-only ceiling, as the member's own test is.
+    let (read_only_tools, tier_tools) = crate::mcp_proxy::tier_lists(entry, pill_proto::CapabilityTier::ReadOnly);
     let plan = crate::mcp_proxy::RemotePlan {
         integration: entry.id.clone(),
         server_name: endpoint.name,
@@ -830,6 +833,8 @@ async fn remote_check_within(way: &WayIn, entry: &Entry, row: &IntegrationProfil
         tier: row.capability_tier,
         auth,
         tool_most: usize::MAX,
+        read_only_tools,
+        tier_tools,
     };
     // The member looks whether it is back: its token endpoint is asked, though
     // it is left alone for a while by everyone else.

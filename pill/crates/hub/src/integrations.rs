@@ -369,6 +369,18 @@ impl Entry {
         IntegrationTierRules { read_only: levels.read_only, standard: levels.standard, admin: levels.admin }
     }
 
+    /// An MCP server's tool lists at `tier`, as its manifest's
+    /// `runtime.tier_tools` says: the Read-only allowlist (only for a
+    /// Read-only grant, and only where `read_only` lists its tools), and
+    /// the most a grant at `tier` may list and call
+    /// ([`pill_plugin::integration::TierTools::ceiling`]). Both `None`
+    /// where it lists none ([`crate::remote_mcp::ToolPolicy::with_tier_tools`]).
+    pub fn mcp_tier_tools(&self, tier: CapabilityTier) -> (Option<&[String]>, Option<&[String]>) {
+        let Some(levels) = self.manifest.runtime.tier_tools.as_ref() else { return (None, None) };
+        let read_only = if tier == CapabilityTier::ReadOnly { levels.read_only.as_deref() } else { None };
+        (read_only, levels.ceiling(plugin_tier(tier)))
+    }
+
     /// The levels its manifest offers (`runtime.capability_tiers`), in
     /// order, each once; empty: any. Read live, so a connection the record
     /// kept before it kept them is held to them all the same.
@@ -2522,8 +2534,12 @@ pub fn mcp_needs_isolate_home(entry: &Entry) -> bool {
 /// And every server the hub signs in itself (`oauth_pkce`,
 /// [`pill_plugin::integration::AuthWay::hub_pkce`]): only a session opened
 /// through the hub has its sign-in renewed and handed over first.
+/// And every grant whose level the manifest holds to a list of tools
+/// (`runtime.tier_tools`, at that level or one above it): only the hub
+/// holds a session to it, so a Standard or Admin grant on the server's own
+/// machine is held as from anywhere else.
 pub fn mcp_held_by_hub(entry: &Entry, tier: CapabilityTier) -> bool {
-    tier == CapabilityTier::ReadOnly || entry.manifest.retention.is_some() || entry.manifest.auth.ways().iter().any(|way| way.hub_pkce())
+    tier == CapabilityTier::ReadOnly || entry.manifest.retention.is_some() || entry.manifest.auth.ways().iter().any(|way| way.hub_pkce()) || entry.mcp_tier_tools(tier).1.is_some()
 }
 
 /// Whether an integration may be reached from another machine, a sandbox
@@ -10289,7 +10305,8 @@ pub fn polls_a_tool(entry: &Entry, trigger: &str) -> bool {
 }
 
 /// How a trigger's call of a hosted server goes for a profile: its server,
-/// its sign-in and its level.
+/// its sign-in and its level, with the manifest's tool lists at that level
+/// (`runtime.tier_tools`).
 pub(crate) fn polled_server(entry: &Entry, profile: Option<&IntegrationProfileRow>, call: &pill_proto::integrations_exec::McpPollRun) -> Result<crate::mcp_proxy::RemotePlan, String> {
     let provider = profile.and_then(|p| p.provider.as_deref());
     let endpoints = entry.remote_mcp_endpoints(provider, &entry.kept_fields(profile))?;
@@ -10297,7 +10314,8 @@ pub(crate) fn polled_server(entry: &Entry, profile: Option<&IntegrationProfileRo
     let endpoint = crate::view_contracts::adapter::remote_endpoint(&endpoints, server).cloned().ok_or_else(|| format!("{} has no server `{server}`", entry.name()))?;
     let auth = remote_mcp_auth(entry, provider)?;
     let token_key = crate::remote_mcp::token_key(&entry.id, profile.map(|p| p.id.as_str()));
-    Ok(crate::mcp_proxy::RemotePlan { integration: entry.id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX })
+    let (read_only_tools, tier_tools) = crate::mcp_proxy::tier_lists(entry, call.tier);
+    Ok(crate::mcp_proxy::RemotePlan { integration: entry.id.clone(), server_name: endpoint.name, url: endpoint.url, headers: endpoint.headers, token_key, tier: call.tier, auth, tool_most: usize::MAX, read_only_tools, tier_tools })
 }
 
 /// The run an `mcp_poll` trigger the manifest let through (`spec`) makes: one

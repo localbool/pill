@@ -167,6 +167,8 @@ fn plan() -> RemotePlan {
         tier: CapabilityTier::Standard,
         auth: pill_hub::integrations::RemoteMcpAuth { signs_in: false, enforcement: pill_plugin::integration::ReadOnlyEnforcement::ToolAnnotations, read_only_scopes: Vec::new(), require_granted_scope: false, api_key: None },
         tool_most: usize::MAX,
+        read_only_tools: None,
+        tier_tools: None,
     }
 }
 

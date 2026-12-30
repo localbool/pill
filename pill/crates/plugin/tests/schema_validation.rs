@@ -1695,6 +1695,99 @@ fn a_proxy_max_tier_comes_only_with_an_allowlist() {
     );
 }
 
+/// `runtime.tier_tools`: per level, an MCP server's tools by name, only
+/// on one `remote_mcp` server (never a bundle) or a `stdio_mcp` one that
+/// names its levels; each level 1 to 256 unique tool names. The schema and
+/// `IntegrationManifest::check` refuse it alike. (That each level is
+/// offered, a lower level within a higher one, the Read-only tools said in
+/// one place and every probe a Read-only read are the Rust check's alone:
+/// `tier_tools.rs`.)
+#[test]
+fn tier_tools_are_for_one_mcp_server_that_names_its_levels() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let perplexity = read_json(&pill_dir().join("plugins/integrations/perplexity/pill-plugin.json"));
+    let bundle = read_json(&pill_dir().join("plugins/integrations/google-workspace/pill-plugin.json"));
+    let held = |m: &mut Value| {
+        m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+        m["runtime"]["tier_tools"] = json!({ "standard": ["search", "create_page"] });
+    };
+    cases.valid("a hosted server's Standard list", remote(), held);
+    cases.valid("a hosted server's every level", remote(), |m| {
+        held(m);
+        m["runtime"]["capability_tiers"] = json!(["read_only", "standard", "admin"]);
+        m["runtime"]["tier_tools"] = json!({ "read_only": ["search"], "standard": ["search", "create_page"], "admin": ["search", "create_page", "delete_page"] });
+    });
+    cases.valid("a stdio server's lists", perplexity.clone(), |m| {
+        m["runtime"]["capability_tiers"] = json!(["read_only", "standard"]);
+        m["runtime"]["tier_tools"] = json!({ "read_only": ["perplexity_search"], "standard": ["perplexity_search", "perplexity_ask"] });
+    });
+    cases.valid("256 tools", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!((0..256).map(|n| format!("tool_{n}")).collect::<Vec<_>>());
+    });
+    cases.refused(
+        "tier tools on a cli",
+        template(),
+        |m| m["runtime"]["tier_tools"] = json!({ "standard": ["search"] }),
+        "/runtime/mode",
+        "enum",
+    );
+    cases.refused(
+        "tier tools on a bundle",
+        bundle,
+        |m| m["runtime"]["tier_tools"] = json!({ "standard": ["search_threads"] }),
+        "/runtime/remote_mcp_servers",
+        "false",
+    );
+    cases.refused(
+        "tier tools with no levels offered",
+        remote(),
+        |m| {
+            held(m);
+            m["runtime"].as_object_mut().unwrap().remove("capability_tiers");
+        },
+        "/runtime",
+        "required",
+    );
+    cases.refused(
+        "tier tools with an empty list of levels offered",
+        remote(),
+        |m| {
+            held(m);
+            m["runtime"]["capability_tiers"] = json!([]);
+        },
+        "/runtime/capability_tiers",
+        "minItems",
+    );
+    cases.refused("no level listed", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"] = json!({});
+    }, "/runtime/tier_tools", "minProperties");
+    cases.refused("an unknown level", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["owner"] = json!(["search"]);
+    }, "/runtime/tier_tools/owner", "propertyNames");
+    cases.refused("a level listing nothing", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!([]);
+    }, "/runtime/tier_tools/standard", "minItems");
+    cases.refused("a tool named twice", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!(["search", "search"]);
+    }, "/runtime/tier_tools/standard", "uniqueItems");
+    cases.refused("257 tools", remote(), |m| {
+        held(m);
+        m["runtime"]["tier_tools"]["standard"] = json!((0..257).map(|n| format!("tool_{n}")).collect::<Vec<_>>());
+    }, "/runtime/tier_tools/standard", "maxItems");
+    for bad in ["", "two words", "a/b", "ünïcode", &"x".repeat(129)] {
+        cases.refused(&format!("tool name {bad:?}"), remote(), |m| {
+            held(m);
+            m["runtime"]["tier_tools"]["standard"] = json!(["search", bad]);
+        }, "/runtime/tier_tools/standard/1", "pattern");
+    }
+}
+
 #[test]
 fn the_environment_cannot_be_hijacked() {
     let schema = schema();
