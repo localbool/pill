@@ -110,6 +110,10 @@ test("a unit the words end with is said once, after a scale or a leading sign to
     ["1.2\ub9cckg", "kg", "1.2\ub9cckg"],
     ["1.2\u30ad\u30edm", "m", "1.2\u30ad\u30edm"],
     ["1.2\u4e07km", "m", "1.2\u4e07km m"],
+    // Nor in Thai.
+    ["1.2ล้านคน", "คน", "1.2ล้านคน"],
+    ["1.2ล้านkm", "km", "1.2ล้านkm"],
+    ["1.2ล้าน", "คน", "1.2ล้าน คน"],
     // Not that unit, or only the end of another word or number.
     ["1.2M", "people", "1.2M people"],
     ["5 km", "m", "5 km m"],
@@ -159,6 +163,8 @@ test("a scale in a figure's words is each of its points' too, where they are wri
     ["1.2\u4e07km", "km", ["0.8\u4e07 km", "1.2\u4e07 km"]],
     ["1.2\ub9cckg", "kg", ["0.8\ub9cc kg", "1.2\ub9cc kg"]],
     ["1.2M people+", "people", ["0.8M people", "1.2M people"]],
+    ["1.2ล้านคน", "คน", ["0.8ล้าน คน", "1.2ล้าน คน"]],
+    ["1.2 ล้านคน", "คน", ["0.8 ล้าน คน", "1.2 ล้าน คน"]],
     ["$1.2/h", "/h", ["$0.80 /h", "$1.20 /h"], "USD"],
   ]) assert.deepEqual(under(words, [0.8, 1.2], { unit, currency }), is, `${words} in ${unit}`);
   assert.deepEqual(under("1.2M people", [800_000, 1_200_000], { unit: "people" }), ["800,000 people", "1,200,000 people"], "points in full");
@@ -193,8 +199,71 @@ test("a scale written as a word is each point's too; other words are not one", (
   // The unit itself is no scale, and is said once.
   assert.deepEqual(under("1.2 million", { unit: "million" }), ["0.8 million", "1.2 million"]);
   assert.equal(M.scaleIn("1.2 million", 1.2, "million"), null);
-  for (const words of ["1.2 people", "1.2 million a day", "1.2 millionaires", "1.2 and rising", "1.2 million 5", "1.2 of a million"]) assert.equal(M.scaleIn(words, 1.2), null, words);
+  for (const words of ["1.2 people", "1.2 millionaires", "1.2 and rising", "1.2 million 5", "1.2 of a million"]) assert.equal(M.scaleIn(words, 1.2), null, words);
   for (const words of ["1st", "2nd", "3rd", "4th"]) assert.equal(M.scaleIn(words, parseInt(words, 10)), null, words);
+});
+
+test("a scale is read from the start of what follows the number, whatever comes after it", () => {
+  const scale = (words, unit, currency) => M.scaleIn(words, parseFloat(words), unit, currency)?.scale ?? null;
+  for (const [words, is, unit] of [
+    ["1.2 million users", " million"],
+    ["1.2M users", "M"],
+    ["1.2M+ users", "M"],
+    ["1.2k requests in 24h", "k"],
+    ["1.2M AED", "M"],
+    ["1.2 million dollars", " million"],
+    ["1.2 million a day", " million"],
+    ["1.2M/day on average", "M"],
+    ["1.2M active users", "M", "users"],
+    ["12% of users", "%"],
+    ["1.2  million   users", " million"],
+    ["1.2\u00a0million users", "\u00a0million"],
+    // A "." is an abbreviation's own, or ends a sentence.
+    ["1.2 Mio. Euro", " Mio."],
+    ["1.2 \u043c\u043b\u0440\u0434. \u0440\u0443\u0431\u043b\u0435\u0439", " \u043c\u043b\u0440\u0434."],
+    ["1.2 million. Up again", " million"],
+    // All of a scale in more than one word, never its first alone.
+    ["1.2 lakh crore rupees", " lakh crore"],
+    ["1.2L Cr this year", "L Cr"],
+    ["1.2 mil millones de euros", " mil millones"],
+    // With no space after it, in the scripts that put none.
+    ["1.2\u4e07\u4eba\u304c\u53c2\u52a0", "\u4e07"],
+    ["5\u5343\u4eba\u4ee5\u4e0a", "\u5343"],
+    ["1.2\ub9cc \uba85 \uc774\uc0c1", "\ub9cc"],
+    ["1.2\uc5b5\uc6d0 \ub9e4\ucd9c", "\uc5b5"],
+    ["1.2ล้านคน", "ล้าน"],
+    ["1.2พันล้านบาท", "พันล้าน"],
+    ["3 แสนคน", " แสน"],
+    // Not the unit, which is said beside it.
+    ["1.2 million t of CO2", " million", "t"],
+    ["1.2 million a day", null, "million"],
+    ["1.2 million active users", null, "million users"],
+    ["12% of users", null, "%"],
+    // A place, or a word that only starts as one does.
+    ["3rd place overall", null],
+    ["21st in the list", null],
+    ["1.2 millionaires in town", null],
+    ["200ms at most", null],
+    ["5 km away", null, "m"],
+    ["5 months left", null],
+    ["12 a day", null],
+    ["5\u5343\u514b\u5927\u7c73", null],
+    ["3 \u767e\u5206\u70b9\u4e0a\u5347", null],
+    ["5 \uc870\uac01 \ub0a8\uc74c", null],
+    ["5 พันธุ์ไทย", null],
+    // Letters that are part of something else.
+    ["5 T-shirts sold", null],
+    ["3 K-12 schools", null],
+    ["2 M&Ms left", null],
+    ["3 B2B deals", null],
+    ["5 m\u00b2 of floor", null],
+    ["5 m/s of wind", null],
+    ["3 m 20 s", null],
+  ]) assert.equal(scale(words, unit), is, `${words} in ${unit ?? "nothing"}`);
+  const b = M.blocksOf("stat", { value: "1.2 million users", points: [0.8, 1.2] })[0];
+  assert.deepEqual(b.ranges[0].pts.map(([, v]) => M.said(b.num, v)), ["0.8 million", "1.2 million"]);
+  assert.equal(M.wordedSaid(b.num, b.words), "1.2 million users", "at rest, as written");
+  assert.equal(M.scaleIn("1.2 million users", 1_200_000), null, "points in full");
 });
 
 test("a currency after the scale is said once, before it, and the scale is kept", () => {
@@ -217,9 +286,15 @@ test("a currency after the scale is said once, before it, and the scale is kept"
     // With no scale there is none, and no sign twice.
     ["1.2 US$", "USD", ["$0.80", "$1.20"]],
     ["1.2 AED", "AED", ["AED 0.80", "AED 1.20"]],
-    // Another currency than the card's is not taken off.
-    ["1.2M EUR", "USD", ["$0.80", "$1.20"]],
-    ["1.2M USD", "AED", ["AED 0.80", "AED 1.20"]],
+    // Another currency than the card's, or another name for it, is no part of the scale.
+    ["1.2M EUR", "USD", ["$0.8M", "$1.2M"]],
+    ["1.2M USD", "AED", ["AED 0.8M", "AED 1.2M"]],
+    ["1.2M\u20ac", "USD", ["$0.8M", "$1.2M"]],
+    ["1.2M A$", "USD", ["$0.8M", "$1.2M"]],
+    ["1.2M kr", "SEK", ["SEK 0.8M", "SEK 1.2M"]],
+    ["1.2\u4e07\u5186", "JPY", ["\u00a50.8\u4e07", "\u00a51.2\u4e07"]],
+    ["1.2 ล้านบาท", "THB", ["THB 0.8 ล้าน", "THB 1.2 ล้าน"]],
+    ["1.2M/h", "USD", ["$0.8M/h", "$1.2M/h"]],
   ]) assert.deepEqual(under(words, currency), is, `${words} in ${currency}`);
   assert.deepEqual(under("1.2M\u20ac", undefined), ["0.8M\u20ac", "1.2M\u20ac"], "the words alone say it");
   assert.deepEqual(under("1.2M AED/mo", "AED", { unit: "/mo" }), ["AED 0.8M /mo", "AED 1.2M /mo"], "its unit after it");
@@ -499,6 +574,12 @@ test("a stat's words with a long run of spaces in them are read in one pass", ()
     const value = lead + gap.repeat(1990 / gap.length) + end;
     for (const more of [{}, { unit: "people" }, { currency: "AED" }]) assert.equal(M.blocksOf("stat", { value, points: [0.8, 1.2], ...more })[0].ranges[0].pts.length, 2);
     assert.ok(performance.now() - started < 2000, "never cubic");
+  }
+  // Nor by a long run of what a scale is made of, whether it ends as one or not.
+  for (const run of ["mil ", "M", "\u5341", "\u4e07", "\uc2ed\ub9cc", "\ub9cc", "แสน", "ล้าน", "\u0301"]) for (const end of ["", "x", " 5", "\uac01"]) {
+    const value = `1.2${run.repeat(1990 / run.length)}${end}`;
+    for (const more of [{}, { unit: value.slice(3) }, { currency: "AED" }]) assert.equal(M.blocksOf("stat", { value, points: [0.8, 1.2], ...more })[0].ranges[0].pts.length, 2);
+    assert.ok(performance.now() - started < 2000, "in one pass");
   }
 });
 

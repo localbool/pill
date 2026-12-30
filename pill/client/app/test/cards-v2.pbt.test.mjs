@@ -124,6 +124,18 @@ propTest(
 );
 
 propTest(
+  "whatever follows a scale, it is the scale its words have without that; a word that only starts as one is none",
+  property(gen.int({ min: 1, max: 99_999 }), gen.constantFrom("M", "k", "K", "bn", "million", "Million", "Mio.", "crore", "lakh crore", "mil millones", "\u4e07", "\u5104", "\ub9cc", "ล้าน", "%"), gen.constantFrom("", " ", "\u00a0"), gen.constantFrom(" users", " AED", " kr", " \u20ac a year", " dollars a year", "/month so far", "+ people", ", up 5%", " in 2025", " (est.)", "\n and rising"), gen.constantFrom("", "USD", "SEK"), gen.constantFrom("", "people", "km"), (n, scale, gap, rest, currency, unit) => {
+    const last = n / 10;
+    const read = (tail) => M.scaleIn(`${last}${tail}`, last, unit, currency)?.scale ?? null;
+    assert.equal(read(`${gap}${scale}`), `${gap}${scale}`, "alone");
+    assert.equal(read(`${gap}${scale}${rest}`), `${gap}${scale}`, `with "${rest}" after it`);
+    assert.equal(M.scaleIn(`${last}${gap}${scale}${rest}`, last + 1, unit, currency), null, "not the last point's number");
+    if (/^[a-z]+$/i.test(scale)) for (const more of ["aires here", "-shirts here", "2 of them", "\u00b2 of floor"]) assert.equal(read(`${gap}${scale}${more}`), null, `${scale}${more}`);
+  }),
+);
+
+propTest(
   "a minus is never after a currency's sign, in words or in digits, and words lose nothing",
   property(gen.int({ min: -9999, max: 9999 }), gen.constantFrom("M", "", " to go"), gen.constantFrom("USD", "EUR", "GBP", "JPY", "INR", "AED", ""), (n, tail, currency) => {
     const words = `${n}${tail}`;

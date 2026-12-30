@@ -66,9 +66,9 @@ const numOf = (o: Record<string, unknown>, rest: readonly number[] = []): Num | 
 
 /** Words that start with a number, and what follows it. */
 const LEADS = /^([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,8}))?)(.*)$/su;
-/** A letter then a letter, or a digit then a digit: one word or number still. Not where either is a Han one, a kana or a
- *  Hangul one: Chinese, Japanese and Korean put no space before a unit, nor after a scale ("1.2万km"). */
-const WITHIN = /^(?!.*[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])(?:[\p{L}\p{M}]\p{L}|\p{Nd}\p{Nd})$/u;
+/** A letter then a letter, or a digit then a digit: one word or number still. Not where either is a Han one, a kana, a
+ *  Hangul or a Thai one: those put no space before a unit, nor after a scale ("1.2万km", "1.2ล้านคน"). */
+const WITHIN = /^(?!.*[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}])(?:[\p{L}\p{M}]\p{L}|\p{Nd}\p{Nd})$/u;
 /** Whether words end with a unit, whole: "1.2M people" with "people", "$42/h" with "/h", never "5 km" with "m". */
 const endsIn = (words: string, unit: string): boolean =>
   words.endsWith(unit) && !WITHIN.test(`${[...words.slice(0, words.length - unit.length)].at(-1) ?? ""}${[...unit][0] ?? ""}`);
@@ -132,25 +132,55 @@ const PLACES = /^-?[\d,]+\.(\d{1,8})$/;
 const MARK = /[\p{L}\p{Sc}%\u00b0]/u;
 /** "3rd" is a place, not a size: its ending is that number's alone. */
 const ORDINAL = /^(?:st|nd|rd|th)$/i;
-/** Scales written as a word, or as more of one than three characters hold with their space (" Mio"). */
+/** Scales in Latin and Cyrillic letters: a letter or two, an abbreviation, or a word. */
+const ABBREVIATED = "mln|bln|trn|tln|tsd|mio|mrd|bio|mds|mld|тыс|млн|млрд|трлн|bn|mn|mm|tn|cr";
 const SCALES = new Set(
   (
-    "thousand|thousands|million|millions|billion|billions|trillion|trillions|mil|bil|tril|mln|bln|trn|tln|lakh|lakhs|crore|crores|" +
-    "tausend|tsd|mio|millionen|mrd|milliarde|milliarden|bio|billionen|duizend|miljoen|miljard|biljoen|" +
-    "mille|milliard|milliards|mds|millón|millones|mil millones|billón|billones|milhão|milhões|bilhão|bilhões|trilhão|trilhões|" +
-    "mila|milione|milioni|miliardo|miliardi|mld|тыс|млн|млрд|трлн"
+    `${ABBREVIATED}|k|m|b|t|l|lac|lacs|` +
+    "thousand|thousands|million|millions|billion|billions|trillion|trillions|mil|bil|tril|lakh|lakhs|crore|crores|" +
+    "tausend|millionen|milliarde|milliarden|billionen|duizend|miljoen|miljard|biljoen|" +
+    "mille|milliard|milliards|millón|millones|billón|billones|milhão|milhões|bilhão|bilhões|trilhão|trilhões|" +
+    "mila|milione|milioni|miliardo|miliardi"
   ).split("|"),
 );
-const isScale = (tail: string): boolean => [...tail].length <= 3 || SCALES.has(tail.trim().replace(/\.$/, "").toLowerCase());
+/** The ones a "." may end ("1.2 Mio. Euro"): after another it ends a sentence. */
+const DOTTED = new Set(ABBREVIATED.split("|"));
+/**
+ * One that may be a scale, after its space: "%", a whole word, or a Han, Hangul or Thai scale, which its counter follows
+ * with no space ("1.2万人"). Not one that begins another word: a kilogram ("千克"), a piece ("조각"), a breed ("พันธุ์").
+ * No part of it can match in two ways, so it is read in one pass.
+ */
+const TOKEN =
+  /\s*(?:([\p{Script=Latin}\p{Script=Cyrillic}\p{M}]+)|%|[十百千]*[万萬億亿]+|[千兆](?![兆克米瓦卡赫焦帕字伏])|(?:[십백천]*[만억조]+|천)(?=[명원개건회대번권표달유엔위톤인여]|(?!\p{Script=Hangul}))|(?:สิบ|ร้อย|พัน|หมื่น|แสน)*(?:ล้าน)+|พัน(?!ธ)|หมื่น|แสน)/uy;
+/** What makes a scale's letters part of something else: "m²", "3 m 20 s", "T-shirts", "K-12", "M&Ms". */
+const JOINED = /[\p{M}\p{No}]|\s*\p{Nd}|[-\u2010-\u2014'\u2019&.][\p{L}\p{Nd}]/uy;
+/** The scale that stands at `from`, without its space, and where it ends; null for none. */
+function tokenAt(tail: string, from: number): { text: string; end: number } | null {
+  TOKEN.lastIndex = from;
+  const [all, word] = TOKEN.exec(tail) ?? [];
+  if (all === undefined || (word && !SCALES.has(word.toLowerCase()))) return null;
+  const end = from + all.length + (word && DOTTED.has(word.toLowerCase()) && tail[from + all.length] === "." ? 1 : 0);
+  JOINED.lastIndex = end;
+  return JOINED.test(tail) || (word === "m" && tail.startsWith("/s", end)) ? null : { text: all.trim(), end };
+}
+/** The scale that words after a number start with, as written with its space, whatever follows it: " million" of
+ *  " million users", all of " lakh crore". Up to the unit said beside the figure, where that is one ("t", "million"). */
+function scaleAt(tail: string, unit: string): string {
+  const own = tokenAt(unit, 0)?.text;
+  let end = 0;
+  for (let next = tokenAt(tail, 0); next && next.text !== own; next = tokenAt(tail, end)) end = next.end;
+  return tail.slice(0, end).replace(/(\s)\s+/gu, "$1");
+}
 /** What words may call a currency: "US$" before the "$" it ends with. */
 const namesOf = (currency: string): string[] => [currency === "USD" ? "US$" : "", signOf(currency).sign, currency].filter(Boolean);
 /** Words less what they end with, and less a "+", which is that number's alone. */
 const less = (words: string, end = ""): string => words.slice(0, words.length - end.length).trimEnd().replace(/\+$/, "").trimEnd();
 /**
  * The scale a figure's words are written in ("1.2M": "M", to one decimal), where its line's points are in it too: the
- * words start with the last point's own number, and what follows has no digit and is three characters at most, or a
- * scale's own word ("1.2 million"). What is said beside each point already is no part of it: their unit at the end, their
- * currency at either ("$1.2M", "1.2M AED"). Else null, and the points are said as sent.
+ * words start with the last point's own number, and a scale is the first thing after it, whatever follows ("1.2 million
+ * users", "1.2M EUR"). Up to three characters with no digit are one whole ("42 kg", "1.2M/h"), but for a currency's name
+ * where the card says its own ("1.2M€" in dollars). What is said beside each point already is no part of it: their unit at
+ * the end, their currency at either ("$1.2M", "1.2M AED"). Else null, and the points are said as sent.
  */
 export function scaleIn(words: string, last: number | undefined, unit = "", currency = ""): { scale: string; decimals: number } | null {
   const names = namesOf(currency);
@@ -158,9 +188,13 @@ export function scaleIn(words: string, last: number | undefined, unit = "", curr
   const paid = whole === undefined ? less(words) : less(whole, unit);
   const figure = less(paid, names.find((n) => paid.endsWith(n)));
   const led = [unit, ...names].find((b) => b && figure.replace(/^[-\u2212]/, "").startsWith(b));
-  const [, lead = "", places = "", scale = ""] = LEADS.exec(led ? figure.replace(led, "").replace(/^([-\u2212]?)\s+/, "$1") : figure) ?? [];
-  if (!MARK.test(scale) || !isScale(scale) || /\p{Nd}/u.test(scale) || ORDINAL.test(scale)) return null;
-  return Number(lead.replace("\u2212", "-").replace(/,/g, "")) === last ? { scale, decimals: places.length } : null;
+  const [, lead = "", places = "", tail = ""] = LEADS.exec(led ? figure.replace(led, "").replace(/^([-\u2212]?)\s+/, "$1") : figure) ?? [];
+  if (!lead || Number(lead.replace("\u2212", "-").replace(/,/g, "")) !== last) return null;
+  const first = scaleAt(tail, unit);
+  const short = [...tail].length <= 3 && MARK.test(tail) && !/\p{Nd}/u.test(tail) && !ORDINAL.test(tail);
+  const named = first && currency && /^\s*[\p{L}\p{Sc}]/u.test(tail.slice(first.length));
+  const scale = short && !named ? tail : first;
+  return scale ? { scale, decimals: places.length } : null;
 }
 
 /** A first template's card as blocks: every card already sent is drawn in the new design from the data it has. */
