@@ -9,6 +9,7 @@ use crate::common;
 
 use common::*;
 use pill_proto::command::*;
+use pill_proto::targets::ExecTarget;
 use pill_proto::*;
 use serde_json::json;
 
@@ -321,20 +322,25 @@ fn a_periodic_digest_says_nothing_of_a_machine_kept_from_its_project_since() {
 }
 
 /// A check-in there to hear what is told may be kept in an Isolated VM of its
-/// own, though its role runs in none: it is told of no bare machine then.
+/// own, though its role runs in none: it is not told then why a turn on the
+/// bare machine failed, though it may be told that machine's name.
 #[test]
 fn a_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
     let Two { mut w, office, mac, path, .. } = two("check-in-vm");
-    let named = format!("{MAC} went away");
-    let (first, _) = worker(&mut w, &office);
-    let told = hive_told(&fails(&mut w, &first, &named).events, "A worker failed holding its claim");
-    assert!(told.ends_with(&format!(": {named}")), "the premise: its role is told: {told}");
+    let on_mac = |w: &mut World| {
+        let (thread, _) = worker(w, &office);
+        w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: thread.clone(), target: Some(ExecTarget::Node { node: mac.clone() }), continue_with: None }));
+        thread
+    };
+    let first = on_mac(&mut w);
+    let told = hive_told(&fails(&mut w, &first, FULL).events, "A worker failed holding its claim");
+    assert!(told.ends_with(&format!(": {FULL}")), "the premise: its role is told: {told}");
     let check_in = w.store.find::<Project>(office.as_str()).unwrap().unwrap().check_in.expect("the check-in told of it");
     let raw = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(raw.execute("UPDATE r_thread SET body = json_set(body, '$.target', ?1) WHERE id = ?2", [format!("vm:{mac}").as_str(), check_in.as_str()]).unwrap(), 1);
     drop(raw);
-    let (second, _) = worker(&mut w, &office);
-    let failed = fails(&mut w, &second, &named);
+    let second = on_mac(&mut w);
+    let failed = fails(&mut w, &second, FULL);
     let told = events_of(&failed.events, EventKind::HiveTold);
     let told: Vec<&str> = told.iter().filter_map(|event| event.detail["why"].as_str()).filter(|why| why.contains(second.as_str())).collect();
     assert!(told.len() == 1 && told[0].ends_with(&format!(": {UNTOLD}")), "{told:?}");
@@ -348,7 +354,7 @@ fn a_check_in_in_a_vm_of_its_own_is_told_of_no_bare_machine() {
 #[test]
 fn a_turn_in_any_sandbox_is_weighed_by_the_provider_it_ran_in() {
     let Two { mut w, launch, office, .. } = two("sandbox");
-    w.ok(w.member(), command("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/lab", "name": "SECRET Lab", "fields": {} })));
+    w.ok(w.member(), command("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/lab", "name": "SECRET Lab", "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } })));
     let lab = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
     let kept_for = |w: &mut World, project: &ProjectId| {
         w.ok(w.member(), command("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": lab }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true })));
