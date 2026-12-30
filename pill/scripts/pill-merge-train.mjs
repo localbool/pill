@@ -2086,6 +2086,7 @@ export function mobileTestReads(file, fs) {
  * leaves out on purpose is in MOBILE_READS_NOT_PLANNED.
  */
 export const MOBILE_OUTSIDE_READS = Object.freeze([
+  ["appearance-contract", ["pill/client/app/src/appearance/color.ts"]],
   ["clipboard-contract", ["pill/client/app/src/platform/native.ts"]],
   ["file-save-contract", ["pill/client/app/src/files/download.ts", "pill/client/app/src/platform/native.ts"]],
   ["oauth-capture-contract", [
