@@ -11,7 +11,7 @@ export const PASSWORD = "a long vault password";
 export const NEXT = "an even longer vault password";
 
 /** The app on a demo hub that offers a Vault password, as every hub does; `offered: false`, one told to leave it out. `features`: the parts it is told to offer by name. */
-export async function vaultApp({ offered = true, features = "vault_sync_ui", signal, ...opts } = {}) {
+export async function vaultApp({ offered = true, features = "vault_sync_ui,vault_ask_replace_unlock", signal, ...opts } = {}) {
   const had = process.env.PILL_DEMO_HUB_ENV;
   process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: offered ? features : `${features},-vault_password` });
   try {
@@ -55,6 +55,10 @@ export function stock(app) {
   return { project, thread };
 }
 
+/** A login kept under a name longer than a phone is wide: before the vault is locked. */
+export const LONG = "NORTHWIND_SUPPLIER_PORTAL_BILLING_ADMINISTRATOR_LOGIN";
+export const keepLong = ({ hub }) => cmd(hub, "secret.save", { name: LONG, kind: "password", label: "Northwind billing", value: J({ username: "billing-admin@example.com", password: "hunter4-correct", urls: ["https://billing.northwind.example"] }) });
+
 /** A password manager connected as a source, never synced: its id and label, as the workspace's row holds them. */
 export function connectSource({ hub }) {
   cmd(hub, "vault.source_add", { provider: "bitwarden", label: "Household manager", locality: "hub", schedule: { every: "manual" }, credential: "demo-not-a-key" });
@@ -74,13 +78,35 @@ export const askUnlock = (app, thread, title = "Download the supplier invoices")
   raise(app, thread, title, [{ id: "u", kind: "vault_unlock", secret: "SUPPLIER_LOGIN", action: "login_fill", reason: "Sign in to download the December invoices", target: "portal.supplier.example" }]);
 export const askSpend = (app, thread, title = "Renew the hosting") =>
   raise(app, thread, title, [{ id: "s", kind: "spend", vendor: "Example Hosting", item: "Hosting, 12 months", amount: 14_900, currency: "USD", how_often: "once", card: "TRAVEL_CARD" }]);
+/** The supplier's login asked for, or the one kept as `name`; `first`: the parts asked before it, its answer waiting on the first's option `login`. */
+export const askLogin = (app, thread, title = "Sign in to the supplier portal", first = [], name = "SUPPLIER_LOGIN") =>
+  raise(app, thread, title, [...first, { ...(first[0] && { when: { selected: { part: first[0].id, option: "login" } }, required: true }),  id: "l", kind: "secret", secret_kind: "password", name, what: "The login for the supplier portal", service: "Supplier portal" }]);
+/** On a login's part in `scope`: New value, a login typed, and Replace pressed, up to its question. */
+export async function replaceLogin(app, scope, { username, password }) {
+  await app.until(`!!document.querySelector(${J(`${scope} .um-secret[data-mode=saved] .um-secret-seg`)})`, 20_000);
+  // From vault, then New value: the last of the two, in any language.
+  await app.run(`([...document.querySelectorAll(${J(`${scope} .um-secret-seg button, ${scope} .um-secret-seg [role=radio]`)})].at(-1).click(), true)`);
+  await app.until(`!!document.querySelector(${J(`${scope} [data-key=username] input`)})?.getClientRects().length`, 10_000);
+  await app.run(type(`${scope} [data-key=username] input`, username));
+  await app.run(type(`${scope} [data-key=password] input`, password));
+  await sleep(50);
+  await app.run(`(document.querySelector(${J(`${scope} .um-secret-bar .u-btn.pri`)}).click(), true)`);
+  await app.until("!!document.querySelector('.um-secret-rs .u-sheet-f')", 10_000);
+}
+
+/** The page told it has no line until `UNDROP`, whatever the engine says meanwhile. */
+export const DROP = `(() => { const p = __pill.the(); const real = [...p.statusListeners]; window.__realListeners = real; p.statusListeners.clear(); const sticky = (s) => { for (const fn of real) fn({ ...s, line: "offline" }); }; p.statusListeners.add(sticky); sticky(p.status); return true; })()`;
+export const UNDROP = `(() => { const p = __pill.the(); p.statusListeners.clear(); for (const fn of window.__realListeners) { p.statusListeners.add(fn); fn(p.status); } return true; })()`;
+/** The next command named `__hold` is kept in `__held`, not sent until `LET_GO`; the names of those that went, in `__sent`. */
+export const HOLD = `(() => { const p = __pill.the(); const send = p.send; window.__sent = []; window.__held = []; window.__hold = ""; p.send = function (name, ...rest) { const go = () => (window.__sent.push(name), send.call(p, name, ...rest)); if (window.__hold !== name) return go(); window.__hold = ""; return { id: "held", answer: new Promise((r) => window.__held.push(() => void go().answer.then(r))) }; }; return true; })()`;
+export const LET_GO = "(window.__held.splice(0).forEach((go) => go()), true)";
+
+/** What the hub has of an ask's first part, or of the one named. */
+export const partOf = (app, ask, part) => rows(app.hub, "ask").find((a) => a.id === ask)?.parts?.find((p) => !part || p.id === part);
 
 /** A card saved on file with a merchant, nothing charged now: on a hub told to offer `vault_card_save`. */
 export const askCardSave = (app, thread, title = "Keep the test workspace running", more = {}) =>
   raise(app, thread, title, [{ id: "c", kind: "card_save", card: "TRAVEL_CARD", vendor: "Example Cloud", purpose: "Keep the test workspace running after its trial ends", billing_terms: "Billed monthly for what is used", ...more }]);
-
-/** What the hub has of an ask's first part. */
-export const partOf = (app, ask) => rows(app.hub, "ask").find((a) => a.id === ask)?.parts?.[0];
 
 /** A one-use link, as the hub minted it, at the demo's own address: the app's `/secret`. */
 export function linkFor(app, args, thread) {

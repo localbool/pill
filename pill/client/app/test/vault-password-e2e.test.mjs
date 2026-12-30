@@ -9,6 +9,9 @@
 // - a grant that waits is filled inside its track on a tablet, a phone and a desktop, and in High Contrast;
 // - where the keyboard is shows as a tone on the field and every answer beside it, Dark and Light;
 // - an ask's item unlocked, a purchase approved with its card unlocked, each in one press; one denied;
+// - a locked login replaced from its ask with the password typed there, on its page and on its card, after a wrong one
+//   and with the line down, before it is sent and after; on a hub from before that, refused in the ask as it was;
+//   under a finger nothing of its question moves at the press, and a long name wraps clear of Close;
 // - a link's unlock through a wrong password, an answer lost and many tries with others, and a link's first setup;
 // - a card saved on file: allowed in one press with no password, and with it; its risk there word for word and over its
 //   answers on a phone too, whatever its merchant is called; locked, no card's end; on a link, the same;
@@ -19,7 +22,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { J, NEXT, PASSWORD, UNLOCKED, askCardSave, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
+import { DROP, HOLD, J, LET_GO, LONG, NEXT, PASSWORD, UNDROP, UNLOCKED, askCardSave, askLogin, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keepLong, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, replaceLogin, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
 
 const text = (app, sel) => app.run(`document.querySelector(${J(sel)})?.innerText ?? ""`);
 const THIRD = "the longest vault password";
@@ -32,9 +35,6 @@ const answered = async (app, ask) => {
   throw new Error("the ask was not answered");
 };
 
-/** The page told it has no line until `UNDROP`, whatever the engine says meanwhile. */
-const DROP = `(() => { const p = __pill.the(); const real = [...p.statusListeners]; window.__realListeners = real; p.statusListeners.clear(); const sticky = (s) => { for (const fn of real) fn({ ...s, line: "offline" }); }; p.statusListeners.add(sticky); sticky(p.status); return true; })()`;
-const UNDROP = `(() => { const p = __pill.the(); p.statusListeners.clear(); for (const fn of window.__realListeners) { p.statusListeners.add(fn); fn(p.status); } return true; })()`;
 /**
  * The names of what the page sends, in `__sent`; and while `__holding`, the next change of the password goes to the hub
  * and its answer is kept back, in `__held`, to be let through later. `__came`: how many the hub has answered.
@@ -314,6 +314,64 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       assert.equal((await answered(app, ask)).through, "vault_password");
     });
 
+    await t.test("a locked login replaced from its ask, a wrong password and a line down first; the vault stays locked", async () => {
+      const rs = ".um-secret-rs";
+      const login = { username: "billing@example.com", password: "a-replaced-login-0123" };
+      const field = (scope, key) => app.run(`document.querySelector(${J(`${scope} [data-key=${key}] input`)})?.value ?? ""`);
+      const ask = askLogin(app, thread);
+      assert.throws(() => cmd(app.hub, "ask.answer", { ask, part: "l", value: { kind: "given", secret: J({ ...login, urls: [] }), replace: true } }), "refused with no password");
+      await openAsk(app, ask);
+      await replaceLogin(app, ".akv", login);
+      await app.until(`document.activeElement === document.querySelector('${rs} .vpf-in')`, 5_000);
+      assert.equal(await app.run(`document.querySelector('${rs} .vpf-pri').getAttribute("aria-disabled")`), "true", "waits for a password");
+      for (const mode of ["ink", "paper"]) {
+        await lit(app, mode);
+        assert.deepEqual(await focusFaults(app, [`${rs} .vpf-in`, `${rs} .vpf-pri`, `${rs} .vpf-alt`, `${rs} .um-secret-keep`]), [], mode);
+      }
+      await app.run(type(`${rs} .vpf-in`, "wrong wrong"));
+      await sleep(50);
+      await app.run(press(rs, "Unlock & Replace"));
+      await app.until(`document.querySelector('${rs} .vpf-why')?.innerText.includes("Wrong password")`, 20_000);
+      assert.equal(await app.run(`document.querySelector('${rs} .vpf-in').value`), "", "emptied");
+      assert.deepEqual([await field(".akv", "username"), await field(".akv", "password")], [login.username, login.password], "the login is kept for the next try");
+      assert.equal(partOf(app, ask).answer ?? null, null);
+      // Closed and asked again, nothing said of the last one is left, nor anything typed.
+      await app.run(type(`${rs} .vpf-in`, PASSWORD));
+      await app.run(press(rs, "Keep the saved one"));
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      await app.run("(document.querySelector('.akv .um-secret-bar .u-btn.pri').click(), true)");
+      await app.until(`!!document.querySelector('${rs} .vpf-in')`, 10_000);
+      assert.deepEqual([await app.run(`document.querySelector('${rs} .vpf-in').value`), await text(app, `${rs} .vpf-why:not([hidden])`)], ["", ""]);
+      // With no line, nothing goes, now or later.
+      await app.run(type(`${rs} .vpf-in`, PASSWORD));
+      await app.run(DROP);
+      await sleep(50);
+      await app.run(press(rs, "Unlock & Replace"));
+      await app.until(`!!document.querySelector('${rs} .vpf-why:not([hidden])')?.innerText.trim()`, 10_000);
+      assert.equal(await app.run(`document.querySelector('${rs} .vpf-in').value`), PASSWORD, "what was typed stays");
+      await app.run(UNDROP);
+      await sleep(500);
+      assert.equal(partOf(app, ask).answer ?? null, null, "nor once the line is back");
+      await app.run(press(rs, "Unlock & Replace"));
+      const a = await answered(app, ask);
+      assert.deepEqual([a.value.kind, a.value.kept, a.value.how_kept, a.through], ["given", "SUPPLIER_LOGIN", "replaced", "web"]);
+      await app.until(`!document.querySelector('${rs}') && !!document.querySelector('.akv .um-secret[data-mode=sealed]')`, 10_000);
+      assert.match(await text(app, ".akv"), /Replaced SUPPLIER_LOGIN/);
+      const page = await app.run("document.documentElement.outerHTML + [...document.querySelectorAll('input, textarea')].map((f) => f.value).join() + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })");
+      assert.deepEqual([PASSWORD, login.password].filter((x) => page.includes(x)), [], "nothing typed is left");
+      assert.equal(rows(app.hub, "workspace")[0].vault_lock.enabled, true);
+
+      // And on its card in the thread.
+      const again = askLogin(app, thread, "Sign in to the supplier portal once more");
+      await goTo(app, { project: rows(app.hub, "ask").find((x) => x.id === again).project, screen: { kind: "thread", id: thread } });
+      const card = `article.ask:has([data-part=l]:not([data-mode=sealed]))`;
+      await replaceLogin(app, card, { ...login, password: "a-second-login-0123" });
+      await app.run(type(`${rs} .vpf-in`, PASSWORD));
+      await sleep(50);
+      await app.run(press(rs, "Unlock & Replace"));
+      assert.equal((await answered(app, again)).value.how_kept, "replaced");
+    });
+
     await t.test("denied with nothing typed", async () => {
       const ask = askUnlock(app, thread, "Download them again");
       await openAsk(app, ask);
@@ -585,6 +643,230 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
 
     const errors = app.said.filter((s) => s.level === "error").map((s) => s.text).filter((e) => !/favicon|ResizeObserver|net::ERR/.test(e));
     assert.deepEqual(errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("the line lost once Unlock & Replace is pressed: never said to be kept, and nothing goes that was not sent when it was left", { timeout: 300_000 }, async (t) => {
+  const app = await vaultApp({ signal: t.signal });
+  try {
+    const { thread } = stock(app);
+    cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    const rs = ".um-secret-rs";
+    const login = { username: "billing@example.com", password: "a-login-in-flight-0123" };
+    const first = [{ id: "how", kind: "choice", question: "How should it sign in?", options: [{ id: "login", label: "With the login", consequence: "It signs in as you do." }, { id: "none", label: "Not at all", consequence: "You download them yourself." }], recommended: "login" }];
+    const primary = ".akv .um-secret-bar .u-btn.pri";
+    const keep = () => app.run(`(() => { const b = document.querySelector('${rs} .um-secret-keep'); b.click(); return b.getAttribute("aria-disabled"); })()`);
+    const escape = async () => {
+      for (const kind of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type: kind, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    };
+    const up = () => app.run(`!!document.querySelector('${rs} .u-sheet-f')`);
+    const typed = () => app.run(`[...document.querySelectorAll('.akv :is([data-key=username], [data-key=password]) input')].map((f) => f.value)`);
+    const idle = `!!document.querySelector('${primary}') && !document.querySelector('${primary}').getAttribute("aria-busy")`;
+    const went = () => app.run("window.__sent.filter((name) => name === 'ask.answer' || name === 'vault.replace_secret_for_ask')");
+    /** The ask on its page, its login typed, the password in its question, and Unlock & Replace pressed, what `held` names kept from the hub. */
+    const pressed = async (title, held, more) => {
+      const ask = askLogin(app, thread, title, more);
+      await openAsk(app, ask);
+      await replaceLogin(app, ".akv", login);
+      await app.run(type(`${rs} .vpf-in`, PASSWORD));
+      await sleep(50);
+      await app.run(`(window.__sent = [], window.__hold = ${J(held)}, true)`);
+      await app.run(press(rs, "Unlock & Replace"));
+      await app.until("window.__held.length === 1", 20_000);
+      return ask;
+    };
+    await app.run(HOLD);
+
+    await t.test("the login may be written over yet, so it is never said to be kept; closed, the part says Replacing until the hub answers", async () => {
+      const ask = await pressed("Sign in, the line lost", "vault.replace_secret_for_ask");
+      assert.equal(await app.run(`document.querySelector('${rs} .vpf-in').value`), "", "emptied as it went");
+      assert.equal(await keep(), "true");
+      await escape();
+      await sleep(300);
+      assert.equal(await up(), true, "the line up, the question waits for the hub's word");
+      assert.equal(await app.run(`document.querySelectorAll('${rs} .u-sheet-x').length`), 0, "no Close that does nothing");
+      await app.run(DROP);
+      await app.until(`!!document.querySelector('${rs} .u-sheet-x')`, 10_000);
+      assert.equal(await keep(), "true", "still out: it goes again on the next line");
+      await sleep(300);
+      assert.equal(await up(), true);
+      await app.run(`(document.querySelector('${rs} .u-sheet-x').click(), true)`);
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      assert.deepEqual(await app.run(`(() => { const b = document.querySelector('${primary}'); return [b.innerText.trim(), b.getAttribute("aria-busy"), b.getAttribute("aria-disabled")]; })()`), ["Replacing", "true", "true"]);
+      assert.equal(partOf(app, ask).answer ?? null, null);
+      await app.run(UNDROP);
+      await app.run(LET_GO);
+      assert.equal((await answered(app, ask)).value.how_kept, "replaced");
+      await app.until("!!document.querySelector('.akv .um-secret[data-mode=sealed]')", 10_000);
+    });
+
+    await t.test("left, and the Vault password turned off before the hub had it: nothing is written over in its place", async () => {
+      const ask = await pressed("Sign in, left with the line down", "vault.replace_secret_for_ask");
+      await app.run(DROP);
+      await app.until(`!!document.querySelector('${rs} .u-sheet-x')`, 10_000);
+      await escape();
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      cmd(app.hub, "vault.password_disable", { password: PASSWORD });
+      await app.run(UNDROP);
+      await app.run(LET_GO);
+      await app.until(idle, 20_000);
+      await sleep(500);
+      assert.deepEqual(await went(), ["vault.replace_secret_for_ask"], "no plain answer after it");
+      assert.equal(partOf(app, ask).answer ?? null, null);
+      assert.match(await text(app, ".akv .um-secret-err:not([hidden])"), /Your answer was not sent/);
+      assert.deepEqual(await typed(), [login.username, login.password], "the login is still there");
+      cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    });
+
+    await t.test("still up as the password is turned off: the same login goes as any other answer", async () => {
+      const ask = await pressed("Sign in, the password turned off", "vault.replace_secret_for_ask");
+      cmd(app.hub, "vault.password_disable", { password: PASSWORD });
+      await app.run(LET_GO);
+      assert.equal((await answered(app, ask)).value.how_kept, "replaced");
+      assert.deepEqual(await went(), ["vault.replace_secret_for_ask", "ask.answer"]);
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    });
+
+    await t.test("turned off and on again with the question up: nothing of the last password is said of the next", async () => {
+      await openAsk(app, askLogin(app, thread, "Sign in, off and on"));
+      await replaceLogin(app, ".akv", login);
+      await app.run(type(`${rs} .vpf-in`, "wrong wrong"));
+      await sleep(50);
+      await app.run(press(rs, "Unlock & Replace"));
+      await app.until(`document.querySelector('${rs} .vpf-why')?.innerText.includes("Wrong password")`, 20_000);
+      // What was wrong with the last one still said; then one half typed.
+      for (const last of ["", "half typed"]) {
+        if (last) await app.run(type(`${rs} .vpf-in`, last));
+        cmd(app.hub, "vault.password_disable", { password: PASSWORD });
+        await app.until(`!!document.querySelector('${rs} .u-btn.danger') && !document.querySelector('${rs} .vpf-in')`, 10_000);
+        cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+        await app.until(`!!document.querySelector('${rs} .vpf-in')`, 10_000);
+        assert.deepEqual(await app.run(`[document.querySelector('${rs} .vpf-in').value, document.querySelector('${rs} .vpf-why:not([hidden])')?.innerText ?? "", document.querySelector('${rs} .vpf-pri').getAttribute("aria-disabled")]`), ["", "", "true"], last);
+      }
+      await app.run(press(rs, "Keep the saved one"));
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+    });
+
+    await t.test("lost while the question before it is answered: the password never goes, now or later", async () => {
+      const ask = await pressed("Sign in, a question first", "ask.answer", first);
+      await app.run(DROP);
+      await app.run(LET_GO);
+      await app.until(`/Can't reach your hub/.test(document.querySelector('${rs} .vpf-why:not([hidden])')?.innerText ?? "")`, 30_000);
+      assert.deepEqual(await typed(), [login.username, login.password]);
+      await app.run(UNDROP);
+      await sleep(500);
+      assert.ok(!(await went()).includes("vault.replace_secret_for_ask"), "nor once the line is back");
+      assert.equal(partOf(app, ask, "l").answer ?? null, null);
+      await app.run(type(`${rs} .vpf-in`, PASSWORD));
+      await sleep(50);
+      await app.run(press(rs, "Unlock & Replace"));
+      for (let i = 0; i < 100 && !partOf(app, ask, "l").answer; i++) await sleep(100);
+      assert.equal(partOf(app, ask, "l").answer?.value.how_kept, "replaced");
+    });
+
+    await t.test("lost and the password turned off while the question before it is answered: said on the part, the login kept", async () => {
+      const ask = await pressed("Sign in, a question first, turned off", "ask.answer", first);
+      cmd(app.hub, "vault.password_disable", { password: PASSWORD });
+      await app.until(`!!document.querySelector('${rs} .u-btn.danger') && !document.querySelector('${rs} .vpf-in')`, 10_000);
+      await app.run(DROP);
+      await app.run(LET_GO);
+      await app.until(`/Can't reach your hub/.test(document.querySelector('.akv .um-secret-err:not([hidden])')?.innerText ?? "")`, 30_000);
+      assert.equal(await app.run(`!!document.querySelector('${rs}')`), false, "never under a question that is still up");
+      assert.deepEqual(await typed(), [login.username, login.password]);
+      await app.run(UNDROP);
+      await sleep(500);
+      assert.ok(!(await went()).includes("vault.replace_secret_for_ask"));
+      assert.equal(partOf(app, ask, "l").answer ?? null, null);
+      cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    });
+
+    await t.test("left while the question before it is answered: nothing is written over once the line is back", async () => {
+      const ask = await pressed("Sign in, a question first, left", "ask.answer", first);
+      await app.run(DROP);
+      await app.until(`!!document.querySelector('${rs} .u-sheet-x')`, 10_000);
+      await app.run(`(document.querySelector('${rs} .u-sheet-x').click(), true)`);
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      await app.run(UNDROP);
+      await app.run(LET_GO);
+      await app.until(idle, 30_000);
+      await sleep(500);
+      assert.ok(!(await went()).includes("vault.replace_secret_for_ask"));
+      assert.equal(partOf(app, ask, "l").answer ?? null, null);
+      assert.match(await text(app, ".akv .um-secret-err:not([hidden])"), /Your answer was not sent/);
+      assert.deepEqual(await typed(), [login.username, login.password]);
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("under a finger, the question stays where it is while the hub has the answer, and a long name is read whole", { timeout: 300_000 }, async (t) => {
+  const app = await vaultApp({ width: 834, height: 1194, chrome: ["--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2"], signal: t.signal });
+  try {
+    const { thread } = stock(app);
+    keepLong(app);
+    cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    const rs = ".um-secret-rs";
+    const login = { username: "billing@example.com", password: "a-login-by-finger-0123" };
+    const at = async (width, height) => {
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+      await app.send("Page.reload");
+      await sleep(500);
+      await app.until(`typeof __pill !== "undefined" && (document.documentElement.dataset.uAt === "phone") === ${width < 600} && matchMedia("(pointer: coarse)").matches && !!document.querySelector(".col, .main")`, 30_000);
+    };
+    /** Where the sheet, its words, its field and its buttons are. */
+    const boxes = () => app.run(`Object.fromEntries(["", " .u-sheet-b > p", " .vpf-box", " .um-secret-keep", " .um-secret-unlock"].map((s) => { const r = document.querySelector("${rs}" + s).getBoundingClientRect(); return [s || "sheet", [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10)]; }))`);
+    for (const [size, width, height] of [["tablet", 834, 1194], ["phone", 390, 844]]) {
+      await t.test(`${size}: nothing moves at the press`, async () => {
+        await at(width, height);
+        const ask = askLogin(app, thread, `Sign in on a ${size}`);
+        await openAsk(app, ask);
+        await replaceLogin(app, ".akv", login);
+        await app.run(type(`${rs} .vpf-in`, PASSWORD));
+        await sleep(400);
+        const before = await boxes();
+        const grab = () => app.run(`(() => { const g = document.querySelector('${rs} .u-grab'); if (!g) return false; const s = getComputedStyle(g); return s.display !== "none" && s.visibility !== "hidden"; })()`);
+        assert.equal(await grab(), size === "phone");
+        await app.run(HOLD);
+        await app.run('(window.__hold = "vault.replace_secret_for_ask", true)');
+        await app.run(press(rs, "Unlock & Replace"));
+        await app.until("window.__held.length === 1", 20_000);
+        await sleep(400);
+        assert.equal(await app.run(`document.querySelector('${rs} .um-secret-unlock').textContent.trim()`), "Replacing");
+        assert.deepEqual(await boxes(), before);
+        assert.equal(await grab(), false, "no handle that does nothing");
+        await app.run(LET_GO);
+        assert.equal((await answered(app, ask)).value.how_kept, "replaced");
+      });
+    }
+    await t.test("phone: a long name wraps inside the sheet, clear of Close", async () => {
+      await openAsk(app, askLogin(app, thread, "Sign in to the billing portal", [], LONG));
+      await replaceLogin(app, ".akv", login);
+      await sleep(400);
+      const h = await app.run(`(() => { const h = document.querySelector('${rs} .u-sheet-h > h2'); const r = document.createRange(); r.selectNodeContents(h); const all = [...r.getClientRects()]; return { said: h.textContent, right: Math.max(...all.map((b) => b.right)), left: Math.min(...all.map((b) => b.left)), lines: new Set(all.map((b) => Math.round(b.bottom))).size, close: document.querySelector('${rs} .u-sheet-x').getBoundingClientRect().left }; })()`);
+      assert.ok(h.said.includes(LONG), h.said);
+      assert.ok(h.left >= 0 && h.right <= h.close && h.lines > 1, J(h));
+    });
+  } finally {
+    await app.close();
+  }
+});
+
+test("a hub from before a locked login is replaced in its ask: no password is asked for, and it is refused as it was", { timeout: 300_000 }, async (t) => {
+  const app = await vaultApp({ features: "vault_sync_ui,-vault_ask_replace_unlock", signal: t.signal });
+  try {
+    const { thread } = stock(app);
+    cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    const ask = askLogin(app, thread);
+    await openAsk(app, ask);
+    await replaceLogin(app, ".akv", { username: "billing@example.com", password: "never-kept-0123" });
+    assert.equal(await app.run("document.querySelectorAll('.um-secret-rs .vpf-in').length"), 0);
+    await app.run(press(".um-secret-rs", "Replace"));
+    await app.until("/locked by the Vault password/.test(document.querySelector('.akv .um-secret-err:not([hidden])')?.innerText ?? '')", 20_000);
+    assert.equal(partOf(app, ask).answer ?? null, null);
   } finally {
     await app.close();
   }

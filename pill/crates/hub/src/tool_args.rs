@@ -2923,6 +2923,7 @@ mod tests {
         ("secret_intake.rs", r#""through": "a secret form""#, "an answer the hub makes"),
         ("sidebar_page_bridge.rs", r#""why": "a sidebar page's bridge""#, "a row the hub makes"),
         ("vault_unlock.rs", r#""value": { "kind": "no" }"#, "an answer the hub makes"),
+        ("way_in.rs", r#""value": { "kind": "given" }"#, "an answer the hub makes"),
     ];
 
     /// `source`, each byte in its place, with what its comments, strings and

@@ -69,6 +69,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "vault_sync_ui", stage: "Stable" },
     { id: "vault_lease", stage: "Stable" },
     { id: "vault_password", stage: "Stable" },
+    { id: "vault_ask_replace_unlock", stage: "Redpill" },
     { id: "agent_vault_writes", stage: "Stable" },
     { id: "vault_login_anywhere", stage: "Stable" },
     { id: "disk_retention_ui", stage: "Stable" },

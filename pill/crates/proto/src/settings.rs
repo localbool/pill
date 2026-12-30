@@ -988,6 +988,7 @@ pub const HUMAN_ONLY_COMMANDS: &[(&str, &str)] = &[
     ("vault.settings_unlock", "unlocks Settings' Vault with the owner's password: the owner's alone"),
     ("vault.settings_lock", "locks Settings' Vault again: the owner's alone"),
     ("vault.unlock_for_ask", "the owner's own yes with the Vault password: a thread raises a `vault_unlock` part or a `spend`, or sends `secret_intake_link` with `mode: vault_unlock`"),
+    ("vault.replace_secret_for_ask", "the owner's own login, typed with the Vault password over a locked one: a thread asks for it with a `secret` part"),
     // A metered session's chip (NI-P4): the member's 1-tap Stop or Lock.
     // An agent stops what it started through the integration itself
     // (`stop_simulator`, Agent Browser's `close`), and the hub's reaper

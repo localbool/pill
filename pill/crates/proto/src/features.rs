@@ -183,6 +183,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // Said too, whatever is said here, by a hub with one set: a locked vault
     // always has the screens that open it.
     stable("vault_password", "The optional Vault password: set in Settings, Vault, and asked for at each use of an item"),
+    // The hub takes `vault.replace_secret_for_ask` whatever is said here; one
+    // from before does not know it, so the app asks for the password only
+    // where this is said, and is refused in the ask as before where it is not.
+    redpill("vault_ask_replace_unlock", "A login the Vault password locks replaced from its ask, with the password typed there"),
     // The hub holds its tool, commands and read to this too: unsaid, no
     // thread is offered `secret_store`, and one sent is refused.
     stable("agent_vault_writes", "Agents save new credentials into Vault and rotate agent-created ones"),

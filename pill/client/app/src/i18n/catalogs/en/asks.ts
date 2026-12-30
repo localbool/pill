@@ -1004,6 +1004,7 @@ export const asks = english("asks", {
   "secret.replace": "Replace",
   "secret.save": "Save secret",
   "secret.saving": "Saving",
+  "secret.unlockReplace": "Unlock & Replace",
   "secret.replacing": "Replacing",
   "secret.inWords": "Answer in words",
   "secret.with": "Answer with a secret",

@@ -6,13 +6,17 @@
 //
 // The value lives in the field alone: not in a signal, `held.ts`, a draft, the outbox (`disk.ts`), the drawn copy
 // (`predict.ts` draws nothing of it ahead of the hub, Open point 20) or any string on the page once it is saved.
+//
+// A login the Vault password locks is replaced with that password, typed in the question Replace asks (its owner's, on a
+// hub that takes it): a command of its own (`replaceForAsk`), in place of `ask.answer`. It lives in its field alone,
+// emptied at the press, and the vault stays locked.
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { buildPayload, entryTitle, fieldSpecsOf, payloadText } from "@pill/sync";
 import type { VaultEntry } from "@pill/sync";
-import { send, the, useRow, useRows } from "../sync";
+import { send, status, the, useRow, useRows } from "../sync";
 import { Ic } from "../ui";
 import { phone } from "../route";
 import { Seg } from "../kit/Field";
@@ -29,6 +33,7 @@ import type { BeforeSend, EnsureActive } from "./AskCard";
 import type { Value } from "./when";
 import { GIVEN } from "./planOwn";
 import { REWRITTEN, isRewrittenRefusal, secretRefusal } from "./refusal";
+import { ANSWER_NOT_SENT } from "./refusalWords";
 import { onPark, useParked } from "../thread/parked";
 import { looksSecret } from "./secretGuard";
 import { NONE_REFUSED, askReach, askerChain, heldFor, offeredSaved, partKeyOf, partSecretsNow, reachAtOf, reconcileMissing, refreshPartSecrets, savedHas, watchPartSecrets } from "./secretNames";
@@ -40,9 +45,12 @@ import { saveWord } from "../secret-form/words";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
 import { KindChip } from "./SecretKindChip";
 import type { ReachAt } from "./secretWords";
+import { ProofField } from "../secret-form/VaultPassword";
+import type { Proof, ProofHandle } from "../secret-form/VaultPassword";
 import { VaultFinder } from "./VaultFinder";
-import { entryOf, vaultEntries, vaultEntry } from "../settings/vaultParts";
-import { vaultLockOn, vaultShut } from "../settings/vaultLock";
+import { entryOf, lineUp, noLine, useVaultOwner, vaultEntries, vaultEntry } from "../settings/vaultParts";
+import { askReplaceUnlockOffered, replaceForAsk, vaultLockOn, vaultShut } from "../settings/vaultLock";
+import type { Replaced } from "../settings/vaultLock";
 import { suggest } from "../settings/vaultFind";
 import { blockedAsks, moved, registerFill } from "./secretFill";
 import type { Fill } from "./secretFill";
@@ -211,6 +219,8 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     refusedFor = k;
     missingAt.clear();
     setRefused(NONE_REFUSED);
+    // What was asked of the last one is not asked of this one, nor is a password typed for it kept.
+    shutReplace();
   });
   // What the hub said of this part when a name was last refused as no longer saved: never taken as word that it is
   // saved again (the forced read raised the entry's floor, so anything said after it is from a read started since).
@@ -293,8 +303,27 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     setPickedSig(n);
   };
   const [empty, setEmpty] = createSignal(true, { ownedWrite: true });
-  const [replacing, setReplacing] = createSignal(false);
+  const [replacing, setReplacing] = createSignal(false, { ownedWrite: true });
+  // The Vault password, in the question Replace asks: what was wrong with the last one, and whether one is typed.
+  let proof: ProofHandle | undefined;
+  const [proofWhy, setProofWhy] = createSignal("", { ownedWrite: true });
+  const [proofFilled, setProofFilled] = createSignal(false, { ownedWrite: true });
+  const shutReplace = () => {
+    proof?.wipe();
+    proof = undefined;
+    setProofWhy("");
+    setProofFilled(false);
+    setReplacing(false);
+  };
   const [busy, setBusy] = createSignal(false);
+  /** Out already, with the hub's word on its way: the question waits for it. The line down, it can be left. */
+  const waits = () => busy() && status()?.line === "open";
+  // The question was left with the line down since its last press: what that press has not sent yet never goes.
+  let left = false;
+  const away = () => {
+    if (!waits()) left = true;
+    shutReplace();
+  };
   const [err, setErr] = createSignal("");
   const [why, setWhy] = createSignal("");
   const [whyShown, setWhyShown] = createSignal(false, { ownedWrite: true });
@@ -330,6 +359,21 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     if (words) words.value = "";
     lastWords = "";
     wordsBack = "";
+  });
+  // Nor is a password, or the question it was typed in.
+  onPark(useParked(), () => away());
+
+  // Whether Replace takes the Vault password: a login over a login it locks, by its owner, on a hub that takes it so. Said
+  // nothing of the saved one's kind, the hub's own refusal stands.
+  const owner = useVaultOwner();
+  const overLogin = () => s().kind === "password" && exists() && secrets().some((x) => x.name === s().name && x.kind === "password");
+  const asksPassword = createMemo(() => overLogin() && vaultLockOn() && askReplaceUnlockOffered() && owner());
+  // Turned off with the question up, its field goes: asked for again later, nothing of the last one is said of it.
+  createEffect(asksPassword, (asks) => {
+    if (asks) return;
+    proof = undefined;
+    setProofWhy("");
+    setProofFilled(false);
   });
 
   const setMode = (m: Mode) => {
@@ -399,13 +443,17 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     },
   );
 
-  /** One `ask.answer` of its own: no note, never in a batch, the part's revision as it was read. */
-  const sendValue = async (v: Record<string, unknown>): Promise<{ ok: true } | { ok: false; reason: string; rejected: Row | null }> => {
+  /**
+   * One `ask.answer` of its own: no note, never in a batch, the part's revision as it was read. With the Vault password
+   * (`how`), its own command in that one's place.
+   */
+  const sendValue = async (v: Record<string, unknown>, how?: Proof): Promise<Replaced> => {
+    if (how) return replaceForAsk(askId(), pid(), str(v.secret), how, expectRev(askId(), pid()));
     try {
       const a = await answerFelt(askId(), pid(), v, expectRev(askId(), pid()));
-      return a.ok ? { ok: true } : { ok: false, reason: str(a.reason), rejected: (a.rejected as unknown as Row) ?? null };
+      return a.ok ? { ok: true } : { ok: false, reason: str(a.reason), rejected: (a.rejected as unknown as Row) ?? null, why: "", off: false };
     } catch (e) {
-      return { ok: false, reason: e instanceof Error ? e.message : "connection", rejected: null };
+      return { ok: false, reason: e instanceof Error ? e.message : "connection", rejected: null, why: "", off: false };
     }
   };
 
@@ -424,22 +472,41 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     }
     if (!first) return true;
     setBusy(false);
+    // Said on the part: never under a question that is still up.
+    shutReplace();
     setErr(first);
     return false;
   };
 
-  /** Sends the value pasted (or the saved one picked); taken, the field is emptied first; refused, it says why. */
-  const keep = async (v: Record<string, unknown>) => {
+  /**
+   * Sends the value pasted (or the saved one picked); taken, the field is emptied first; refused, it says why. `how`: the
+   * Vault password the question Replace asks was answered with. Not it, the question stays up with why, and the value
+   * with it.
+   */
+  const keep = async (v: Record<string, unknown>, how?: Proof): Promise<void> => {
     field?.cover();
     setBusy(true);
     setErr("");
     if (!(await readied(GIVEN))) return;
+    // The line went, or the question was left, while what comes before it was answered: the engine would hold the
+    // password in memory and send it on the next line, so it never gets it.
+    if (how && (left || !lineUp())) {
+      setBusy(false);
+      const no = lineUp() ? ANSWER_NOT_SENT() : noLine();
+      // Said on the part where no field is drawn to say it under: the question left, or the password turned off meanwhile.
+      if (!untrack(replacing) || !untrack(asksPassword)) {
+        shutReplace();
+        return void setErr(no);
+      }
+      setProofWhy(no);
+      return void proof?.focus();
+    }
     const name = str(v.saved) || s().name;
     // The part this press is for: another ask or part drawn here in its place while it is in flight is told nothing of
     // what the hub said of this one.
     const [ask, part] = [askId(), pid()];
     const pressed = partKeyOf(ask, part);
-    const got = await sendValue(v);
+    const got = await sendValue(v, how);
     if (gone) return;
     setBusy(false);
     if (partKey() !== pressed) {
@@ -450,6 +517,13 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       else if (isRewrittenRefusal(got.reason)) refusedAsRewritten(ask, part, REWRITTEN());
       return;
     }
+    // Never once the question was left: nothing is written over that was not still being asked for.
+    if (!got.ok && got.off && untrack(replacing)) return keep(v);
+    if (!got.ok && got.why && untrack(replacing)) {
+      if (untrack(asksPassword)) setProofWhy(got.why);
+      return void proof?.focus();
+    }
+    shutReplace();
     if (got.ok) {
       field?.clear(false);
       release(ask, part);
@@ -484,7 +558,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     // The asked name now blocked: the part says so in place of the field; no second, nearly-same line in the bar (and
     // never "or paste a new one" beside a name nothing can be pasted under).
     if (r.block && name === s().name) return;
-    setErr(r.words);
+    setErr(got.why || r.words);
   };
 
   const sayWhy = () => {
@@ -514,10 +588,30 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     void keep({ kind: "given", secret: v });
   };
   const replaceNow = () => {
-    setReplacing(false);
+    if (busy()) return;
+    const locked = asksPassword();
+    const how = locked ? (proof?.read() ?? undefined) : undefined;
+    if (locked && !how) return void proof?.focus();
+    // Never held to be sent later: what was typed stays, and nothing goes out.
+    if (locked && !lineUp()) return void setProofWhy(noLine());
     const v = typed() ? typedValue() : (field?.read() ?? "");
+    if (how && v) {
+      proof?.wipe();
+      setProofWhy("");
+    } else shutReplace();
     if (!v) return;
-    void keep({ kind: "given", secret: v, replace: true });
+    left = false;
+    void keep({ kind: "given", secret: v, replace: true }, how);
+  };
+  /** Closed: the part goes on saying it is replacing while a command sent is not answered. */
+  const leave = () => {
+    if (waits()) return;
+    away();
+    requestAnimationFrame(() => primary?.focus());
+  };
+  // Not while one is out, whatever the line does: sent again on the next line, it may be written over all the same.
+  const keepSaved = () => {
+    if (!busy()) leave();
   };
 
   // ---- Words in place of a secret (the ask's page) ----
@@ -966,24 +1060,37 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
             <SaidWith said={t("asks.sec.replaceAsk", { name: marked(0, s().name) })} draw={[code]} />
           </>
         }
-        class="um-secret-rs"
-        initialFocus=".um-secret-keep"
-        onClose={() => {
-          setReplacing(false);
-          requestAnimationFrame(() => primary?.focus());
-        }}
+        class={waits() ? "um-secret-rs um-secret-rs-held" : "um-secret-rs"}
+        initialFocus={asksPassword() ? ".um-secret-rs .vpf-in" : ".um-secret-keep"}
+        onClose={leave}
+        onAway={away}
+        canDrag={() => !waits()}
+        canClose={() => !waits()}
         foot={
           <>
-            <button type="button" class="u-btn um-secret-keep" onClick={() => (setReplacing(false), requestAnimationFrame(() => primary?.focus()))}>
+            <button type="button" class="u-btn um-secret-keep" aria-disabled={busy() ? "true" : undefined} onClick={keepSaved}>
               <span>{SAY.keepSaved}</span>
             </button>
-            <button type="button" class="u-btn danger" onClick={replaceNow}>
-              <span>{SAY.replace}</span>
-            </button>
+            <Show
+              when={asksPassword()}
+              fallback={
+                <button type="button" class="u-btn danger" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={replaceNow}>
+                  <span>{SAY.replace}</span>
+                </button>
+              }
+            >
+              <button type="button" class="u-btn pri vpf-pri um-secret-unlock" data-hold={t("asks.secret.unlockReplace")} aria-busy={busy() ? "true" : undefined} aria-disabled={busy() || !proofFilled() ? "true" : undefined} onClick={replaceNow}>
+                <Ic i="i-lock" class="u-ic" />
+                <span>{busy() ? t("asks.secret.replacing") : t("asks.secret.unlockReplace")}</span>
+              </button>
+            </Show>
           </>
         }
       >
         <p>{SAY.replaceLead}</p>
+        <Show when={asksPassword()}>
+          <ProofField id={`${id}-p`} busy={busy()} why={proofWhy()} onFilled={setProofFilled} onEdit={() => setProofWhy("")} onEnter={replaceNow} handleRef={(h) => (proof = h)} />
+        </Show>
       </Sheet>
     </div>
   );

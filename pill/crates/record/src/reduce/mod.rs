@@ -630,7 +630,8 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         | C::VaultPasswordSetOptions(_)
         | C::VaultSettingsUnlock(_)
         | C::VaultSettingsLock(_)
-        | C::VaultUnlockForAsk(_) => ctx::invalid("the vault is the hub's"),
+        | C::VaultUnlockForAsk(_)
+        | C::VaultReplaceSecretForAsk(_) => ctx::invalid("the vault is the hub's"),
         C::WorkspaceMoveHub(a) => upkeep::hub_move(ctx, a),
         C::WorkspaceSetHubNode(a) => places::set_hub_node(ctx, a),
         C::HubLocalNode(a) => upkeep::hub_local_node(ctx, a),

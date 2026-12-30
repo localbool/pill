@@ -265,7 +265,7 @@ test("a pane of a Mac's settings is opened from memory only", () => {
 test("the Vault password's commands, and all that may carry Settings' unlock, are never kept on the device (VP-2)", () => {
   const each = [
     "vault.lock_status", "vault.password_enable", "vault.password_change", "vault.password_disable", "vault.password_set_options",
-    "vault.settings_unlock", "vault.settings_lock", "vault.unlock_for_ask", "vault.source_add", "vault.source_update",
+    "vault.settings_unlock", "vault.settings_lock", "vault.unlock_for_ask", "vault.replace_secret_for_ask", "vault.source_add", "vault.source_update",
     "vault.source_delete", "vault.source_sync", "vault.conflict_resolve", "secret.save", "secret.delete", "secret.set_policy",
   ];
   for (const name of each) {

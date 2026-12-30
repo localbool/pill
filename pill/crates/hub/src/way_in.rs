@@ -1171,7 +1171,85 @@ impl WayIn {
         // From reading what it holds through putting it back: two answers
         // told at once (two devices, or two asks for the same name) never put
         // back over each other.
-        self.one_secret(&name, Box::pin(self.keep_secret_held(envelope, pasted, saved, replace, &name))).await
+        self.one_secret(&name, Box::pin(self.keep_secret_held(envelope, pasted, saved, replace, &name, None))).await
+    }
+
+    /// `vault.replace_secret_for_ask` ([`crate::vault_unlock`], which let
+    /// only the owner this far), built on the heap by a plain function
+    /// (`engineering/hub-debug-stack-headroom`).
+    pub(crate) fn replace_secret_for_ask(&self, envelope: Envelope) -> OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(self.replace_secret_for_ask_unboxed(envelope))
+    }
+
+    /// A `secret` part answered with a login written over the one the Vault
+    /// password locks: [`WayIn::keep_secret_answer`]'s own way, with the
+    /// vault opened for this one write. What was typed is taken out first,
+    /// and the answer the record is told of is made here, so neither the
+    /// password nor the login is ever in one. Whether the ask's work reaches
+    /// what is kept is asked before the password is tried, so nothing of
+    /// what lies past a wall is told by how it is refused, nor a try spent
+    /// on it. No unlock is kept: the vault's key goes as soon as what the form
+    /// never shows of the login (its label, addresses, notes and TOTP key,
+    /// and a username left blank) is carried over. Call only through
+    /// `replace_secret_for_ask`.
+    async fn replace_secret_for_ask_unboxed(&self, mut envelope: Envelope) -> Result<Applied, Rejected> {
+        use crate::vault_unlock as unlock;
+        let Command::VaultReplaceSecretForAsk(given) = &mut envelope.command else { unreachable!("only vault.replace_secret_for_ask is answered here") };
+        let pasted = match given.secret.take() {
+            Some(key) => pasted_secret(key.into_inner())?,
+            None => None,
+        };
+        let pasted = Some(pasted.ok_or_else(|| Rejected::invalid("the secret is empty"))?);
+        let proof = (given.password.take(), given.recovery_key.take());
+        let (ask, part, seen) = (given.ask.clone(), given.part.clone(), given.expect_rev);
+        let mut answer: pill_proto::command::AskAnswer =
+            serde_json::from_value(serde_json::json!({ "ask": ask, "part": part, "value": { "kind": "given" }, "through": "web" })).map_err(failed)?;
+        answer.expect_rev = seen;
+        envelope.command = Command::AskAnswer(answer);
+        // One answer to an ask at a time: a second screen's finds it
+        // answered, and tries no password.
+        let _turn = self.keys.unlocks.turn(&ask).await;
+        let Some((name, row, scope)) = self.secret_answer_part(&envelope, true, None).await? else {
+            return self.apply_now(envelope).await;
+        };
+        let asked = row.part(&part).filter(|asked| matches!(&asked.spec, pill_proto::PartSpec::Secret { secret_kind: Some(pill_proto::vault::SecretKind::Password), .. }));
+        let asked = asked.ok_or_else(|| Rejected::invalid("only a `secret` part asking for a login is answered with the Vault password: answer the ask itself"))?;
+        if unlock::rewritten_since(asked, seen) {
+            return Err(Rejected::conflict("the ask changed while it was being answered: answer it again"));
+        }
+        if !self.keys.vault_lock_on() {
+            return Err(Rejected::invalid(format!("{}: answer the ask itself", crate::keys::vault_lock::NOT_ON)));
+        }
+        let proof = unlock::proof_of(proof.0, proof.1)?;
+        let work = async {
+            let reach = secret_ask_reach(&self.record, &row, scope).await.map_err(failed)?;
+            let kept = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
+            if kept.is_some() {
+                self.kept_is_reached(&reach, &name).await?;
+            }
+            // Before the vault is held for the write: a try takes it itself,
+            // to be counted.
+            let opened = self.keys.vault_open(proof, self.clock.now()).await?;
+            self.keep_secret_held(envelope, pasted, None, true, &name, Some(opened)).await
+        };
+        let applied = self.one_secret(&name, Box::pin(work)).await?;
+        eprintln!("pill-hub: the owner kept `{name}` for ask {ask}, with the Vault password");
+        Ok(applied)
+    }
+
+    /// Refused unless the secret kept under `name` is one the ask's work
+    /// (`reach`) reaches, and, for a sealed compartment's, that project's
+    /// own. Said to the member answering, never to the asker, with no way
+    /// through.
+    async fn kept_is_reached(&self, reach: &SecretAskReach, name: &str) -> Result<(), Rejected> {
+        let its = self.keys.secret_owner(name);
+        let uses = reach.side_uses(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
+        if !reach.reaches_kept(its.as_ref(), &uses, name) {
+            return Err(Rejected::not_allowed(format!(
+                "`{name}` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"
+            )));
+        }
+        Ok(())
     }
 
     /// `work` on the secret under `name`, one at a time: everything that
@@ -1260,8 +1338,18 @@ impl WayIn {
 
     /// [`WayIn::keep_secret_answer`] under the lock on `name`: the ask read
     /// again, the value kept, the answer applied naming it, and what was
-    /// kept before put back if the record refuses it.
-    async fn keep_secret_held(&self, mut envelope: Envelope, pasted: Option<String>, saved: Option<String>, replace: bool, locked: &str) -> Result<Applied, Rejected> {
+    /// kept before put back if the record refuses it. `opened`: the vault,
+    /// where the owner gave its password with the answer
+    /// ([`WayIn::replace_secret_for_ask`]).
+    async fn keep_secret_held(
+        &self,
+        mut envelope: Envelope,
+        pasted: Option<zeroize::Zeroizing<String>>,
+        saved: Option<String>,
+        replace: bool,
+        locked: &str,
+        opened: Option<crate::vault_unlock::Opened>,
+    ) -> Result<Applied, Rejected> {
         let Some((name, ask, scope)) = self.secret_answer_part(&envelope, pasted.is_some(), saved.as_deref()).await? else {
             return self.apply_now(envelope).await;
         };
@@ -1294,11 +1382,16 @@ impl WayIn {
         // copies nothing of a write that may be put back. One that is being
         // copied already, or has moved, is written nothing.
         let mut same_key = Some(self.vault_writing().await?);
+        // The password it was opened with changed, or was turned off, since:
+        // it is held as it is from here on.
+        if opened.as_ref().is_some_and(|opened| self.keys.while_lock_is(opened.lock.lock_gen, || ()).is_none()) {
+            return Err(Rejected::conflict(crate::keys::vault_lock::LOCK_CHANGED));
+        }
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened;
         // but never where fields the ask's form does not show would go
-        // unseen (`unshown_kept_by_answer`).
+        // unseen (`unshown_kept_by_answer`), unless the password came with it.
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
             Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),
@@ -1323,16 +1416,9 @@ impl WayIn {
         // reaches it, and by a sealed compartment's work only when it is
         // that project's own: never across a wall either way (a sealed
         // project's own taken by an open ask, or a workspace's one taken
-        // into, or written over from, a sealed one). Said to the member
-        // answering, never to the asker, with no way through.
+        // into, or written over from, a sealed one).
         if prior.is_some() && !staged {
-            let its = self.keys.secret_owner(&name);
-            let uses = reach.side_uses(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
-            if !reach.reaches_kept(its.as_ref(), &uses, &name) {
-                return Err(Rejected::not_allowed(format!(
-                    "`{name}` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"
-                )));
-            }
+            self.kept_is_reached(&reach, &name).await?;
         }
         // A value pasted never writes over one kept unless the member said
         // so: a stale tab or another device never clobbers it unseen.
@@ -1367,7 +1453,6 @@ impl WayIn {
         }
         let mut undo = None;
         if let Some(value) = pasted {
-            let value = zeroize::Zeroizing::new(value);
             let now = self.clock.now();
             // A new one is kept for its owner in the same write; one written
             // over keeps the owner it had (none, or its own). A provider key
@@ -1391,10 +1476,12 @@ impl WayIn {
                 // The ask's form never shows what is kept, so the member
                 // cannot know what an answer leaves out would go: it stays.
                 match &prior {
-                    Some(Prior::Value(kept)) => self.unshown_kept_by_answer(&name, Some(kept), &mut parsed)?,
-                    Some(Prior::Locked) => self.unshown_kept_by_answer(&name, None, &mut parsed)?,
+                    Some(Prior::Value(kept)) => self.unshown_kept_by_answer(&name, Some(kept), None, &mut parsed)?,
+                    Some(Prior::Locked) => self.unshown_kept_by_answer(&name, None, opened.as_ref().map(|opened| &opened.key), &mut parsed)?,
                     None => {}
                 }
+                // The vault's key goes here, with nothing more to open.
+                drop(opened);
                 self.stale_policy_dropped(&name).await?;
                 let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
                 self.keys.put_typed_secret_over(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).and_then(|before| before.ok_or_else(|| "it was not written".to_owned()))
@@ -10518,7 +10605,9 @@ fn unknown_wall_of(thread: &pill_proto::ThreadId) -> pill_proto::Reaching {
 /// or a line break caught at its ends is never part of a token); several
 /// lines kept exactly as pasted, their last line break too (a key file).
 /// Nothing but spaces is none. Never said in a refusal.
-fn pasted_secret(value: String) -> Result<Option<String>, Rejected> {
+fn pasted_secret(value: String) -> Result<Option<zeroize::Zeroizing<String>>, Rejected> {
+    // Wiped once it goes, whatever comes of the answer.
+    let value = zeroize::Zeroizing::new(value);
     if value.len() > pill_proto::ask::SECRET_VALUE_MOST {
         return Err(Rejected::invalid(format!("a secret is at most {} KiB", pill_proto::ask::SECRET_VALUE_MOST / 1024)));
     }
@@ -10528,7 +10617,7 @@ fn pasted_secret(value: String) -> Result<Option<String>, Rejected> {
     if value.trim().contains('\n') {
         return Ok(Some(value));
     }
-    Ok(Some(value.trim().to_owned()))
+    Ok(Some(value.trim().to_owned().into()))
 }
 
 /// What was kept under a name before an answer wrote over it: its value,

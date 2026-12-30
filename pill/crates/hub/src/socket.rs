@@ -452,6 +452,7 @@ pub(crate) const HELD_BY_NAME: &[&str] = &[
     "vault.password_set_options",
     "vault.settings_unlock",
     "vault.unlock_for_ask",
+    "vault.replace_secret_for_ask",
     "vault.source_probe",
     "vault.source_add",
     "vault.source_update",

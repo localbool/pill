@@ -44,6 +44,7 @@ export const PRODUCT_FEATURE_IDS = [
   "vault_sync_dashlane",
   "vault_lease",
   "vault_password",
+  "vault_ask_replace_unlock",
   "agent_vault_writes",
   "vault_login_anywhere",
   "disk_retention_ui",

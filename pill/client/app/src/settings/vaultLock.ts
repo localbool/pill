@@ -367,6 +367,32 @@ export async function allowChannelUnlock(on: boolean): Promise<true | string> {
   }
 }
 
+/** The hub takes a locked login's replacement with the password, from its ask (`vault.replace_secret_for_ask`). */
+export const askReplaceUnlockOffered = (): boolean => hasFeature("vault_ask_replace_unlock");
+
+/**
+ * How a locked login's replacement went. Not taken: `reason` and `rejected` as the hub gave them, and `why`, the words
+ * under the password's field where that is all that was wrong (not it, too many tries, it changed meanwhile, or it could
+ * not be sent at all), so what was typed in the login goes again with the next one. "" where the answer itself was
+ * refused. A line lost on the way is none of these: the engine sends it again on the next one, and it is answered then.
+ * `off`: no Vault password is on any more, so the answer goes as any other.
+ */
+export type Replaced = { ok: true } | { ok: false; reason: string; rejected: Row | null; why: string; off: boolean };
+
+/** A login written over the one the Vault password locks, from its ask, with the password in the same step. */
+export async function replaceForAsk(ask_: string, part: string, secret: string, how: Proof, rev: { expect_rev?: number }): Promise<Replaced> {
+  try {
+    const a = await send("vault.replace_secret_for_ask", { ask: ask_, part, secret, ...how, ...rev }).answer;
+    if (a.ok) return { ok: true };
+    const reason = String((a as { reason?: unknown }).reason ?? "");
+    const no = vaultRefusal(reason);
+    const why = no.why === "wrong" || no.why === "wait" ? no.words : /vault password changed meanwhile/i.test(reason) ? t("fleet.vaultLock.notUnlocked") : "";
+    return { ok: false, reason, rejected: ((a as { rejected?: unknown }).rejected as Row | undefined) ?? null, why, off: no.why === "off" };
+  } catch {
+    return { ok: false, reason: "connection", rejected: null, why: NOT_REACHED(), off: false };
+  }
+}
+
 /** One ask's part answered with the password (`vault.unlock_for_ask`), or said no to: unlocked for its thread, once. */
 export async function unlockForAsk(ask_: string, part: string, how: Proof | { deny: true }, rev: { expect_rev?: number }): Promise<Did & { changed?: boolean }> {
   const fallback = "deny" in how ? t("fleet.vaultLock.notSent") : t("fleet.vaultLock.notUnlocked");

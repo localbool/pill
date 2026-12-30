@@ -831,6 +831,38 @@ test("an ask's part is answered in one command: the password, the recovery key, 
   assert.deepEqual(await V.unlockForAsk("ask_1", "p1", { password: "x" }, {}), { ok: false, why: "Wrong password", wrong: true, changed: false });
 });
 
+test("a locked login is replaced from its ask in one command, and why it was not says whether another password may do", async () => {
+  const login = JSON.stringify({ username: "me", password: "new-one" });
+  assert.deepEqual(await V.replaceForAsk("ask_1", "p1", login, { password: "correct horse" }, { expect_rev: 7 }), { ok: true });
+  await V.replaceForAsk("ask_1", "p1", login, { recovery_key: "PRK1-ABCD" }, {});
+  assert.deepEqual(g.sent, [
+    ["vault.replace_secret_for_ask", { ask: "ask_1", part: "p1", secret: login, password: "correct horse", expect_rev: 7 }],
+    ["vault.replace_secret_for_ask", { ask: "ask_1", part: "p1", secret: login, recovery_key: "PRK1-ABCD" }],
+  ]);
+  assert.equal(V.vaultShut(), true, "nothing is unlocked on this screen by it");
+  const told = async (reason) => {
+    g.answer = () => ({ ok: false, reason, rejected: { why: "not_allowed" } });
+    return V.replaceForAsk("ask_1", "p1", login, { password: "x" }, {});
+  };
+  // In the hub's own words (crates/hub/src/vault_unlock.rs, keys/vault_lock.rs).
+  assert.equal((await told("that is not the Vault password")).why, "Wrong password");
+  assert.equal((await told("that is not the recovery key")).why, "Wrong recovery key");
+  assert.match((await told("too many wrong passwords: try again in 4 seconds")).why, /4/);
+  assert.equal((await told("the Vault password changed meanwhile: try again")).why, "Not unlocked");
+  const off = await told("no Vault password is on: answer the ask itself");
+  assert.deepEqual([off.off, off.why], [true, ""]);
+  // The answer itself refused: nothing about the password, and the hub's reason is weighed as any answer's.
+  for (const reason of ["the ask changed while it was being answered: answer it again", "the secret could not be kept: keys.db: busy", "`BANK` is kept for work this ask's project does not share (another project's, or across a compartment's wall): it is never picked or written over from here; keep this one under a new name"]) {
+    assert.deepEqual(await told(reason), { ok: false, reason, rejected: { why: "not_allowed" }, why: "", off: false });
+  }
+  // Never handed to the engine (a line lost after that is no failure: it is sent again on the next, and answered then).
+  g.answer = () => {
+    throw new Error("no engine to send it");
+  };
+  const unsent = await V.replaceForAsk("ask_1", "p1", login, { password: "x" }, {});
+  assert.deepEqual([unsent.ok, unsent.why, unsent.off], [false, "Not sent. Enter it again", false]);
+});
+
 // ---- A second model beside the app's (the Menu Bar's) ----
 
 /** `vaultLock.ts` with Solid's client build, whose effects run, and models that say the lock from one workspace row. */
@@ -946,6 +978,7 @@ test("no password, recovery key or token is stored, logged or put in a signal as
   for (const [f, wipe, sent] of [
     ["settings/VaultLockParts.tsx", "proof?.wipe();", "await unlockVault("],
     ["asks/VaultUnlockPart.tsx", "proof?.wipe();\n    setWhy", "unlockForAsk(ask, part"],
+    ["asks/SecretPart.tsx", "proof?.wipe();\n      setProofWhy", "void keep({ kind: \"given\", secret: v, replace: true }, how)"],
     ["secret-form/VaultUnlockForm.tsx", "proof?.wipe();\n    setWhy", "await props.send("],
     ["secret-form/VaultPasswordSetupForm.tsx", "fields?.wipe();\n    setWhy", "await props.send("],
   ]) {

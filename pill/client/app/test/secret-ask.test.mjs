@@ -750,7 +750,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /aria-disabled=\{!ready\(\) \|\| busy\(\) \? "true" : undefined\}/, "never disabled, aria-disabled");
   assert.match(part, /data-hold=""/);
   assert.doesNotMatch(part, /(?<![-\w])disabled=\{!ready/, "the primary is never disabled");
-  assert.match(part, /initialFocus=".um-secret-keep"/, "Replace opens on Keep the saved one");
+  assert.match(part, /initialFocus=\{asksPassword\(\) \? "\.um-secret-rs \.vpf-in" : "\.um-secret-keep"\}/, "Replace opens on Keep the saved one, or on the Vault password it takes");
   // P2-2: a value in the field is the member's: the part never switches away from it, nor while Replace asks.
   assert.match(part, /if \(!m\.empty\) \{\s*touched = true;/);
   assert.match(part, /if \(touched \|\| sealed\(\) \|\| untrack\(replacing\)\) return;/);
@@ -781,11 +781,11 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /const listKey = \(\) => \(props\.live && !sealed\(\) \? partKey\(\) : ""\);/, "read only while drawn open");
   assert.match(part, /if \(r\.refresh\) \{\s*void refreshPartSecrets\(ask, part, \{ force: true \}\)/, "a refusal's read never joins one from before it");
   // Backlog M4: the part a press is for, taken before the answer is awaited; another drawn in its place is told nothing.
-  assert.match(part, /const \[ask, part\] = \[askId\(\), pid\(\)\];\s*const pressed = partKeyOf\(ask, part\);\s*const got = await sendValue\(v\);\s*if \(gone\) return;\s*setBusy\(false\);\s*if \(partKey\(\) !== pressed\) \{\s*\/\/[^\n]*\n\s*field\?\.clear\(false\);\s*if \(got\.ok\) release\(ask, part\);\s*\/\/[^\n]*\n\s*else if \(isRewrittenRefusal\(got\.reason\)\) refusedAsRewritten\(ask, part, REWRITTEN\(\)\);\s*return;\s*\}/, "swapped in flight: no refusal written, no read forced, the value cleared; refused as rewritten, the part pressed for counts as looked at");
+  assert.match(part, /const \[ask, part\] = \[askId\(\), pid\(\)\];\s*const pressed = partKeyOf\(ask, part\);\s*const got = await sendValue\(v, how\);\s*if \(gone\) return;\s*setBusy\(false\);\s*if \(partKey\(\) !== pressed\) \{\s*\/\/[^\n]*\n\s*field\?\.clear\(false\);\s*if \(got\.ok\) release\(ask, part\);\s*\/\/[^\n]*\n\s*else if \(isRewrittenRefusal\(got\.reason\)\) refusedAsRewritten\(ask, part, REWRITTEN\(\)\);\s*return;\s*\}/, "swapped in flight: no refusal written, no read forced, the value cleared; refused as rewritten, the part pressed for counts as looked at");
   assert.match(part, /if \(got\.ok\) \{\s*field\?\.clear\(false\);\s*release\(ask, part\);/);
   // Backlog M1: the forced read's fallback weighs the refusal's own name, and only while no later refusal named it.
   assert.match(part, /partKey\(\) !== pressed \|\| missingAt\.get\(name\) !== refusal\) return;\s*setRefused\(\(was\) => reconcileMissing\(was, got, name\)\);/);
-  assert.match(part, /refusedFor = k;\s*missingAt\.clear\(\);\s*setRefused\(NONE_REFUSED\);/, "another part drawn here: no refusal generation carried over");
+  assert.match(part, /refusedFor = k;\s*missingAt\.clear\(\);\s*setRefused\(NONE_REFUSED\);\s*\/\/[^\n]*\n\s*shutReplace\(\);/, "another part drawn here: no refusal generation carried over, nor the question asked of the last one");
   assert.match(part, /return t && t\.name === s\(\)\.name\.trim\(\) \? t : null;/, "a target read for an older name is not used");
   assert.match(part, /const blocked = \(\) => \{\s*const t = target\(\);\s*return refused\(\)\.blocked\.has\(s\(\)\.name\) \|\| \(t \? t\.name_blocked : reach\(\)\.newOwner === null\);\s*\};/, "blocked by a refusal, the hub's word, or (before it) the copy's reading keeping it for no one");
   assert.match(part, /const exists = \(\) => savedHas\(secrets\(\), s\(\)\.name\) && !refused\(\)\.missing\.has\(s\(\)\.name\);/);
@@ -800,7 +800,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /createEffect\(partData, \(d\) => \{\s*if \(!d \|\| saidBefore\.includes\(d\)\) return;\s*const was = untrack\(refused\);\s*const now = reconcileMissing\(was, d\);\s*if \(now !== was\) setRefused\(now\);/);
   assert.match(part, /saidBefore = \[untrack\(partData\), partSecretsNow\(ask, part\)\];\s*setRefused\(\(was\) => \(\{ \.\.\.was, missing: new Set\(\[\.\.\.was\.missing, name\]\) \}\)\);/, "what was said before the refusal never clears it");
   // Minor 1: the asked name blocked: no second line in the bar.
-  assert.match(part, /if \(r\.block && name === s\(\)\.name\) return;\s*setErr\(r\.words\);/);
+  assert.match(part, /if \(r\.block && name === s\(\)\.name\) return;\s*setErr\(got\.why \|\| r\.words\);/);
   // Minor 2: the words held before the answer is taken back, cleared if it is not.
   assert.match(part, /wordsBack = lastWords \|\| str\(value\(\)\.text\);\s*const a = await send\("ask\.take_back"/);
   assert.match(part, /if \(!a\.ok\) \{\s*wordsBack = "";/);
@@ -816,6 +816,56 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(src("asks/AskView.tsx"), /focusSecretIn\(/, "A on the ask's page focuses, never sends a secret");
   // The device: kept off it, and not drawn (Open point 20).
   assert.match(asEnglish(readFileSync(resolve(HERE, "../../sync/src/predict.ts"), "utf8")), /if \(keepsSecret\(ask, a\)(?: \|\| leasesSecret\(ask, a(?:, vaultLocked\(ctx\))?\))?\) return \[\];/);
+});
+
+// ---- A login the Vault password locks, replaced with it (`vault.replace_secret_for_ask`) ----
+
+test("Replace takes the Vault password for a login over a locked login alone: its owner's, on a hub that takes it", () => {
+  const part = src("asks/SecretPart.tsx");
+  assert.match(part, /const overLogin = \(\) => s\(\)\.kind === "password" && exists\(\) && secrets\(\)\.some\(\(x\) => x\.name === s\(\)\.name && x\.kind === "password"\);/);
+  assert.match(part, /const asksPassword = createMemo\(\(\) => overLogin\(\) && vaultLockOn\(\) && askReplaceUnlockOffered\(\) && owner\(\)\);/);
+  assert.match(src("settings/vaultLock.ts"), /export const askReplaceUnlockOffered = \(\): boolean => hasFeature\("vault_ask_replace_unlock"\);/, "never sent to a hub from before it");
+  // Drawn as every other place the password is typed, and only then; else Replace is as it was.
+  assert.match(part, /<Show when=\{asksPassword\(\)\}>\s*<ProofField id=\{`\$\{id\}-p`\} busy=\{busy\(\)\} why=\{proofWhy\(\)\}/);
+  assert.match(part, /when=\{asksPassword\(\)\}\s*fallback=\{\s*<button type="button" class="u-btn danger" aria-busy=\{busy\(\) \? "true" : undefined\} aria-disabled=\{busy\(\) \? "true" : undefined\} onClick=\{replaceNow\}>/);
+  assert.match(part, /aria-disabled=\{busy\(\) \|\| !proofFilled\(\) \? "true" : undefined\} onClick=\{replaceNow\}/);
+});
+
+test("the password goes with the login once, is emptied as it goes, and never waits for a line", () => {
+  const part = src("asks/SecretPart.tsx");
+  const now = part.slice(part.indexOf("const replaceNow = () => {"), part.indexOf("const keepSaved = () => {"));
+  const at = (what) => {
+    const i = now.indexOf(what);
+    assert.ok(i >= 0, what);
+    return i;
+  };
+  assert.ok(at("if (locked && !lineUp()) return void setProofWhy(noLine());") < at("proof?.wipe();"), "the line down, what was typed stays and nothing goes");
+  assert.ok(at("proof?.wipe();") < at("void keep("), "emptied before it is sent");
+  assert.match(part, /const shutReplace = \(\) => \{\s*proof\?\.wipe\(\);\s*proof = undefined;/, "emptied as the question closes, however it does");
+  assert.match(part, /onClose=\{leave\}\s*onAway=\{away\}\s*canDrag=\{\(\) => !waits\(\)\}\s*canClose=\{\(\) => !waits\(\)\}/, "no Close is drawn while it would do nothing");
+  assert.match(part, /const away = \(\) => \{\s*if \(!waits\(\)\) left = true;\s*shutReplace\(\);\s*\};/);
+  assert.match(part, /onPark\(useParked\(\), \(\) => away\(\)\);/, "and as its thread goes out of sight");
+  // Not it, too many, or the line lost: said under the field, the question up and the login as typed. It is emptied after.
+  const keep = part.slice(part.indexOf("const keep = async"), part.indexOf("const sayWhy = "));
+  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{\s*if \(untrack\(asksPassword\)\) setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/);
+  // Turned off meanwhile, there is nothing to type: the same answer goes as any other.
+  assert.match(keep, /if \(!got\.ok && got\.off && untrack\(replacing\)\) return keep\(v\);/, "never once the question was left");
+  // The line is looked at again once what comes before it is answered.
+  assert.match(keep, /if \(!\(await readied\(GIVEN\)\)\) return;[^;]*if \(how && \(left \|\| !lineUp\(\)\)\) \{\s*setBusy\(false\);/);
+  assert.match(keep, /if \(!untrack\(replacing\) \|\| !untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\(no\);\s*\}\s*setProofWhy\(no\);/, "with no field to say it under, it is said on the part");
+  // While the hub has it, the question waits; the line gone, it can be left, and is never said to have kept the saved one.
+  assert.match(part, /const waits = \(\) => busy\(\) && status\(\)\?\.line === "open";/);
+  assert.match(part, /const leave = \(\) => \{\s*if \(waits\(\)\) return;\s*away\(\);/);
+  assert.match(part, /const keepSaved = \(\) => \{\s*if \(!busy\(\)\) leave\(\);\s*\};/);
+  assert.match(part, /um-secret-keep" aria-disabled=\{busy\(\) \? "true" : undefined\} onClick=\{keepSaved\}/);
+  // Never put in a signal, nor logged.
+  assert.doesNotMatch(part, /set[A-Z]\w*\(how\b|console\./);
+});
+
+test("the words of the Vault password's Replace are in every language", () => {
+  for (const [lang, words] of [["en", "Unlock & Replace"], ["zh-CN", "解锁并替换"], ["zh-TW", "解鎖並取代"]]) {
+    assert.ok(readFileSync(resolve(SRC, `i18n/catalogs/${lang}/asks.ts`), "utf8").includes(`"secret.unlockReplace": "${words}"`), lang);
+  }
 });
 
 test("the legacy notice is gone, and the part takes its place", () => {

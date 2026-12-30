@@ -1434,6 +1434,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::VaultSettingsUnlock(_)
         | Command::VaultSettingsLock(_)
         | Command::VaultUnlockForAsk(_)
+        | Command::VaultReplaceSecretForAsk(_)
         | Command::HubVaultLock(_)
         | Command::ItemSetScope(_)
         | Command::ItemBatch(_)

@@ -4847,6 +4847,7 @@ mod held_aside_tests {
             ("vault.settings_unlock", json!({}), &["password", "recovery_key"]),
             ("vault.settings_lock", json!({}), &["settings_token"]),
             ("vault.unlock_for_ask", json!({ "ask": ask, "part": "p1" }), &["password", "recovery_key"]),
+            ("vault.replace_secret_for_ask", json!({ "ask": ask, "part": "p1" }), &["secret", "password", "recovery_key"]),
             ("vault.source_add", json!({ "provider": "onepassword", "label": "A" }), &["credential", "settings_token"]),
             ("vault.source_update", json!({ "id": "vs_a" }), &["credential", "settings_token"]),
             ("vault.source_delete", json!({ "id": "vs_a" }), &["settings_token"]),

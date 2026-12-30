@@ -1486,7 +1486,8 @@ these from a caller that shows the local key alone, and takes them only from a s
     may reach, your policy for the item and your approvals. Two of them ask for no grant: the code of a sign-in
     key you kept by hand and set no policy for, and a link for you to type a secret into;
   - the Vault password, and what it unlocks (`vault.password_enable`, `vault.password_change`,
-    `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`).
+    `vault.password_disable`, `vault.password_set_options`, `vault.settings_unlock`, `vault.unlock_for_ask`,
+    `vault.replace_secret_for_ask`).
     Knowing the password is not enough, and saying no to an unlock is held too;
   - a password manager's sync (`vault.source_probe`, `vault.source_add`, `vault.source_update`,
     `vault.source_delete`, `vault.source_sync`, `vault.conflict_resolve`);
@@ -1766,6 +1767,13 @@ the vault's secret key, and keeps the value in memory as an unlock:
   hub restarts. A job that waited is checked again before it is given anything, and never runs if its
   unlock is gone. For a job in a sandbox, that check comes before its folder is sent there: a yes you
   take back during the upload can still be used, once, by that job.
+
+Replacing a locked login that an agent asked for takes the password too, typed in the ask itself. The
+hub checks it as any other try and opens that one login only to keep what the ask never shows you: its
+label, the addresses it has already, its notes and its one-time code key, and its username where you
+leave that blank. It then seals the new one and wipes the vault's secret key. No unlock is made: the
+Vault stays locked, and the thread is told only the name the login is kept under. A login that the
+asking work may not reach is refused before the password is tried.
 
 Unlocking **Settings → Vault** is separate. It lets that one screen show and change items until 15
 minutes pass unused, and never unlocks anything for a thread.

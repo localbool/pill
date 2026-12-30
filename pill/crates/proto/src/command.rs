@@ -8903,6 +8903,7 @@ commands! {
     "vault.settings_unlock" => VaultSettingsUnlock(crate::vault::VaultSettingsUnlock), Member, None, "Unlock Settings' Vault with the Vault password or the recovery key, until 15 minutes pass unused. Unlocks nothing for a thread. The owner's alone.";
     "vault.settings_lock" => VaultSettingsLock(crate::vault::VaultSettingsLock), Member, None, "Lock Settings' Vault again now. The owner's alone.";
     "vault.unlock_for_ask" => VaultUnlockForAsk(crate::vault::VaultUnlockForAsk), Member, None, "Say yes to a `vault_unlock` part, or to a spend naming a card, with the Vault password in the same step, for one use by the asking thread within 4 hours; or say no. The owner's alone.";
+    "vault.replace_secret_for_ask" => VaultReplaceSecretForAsk(crate::vault::VaultReplaceSecretForAsk), Member, None, "Answer a `secret` part with a login written over the one the Vault password locks, with that password in the same step: its label, addresses, notes and TOTP key are kept, and its username where that is left blank; the vault stays locked. The owner's alone.";
     "hub.vault_policy_first" => HubVaultPolicyFirst(crate::vault::VaultPolicy), Hub, None, "The hub gives a secret an agent just made the policy it starts with: the project's (or Home's) that made it uses it, everyone else asks. Never one the owner set.";
     "hub.vault_lock" => HubVaultLock(crate::vault::VaultLockSettings), Hub, None, "The hub notes whether a Vault password locks the vault, and whether a channel link may unlock it. Never the password.";
     "hub.vault_source_status" => HubVaultSourceStatus(crate::vault::VaultSourceStatusSet), Hub, None, "The hub notes how a vault source's sync stands: when it last pulled and pushed, what is due, pending, failed or in conflict, and its last error's code. Never a value.";
@@ -10678,7 +10679,7 @@ mod tests {
             // one-use secret forms.
             ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
             // Password manager sync (VS-1): the owner's sources.
-            ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask"]),
+            ("vault", vec!["source_probe", "source_add", "source_update", "source_delete", "source_sync", "conflict_resolve", "lock_status", "password_enable", "password_change", "password_disable", "password_set_options", "settings_unlock", "settings_lock", "unlock_for_ask", "replace_secret_for_ask"]),
             ("notifications", vec!["test"]),
             (
                 "node",
@@ -10865,8 +10866,10 @@ mod tests {
         // Mac's Spotlight exclusions).
         // `thread.queued_clear` (+1, several queued messages cancelled at once).
         // `device.set_node` (+1, a device linked to the machine it runs on).
+        // `vault.replace_secret_for_ask` (+1, a locked login written over from
+        // its ask with the Vault password).
         // `sidebar_page.allow_paths` (+1, folders a View may read).
-        assert_eq!(wanted.len(), 486);
+        assert_eq!(wanted.len(), 487);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

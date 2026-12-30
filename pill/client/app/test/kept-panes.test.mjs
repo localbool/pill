@@ -431,6 +431,9 @@ test("what a pane says, holds or was typed a secret goes with it as it goes out 
     ["asks/SecretLeasePart.tsx", /onPark\(parked, forget\);/],
     ["asks/SecretLeasePart.tsx", /const asking = \(\) => !parked\(\) && props\.live/],
     ["asks/VaultUnlockPart.tsx", /onPark\(useParked\(\), \(\) => proof\?\.wipe\(\)\);/],
+    ["asks/SecretPart.tsx", /onPark\(useParked\(\), \(\) => away\(\)\);/],
+    ["asks/SecretPart.tsx", /const away = \(\) => \{\s*if \(!waits\(\)\) left = true;\s*shutReplace\(\);\s*\};/],
+    ["asks/SecretPart.tsx", /const shutReplace = \(\) => \{\s*proof\?\.wipe\(\);/],
     ["asks/CardApprovalPart.tsx", /onPark\(useParked\(\), \(\) => \{\s*setPassword\(""\);\s*setShown\(false\);\s*\}\);/],
     ["chat/InAppCard.tsx", /if \(!open\) return void setPassword\(""\);/],
   ])

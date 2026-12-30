@@ -2027,14 +2027,16 @@ impl WayIn {
     }
 
     /// `parsed`, an ask's answer about to be written over what is kept under
-    /// `name` (`prior`; None: locked by the Vault password, so not opened),
-    /// given what the ask's form never shows of it: its label, where the ask
-    /// names none, and every field left out or blank ([`answered_over`]).
+    /// `name` (`prior`; None: locked by the Vault password, and opened here
+    /// with `key`, the vault's, where the owner gave the password with the
+    /// answer), given what the ask's form never shows of it: its label, where
+    /// the ask names none, and every field left out or blank
+    /// ([`answered_over`]).
     /// Only over a secret of the same kind (either plain one is the other's):
     /// another kind's are none of them. Refused, with nothing written, where
-    /// they cannot be told: a locked one's, but for a kind with none to lose
-    /// and a TOTP key, whose issuer and account are noted beside it.
-    pub(crate) fn unshown_kept_by_answer(&self, name: &str, prior: Option<&str>, parsed: &mut Parsed) -> Result<(), Rejected> {
+    /// they cannot be told: a locked one's not opened, but for a kind with none
+    /// to lose and a TOTP key, whose issuer and account are noted beside it.
+    pub(crate) fn unshown_kept_by_answer(&self, name: &str, prior: Option<&str>, key: Option<&VaultSecretKey>, parsed: &mut Parsed) -> Result<(), Rejected> {
         let Some(typed) = self.kind_written_over(name)? else { return Ok(()) };
         let kind = parsed.typed.kind;
         if typed.kind != kind && !(typed.kind.is_plain() && kind.is_plain()) {
@@ -2043,7 +2045,11 @@ impl WayIn {
         if parsed.typed.label.is_none() {
             parsed.typed.label.clone_from(&typed.label);
         }
-        let Some(prior) = prior else {
+        let opened = match (prior, key) {
+            (None, Some(key)) => Some(self.opened_to_write_over(name, key)?),
+            _ => None,
+        };
+        let Some(prior) = prior.or(opened.as_ref().map(|value| value.as_str())) else {
             if let (SecretKind::Totp, Some(meta)) = (kind, &typed.meta) {
                 if let (Some(issuer), Some(account)) = (meta["issuer"].as_str(), meta["account"].as_str()) {
                     let (value, meta) = totp_named(&parsed.value, issuer, account).map_err(Rejected::invalid)?;
@@ -2073,6 +2079,22 @@ impl WayIn {
             parsed.typed.meta = Some(meta);
         }
         Ok(())
+    }
+
+    /// What is kept under `name`, locked by the Vault password, opened with
+    /// `key`, the vault's, to be written over. Refused, with nothing written,
+    /// where it does not open.
+    fn opened_to_write_over(&self, name: &str, key: &VaultSecretKey) -> Result<Zeroizing<String>, Rejected> {
+        let found = self.keys.open_vault_secret(name, key).map_err(|why| {
+            if is_vault_locked_err(&why) {
+                Rejected::conflict(crate::keys::vault_lock::LOCK_CHANGED)
+            } else if is_unread_err(&why) {
+                Rejected::Failed { error: why }
+            } else {
+                Rejected::invalid(format!("the secret kept under `{name}` could not be read, so it is never written over: keep this one under a new name"))
+            }
+        })?;
+        Ok(found.ok_or_else(|| Rejected::conflict(format!("`{name}` was let go meanwhile: answer the ask again")))?.0)
     }
 
     /// What is noted of the secret about to be written over. One whose kind
