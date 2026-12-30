@@ -1044,10 +1044,14 @@ says "  ... naming it" "$tmp/err" "pill-node.exe: needs the C runtime's DLLs (VC
 rm "$tmp/inside/Pill.exe" "$tmp/inside/pill-node.exe"
 exits "an installer 7z finds no app in is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
-cp "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz" "$tmp/windist/pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz"
+# Renamed, not copied: on a case-insensitive file system (macOS's default) the
+# two spellings are one file, so no folder there can hold both. By way of
+# another folder, as GNU mv will not rename a file to itself.
+mv "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz" "$tmp/odd-case.tar.gz"
+mv "$tmp/odd-case.tar.gz" "$tmp/windist/pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz"
 exits "a Windows file by another case is no way in" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
 says "  ... left out as the others" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz in --dist is left out (no --include-windows)"
-exits "  ... and refused beside them" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+exits "  ... and refused in the tarball's place" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... by its name" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz is not one of"
 windist "$tmp/windist"
 printf 'x' >>"$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
