@@ -1039,7 +1039,7 @@ test("crumb-target, crumb-line, crumb-edge, crumb-title, crumb-current, header-b
     assert.deepEqual(await found(bar("bi-back")), ["header-back"], "the boards' own");
     assert.deepEqual(await found(bar("i-arrow-l")), ["header-back"], "a plain arrow");
     assert.deepEqual(await found(bar("i-arrow-l", "Previous")), [], "a gallery's step");
-    assert.deepEqual(await found(`<div class="app"><main class="main"><header><span class="dlv-stepper">${back("")}</span></header><p>${back("")}</p></main></div>`), [], "a stepper, and one in no header");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><span class="dlv-sibs">${back("")}</span></header><p>${back("")}</p></main></div>`), [], "a file bar's steps, and one in no header");
     assert.deepEqual(await found(`<div class="app"><header class="ofl-bar">${back("")}</header></div>`), [], "the setup guide's previous step");
   } finally {
     await p.close();
