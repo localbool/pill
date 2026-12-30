@@ -477,15 +477,22 @@ fn asks_naming(conn: &Connection, action: &OutwardActionId, by: AskedBy) -> R<Ve
 }
 
 /// Whether an outward draft `like` that, on an ask of `by`, recorded `action`
-/// on its yes: told by the id stamped on its part, which no thread writes after.
-/// An ask that names it and cannot be read may be that draft's: with none that
-/// can be read and is, the look fails.
+/// on its yes: told by the id stamped on its part, which the record alone writes,
+/// a fresh one for each yes. So the first ask read whose part is stamped with it
+/// says, whether that is `like` or not, and no other is looked at. An ask that
+/// names it and cannot be read may be that draft's: with none read that is, the
+/// look fails.
 fn of_a_draft(conn: &Connection, action: &OutwardActionId, by: AskedBy, like: impl Fn(&PartSpec) -> bool) -> R<bool> {
+    let stamped = |spec: &&PartSpec| matches!(spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action);
     let mut unread = None;
     for ask in asks_naming(conn, action, by)? {
         match ask {
-            Ok(ask) if ask.parts.iter().any(|part| matches!(&part.spec, PartSpec::OutwardDraft { outward_action_id: Some(id), .. } if id == action) && like(&part.spec)) => return Ok(true),
-            Ok(_) => {}
+            Ok(ask) => {
+                let mut drafts = ask.parts.iter().map(|part| &part.spec).filter(stamped).peekable();
+                if drafts.peek().is_some() {
+                    return Ok(drafts.any(like));
+                }
+            }
             Err(err) => unread = Some(err),
         }
     }
@@ -799,6 +806,50 @@ mod tests {
                     assert_eq!((drafts(1), drafts(3), gated(2, 1), gated(2, 2), gated(3, 1)), (Ok(true), Ok(false), Ok(true), Ok(false), Ok(false)), "{body} beside {other}");
                     assert_eq!(through(2, 1, "resend"), Ok(false), "through another: {body}");
                 }
+            }
+        }
+    }
+
+    /// The draft an action is of, once read, says what kind it is: an ask that
+    /// names the action too and cannot be read is in no way of that, whichever of
+    /// them is read first. With none that is stamped with the action, or only one
+    /// that is gone, that ask may be the draft's, and the look fails.
+    #[test]
+    fn a_draft_that_can_be_read_is_told_by_itself_beside_asks_that_cannot_be() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&conn).unwrap();
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+        let mut action = row(1, "email", &[]);
+        action["thread"] = json!(thread);
+        let action: OutwardAction = serde_json::from_value(action).unwrap();
+        let ask = |channel: &str, stamped: bool| {
+            json!({
+                "id": "ask_01ARZ3NDEKTSV4RRFFQ69G5FA1", "title": "Send it", "state": "answered", "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1,
+                "parts": [{ "id": "p1", "spec": { "kind": "outward_draft", "channel": channel, "to": ["alex@supplier.example"], "subject": "Terms", "body": format!("As \"{}\" says", id(1)), "integration_id": "gmail", "outward_action_id": stamped.then(|| id(1)) } }],
+            })
+        };
+        let keep = |n: u8, body: &Value, gone: bool| {
+            conn.execute("INSERT OR REPLACE INTO r_ask (id, rev, created_rev, gone, body, thread) VALUES (?1, 1, 1, ?2, ?3, ?4)", rusqlite::params![format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{n}"), gone, body.to_string(), thread.to_string()]).unwrap();
+        };
+        // Whether it is a draft's, an email's or invite's, and one through each integration.
+        let told = || {
+            let through = |integration: &str| is_gated_draft(&conn, &thread, &action.id, |id| id == integration).map_err(|_| "unread");
+            (is_draft(&conn, &action.id).map_err(|_| "unread"), is_mail_or_invite(&conn, &action).map_err(|_| "unread"), through("gmail"), through("resend"))
+        };
+        let unread = {
+            let mut body = ask("email", true);
+            body["title"] = json!(7);
+            body
+        };
+        for (draft, beside) in [(2, 3), (3, 2)] {
+            keep(beside, &unread, false);
+            for (channel, mail) in [("message", false), ("email", true), ("calendar_invite", true)] {
+                keep(draft, &ask(channel, true), false);
+                assert_eq!(told(), (Ok(true), Ok(mail), Ok(true), Ok(false)), "{channel}, the draft's ask {draft} beside {beside}");
+                keep(draft, &ask(channel, true), true);
+                assert_eq!(told(), (Err("unread"), Err("unread"), Err("unread"), Err("unread")), "{channel}, gone: {draft} beside {beside}");
+                keep(draft, &ask(channel, false), false);
+                assert_eq!(told(), (Err("unread"), Err("unread"), Err("unread"), Err("unread")), "{channel}, only named: {draft} beside {beside}");
             }
         }
     }

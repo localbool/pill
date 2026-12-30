@@ -1070,9 +1070,10 @@ async fn a_thread_settles_a_draft_only_its_own_tools_send() {
 }
 
 /// An ask of the thread's that cannot be read keeps it from saying how its own
-/// tools' draft went only where that ask names the draft's action, and so may be
-/// its draft's. One the hub sends is the hub's to settle however its ask writes
-/// the action, and beside whatever cannot be read.
+/// tools' draft went only where that ask may be the draft's: it names the draft's
+/// action, and none that can be read is stamped with it. One the hub sends is the
+/// hub's to settle however its ask writes the action, and beside whatever cannot
+/// be read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn who_settles_a_draft_is_known_beside_asks_that_cannot_be_read() {
     let h = start_hub("ni-w5-thread-settles-unread").await;
@@ -1082,10 +1083,10 @@ async fn who_settles_a_draft_is_known_beside_asks_that_cannot_be_read() {
         ask
     };
     let unread = draft("resend", "Unread").await;
-    let (beside, named) = (draft("resend", "Beside").await, draft("resend", "Named").await);
+    let (beside, named, renamed) = (draft("resend", "Beside").await, draft("resend", "Named").await, draft("resend", "Named again").await);
     let (escaped, gated) = (draft("emails", "Escaped").await, draft("emails", "Gated").await);
-    let actions = [h.action(&beside).await, h.action(&named).await, h.action(&escaped).await, h.action(&gated).await];
-    let [beside, named, by_escape, gated] = actions;
+    let actions = [h.action(&unread).await, h.action(&beside).await, h.action(&named).await, h.action(&renamed).await, h.action(&escaped).await, h.action(&gated).await];
+    let [own, beside, named, renamed, by_escape, gated] = actions;
 
     let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -1107,12 +1108,27 @@ async fn who_settles_a_draft_is_known_beside_asks_that_cannot_be_read() {
         assert_eq!(after, *action, "{why}");
     }
 
-    // The one that cannot be read names that action now, however it writes it.
-    for sql in ["UPDATE r_ask SET body = json_set(body, '$.note', ?2) WHERE id = ?1", "UPDATE r_ask SET body = replace(body, '\"' || ?2, '\"\\u006f' || substr(?2, 2)) WHERE id = ?1"] {
-        assert_eq!(db.execute(sql, [unread.as_str(), named.id.as_str()]).unwrap(), 1);
-        let (told, after) = settled(&named).await;
-        assert!(told.is_err(), "it may be the hub's to send: {told:?}");
-        assert_eq!(after, named);
+    // The one that cannot be read names another draft's action too now, however it
+    // writes it: that draft's own ask can be read, and says whose it is to settle.
+    let name = "UPDATE r_ask SET body = json_set(body, '$.note', ?2) WHERE id = ?1";
+    let escape = "UPDATE r_ask SET body = replace(body, '\"' || ?2, '\"\\u006f' || substr(?2, 2)) WHERE id = ?1";
+    for (action, writes) in [(&named, &[name][..]), (&renamed, &[name, escape][..])] {
+        for sql in writes {
+            assert_eq!(db.execute(sql, [unread.as_str(), action.id.as_str()]).unwrap(), 1);
+        }
+        let (told, after) = settled(action).await;
+        told.expect("its own tools sent it, as its own ask says");
+        assert_eq!((after.status, after.summary.as_str()), (OutwardActionStatus::Resolved, "Sent"));
+    }
+
+    // The action of its own draft no ask that can be read is stamped with.
+    for escaped in [false, true] {
+        if escaped {
+            assert_eq!(db.execute(escape, [unread.as_str(), own.id.as_str()]).unwrap(), 1);
+        }
+        let (told, after) = settled(&own).await;
+        assert!(told.is_err(), "it may be the hub's to send, escaped {escaped}: {told:?}");
+        assert_eq!(after, own);
     }
 }
 

@@ -8909,6 +8909,81 @@ async fn a_denied_link_request_is_over_only_once_its_payment_says_so() {
     }
 }
 
+/// A request one project's thread asked about and the member denied, Link
+/// letting it through, its payment another project's thread's own: the ask says
+/// it was not cancelled, and the payment is as that thread left it. The ask, and
+/// the payment.
+async fn link_denied_beside_anothers_payment(w: &mut World, id: &str, [first, second]: &[ThreadId; 2]) -> (Value, Value) {
+    let ask = link_asked_unpaid(w, id, first).await;
+    w.thread = second.clone();
+    let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "B's supplier", "references": [id, "B's own note"], "summary": "B's own words" })).await;
+    assert!(w.result(&recorded).await.error.is_none());
+    let payment = link_payments(w, id).remove(0);
+    link_left_alone(w, "its watch ended at its first look").await;
+    link_deny(w, &ask, id, &[Value::Null, link_firsts_word(id, "approved")]).await;
+    link_denied(w, &ask, &payment["id"], Some("not_cancelled"), "open");
+    assert_eq!(link_payments(w, id), std::slice::from_ref(&payment), "not the asking thread's to write");
+    (ask, payment)
+}
+
+/// The world's thread says again that a denied request goes on, and the hub
+/// cancels it once more, Link printing each of `printed` in turn.
+async fn link_cancelled_again(w: &mut World, id: &str, payment: &Value, printed: &[Value]) {
+    let told = link_call_with(w, "work", "retrieve", id, link_firsts_word(id, "approved")).await;
+    assert_eq!((told["pill_hold"].as_str(), &told["pill_outward_id"]), (Some("denied_in_inbox"), &payment["id"]), "{told}");
+    for (said, call) in printed.iter().zip(["cancel", "retrieve"]) {
+        assert_eq!(argv_of(&link_says(w, said).await), words(&["spend-request", call, id, "--format", "json"]));
+    }
+}
+
+/// What came of a denied request's cancel, on a payment the thread that asked
+/// may not write: it is told by the thread whose call had it cancelled again,
+/// where it stands alone, whether Link let it through or it is over. The ask
+/// says it is over only with that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_request_cancelled_again_is_told_on_the_payment_of_the_thread_that_brought_it() {
+    let mut w = link_world("integrations-proxy-link-denied-again").await;
+    let threads = link_two_projects(&mut w).await;
+    let id = "lsrq_660";
+    let (ask, before) = link_denied_beside_anothers_payment(&mut w, id, &threads).await;
+
+    link_cancelled_again(&mut w, id, &before, &[Value::Null, link_firsts_word(id, "approved")]).await;
+    let after = wait("its payment", QUICK, || Some(link_row(&mut w, "outward_action", &before["id"])).filter(|row| row["summary"] != before["summary"]));
+    link_stays_the_firsts(&after, &before);
+    assert_eq!((after["status"].as_str(), after["summary"].as_str()), (Some("open"), Some(format!("Stripe Link spend request {id} denied in Inbox, but Link let it through and did not cancel it: check the payment in Link").as_str())), "{after}");
+    link_denied(&mut w, &ask, &before["id"], Some("not_cancelled"), "open");
+
+    link_cancelled_again(&mut w, id, &before, &[json!({ "id": id, "status": "canceled" })]).await;
+    link_denied(&mut w, &ask, &before["id"], None, "cancelled");
+    let after = link_row(&mut w, "outward_action", &before["id"]);
+    link_stays_the_firsts(&after, &before);
+    assert_eq!(after["summary"], format!("Stripe Link spend request {id} denied in Inbox and cancelled at Link"), "{after}");
+    assert_eq!(link_payments(&mut w, id), [after], "one payment");
+    assert_eq!(link_checked(&mut w, &ask, &[]).await, ("denied".to_owned(), true), "over, and nobody is asked");
+}
+
+/// The same while the record does not take that thread's word on its payment:
+/// the ask does not say it is over, so a later try puts both right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_denied_link_request_cancelled_again_is_over_only_once_the_payment_took_it() {
+    let mut w = link_world("integrations-proxy-link-denied-again-busy").await;
+    let threads = link_two_projects(&mut w).await;
+    let id = "lsrq_661";
+    let canceled = json!({ "id": id, "status": "canceled" });
+    let (ask, before) = link_denied_beside_anothers_payment(&mut w, id, &threads).await;
+
+    let busy = AskBusy::action(&w, &before["id"]);
+    link_cancelled_again(&mut w, id, &before, std::slice::from_ref(&canceled)).await;
+    link_left_alone(&mut w, "nothing follows it").await;
+    assert_eq!(link_row(&mut w, "outward_action", &before["id"]), before, "not taken");
+    link_denied(&mut w, &ask, &before["id"], Some("not_cancelled"), "open");
+    busy.over();
+
+    link_cancelled_again(&mut w, id, &before, &[canceled]).await;
+    link_denied(&mut w, &ask, &before["id"], None, "cancelled");
+    link_stays_the_firsts(&link_row(&mut w, "outward_action", &before["id"]), &before);
+}
+
 /// A request the member denied and Link then said was over is known to be:
 /// it is said on the ask, as their no still, so a check asks nobody, and
 /// neither a try Link does not answer nor a yes of Link's from before opens
