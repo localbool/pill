@@ -14,6 +14,9 @@
 //!   bounded (at most 600 s) and never retried on a timeout, so nothing is
 //!   billed twice; a provider task the agent drives itself (Runway's and
 //!   ElevenLabs's MCP tools) is told with `media_render_update`.
+//! - **Held to it**: a metered command ([`direct_check`]) or hosted MCP tool
+//!   ([`mcp_direct_check`]) an agent calls with no render of its own under
+//!   way is refused before anything is sent or spent.
 //! - **Monotonic** (`MediaRenderState::may_become`): a canceled, failed,
 //!   timed-out or succeeded render never moves again, and a canceled one
 //!   never registers its output late.
@@ -1232,6 +1235,99 @@ fn direct_refusal(provider: MediaProvider, command: &str) -> String {
     )
 }
 
+/// ElevenLabs's tools that generate, each with a dry run of its own
+/// (`estimate_only: true`) that answers the cost and generates nothing.
+const METERED_ELEVENLABS: &[&str] = &[
+    "creative_generate_image",
+    "creative_generate_video",
+    "creative_generate_speech",
+    "creative_edit_image",
+    "creative_transcribe_audio",
+    "creative_generate_in_flow",
+    "creative_run_flow_nodes",
+    "creative_run_app",
+];
+
+/// ElevenLabs's tools that generate and have no dry run: an `estimate_only`
+/// passed to one means nothing to it.
+const METERED_ELEVENLABS_ALWAYS: &[&str] = &["creative_design_voice"];
+
+/// Runway's tools that generate, edit or run a workflow, each billed in
+/// credits (`plugins/integrations/runway/AUDIT.md`); `estimate_cost` prices
+/// one, spending nothing.
+const METERED_RUNWAY: &[&str] = &[
+    "generate_image",
+    "generate_video",
+    "generate_multishot_video",
+    "generate_talking_video",
+    "generate_3d_model",
+    "generate_music",
+    "generate_sound_effect",
+    "generate_speech",
+    "swap_character",
+    "enhance_video_draft",
+    "edit_video",
+    "expand_video",
+    "translate_video_audio",
+    "separate_audio",
+    "localize_ad",
+    "remove_image_background",
+    "remove_video_background",
+    "upscale_image",
+    "upscale_video",
+    "convert_video_to_hdr",
+    "enhance_frame_rate",
+    "stitch_videos",
+    "add_audio_to_video",
+    "run_workflow",
+    "create_ad",
+];
+
+/// The provider whose credits a hosted server's `tool`, by its own name,
+/// would spend on a render; none for one that reads, prices, uploads or
+/// edits a graph, and for any other integration. A dry run is one only as
+/// ElevenLabs reads it, the boolean `true`: anything else is metered.
+fn metered_mcp_tool(integration: &str, tool: &str, arguments: &Value) -> Option<MediaProvider> {
+    let provider = MediaProvider::ALL.into_iter().find(|p| p.integration() == integration)?;
+    let metered = match provider {
+        MediaProvider::Elevenlabs => METERED_ELEVENLABS_ALWAYS.contains(&tool) || (METERED_ELEVENLABS.contains(&tool) && arguments.get("estimate_only") != Some(&Value::Bool(true))),
+        MediaProvider::Runway => METERED_RUNWAY.contains(&tool),
+        // Run as programs, held by [`direct_check`].
+        MediaProvider::Replicate | MediaProvider::Blender => false,
+    };
+    metered.then_some(provider)
+}
+
+/// [`direct_check`] for a hosted server's tool, before the call leaves the
+/// hub: a metered one is refused unless `thread` has a render of that
+/// provider under way ([`MediaRenderRegistry::under_way`]), whatever the
+/// provider says of needing a yes itself. With no hub to ask yet (`way`), it
+/// is refused too.
+pub(crate) fn mcp_direct_check(way: Option<&WayIn>, thread: &ThreadId, integration: &str, tool: &str, arguments: &Value) -> Result<(), String> {
+    let Some(provider) = metered_mcp_tool(integration, tool, arguments) else { return Ok(()) };
+    let way = way.ok_or("the hub is still starting: retry")?;
+    if !way.offers_feature(FEATURE) || way.media_renders.under_way(thread, provider).unwrap_or(false) {
+        return Ok(());
+    }
+    Err(mcp_direct_refusal(provider, tool))
+}
+
+/// What a refused hosted render is said as: the way that shows its cost and
+/// its card. The call's arguments are never said back.
+fn mcp_direct_refusal(provider: MediaProvider, tool: &str) -> String {
+    let provider_name = provider.as_str();
+    let quote = match provider {
+        MediaProvider::Elevenlabs => "A dry run with `estimate_only: true` stays open: pass its credits in `live_quote`. ElevenLabs's own `needs_confirmation` does not stand in for Pill's confirmation. ",
+        MediaProvider::Runway => "`estimate_cost` stays open: pass its credits in `live_quote`. ",
+        MediaProvider::Replicate | MediaProvider::Blender => "",
+    };
+    format!(
+        "`{provider_name} {tool}` is a metered render, started with `{START_TOOL}`. Nothing ran or was spent. {quote}\
+         Find the tools with `tool_find` (`family: \"media\"`), price it with `{ESTIMATE_TOOL}`, then call `{START_TOOL}` with `provider: \"{provider_name}\"`, `operation` and `label`, and no `command`. \
+         Once that render is `queued` or `running` (one `awaiting_approval` waits for the owner's Approve first), call `{tool}` again and report it with `{UPDATE_TOOL}`."
+    )
+}
+
 // ---------------------------------------------------------- hub-run CLIs
 
 /// Puts a test's own runner in place of `integrations::exec_for_media_render` (tests only:
@@ -1825,6 +1921,123 @@ mod tests {
         assert!(!why.contains("a-private-line") && !why.contains("/w/out"), "{why}");
         // A call from another machine is refused any such path.
         assert!(!why.to_lowercase().contains("absolute"), "{why}");
+    }
+
+    #[test]
+    fn media_render_hosted_elevenlabs_tools_are_metered_but_for_a_dry_run() {
+        let eleven = Some(MediaProvider::Elevenlabs);
+        assert_eq!(METERED_ELEVENLABS.len(), 8);
+        for tool in METERED_ELEVENLABS {
+            for live in [
+                json!({}),
+                json!({ "prompt": "x" }),
+                json!({ "estimate_only": false }),
+                json!({ "estimate_only": "true" }),
+                json!({ "estimate_only": 1 }),
+                json!({ "estimate_only": null }),
+                json!({ "estimate_only": [true] }),
+                json!({ "Estimate_Only": true }),
+                json!({ "model_parameters": { "estimate_only": true } }),
+                Value::Null,
+                json!([{ "estimate_only": true }]),
+                json!("estimate_only"),
+            ] {
+                assert_eq!(metered_mcp_tool("elevenlabs", tool, &live), eleven, "{tool} {live}");
+            }
+            assert_eq!(metered_mcp_tool("elevenlabs", tool, &json!({ "estimate_only": true, "prompt": "x" })), None, "{tool}: a dry run");
+        }
+        for args in [json!({}), json!({ "estimate_only": true }), Value::Null] {
+            assert_eq!(metered_mcp_tool("elevenlabs", "creative_design_voice", &args), eleven, "no dry run of its own: {args}");
+        }
+        for tool in [
+            "creative_get_flow_run_status",
+            "creative_get_generations",
+            "creative_get_model_schema",
+            "creative_list_voices",
+            "creative_list_flows",
+            "creative_create_flow",
+            "creative_add_flow_node",
+            "creative_update_node",
+            "creative_upload_flow_reference",
+            "creative_attach_reference_file",
+            "creative_save_designed_voice",
+            "account_get_usage",
+            "agents_list",
+            "agents_update",
+            "generate_video",
+            "",
+        ] {
+            assert_eq!(metered_mcp_tool("elevenlabs", tool, &json!({})), None, "{tool}");
+        }
+    }
+
+    #[test]
+    fn media_render_hosted_runway_tools_that_spend_are_metered() {
+        assert_eq!(METERED_RUNWAY.len(), 25);
+        for tool in METERED_RUNWAY {
+            for args in [json!({}), Value::Null, json!({ "estimate_only": true })] {
+                assert_eq!(metered_mcp_tool("runway", tool, &args), Some(MediaProvider::Runway), "{tool} {args}: Runway has no such dry run");
+            }
+        }
+        for tool in [
+            "estimate_cost",
+            "get_task",
+            "whoami",
+            "list_models",
+            "get_model",
+            "list_recent",
+            "get_workflow",
+            "validate_workflow_graph",
+            "show_plans_and_credits",
+            "init_upload",
+            "complete_upload",
+            "create_workflow",
+            "save_workflow_version",
+            "creative_generate_video",
+            "",
+        ] {
+            assert_eq!(metered_mcp_tool("runway", tool, &json!({})), None, "{tool}");
+        }
+        for integration in ["github", "replicate", "blender", "better-stack", "Runway", ""] {
+            for tool in ["generate_video", "creative_generate_video", "run_workflow", "creative_design_voice"] {
+                assert_eq!(metered_mcp_tool(integration, tool, &json!({})), None, "{integration} {tool}");
+            }
+        }
+    }
+
+    /// With no hub to ask yet, a metered tool is refused and any other
+    /// passes.
+    #[test]
+    fn media_render_hosted_check_fails_closed_with_no_hub() {
+        let thread: ThreadId = T1.parse().unwrap();
+        for (integration, tool, args, refused) in [
+            ("elevenlabs", "creative_generate_video", json!({}), true),
+            ("elevenlabs", "creative_generate_video", json!({ "estimate_only": true }), false),
+            ("elevenlabs", "creative_list_voices", json!({}), false),
+            ("runway", "generate_video", json!({}), true),
+            ("runway", "estimate_cost", json!({}), false),
+            ("github", "generate_video", json!({}), false),
+        ] {
+            let said = mcp_direct_check(None, &thread, integration, tool, &args);
+            assert_eq!(said, if refused { Err("the hub is still starting: retry".to_owned()) } else { Ok(()) }, "{integration} {tool} {args}");
+        }
+    }
+
+    #[test]
+    fn media_render_hosted_refusal_says_the_way() {
+        for (provider, tool, quote) in [
+            (MediaProvider::Elevenlabs, "creative_generate_in_flow", ["`estimate_only: true` stays open", "`needs_confirmation` does not stand in"]),
+            (MediaProvider::Runway, "generate_video", ["`estimate_cost` stays open", "`live_quote`"]),
+        ] {
+            let why = mcp_direct_refusal(provider, tool);
+            let (named, given) = (format!("`{} {tool}` is a metered render", provider.as_str()), format!("provider: \"{}\"", provider.as_str()));
+            for said in [named.as_str(), given.as_str(), "Nothing ran or was spent", "family: \"media\"", ESTIMATE_TOOL, START_TOOL, UPDATE_TOOL, "no `command`", "`live_quote`", "`queued` or `running`", "`awaiting_approval`", quote[0], quote[1]] {
+                assert!(why.contains(said), "{said}: {why}");
+            }
+            // Pill's own tools and the provider's alone: no program to run.
+            assert!(!why.contains("integration_exec") && !why.contains("output_file"), "{why}");
+        }
+        assert!(!mcp_direct_refusal(MediaProvider::Runway, "generate_video").contains("estimate_only"), "Runway has no such dry run");
     }
 
     /// Only a render of the very thread and provider, queued or running, is

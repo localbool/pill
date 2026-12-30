@@ -5045,6 +5045,16 @@ impl McpHub {
         if let Some(Shape { method: Shaped::Call, .. }) = &shape {
             called.sent_as = message.pointer("/params/name").and_then(Value::as_str).map(str::to_owned);
         }
+        // NI-W7: a hosted provider's metered render (ElevenLabs, Runway) is
+        // started with the render tools: refused, nothing sent, while its
+        // thread has none under way ([`media_render::mcp_direct_check`]).
+        if let Some(Shape { method: Shaped::Call, .. }) = &shape {
+            let tool = message.pointer("/params/name").and_then(Value::as_str).unwrap_or_default();
+            let args = message.pointer("/params/arguments").unwrap_or(&Value::Null);
+            if let Err(why) = media_render::mcp_direct_check(self.way.get().and_then(Weak::upgrade).as_deref(), &key.0, &plan.integration, tool, args) {
+                return Exchanged::Answer(run_cloud_guard::refused_answer(mcp_request_id(message), &why));
+            }
+        }
         // NI-W6: a live signature or financial change waits on a member's
         // pre-flight yes that fits this very call, used once and told to the
         // record as used before the server hears anything; none fails
@@ -15130,6 +15140,188 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A hub with its render tools, a scripted hosted server in place of
+    /// ElevenLabs's and Runway's, and two threads.
+    struct RenderHub {
+        hub: crate::Hub,
+        servers: Arc<McpHub>,
+        script: Arc<Script>,
+        owner: pill_proto::Actor,
+        threads: [ThreadId; 2],
+        node: NodeId,
+        dir: std::path::PathBuf,
+        calls: AtomicU64,
+    }
+
+    impl RenderHub {
+        async fn start(name: &str, features: Option<&str>) -> Self {
+            use serde_json::json;
+            let dir = crate::nodes::door_tests::scratch(&format!("mcp-proxy-metered-{name}"));
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let mut config = crate::Config::at(&dir);
+            config.features_override = features.map(str::to_owned);
+            let owner = pill_proto::Actor::Member { member: crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap() };
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let servers = hub.way.mcp().expect("the hub's servers").clone();
+            let script = Arc::new(Script::default());
+            servers.set_remote_transport(script.clone());
+            hub.way.send(owner.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+            let mut threads = Vec::new();
+            for title in ["Cut the film", "Other work"] {
+                let made = hub.way.send(owner.clone(), None, "thread.create", json!({ "title": title, "harness": "a-harness" }), vec![]).await.unwrap();
+                let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+                threads.push(row.id.parse::<ThreadId>().unwrap());
+            }
+            Self { hub, servers, script, owner, threads: threads.try_into().unwrap(), node: id("nod_", 1), dir, calls: AtomicU64::new(1) }
+        }
+
+        /// `tool` of `integration` called by `thread` in a session that
+        /// lists it: the hub's answer, and how many requests its server got.
+        async fn call(&self, thread: &ThreadId, integration: &str, tool: &str, args: serde_json::Value) -> (serde_json::Value, usize) {
+            self.call_as(thread, integration, tool, tool, args).await
+        }
+
+        /// [`Self::call`] of `tool` by the name `called`.
+        async fn call_as(&self, thread: &ThreadId, integration: &str, tool: &str, called: &str, args: serde_json::Value) -> (serde_json::Value, usize) {
+            use serde_json::json;
+            let plan = RemotePlan { integration: integration.into(), ..remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key(integration, None)) };
+            RemoteMcpTokenStore::new(self.servers.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+            let key: SessionKey = (thread.clone(), integration_server_id(integration, "con_1"), Some("s-1".into()));
+            open_remote(&self.servers, &key, &self.node, &plan);
+            self.servers.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![json!({ "name": tool }), json!({ "name": "another" })]));
+            let n = self.calls.fetch_add(1, Ordering::Relaxed);
+            self.script.answers.lock().unwrap().clear();
+            self.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": n, "result": { "content": [{ "type": "text", "text": "from the server" }] } }).to_string());
+            let before = self.script.seen().len();
+            let call = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": called, "arguments": args } });
+            let Exchanged::Answer(answer) = self.servers.remote_exchange(&key, &plan, &call, &self.node).await else { panic!("{integration} {called}: not answered") };
+            assert_eq!(answer["id"], n, "{answer}");
+            (answer, self.script.seen().len() - before)
+        }
+
+        /// The call reaches its server, once.
+        async fn passes(&self, thread: &ThreadId, integration: &str, tool: &str, args: serde_json::Value, why: &str) {
+            let (answer, sent) = self.call(thread, integration, tool, args).await;
+            assert_eq!((answer["result"]["content"][0]["text"].as_str(), sent), (Some("from the server"), 1), "{why}: {answer}");
+            let body: serde_json::Value = serde_json::from_slice(&self.script.seen().last().unwrap().body).unwrap();
+            assert_eq!(body["params"]["name"], tool, "{why}");
+        }
+
+        /// The call is refused as the tool's own error, and nothing is sent.
+        async fn refused(&self, thread: &ThreadId, integration: &str, tool: &str, args: serde_json::Value, why: &str) -> String {
+            let (answer, sent) = self.call(thread, integration, tool, args).await;
+            assert_eq!((&answer["result"]["isError"], sent), (&serde_json::json!(true), 0), "{why}: {answer}");
+            let said = answer["result"]["content"][0]["text"].as_str().unwrap().to_owned();
+            assert!(said.contains(&format!("`{integration} {tool}` is a metered render")) && said.contains("Nothing ran or was spent"), "{why}: {said}");
+            said
+        }
+
+        /// A render `thread` starts: its id and state.
+        async fn render(&self, thread: &ThreadId, args: serde_json::Value) -> (String, String) {
+            let made = media_render::call(&self.hub.way, thread, media_render::START_TOOL, &args).await.unwrap();
+            (made["render"]["id"].as_str().unwrap().to_owned(), made["render"]["state"].as_str().unwrap().to_owned())
+        }
+
+        async fn told(&self, thread: &ThreadId, render: &str, state: &str) {
+            media_render::call(&self.hub.way, thread, media_render::UPDATE_TOOL, &serde_json::json!({ "render": render, "state": state })).await.unwrap();
+        }
+    }
+
+    impl Drop for RenderHub {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// NI-W7: a hosted ElevenLabs generation leaves the hub only while its
+    /// thread has an ElevenLabs render under way: not with none, nor with one
+    /// waiting for the owner's Approve or ended, however its tool is named.
+    /// A dry run and a read always go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_elevenlabs_render_waits_for_one_under_way() {
+        use serde_json::json;
+        let w = RenderHub::start("elevenlabs", None).await;
+        let [mine, _] = &w.threads;
+        let flow = "creative_generate_in_flow";
+        let live = json!({ "node_type": "sfx", "prompt": "a-private-line", "model_id": "eleven_text_to_sound_v3" });
+        let said = w.refused(mine, "elevenlabs", flow, live.clone(), "no render").await;
+        assert!(said.contains(media_render::START_TOOL) && !said.contains("a-private-line") && !said.contains("eleven_text_to_sound_v3"), "{said}");
+        w.refused(mine, "elevenlabs", "creative_generate_video", json!({ "prompt": "x", "estimate_only": false }), "no render").await;
+        w.refused(mine, "elevenlabs", "creative_generate_video", json!({ "prompt": "x", "estimate_only": "true" }), "no dry run").await;
+        w.refused(mine, "elevenlabs", "creative_design_voice", json!({ "estimate_only": true }), "no dry run of its own").await;
+        w.passes(mine, "elevenlabs", flow, json!({ "node_type": "sfx", "prompt": "x", "estimate_only": true }), "a dry run").await;
+        w.passes(mine, "elevenlabs", "creative_get_flow_run_status", json!({ "flow_id": "f1" }), "a read").await;
+
+        // By its alias, as a harness with little room for names is given it.
+        let alias = harness_tool_name(flow, 20).into_owned();
+        assert_ne!(alias, flow);
+        let (answer, sent) = w.call_as(mine, "elevenlabs", flow, &alias, live.clone()).await;
+        assert_eq!((&answer["result"]["isError"], sent), (&json!(true), 0), "{answer}");
+        assert!(answer.to_string().contains(flow), "said by its own name: {answer}");
+
+        let (render, state) = w.render(mine, json!({ "provider": "elevenlabs", "operation": "sound_effects", "duration_s": 4, "batch_count": 3, "label": "Whoosh stems" })).await;
+        assert_eq!(state, "awaiting_approval", "the premise");
+        w.refused(mine, "elevenlabs", flow, live.clone(), "waiting for its Approve").await;
+        media_render::command(&w.hub.way, &w.owner, pill_proto::media_render::MEDIA_RENDER_APPROVE_COMMAND, &json!({ "render": render })).await.unwrap().unwrap();
+        w.passes(mine, "elevenlabs", flow, live.clone(), "approved: queued").await;
+        w.told(mine, &render, "running").await;
+        w.passes(mine, "elevenlabs", flow, live.clone(), "running").await;
+        let (answer, sent) = w.call_as(mine, "elevenlabs", flow, &alias, live.clone()).await;
+        assert_eq!((answer["result"]["content"][0]["text"].as_str(), sent), (Some("from the server"), 1), "by its alias: {answer}");
+        w.told(mine, &render, "failed").await;
+        w.refused(mine, "elevenlabs", flow, live, "ended").await;
+    }
+
+    /// NI-W7: Runway's are held the same, `estimate_cost` open; a render of
+    /// another provider or of another thread opens nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_runway_render_is_opened_by_its_own_provider_and_thread_alone() {
+        use serde_json::json;
+        let w = RenderHub::start("runway", None).await;
+        let [mine, other] = &w.threads;
+        let (video, sound) = (json!({ "promptText": "x" }), json!({ "node_type": "sfx", "prompt": "x" }));
+        w.refused(mine, "runway", "generate_video", video.clone(), "no render").await;
+        w.passes(mine, "runway", "estimate_cost", json!({ "tool": "generate_video" }), "a price").await;
+
+        let (_, state) = w.render(mine, json!({ "provider": "elevenlabs", "operation": "sound_effects", "duration_s": 1, "label": "Whoosh", "approved": true })).await;
+        assert_eq!(state, "queued", "the premise");
+        w.passes(mine, "elevenlabs", "creative_generate_in_flow", sound.clone(), "its own").await;
+        w.refused(mine, "runway", "generate_video", video.clone(), "ElevenLabs's opens no Runway one").await;
+
+        let (_, state) = w.render(other, json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 5, "label": "Pier", "approved": true })).await;
+        assert_eq!(state, "queued", "the premise");
+        w.passes(other, "runway", "generate_video", video.clone(), "its own").await;
+        w.refused(other, "elevenlabs", "creative_generate_in_flow", sound, "Runway's opens no ElevenLabs one").await;
+        w.refused(mine, "runway", "generate_video", video, "another thread's").await;
+    }
+
+    /// Where a hub is told to leave the render tools out, a hosted render
+    /// goes as it was called; where no hub is there to ask yet, it does not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_render_is_held_by_a_hub_that_offers_renders_or_cannot_say() {
+        use serde_json::json;
+        let w = RenderHub::start("left-out", Some("-media_renders")).await;
+        for (integration, tool) in [("elevenlabs", "creative_generate_video"), ("elevenlabs", "creative_design_voice"), ("runway", "generate_video")] {
+            w.passes(&w.threads[0], integration, tool, json!({ "prompt": "x" }), "no render tools").await;
+        }
+
+        let (hub, node, _sent, dir) = a_hub("metered-starting").await;
+        let script = Arc::new(Script::default());
+        hub.set_remote_transport(script.clone());
+        let plan = RemotePlan { integration: "runway".into(), ..remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("runway", None)) };
+        RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1"), now_ms()).unwrap();
+        let key: SessionKey = (id("thr_", 1), integration_server_id("runway", "con_1"), Some("s-1".into()));
+        open_remote(&hub, &key, &node, &plan);
+        hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![json!({ "name": "generate_video" }), json!({ "name": "estimate_cost" })]));
+        let Exchanged::Answer(refused) = hub.remote_exchange(&key, &plan, &call(1, "generate_video"), &node).await else { panic!("not answered") };
+        assert_eq!((&refused["result"]["isError"], refused["result"]["content"][0]["text"].as_str()), (&json!(true), Some("the hub is still starting: retry")), "{refused}");
+        assert_eq!(script.seen().len(), 0, "never reached the server");
+        script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": 2, "result": { "content": [] } }).to_string());
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(2, "estimate_cost"), &node).await, Exchanged::Answer(_)));
+        assert_eq!(script.seen().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// P1-1: a refused token renewed into a wider grant re-checks the call

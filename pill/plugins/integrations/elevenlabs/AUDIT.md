@@ -171,8 +171,14 @@ used as Runway is:
 3. The agent calls the ElevenLabs tool, and reports progress, credits and the downloaded file with
    `media_render_update`.
 
-This is guidance, not a fence: the hub does not hold back a generation called without a render, as it does not for
-Runway.
+This is enforced, not only advised. Before a `tools/call` leaves the hub, `mcp_proxy.rs` asks
+`media_render::mcp_direct_check`: a live call of `creative_generate_image`, `creative_generate_video`,
+`creative_generate_speech`, `creative_edit_image`, `creative_transcribe_audio`, `creative_generate_in_flow`,
+`creative_run_flow_nodes`, `creative_run_app` or `creative_design_voice` is refused, nothing sent, unless its own thread
+has an ElevenLabs render `queued` or `running`; one still `awaiting_approval` opens nothing. `estimate_only: true` (that
+boolean alone) stays open on all but `creative_design_voice`, which has no dry run. The server's own
+`needs_confirmation`, `false` where a plan's included credits cover the run, does not bypass it. Limits: a render under
+way opens its provider's tools, not one call of a set size; and a hub told to leave `media_renders` out holds nothing.
 
 **Output links.** Files come back as signed links on `elevenlabsusercontent.com` that expire about two hours later. The
 agent downloads them itself, outside the hub's own calls, so that host is not in `permissions.network`.

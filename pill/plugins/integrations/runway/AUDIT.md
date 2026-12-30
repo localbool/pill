@@ -143,7 +143,7 @@ The second `tips` entry and `setup_note` tell members this. The safety notes car
 - "On `task_failed`, relay the categorized `title` and `hint` rather than retrying blindly" (`skills/runway-media/SKILL.md`), since every retry is a new paid generation.
 - "Do not turn a simple generation into a multi-step workflow" (`commands/runway.md`): `create_workflow` and `save_workflow_version` write to the member's Runway account, and `run_workflow` can fan out paid generations.
 
-It is guidance, not a fence: Pill adds no limit of its own.
+Those notes are guidance; the render gate is a fence. Before a `tools/call` leaves the hub, `mcp_proxy.rs` asks `media_render::mcp_direct_check`: a tool that generates, edits or runs a workflow (`generate_*`, `edit_video`, `upscale_*`, `run_workflow`, `create_ad` and the others in `METERED_RUNWAY`) is refused, nothing sent, unless its own thread has a Runway render `queued` or `running` (`media_render_start`); one still `awaiting_approval` opens nothing. `estimate_cost`, reads, uploads and workflow edits stay open. Limits: a render under way opens Runway's tools, not one call of a set size; and a hub told to leave `media_renders` out holds nothing.
 
 ### Output links expire
 
