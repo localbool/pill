@@ -88,6 +88,10 @@ const DEPTH_MOST: usize = 64;
 /// repositories are looked for in it ([`Walk`]).
 const HELD_MOST: usize = 32;
 
+/// The most checkouts, one in another, that are gone up through to tell whose
+/// the innermost is ([`Above`]).
+const ABOVE_MOST: usize = 16;
+
 /// The most remotes that may each have the branch a `checkout` names: one of
 /// more is refused.
 const REMOTES_MOST: usize = 256;
@@ -203,14 +207,36 @@ pub fn find_repo(dir: &Path) -> Result<Option<Repo>, String> {
 /// (`within` is a path as it really is, canonical, as `dir` is made here: one
 /// by way of a link has nothing in it.)
 pub fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, String> {
+    found_in(dir, within, Above::until(None))
+}
+
+/// How far the repository a checkout is in may still be looked for, which may
+/// itself be a checkout in another ([`names_back`]).
+#[derive(Clone, Copy)]
+struct Above {
+    /// Through how many more checkouts.
+    left: usize,
+    /// Until when, if there is an end to it.
+    until: Option<Instant>,
+}
+
+impl Above {
+    fn until(until: Option<Instant>) -> Above {
+        Above { left: ABOVE_MOST, until }
+    }
+}
+
+/// [`find_repo_in`], as far as `above` says.
+fn found_in(dir: &Path, within: Option<&Path>, above: Above) -> Result<Option<Repo>, String> {
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     of_within(&dir, within)?;
     // (Each is opened before anything in it is read, and never through a link:
     // one put in its place since leads to no other repository.)
     let open = |at: &Path| Folder::open(at).map_err(|e| not_told(at, &e));
     for at in dir.ancestors() {
+        in_time(above.until, &dir)?;
         if at.join(".git").symlink_metadata().is_ok() {
-            if let Some(repo) = checkout_at(&open(at)?, within)? {
+            if let Some(repo) = checkout_at(&open(at)?, within, above)? {
                 return Ok(Some(repo));
             }
         }
@@ -231,7 +257,7 @@ pub fn find_repo_in(dir: &Path, within: Option<&Path>) -> Result<Option<Repo>, S
 /// The repository the folder `held` is a checkout of, by the `.git` in it.
 /// None where there is none, or it is no repository's and no file that says
 /// it is.
-fn checkout_at(held: &Folder, within: Option<&Path>) -> Result<Option<Repo>, String> {
+fn checkout_at(held: &Folder, within: Option<&Path>, above: Above) -> Result<Option<Repo>, String> {
     let at = held.path();
     let Some((kind, led)) = dot_git_in(held)? else { return Ok(None) };
     if matches!(kind, Kind::Socket | Kind::Other) {
@@ -247,7 +273,7 @@ fn checkout_at(held: &Folder, within: Option<&Path>) -> Result<Option<Repo>, Str
     }
     let repo = Repo { common_dir: common_of(&git_dir)?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
     if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
-        names_back(&repo, held, within)?;
+        names_back(&repo, held, within, above)?;
     }
     Ok(Some(repo))
 }
@@ -306,9 +332,12 @@ fn leads_to(at: &Path, led: &Path, why: &str) -> String {
 /// record there names `at` (and which is the one noted beside `at` as it was
 /// made, where the node noted it), or its superproject's own `modules`
 /// (whose config must name `at` too: [`hold`] reads it). That one is looked for
-/// as [`find_repo_in`] does, by a caller that keeps to `within`.
-fn names_back(repo: &Repo, held: &Folder, within: Option<&Path>) -> Result<(), String> {
+/// as [`find_repo_in`] does, by a caller that keeps to `within`, and no further
+/// than `above` says.
+fn names_back(repo: &Repo, held: &Folder, within: Option<&Path>, above: Above) -> Result<(), String> {
     let at = held.path();
+    #[cfg(test)]
+    tests::met(at, false);
     let led = if repo.git_dir.starts_with(at) { &repo.common_dir } else { &repo.git_dir };
     let refused = |why: &str| Err(leads_to(at, led, why));
     let dot_git = at.join(".git");
@@ -341,7 +370,10 @@ fn names_back(repo: &Repo, held: &Folder, within: Option<&Path>) -> Result<(), S
         return Ok(());
     }
     if repo.common_dir == repo.git_dir {
-        let outer = at.parent().map_or(Ok(None), |above| find_repo_in(above, within))?;
+        let Some(left) = above.left.checked_sub(1) else {
+            return Err(not_told(at, &format!("it is in more than {ABOVE_MOST} checkouts, one in another")));
+        };
+        let outer = at.parent().map_or(Ok(None), |dir| found_in(dir, within, Above { left, ..above }))?;
         if outer.is_some_and(|outer| [&outer.git_dir, &outer.common_dir].iter().any(|dir| repo.git_dir.starts_with(dir.join("modules")))) {
             return Ok(());
         }
@@ -552,7 +584,7 @@ pub const MADE_WITH: [(&str, Option<&str>); 2] = [("GIT_DEFAULT_REF_FORMAT", Som
 fn contained(repo: &Repo, common: &Folder, git_dir: &Folder) -> Result<(), String> {
     looked_through(repo, common, git_dir, None)?;
     // (git finds none of those other folders in ours: said here all the same.)
-    head_in_refs(common, git_dir)?;
+    head_in_refs(common, git_dir, None)?;
     borrows_none(common)
 }
 
@@ -670,7 +702,7 @@ struct Look<'a> {
 impl Look<'_> {
     /// Refuses to go on once a nested one has taken too long.
     fn in_time(&self) -> Result<(), String> {
-        if self.nested.is_some_and(|until| Instant::now() >= until) { Err(too_long(self.own[0].path())) } else { Ok(()) }
+        in_time(self.nested, self.own[0].path())
     }
 
     /// Every folder of it is looked through, whatever its name: git reads more
@@ -816,6 +848,11 @@ fn not_told(at: &Path, why: &dyn std::fmt::Display) -> String {
     format!("{}: {why}, so {REFUSED}", at.display())
 }
 
+/// Refuses to go on with what is at `at` after `until`, if there is an end.
+fn in_time(until: Option<Instant>, at: &Path) -> Result<(), String> {
+    if until.is_some_and(|until| Instant::now() >= until) { Err(too_long(at)) } else { Ok(()) }
+}
+
 fn too_long(at: &Path) -> String {
     not_told(at, &format!("it took more than {} s to look through", LISTED_WAIT.as_secs()))
 }
@@ -888,7 +925,8 @@ const SYMREFS_MOST: usize = 5;
 /// is not in its `refs`: git opens a name as a file of the git folder,
 /// whichever folder of it that is in, and not all are looked through
 /// ([`looked_through`], which is asked first: no link in `refs` leads out).
-fn head_in_refs(common: &Folder, git_dir: &Folder) -> Result<(), String> {
+/// (`until`: for a nested one, as there.)
+fn head_in_refs(common: &Folder, git_dir: &Folder, until: Option<Instant>) -> Result<(), String> {
     let in_refs = |name: &[u8]| name.strip_prefix(b"refs/").is_some_and(|rest| rest.split(|b| *b == b'/').all(|part| !part.is_empty() && part[0] != b'.' && part.iter().all(|b| *b > b' ' && !matches!(b, b'\\' | b':' | 0x7f))));
     let mut names = std::collections::BTreeSet::from([b"HEAD".to_vec()]);
     for _ in 0..=SYMREFS_MOST {
@@ -896,6 +934,7 @@ fn head_in_refs(common: &Folder, git_dir: &Folder) -> Result<(), String> {
         // (Some are read from the one folder, some from the other: each is
         // looked for in both.)
         for (name, base) in names.iter().flat_map(|name| [git_dir, common].map(|base| (name, base))) {
+            in_time(until, common.path())?;
             let at = base.path().join(path_of(name));
             let (folder, file) = match ref_in(base, name).map_err(|e| not_told(&at, &e))? {
                 None | Some((_, _, Kind::Folder)) => continue,
@@ -1909,9 +1948,7 @@ impl Confined {
     /// folder held open, and never told: only what is found there is. Refused
     /// once `walk` has taken too long.
     fn nested_at(&self, walk: &mut Walk<'_>, path: &[u8]) -> Result<(), String> {
-        if Instant::now() >= walk.until {
-            return Err(too_long(walk.top.path()));
-        }
+        in_time(Some(walk.until), walk.top.path())?;
         let path = path_of(path);
         // (An index may be written with any name in it: git checks none.)
         if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
@@ -1932,9 +1969,7 @@ impl Confined {
             #[cfg(test)]
             tests::met(at.path(), false);
             // (For each: a path may be of any number of folders.)
-            if Instant::now() >= until {
-                return Err(too_long(top.path()));
-            }
+            in_time(Some(until), top.path())?;
             let Some(part) = parts.next() else { break again(at)? };
             match at.kind(part) {
                 Ok(Kind::Folder) => {
@@ -1977,11 +2012,11 @@ impl Confined {
         let (held, at) = (&at, at.path());
         let repo = Repo { common_dir: common_of(&git_dir).map_err(|e| format!("{e}, so {REFUSED}"))?, git_dir: git_dir.path().to_path_buf(), work_tree: Some(at.to_path_buf()) };
         if !repo.git_dir.starts_with(at) || !repo.common_dir.starts_with(at) {
-            names_back(&repo, held, Some(top.path()))?;
+            names_back(&repo, held, Some(top.path()), Above::until(Some(until)))?;
         }
         let common = if repo.git_dir == repo.common_dir { again(&git_dir)? } else { open(&repo.common_dir)? };
         looked_through(&repo, &common, &git_dir, Some(until))?;
-        head_in_refs(&common, &git_dir)?;
+        head_in_refs(&common, &git_dir, Some(until))?;
         let config = repo.common_dir.join("config");
         let bytes = match common.read(OsStr::new("config"), CONFIG_MOST) {
             Ok(bytes) => bytes,

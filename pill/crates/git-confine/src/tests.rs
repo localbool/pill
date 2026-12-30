@@ -3904,7 +3904,7 @@ mod real_git {
                 assert_eq!(why == not_told(&git_dir, &gone), fit, "{why}");
                 assert_eq!(why.contains("leads out of"), !fit, "{why}");
             }
-            assert_eq!(head_in_refs(&held, &held).is_ok(), fit);
+            assert_eq!(head_in_refs(&held, &held, None).is_ok(), fit);
             for name in ["hidden-link", "refs/heads/hidden/link"] {
                 let _ = std::fs::remove_file(aside.join(".git").join(name));
             }
@@ -3925,14 +3925,14 @@ mod real_git {
         let (own, out) = (repo(&dir.0, "own"), repo(&dir.0, "out"));
         let git_dir = own.join(".git");
         let held = Folder::open(&git_dir).unwrap();
-        head_in_refs(&held, &held).unwrap();
+        head_in_refs(&held, &held, None).unwrap();
         std::fs::remove_dir_all(git_dir.join("refs/heads")).unwrap();
-        head_in_refs(&held, &held).unwrap();
+        head_in_refs(&held, &held, None).unwrap();
         symlink(out.join(".git/refs/heads"), git_dir.join("refs/heads")).unwrap();
-        assert!(head_in_refs(&held, &held).unwrap_err().contains("a link is on the way"));
+        assert!(head_in_refs(&held, &held, None).unwrap_err().contains("a link is on the way"));
         std::fs::remove_file(git_dir.join("HEAD")).unwrap();
         symlink(out.join(".git/HEAD"), git_dir.join("HEAD")).unwrap();
-        assert!(head_in_refs(&held, &held).unwrap_err().contains("no file of its repository"));
+        assert!(head_in_refs(&held, &held, None).unwrap_err().contains("no file of its repository"));
     }
 
     /// Where a folder leads out of the one a run is kept to, nothing there is
@@ -3983,11 +3983,11 @@ mod real_git {
         let git_dir = own.join("gd/.git");
         let found = Repo { git_dir: git_dir.clone(), common_dir: git_dir, work_tree: Some(sub.clone()) };
         let held = Folder::open(&sub).unwrap();
-        assert!(names_back(&found, &held, Some(&own)).unwrap_err().contains("not known to be a checkout of"));
+        assert!(names_back(&found, &held, Some(&own), Above::until(None)).unwrap_err().contains("not known to be a checkout of"));
         std::fs::rename(&a, tmp.join("aside")).unwrap();
         symlink(&out, &a).unwrap();
-        assert!(names_back(&found, &held, None).unwrap_err().contains("hidden"), "read, it is told");
-        for why in [names_back(&found, &held, Some(&own)), may_check_out(&a, &own), may_check_out(&sub, &own)] {
+        assert!(names_back(&found, &held, None, Above::until(None)).unwrap_err().contains("hidden"), "read, it is told");
+        for why in [names_back(&found, &held, Some(&own), Above::until(None)), may_check_out(&a, &own), may_check_out(&sub, &own)] {
             let why = why.unwrap_err();
             assert!(why.contains("is outside") && why.contains(REFUSED) && !why.contains("hidden"), "{why}");
         }
@@ -4001,7 +4001,7 @@ mod real_git {
         let (out, tree, own) = (repo(&dir.0, "out"), dir.0.join("tree"), dir.0.join("own"));
         good(&out, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
         let found = find_repo(&tree).unwrap().unwrap();
-        assert_eq!(names_back(&found, &Folder::open(&tree).unwrap(), None), Ok(()));
+        assert_eq!(names_back(&found, &Folder::open(&tree).unwrap(), None, Above::until(None)), Ok(()));
         std::fs::create_dir(&own).unwrap();
         std::fs::copy(tree.join(".git"), own.join(".git")).unwrap();
         let held = Folder::open(&own).unwrap();
@@ -4010,7 +4010,7 @@ mod real_git {
                 std::fs::rename(&own, dir.0.join("aside")).unwrap();
                 symlink(&tree, &own).unwrap();
             }
-            assert!(names_back(&found, &held, None).unwrap_err().contains("does not name it back"), "{swapped}");
+            assert!(names_back(&found, &held, None, Above::until(None)).unwrap_err().contains("does not name it back"), "{swapped}");
         }
     }
 
@@ -4386,6 +4386,9 @@ mod real_git {
         let held_empty = Folder::open(&empty).unwrap();
         assert_eq!(looked_through(&none, &held_empty, &held_empty, Some(soon())), Ok(()));
         assert_eq!(looked_through(&none, &held_empty, &held_empty, Some(Instant::now())), late(&empty));
+        let git_dir = Folder::open(&own.join("sub/.git")).unwrap();
+        assert_eq!(head_in_refs(&git_dir, &git_dir, Some(soon())), Ok(()));
+        assert_eq!(head_in_refs(&git_dir, &git_dir, Some(Instant::now())), late(git_dir.path()));
 
         // So it is for a run, by a repository that takes that long.
         let refs = own.join("sub/.git/refs");
@@ -4478,6 +4481,109 @@ mod real_git {
         });
         let why = confined.nested_at(&mut walk, b"a/b/sub/").unwrap_err();
         assert!(why.contains("/a/b/sub/.git/refs/out is a link"), "{why}");
+    }
+
+    /// `most` checkouts, one in another from `own` on, each a submodule of the
+    /// one it is in, or, where not `fit`, each of a git folder that is not its
+    /// own. (Made by hand: git takes long for so many.)
+    fn one_in_another(own: &Path, most: usize, fit: bool) -> Vec<PathBuf> {
+        let (mut at, mut git_dir) = (own.to_path_buf(), own.join(".git"));
+        let made = |_| {
+            at.push("d");
+            std::fs::create_dir(&at).unwrap();
+            if fit {
+                git_dir.extend(["modules", "d"]);
+                for name in ["objects", "refs"] {
+                    std::fs::create_dir_all(git_dir.join(name)).unwrap();
+                }
+                std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            }
+            std::fs::write(at.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+            at.clone()
+        };
+        (0..most).map(made).collect()
+    }
+
+    /// Whose a checkout is, in others one in another, is told by going up
+    /// through so many of them alone: by each way a repository is looked for,
+    /// and in little room however many there are.
+    #[test]
+    fn checkouts_one_in_another_are_gone_up_through_so_far_alone() {
+        let dir = Dir::new();
+        let (own, other) = (repo(&dir.0, "own"), repo(&dir.0, "other"));
+        let fit = one_in_another(&own, ABOVE_MOST + 1, true);
+        let many = one_in_another(&other, 400, false);
+        let in_little = |run: Box<dyn FnOnce() + Send>| std::thread::Builder::new().stack_size(256 << 10).spawn(run).unwrap().join().unwrap();
+        in_little(Box::new(move || {
+            let too_many = |at: &Path| format!("{}: it is in more than {ABOVE_MOST} checkouts, one in another, so {REFUSED}", at.display());
+            let (last, but_one) = fit.split_last().unwrap();
+            for at in but_one {
+                assert_eq!(find_repo(at).unwrap().unwrap().work_tree.as_ref(), Some(at));
+            }
+            // (Said of the one that is not gone up from.)
+            assert_eq!(find_repo(last).unwrap_err(), too_many(&fit[0]));
+            assert_eq!(find_repo_in(last, Some(&own)).unwrap_err(), too_many(&fit[0]));
+            assert_eq!(may_check_out(last, &own).unwrap_err(), too_many(&fit[0]));
+            assert_eq!(common_folder(last, None).unwrap_err(), too_many(&fit[0]));
+            assert_eq!(find_repo(&many[399]).unwrap_err(), too_many(&many[399 - ABOVE_MOST]));
+
+            // And as they are come upon from the top.
+            for (top, last, but_one) in [(&own, last, but_one.last()), (&other, &many[399], None)] {
+                let run = held(top, &["log"]).unwrap();
+                let confined = run.confined.as_ref().unwrap();
+                let look = |at: &Path| confined.nested_by(&mut walk(confined), at.strip_prefix(top).unwrap(), false);
+                assert!(look(last).unwrap_err().contains(&format!("in more than {ABOVE_MOST} checkouts")));
+                assert_eq!(but_one.map_or(Ok(()), |at| look(at)), Ok(()));
+            }
+        }));
+    }
+
+    /// Submodules in submodules, as git makes them, are none too many.
+    #[test]
+    fn submodules_three_deep_are_whole() {
+        let dir = Dir::new();
+        let mut from = repo(&dir.0, "c");
+        for name in ["b", "a", "own"] {
+            let outer = repo(&dir.0, name);
+            good(&outer, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from.to_str().unwrap()]);
+            good(&outer, &["commit", "-q", "-m", "sub"]);
+            from = outer;
+        }
+        let own = from;
+        good(&own, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--recursive"]);
+        assert!(own.join(".git/modules/a/modules/b/modules/c").is_dir() && own.join("a/b/c/.git").is_file());
+        let run = held(&own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        for at in ["", "a", "a/b", "a/b/c"] {
+            assert_eq!(held(&own.join(at), &["status"]).map(drop), Ok(()), "{at}");
+            assert_eq!(confined.nested_by(&mut walk(confined), Path::new(at), false), Ok(()), "{at}");
+        }
+    }
+
+    /// Nor are they gone up through any longer than there is.
+    #[test]
+    fn the_checkout_another_is_in_is_not_looked_for_without_end() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let all = one_in_another(&own, 2, true);
+        let found = find_repo(&all[1]).unwrap().unwrap();
+        let held_last = Folder::open(&all[1]).unwrap();
+        let late = |at: &Path| Err(format!("{}: it took more than {} s to look through, so {REFUSED}", at.display(), LISTED_WAIT.as_secs()));
+        assert_eq!(names_back(&found, &held_last, Some(&own), Above::until(Some(soon()))), Ok(()));
+        assert_eq!(names_back(&found, &held_last, Some(&own), Above::until(Some(Instant::now()))), late(&all[0]));
+        // By a path that takes all there is to come to it: said of what was
+        // looked for next.
+        let run = held(&own, &["log"]).unwrap();
+        let confined = run.confined.as_ref().unwrap();
+        let until = Instant::now() + LISTED_WAIT / 4;
+        let mut walk = Walk::new(confined.work_tree.as_ref().unwrap(), until);
+        let (first, last) = (all[0].clone(), all[1].clone());
+        let slow = move |at: &Path, _| {
+            if at == last {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            }
+        };
+        assert_eq!(as_met(slow, || confined.nested_by(&mut walk, Path::new("d/d"), false)), late(&first));
     }
 
     /// Of git's words, those on another place are not told, nor what is said
