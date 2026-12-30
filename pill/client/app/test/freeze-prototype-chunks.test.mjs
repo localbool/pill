@@ -150,9 +150,11 @@ test("a chunk that throws as it is evaluated reloads nothing; one that is gone r
     const reloaded = page.waitForEvent("load", { timeout: 15_000 });
     const got = await preloadFails(page, path);
     t.diagnostic(got.said);
-    assert.deepEqual({ taken: got.taken, noted: got.noted }, { taken: true, noted: true }, got.said);
+    // The import fails as it is; the page loads again once its own address has answered.
+    assert.equal(got.taken, false, got.said);
     await reloaded;
     assert.equal(await page.evaluate(() => window.__same), undefined, `${path}: the page loaded again`);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem("pill.chunk-reload") !== null), true, `${path}: noted, so it is not reloaded for again within the minute`);
     await page.close();
   }
 });

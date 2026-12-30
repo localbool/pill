@@ -114,9 +114,10 @@ const [waved, setWaved] = createSignal<string | null>(null, { ownedWrite: true }
 const [viewed, setViewed] = createSignal<string | null>(null, { ownedWrite: true });
 
 /**
- * A chunk this page asked for is gone (a newer build on a static host), and reloading by itself would have lost
- * something (`main.tsx`): the reload offered. Each failure a new offer, so one waved away does not hide the next; and
- * never in place of the hub's own update, which comes first.
+ * A chunk this page asked for did not come (a newer build on a static host, a hub that stopped), and reloading by itself
+ * would have lost something or landed nowhere (`main.tsx`): the reload offered. A failure after one waved away is a new
+ * offer; while one stands, more of them (a hub down fails every screen fetched ahead) change nothing. Never in place of
+ * the hub's own update, which comes first.
  */
 const [stale, setStale] = createSignal<string | null>(null, { ownedWrite: true });
 let staleCount = 0;
@@ -227,6 +228,7 @@ export function watchResume(): void {
 }
 
 export function offerChunkReload(): void {
+  if (stale() !== null && stale() !== dismissed()) return;
   setStale(`chunk-${++staleCount}`);
 }
 

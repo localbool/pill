@@ -137,7 +137,7 @@ import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
 import { offerChunkReload, setMinAway, showUpdate, watchResume } from "./shell/Update";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
-import { freshReload } from "./shell/freshReload";
+import { chunkReload } from "./shell/freshReload";
 import { isChunkLoadError } from "./shell/chunkLoadError";
 import { showUpdating } from "./shell/Updating";
 import { assumeRunning } from "./shell/whatsNewState";
@@ -160,7 +160,7 @@ import { HUB_KEY, cutOff, holdHub, keptConfig, noteKeptHub, openHub, sealHub, un
 import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
-import { getPlatform, shouldProbeOwnOrigin } from "./platform";
+import { getPlatform, screensComeWithApp, shouldProbeOwnOrigin } from "./platform";
 import { startForeground } from "./platform/foreground";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
@@ -207,30 +207,25 @@ watchResume();
 /**
  * A lazy chunk that will not load: on a static host (app.pill.link) a deploy replaces every hashed file, so a page
  * opened before it asks for chunks that are gone, and gets the app's index.html instead. The page loads again, once:
- * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop. Only
- * when a reload loses nothing and lands somewhere: words typed and not kept, a hold (`unsaved.ts`), commands not yet
- * answered, or no network to a hub elsewhere, and the import fails as it is and "Update ready" offers the reload instead. A chunk that came
- * and threw as it was evaluated is not this: a reload would bring the same one, so its error is left to whoever asked,
- * and said in the console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
+ * a second failure within a minute is left to fail, so a chunk that is really broken never reloads in a loop, and a tab
+ * whose storage cannot keep count of that never reloads by itself. Only when a reload loses nothing and lands somewhere:
+ * words typed and not kept, a hold (`unsaved.ts`), commands not yet answered, no network to a hub elsewhere, or nothing
+ * healthy at the page's own `/healthz` (its hub stopped, or restarting), and the import fails as it is, the page stays
+ * to connect again, and "Update ready" offers the reload instead. Screens that come with the app
+ * (`screensComeWithApp`) are never reloaded for one: the same ones would load. A chunk that came and threw as it was
+ * evaluated is not this: a reload would bring the same one, so its error is left to whoever asked, and said in the
+ * console, since some who ask (a screen loaded ahead, a highlighter) go on without it and say nothing.
  */
-const RELOADED = "pill.chunk-reload";
-window.addEventListener("vite:preloadError", (e) => {
-  if (!isChunkLoadError(e.payload)) {
-    console.error(e.payload);
-    return;
-  }
-  // The app's language, which says so itself and leaves the page as it is.
-  if (catalogFailed(e.payload)) return;
-  const last = Number(sessionStorage.getItem(RELOADED) ?? 0);
-  if (Date.now() - last < 60_000) return;
-  if (unsaved() || (status()?.waiting ?? 0) > 0 || cutOff()) {
-    offerChunkReload();
-    return;
-  }
-  sessionStorage.setItem(RELOADED, String(Date.now()));
-  e.preventDefault();
-  void freshReload();
+const chunkFailed = chunkReload({
+  notLoaded: isChunkLoadError,
+  catalog: catalogFailed,
+  bundled: () => screensComeWithApp(),
+  held: () => unsaved() || (status()?.waiting ?? 0) > 0 || cutOff(),
+  offer: offerChunkReload,
+  store: () => sessionStorage,
+  address: () => new URL("/healthz", location.origin).href,
 });
+window.addEventListener("vite:preloadError", (e) => void chunkFailed(e.payload));
 
 /**
  * The pairing link this page was opened at, whole (a pill.link relay link names its relay and hub in its address,
