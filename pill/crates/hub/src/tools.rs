@@ -16657,7 +16657,7 @@ pub(crate) mod tests {
             ("item_close", json!({ "id": "7", "proof": { "kind": "manual", "note": "done" } }), "`id`"),
             ("item_close", json!({ "id": item, "item_id": item }), "`id`, `item_id`"),
             ("item_close", json!({ "item": item, "id": item }), "`id`"),
-            ("board_reply", json!({ "post": 7, "re": 7, "text": "Hi" }), "`post`, `re`"),
+            ("board_reply", json!({ "post": 7, "re": 7 }), "`post`, `re`"),
             ("record_rows", json!({ "table": "nope" }), "`table`"),
         ] {
             assert_eq!(told(name, sent.clone()).1, unknown, "{name} {sent}");
