@@ -91,6 +91,57 @@ test("a fenced block is dropped, its neighbours kept apart; three ticks inside a
     assert.equal(plain(md), says, JSON.stringify(md));
 });
 
+test("a fence on a list item's own line is dropped, and closes at its item's indent", () => {
+  assert.equal(plain("Please run:\n1. ```sh\n   pill restart\n   ```\n2. Reply when done."), "Please run: Reply when done.");
+  for (const item of ["- ", "* ", "+ ", "1. ", "1) ", "10. ", "123456789. ", "-\t", "  - ", "    - ", "\t- ", "- - ", "1. - ", "> 1. ", "> > - "])
+    for (const mark of ["```", "~~~", "````"]) {
+      const quotes = /^(?:> )*/.exec(item)[0];
+      const pad = quotes + item.slice(quotes.length).replace(/[^\t]/g, " ");
+      const md = `Before\n${item}${mark}sh\n${pad}no()\n${pad}${mark}\n${quotes}- After`;
+      assert.equal(plain(md), "Before After", JSON.stringify(md));
+    }
+  for (const [md, says] of [
+    ["- ```sh\r\n  no()\r\n  ```\r\n- After", "After"],
+    ["- ```sh\nno()\n```\nAfter", "After"],
+    ["- ```sh\n  - ```\n  no()\n  ```\n- After", "After"],
+    ["- ```a_b```\n- After", "a_b After"],
+    ["1. ```a_b``` first\n2. After", "a_b first After"],
+    ["-```sh\nAfter", "-```sh After"],
+    ["1234567890. ```sh\nAfter", "1234567890. ```sh After"],
+    ["> - ```sh\n>   no()\nAfter", "After"],
+  ])
+    assert.equal(plain(md), says, JSON.stringify(md));
+  assert.equal(gistOf(ask({ kind: "approve", does: "1. ```sh\n   pill update\n   ```\n2. Then restarts every node." })), "Then restarts every node.");
+});
+
+test("a fence four columns in or more is dropped too, closed at most three further in; indented words stay", () => {
+  for (const [md, says] of [
+    ["- Run:\n    ```sh\n    cmd --x\n    ```\n- Then approve", "Run: Then approve"],
+    ["- Run:\n\t```sh\n\tcmd --x\n\t```\n- Then approve", "Run: Then approve"],
+    ["- Run:\n  \t```sh\n    cmd --x\n\t```\n- Then approve", "Run: Then approve"],
+    ["- Run:\n    ~~~sh\n    cmd --x\n    ~~~\n- Then approve", "Run: Then approve"],
+    ["- a\n  - Run:\n      ```sh\n      cmd --x\n      ```\n- Then approve", "a Run: Then approve"],
+    ["- a\n    - Run:\n        ```sh\n        cmd --x\n        ```\n- Then approve", "a Run: Then approve"],
+    ["> - Run:\n>     ```sh\n>     cmd --x\n>     ```\n> - Then approve", "Run: Then approve"],
+    ["- Run:\n    ```a_b```\n- Then approve", "Run: a_b Then approve"],
+    // Its closer: from the margin to three columns past its own, never further.
+    ["    ```\n        ```\n    no()\n       ```\nAfter", "After"],
+    ["    ```\n        ```\n    no()", ""],
+    ["\t```\n\t\t```\n\tno()\n```\nAfter", "After"],
+    ["- ```\n      ```\n  no()\n     ```\nAfter", "After"],
+    ["- ```\n      ```\n  no()", ""],
+    ["- Run:\n    this first\n\n    then that", "Run: this first then that"],
+  ])
+    assert.equal(plain(md), says, JSON.stringify(md));
+});
+
+test("crafted lengths are read in one pass", () => {
+  const n = 200_000;
+  const started = performance.now();
+  for (const md of ["- ".repeat(n / 2), "1. ".repeat(n / 3) + "```", " ".repeat(n) + "x", "\t".repeat(n) + "```", "`".repeat(n), "- ```\n".repeat(n / 6), "9".repeat(n)]) plain(md);
+  assert.ok(performance.now() - started < 5000, "never quadratic");
+});
+
 test("words are read once: marks that code or a backslash kept are the asker's own", () => {
   const context = "Set `*raw*` first. Next sentence.";
   assert.equal(gistOf(ask({ kind: "text", question: "Ready?" }, { brief: { context } })), "Set *raw* first.");

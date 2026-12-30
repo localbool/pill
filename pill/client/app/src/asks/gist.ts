@@ -20,18 +20,46 @@ const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** The longest a gist runs before its row cuts it: about two lines on a phone. */
 const MOST = 180;
 
-/** A line that may open or close a fence: three marks or more, at most three spaces in. */
-const FENCE = /^ {0,3}(`{3,}|~{3,})([^]*)$/;
 const QUOTE = /^ {0,3}> ?/;
+/** A list item's own mark, at `lastIndex`: a bullet or a number, then a space or a tab. */
+const ITEM = /(?:[-*+]|\d{1,9}[.)])(?=[ \t])/y;
+/** A fence's mark, at `lastIndex`: three or more. */
+const MARK = /`{3,}|~{3,}/y;
+
+/** A fence's mark on a line: the column it stands at, whether a list item's mark is before it, and what follows it. */
+type Fence = { mark: string; col: number; listed: boolean; after: string };
+
+/**
+ * The fence mark a line (its quote marks off) starts with, if any, however far in: a tab goes on to the next fourth
+ * column. With `items`, list items' own marks may stand before it (`1. - ```sh`). One pass, left to right.
+ */
+function fenceOn(line: string, items: boolean): Fence | null {
+  let at = 0;
+  let col = 0;
+  let listed = false;
+  for (;;) {
+    for (; line[at] === " " || line[at] === "\t"; at++) col += line[at] === "\t" ? 4 - (col % 4) : 1;
+    ITEM.lastIndex = at;
+    const item = items ? ITEM.exec(line)?.[0] : undefined;
+    if (!item) break;
+    at += item.length;
+    col += item.length;
+    listed = true;
+  }
+  MARK.lastIndex = at;
+  const mark = MARK.exec(line)?.[0];
+  return mark ? { mark, col, listed, after: line.slice(at + mark.length) } : null;
+}
 
 /**
  * Markdown without its fenced code, a blank line in each block's place, so the words on its two sides stay apart. As
  * CommonMark reads them: a backtick fence's info string holds no backtick (```` ```a_b``` ```` is code in a line), only
- * its own mark, as long or longer, closes it, and one left open ends with its quote, or with the text.
+ * its own mark, as long or longer, closes it, and one left open ends with its quote, or with the text. One in a list, on
+ * its item's own line or four columns in or more, is closed by a mark at most three columns further in than its own.
  */
 function unfenced(md: string): string {
   const out: string[] = [];
-  let open: { mark: string; depth: number } | null = null;
+  let open: { mark: string; depth: number; most: number } | null = null;
   for (const line of md.split("\n")) {
     let rest = line;
     let depth = 0;
@@ -41,11 +69,12 @@ function unfenced(md: string): string {
       depth++;
     }
     if (open && depth < open.depth) open = null;
-    const [, mark = "", after = ""] = FENCE.exec(rest) ?? [];
+    // Inside a fence a list's marks are its code too.
+    const fence = fenceOn(rest, !open);
     if (open) {
-      if (mark[0] === open.mark[0] && mark.length >= open.mark.length && !after.trim()) open = null;
-    } else if (mark && !(mark[0] === "`" && after.includes("`"))) {
-      open = { mark, depth };
+      if (fence && fence.col <= open.most && fence.mark[0] === open.mark[0] && fence.mark.length >= open.mark.length && !fence.after.trim()) open = null;
+    } else if (fence && !(fence.mark[0] === "`" && fence.after.includes("`"))) {
+      open = { mark: fence.mark, depth, most: fence.listed || fence.col > 3 ? fence.col + 3 : 3 };
       out.push("");
     } else out.push(line);
   }
