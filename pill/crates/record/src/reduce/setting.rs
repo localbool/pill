@@ -7881,13 +7881,15 @@ fn asked_again_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Comman
 fn setting_refused(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: &Command, named: Option<&str>, why: &str) -> R<()> {
     let what = named.map_or_else(|| "This".to_owned(), |what| format!("\u{201c}{what}\u{201d}"));
     let note = format!("{what} can no longer be done as it was asked, so it was not done. The thread will ask again if it still applies.");
+    // Worded as `hub::reads_told` knows it.
+    let ([job_head, job_tail], [change_head, change_tail]) = (crate::hub::JOB_NOT_STARTED, crate::hub::CHANGE_NOT_MADE);
     let told = match command {
         Command::JobStart(job) => format!(
-            "The job you asked for (`{}`) did not start: it could no longer be run as you asked it ({why}). Do not wait on its output; call `job_start` again once you have fixed what stopped it.",
+            "{job_head}{}{job_tail}it could no longer be run as you asked it ({why}). Do not wait on its output; call `job_start` again once you have fixed what stopped it.",
             super::ask::command_line(&job.command)
         ),
         _ => format!(
-            "Your change (`{}`) was not made: it could no longer be done as you asked it ({why}). Do not count on it; ask again once you have fixed what stopped it.",
+            "{change_head}{}{change_tail}it could no longer be done as you asked it ({why}). Do not count on it; ask again once you have fixed what stopped it.",
             command.name()
         ),
     };

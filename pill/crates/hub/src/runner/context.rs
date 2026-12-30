@@ -226,22 +226,26 @@ pub(super) const NAMING_WITHIN: Duration = Duration::from_secs(crate::asker::NAM
 /// from its first message, where it has none yet, and the quick title the
 /// small model may better. A thread named from its words (`NamedBy::Auto`,
 /// which `thread.send` names before its turn starts) is named by the model;
-/// a title a member or the Hive gave is kept as it is. What the hub tells it
-/// ([`pill_record::hub_tells`]) names nothing: other threads read a thread's
-/// name, and it may quote an ask they may not be shown. One with no name yet
-/// is named by `thread.send` from the first message sent to it.
+/// a title a member or the Hive gave is kept as it is, as is a worker's, its
+/// item's. Only from words other threads may read ([`pill_record::words_to_name`]):
+/// what the hub tells it, or put back, names nothing. One with no name yet is
+/// named by `thread.send` from the first message sent to it.
 pub(super) fn first_naming(title: &str, named_by: pill_proto::NamedBy, message: &QueuedMessage) -> (Option<String>, Option<String>) {
-    if pill_record::hub_tells(message) {
-        return (None, None);
-    }
+    let Some(words) = pill_record::words_to_name(message) else { return (None, None) };
     if title.trim().is_empty() {
-        let title = title_from(&message.text);
+        let title = title_from(&words);
         return (Some(title.clone()), Some(title));
     }
     match named_by {
         pill_proto::NamedBy::Auto => (None, Some(title.to_owned())),
         pill_proto::NamedBy::Member | pill_proto::NamedBy::Hive => (None, None),
     }
+}
+
+/// The title a thread's node is told as it makes it: the one its first turn
+/// gives it now ([`first_naming`]), else its own, else untitled.
+pub(super) fn title_told(renamed: Option<&str>, title: &str) -> String {
+    renamed.or(Some(title).filter(|title| !title.trim().is_empty())).map_or_else(|| title_from(""), str::to_owned)
 }
 
 /// What a new thread's first turn holds back about its name until the turn

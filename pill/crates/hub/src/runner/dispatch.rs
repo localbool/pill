@@ -4163,8 +4163,7 @@ impl Runner {
         };
         if makes_it {
             let (rename, by_model) = if carryover || is_fork { (None, None) } else { first_naming(&row.title, row.named_by, &message) };
-            // One still with no name is told as untitled.
-            let title = rename.clone().unwrap_or_else(|| if row.title.trim().is_empty() { title_from("") } else { row.title.clone() });
+            let title = title_told(rename.as_deref(), &row.title);
             // Its node is told that name now. The record is, and a better one
             // is asked of the small model Naming runs on (for a thread named
             // from its words), only once the turn is on its way
@@ -5252,7 +5251,9 @@ impl Runner {
             held.title = title;
             return;
         }
-        self.naming.insert(thread.clone(), HeldNaming { message: message.id.clone(), title, ask: Some((message.text.clone(), quick)), settled: false });
+        // Never what other threads may not read of it in its name.
+        let ask = pill_record::words_to_name(message).map(|words| (words.into_owned(), quick));
+        self.naming.insert(thread.clone(), HeldNaming { message: message.id.clone(), title, ask, settled: false });
     }
 
     /// `thread`'s turn is handed, or is not to be for now: the title held

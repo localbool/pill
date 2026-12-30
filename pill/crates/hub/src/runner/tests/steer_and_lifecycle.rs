@@ -2123,19 +2123,46 @@ fn a_thread_named_from_its_first_words_is_named_by_the_model_and_a_given_title_i
 
 /// What the hub tells a thread (an answer to its ask, say) never names it,
 /// by its first words or by the model: other threads read its name, and the
-/// ask may be kept from them. The hub's own opening still does.
+/// ask may be kept from them. Nor does it once put back with a member's late
+/// words, in a message of theirs. The hub's own opening still does.
 #[test]
 fn a_thread_is_never_named_from_what_the_hub_tells_it() {
     use pill_proto::NamedBy;
     let answer = "What happened:\n- The member answered your ask \u{201c}Ship the pangolin?\u{201d}:\n  - Yes";
-    for id in ["told:01JD", "failed-01JD", "folded-01JD", "01JD"] {
-        let told = QueuedMessage { text: answer.into(), ..queued(id, Actor::Hub, None) };
+    let member = Actor::Member { member: IdGen::new().id(1) };
+    let told = |id: &str, by: &Actor, text: &str| QueuedMessage { text: text.into(), ..queued(id, by.clone(), None) };
+    let mixed = format!("And look at the flyers\n\n{answer}");
+    let mut each: Vec<QueuedMessage> = ["told:01JD", "failed-01JD", "folded-01JD", "01JD"].map(|id| told(id, &Actor::Hub, answer)).into();
+    each.extend(["failed-01JD", "folded-01JD"].iter().flat_map(|id| [told(id, &member, answer), told(id, &member, &mixed)]));
+    for message in &each {
         for title in ["", "can you please fix the login"] {
-            assert_eq!(first_naming(title, NamedBy::Auto, &told), (None, None), "{id}, `{title}`");
+            assert_eq!(first_naming(title, NamedBy::Auto, message), (None, None), "{} by {:?}, `{title}`", message.id, message.by);
         }
+        assert_eq!(pill_record::words_to_name(message), None, "{} by {:?}: nor is the model shown it", message.id, message.by);
     }
+    // How such a stretch comes to be the member's.
+    assert_eq!(plain_by(&Actor::Hub, &member), member);
+    // Its node is told a name all the same.
+    assert_eq!(title_told(None, " "), "Untitled");
+    assert_eq!(title_told(None, "Press kit"), "Press kit");
+    assert_eq!(title_told(Some("Look at the flyers"), ""), "Look at the flyers");
+
     let opening = QueuedMessage { text: "Review the launch wiki".into(), ..queued("01JD", Actor::Hub, None) };
     assert_eq!(first_naming("", NamedBy::Auto, &opening).0.as_deref(), Some("Review the launch wiki"));
+}
+
+/// A worker the hub starts on an item keeps its item's title: its opening
+/// quotes the asks that approved the work, so the model is never shown it,
+/// not even where an older build left the worker to be named from it.
+#[test]
+fn a_worker_the_hub_started_is_never_named_from_its_opening() {
+    use pill_proto::NamedBy;
+    let opening = "The hub started you as `dev` on this task and claimed it for you: Ship it (`itm_1`).\nApproved (its gated action may go ahead, within any note):\n- Ship the pangolin? (`ask_1`), for `deploy`; with: the quokka";
+    let message = QueuedMessage { text: opening.into(), ..queued("dispatch:01JD", Actor::Hub, None) };
+    for by in [NamedBy::Auto, NamedBy::Hive] {
+        assert_eq!(first_naming("Ship it", by, &message), (None, None), "{by:?}");
+    }
+    assert_eq!(pill_record::words_to_name(&message), None);
 }
 
 /// A stretch of late steers no line brought keeps its one sender, so a

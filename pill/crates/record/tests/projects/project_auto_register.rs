@@ -898,15 +898,13 @@ fn a_first_turn_on_an_answered_ask_registers_the_next_message_that_is_not_told()
 /// next time.
 #[test]
 fn a_registration_an_older_build_quoted_an_ask_in_is_put_right_on_open() {
-    let dir = std::env::temp_dir().join(format!("pill-unquote-told-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("record.db");
-    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let disk = Disk::new("told");
+    let mut w = disk.world();
     let launch = runnable_project(&mut w, "Spring launch");
 
     // Quoted in its description alone, and in its title too, kept by a
-    // later revision of the thread's own; one registered from an opening.
+    // later revision of the thread's own, the thread with no name to give
+    // way to; one registered from an opening.
     let desk = w.thread(Some(&launch), "Parcel desk");
     let nameless = w.thread(Some(&launch), "Second desk");
     let opened = w.thread(Some(&launch), "Third desk");
@@ -923,8 +921,228 @@ fn a_registration_an_older_build_quoted_an_ask_in_is_put_right_on_open() {
 
     // As that build wrote them.
     let told = format!("What happened: - The member answered your ask \u{201c}Embargoed parcel\u{201d}: - {QUESTION}: \"{ANSWERED}\"");
-    let raw = rusqlite::Connection::open(&path).unwrap();
-    let write = |thread: &ThreadId, field: &str, was: &str, text: &str| {
+    let write = |thread: &ThreadId, field: &str, was: &str, text: &str| disk.registered_as(thread, field, was, text);
+    write(&desk, "short_desc", "Parcel desk", &told);
+    write(&nameless, "short_desc", "Second desk", &told);
+    write(&nameless, "title", "Second desk", &told);
+    write(&opened, "short_desc", "Third desk", "The hub started you as `dev` on this task: Go. Approved (its gated action may go ahead, within any note): - Embargoed pangolin");
+    disk.raw().execute("UPDATE r_thread SET body = json_set(body, '$.title', '') WHERE id = ?1", [nameless.as_str()]).unwrap();
+    assert_eq!(found(&w, &w.member(), "pangolin").len(), 3, "the premise: searched");
+    assert!(reg(&w, &nameless).unwrap().current_title.contains("Embargoed"), "the premise: kept by its own revision");
+    let kept = [reg(&w, &jam), reg(&w, &own)];
+    let times = |w: &World| [&desk, &nameless, &opened].map(|t| reg(w, t).map(|r| (r.registered_at, r.updated_at, r.verified_at, r.revision_count)));
+    let (was, rev) = (times(&w), w.store.revision());
+
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        for thread in [&desk, &nameless, &opened] {
+            assert_unquoted(&w, thread);
+        }
+        let said = |thread: &ThreadId| history(&w, thread).into_iter().map(|r| (r.title, r.short_desc)).collect::<Vec<_>>();
+        let pair = |title: &str, desc: &str| (title.to_owned(), desc.to_owned());
+        assert_eq!(said(&desk), [pair("Parcel desk", "Parcel desk")], "{open}");
+        assert_eq!(said(&nameless), [pair("Untitled", "Untitled"), pair("Untitled", "Packing the narwhal boxes")], "{open}");
+        assert_eq!(said(&opened), [pair("Third desk", "The hub started you as `dev` on this task: Go.")], "{open}");
+        let now = reg(&w, &nameless).unwrap();
+        assert_eq!((now.current_title.as_str(), now.current_desc.as_str()), ("Untitled", "Packing the narwhal boxes"), "{open}");
+        assert_eq!(found(&w, &w.member(), "narwhal"), vec![nameless.clone()], "{open}");
+        assert_eq!(found(&w, &w.member(), "parcel desk"), vec![desk.clone()], "{open}: searched by what it says now");
+        assert_eq!([reg(&w, &jam), reg(&w, &own)], kept, "{open}: not the hub's to touch");
+        assert_eq!(found(&w, &w.member(), "pelican"), vec![own.clone()], "{open}");
+        assert_eq!((times(&w), w.store.revision()), (was, rev), "{open}: its times stay");
+    }
+}
+
+/// A member's first message that begins "What happened:" is theirs, not the
+/// hub's list: what it registered stays, however often the record opens.
+#[test]
+fn a_members_own_what_happened_stays_as_the_record_opens() {
+    let disk = Disk::new("own-words");
+    let mut w = disk.world();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let words = "What happened: the press jammed";
+    let titled = w.thread(Some(&launch), "Press");
+    let auto: ThreadId = made(&w.ok(w.member(), Command::ThreadCreate(new_thread(Some(&launch), ""))));
+    // One the hub did write, beside them.
+    let desk = w.thread(Some(&launch), "Parcel desk");
+    for thread in [&titled, &auto] {
+        w.ok(w.member(), send(thread, words));
+    }
+    assert_eq!(w.hub(wants(&desk)).unwrap().output, Output::Started);
+    disk.registered_as(&desk, "short_desc", "Parcel desk", &told_line());
+    let kept = |w: &World| [&titled, &auto].map(|t| (row(w, t).title, reg(w, t).unwrap(), history(w, t), events_about(w, t)));
+    let was = kept(&w);
+    assert_eq!((was[0].1.current_desc.as_str(), was[1].1.current_title.as_str()), (words, words), "the premise");
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        assert_eq!(kept(&w), was, "{open}");
+        assert_eq!(found(&w, &w.member(), "jammed").len(), 2, "{open}");
+        assert_eq!(reg(&w, &desk).unwrap().current_desc, "Parcel desk", "{open}");
+        assert_unquoted(&w, &desk);
+    }
+}
+
+/// Registered from the hub's word with no name of its own, then named: the
+/// name went over the title in the registration, while the event of its first
+/// revision still quoted the ask. That goes too.
+#[test]
+fn the_event_of_a_registration_renamed_since_is_put_right_on_open() {
+    let disk = Disk::new("renamed-since");
+    let mut w = disk.world();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let desk = w.thread(Some(&launch), "Parcel desk");
+    assert_eq!(w.hub(wants(&desk)).unwrap().output, Output::Started);
+    for field in ["title", "short_desc"] {
+        disk.registered_as(&desk, field, "Parcel desk", &told_line());
+    }
+    w.ok(w.member(), rename(&desk, "Flyer run"));
+    assert_eq!(history(&w, &desk)[0].title, "Flyer run", "the premise: renamed in place");
+    assert!(events_about(&w, &desk).iter().any(|e| e["title"].as_str().is_some_and(|t| t.contains("Embargoed"))), "the premise: its event was not");
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        assert_unquoted(&w, &desk);
+        let now = reg(&w, &desk).unwrap();
+        assert_eq!((now.current_title.as_str(), now.current_desc.as_str(), row(&w, &desk).title.as_str()), ("Flyer run", "Flyer run", "Flyer run"), "{open}");
+    }
+}
+
+/// An older build named a thread from what the hub told it, then by the
+/// small model from the same words: both names go, from the thread, its
+/// registration and the events, for a thread outside any project too. A
+/// name the member gave since stays, as does one the model made of anyone's
+/// own words.
+#[test]
+fn a_name_an_older_build_made_of_the_hubs_word_is_put_right_on_open() {
+    let disk = Disk::new("names");
+    let mut w = disk.world();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let (told, made_of_it) = ("What happened: - Embargoed parcel answered", "Choose the quokka courier");
+    // As the hub's runner names a thread on its first turn.
+    let named = |w: &mut World, thread: &ThreadId, by: &str, title: &str| {
+        w.store.apply(&Envelope::new(format!("{by}:{thread}"), Actor::Hub, rename(thread, title)), w.now).unwrap();
+    };
+    let untitled = |w: &mut World, project: Option<&ProjectId>| -> ThreadId { made(&w.ok(w.member(), Command::ThreadCreate(new_thread(project, "")))) };
+    // Quoted by its registration, its name and the model's.
+    let desk = w.thread(Some(&launch), "Parcel desk");
+    assert_eq!(w.hub(wants(&desk)).unwrap().output, Output::Started);
+    for field in ["title", "short_desc"] {
+        disk.registered_as(&desk, field, "Parcel desk", &told_line());
+    }
+    disk.raw().execute("UPDATE r_thread SET body = json_set(body, '$.title', '', '$.named_by', 'auto') WHERE id = ?1", [desk.as_str()]).unwrap();
+    // Its name alone, still the first; the model's; and the member's since.
+    let (first, home, his) = (untitled(&mut w, Some(&launch)), untitled(&mut w, None), untitled(&mut w, None));
+    for thread in [&desk, &first, &home, &his] {
+        named(&mut w, thread, "title", told);
+    }
+    for thread in [&desk, &home, &his] {
+        named(&mut w, thread, "title-model", made_of_it);
+    }
+    w.ok(w.member(), rename(&his, "Mine"));
+    // Nothing of the hub's word in it.
+    let press = untitled(&mut w, Some(&launch));
+    w.ok(w.member(), send(&press, "can you fix the walrus press"));
+    named(&mut w, &press, "title-model", "Fix the walrus press");
+    assert!(reg(&w, &desk).unwrap().current_title.contains("quokka"), "the premise: the registration took the model's name");
+    let rev = w.store.revision();
+
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        for thread in [&desk, &first, &home, &his] {
+            assert_unquoted(&w, thread);
+            let said = format!("{} {:?}", row(&w, thread).title, events_about(&w, thread));
+            assert!(SECRETS.iter().all(|word| !said.contains(word)) && !said.contains("What happened"), "{open}: {said}");
+        }
+        assert_eq!([&desk, &first, &home, &his, &press].map(|t| row(&w, t).title), ["Untitled", "Untitled", "Untitled", "Mine", "Fix the walrus press"], "{open}");
+        let now = reg(&w, &desk).unwrap();
+        assert_eq!((now.current_title.as_str(), now.current_desc.as_str()), ("Untitled", "Untitled"), "{open}: never the model's name in its place");
+        assert_eq!(reg(&w, &press).unwrap().current_title, "Fix the walrus press", "{open}");
+        assert_eq!(w.store.revision(), rev, "{open}");
+    }
+}
+
+/// A job or a setting refused as its yes was weighed again is told with no
+/// "What happened:" over it: known by its own words. And an opening cut so
+/// that the asks are all that is left gives way whole, never to nothing.
+#[test]
+fn a_refused_job_and_an_opening_of_asks_alone_give_way_to_the_title_on_open() {
+    let disk = Disk::new("refused");
+    let mut w = disk.world();
+    let launch = runnable_project(&mut w, "Spring launch");
+    let job = "The job you asked for (`send Embargoed pangolin`) did not start: it could no longer be run as you asked it (quokka gone). Do not wait on its output; call `job_start` again once you\u{2026}";
+    let change = "Your change (`role.update`) was not made: it could no longer be done as you asked it (the quokka is gone). Do not count on it; ask again once you have fixed what stopped it.";
+    let asks = "Approved (its gated action may go ahead, within any note): - Embargoed pangolin (`ask_1`), for `deploy`; with: the quokka";
+    let each: Vec<(ThreadId, String)> = [("Job desk", job), ("Role desk", change), ("Ask desk", asks)]
+        .into_iter()
+        .map(|(title, quoted)| {
+            let thread = w.thread(Some(&launch), title);
+            assert_eq!(w.hub(wants(&thread)).unwrap().output, Output::Started);
+            disk.registered_as(&thread, "short_desc", title, quoted);
+            (thread, title.to_owned())
+        })
+        .collect();
+    // The member's, of a job of theirs.
+    let own = w.thread(Some(&launch), "Own");
+    w.ok(w.member(), send(&own, "The job you asked for (`make`) worked on the walrus"));
+    for open in ["first", "again"] {
+        disk.reopen(&mut w);
+        for (thread, title) in &each {
+            assert_unquoted(&w, thread);
+            let now = reg(&w, thread).unwrap();
+            assert_eq!((&now.current_title, &now.current_desc), (title, title), "{open}");
+        }
+        assert_eq!(reg(&w, &own).unwrap().current_desc, "The job you asked for (`make`) worked on the walrus", "{open}");
+    }
+}
+
+/// What a told answer reads as in a registration, as an older build kept it.
+fn told_line() -> String {
+    format!("What happened: - The member answered your ask \u{201c}Embargoed parcel\u{201d}: - {QUESTION}: \"{ANSWERED}\"")
+}
+
+/// The details of the events that told of `thread`'s name and registration.
+fn events_about(w: &World, thread: &ThreadId) -> Vec<serde_json::Value> {
+    let told = [EventKind::ThreadRegistered, EventKind::ThreadRenamed];
+    w.store.events_since(Revision::ZERO).unwrap().into_iter().filter(|e| told.contains(&e.kind) && e.row.id == thread.as_str()).map(|e| e.detail).collect()
+}
+
+/// A record on disk, for a test to write what an older build left in it and
+/// open it again. Its folder goes as this is dropped.
+struct Disk(std::path::PathBuf);
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Disk {
+    fn new(tag: &str) -> Disk {
+        let dir = std::env::temp_dir().join(format!("pill-unquote-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Disk(dir)
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        self.0.join("record.db")
+    }
+
+    fn world(&self) -> World {
+        World::with(pill_record::SqliteStore::open(self.path()).unwrap())
+    }
+
+    fn raw(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.path()).unwrap()
+    }
+
+    fn reopen(&self, w: &mut World) {
+        w.store = pill_record::SqliteStore::open(self.path()).unwrap();
+    }
+
+    /// Writes `text` over `was` wherever `thread`'s registration keeps
+    /// `field`: its history, the search, the event, what it says now.
+    fn registered_as(&self, thread: &ThreadId, field: &str, was: &str, text: &str) {
+        let raw = self.raw();
         let current = if field == "title" { "current_title" } else { "current_desc" };
         for sql in [
             format!("UPDATE thread_registry_fts SET {field} = ?3 WHERE thread_id = ?1 AND {field} = ?2"),
@@ -934,35 +1152,5 @@ fn a_registration_an_older_build_quoted_an_ask_in_is_put_right_on_open() {
             assert!(raw.execute(&sql, [thread.as_str(), was, text]).unwrap() > 0, "{sql}");
         }
         raw.execute(&format!("UPDATE thread_registry SET {current} = ?3 WHERE thread_id = ?1 AND {current} = ?2"), [thread.as_str(), was, text]).unwrap();
-    };
-    write(&desk, "short_desc", "Parcel desk", &told);
-    write(&nameless, "short_desc", "Second desk", &told);
-    write(&nameless, "title", "Second desk", &told);
-    write(&opened, "short_desc", "Third desk", "The hub started you as `dev` on this task: Go. Approved (its gated action may go ahead, within any note): - Embargoed pangolin");
-    drop(raw);
-    assert_eq!(found(&w, &w.member(), "pangolin").len(), 3, "the premise: searched");
-    assert!(reg(&w, &nameless).unwrap().current_title.contains("Embargoed"), "the premise: kept by its own revision");
-    let kept = [reg(&w, &jam), reg(&w, &own)];
-    let times = |w: &World| [&desk, &nameless, &opened].map(|t| reg(w, t).map(|r| (r.registered_at, r.updated_at, r.verified_at, r.revision_count)));
-    let (was, rev) = (times(&w), w.store.revision());
-
-    for open in ["first", "again"] {
-        w.store = pill_record::SqliteStore::open(&path).unwrap();
-        for thread in [&desk, &nameless, &opened] {
-            assert_unquoted(&w, thread);
-        }
-        let said = |thread: &ThreadId| history(&w, thread).into_iter().map(|r| (r.title, r.short_desc)).collect::<Vec<_>>();
-        let pair = |title: &str, desc: &str| (title.to_owned(), desc.to_owned());
-        assert_eq!(said(&desk), [pair("Parcel desk", "Parcel desk")], "{open}");
-        assert_eq!(said(&nameless), [pair("Second desk", "Second desk"), pair("Second desk", "Packing the narwhal boxes")], "{open}");
-        assert_eq!(said(&opened), [pair("Third desk", "The hub started you as `dev` on this task: Go.")], "{open}");
-        let now = reg(&w, &nameless).unwrap();
-        assert_eq!((now.current_title.as_str(), now.current_desc.as_str()), ("Second desk", "Packing the narwhal boxes"), "{open}");
-        assert_eq!(found(&w, &w.member(), "narwhal"), vec![nameless.clone()], "{open}");
-        assert_eq!(found(&w, &w.member(), "parcel desk"), vec![desk.clone()], "{open}: searched by what it says now");
-        assert_eq!([reg(&w, &jam), reg(&w, &own)], kept, "{open}: not the hub's to touch");
-        assert_eq!(found(&w, &w.member(), "pelican"), vec![own.clone()], "{open}");
-        assert_eq!((times(&w), w.store.revision()), (was, rev), "{open}: its times stay");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

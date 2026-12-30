@@ -10016,24 +10016,45 @@ pub const TOLD: &str = "told:";
 /// How the text of what a thread is told begins, a line for each thing.
 pub(crate) const TOLD_HEAD: &str = "What happened:";
 
+/// What a job or a setting refused as its yes was weighed again is told its
+/// thread by (`setting::setting_refused`), before and after the command it
+/// names: the hub's own message, with no [`TOLD_HEAD`] over it.
+pub(crate) const JOB_NOT_STARTED: [&str; 2] = ["The job you asked for (`", "`) did not start: "];
+pub(crate) const CHANGE_NOT_MADE: [&str; 2] = ["Your change (`", "`) was not made: "];
+
 /// How the ids of the hub's messages that say what a thread is for, or what
 /// it set itself to be woken by, begin. Any other id with a stem is of a
 /// message that tells a thread something ([`hub_tells`]).
 const SAYS_WHAT_FOR: [&str; 6] = [DISPATCHED, crate::reduce::PROJECT_SETUP_OPENING, crate::reduce::wiki::REVIEW_MESSAGE, crate::reduce::board::BOARD_WAKE, THREAD_WAKE, JOB_ENDED_MSG];
 
-/// Whether `message` is the hub telling its thread what happened elsewhere
-/// (an answer to its ask, a helper's end, a setting's ask that lapsed), told
-/// now or put back after its turn. Its words are that thread's alone: they
-/// may quote what a sealed wall keeps from others later, so they never stand
-/// where other threads read of it (its registration, its name). A stem not
-/// known here is taken for one, the safe side; a bare id is `thread.send`'s,
-/// the hub's opening of a discussion, unless its text reads as told.
-pub fn hub_tells(message: &QueuedMessage) -> bool {
+/// Whether `message` tells its thread what happened elsewhere (an answer to
+/// its ask, a helper's end, a setting's ask that lapsed), told now or put
+/// back after its turn. Its words are that thread's alone: they may quote
+/// what a sealed wall keeps from others later, so they never stand where
+/// other threads read of it (its registration, its name).
+///
+/// One put back (`folded-`, `failed-`) is taken for one whoever it is from:
+/// what the hub told is joined with a member's late words in one message of
+/// the member's. A stem not known here is taken for one too, the safe side.
+/// A bare id is `thread.send`'s or a notice's of the hub's own (a discussion
+/// it opens, a deliverable, a card, a consult's answer, stale work): none
+/// quotes an ask, unless its text reads as told.
+pub(crate) fn hub_tells(message: &QueuedMessage) -> bool {
     use crate::reduce::run::{FAILED, FOLDED};
     let id = message.id.as_str();
     let put_back = id.starts_with(FOLDED) || id.starts_with(FAILED);
     let stem_of_another = id.contains(':') && !SAYS_WHAT_FOR.iter().any(|stem| id.starts_with(stem));
-    matches!(message.by, Actor::Hub) && (put_back || stem_of_another || message.text.trim_start().starts_with(TOLD_HEAD))
+    put_back || (matches!(message.by, Actor::Hub) && (stem_of_another || message.text.trim_start().starts_with(TOLD_HEAD)))
+}
+
+/// Whether `text`, as a registration or a name keeps it (on one line, cut),
+/// reads as what the hub tells a thread: [`TOLD_HEAD`] and the first of its
+/// lines, or a job or a setting not done ([`JOB_NOT_STARTED`],
+/// [`CHANGE_NOT_MADE`]). A person's "What happened: the press jammed" does
+/// not.
+pub(crate) fn reads_told(text: &str) -> bool {
+    let listed = text.trim_start().strip_prefix(TOLD_HEAD).map(str::trim_start).is_some_and(|rest| rest == "-" || rest.starts_with("- "));
+    listed || [JOB_NOT_STARTED, CHANGE_NOT_MADE].iter().any(|[head, tail]| text.strip_prefix(head).is_some_and(|rest| rest.contains(tail)))
 }
 
 /// What a worker's opening says before the answered asks that approved its
@@ -10043,6 +10064,43 @@ pub(crate) const APPROVED_HEAD: &str = "Approved (its gated action may go ahead,
 /// `text` up to the answered asks a worker's opening quotes, if it does.
 pub(crate) fn before_approved(text: &str) -> &str {
     text.find(APPROVED_HEAD).map_or(text, |at| text[..at].trim_end())
+}
+
+/// What of `message` may stand where other threads read of its thread: all
+/// of it, but of the hub's own openings what they quote of asks. A worker's
+/// is read up to the ones that approved its item's gates, a wiki review's
+/// ([`crate::reduce::wiki::REVIEW_MESSAGE`]) by its first line, before the
+/// pages and the record's snapshot under it.
+pub(crate) fn said_to_all(message: &QueuedMessage) -> &str {
+    if !matches!(message.by, Actor::Hub) {
+        return &message.text;
+    }
+    let text = before_approved(&message.text);
+    match message.id.starts_with(crate::reduce::wiki::REVIEW_MESSAGE) {
+        true => text.trim_start().lines().next().unwrap_or_default(),
+        false => text,
+    }
+}
+
+/// The words a thread with `message` first in its queue may be named from,
+/// by its first words or by the model Naming runs on: other threads read its
+/// name. None for what the hub tells it ([`hub_tells`]), nor for a worker's
+/// opening ([`DISPATCHED`]), whose name is its item's title. Of any other,
+/// what may stand there ([`said_to_all`]), without the standing approvals
+/// the hub added to it.
+pub fn words_to_name(message: &QueuedMessage) -> Option<std::borrow::Cow<'_, str>> {
+    if hub_tells(message) || message.id.starts_with(DISPATCHED) {
+        return None;
+    }
+    let text = said_to_all(message);
+    // As a registration reads them (`registry::auto_fields`): the note may
+    // stand after a brief's unseen context, which goes first. One of no
+    // words of its own is named by the list of what it carries.
+    let words = pill_proto::attach::unsigned_member_words(text);
+    Some(match words.trim().is_empty() {
+        true => crate::said::without_approvals(text),
+        false => crate::said::without_approvals(&words).into_owned().into(),
+    })
 }
 
 /// How a line Hive is told starts when another agent has a question for
@@ -17751,6 +17809,11 @@ fn start_as_hub(ctx: &mut Ctx, create: &pill_proto::command::ThreadCreate, text:
         }
     }
     let mut row: Thread = ctx.need(thread.as_str())?;
+    // Named by its item: a title given, never one to be bettered from its
+    // opening, which quotes the asks that approved the work.
+    if !row.title.trim().is_empty() {
+        row.named_by = NamedBy::Hive;
+    }
     let message = QueuedMessage {
         id: format!("{DISPATCHED}{}", ctx.ids.ulid(ctx.now)),
         text,
