@@ -551,7 +551,7 @@ impl Places {
                     SandboxKind::Integrated => {
                         self.sandboxes.integrated_ready(provider.plugin.trim(), credential).await.map_err(Rejected::invalid)?;
                     }
-                    SandboxKind::Custom => self.sandboxes.custom_ready(provider.plugin.trim(), credential).await.map_err(Rejected::invalid)?,
+                    SandboxKind::Custom => self.sandboxes.custom_ready(provider.plugin.trim(), &provider.name, credential).await.map_err(Rejected::invalid)?,
                 }
                 Ok(None)
             }

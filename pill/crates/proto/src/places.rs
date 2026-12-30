@@ -2149,7 +2149,8 @@ pub struct SandboxPluginRun {
 }
 
 impl SandboxPluginManifest {
-    /// What is wrong with it, each in words: none when it is sound.
+    /// What is wrong with it, each in words on one line
+    /// ([`escape_unseen`]): none when it is sound.
     pub fn check(&self) -> Vec<String> {
         let mut wrong = Vec::new();
         if self.kind != "sandbox" {
@@ -2167,10 +2168,14 @@ impl SandboxPluginManifest {
         if self.name.trim().is_empty() {
             wrong.push("`name` is empty".into());
         }
+        // What follows the numbers (`-rc.1`, `+build.5`) is plain letters,
+        // digits, `.`, `-` and `+`: a version is shown beside the name.
         let semver = |v: &str| {
             let core = v.split(['-', '+']).next().unwrap_or("");
             let parts: Vec<&str> = core.split('.').collect();
-            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            parts.len() == 3
+                && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                && v[core.len()..].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
         };
         if !semver(&self.version) {
             wrong.push(format!("`version` `{}` is not a version such as `1.0.0`", self.version));
@@ -2184,7 +2189,7 @@ impl SandboxPluginManifest {
         if let Some(Err(why)) = self.setup_url.as_deref().map(check_setup_url) {
             wrong.push(why);
         }
-        wrong
+        wrong.iter().map(|why| escape_unseen(why)).collect()
     }
 }
 
@@ -2277,6 +2282,23 @@ pub fn sandbox_provider_name_takes(c: char) -> bool {
 pub fn sandbox_provider_name_shows(c: char) -> bool {
     let shapes = matches!(c, '\u{200C}' | '\u{200D}' | '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}');
     sandbox_provider_name_takes(c) && !(c.is_whitespace() || c == '\u{2800}' || shapes)
+}
+
+/// Text a plugin wrote, as a check, a refusal or a job's line says it: each
+/// character a provider's name may not hold ([`sandbox_provider_name_takes`])
+/// written out (`\u{202e}`), a line break too, so none forges, turns round or
+/// hides a line. Any other text is as it was, and so is text written out
+/// already.
+pub fn escape_unseen(text: &str) -> String {
+    let mut said = String::with_capacity(text.len());
+    for c in text.chars() {
+        if sandbox_provider_name_takes(c) {
+            said.push(c);
+        } else {
+            said.extend(c.escape_unicode());
+        }
+    }
+    said
 }
 
 /// The most bytes a provider's fields, packed as JSON, may be.
@@ -2683,6 +2705,22 @@ mod tests {
         }
         // One that holds what no name may is told that, blank or not.
         assert!(check_sandbox_provider_name("\u{200B}").unwrap_err().contains("control or invisible character"));
+    }
+
+    /// A plugin's text is written out where it would forge, turn round or
+    /// hide a line, once, and is left alone everywhere else.
+    #[test]
+    fn a_plugins_text_is_written_out_only_where_it_would_not_be_seen() {
+        for (text, said) in [
+            ("bad key\nsandbox: on evil\r\t\u{1B}[2K", "bad key\\u{a}sandbox: on evil\\u{d}\\u{9}\\u{1b}[2K"),
+            ("no\u{202E}pe\u{2066}\u{200B}\u{2028}\u{FEFF}\u{E0041}", "no\\u{202e}pe\\u{2066}\\u{200b}\\u{2028}\\u{feff}\\u{e0041}"),
+        ] {
+            assert_eq!(escape_unseen(text), said);
+            assert_eq!(escape_unseen(said), said, "written out once");
+        }
+        for same in ["", "quota: 5 of 5, see https://example.com/a?b=c", "Café 沙箱", "\u{1F468}\u{200D}\u{1F4BB} \u{2601}\u{FE0F}", "می\u{200C}خواهم", "a\\b"] {
+            assert_eq!(escape_unseen(same), same);
+        }
     }
 
     #[test]
@@ -3837,6 +3875,24 @@ mod tests {
         let bad = SandboxPluginManifest { id: "Example".into(), version: "one".into(), kind: "channel".into(), secrets: vec!["BAD-NAME".into()], ..good.clone() };
         let wrong = bad.check().join("\n");
         assert!(wrong.contains("`kind`") && wrong.contains("reverse-DNS") && wrong.contains("`version`") && wrong.contains("BAD-NAME"), "{wrong}");
+        for version in ["1.2.3-rc.1", "1.2.3+build.5", "1.2.3-rc-1.x+b-5", "0.0.0"] {
+            assert_eq!(SandboxPluginManifest { version: version.into(), ..good.clone() }.check(), Vec::<String>::new(), "{version}");
+        }
+        // Past the numbers too, nothing that hides or turns text, and it is
+        // written out where it is refused.
+        for (version, said) in [
+            ("1.0.0-\u{202E}x", "1.0.0-\\u{202e}x"),
+            ("1.0.0+\u{200B}", "1.0.0+\\u{200b}"),
+            ("1.0.0-rc\u{200D}1", "1.0.0-rc\u{200D}1"),
+            ("1.0.0-rc\n1", "1.0.0-rc\\u{a}1"),
+            ("1.0.0-rc 1", "1.0.0-rc 1"),
+            ("1.0.0-é", "1.0.0-é"),
+            ("1.0\u{202E}.0", "1.0\\u{202e}.0"),
+        ] {
+            assert_eq!(SandboxPluginManifest { version: version.into(), ..good.clone() }.check(), [format!("`version` `{said}` is not a version such as `1.0.0`")]);
+        }
+        let turned = SandboxPluginManifest { id: "dev.\u{202E}x".into(), kind: "sand\nbox".into(), ..good.clone() };
+        assert!(turned.check().iter().all(|why| why.chars().all(sandbox_provider_name_takes)), "{:?}", turned.check());
         let dir = std::path::Path::new("/opt/plugin");
         assert_eq!(program_in(dir, "./bin/p").unwrap(), dir.join("bin/p"));
         assert!(program_in(dir, "../../bin/sh").unwrap_err().contains(".."));

@@ -77,8 +77,8 @@ const foundOf = (a: Row): Found[] =>
   ((a.plugins as Row[] | undefined) ?? [])
     .map((p) => ({
       id: str(p.id),
-      name: str(p.name) || str(p.id),
-      version: str(p.version),
+      name: shownName(str(p.name) || str(p.id)),
+      version: shownName(str(p.version)),
       path: str(p.path),
       taken: p.attached === true || p.installed === true,
       // Where it is set up outside pill.dev, as its manifest says (`plugins.available[].setup_url`, `setup_note`).
@@ -124,6 +124,18 @@ export function ownName(v: Pick<Validation, "name" | "checks"> | null): string {
   const name = v?.name.trim() ?? "";
   if (v?.checks.some((c) => !c.ok && c.name === "name")) return "";
   return NAME_SHOWS.test(name) && !NAME_REFUSED.test(name) ? name : "";
+}
+
+/**
+ * A plugin's own name (or version) as it is said in the list and once attached: what no name may hold is written out
+ * (`\u{202e}`), so none turns the text around, hides or breaks a line, as the hub's checks say it (`shown_name`). Of one
+ * that shows nothing, everything but its spaces is. Any other name is as it was.
+ */
+export function shownName(name: string): string {
+  // Not `trim`: it takes U+FEFF off too, which the hub writes out.
+  const all = Array.from(name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ""));
+  const blank = !all.some((c) => NAME_SHOWS.test(c) && !NAME_REFUSED.test(c));
+  return all.map((c) => (c !== " " && (blank || NAME_REFUSED.test(c)) ? `\\u{${c.codePointAt(0)!.toString(16)}}` : c)).join("");
 }
 
 /** The checks as rows: passed or failed, what it is, and what the hub saw. */
@@ -210,7 +222,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
         ...(props.kind === "sandbox" && key().trim() ? { key: key().trim() } : {}),
         ...(props.kind === "sandbox" && heavy() ? { use_for_heavy_jobs: true } : {}),
       }).answer;
-      if (a.ok) return props.done(name().trim() || current()?.name || "");
+      if (a.ok) return props.done(shownName(name().trim() || current()?.name || ""));
       setWhy(hubWords((a as { reason?: unknown }).reason, NOT_ATTACHED()));
     } catch {
       setWhy(NOT_ATTACHED());

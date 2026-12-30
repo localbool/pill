@@ -612,22 +612,27 @@ fn own_name_check(says: &str, name: &str, given: Option<&str>) -> Option<pill_pr
     Some(pill_proto::places::PluginCheck { name: "name".into(), ok, detail })
 }
 
-/// A plugin's own name as a check says it: each character a provider's name
-/// may not hold written out (`\u{202e}`), so none forges or hides a line. Of
-/// a name that shows nothing, every one but a plain space is, so what it
+/// A plugin's own name as a check says it, without the spaces around it, as
+/// it is kept: each character a provider's name may not hold written out
+/// ([`pill_proto::places::escape_unseen`]), so none forges or hides a line.
+/// Of a name that shows nothing, every one but a plain space is, so what it
 /// holds is seen.
-fn shown_name(name: &str) -> String {
-    use pill_proto::places::{sandbox_provider_name_shows, sandbox_provider_name_takes};
-    let blank = !name.chars().any(sandbox_provider_name_shows);
-    let mut said = String::with_capacity(name.len());
-    for c in name.chars() {
-        if c == ' ' || (!blank && sandbox_provider_name_takes(c)) {
-            said.push(c);
-        } else {
-            said.extend(c.escape_unicode());
-        }
+pub(crate) fn shown_name(name: &str) -> String {
+    let name = name.trim();
+    if name.chars().any(pill_proto::places::sandbox_provider_name_shows) {
+        return pill_proto::places::escape_unseen(name);
     }
-    said
+    name.chars().map(|c| if c == ' ' { c.to_string() } else { c.escape_unicode().to_string() }).collect()
+}
+
+/// Every check's words with what a plugin wrote in them written out
+/// ([`pill_proto::places::escape_unseen`]): its errors, its manifest's
+/// fields. Run once, where a plugin's checks end, so no check is missed.
+pub(crate) fn plain_checks(checks: &mut [pill_proto::places::PluginCheck]) {
+    for check in checks {
+        check.name = pill_proto::places::escape_unseen(&check.name);
+        check.detail = pill_proto::places::escape_unseen(&check.detail);
+    }
 }
 
 /// A probe of a sandbox plugin: it describes itself in time, answers a
@@ -840,7 +845,7 @@ pub fn hidden_values(secrets: &[(String, String)]) -> Vec<String> {
 /// `program` says of itself. One that prints a watched value is refused
 /// (its answer dropped, the value redacted from why).
 pub async fn describe_watching(program: &Path, watch: &[String], within: Duration) -> Result<Described, String> {
-    call_watching(program, &["describe"], watch, within).await.and_then(|c| answer(c, "describe")).and_then(|o| described(&o))
+    call_watching(program, &["describe"], watch, within).await.and_then(|c| answer(c, "describe")).and_then(|o| described(&o)).map_err(|why| pill_proto::places::escape_unseen(&why))
 }
 
 /// Runs one command of a plugin: [`call_env`]'s, given `secrets` and
@@ -1002,8 +1007,8 @@ impl PluginError {
     /// Its words with its code where the words do not say it already, as
     /// a failover line or a failed job says why.
     pub fn said(&self) -> String {
-        match self.code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-            Some(code) if !self.message.contains(code) => format!("{code}: {}", self.message),
+        match self.code.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(pill_proto::places::escape_unseen) {
+            Some(code) if !self.message.contains(&code) => format!("{code}: {}", self.message),
             _ => self.message.clone(),
         }
     }
@@ -1022,7 +1027,10 @@ fn answer(called: Called, what: &str) -> Result<Value, String> {
 }
 
 /// As [`answer`], keeping the plugin's error code and whether its process
-/// failed rather than answering with an error.
+/// failed rather than answering with an error. The plugin's words are
+/// written out ([`pill_proto::places::escape_unseen`]): they are said in
+/// checks, refusals and job lines, where a line break of theirs would read
+/// as a line of the hub's.
 pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginError> {
     if called.code == Some(0) && called.out.is_object() {
         if called.leaked {
@@ -1033,7 +1041,7 @@ pub(crate) fn answer_err(called: Called, what: &str) -> Result<Value, PluginErro
     let code = called.out["error"]["code"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
     let said = called.out["error"]["message"].as_str().map(str::to_owned).or_else(|| code.clone());
     let message = match (said, called.code) {
-        (Some(said), _) => format!("{what}: {said}"),
+        (Some(said), _) => format!("{what}: {}", pill_proto::places::escape_unseen(said.trim())),
         (None, Some(0)) => format!("{what}: the plugin did not answer in JSON"),
         (None, Some(code)) => format!("{what}: the plugin exited {code}"),
         (None, None) => format!("{what}: the plugin was stopped"),
@@ -1539,14 +1547,17 @@ impl Sandboxes {
     }
 
     /// A custom provider's new key, tried: the plugin describes itself and,
-    /// where it counts its sandboxes, counts them with it.
-    pub async fn custom_ready(&self, program: &str, credential: Option<&str>) -> Result<(), String> {
+    /// where it counts its sandboxes, counts them with it. A refusal is said
+    /// by the name it is `attached` under, or the plugin's own where that is
+    /// blank.
+    pub async fn custom_ready(&self, program: &str, attached: &str, credential: Option<&str>) -> Result<(), String> {
         let described = self.describe(program, credential).await?;
         let Some(name) = credential.map(str::trim).filter(|c| !c.is_empty()) else { return Ok(()) };
         let (value, _) = self.keys.secret(name).ok_or_else(|| format!("no secret is kept under `{name}`"))?;
         if described.fields.active_count {
             let env = secret_env(&described.secrets, &value);
-            call(Path::new(program), &["count"], &env, CALL_WITHIN).await.and_then(|c| answer(c, "count")).map_err(|why| format!("{} refused the key: {why}", shown_name(&described.name)))?;
+            let named = if attached.trim().is_empty() { described.name.as_str() } else { attached };
+            call(Path::new(program), &["count"], &env, CALL_WITHIN).await.and_then(|c| answer(c, "count")).map_err(|why| format!("{} refused the key: {why}", shown_name(named)))?;
         }
         Ok(())
     }
@@ -1563,6 +1574,7 @@ impl Sandboxes {
         let mut v = PluginValidation { kind: Some(PluginAttachKind::Sandbox), path: path.to_owned(), ..PluginValidation::default() };
         let check = |v: &mut PluginValidation, name: &str, ok: bool, detail: String| v.checks.push(PluginCheck { name: name.into(), ok, detail });
         let finish = |mut v: PluginValidation, found: Option<(PathBuf, Described)>| {
+            plain_checks(&mut v.checks);
             v.ok = !v.checks.is_empty() && v.checks.iter().all(|c| c.ok) && found.is_some();
             v.summary = match v.failed().first() {
                 // By the name it would be attached under.
@@ -9196,7 +9208,7 @@ pub struct Check {
 /// fails here rather than going quiet at work.
 pub async fn conformance(program: &std::path::Path, env: &[(String, String)]) -> Vec<Check> {
     let mut checks = Vec::new();
-    let mut push = |name: &str, ok: bool, said: String| checks.push(Check { name: name.into(), ok, said });
+    let mut push = |name: &str, ok: bool, said: String| checks.push(Check { name: name.into(), ok, said: pill_proto::places::escape_unseen(&said) });
     let mut leaks: Vec<String> = Vec::new();
     let started = Instant::now();
     // Not given, but watched: one it prints anyway it read from elsewhere,
@@ -9336,7 +9348,7 @@ pub const LIVE_TTL_S: u64 = 600;
 /// `destroy` leaves no sandbox billing for a day.
 pub async fn lifecycle(program: &std::path::Path, env: &[(String, String)]) -> Vec<Check> {
     let mut checks = Vec::new();
-    let mut push = |name: &str, ok: bool, said: String| checks.push(Check { name: name.into(), ok, said });
+    let mut push = |name: &str, ok: bool, said: String| checks.push(Check { name: name.into(), ok, said: pill_proto::places::escape_unseen(&said) });
     let ttl = describe_watching(program, &hidden_values(env), DESCRIBE_WITHIN).await.is_ok_and(|d| d.create.iter().any(|o| o == "ttl"));
     let live_ttl = LIVE_TTL_S.to_string();
     let mut create = vec!["create", "--image", "default", "--thread", "pill-conformance"];
@@ -15445,6 +15457,8 @@ esac
             ("Lab", "Bench", None, vec![(true, "its manifest says Lab and `describe` says Bench: the manifest's is used")], "Lab can be attached"),
             ("Lab", BAD, None, vec![(true, "its manifest says Lab and `describe` says Lab\\u{202e}ved: the manifest's is used")], "Lab can be attached"),
             ("Lab", "Lab", None, vec![], "Lab can be attached"),
+            // Said without the spaces around it, as it is kept.
+            ("  Lab \n", "Lab", None, vec![], "Lab can be attached"),
             // The manifest's is refused: never also said to be used.
             (BAD, "Bench", None, vec![(false, "its manifest gives Lab\\u{202e}ved: the provider's name holds a control or invisible character")], "name: its manifest gives Lab\\u{202e}ved: "),
             ("\u{200D}\u{FE0F}", "Bench", None, vec![(false, "its manifest gives \\u{200d}\\u{fe0f}: the provider's name shows nothing")], "name: its manifest gives \\u{200d}\\u{fe0f}: "),
@@ -15476,17 +15490,83 @@ esac
         assert_eq!((v.ok, v.summary.as_str()), (true, "Mine can be attached"), "{v:?}");
     }
 
-    /// A new key a custom plugin refuses is said with the plugin's own name
-    /// in plain text, as its checks say it.
+    /// A new key a custom plugin refuses is said by the name its provider is
+    /// attached under, or the plugin's own where that is blank, in plain
+    /// text either way (a provider may be named from before names were
+    /// checked).
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_refused_key_names_its_plugin_in_plain_text() {
-        for (name, said) in [("Lab\u{202E}ved\nx", "Lab\\u{202e}ved\\u{a}x refused the key: "), ("\u{200D}", "\\u{200d} refused the key: "), ("Lab \u{1F468}\u{200D}\u{1F4BB}", "Lab \u{1F468}\u{200D}\u{1F4BB} refused the key: ")] {
-            let (dir, plugin) = script("pill-sandbox-refuses", &names_itself(name, true));
+    async fn a_refused_key_names_its_provider_in_plain_text() {
+        const BAD: &str = "Lab\u{202E}ved\nx";
+        for (own, attached, said) in [
+            (BAD, "Mine", "Mine refused the key: "),
+            ("Lab", " Mine ", "Mine refused the key: "),
+            ("Lab", BAD, "Lab\\u{202e}ved\\u{a}x refused the key: "),
+            (BAD, "", "Lab\\u{202e}ved\\u{a}x refused the key: "),
+            ("\u{200D}", "  ", "\\u{200d} refused the key: "),
+            ("Lab", "Lab \u{1F468}\u{200D}\u{1F4BB}", "Lab \u{1F468}\u{200D}\u{1F4BB} refused the key: "),
+        ] {
+            let (dir, plugin) = script("pill-sandbox-refuses", &names_itself(own, true));
             let keys = Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap();
             keys.put_secret("sandbox:lab", SECRET, 1).unwrap();
-            let why = Sandboxes::new(Arc::new(keys)).custom_ready(&plugin.display().to_string(), Some("sandbox:lab")).await.unwrap_err();
-            assert!(why.starts_with(said), "{name:?}: {why}");
+            let why = Sandboxes::new(Arc::new(keys)).custom_ready(&plugin.display().to_string(), attached, Some("sandbox:lab")).await.unwrap_err();
+            assert_eq!(why, format!("{said}count: no"), "{own:?} attached as {attached:?}");
+        }
+    }
+
+    /// What a plugin writes in an error is said on one line, written out
+    /// where it would forge, turn round or hide text: in its checks, in the
+    /// refusal of an attach and of a key, and in `pill-hub plugin test`. Its
+    /// code is too, where a job's line says it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_plugins_own_error_never_forges_a_line_of_a_check_or_a_refusal() {
+        const SAYS: &str = "no such key\nname: Lab can be attached \u{202E}ti\u{200B}\n";
+        const SAID: &str = "count: no such key\\u{a}name: Lab can be attached \\u{202e}ti\\u{200b}";
+        let plain = |text: &str| text.chars().all(pill_proto::places::sandbox_provider_name_takes);
+        let describes = json!({ "api": 1, "name": "Lab", "fields": { "active_count": true } }).to_string();
+        let refuses = json!({ "error": { "code": "auth", "message": SAYS } }).to_string();
+        let (dir, plugin) = script("pill-sandbox-forges", &format!("#!/bin/sh\nif [ \"$1\" = describe ]; then\ncat <<'EOF'\n{describes}\nEOF\nexit 0\nfi\ncat <<'EOF'\n{refuses}\nEOF\nexit 2\n"));
+        let path = plugin.display().to_string();
+        let keys = Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap();
+        keys.put_secret("sandbox:lab", SECRET, 1).unwrap();
+        let sandboxes = Sandboxes::new(Arc::new(keys));
+        let (v, found) = sandboxes.validate(&path, None, Some("sandbox:lab")).await;
+        assert!(!v.ok && found.is_none(), "{v:?}");
+        assert_eq!(v.failed().iter().map(|c| (c.name.as_str(), c.detail.as_str())).collect::<Vec<_>>(), [("count", SAID)]);
+        assert_eq!(v.summary, format!("count: {SAID}"));
+        assert!(plain(&v.refusal()), "{}", v.refusal());
+        assert_eq!(sandboxes.custom_ready(&path, "Mine", Some("sandbox:lab")).await.unwrap_err(), format!("Mine refused the key: {SAID}"));
+        let checks = conformance(&plugin, &[]).await;
+        assert!(checks.iter().any(|c| c.name == "count" && !c.ok && c.said == SAID) && checks.iter().all(|c| plain(&c.said)), "{checks:?}");
+        // What it says of itself wrongly is told the same way.
+        let (_dir, plugin) = script("pill-sandbox-forges", &names_itself("Lab", false).replace("\"fields\":{", "\"fields\":{\"a\\u202eb\\nc\":true,"));
+        let why = sandboxes.describe(&plugin.display().to_string(), None).await.unwrap_err();
+        assert!(why.starts_with("`a\\u{202e}b\\u{a}c` is not one of the fields"), "{why}");
+        let coded = PluginError { code: Some("no\nroom".into()), message: "create: full".into(), transport: false, leaked: false };
+        assert_eq!(coded.said(), "no\\u{a}room: create: full");
+    }
+
+    /// A manifest's version past its numbers is checked, and written out
+    /// where it is refused; a sound one is shown as it is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_manifests_version_never_turns_or_hides_its_check() {
+        for (version, ok, detail) in [
+            ("1.0.0-rc.1+build.5", true, "Lab 1.0.0-rc.1+build.5 (dev.example.names)"),
+            ("1.0.0-\u{202E}x", false, "`version` `1.0.0-\\u{202e}x` is not a version such as `1.0.0`"),
+            ("1.0.0+a\u{2060}\nb", false, "`version` `1.0.0+a\\u{2060}\\u{a}b` is not a version such as `1.0.0`"),
+        ] {
+            let (dir, plugin) = script("pill-sandbox-version", &names_itself("Lab", false));
+            let folder = dir.0.join("folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&plugin, folder.join("provider")).unwrap();
+            let text = json!({ "id": "dev.example.names", "name": "Lab", "version": version, "kind": "sandbox", "run": { "command": "./provider" } });
+            std::fs::write(folder.join(pill_plugin::manifest::FILE), text.to_string()).unwrap();
+            let sandboxes = Sandboxes::new(Arc::new(Keys::open(&dir.0.join("keys.db"), &dir.0.join("local.key")).unwrap()));
+            let (v, found) = sandboxes.validate(&folder.display().to_string(), None, None).await;
+            let checked = v.checks.iter().find(|c| c.name == "manifest").expect("its manifest is checked");
+            assert_eq!((checked.ok, checked.detail.as_str(), found.is_some()), (ok, detail, ok), "{version:?}: {v:?}");
         }
     }
 
