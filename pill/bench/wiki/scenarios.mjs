@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import { madeId } from "../../e2e/lib/hub.mjs";
 import { sleep } from "../../e2e/lib/proc.mjs";
 import { callsFromSessionLines, findNodeData, mostOf, readSessionFiles, tally, withoutFirst } from "../way/graders/track-a.mjs";
-import { ranArgs, ranName } from "../kit/tool-run.mjs";
+import { bridgeCall, ranArgs, ranName } from "../kit/tool-run.mjs";
 import * as G from "./graders.mjs";
 import { COMPANIES, FIXTURES } from "./fixtures.mjs";
 
@@ -1080,6 +1080,13 @@ const pillName = (name) => String(name ?? "").replace(/^mcp__pill__/, "").replac
 /** The tools that run another tool by name: Pill's `tool_run` and a generic MCP bridge's `call_tool` (`pill_call_tool`). */
 const RUNNERS = new Set(["tool_run", "call_tool"]);
 
+/** The call a Pi runner ran, `{ tool, args }`, or null: `pill_call_tool` read as Pi's own bridge reads it, `tool_run` as the hub does. */
+function piRan(name, args) {
+  if (name === "call_tool") return bridgeCall(args);
+  const ran = name === "tool_run" ? ranName(args) : null;
+  return ran ? { tool: pillName(ran), args: ranArgs(args) } : null;
+}
+
 /**
  * The Pill tool calls of harness session lines, `{ tool, args }` (`tool_run`
  * and `pill_call_tool` unwrapped to the tool they ran, `mcp__pill__` and
@@ -1120,8 +1127,7 @@ function callsWithIds(lines = []) {
     if (v.type === "toolCall" && typeof v.name === "string") {
       const name = pillName(v.name);
       const args = parse(v.arguments ?? v.input ?? v.args);
-      const ran = RUNNERS.has(name) ? ranName(args) : null;
-      out.push({ id: v.id ?? null, tool: ran ? pillName(ran) : name, args: ran ? ranArgs(args) : args });
+      out.push({ id: v.id ?? null, ...(piRan(name, args) ?? { tool: name, args }) });
       return;
     }
     Object.values(v).forEach(visit);

@@ -740,7 +740,7 @@ test("R2: `pill_` names and `pill_call_tool` calls are read as the Pill tools th
 const codexItem = (id, tool, args, at) => ({ type: "event_msg", payload: { type: "item_completed", thread_id: "t1", item: { type: "McpToolCall", id, server: "pill", tool, arguments: args, status: "completed", result: { content: [{ type: "text", text: "ok" }], isError: false } }, started_at_ms: at } });
 const codexDirect = (call_id, name, args) => ({ type: "response_item", payload: { type: "function_call", namespace: "mcp__pill", name, call_id, arguments: JSON.stringify(args) } });
 
-test("callsOfSessions reads a runner's arguments under args, input or arguments, from every harness", () => {
+test("callsOfSessions reads a runner's arguments under args, input or arguments, from every harness; Pi's pill_call_tool as its bridge does", () => {
   const ways = {
     pi: (name, input) => ({ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "t", name, arguments: input }] } }),
     claude: (name, input) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: `mcp__pill__${name}`, input }] } }),
@@ -748,7 +748,8 @@ test("callsOfSessions reads a runner's arguments under args, input or arguments,
   };
   const x = { slug: "docks" };
   for (const [harness, line] of Object.entries(ways)) {
-    for (const runner of ["tool_run", "pill_call_tool"]) {
+    // Pi's own bridge reads its `pill_call_tool`, before the hub sees anything (below).
+    for (const runner of harness === "pi" ? ["tool_run"] : ["tool_run", "pill_call_tool"]) {
       const read = (given) => callsOfSessions([line(runner, { name: "wiki_verify", ...given })]);
       const at = (key) => `${harness} ${runner} ${key}`;
       for (const key of ["args", "input", "arguments"]) {
@@ -759,11 +760,25 @@ test("callsOfSessions reads a runner's arguments under args, input or arguments,
       assert.deepEqual(read({ args: x, input: { slug: "b" }, arguments: { slug: "c" } }), [{ tool: "wiki_verify", args: x }], at("args first"));
       assert.deepEqual(read({ args: null, input: x, arguments: { slug: "c" } }), [{ tool: "wiki_verify", args: x }], at("input next"));
       assert.deepEqual(read({}), [{ tool: "wiki_verify", args: {} }], at("none"));
-      // One that names no tool ran none: what its arguments name is never read as the call.
+      // The hub refuses one that names no tool: what its arguments name is never read as the call.
       const own = { input: { name: "wiki_verify", args: x } };
       assert.deepEqual(callsOfSessions([line(runner, own)]), [{ tool: runner.replace("pill_", ""), args: own }], at("unnamed"));
     }
   }
+  const bridged = (given) => callsOfSessions([ways.pi("pill_call_tool", given)]);
+  for (const [given, args] of [
+    [{ arguments: x }, x],
+    [{ args: JSON.stringify(x) }, x],
+    [{ input: x }, { input: x }],
+    [{ args: x, arguments: { slug: "b" } }, { args: x, slug: "b" }],
+    [x, x],
+    [{}, {}],
+    [{ arguments: "[1]" }, null],
+  ]) assert.deepEqual(bridged({ name: "pill_wiki_verify", ...given }), [{ tool: "wiki_verify", args }], JSON.stringify(given));
+  // One that names no tool runs the call wrapped in its `arguments` or `args`, and none for one under any other key.
+  for (const key of ["arguments", "args"]) assert.deepEqual(bridged({ [key]: { name: "wiki_verify", args: x } }), [{ tool: "wiki_verify", args: x }], key);
+  const own = { input: { name: "wiki_verify", args: x } };
+  assert.deepEqual(bridged(own), [{ tool: "call_tool", args: own }]);
 });
 
 test("callsOfSessions reads the calls a Codex Code Mode script made, a direct one once", () => {
