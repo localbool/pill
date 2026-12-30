@@ -127,6 +127,16 @@ try {
     return rows;
   };
 
+  /** How many pixels inside `sel` are bare paper: none in a change that is chosen, which its tint fills. */
+  const paperIn = async (sel) => {
+    const clip = await app.run(`(() => { const b = document.querySelector(${J(sel)}).getBoundingClientRect(); return { x: b.left + 2, y: b.top + 2, width: b.width - 4, height: b.height - 4 }; })()`);
+    const { data } = await app.send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
+    const px = pngPixels(Buffer.from(data, "base64"));
+    let bare = 0;
+    for (let y = 0; y < px.h; y++) for (let x = 0; x < px.w; x++) if (apart(px.rgb(x, y), [255, 255, 255]) < 12) bare++;
+    return bare;
+  };
+
   for (const device of DEVICES) {
     await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 2, mobile: device.mobile });
     await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
@@ -167,6 +177,12 @@ try {
       await until(`document.querySelector(".dlv-rl-card[data-on]")?.textContent.includes("passed")`).catch(() => fault("a struck symbol pressed did not open its card"));
       await sleep(1200);
       await shot(`${base}-chosen`, { card: await app.run(`document.querySelector(".dlv-rl-card[data-on]")?.textContent ?? null`) });
+      const on = `${DOC} [data-block="2"] .dlv-rl-del.is-on`;
+      const bare = await paperIn(on);
+      const through = await lineOf(on);
+      console.log(`CHOSEN ${base}: ${bare} bare pixels, line ${J(through)}`);
+      if (bare) fault(`${bare} pixels of a chosen change are bare paper`);
+      if (!through.length || through[0] < 0.38 || through.at(-1) > 0.58) fault(`a chosen change is lined through at ${J(through)}`);
       await press(`${DOC} [data-block="3"] .dlv-rl-ins .dlv-doc-sym`);
       const cardOf = await app.run(`document.querySelector(".dlv-rl-card[data-on]")?.textContent ?? ""`);
       if (theme === "dark") console.log(`CARD of a symbol put in alone: ${J(cardOf)}`);

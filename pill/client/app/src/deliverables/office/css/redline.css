@@ -27,15 +27,17 @@ html[data-mode="paper"] .dlv-redline{--rl-0:#1F5FBF;--rl-1:#7A3DB8;--rl-2:#0B6E6
 .dlv-rl-del>[data-words]::before,.dlv-rl-del::before{content:attr(data-words);white-space:pre-wrap}
 /* The browser sets a line by the font of what it runs through, and the symbol font's stands taller: over a tick it would
    step up from the words', and over a large symbol miss it. So a symbol struck, a box of its own that no line of theirs
-   runs into, has its own at their height, a sliver of paper on both sides of it: a solid symbol is as dark as the line. A
-   capsule put in, which is no text, has the words' underline so too. */
-.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:var(--rl-ink);--_paper:var(--dlv-paper);display:inline-block;white-space:nowrap}
+   runs into, has its own at their height. A solid symbol is as dark as the line, which would be lost on it: struck, a
+   symbol is drawn lighter, and nothing is cut from it or laid on the ground behind it, whatever that is. A capsule put
+   in, which is no text, has the words' underline so too. */
+.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:var(--rl-ink);display:inline-block;white-space:nowrap}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym::before{opacity:.65}
 /* What both share says nothing of height or place: `:is()` ranks as its longer selector and would win over each one's own. */
 .dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown)::after{content:"";display:inline-block;inline-size:100%;margin-inline-start:-100%}
 .dlv-office-doc .dlv-rl-ins .dlv-doc-sym.is-unknown::after{block-size:1.5px;vertical-align:-3.5px;background:linear-gradient(var(--_ink),var(--_ink))}
-.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{block-size:3.5px;vertical-align:calc(.3em - 1.75px);background:linear-gradient(var(--_paper) 1px,var(--_ink) 1px 2.5px,var(--_paper) 2.5px)}
-.dlv-office-doc .dlv-rl-del.is-move .dlv-doc-sym::after{block-size:5px;vertical-align:calc(.3em - 2.5px);background:linear-gradient(var(--_paper) 1px,var(--_ink) 1px 2px,var(--_paper) 2px 3px,var(--_ink) 3px 4px,var(--_paper) 4px)}
-@media (forced-colors:active){.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:CanvasText;--_paper:Canvas}}
+.dlv-office-doc .dlv-rl-del .dlv-doc-sym::after{block-size:1.5px;vertical-align:calc(.3em - .75px);background:linear-gradient(var(--_ink),var(--_ink))}
+.dlv-office-doc .dlv-rl-del.is-move .dlv-doc-sym::after{block-size:3px;vertical-align:calc(.3em - 1.5px);background:linear-gradient(var(--_ink) 1px,transparent 1px 2px,var(--_ink) 2px)}
+@media (forced-colors:active){.dlv-office-doc :is(.dlv-rl-del .dlv-doc-sym,.dlv-rl-ins .dlv-doc-sym.is-unknown){--_ink:CanvasText}}
 .dlv-office-doc :is(.dlv-rl-ins,.dlv-rl-del).is-move{text-decoration-style:double;text-decoration-thickness:1px}
 .dlv-office-doc .dlv-rl-del.is-move{color:var(--rl-ink)}
 /* Words struck and the words put in for them never touch: a hair of paper between the two, no character of the page. It is

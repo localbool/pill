@@ -579,8 +579,11 @@ test("a struck symbol is drawn inside its strike, and holds no text of the page"
   const shared = css.match(/:is\(\.dlv-rl-del \.dlv-doc-sym,\.dlv-rl-ins \.dlv-doc-sym\.is-unknown\)::after\{([^}]*)\}/);
   assert.ok(shared);
   assert.doesNotMatch(shared[1], /vertical-align|block-size|background/);
-  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{[^}]*vertical-align:calc\(\.3em - 1\.75px\)/);
-  assert.match(css, /@media \(forced-colors:active\)\{\.dlv-office-doc :is\([^{]*\)\{--_ink:CanvasText;--_paper:Canvas\}\}/);
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::after\{[^}]*vertical-align:calc\(\.3em - \.75px\)/);
+  // Lighter than its line, which a solid symbol would hide; never cut by paper, which shows on a chosen change's tint.
+  assert.match(css, /\.dlv-rl-del \.dlv-doc-sym::before\{opacity:\.65\}/);
+  assert.doesNotMatch(css, /\.dlv-doc-sym[^{]*\{[^}]*--dlv-paper/);
+  assert.match(css, /@media \(forced-colors:active\)\{\.dlv-office-doc :is\([^{]*\)\{--_ink:CanvasText\}\}/);
 });
 
 test("an edit draws again only what it changed: every block that reads as it did is the same object, in both engines' answers", async () => {
