@@ -830,7 +830,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /createEffect\(partData, \(d\) => \{\s*if \(!d \|\| saidBefore\.includes\(d\)\) return;\s*const was = untrack\(refused\);\s*const now = reconcileMissing\(was, d\);\s*if \(now !== was\) setRefused\(now\);/);
   assert.match(part, /saidBefore = \[untrack\(partData\), partSecretsNow\(ask, part\)\];\s*setRefused\(\(was\) => \(\{ \.\.\.was, missing: new Set\(\[\.\.\.was\.missing, name\]\) \}\)\);/, "what was said before the refusal never clears it");
   // Minor 1: the asked name blocked: no second line in the bar.
-  assert.match(part, /if \(r\.block && name === s\(\)\.name\) return;\s*setErr\(got\.why \|\| r\.words\);/);
+  assert.match(part, /if \(r\.block && name === s\(\)\.name\) return;\s*(?:\/\/[^\n]*\n\s*)?setErr\(got\.why \? "The login was not replaced\. Try again\." : r\.words\);/);
   // Minor 2: the words held before the answer is taken back, cleared if it is not.
   assert.match(part, /wordsBack = lastWords \|\| str\(value\(\)\.text\);\s*const a = await send\("ask\.take_back"/);
   assert.match(part, /if \(!a\.ok\) \{\s*wordsBack = "";/);
@@ -877,7 +877,8 @@ test("the password goes with the login once, is emptied as it goes, and never wa
   assert.match(part, /onPark\(useParked\(\), \(\) => away\(\)\);/, "and as its thread goes out of sight");
   // Not it, too many, or the line lost: said under the field, the question up and the login as typed. It is emptied after.
   const keep = part.slice(part.indexOf("const keep = async"), part.indexOf("const sayWhy = "));
-  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{[^{}]*if \(!untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\(got\.reason === "connection" \? got\.why : "The login was not replaced\. Try again\."\);\s*\}\s*setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/, "and on the part, the question closed, where its field went meanwhile");
+  assert.match(keep, /if \(!got\.ok && got\.why && untrack\(replacing\)\) \{[^{}]*if \(!untrack\(asksPassword\)\) \{\s*shutReplace\(\);\s*return void setErr\("The login was not replaced\. Try again\."\);\s*\}\s*setProofWhy\(got\.why\);\s*return void proof\?\.focus\(\);\s*\}\s*shutReplace\(\);\s*if \(got\.ok\) \{\s*field\?\.clear\(false\);/, "and on the part, the question closed, where its field went meanwhile");
+  assert.doesNotMatch(keep, /setErr\(got\.why(?: \|\||\))/, "why the Vault password was refused is said under its own field alone, never beside the login's");
   // What cannot be undone is read out as the question opens, though the focus starts past it.
   assert.match(part, /describedBy=\{`\$\{id\}-rl`\}/);
   assert.match(part, /<p id=\{`\$\{id\}-rl`\}>\{SAY\.replaceLead\}<\/p>/);

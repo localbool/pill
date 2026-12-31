@@ -833,6 +833,22 @@ test("the line lost once Unlock & Replace is pressed: never said to be kept, and
       assert.match(await text(app, ".akv .um-secret-err:not([hidden])"), /Your answer was not sent/);
       assert.deepEqual(await typed(), [login.username, login.password]);
     });
+
+    await t.test("a wrong password, and the question closed before the answer is in: the login said not to be replaced, never a wrong password beside its own", async () => {
+      await app.run(HOLD_ANSWER);
+      const ask = await pressed("Sign in, a wrong password, then closed", "", undefined, "wrong wrong");
+      await app.run(DROP);
+      await app.until(`!!document.querySelector('${rs} .u-sheet-x')`, 10_000);
+      await app.run(`(document.querySelector('${rs} .u-sheet-x').click(), true)`);
+      await app.until(`!document.querySelector('${rs}')`, 10_000);
+      await app.run(UNDROP);
+      await app.run(LET_GO);
+      await app.until(idle, 20_000);
+      assert.equal((await text(app, ".akv .um-secret-err:not([hidden])")).trim(), "The login was not replaced. Try again.");
+      assert.deepEqual(await typed(), [login.username, login.password], "the login is kept for the next try");
+      assert.deepEqual(await went(), ["vault.replace_secret_for_ask"], "nothing goes by itself");
+      assert.equal(partOf(app, ask).answer ?? null, null);
+    });
   } finally {
     await app.close();
   }

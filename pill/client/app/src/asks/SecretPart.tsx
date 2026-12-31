@@ -534,10 +534,10 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     if (!got.ok && got.off && untrack(replacing)) return keep(v);
     if (!got.ok && got.why && untrack(replacing)) {
       // Said on the part, as above, where the password was turned off meanwhile: its field is gone, and what was wrong with
-      // it would read there as said of the login's own password. The line lost is said as it is.
+      // it would read there as said of the login's own password.
       if (!untrack(asksPassword)) {
         shutReplace();
-        return void setErr(got.reason === "connection" ? got.why : t("asks.secret.notReplaced"));
+        return void setErr(t("asks.secret.notReplaced"));
       }
       setProofWhy(got.why);
       return void proof?.focus();
@@ -577,7 +577,8 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
     // The asked name now blocked: the part says so in place of the field; no second, nearly-same line in the bar (and
     // never "or paste a new one" beside a name nothing can be pasted under).
     if (r.block && name === s().name) return;
-    setErr(got.why || r.words);
+    // The question closed before the Vault password was refused: why is never said beside the login's own, as above.
+    setErr(got.why ? t("asks.secret.notReplaced") : r.words);
   };
 
   const sayWhy = () => {
