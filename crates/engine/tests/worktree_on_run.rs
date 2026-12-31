@@ -501,15 +501,19 @@ async fn an_agents_run_makes_no_worktree_and_starts_no_setup() {
     let Ok(RpcReply::Value(sent)) = sent else { panic!("the run was not taken") };
     wait_for(|| complete_assistant_count(&core) == 1, "the agent's run").await;
 
-    assert_eq!(*cwds.lock().unwrap(), [own.clone()], "it runs in the chat's own folder");
     let setup = core.project_actions.take_setup_handoff(sent["commandId"].as_str().unwrap(), CHAT);
+    let chat = core.workspace.chat(CHAT).unwrap().unwrap();
+    // Before anything is asserted: a setup that did start has a terminal,
+    // which a failed test would otherwise leave open.
+    core.shutdown().await;
+
+    let ran_in = cwds.lock().unwrap().clone();
+    assert_eq!(ran_in, vec![own.clone()], "it runs in the chat's own folder");
     assert!(setup.is_none(), "no setup was started: {setup:?}");
     assert!(!ran.exists(), "the project's setup command ran");
     assert!(!worktrees.join("repo").exists(), "a worktree was made");
-    let chat = core.workspace.chat(CHAT).unwrap().unwrap();
     assert_eq!(chat.cwd, Some(own), "the chat keeps its folder");
     assert_eq!(chat.branch, branch, "and its branch");
-    core.shutdown().await;
 }
 
 /// Long file paths are supported inside a checkout whose working directory
