@@ -125,8 +125,10 @@ pub struct MediaRenderRegistry {
 /// What an interrupted hub-run render says: it is never run again.
 pub const INTERRUPTED: &str = "Interrupted · not retried";
 /// Why the output of a hub-run render that succeeded was not registered,
-/// where a restart came first: its thread registers it.
-pub const INTERRUPTED_REGISTER: &str = "hub restarted before output was registered · retry with media_render_update";
+/// where a restart came first. Shown on its card, so it names no tool (the
+/// app's `errorToken` takes those out): how its thread registers it is said to
+/// the thread alone ([`recovered_text`]).
+pub const INTERRUPTED_REGISTER: &str = "hub restarted before output was registered";
 /// What a canceled hub-run render says: its program was not stopped.
 pub const TRACKING_STOPPED: &str = "Tracking stopped · provider run may finish";
 
@@ -191,11 +193,19 @@ impl MediaRenderRegistry {
     /// be told to its thread. One that had `succeeded`, its output file still
     /// waiting to be registered (up to [`crate::deliverables::COMMIT_HUB_WAIT`]),
     /// stays so, says why it was not, and is told too: once, for one that
-    /// says why is passed over by the next restart.
+    /// says why is passed over by the next restart. Those with nothing left to
+    /// register are left out as they are read, so old ones cost a start little.
     fn interrupt_runs(&self, now: pill_proto::Millis) {
         let rows: Vec<(String, String)> = {
             let conn = self.conn();
-            let Ok(mut stmt) = conn.prepare("SELECT id, run FROM renders WHERE state IN ('running', 'queued', 'succeeded') AND run IS NOT NULL") else { return };
+            // `json_extract` of a body that is not JSON would end the read, and
+            // leave every render after it as it was: `CASE` never tries one.
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT id, run FROM renders WHERE run IS NOT NULL AND (state IN ('running', 'queued') OR (state = 'succeeded' AND
+                 CASE WHEN json_valid(body) THEN json_extract(body, '$.deliverable_id') IS NULL AND json_extract(body, '$.error') IS NULL ELSE 0 END))",
+            ) else {
+                return;
+            };
             let Ok(rows) = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) else { return };
             rows.filter_map(Result::ok).collect()
         };
@@ -1600,7 +1610,17 @@ pub fn set_exec_for_tests(way: &WayIn, exec: ExecFn) {
 /// ([`MediaRenderRegistry::interrupt_runs`]), once the hub is up.
 pub async fn recover(way: &WayIn) {
     for job in way.media_renders.take_interrupted() {
-        wake(way, &job, ended_text(&job)).await;
+        wake(way, &job, recovered_text(&job)).await;
+    }
+}
+
+/// What a render's thread is told of it after a restart: how it ended, and
+/// for one that succeeded, how to register the output the restart left.
+fn recovered_text(job: &MediaRenderJob) -> String {
+    let ended = ended_text(job);
+    match job.state {
+        MediaRenderState::Succeeded => format!("{ended}{AND}register it with `{UPDATE_TOOL}` (`state: \"succeeded\"`, `output_file_path`)"),
+        _ => ended,
     }
 }
 
@@ -2091,6 +2111,9 @@ mod tests {
         ];
         {
             let r = MediaRenderRegistry::open(&dir, 1);
+            // Read first, and unreadable: it hides none of the rest.
+            r.put(&done("rnd_BROKEN"), Some(&plan(Some("/w/a.png")))).unwrap();
+            r.conn().execute("UPDATE renders SET body = 'not json' WHERE id = 'rnd_BROKEN'", []).unwrap();
             for (job, run) in &left {
                 r.put(job, run.as_ref()).unwrap();
             }
@@ -2102,13 +2125,14 @@ mod tests {
             told.sort_by(|a, b| a.id.cmp(&b.id));
             told
         };
-        let said = format!("{NOT_REGISTERED}{INTERRUPTED_REGISTER}");
+        let said = "Output not registered · hub restarted before output was registered";
         let r = MediaRenderRegistry::open(&dir, 5_000);
         let cut = r.get("rnd_CUT").unwrap().unwrap().0;
-        assert_eq!((cut.state, cut.error.as_deref(), cut.finished_at, cut.updated_at), (MediaRenderState::Succeeded, Some(said.as_str()), Some(2), 5_000), "it ended when it did");
+        assert_eq!((cut.state, cut.error.as_deref(), cut.finished_at, cut.updated_at), (MediaRenderState::Succeeded, Some(said), Some(2), 5_000), "it ended when it did, and its card names no tool");
         let first = told(&r);
         assert_eq!(first.iter().map(|job| job.id.as_str()).collect::<Vec<_>>(), ["rnd_CUT", "rnd_RUN"]);
-        assert_eq!(ended_text(&first[0]), format!("[Render succeeded] Turntable (rnd_CUT) blender · {said}"));
+        assert_eq!(recovered_text(&first[0]), format!("[Render succeeded] Turntable (rnd_CUT) blender · {said} · register it with `media_render_update` (`state: \"succeeded\"`, `output_file_path`)"));
+        assert_eq!(recovered_text(&first[1]), ended_text(&first[1]), "one that failed has nothing to register");
         assert_eq!((first[1].state, first[1].error.as_deref()), (MediaRenderState::Failed, Some(INTERRUPTED)), "one cut as it ran fails, output file or none");
         for (job, run) in &left {
             assert_eq!(r.get(&job.id).unwrap().unwrap(), (job.clone(), run.clone()), "{}: as it was", job.id);

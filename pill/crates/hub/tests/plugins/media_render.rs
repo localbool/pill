@@ -1124,7 +1124,7 @@ async fn media_render_an_output_registered_on_a_later_try_clears_why_it_was_not(
 /// that it was not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn media_render_an_output_a_restart_left_unregistered_is_told_and_registered_by_its_thread() {
-    use pill_hub::integrations::media_render::{MediaRenderRegistry, RunPlan, INTERRUPTED_REGISTER};
+    use pill_hub::integrations::media_render::{MediaRenderRegistry, RunPlan};
     use pill_proto::media_render::MediaRenderState;
     const FILES: &[(&str, u64)] = &[("/w/clips.zip", MIB + 7)];
     let mut w = world("niw7-output-restart").await;
@@ -1132,7 +1132,8 @@ async fn media_render_an_output_a_restart_left_unregistered_is_told_and_register
     let id = batch_of_clips(&mut w, &thread).await;
     let suite = w.hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap().into_iter().find(|node| node.name == "the suite").expect("the suite").id;
 
-    let said = format!("[Render succeeded] Four clips ({id}) runway · Output not registered · {INTERRUPTED_REGISTER}");
+    let error = "Output not registered · hub restarted before output was registered";
+    let said = format!("[Render succeeded] Four clips ({id}) runway · {error} · register it with `media_render_update` (`state: \"succeeded\"`, `output_file_path`)");
     let mut cards = Vec::new();
     for restart in 0..2 {
         let config = (*w.hub.config).clone();
@@ -1151,6 +1152,7 @@ async fn media_render_an_output_a_restart_left_unregistered_is_told_and_register
         cards.push(render_read(&w, &id).await);
     }
     assert_eq!((cards[0]["state"].as_str(), cards[0]["finished_at"].as_i64()), (Some("succeeded"), Some(1_900_000_000_000)), "{}", cards[0]);
+    assert_eq!(cards[0]["error"], error, "its card says why, and names no tool");
     assert_eq!(cards[0], cards[1], "the next restart changes nothing");
 
     connects(&w, &suite, |suite| reads_out(suite, FILES)).await;
