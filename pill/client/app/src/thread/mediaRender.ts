@@ -9,6 +9,7 @@ import type { TrayItem } from "./blocks";
 import { plainWords } from "../shell/refusals";
 import { t } from "../i18n/t";
 import type { Key } from "../i18n/types";
+import "../i18n/catalogs/en/shell";
 import "../i18n/catalogs/en/thread";
 import "../i18n/catalogs/en/threadBoot";
 
