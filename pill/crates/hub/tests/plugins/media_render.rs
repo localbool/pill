@@ -1015,6 +1015,54 @@ async fn media_render_an_output_registered_on_a_later_try_clears_why_it_was_not(
     for render in [&done["render"], &card] {
         assert!(render["deliverable_id"].is_string() && render["error"] == "clip 3 failed", "{render}");
     }
+
+    // Told with a try that does not register, it stays before why, said
+    // once however often that is tried, and alone once one registers.
+    let id = batch_of_clips(&mut w, &thread).await;
+    let mut missing = json!({ "render": id, "state": "succeeded", "output_file_path": "/w/missing.zip", "error": "clip 3 failed" });
+    for told in ["with it", "without it again", "nor then"] {
+        let refused = w.call(&thread, "media_render_update", missing.clone()).await.unwrap();
+        let error = refused["render"]["error"].as_str().unwrap_or_default();
+        assert!(error.starts_with("clip 3 failed · Output not registered · "), "{told}: {refused}");
+        assert_eq!((error.matches("clip 3 failed").count(), error.matches("Output not registered").count()), (1, 1), "{told}: {refused}");
+        missing.as_object_mut().unwrap().remove("error");
+    }
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/clips.zip" })).await.unwrap();
+    let card = render_read(&w, &id).await;
+    for render in [&done["render"], &card] {
+        assert!(render["deliverable_id"].is_string() && render["error"] == "clip 3 failed", "{render}");
+    }
+}
+
+/// Two tries at once with a file each: the render keeps the one registered
+/// first, and the other try is told of the deliverable it made beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_a_slower_try_is_told_of_the_deliverable_it_made() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut w = world("niw7-output-two-tries").await;
+    let open = Arc::new(AtomicBool::new(false));
+    let (thread, mut asked) = on_a_gated_machine(&mut w, open.clone(), |order| order.path == "/w/slow.zip", |order| piece_of(order, Some(if order.path == "/w/slow.zip" { 1_000 } else { 2_000 }))).await;
+    let id = batch_of_clips(&mut w, &thread).await;
+    let told = |path: &str| json!({ "render": id, "state": "succeeded", "output_file_path": path });
+    let slow = {
+        let (tools, thread, args) = (w.hub.tools.clone(), thread.clone(), told("/w/slow.zip"));
+        tokio::spawn(async move { Box::pin(tools.call_as_thread(&thread, "slow-try", "media_render_update", args)).await })
+    };
+    assert_eq!(next_asked(&mut asked).await, ("/w/slow.zip".to_owned(), 0));
+    let quick = w.call(&thread, "media_render_update", told("/w/quick.zip")).await.unwrap();
+    let kept = quick["render"]["deliverable_id"].as_str().unwrap_or_else(|| panic!("registered: {quick}")).to_owned();
+    assert!(quick.get("extra_deliverable_id").is_none(), "{quick}");
+
+    open.store(true, Ordering::SeqCst);
+    let (answer, error) = tokio::time::timeout(Duration::from_secs(30), slow).await.expect("it ends").unwrap();
+    assert!(error.is_none(), "{error:?}");
+    let slow: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!((slow["render"]["deliverable_id"].as_str(), slow["render"].get("error")), (Some(kept.as_str()), None), "{slow}");
+    let extra: DeliverableId = serde_json::from_value(slow["extra_deliverable_id"].clone()).unwrap_or_else(|_| panic!("told of its own: {slow}"));
+    assert_ne!(extra.as_str(), kept);
+    let extra = w.deliverable(&extra).await;
+    assert_eq!((extra.revision_count, extra.render_job_id.as_deref()), (1, Some(id.as_str())), "whole, for whoever wants it");
+    assert_eq!(render_read(&w, &id).await["deliverable_id"], json!(kept));
 }
 
 /// A try whose file was registered and whose first revision was refused,
@@ -1047,7 +1095,7 @@ async fn media_render_another_file_after_a_refused_commit_is_kept_as_its_own() {
     // The same file again is that same try: its registration found, its
     // revision refused.
     let refused = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/first.zip" })).await.unwrap();
-    assert!(refused["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ") && why.contains("archived")), "{refused}");
+    assert!(refused["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ") && why.contains("archived") && why.contains(left.as_str())), "and names what it left: {refused}");
     assert!(refused["render"].get("deliverable_id").is_none(), "{refused}");
 
     let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/second.zip" })).await.unwrap();
@@ -1060,50 +1108,139 @@ async fn media_render_another_file_after_a_refused_commit_is_kept_as_its_own() {
     assert_eq!((left.revision_count, made.revision_count, made.render_job_id.as_deref()), (0, 1, Some(id.as_str())));
 }
 
-/// A few commits at once read a file whole; one more asks its machine for
-/// nothing until one of them is done, and then every one lands.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn media_render_commits_of_files_are_read_a_few_at_a_time() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    const MOST: usize = pill_hub::deliverables::COMMIT_FILES_MOST;
-    let mut w = world("niw7-commit-files").await;
-    let open = Arc::new(AtomicBool::new(false));
-    let (told, mut asked) = tokio::sync::mpsc::unbounded_channel::<String>();
-    // Answers nothing until `open`, and says what it was asked for.
-    let gate = open.clone();
-    let thread = on_a_machine(&mut w, |mut suite| async move {
+/// A thread on a machine ([`on_a_machine`]) that says each piece it is
+/// asked for (its path, and where it begins), and answers it with `answer`:
+/// at once, or, one that `waits`, once `open`.
+async fn on_a_gated_machine(
+    w: &mut World,
+    open: Arc<std::sync::atomic::AtomicBool>,
+    waits: impl Fn(&ReadFile) -> bool + Send + Sync + 'static,
+    answer: impl Fn(&ReadFile) -> NodeFrame + Send + Sync + 'static,
+) -> (ThreadId, tokio::sync::mpsc::UnboundedReceiver<(String, u64)>) {
+    let (told, asked) = tokio::sync::mpsc::unbounded_channel();
+    let thread = on_a_machine(w, |mut suite| async move {
         let mut held = Vec::new();
         while !told.is_closed() {
-            if let Ok(HubFrame::ReadFile(order)) = suite.next(Duration::from_millis(50)).await {
-                let _ = told.send(order.path.clone());
-                held.push(order);
-            }
-            if gate.load(Ordering::SeqCst) {
+            let open = open.load(std::sync::atomic::Ordering::SeqCst);
+            if open {
                 for order in held.drain(..) {
-                    suite.send(&piece_of(&order, Some(1_000))).await;
+                    suite.send(&answer(&order)).await;
+                }
+            }
+            if let Ok(HubFrame::ReadFile(order)) = suite.next(Duration::from_millis(50)).await {
+                let _ = told.send((order.path.clone(), order.offset));
+                if !open && waits(&order) {
+                    held.push(order);
+                } else {
+                    suite.send(&answer(&order)).await;
                 }
             }
         }
     })
     .await;
+    (thread, asked)
+}
 
-    let commits: Vec<_> = (0..MOST + 2)
-        .map(|n| {
-            let (tools, thread) = (w.hub.tools.clone(), thread.clone());
-            let args = json!({ "name": format!("Clip {n}.mp4"), "media_type": "video/mp4", "file_path": format!("/w/clip-{n}.mp4"), "summary": "A clip" });
-            tokio::spawn(async move { Box::pin(tools.call_as_thread(&thread, &format!("commit-{n}"), "deliverable_commit", args)).await })
-        })
-        .collect();
+async fn next_asked(asked: &mut tokio::sync::mpsc::UnboundedReceiver<(String, u64)>) -> (String, u64) {
+    tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("a file is read").unwrap()
+}
+
+/// Commits of large files take all the room there is for them: one more
+/// reads no further than its size, holding nothing, until one of them is
+/// done, then lands. Meanwhile a small one lands at once, one over a
+/// machine's own file (read whole beside it) waits as a large one does, and
+/// a path refused is refused at once, whatever room is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_commits_of_files_share_room_by_size() {
+    use pill_hub::deliverables::{COMMIT_HELD_MOST, COMMIT_HELD_SMALL};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const LARGE: [u64; 4] = [64, 64, 64, 48];
+    const { assert!((LARGE[0] + LARGE[1] + LARGE[2] + LARGE[3]) * MIB == COMMIT_HELD_MOST - COMMIT_HELD_SMALL) };
+    let mut w = world("niw7-commit-room").await;
+    let open = Arc::new(AtomicBool::new(false));
+    // A large file's first piece at once, and no more of it: gone once open.
+    // `stuck` ones answer nothing until then.
+    let (thread, mut asked) = on_a_gated_machine(
+        &mut w,
+        open.clone(),
+        |order| order.path.starts_with("/w/stuck") || (order.path.starts_with("/w/large") && order.offset > 0),
+        |order| {
+            let large = order.path.strip_prefix("/w/large-").and_then(|n| n.parse::<usize>().ok());
+            match (large, order.path.as_str()) {
+                (Some(_), _) if order.offset > 0 => piece_of(order, None),
+                (Some(n), _) => piece_of(order, Some(LARGE[n] * MIB)),
+                (None, "/w/next.mp4") => piece_of(order, Some(2 * MIB)),
+                _ => piece_of(order, Some(1_000)),
+            }
+        },
+    )
+    .await;
+    let args = |path: &str| json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": path, "summary": "A clip" });
+    let (tools, as_thread) = (w.hub.tools.clone(), thread.clone());
+    let begin = |call: String, args: Value| {
+        let (tools, thread) = (tools.clone(), as_thread.clone());
+        tokio::spawn(async move { Box::pin(tools.call_as_thread(&thread, &call, "deliverable_commit", args)).await })
+    };
+    let ended = |commit: tokio::task::JoinHandle<(String, Option<String>)>| async move { tokio::time::timeout(Duration::from_secs(30), commit).await.expect("the commit ends").unwrap() };
+
+    // The machine's own file, registered with no revision yet.
+    let (member, id) = (w.member.clone(), thread.clone());
+    let place = w.hub.record.read(move |store| Ok(store.find::<Thread>(id.as_str())?.and_then(|row| row.place))).await.unwrap().expect("its place");
+    let node = w.hub.record.read(move |store| Ok(store.find::<pill_proto::Place>(place.as_str())?.and_then(|place| place.node))).await.unwrap().expect("its machine");
+    let source = json!({ "kind": "node", "node": node, "path": "/w/book.md" });
+    let studio = w.studio.clone();
+    let made = Box::pin(w.hub.way.send(member, Some("niw7-book".into()), "deliverable.register", json!({ "project": studio, "name": "Book.md", "media_type": "text/markdown", "source": source }), Vec::new())).await.unwrap();
+    let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable: book, .. } } = made.output else { panic!("{made:?}") };
+
+    let large: Vec<_> = (0..LARGE.len()).map(|n| begin(format!("large-{n}"), args(&format!("/w/large-{n}")))).collect();
     let mut reading = std::collections::BTreeSet::new();
-    while reading.len() < MOST {
-        reading.insert(tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("a commit reads its file").unwrap());
+    while reading.len() < LARGE.len() {
+        let (path, offset) = next_asked(&mut asked).await;
+        if path.starts_with("/w/large") && offset > 0 {
+            reading.insert(path);
+        }
     }
+    let next = begin("next".into(), args("/w/next.mp4"));
+    assert_eq!(next_asked(&mut asked).await, ("/w/next.mp4".to_owned(), 0), "its size is known");
+    let over = begin("over".into(), json!({ "deliverable": book, "text": "# Another book\n", "state": "committed", "summary": "Another" }));
     let more = tokio::time::timeout(Duration::from_millis(750), asked.recv()).await;
-    assert!(more.is_err(), "one more is read while {MOST} are: {more:?} beside {reading:?}");
+    assert!(more.is_err(), "read with no room for it: {more:?}");
+
+    for n in 0..3 {
+        let (answer, error) = ended(begin(format!("small-{n}"), args(&format!("/w/small-{n}.mp4")))).await;
+        assert!(error.is_none() && answer.contains("\"committed\""), "small {n}: {error:?} {answer}");
+        assert_eq!(next_asked(&mut asked).await, (format!("/w/small-{n}.mp4"), 0));
+    }
+
+    // No room left for a small one either: a path refused still is, at once.
+    let stuck: Vec<_> = (0..COMMIT_HELD_SMALL / MIB).map(|n| begin(format!("stuck-{n}"), args(&format!("/w/stuck-{n}")))).collect();
+    for _ in &stuck {
+        assert!(next_asked(&mut asked).await.0.starts_with("/w/stuck"));
+    }
+    let small = begin("small-waits".into(), args("/w/small.mp4"));
+    // The writer runs on no machine.
+    let nowhere = w.writer.clone();
+    for (who, path, says) in [(&thread, "/etc/passwd", "outside the folders"), (&thread, "/w/../etc/passwd", "climb out"), (&nowhere, "/w/small.mp4", "none of the owner's machines")] {
+        let refused = tokio::time::timeout(Duration::from_secs(5), w.call(who, "deliverable_commit", args(path))).await.unwrap_or_else(|_| panic!("{path} waited for room")).unwrap_err();
+        assert!(refused.contains("read_refused") && refused.contains(says), "{path}: {refused}");
+    }
+    let more = tokio::time::timeout(Duration::from_millis(300), asked.recv()).await;
+    assert!(more.is_err() && !small.is_finished(), "read with no room for it, or for a path refused: {more:?}");
 
     open.store(true, Ordering::SeqCst);
-    for commit in commits {
-        let (answer, error) = tokio::time::timeout(Duration::from_secs(30), commit).await.expect("every commit is let in").unwrap();
-        assert!(error.is_none() && answer.contains("\"committed\""), "{error:?} {answer}");
+    for commit in large {
+        let (answer, error) = ended(commit).await;
+        assert!(error.as_deref().is_some_and(|why| why.contains("bytes_not_found")), "gone: {error:?} {answer}");
+    }
+    for commit in stuck.into_iter().chain([next, small, over]) {
+        let (answer, error) = ended(commit).await;
+        assert!(error.is_none() && answer.contains("\"revision\""), "{error:?} {answer}");
+    }
+    let mut after = Vec::new();
+    while let Ok(piece) = asked.try_recv() {
+        after.push(piece);
+    }
+    for piece in [("/w/next.mp4", 0), ("/w/next.mp4", MIB), ("/w/book.md", 0)] {
+        assert!(after.contains(&(piece.0.to_owned(), piece.1)), "{piece:?} read once there was room: {after:?}");
     }
 }
