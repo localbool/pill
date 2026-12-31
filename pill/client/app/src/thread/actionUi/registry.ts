@@ -10,7 +10,7 @@ import { github, githubList, saysByExit } from "./parsers/github";
 import { message, messaging } from "./parsers/messaging";
 import { productivity } from "./parsers/productivity";
 import type { View } from "./parsers/records";
-import { alike, answerOf, argOf, bag, commandSubject, countOf, fills, flagFacts, flagOf, isSecret, isUnread, jqColumns, labelOf, ranOf, readCall, scopeOf, shellLine, typedOf, unboxed, word } from "./parsers/universal";
+import { alike, answerOf, argOf, bag, commandSubject, countOf, fills, flagFacts, flagOf, isSecret, isUnread, jqColumns, labelOf, ranOf, readCall, scopeOf, shellLine, typedOf, unboxed, wholeOf, word } from "./parsers/universal";
 import type { Call, Kept, Ran } from "./parsers/universal";
 import { isOwn } from "./parsers/core";
 import { searchesWeb, webSearch } from "./parsers/web";
@@ -88,7 +88,7 @@ function universal(call: Call, output: string, how: Kept): Shown & { long: Secti
   const facts: Fact[] = [];
   const long: Fact[] = [];
   for (const [k, v] of Object.entries(call.args)) {
-    if (k === "kind" || v === null || v === undefined || v === "" || isSecret(k) || isUnread(v) || isBoilerplate(k, v) || (onFile && /^(?:path|paths|file_path)$/.test(k))) continue;
+    if (k === "kind" || v === null || v === undefined || v === "" || isSecret(k, v) || isUnread(v) || isBoilerplate(k, v) || (onFile && /^(?:path|paths|file_path)$/.test(k))) continue;
     const s = argOf(v);
     if (s) (s.length <= SHORT_MOST && !s.includes("\n") ? facts : long).push({ k: labelOf(k), v: s });
   }
@@ -180,6 +180,6 @@ export function present(item: ActionFactsIn, detail: ActionDetail | null | undef
   const rest = Object.fromEntries(Object.entries(args).filter(([k, v]) => k !== "kind" && !(typeof v === "string" && v.includes("\n"))));
   // So is what a program printed, and the rest of what is said of its run is beside it.
   // Cut before either began, it has nothing of them to say, and Raw shows the answer itself.
-  const printed = ran && !(ran.cut && !ran.stdout && !ran.stderr) ? { output: ran.stdout, errors: ran.stderr, rest: Object.keys(ran.rest).length ? JSON.stringify(ran.rest, null, 2) : "" } : undefined;
-  return { ...shown, sections: fromOutside(call, item.integration ?? "") ? asWeb(shown.sections) : shown.sections, chip: failed ? null : shown.chip, raw: { command, ...(call.kind === "tool" && call.tool && !command ? { tool: call.tool } : {}), input: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : "", written, ...(printed ? { printed } : {}) } };
+  const printed = ran && !(ran.cut && !ran.stdout && !ran.stderr) ? { output: ran.stdout, errors: ran.stderr, rest: Object.keys(ran.rest).length ? wholeOf(ran.rest) : "" } : undefined;
+  return { ...shown, sections: fromOutside(call, item.integration ?? "") ? asWeb(shown.sections) : shown.sections, chip: failed ? null : shown.chip, raw: { command, ...(call.kind === "tool" && call.tool && !command ? { tool: call.tool } : {}), input: Object.keys(rest).length ? wholeOf(rest) : "", written, ...(printed ? { printed } : {}) } };
 }

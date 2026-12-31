@@ -33,14 +33,14 @@ export function counted(unit: string, n: number): string {
   }
 }
 
-/** A day with no time of day: what the clock says of its midnight, less that, and its year only where it is not this one. */
+/** A day with no time of day: what the clock says of its noon, less that, and its year only where it is not this one. Its midnight may be none: where clocks change then, the day begins at 01:00. */
 export function dayOf(ms: number | undefined): string {
   if (ms === undefined) return "";
-  const day = new Date(ms).setHours(0, 0, 0, 0);
+  const day = new Date(ms).setHours(12, 0, 0, 0);
   // Said from another day of this year: from its own, the clock says the time alone.
   const now = new Date();
   const from = new Date(now.getFullYear(), new Date(day).getMonth() ? 0 : 1, 1).getTime();
-  return dayClock(day, from).replace(/,? 00:00$/, "");
+  return dayClock(day, from).replace(/,? 12:00$/, "");
 }
 
 const DAY = 86_400_000;

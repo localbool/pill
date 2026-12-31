@@ -559,7 +559,7 @@ function api(c: CliCall, output: string, how: Kept): View | null {
     const name = v.slice(0, eq);
     const said = v.slice(eq + 1);
     // A whole text (a body, a query) is Raw's.
-    return isSecret(name) || !said || said.length > 80 || said.includes("\n") ? [] : [{ k: labelOf(name), v: said }];
+    return isSecret(name, said) || !said || said.length > 80 || said.includes("\n") ? [] : [{ k: labelOf(name), v: said }];
   });
   const answer = answerOf(output, jqColumns(jqOf(c)), how);
   const of = endpoint.split("?")[0]!.split("/").at(-1)!.toLowerCase();

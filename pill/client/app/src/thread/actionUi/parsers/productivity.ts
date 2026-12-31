@@ -210,9 +210,10 @@ function propertyFacts(given: unknown, named = ""): Fact[] {
   return [...read]
     .flatMap(([key, v]): Fact[] => {
       const label = oneLine(key, 40);
-      if (!label || isSecret(key)) return [];
+      const said = propertySaid(v);
+      if (!label || isSecret(key, said)) return [];
       const link = linkFact(label, bag(v)?.url ?? v);
-      return link.length ? link : factRows([[label, propertySaid(v)]]);
+      return link.length ? link : factRows([[label, said]]);
     })
     .slice(0, PROPERTIES_MOST);
 }

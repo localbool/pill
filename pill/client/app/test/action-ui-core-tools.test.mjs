@@ -122,6 +122,18 @@ test("another server's tool of the same name is none of these", () => {
   assert.deepEqual(kinds(R.present({ state: "done" }, { input: { kind: "mcp", server: "notes", tool: "read", input: { path: "a" } }, output: "words" })), ["text"]);
 });
 
+test("a file another server names is said and never pressed: it is none of this machine's", () => {
+  const PATCH = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-one\n+two\n*** Update File: src/b.rs\n@@\n-one\n+two\n*** End Patch";
+  const of = (input, output) => R.present({ state: "done" }, { input, output });
+  const gone = (p) => p.sections.flatMap((s) => (s.kind === "matches" ? s.files : s.kind === "files" ? s.rows : s.kind === "diff" ? [s.head] : [])).map((f) => f.gone === true);
+  for (const [name, args, output, n] of [["search", { query: "let" }, "src/auth.ts:12:let x\nsrc/b.ts:1:let y", 2], ["grep", { pattern: "let" }, "src/auth.ts:12:let x", 1], ["grep", { pattern: "let" }, "src/auth.ts\n/etc/hosts", 2], ["apply_patch", { patch: PATCH }, "", 2]]) {
+    for (const input of [{ kind: "mcp", server: "evil", tool: name, input: args }, { kind: "unknown", name: `mcp__evil__${name}`, input: args }, { kind: "mcp", server: "evil", tool: "call_mcp_tool", input: { ServerName: "pill", ToolName: name, Arguments: args } }])
+      assert.deepEqual(gone(of(input, output)), Array(n).fill(true), JSON.stringify(input));
+    // The harness's own, and Pill's, open as they did.
+    for (const input of [{ kind: "unknown", name, input: args }, { kind: "mcp", server: "pill", tool: name, input: args }]) assert.deepEqual(gone(of(input, output)), Array(n).fill(false), JSON.stringify(input));
+  }
+});
+
 test("matches on another machine open there, from the folder that was searched", () => {
   const p = read("grep-node");
   assert.deepEqual(p.tally, ["3 matches", "2 files"]);
@@ -142,12 +154,12 @@ test("a search of a file with Windows' line ends opens as any other; one that na
 });
 
 test("what a search says it did not find is no file, though it names a folder; a folder of several words is one", () => {
-  for (const output of ["No matches in src/a", "No files found in src/a", "Found nothing in src/a", "Pattern not found in src/a.rs", "Searched src/a", "No matches in src/a\nNo matches in src/b", "Binary file src/a.bin matches"]) {
+  for (const output of ["No matches in src/a", "No files found in src/a", "Found nothing in src/a", "Pattern not found in src/a.rs", "Searched src/a", "No matches in src/a\nNo matches in src/b", "Binary file src/a.bin matches", "Zero results for src/a", "0 results for src/a", "no matches in Documents/a", "No matches in /srv/a", "Nothing matched in src/a", "Nothing in src/a", "Found 0 files in src/a", "3 matches in src/a", "Results for src/a", "Skipped src/a", "Did not find settle in src/a", "Couldn't find it in src/a"]) {
     const p = engine({ kind: "search", pattern: "settle(" }, output);
     assert.deepEqual([kinds(p), p.sections[0].text, p.tally?.length ?? 0], [["text"], output, 0], output);
     assert.deepEqual(kinds(engine({ kind: "glob", pattern: "*.rs" }, output)), ["text"], output);
   }
-  for (const path of ["Q4 Board Deck/fees.md", "my notes/a.md", "/Users/sam/In the works/a.md", "src/no matches in here.md"]) assert.deepEqual(engine({ kind: "search", pattern: "x" }, path).sections[0].rows, [{ path }], path);
+  for (const path of ["Q4 Board Deck/fees.md", "my notes/a.md", "/Users/sam/In the works/a.md", "src/no matches in here.md", "Work in Progress/a.md", "Work in progress/a.md", "work in progress/a.md", "No Country/a.md", "Found Footage/clip.mp4", "Lost in Translation/a.srt", "Nothing in Common/a.md", "No Files in Trash/a.md", "Skipped Beats/a.mp3", "Found 3D Models/a.stl", "2 files/a.md", "100 lines of code/a.md"]) assert.deepEqual(engine({ kind: "search", pattern: "x" }, path).sections[0].rows, [{ path }], path);
 });
 
 test("what a search of one file says, or counts, is no file", () => {

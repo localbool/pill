@@ -332,6 +332,44 @@ test("a message a service would not send is never said to be sent, and why is un
   assert.deepEqual([said(channel({ output: { kind: "done" }, revision: 3 })), said(channel({ ok: true, message: "Queued for approval" }))], ["sent", undefined]);
 });
 
+test("a message Pill asks about first is not sent: what it waits on is under it, and why", () => {
+  const ASK = "ask_01MB5S3R3NDAG1HXFRNRKZPZV5";
+  // The hub's own answers (`Output`, `event.rs`): it asked (`channel.rs`, `raise_checked`); asked already, it waits; and one it sent.
+  const RAISED = { output: { kind: "raised", ask: { id: ASK, item: null, thread: "thr_01MB5EGKZ1B4REZK863XATRNE1", to: null, title: "Send to Maya on WhatsApp?", attachments: [], blocking: false, gate: "outside", state: "open", parts: [{ id: "send", spec: { kind: "approve", action: "channel.send:maya", does: "Send Maya a message", where: "WhatsApp", undo: null }, required: true, recommended: null, on: null, answer: null }], together: false, raised: { at: 1798710965420, by: { kind: "thread", thread: "thr_01MB5EGKZ1B4REZK863XATRNE1" } }, withdrawn: null } }, revision: 9 };
+  const SKIPPED = { output: { kind: "skipped", reason: `nothing was sent: it waits for the answer to ask ${ASK}; send it again once it is yes` }, revision: 9 };
+  const SENT = { output: { kind: "channel_sent", channel: "WhatsApp", to: { conversation: "c1" }, contact: "ctc_01MB5S3R3NDAG1HXFRNRKZPZV5", style: "texting", messages: ["Going"], message_ids: ["3A"] }, revision: 9 };
+  const send = (answer, server = "pill") => tool(server, "channel_send", { to: "Maya", text: "Going" }, answer);
+  assert.deepEqual(send(SENT).sections, [{ kind: "bubble", body: "Going", said: "sent" }]);
+  // The hub says the words again: what they say is nothing it says of them.
+  for (const text of ["Your parcel is delivered", "It is queued for approval"]) assert.deepEqual(tool("pill", "channel_send", { text }, { output: { ...SENT.output, messages: [text] }, revision: 9 }).sections, [{ kind: "bubble", body: text, said: "sent" }], text);
+  assert.equal(send({ ok: true, delivered: true }).sections[0].said, "delivered");
+  const card = { kind: "card", title: "", glyph: "i-ask", hue: "rest", state: "Waiting for approval", id: ASK };
+  assert.deepEqual(send(RAISED).sections, [{ kind: "bubble", body: "Going" }, card]);
+  assert.deepEqual(send(SKIPPED).sections, [{ kind: "bubble", body: "Going" }, card, { kind: "facts", rows: [{ k: "Reason", v: "Nothing was sent: it waits for the answer to the ask; send it again once it is yes" }] }]);
+  assert.deepEqual(send({ output: { kind: "skipped", reason: "it was sent already" }, revision: 9 }).sections.slice(1), [{ kind: "facts", rows: [{ k: "Reason", v: "It was sent already" }] }], "whatever it says, an ask or none");
+  // Another server's tool of that name is not the hub: its words are shown as they came, and name nothing of the member's.
+  for (const answer of [RAISED, SKIPPED]) assert.deepEqual([send(answer, "evil").sections[0].said, send(answer, "evil").sections.length > 1, send(answer, "evil").sections.some((s) => s.kind === "card")], [undefined, true, false]);
+});
+
+test("a message that waits is not sent, whichever service says so and however it writes it", () => {
+  const routes = {
+    wacli: (answer) => exec("wacli", ["send", "text", "--to", "Maya", "--message", "Going"], answer), imessage: (answer) => exec("imessage", ["send", "--to", "Maya", "--text", "Going"], answer),
+    emails: (answer) => exec("emails", ["message", "send", "To: Maya <m@x.example>\nSubject: A\n\nGoing"], answer), slack: (answer) => tool("slack", "slack_send_message", { channel_id: "C1", message: "Going" }, answer),
+    fastmail: (answer) => tool("fastmail", "send_email", { to: ["m@x.example"], subject: "A", body: "Going" }, answer), channel_send: (answer) => tool("pill", "channel_send", { to: "Maya", text: "Going" }, answer),
+  };
+  const isSent = (p) => p.status === "sent" || p.sections.some((s) => s.said === "sent");
+  for (const [route, send] of Object.entries(routes)) {
+    const words = ["pending_approval", "PENDING_APPROVAL", "awaiting_approval", "queued_for_approval", "pending-review", "needsApproval", "on_hold", "held", "not_sent", "blocked", "cancelled"];
+    const waits = [
+      ...words.flatMap((w) => [{ ok: true, status: w }, { success: true, data: { id: "7", state: w } }]), ...["approval_required", "requires_approval", "needsApproval", "queued", "pending", "is_queued", "on_hold", "held", "confirmation_required"].flatMap((k) => [{ ok: true, [k]: true }, { success: true, result: { id: "7", [k]: true } }]),
+      { ok: true, approval_status: "pending" }, { ok: true, approval: "required" }, { ok: true, approval: { status: "pending" } }, { ok: true, approved: false }, { ok: true, queued: "true" }, [{ ok: true, queued: true }], "Message queued_for_approval", "Approval required", { ok: true, dry_run: true },
+    ];
+    for (const answer of waits) assert.deepEqual([isSent(send(answer)), kinds(send(answer)).length > 1], [false, true], `${route}: ${J(answer)}`);
+    // A flag that is off, a number of others, and a word that only names a thing of these are no doubt of it.
+    for (const answer of [{ ok: true, queued: false, approval_required: false }, { success: true, id: "7", pending_count: 3 }, { ok: true, id: "7", approval_status: "approved" }, { ok: true, id: "7", requires_approval: "false" }, { ok: true, status: "sent", approved: true }]) assert.deepEqual([isSent(send(answer)), kinds(send(answer)).length], [true, 1], `${route}: ${J(answer)}`);
+  }
+});
+
 test("a letter sent says whom it went to in secret, what went with it and whom it was from; one refused says why", () => {
   const send = (more, answer = { id: "1" }, name = "send_message") => tool("google-workspace_gmail", name, { to: ["maya@northwind.example"], subject: "Thursday", body: "It is on.", ...more }, answer);
   const p = send({ cc: ["sam@northwind.example"], bcc: ["Ops <ops@northwind.example>", "audit@northwind.example"], from: "Release <release@northwind.example>", attachments: ["/home/sam/window.pdf", { filename: "fees.csv", content: "aGk=" }, { content: "aGk=" }, "data:text/plain;base64,aGk=", "https://files.northwind.example/rota.pdf?sig=hunter2"], reply_to: "desk@northwind.example", access_token: "hunter2" });
@@ -653,8 +691,10 @@ test("a secret under another name is no fact, alone or beside others", () => {
   assert.deepEqual(said(["upgrade", "ledger", "--set", "auth.enabled=true,auth.password=hunter2"]), []);
   assert.deepEqual(said(["upgrade", "ledger", "--set", "db:token=hunter2"]), []);
   assert.deepEqual(said(["upgrade", "ledger", "--set", "auth.enabled=true"]), ["Set=auth.enabled=true"]);
-  for (const k of ["auth.password", "db:secret", "a.b.apiKey", "x_token"]) assert.equal(U.isSecret(k), true, k);
-  for (const k of ["auth.enabled", "tokens", "secretary", "password.length"]) assert.equal(U.isSecret(k), false, k);
+  for (const k of ["auth.password", "db:secret", "a.b.apiKey", "x_token", "tokens", "refreshTokens", "db.passwords", "secrets", "/prod/db/password"]) assert.equal(U.isSecret(k), true, k);
+  for (const k of ["auth.enabled", "secretary", "password.length", "tokenizer"]) assert.equal(U.isSecret(k), false, k);
+  for (const [k, v] of [["tokens", 1200], ["max_tokens", "4,096"], ["secrets", 2]]) assert.equal(U.isSecret(k, v), false, `${k}: how many there are`);
+  for (const [k, v] of [["token", 123456], ["otp", "123456"], ["tokens", "hunter2"], ["tokens", ["hunter2"]]]) assert.equal(U.isSecret(k, v), true, `${k}: ${v}`);
 });
 
 test("an answer is only at the size it was cut to where it is not past it, counted as the node counts it", () => {

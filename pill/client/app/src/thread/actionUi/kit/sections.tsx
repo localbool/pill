@@ -150,9 +150,11 @@ function Matches(props: { s: Of<"matches">; onOpenFile?: OpenFile }): JSX.Elemen
         <For each={list.shown()}>
           {(f) => (
             <li class="na-file">
-              <button type="button" class="na-path" onClick={() => props.onOpenFile?.(f.open ?? f.path, f.node)}>
-                <Opens text={f.path} mono />
-              </button>
+              <Show when={!f.gone} fallback={<div class="na-fhead"><bdi class="na-mono" dir="ltr"><Parted text={f.path} /></bdi></div>}>
+                <button type="button" class="na-path" onClick={() => props.onOpenFile?.(f.open ?? f.path, f.node)}>
+                  <Opens text={f.path} mono />
+                </button>
+              </Show>
               <div class="na-code na-lines" dir="ltr">
                 <For each={f.lines}>
                   {(l) => (
@@ -176,7 +178,7 @@ function Matches(props: { s: Of<"matches">; onOpenFile?: OpenFile }): JSX.Elemen
   );
 }
 
-/** Files a listing found: each one press whole; a folder is said alone. */
+/** Files a listing found: each one press whole; a folder, or a file that is none of this machine's, is said alone. */
 function Files(props: { s: Of<"files">; onOpenFile?: OpenFile }): JSX.Element {
   const list = useFirst<FileRow>(() => props.s.rows, 8);
   const row = (f: FileRow) => (
@@ -195,7 +197,7 @@ function Files(props: { s: Of<"files">; onOpenFile?: OpenFile }): JSX.Element {
         <For each={list.shown()}>
           {(f) => (
             <li>
-              <Show when={!f.folder} fallback={<div class="na-r na-fr">{row(f)}</div>}>
+              <Show when={!f.folder && !f.gone} fallback={<div class="na-r na-fr">{row(f)}</div>}>
                 <button type="button" class="na-r na-fr" onClick={() => props.onOpenFile?.(f.open ?? f.path, f.node)}>
                   {row(f)}
                 </button>

@@ -4,6 +4,7 @@
 
 import { dayClock } from "../../../times";
 import type { ActionPresentation, Section, Status } from "../types";
+import { isOwn } from "./core";
 import { counted, say } from "../words";
 import { at, bagsAt, clockAt, col, factRows, factsSection, gridView, isWhole, isoAt, msOf, numAt, oneLine, otherArgs, rowsOrOne, saysNothing, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
@@ -37,9 +38,10 @@ export function readMail(raw: string): { to: string; cc: string; bcc: string; su
  */
 const named = (to: { name: string; address: string }): ActionPresentation["chip"] => ((to.name !== to.address || !/[+@\d]/.test(to.name)) && isSayable(to.name) && !/\d{3,}|=\?|:\/\//.test(to.name) ? { target: to.name } : null);
 
-const said = (output: string): Status => {
+/** Sent, or Delivered where the answer says so of itself: never by the words that were sent (`own`), which it may say again. */
+const said = (output: string, own: string): Status => {
   const b = bag(jsonOf(output));
-  const status = word(b?.status) || word(bag(b?.output)?.status) || output;
+  const status = !b ? output : word(b.status) || word(bag(b.output)?.status) || (parts(b).some((r) => r.delivered === true) ? "delivered" : notesOf(b, own).join(" "));
   return /\bdelivered\b/i.test(status) && !/\bnot\b|n['’]t\b/i.test(status) ? "delivered" : "sent";
 };
 
@@ -58,9 +60,25 @@ const isSaidTo = (v: unknown): boolean => !!v && !(typeof v === "object" && !Obj
 const NOT_SENT = /^(?:an )?error\b|^(?:failed|unable|could ?n[o'’]t|cannot|(?:message|e-?mail) (?:was )?not sent)\b/i;
 /** The record an answer is, and those a service puts what it says of the message in. */
 const parts = (b: Bag): Bag[] => [b, ...["result", "data", "output", "message"].map((k) => bag(b[k])).filter((x) => x !== null)];
-const refuses = (r: Bag): boolean => ["ok", "success", "sent"].some((k) => r[k] === false) || ["error", "errors", "isError", "failed"].some((k) => isSaidTo(r[k])) || /fail|error|reject|denied|bounce|undeliver/i.test(word(r.status));
+const refuses = (r: Bag): boolean => ["ok", "success", "sent"].some((k) => r[k] === false) || ["error", "errors", "isError", "failed"].some((k) => isSaidTo(r[k])) || /fail|error|reject|denied|bounce|undeliver|unsent|not[\s_-]?sent|blocked|skipped|cancell?ed/i.test(word(r.status) || word(r.state));
 /** Words of one that is still on its way, or waits on somebody: neither sent nor refused. */
-const WAITS = /\b(?:queued|queueing|enqueued|pending|(?:a?waiting|awaits?|needs|requires|for|under|in) (?:your |an? |the )?(?:approval|review|moderation|confirmation)|on hold|not yet sent|will be sent|sending later)\b/i;
+const WAITS = /\b(?:queued|queueing|enqueued|pending|(?:a?waiting|awaits?|needs|requires|for|under|in) (?:your |an? |the )?(?:approval|review|moderation|confirmation)|(?:approval|review|moderation|confirmation) (?:is )?(?:required|needed)|on hold|dry run|not yet sent|will be sent|sending later)\b|^held$/i;
+/** A state or a key as the words it is made of (`PENDING_APPROVAL`, `queued-for-approval`, `needsApproval`). */
+const spaced = (s: string): string => s.slice(0, 4_000).replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim();
+const waits = (s: string): boolean => WAITS.test(spaced(s));
+/** A key that says how a thing stands, or whether somebody lets it. */
+const STANDS = /\b(?:status|state|approval|review|moderation|confirmation)$/i;
+/** Whether a record says that it waits: by a flag that is on (`approval_required`, `queued`), one that is off (`approved`), or how it stands (`approval_status`). */
+const isWaiting = (r: Bag): boolean =>
+  Object.entries(r).some(([k, v]) => {
+    if (v === false) return k === "approved";
+    if (v === true || v === "true") return waits(k);
+    return typeof v === "string" && STANDS.test(spaced(k)) && (waits(v) || /^(?:required|needed|requested)$/i.test(v));
+  });
+/** The hub's own word for a message it did not send (`Output`, `event.rs`): it asked the member first, or waits for that answer. */
+const KEPT_BACK = /^(?:raised|skipped|queued)$/;
+/** Whether an answer's record says that what it is of has not gone yet. */
+const stillWaits = (b: Bag): boolean => [...parts(b), ...["approval", "review", "moderation"].map((k) => bag(b[k])).filter((x) => x !== null)].some((r) => isWaiting(r) || KEPT_BACK.test(word(r.kind)));
 /** The fields a service says in how a thing stands. */
 const STATES = ["status", "state", "delivery_status", "deliveryStatus", "message_status", "messageStatus"];
 const statesOf = (all: readonly Bag[]): string[] => all.flatMap((r) => STATES.map((k) => word(r[k]))).filter(Boolean);
@@ -69,9 +87,10 @@ const NOTES = ["message", "result", "text", "detail", "details", "note", "info"]
 const notesOf = (b: Bag, own: string): string[] => NOTES.map((k) => word(b[k]).trim()).filter((s) => s && s !== own.trim());
 /** Whether an answer says outright that nothing was sent, or that it is not sent yet. */
 function refused(output: string, own: string): boolean {
-  const b = bag(jsonOf(output));
-  if (!b) return NOT_SENT.test(output.trim()) || (output.trim() !== own.trim() && WAITS.test(output.slice(0, 4_000)));
-  return parts(b).some(refuses) || [...statesOf(parts(b)), ...notesOf(b, own)].some((s) => WAITS.test(s.slice(0, 4_000)));
+  const json = jsonOf(output);
+  const all = (Array.isArray(json) ? json : [json]).map(bag).filter((b) => b !== null);
+  if (!all.length) return NOT_SENT.test(output.trim()) || (output.trim() !== own.trim() && waits(output));
+  return all.some((b) => parts(b).some(refuses) || stillWaits(b) || [...statesOf(parts(b)), ...notesOf(b, own)].some(waits));
 }
 /**
  * What an answer says became of a message: it went, or it is kept (a draft, one to go later). Null where it says neither:
@@ -80,14 +99,14 @@ function refused(output: string, own: string): boolean {
  */
 function fateOf(output: string, own: string): "sent" | "kept" | null {
   if (saysNothing(output)) return "sent";
-  const doubted = (text: string) => DOUBTS.test(text.slice(0, 4_000)) || WAITS.test(text.slice(0, 4_000));
+  const doubted = (text: string) => DOUBTS.test(spaced(text)) || waits(text);
   const said = (text: string) => (doubted(text) ? null : SAYS_WENT.test(text) ? "sent" : SAYS_KEPT.test(text) ? "kept" : null);
   const json = jsonOf(output);
   if (json === undefined) return said(output.trim());
   const b = bag(json);
   if (!b) return null;
   const all = parts(b);
-  if (all.some(refuses) || all.some((r) => isSaidTo(r.reason))) return null;
+  if (all.some(refuses) || stillWaits(b) || all.some((r) => isSaidTo(r.reason))) return null;
   const states = statesOf(all);
   if (states.some((s) => !WENT.test(s) && !KEPT.test(s))) return null;
   // A yes beside a doubt is no yes (`{ "ok": true, "message": "Queued for approval" }`).
@@ -99,11 +118,30 @@ function fateOf(output: string, own: string): "sent" | "kept" | null {
 /** What came back of a message that is not known to have gone, under it: why, in the service's own words. */
 const answered = (output: string, how: Kept): Section[] => answerOf(output, [], how).sections;
 
+/** What the hub says of a message it kept back: the ask it waits on, by its name and how it stands, and why. */
+function keptBack(output: string): Section[] {
+  const b = bag(bag(jsonOf(output))?.output);
+  if (!b || !KEPT_BACK.test(word(b.kind))) return [];
+  const reason = word(b.reason).trim();
+  const ask = bag(b.ask);
+  const id = /\bask_[0-9A-HJKMNP-TV-Z]{26}\b/.exec(word(ask?.id) || reason)?.[0];
+  // Named by the card over it, the ask's id is no word of the reason.
+  const why = reason.replace(/\b(?:ask )?ask_[0-9A-HJKMNP-TV-Z]{26}\b/g, "the ask");
+  return [
+    ...(ask || id ? [{ kind: "card" as const, title: id ? "" : word(ask?.title), glyph: "i-ask", hue: "rest" as const, state: say("thread.native.tool.state.proposed"), ...(id ? { id } : {}) }] : []),
+    ...factsSection(factRows([[col("reason"), why.charAt(0).toUpperCase() + why.slice(1)]])),
+  ];
+}
+
 export function message(call: Call, output: string, state: string): Shown | null {
   // Its program ended well, so it went unless it says that it did not: why is then under it.
   const went = (body: string): { status: Status | undefined; why: Section[] } => {
     const no = state === "done" && refused(output, body);
-    return { status: state === "done" && !no ? said(output) : undefined, why: no ? answered(output, {}) : [] };
+    return { status: state === "done" && !no ? said(output, body) : undefined, why: no ? unsent() : [] };
+  };
+  const unsent = (): Section[] => {
+    const kept = call.kind === "tool" && isOwn(call) ? keptBack(output) : [];
+    return kept.length ? kept : answered(output, {});
   };
   if (call.kind === "cli") {
     const verb = call.words.slice(0, 2).join(" ");

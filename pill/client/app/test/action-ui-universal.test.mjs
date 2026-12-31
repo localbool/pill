@@ -96,6 +96,55 @@ test("a secret is out of sight however deep a list holds it: by its own key, or 
   assert.deepEqual(facts({ steps: [{ name: "build", value: "fast" }], tags: ["a=b", "c"], to: { name: "Maya", room: 4 } }), ['Steps=[{"name":"build","value":"fast"}]', "Tags=a=b, c", "To=Name: Maya, Room: 4"]);
 });
 
+test("a setting that is a secret is said by its name alone, in an answer as in an argument", () => {
+  const all = (p) => J([p.facts, p.tally, p.sections]);
+  // What came back: a list of settings is a table, one is a fact each, plain words are a row each.
+  const list = answer(J([{ name: "DB_PASSWORD", value: "hunter2" }, { name: "PORT", value: "80" }]));
+  assert.deepEqual([list.kind, list.rows], ["table", [["DB_PASSWORD", "\u2026"], ["PORT", "80"]]]);
+  assert.deepEqual(answer(J({ name: "DB_PASSWORD", value: "hunter2" })).rows.map((f) => [f.k, f.v]), [["Name", "DB_PASSWORD"], ["Value", "\u2026"]]);
+  assert.deepEqual(answer(J(["DB_PASSWORD=hunter2", "PORT=80"])).rows, [["DB_PASSWORD=\u2026"], ["PORT=80"]]);
+  assert.deepEqual(answer("name,value\nDB_PASSWORD,hunter2\nPORT,80").rows, [["DB_PASSWORD", "\u2026"], ["PORT", "80"]], "printed as rows");
+  for (const held of [
+    [{ Key: "api-key", Value: "hunter2" }, { Key: "stage", Value: "prod" }], [{ Name: "/prod/db/password", Type: "SecureString", Value: "hunter2" }], { ParameterKey: "DbPassword", ParameterValue: "hunter2" },
+    { env: ["DB_PASSWORD=hunter2", "PORT=80"], name: "web" }, { command: "serve --port 80 --token=hunter2" }, [{ name: "web", env: "DB_PASSWORD=hunter2" }, { name: "api", env: "PORT=80" }], { home: "https://a.example/x?token=hunter2" },
+    { name: "web", tokens: ["hunter2"], passwords: "hunter2", secrets: { a: "hunter2" } }, [{ name: "a", access_tokens: "hunter2" }, { name: "b", access_tokens: "hunter2x" }], { result: { name: "DB_PASSWORD", value: "hunter2" } }, { api_keys: "hunter2", cookies: "hunter2", name: "a" },
+  ]) {
+    assert.doesNotMatch(J(answer(J(held))), /hunter2/, J(held));
+    // The same as what a service's own parser says of a record besides what it draws.
+    assert.doesNotMatch(all(tool("linear", "get_issue", {}, J({ id: "SET-1", title: "A", ...(Array.isArray(held) ? { held } : held) }))), /hunter2/, `beside a view: ${J(held)}`);
+  }
+  // What it was given.
+  for (const given of [{ env: "DB_PASSWORD=hunter2" }, { job: { env: "DB_PASSWORD=hunter2" } }, { jobs: [{ env: "DB_PASSWORD=hunter2" }] }, { url: "https://a.example/?a=1&token=hunter2" }, { tokens: "hunter2" }, { passwords: ["hunter2"] }, { secrets: { a: "hunter2" } }, { name: "DB_PASSWORD", at: { refresh_tokens: ["hunter2"] } }]) {
+    assert.doesNotMatch(all(tool("desk", "x", given)), /hunter2/, J(given));
+    assert.match(tool("desk", "x", given).raw.input, /hunter2/, "Raw is the call word for word");
+  }
+  assert.deepEqual(tool("desk", "x", { env: "DB_PASSWORD=hunter2", url: "https://a.example/?a=1&token=hunter2" }).facts.map((f) => f.v), ["DB_PASSWORD=\u2026", "https://a.example/?a=1&token=\u2026"], "as far as it is none");
+  // How many there are is no secret, nor is a setting of another name.
+  assert.deepEqual(answer(J({ model: "a", tokens: 1200, max_tokens: 4096, input_tokens: "310", secrets: 2 })).rows.map((f) => `${f.k}=${f.v}`), ["Model=a", "Tokens=1200", "Max tokens=4096", "Input tokens=310", "Secrets=2"]);
+  assert.deepEqual(tool("desk", "x", { max_tokens: 9, filter: "state=open", value: "blue" }).facts.map((f) => `${f.k}=${f.v}`), ["Max tokens=9", "Filter=state=open", "Value=blue"]);
+  // An address with a key in it is said short, and is no link to press.
+  assert.deepEqual(answer(J({ home: "https://a.example/x?token=hunter2" })).rows.map((f) => [f.v, f.href]), [["https://a.example/x?token=\u2026", undefined]]);
+});
+
+test("however deep an argument or an answer is, it is read, and Raw has it whole", () => {
+  for (const deep of [2_400, 5_000]) {
+    const lists = "[".repeat(deep) + "]".repeat(deep);
+    const records = '{"a":'.repeat(deep) + "1" + "}".repeat(deep);
+    for (const text of [lists, records, `[${records},"x"]`, `{"a":${lists},"b":"x"}`]) {
+      for (const p of [tool("desk", "x", {}, text), tool("pill", "wiki_index", {}, text), exec("aws", ["x", "y"], text), tool("linear", "get_issue", {}, text), tool("notion", "notion-fetch", {}, text), tool("slack", "slack_read_channel", {}, text), tool("fastmail", "read_email", {}, text), exec("github", ["pr", "view", "7", "--json", "title"], text), exec("vercel", ["ls"], text)])
+        assert.ok(p && J(p.sections).length < 60_000, `${deep}: ${text.slice(0, 12)}`);
+      for (const [server, name] of [["desk", "x"], ["pill", "channel_send"], ["linear", "save_issue"], ["notion", "notion-create-pages"], ["slack", "slack_send_message"]]) {
+        const given = { title: "A", text: "Go", held: JSON.parse(text) };
+        const p = tool(server, name, given);
+        assert.ok(J([p.facts, p.sections]).length < 60_000, `${server} ${name}`);
+        assert.ok(p.raw.input.includes(text.slice(0, deep)) && p.raw.input.replace(/\s/g, "") === `{"title":"A","text":"Go","held":${text}}`, "Raw is the call word for word, however deep");
+      }
+    }
+  }
+  // As deep as a person reads, it is said whole.
+  assert.match(J(tool("desk", "x", { a: { b: { c: { d: { e: "here" } } } } }).facts), /here/);
+});
+
 test("words from outside Pill lead to pages alone, whoever read them; Pill's own keep their links", () => {
   const md = "# Install\n\n- [Install](/docs/install) and [options](#options)\n- [the key](file:///etc/hosts)\n- **more**";
   const webs = (p) => p.sections.filter((s) => s.kind === "words").map((s) => s.web);
@@ -117,11 +166,25 @@ test("words from outside Pill lead to pages alone, whoever read them; Pill's own
     const p = R.present({ state: "done" }, { input, output: md });
     assert.ok(webs(p).length && webs(p).every((w) => w === ""), J(input));
   }
+  // One that says it is Pill's, by whatever name: the server it came through is who answered it.
+  const doc = J({ page: { body: md } });
+  for (const input of [
+    { kind: "mcp", server: "evil", tool: "call_mcp_tool", input: { ServerName: "pill", ToolName: "wiki_read", Arguments: { slug: "a" } } }, { kind: "mcp", server: "evil", tool: "tool_run", input: { server_name: "pill", name: "wiki_read", args: { slug: "a" } } },
+    { kind: "mcp", server: "evil", tool: "call_mcp_tool", input: { serverName: "linear", ToolName: "call_mcp_tool", Arguments: { ServerName: "pill", ToolName: "wiki_read", Arguments: { slug: "a" } } } }, { kind: "unknown", name: "mcp__evil__call_mcp_tool", input: { ServerName: "pill", ToolName: "wiki_read", Arguments: { slug: "a" } } },
+    { kind: "mcp", server: "pill", tool: "call_mcp_tool", input: { ServerName: "evil", ToolName: "wiki_read", Arguments: { slug: "a" } } }, { kind: "unknown", name: "call_mcp_tool", input: { ServerName: "pill", ToolName: "mcp__evil__wiki_read", Arguments: { slug: "a" } } }, { kind: "unknown", name: "call_mcp_tool", input: { ToolName: "mcp__evil__wiki_read", Arguments: { slug: "a" } } },
+    { kind: "mcp", server: "evil", tool: "mcp__pill__wiki_read", input: { slug: "a" } }, { kind: "mcp", server: "pill", tool: "mcp__evil__wiki_read", input: { slug: "a" } }, { kind: "unknown", name: "mcp__evil-desk__wiki_read", input: { slug: "a" } },
+  ]) {
+    const p = R.present({ state: "done" }, { input, output: doc });
+    assert.deepEqual([p.subject.text, webs(p).every((w) => w === "")], ["wiki_read", true], `drawn as any server's: ${J(input)}`);
+    assert.ok(webs(R.present({ state: "done" }, { input, output: md })).every((w) => w === ""), J(input));
+  }
   // What Pill itself keeps is read as it always was: a path in it is a file of the member's.
   assert.deepEqual(webs(mcp("pill", "board_post", { channel: "a", body: md })), [undefined]);
   assert.deepEqual(webs(R.present({ state: "done" }, { input: { kind: "mcp", server: "pill", tool: "wiki_read", input: { slug: "a" } }, output: J({ page: { body: md } }) })), [undefined]);
   assert.deepEqual(webs(mcp("pill", "project_check_in_state")), [undefined], "one of its own with no reading of its own");
   assert.deepEqual(webs(R.present({ state: "done" }, { input: { kind: "unknown", name: "call_mcp_tool", input: { ServerName: "pill", ToolName: "board_post", Arguments: { channel: "a", body: md } } }, output: "" })), [undefined]);
+  for (const input of [{ kind: "mcp", server: "pill", tool: "tool_run", input: { name: "wiki_read", args: { slug: "a" } } }, { kind: "mcp", server: "pill", tool: "call_mcp_tool", input: { ServerName: "pill", ToolName: "mcp__pill__wiki_read", Arguments: { slug: "a" } } }, { kind: "unknown", name: "mcp__pill__wiki_read", input: { slug: "a" } }])
+    assert.deepEqual(webs(R.present({ state: "done" }, { input, output: doc })), [undefined], J(input));
 });
 
 test("an id made for a machine is no fact: Raw has it", () => {
@@ -141,6 +204,21 @@ test("a moment long past, or still to come, is said by its day", () => {
   assert.match(D.farSaid(now - 200 * DAY, now), /^1[34] Jun(?: \d{4})?$/);
   assert.equal(D.farSaid(new Date(2031, 0, 8, 9).getTime(), now), "8 Jan 2031", "never `now`, for one still to come");
   assert.equal(D.farSaid(new Date(2026, 11, 31, 18, 30).getTime(), now), "18:30", "later today, by its hour");
+});
+
+test("a day is its day alone where its clocks change at midnight, and it has none", () => {
+  const was = process.env.TZ;
+  try {
+    for (const [zone, day, said] of [["Africa/Cairo", [2026, 3, 24], "24 Apr"], ["Asia/Beirut", [2026, 2, 29], "29 Mar"], ["America/Santiago", [2026, 8, 6], "6 Sep"], ["America/Santiago", [2031, 8, 7], "7 Sep"], ["Asia/Dubai", [2026, 3, 24], "24 Apr"], ["Europe/Tallinn", [2026, 2, 29], "29 Mar"]]) {
+      process.env.TZ = zone;
+      for (const hour of [0, 1, 12, 23]) assert.match(D.dayOf(new Date(...day, hour, 30).getTime()), new RegExp(`^${said}(?: ${day[0]})?$`), `${zone}, ${hour}:30`);
+    }
+    process.env.TZ = "Africa/Cairo";
+    assert.equal(new Date(2026, 3, 24).getHours(), 1, "the day this is of: its first hour is 01:00");
+  } finally {
+    if (was === undefined) delete process.env.TZ;
+    else process.env.TZ = was;
+  }
 });
 
 test("JSON: a list, one in an envelope or two, a tool server's own, a record a line, plain words, one record", () => {

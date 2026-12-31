@@ -10,7 +10,7 @@ import { isBoilerplate } from "../../actionLanguage";
 import type { ActionPresentation, Fact, Section, TableCol } from "../types";
 import { counted, say } from "../words";
 import { fitted } from "./fit";
-import { TIME, alike, argOf, bag, hostSaid, httpsHref, isCut, isSecret, isUnread, jsonOf, labelOf, lineRecords, listOf, readOf, unitOf, word } from "./universal";
+import { TIME, alike, argOf, bag, hostSaid, httpsHref, isCut, isSecret, isUnread, jsonOf, labelOf, lineRecords, listOf, openly, readOf, setting, unitOf, word } from "./universal";
 import type { Bag, Kept } from "./universal";
 
 /** What a service's own parser says of a call. What it leaves out is as the universal reading has it. */
@@ -275,7 +275,7 @@ export const tabled = (made: ReturnType<typeof grid>): Section[] => (made ? [...
 /** What a call was given besides what its drawer draws: an argument each, as the universal reading says one. */
 export const otherArgs = (args: Bag, drawn: readonly string[]): Fact[] =>
   Object.entries(args).flatMap(([k, v]): Fact[] => {
-    const said = v === null || v === undefined || drawn.includes(k) || isSecret(k) || isUnread(v) || isBoilerplate(k, v) ? "" : oneLine(argOf(v));
+    const said = v === null || v === undefined || drawn.includes(k) || isSecret(k, v) || isUnread(v) || isBoilerplate(k, v) ? "" : oneLine(argOf(v));
     return said ? [{ k: labelOf(k), v: said }] : [];
   });
 
@@ -283,15 +283,15 @@ export const otherArgs = (args: Bag, drawn: readonly string[]): Fact[] =>
 function insideOf(v: object): string {
   const all: unknown[] = Array.isArray(v) ? v : [v];
   const names = all.map((x) => word(x) || textAt(x, "name", "login", "title", "displayName", "email") || (numAt(x, "number") === undefined ? "" : `#${numAt(x, "number")}`));
-  return names.every(Boolean) ? names.join(", ") : argOf(v);
+  return names.every(Boolean) ? names.map(setting).join(", ") : argOf(v);
 }
 /** What a record says besides what is drawn of it, a fact each: whoever asked for a field finds it. One that is empty says nothing. */
 export const othersOf = (r: Bag, drawn: ReadonlySet<string>): Fact[] =>
-  Object.entries(r).flatMap(([k, v]): Fact[] => {
-    if (drawn.has(k) || isSecret(k) || v === null || v === undefined || v === "" || (typeof v === "object" && !Object.keys(v).length)) return [];
+  Object.entries(openly(r)).flatMap(([k, v]): Fact[] => {
+    if (drawn.has(k) || isSecret(k, v) || v === null || v === undefined || v === "" || (typeof v === "object" && !Object.keys(v).length)) return [];
     const label = labelOf(k);
     if (typeof v === "string" && TIME.test(v)) return factRows([[label, dayClock(msOf(v))]]);
-    if (typeof v === "string" && httpsHref(v)) return linkFact(label, v);
+    if (typeof v === "string" && httpsHref(v) && setting(v) === v) return linkFact(label, v);
     const said = typeof v === "object" ? insideOf(v) : typeof v === "string" && /^[A-Z]+(?:_[A-Z]+)*$/.test(v) ? stateWord(v) : argOf(v);
     return !said ? [] : [{ k: label, v: oneLine(said), ...(/^(?=.*\d)[\da-f]{7,64}$/.test(said) ? { mono: true } : {}) }];
   });

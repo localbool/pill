@@ -69,6 +69,8 @@ export interface MatchFile {
   open?: string;
   /** The machine it is on, where the call named one: it is opened there. */
   node?: string;
+  /** Its name is said and never pressed: another server named it, and none of this machine's files is it. */
+  gone?: boolean;
 }
 
 /** A file a listing found, a row each. */
@@ -78,6 +80,8 @@ export interface FileRow {
   node?: string;
   /** A folder is said and never pressed: what opens here is a file. */
   folder?: boolean;
+  /** Nor is one another server named (`MatchFile.gone`). */
+  gone?: boolean;
 }
 
 /** One file of a change that has several: said over its lines. */
@@ -86,7 +90,7 @@ export interface FileHead {
   removed: number;
   /** New, deleted, or where it was moved from. */
   note?: string;
-  /** Its name is said and never pressed, as nothing is there to open: it was deleted, or is a repository's and not this machine's. */
+  /** Its name is said and never pressed, as nothing is there to open: it was deleted, or is a repository's or another server's and not this machine's. */
   gone?: boolean;
 }
 
