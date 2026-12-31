@@ -4474,6 +4474,8 @@ mod real_git {
         let own = repo(&dir.0, "own");
         let sub = one_in_another(&own, 1, true).remove(0);
         let git_dir = own.join(".git/modules/d");
+        // (As git has it say where its checkout is: it is not run there else.)
+        std::fs::write(git_dir.join("config"), format!("[core]\n\tworktree = {}\n", sub.display())).unwrap();
         // (What is met first: the checkout, as it is asked whose it is.)
         let slow = |all: &[&Path], wait: Duration| {
             let all: Vec<PathBuf> = all.iter().map(|at| at.to_path_buf()).collect();
