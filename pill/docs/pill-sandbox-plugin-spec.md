@@ -1090,11 +1090,21 @@ Unpacks a tar archive under `<dir>` in the sandbox.
 - **`--dest`** is a full path in the sandbox (`/workspace`,
   `/root/.pill/bin`): never relative, never with `~` or `..`
   (`invalid_input`). Make it, with every folder above it, if it is not there.
-- **Nothing lands outside `<dir>`.** An entry named from `/` or with `..`,
-  one written through a link, a link whose target leaves `<dir>`, a device
-  and a FIFO are never made. An archive that holds one fails with
-  `unsafe_archive`; never leave the entry out and answer as if it were
-  unpacked whole. pill then sends a job's folder in pieces, as in v1.
+- **Nothing lands outside `<dir>`.** An archive that holds any of these
+  fails whole with `unsafe_archive`, and nothing of it is unpacked:
+
+  - an entry named from `/`, or with `..` in its name;
+  - a symbolic link to a full path, or whose target leaves `<dir>`;
+  - a hard link to a full path, or to anything outside `<dir>`;
+  - an entry that would be written through a link to outside `<dir>`;
+  - a device or a FIFO.
+
+  A symbolic link with a relative target that stays inside `<dir>` is allowed,
+  and made as it is (`node_modules/.bin/tsc -> ../typescript/bin/tsc`). Look
+  through the whole archive before you write any of it, or unpack it aside
+  first; never leave an entry out and answer as if it were unpacked whole. Use
+  this exact code: on it pill sends a job's folder in pieces, as in v1, while
+  another code fails the job.
 - Files belong to the user `exec` runs as, and keep their modes. A file that is there
   already is replaced; nothing else in `<dir>` is touched.
 - The call gets `PILL_SANDBOX_TIMEOUT_S`, more for a larger archive, and
@@ -1131,8 +1141,11 @@ secret in them: pill logs them, a few a minute.
 {"ready": true, "api": 1, "protocol": "1.7"}
 ```
 
-One that cannot (a bad key, a missing variable) exits non-zero before that, at
-once. pill then runs its commands one by one, and tries a daemon again later,
+`protocol` is `"1.7"`, or a later `"1.x"`: a daemon that leaves it out is not
+used.
+
+A daemon that cannot start (a bad key, a missing variable) exits non-zero before
+that, at once. pill then runs its commands one by one, and tries a daemon again later,
 less often each time.
 
 **Requests.**
@@ -1143,8 +1156,9 @@ less often each time.
 {"id": 43, "ok": false, "error": {"code": "not_found", "message": "no such sandbox"}}
 ```
 
-- `id` is an unsigned 64-bit integer, larger with each request. Take many at
-  once, and answer each as it is done, in any order.
+- `id` is an unsigned 64-bit integer, each request's larger than that of the
+  one before it. Take many at once, and answer each as it is done, in any
+  order.
 - **Every `id` is answered exactly once**, whatever becomes of it.
 - `timeout_ms` is the time the request has, in place of
   `PILL_SANDBOX_TIMEOUT_S`: answer 3 seconds before it runs out, as a command
@@ -1154,7 +1168,7 @@ less often each time.
 
 | `method` | `params` (optional ones with `?`) |
 | --- | --- |
-| `ping` | none; the `result` is `{}` |
+| `ping` | none; the `result` is `{}`. Answer it at once, however busy the daemon is: see **Whether it still answers** |
 | `create` | the options of `create` by their names there: `image`, `thread`, `project`?, `ttl`?, `from`?, `inbound`?, `isolated`?, `size`?, `vcpu`?, `ram_gb`?, `gpu`?, `os`?, `job`?, `ephemeral`?, `endpoint_port`?. `ttl`, `vcpu`, `ram_gb` and `endpoint_port` are numbers, `isolated` and `ephemeral` are `true` |
 | `status`, `stop`, `kill`, `destroy` | `sandbox_id` |
 | `resume` | `sandbox_id`, `ttl_s`? (in place of `PILL_SANDBOX_TTL_S`) |
@@ -1189,18 +1203,30 @@ own, and so no answer:
 
 The request cancelled is still answered, once and soon: with the error code
 `cancelled`, or with its result if it was done by then. A `cancel` of one
-answered already, or never asked, does nothing. A **`create` whose sandbox has
-its id** is answered with it, never `cancelled`:
-`{"id": 42, "ok": true, "result": {"id": "sb-1", "state": "starting"}}`. pill
-then keeps it, or destroys it when nobody waits for it any more. A daemon that
-leaves a cancelled request unanswered for 3 seconds is sent a `ping`, and
-ended when that goes unanswered too.
+answered already, or never asked, does nothing.
 
-**Ending.** Exit when stdin ends. pill kills the daemon's whole process group
-as it lets it go: when the hub stops, the secret or program changes, or nothing
-was asked of it for 10 minutes. When a daemon ends with requests unanswered,
-pill runs by themselves those that are the same done twice (reads, `endpoint`, `resume`,
-`stop`, `kill`, `destroy`, `upload_tar`), and fails the others.
+pill cancels a request whose time ran out, or that nobody waits for any more.
+**A `create` whose sandbox has its id** is then answered with it, never
+`cancelled`, however late:
+`{"id": 42, "ok": true, "result": {"id": "sb-1", "state": "starting"}}`. pill
+destroys that sandbox (`destroy`, run as a command) and never uses it: it may
+not have every option asked for yet. Only a `create` answered in its time,
+before any `cancel`, is kept, `starting` or `running`.
+
+**Whether it still answers.** A daemon that leaves a cancelled request
+unanswered for 3 seconds is sent a `ping`, and has 10 seconds to answer it. **It
+must be answered while the daemon is busy**, with requests under way or a large
+upload: read stdin and answer `ping` apart from the work. One that does not is
+ended, and every request under way with it.
+
+**Ending.** Exit when stdin ends. A daemon that closes its stdin or its stdout,
+or exits while a process it started holds its stdout open, has ended for pill:
+what is left of its process group is killed. pill kills the daemon's whole
+process group as it lets it go too: when the hub stops, the secret or program
+changes, the secret is deleted, or nothing was asked of it for 10 minutes. When
+a daemon ends with requests unanswered, pill runs by themselves those that are
+the same done twice (reads, `endpoint`, `resume`, `stop`, `kill`, `destroy`,
+`upload_tar`), and those it never got; it fails the others.
 
 **Secrets.** As for a command: pill redacts any it finds in an answer, in
 whatever way JSON or `exec`'s base64 writes it, and drops an answer that holds
@@ -1222,7 +1248,7 @@ added. It checks that:
 6. `name`, as `describe` gives it, is one a provider may have: plain text on
    one line, with at least one character that shows.
 7. A plugin that declares `capabilities.daemon` (v1.7) starts one that says
-   it is ready within 5 seconds and answers `ping`.
+   it is ready within 5 seconds, with its `protocol`, and answers `ping`.
 
 It gives the plugin its secret as the hub does: `PILL_SANDBOX_CREDENTIAL`
 from the shell when set, else made from the variables the plugin declares

@@ -46,6 +46,11 @@ pub mod codes {
     /// v1.6: an action that reached the sandbox and whose end is not known:
     /// it may or may not have been done. Never asked again as it is.
     pub const ACTION_UNCERTAIN: &str = "action_uncertain";
+    /// v1.7: a daemon's request the hub cancelled before it was done.
+    pub const CANCELLED: &str = "cancelled";
+    /// v1.7: an archive with an entry that would land, or lead, outside
+    /// `dest`, or that is a device or a FIFO: nothing of it is unpacked.
+    pub const UNSAFE_ARCHIVE: &str = "unsafe_archive";
 }
 
 /// The exit code of arguments pill should not have sent.

@@ -59,7 +59,7 @@ pub const PAGES_WITHIN: Duration = Duration::from_secs(60);
 /// The most of its stdout, and of its stderr, read from one call.
 pub const OUTPUT_MOST: usize = 4 * 1024 * 1024;
 /// How long what a plugin started may hold its output open once it exited.
-const AFTER_EXIT: Duration = Duration::from_secs(2);
+pub(crate) const AFTER_EXIT: Duration = Duration::from_secs(2);
 /// The hub's own environment a plugin is given; nothing else of it.
 const BASELINE: [&str; 4] = ["PATH", "HOME", "TMPDIR", "LANG"];
 /// The name a provider's kept secret is always given under.
@@ -1371,7 +1371,7 @@ pub enum StopOutcome {
 
 /// Whether a plugin's error code says the sandbox is gone (`not_found`),
 /// however it is cased or padded.
-fn is_not_found(code: &str) -> bool {
+pub(crate) fn is_not_found(code: &str) -> bool {
     code.trim().eq_ignore_ascii_case("not_found")
 }
 
@@ -2025,7 +2025,11 @@ impl Sandboxes {
             self.note_daemon(provider, &program, &[]);
             return Ok((program, Vec::new()));
         };
-        let (value, _) = self.keys.secret(name).ok_or_else(|| format!("no secret is kept under `{name}`"))?;
+        let Some((value, _)) = self.keys.secret(name) else {
+            // Deleted: no daemon goes on holding it.
+            self.daemons.forget(provider.id.as_str());
+            return Err(format!("no secret is kept under `{name}`"));
+        };
         let known = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&program).cloned();
         let declared = match known {
             Some(d) => d.secrets,
@@ -20507,6 +20511,23 @@ esac
         let provider = SandboxProvider { credential: Some("sandbox:lab".into()), capabilities: SandboxCapabilities { endpoint: true, ..Default::default() }, fields: SandboxFields { active_count: true, live_sandboxes: true, ..Default::default() }, ..mock_provider(&plugin) };
         sandboxes.describe_provider(&provider).await.unwrap();
         (dir, plugin, sandboxes, provider)
+    }
+
+    /// Once a provider's secret is deleted, no daemon goes on holding it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_daemon_is_let_go_with_its_secret() {
+        let (dir, plugin, sandboxes, provider) = lab(true, true).await;
+        sandboxes.run(&provider, &["count"]).await.unwrap();
+        let (_, env) = sandboxes.env(&provider).await.unwrap();
+        let started = lines(&dir.0.join("started"));
+        assert_eq!(started.len(), 1);
+        let runs = || std::fs::read_to_string(format!("/proc/{}/stat", started[0])).is_ok_and(|stat| !stat.contains(") Z "));
+        assert!(runs() && crate::sandbox_daemon::takes(provider.id.as_str(), &plugin, &env).daemon);
+        assert!(sandboxes.keys.drop_secret("sandbox:lab").unwrap());
+        assert_eq!(sandboxes.run(&provider, &["count"]).await.unwrap_err(), "no secret is kept under `sandbox:lab`");
+        until("it ended", || !runs()).await;
+        assert!(!crate::sandbox_daemon::takes(provider.id.as_str(), &plugin, &env).daemon);
     }
 
     /// A job of the stand-in's provider, as the hub makes one.

@@ -615,6 +615,8 @@ pub struct ErrorAnswer {
 
 impl From<crate::Fail> for ErrorAnswer {
     fn from(fail: crate::Fail) -> ErrorAnswer {
+        // As a command's failure is before it is printed ([`crate::finish`]).
+        let fail = fail.scrubbed();
         ErrorAnswer { code: fail.code, message: fail.message }
     }
 }
@@ -718,11 +720,11 @@ pub const DAEMON_PROTOCOL: &str = "1.7";
 pub const DAEMON_MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// v1.7: the error code of a request the hub cancelled before it was done.
-pub const CANCELLED: &str = "cancelled";
+pub const CANCELLED: &str = crate::codes::CANCELLED;
 
 /// v1.7: the error code of an archive with an entry that would land, or
 /// lead, outside `dest`, or that is a device or a FIFO.
-pub const UNSAFE_ARCHIVE: &str = "unsafe_archive";
+pub const UNSAFE_ARCHIVE: &str = crate::codes::UNSAFE_ARCHIVE;
 
 /// v1.7: every request a daemon answers. `cancel` is none: it has no id.
 pub const DAEMON_METHODS: [&str; 17] =
@@ -1098,6 +1100,7 @@ mod tests {
         let gone = DaemonResponse::failed(8, crate::Fail::new(1, crate::codes::NOT_FOUND, "no such sandbox"));
         assert_eq!(serde_json::to_value(&gone).unwrap(), json!({ "id": 8, "ok": false, "error": { "code": "not_found", "message": "no such sandbox" } }));
         assert_eq!(DaemonResponse::cancelled(9).error.unwrap().code, "cancelled");
+        assert_eq!((CANCELLED, UNSAFE_ARCHIVE), ("cancelled", "unsafe_archive"));
         let ran = ExecAnswer { exit_code: 3, stdout_b64: "aGk=".into(), stderr_b64: String::new() };
         assert_eq!(serde_json::from_value::<ExecAnswer>(json!({ "exit_code": 3, "stdout_b64": "aGk=" })).unwrap(), ran);
         let run: ExecRequest = serde_json::from_value(json!({ "sandbox_id": "sb-1", "command": ["true"] })).unwrap();
@@ -1105,7 +1108,17 @@ mod tests {
         assert_eq!(DAEMON_METHODS.iter().collect::<std::collections::BTreeSet<_>>().len(), DAEMON_METHODS.len());
     }
 
-    /// The most an `exec` answers (4 MiB of each stream) is one line.
+    /// A daemon's error hides an address's key as a command's does.
+    #[test]
+    fn a_daemon_s_error_never_shows_an_address_s_key() {
+        let gone = DaemonResponse::failed(8, crate::Fail::new(1, crate::codes::NETWORK, "no way to https://a.example/?_token=s3cr3t in"));
+        let said = serde_json::to_string(&gone).unwrap();
+        assert!(said.contains("no way to https://a.example/") && !said.contains("s3cr3t"), "{said}");
+    }
+
+    /// The most an `exec` answers (4 MiB of each stream) is one line. The
+    /// number is the spec's, and the hub's own (`sandbox_daemon`'s
+    /// `MAX_LINE_BYTES`, held to it by a test there): one changed is all three.
     #[test]
     fn a_daemon_s_line_holds_the_most_an_exec_answers() {
         assert_eq!(DAEMON_MAX_LINE_BYTES, 16_777_216);
