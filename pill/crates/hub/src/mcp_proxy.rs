@@ -11306,7 +11306,7 @@ mod tests {
     /// R1, a hosted server's session.
     #[tokio::test]
     async fn a_later_page_never_adds_to_the_hubs_own_list_of_a_hosted_server() {
-        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-list-paged").await;
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-list-later-page").await;
         let (own, page) = a_later_page_after_the_hubs_own();
         let ask = |cursor: Option<&str>| serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": cursor.map_or_else(|| serde_json::json!({}), |cursor| serde_json::json!({ "cursor": cursor })) });
         // Its first page, then its list let go of: a call has the hub list
