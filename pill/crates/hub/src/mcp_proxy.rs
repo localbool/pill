@@ -2188,7 +2188,7 @@ impl McpHub {
     /// (`auth.test_mcp_tool`), held to its Read-only allowlist.
     /// Its key is proved by its service's own check too, where `site` is one
     /// ([`crate::remote_mcp_key::site_check`]), as the member's test proves it.
-    pub(crate) async fn probe_remote(&self, plan: &RemotePlan, site: Option<&pill_proto::integrations_exec::HttpProbe>, within: Duration) -> RemoteHealth {
+    pub(crate) async fn probe_remote(&self, plan: &RemotePlan, site: Option<&crate::remote_mcp_key::KeySite>, within: Duration) -> RemoteHealth {
         let Some(transport) = self.transport() else { return RemoteHealth::Away("the hub has no HTTPS client for hosted servers".into()) };
         let deadline = tokio::time::Instant::now() + within;
         let late = || RemoteHealth::Away(format!("it did not answer within {}s (timeout)", within.as_secs()));
@@ -14311,8 +14311,9 @@ mod tests {
         let entry = crate::integrations::catalog().get("browser-use-cloud").expect("shipped").clone();
         let auth = crate::integrations::remote_mcp_auth(&entry, None).unwrap();
         let plan = RemotePlan { integration: "browser-use-cloud".into(), server_name: None, url: REMOTE.into(), headers: BTreeMap::new(), token_key: crate::remote_mcp::token_key("browser-use-cloud", None), tier: CapabilityTier::ReadOnly, auth, tool_most: usize::MAX, read_only_tools: None, tier_tools: None };
-        let site = HttpProbe { url: SITE.into(), password_env: "BROWSER_USE_API_KEY".into(), header: Some(HttpProbeHeader { name: "X-Api-Key".into(), bearer: false }), also_ok: vec![HttpProbeAlsoOk { status: 400, body_contains: "bad-request".into() }], ..HttpProbe::default() };
-        for (status, body, expected) in [(400, r#"{"error":"resource/bad-request"}"#, "ok"), (403, r#"{"error":"billing/subscription-inactive"}"#, "away"), (503, "", "away"), (401, r#"{"error":"auth/api-key-invalid"}"#, "signed out")] {
+        let http = HttpProbe { url: SITE.into(), password_env: "BROWSER_USE_API_KEY".into(), header: Some(HttpProbeHeader { name: "X-Api-Key".into(), bearer: false }), also_ok: vec![HttpProbeAlsoOk { status: 400, body_contains: "bad-request".into() }], ..HttpProbe::default() };
+        let site = crate::remote_mcp_key::KeySite { http, billed_2xx: true };
+        for (status, body, expected) in [(200, r#"{"price":1}"#, "away"), (400, r#"{"error":"resource/bad-request"}"#, "ok"), (403, r#"{"error":"billing/subscription-inactive"}"#, "away"), (503, "", "away"), (401, r#"{"error":"auth/api-key-invalid"}"#, "signed out")] {
             RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &crate::remote_mcp_key::kept_key("bu_0123456789abcdef", REMOTE).unwrap(), now_ms()).unwrap();
             let json = [("content-type", "application/json")];
             script.on("POST", REMOTE, 200, &json, serde_json::json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-init", "result": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string());
@@ -14330,7 +14331,7 @@ mod tests {
             assert_eq!(found, expected, "{status}: {said:?}");
             assert!(!format!("{said:?}").contains("bu_0123456789abcdef"));
         }
-        assert_eq!(script.seen().iter().filter(|request| request.url == SITE).count(), 4, "once for each check");
+        assert_eq!(script.seen().iter().filter(|request| request.url == SITE).count(), 5, "once for each check");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

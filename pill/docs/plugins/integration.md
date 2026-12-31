@@ -2372,13 +2372,25 @@ the hub asks for that machine's pill.dev to be updated.
 **A hosted MCP server's key check.** An `api_key_guided` way of a
 `remote_mcp` integration runs no program, so it takes no `test_args`,
 `test_cleanup_args`, `login_args` or `logout_args`, and must give
-`test_mcp_tool`: a server may list its tools to anyone, so only a tool
-call proves the key. The hub itself opens a session with the server over
+`test_mcp_tool`: a server may list its tools to anyone, so a listing never
+proves the key. The hub itself opens a session with the server over
 HTTPS, the key sent as `auth.remote_mcp_api_key` says, lists its tools and
 calls the check tool once, only where a Read-only grant may call it (see
 `read_only_enforcement` under [hosted MCP servers](#hosted-mcp-servers)).
 A `401` says the key was refused; a JSON-RPC error or an `isError` answer
 fails the check, and the key itself is never in what setup shows.
+
+For a few built-in integrations whose free tools never read the key, Pill
+also knows an address of the service's own that does. After the tool call the
+hub sends that address one `GET` with the key in a header, both as the member
+tests the profile and in the background health check. It is always a public
+`https://` address whose host the manifest names in `permissions.network`,
+and a redirect is never followed. A `401` there says the key was refused; any
+other answer that proves nothing fails the check and keeps the key. Where a
+successful answer would be billed, it fails the check too, and Pill stops
+checking that profile in the background until a test passes. No manifest field
+asks for this, and a plugin of your own is never checked this way: its key goes
+to its own server alone.
 
 OAuth addresses (`authorize_url`, `token_url`, `device_url` and
 `revoke_url`) may name a field in braces; filled with a profile's values,

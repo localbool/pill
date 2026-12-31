@@ -1812,7 +1812,51 @@ fn a_site_proves_the_ways_their_program_cannot() {
         let entry = catalog.get(probe.id).unwrap_or_else(|| panic!("{} is bundled", probe.id));
         let way = entry.manifest.way(probe.provider).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
         assert!(way.secrets.iter().any(|secret| secret.name == probe.secret), "{}: {}", probe.id, probe.secret);
+        // A service's own address is one the manifest says it reaches.
+        if let SiteAt::Fixed(url) = &probe.at {
+            let (host, _) = http_probe_url_check(url).unwrap_or_else(|why| panic!("{}: {why}", probe.id));
+            assert!(host_matches_allowlist(&host, &manifest_hosts(&entry.manifest)), "{}: permissions.network names no {host}", probe.id);
+        }
     }
+}
+
+/// The table of sites is of Pill's own integrations: a plugin of the
+/// owner's, or one run from a folder, whose id is one of the table's
+/// (RentCast's was free to take before it shipped) never has its secret
+/// sent there. Nor does a built-in whose manifest does not name the host.
+#[test]
+fn a_site_is_only_ever_asked_for_a_built_in_that_names_it() {
+    let catalog = bundled();
+    // Resend's manifest under each id: a CLI with one secret, `api_key`.
+    let named = |id: &str, host: &str| {
+        let mut entry = catalog.get("resend").unwrap().clone();
+        entry.id = id.into();
+        entry.manifest.permissions.network = vec![host.into()];
+        entry
+    };
+    for (id, host) in [("rentcast", "api.rentcast.io"), ("resend", "api.resend.com"), ("zotero", "api.zotero.org")] {
+        let built_in = named(id, host);
+        let url = site_probe(&built_in, None).unwrap().unwrap_or_else(|| panic!("{id}: the premise")).url;
+        assert!(url.starts_with(&format!("https://{host}/")), "{id}: {url}");
+        for (ours, folder) in [(false, None), (true, Some("/home/me/plugin".to_owned())), (false, Some("/home/me/plugin".to_owned()))] {
+            let mut own = built_in.clone();
+            (own.manifest.built_in, own.package_dir) = (ours, folder);
+            assert_eq!(site_probe(&own, None), Ok(None), "{id}: built in: {ours}");
+            let IntegrationOp::Probe { http, .. } = plan_probe(&own, None, 10_000).unwrap() else { panic!("a probe") };
+            assert_eq!(http, None, "{id}: built in: {ours}: its machine is sent no site");
+        }
+        for elsewhere in ["example.com", "rentcast.io", "api.rentcast.io.example.com"] {
+            let why = site_probe(&named(id, elsewhere), None).unwrap_err();
+            assert!(why.contains(host) && why.contains("permissions.network"), "{id}: {why}");
+        }
+    }
+    assert!(site_probe(&named("rentcast", "*.rentcast.io"), None).unwrap().is_some(), "a wildcard names it");
+    // RentCast's alone bills a 2xx, and only as Pill's own.
+    let row = with_values(1, "rentcast", None, &[]);
+    let mut rentcast = named("rentcast", "api.rentcast.io");
+    assert!(site_bills_2xx(&rentcast, &row) && !site_bills_2xx(&named("resend", "api.resend.com"), &row));
+    rentcast.manifest.built_in = false;
+    assert!(!site_bills_2xx(&rentcast, &row));
 }
 
 /// Jira and Confluence sign in at Atlassian's one hosted server, each
