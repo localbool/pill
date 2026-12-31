@@ -2038,9 +2038,15 @@ fn integration_exec(args: &Value, outer: Option<&Value>) -> Said {
 /// What a run of `integration`'s program is said as once it ended with an
 /// error of its own: that it ran, never that what it was run for was done
 /// (`Purged the cache` beside `Exit 1`). Its call went well, so nothing else
-/// on its line says it did not.
-pub fn ended_badly(integration: Option<&str>) -> String {
-    integration.and_then(integration_display_name).map_or_else(|| "Used an integration".to_owned(), |name| tidy(&format!("Ran a command on {name}")))
+/// on its line says it did not. `tool_id`: the call's own ([`NarratedAction`]):
+/// one typed in a shell that names no integration (`himalaya`, `imsg`) is a
+/// command that ran.
+pub fn ended_badly(integration: Option<&str>, tool_id: Option<&str>) -> String {
+    match integration.and_then(integration_display_name) {
+        Some(name) => tidy(&format!("Ran a command on {name}")),
+        None if tool_id == Some("exec") => "Ran command".to_owned(),
+        None => "Used an integration".to_owned(),
+    }
 }
 
 /// The verbs that say only that something is used.

@@ -828,6 +828,20 @@ mod tests {
         }
     }
 
+    /// A web search of Claude Code's own, as its adapter keeps it, is counted by
+    /// its pages, and its note that an answer was too long counts nothing.
+    #[test]
+    fn a_search_of_claude_codes_own_is_counted_by_its_pages() {
+        let pages: Vec<Value> = (0..10).map(|n| json!({ "title": format!("Page {n}: what it is"), "url": format!("https://www.one.example/a-{n}?gi=8239a6f9225d") })).collect();
+        let call = json!({ "kind": "webSearch", "query": "half to even" });
+        let said = hint(call.clone(), None, &json!({ "results": pages }).to_string(), None).unwrap();
+        assert_eq!((said.count, said.unit.as_deref()), (Some(10), Some("result")));
+        let long = "Error: result (780,643 characters across 1 line) exceeds maximum allowed tokens\n\u{2026} [truncated]";
+        assert!(is_cut(long));
+        assert_eq!(hint(call, None, long, None), None);
+        assert_eq!(exec_of("aws", &["zones", "list"], long), None);
+    }
+
     /// A program that ended with an error, or was stopped, did not do what it
     /// was run for, whole or cut; any other answer says nothing of it.
     #[test]

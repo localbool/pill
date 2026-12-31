@@ -3364,7 +3364,7 @@ impl Merge {
         action.row_hint = if failed { None } else { row_hint::settled(action.row_hint.as_ref(), action.tally.as_ref(), output.as_deref(), exit_code) };
         // One that failed says so itself; this one's words would say it done.
         if !failed && row_hint::ended_badly(action.tally.as_ref(), output.as_deref(), exit_code) {
-            action.done_label = Some(action_label::ended_badly(action.integration.as_deref()));
+            action.done_label = Some(action_label::ended_badly(action.integration.as_deref(), action.tool_id.as_deref()));
         }
         // The pictures its script showed (Pi's `image()`).
         if action.runs_code {
@@ -3833,7 +3833,7 @@ impl Merge {
                 let hinted = row_hint::plan(called, narrated.integration.as_deref());
                 // Said again once it ended badly, it is still no work done.
                 let badly = run.steps.iter().any(|step| step.summary.id == id && step.ended_badly);
-                let narrated = if badly { NarratedAction { done: action_label::ended_badly(narrated.integration.as_deref()), ..narrated } } else { narrated };
+                let narrated = if badly { NarratedAction { done: action_label::ended_badly(narrated.integration.as_deref(), Some(&narrated.tool_id)), ..narrated } } else { narrated };
                 // Said as a direct call of its tool is: its plumbing tucked
                 // away, its integration's icon, when it started.
                 let summary = CodeModeStepSummary {
@@ -3932,7 +3932,7 @@ impl Merge {
                 step.summary.row_hint = if failed { None } else { row_hint::settled(step.summary.row_hint.as_ref(), step.tally.as_ref(), output, exit) };
                 step.ended_badly = !failed && row_hint::ended_badly(step.tally.as_ref(), output, exit);
                 if step.ended_badly {
-                    step.summary.label = action_label::ended_badly(step.summary.integration.as_deref());
+                    step.summary.label = action_label::ended_badly(step.summary.integration.as_deref(), Some(&step.summary.tool_id));
                 }
                 let (tool_id, keeps, label) = (step.summary.tool_id.clone(), step.keeps_secret, step.summary.label.clone());
                 step.summary.images.extend(images);
@@ -7719,6 +7719,31 @@ mod tests {
             let (line, _, steps) = label(ended);
             assert_eq!((line.as_str(), steps), (want, vec![want.to_owned()]), "{output}");
             assert_eq!(ended.detail.as_ref().unwrap().code_mode_calls[0].label, want, "{output}");
+        }
+    }
+
+    /// A program typed in a shell that ended badly is said by its
+    /// integration's name where its words say one, and else as the command it
+    /// is; and one whose answer the adapter withheld still says it ended so.
+    #[test]
+    fn a_typed_run_or_a_withheld_one_that_ended_badly_is_not_said_done() {
+        let typed = |command: &str| json!({ "kind": "exec", "command": command });
+        let exec = json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "cloudflare", "args": ["zones", "purge", "--zone", "northwind"] } });
+        let withheld = json!({ "exit_code": 3, "stderr": zeron_proto::redact::SECRET_OUTPUT_WITHHELD, "stdout": "" }).to_string();
+        for (call, output, code, want) in [
+            (typed("himalaya message send x"), "no such account", Some(1), "Ran command"),
+            (typed("imsg chats --limit 5"), "denied", Some(1), "Ran command"),
+            (typed("cf zones purge"), "no such zone", Some(1), "Ran a command on Cloudflare"),
+            (typed("himalaya envelope list"), "ok", Some(0), "Checked email"),
+            (exec, withheld.as_str(), None, "Ran a command on Cloudflare"),
+        ] {
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "a", "call": call }), 1, &who);
+            merge.journal(2, &json!({ "type": "toolResult", "id": "a", "isError": false, "output": output, "exitCode": code }), 2, &who);
+            match &merge.take().unwrap().pieces.last().unwrap().entry {
+                Some(EntryBody::Action { label, .. }) => assert_eq!(label, want, "{call}"),
+                other => panic!("{other:?}"),
+            }
         }
     }
 
