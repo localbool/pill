@@ -840,3 +840,90 @@ test("Bills & Invoices, kit 3: it opens on the member's tab, and Balance and Act
   assert.deepEqual(doc.querySelectorAll("#ac-body .u-isec-t").map((t) => t.textContent), ["Terms"]);
   assert.ok(doc.querySelector("#ac-body .sk-call"), "what waits on a decision is no section");
 });
+
+/* ---- the other four on kit 3 ---- */
+
+const signs = (v, sel) => v.$(sel).map((r) => { const i = r.querySelector("pill-icon"); return [r.getAttribute("data-key") ?? r.getAttribute("data-entity"), i?.getAttribute("name") ?? null, i?.getAttribute("data-tone") ?? null]; });
+
+test("Books, kit 3: an account's code stands where an icon would; a total is ruled in every column, a closing one twice; the check at 0.00 is quiet", async () => {
+  const v = await runView("books");
+  const first = v.$("#ac-rows .ac-row")[0];
+  assert.deepEqual([first.querySelector("pill-icon"), first.children[0].textContent, first.children.length], [null, "1000", 5]);
+  const totals = v.$("#ac-rows .ac-line").filter((l) => l.hasAttribute("data-total"));
+  assert.deepEqual(totals.map((l) => [l.children[1].textContent, l.getAttribute("data-total"), l.querySelectorAll(".u-num").length]), [
+    ["Total assets", "close", 3], ["Total liabilities", "", 3], ["Total equity", "", 3], ["Liabilities + equity", "close", 3],
+  ]);
+  const figs = v.$("#ac-figs dd");
+  assert.deepEqual([figs.at(-1).textContent, figs.at(-1).hasAttribute("data-zero"), v.$('#ac-figs [data-tone="fault"]').length], ["0.00", true, 0]);
+  assert.match(v.text("ac-note"), /^Second book differs on 2 accounts Largest \u0394 30\.00 \u00b7 18 of 20 agree/);
+  v.raw().onChange({ query: "", tab: "accounts" });
+  assert.deepEqual(v.$("#ac-rows .ac-row").filter((r) => r.querySelector('.sk-w[data-tone="warn"]')).map((r) => r.children[0].textContent), ["1010", "5400"], "only the rows that differ are amber");
+});
+
+test("Cash Planner, kit 3: Move opens under its button with this week checked, Undo stands while there is a move, and a week offers neither", async () => {
+  const v = await runView("cash_planner", { menu: (items) => items.find((i) => !i.checked && /^W12/.test(i.label)).id });
+  const shown = () => v.$("#ac-acts button").filter((b) => !b.hidden).map((b) => b.textContent.trim());
+  assert.deepEqual(shown(), ["Discuss"], "a week is not moved");
+  v.raw().onChange({ query: "", tab: "est" });
+  const id = v.$("#ac-rows .ac-row").map((r) => r.getAttribute("data-key")).find((k) => k !== "f:F-15");
+  v.$(`#ac-rows .ac-row[data-key="${id}"]`)[0].click();
+  assert.deepEqual(shown(), ["Discuss", "Move"]);
+  const move = v.$("#ac-acts button")[1];
+  move.click();
+  await v.settle();
+  const menu = v.ui.menus.at(-1);
+  assert.deepEqual([menu.anchor === move, menu.items.filter((i) => i.checked).length, menu.items.find((i) => i.checked).hint], [true, 1, "Baseline"]);
+  assert.deepEqual(shown(), ["Discuss", "Move", "Undo move"]);
+  const sign = v.$("#ac-sign pill-icon")[0];
+  assert.deepEqual([sign.getAttribute("name"), sign.getAttribute("data-tone")], ["arrow-right", "info"]);
+  v.$("#ac-acts button")[2].click();
+  await v.settle();
+  assert.deepEqual(shown(), ["Discuss", "Move"]);
+});
+
+test("Cash Planner, kit 3: on the scenario the weeks under the reserve say so by icon and word, and the note opens the first", async () => {
+  const v = await runView("cash_planner");
+  assert.equal(v.doc.getElementById("ac-note").hidden, true, "none on the baseline");
+  v.ui.tabs[1].pick("scen");
+  const under = signs(v, "#ac-rows .sk-row").filter(([, name]) => name === "alert-circle").map(([key]) => key);
+  assert.ok(under.length > 0 && under.every((k) => /Below reserve/.test(v.$(`#ac-rows .ac-row[data-key="${k}"]`)[0].textContent)));
+  assert.equal(v.$("#cp-weeks .cp-bar").filter((b) => b.hasAttribute("data-below")).length, under.length);
+  v.$("#ac-note button")[0].click();
+  assert.match(v.text("ac-insp"), new RegExp(`${under[0].slice(2).padStart(1)}.*Below reserve.*Short`));
+});
+
+test("Close Board, kit 3: only what needs a look is tinted; a press opens that step for that entity, and the arrows walk both ways", async () => {
+  const v = await runView("close_board");
+  const cells = () => v.$("#ac-mx .sk-cell");
+  assert.ok(cells().every((c) => c.hasAttribute("data-fine") !== /Blocked|Stale|Review$/.test(c.getAttribute("aria-label"))));
+  const cell = (step, ent) => v.$(`#ac-mx .ac-row[data-key="${step}"]`)[0].querySelectorAll(".sk-cell").find((c) => c.getAttribute("data-entity") === ent);
+  cell("CL-01", "DE").click();
+  const now = () => { const c = v.$('#ac-mx .sk-cell[aria-current="true"]'); return [c.length, c[0].closest(".ac-row").getAttribute("data-key"), c[0].getAttribute("data-entity")]; };
+  assert.deepEqual(now(), [1, "CL-01", "DE"]);
+  assert.match(v.text("ac-body"), /Needs fresh review Signed r2/);
+  assert.deepEqual(signs(v, "#ac-sign").map((s) => s.slice(1)), [["alert-triangle", "warn"]], "stale is behind, not broken");
+  cell("CL-01", "DE").dispatchEvent(new HEvent("keydown", { key: "ArrowRight" }));
+  assert.deepEqual(now(), [1, "CL-01", "UK"]);
+  cell("CL-01", "UK").dispatchEvent(new HEvent("keydown", { key: "ArrowDown" }));
+  assert.deepEqual(now(), [1, "CL-02", "UK"]);
+  const phone = await runView("close_board", { narrow: true });
+  assert.equal(phone.$("#ac-mx .sk-cell").length, 0);
+  assert.equal(phone.$("#ac-rows .ac-says")[0].textContent, "US Review \u00b7 DE Stale \u00b7 UK Signed");
+});
+
+test("Reconcile, kit 3: a line's state is its icon and word, what is left stands under it; Exclude asks why under its button, and Include undoes it", async () => {
+  const v = await runView("reconcile", { menu: () => "Not this account" });
+  assert.deepEqual([...new Set(signs(v, "#ac-rows .sk-row").map((s) => s.slice(1).join()))], ["alert-circle,fault", "alert-triangle,warn", "skip,muted", "check,muted"], "what is left to explain first");
+  assert.match(v.$('#ac-rows .ac-row[data-key="B-03"]')[0].textContent, /Partialleft 2,400\.00/);
+  const exclude = v.$("#ac-acts button")[1];
+  assert.deepEqual([exclude.textContent.trim(), exclude.getAttribute("aria-haspopup")], ["Exclude", "menu"]);
+  exclude.click();
+  await v.settle();
+  assert.equal(v.ui.menus.at(-1).anchor, exclude);
+  assert.match(v.text("ac-body"), /Excluded Reason Not this account/);
+  assert.deepEqual([exclude.textContent.trim(), exclude.hasAttribute("aria-haspopup")], ["Include", false]);
+  exclude.click();
+  await v.settle();
+  assert.doesNotMatch(v.text("ac-body"), /Reason Not this account/);
+  assert.deepEqual(v.$("#ac-sum dt").map((d) => d.textContent), ["Opening", "Movement", "Statement ending"]);
+});

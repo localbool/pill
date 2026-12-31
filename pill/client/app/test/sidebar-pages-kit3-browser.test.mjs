@@ -1315,6 +1315,15 @@ test("Bills & Invoices: a row's second line is whole beside the detail too, and 
   assert.match(note.map((x) => x[0]).join(""), /^Ledger .* \u00b7 Open list /);
 });
 
+test("Bills & Invoices: a phone's control note leaves no fact cut, nor a dot with nothing after it", async (t) => {
+  const v = await pilot(t, "bills", { theme: PHONE, width: 390, height: 740 });
+  await v.page.frameLocator("iframe").getByRole("tab", { name: "Bills", exact: true }).click();
+  await v.page.frameLocator("iframe").locator("#ac-note .sk-m").waitFor();
+  await v.run(() => document.fonts.ready.then(() => true));
+  const lines = await v.run(() => [...document.querySelectorAll("#ac-note .sk-m > span")].map((s) => [s.scrollWidth, s.clientWidth]));
+  assert.ok(lines.length === 1 && lines.every(([all, room]) => all <= room + 1), JSON.stringify(lines));
+});
+
 test("Bills & Invoices: the aging figures stand three and three where the list is 640px or less, and in one row above that", async (t) => {
   const seen = new Set();
   for (const [size, theme, width, height] of [...SIZES, ["landscape iPad in the app", TABLET, 863, 780], ["narrow desk", DESK, 1000, 845]]) {

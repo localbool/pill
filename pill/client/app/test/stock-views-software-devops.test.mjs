@@ -276,7 +276,7 @@ const ENVELOPE = {
 /** A bundle run on the shared harness (its own markup), read through a few names. */
 async function openView(slug, pill, seen, narrow) {
   const clock = { now: () => Date.now(), set: (f, ms) => seen.timers.push({ f, ms }), clear() {} };
-  const { doc, win, ui } = await runBundle(read(slug, "index.html"), { ...pill, ui: { timeline: makeUi().timeline } }, { narrow, clock });
+  const { doc, win, ui } = await runBundle(read(slug, "index.html"), { ...pill, ui: { timeline: makeUi().timeline } }, { narrow, clock, width: narrow ? 390 : 1440 });
   win.crypto = globalThis.crypto;
   const $ = (id) => doc.getElementById(id);
   // Its rows as a person sees them: the sheet's own (a matrix's cells, a ledger's rows), or the kit's list.
@@ -633,7 +633,7 @@ test("each inspector says where its item stands once, over its ledgers; Discuss 
   const VITALS = {
     incident_room: "INC-2041 \u00b7 Mitigating \u00b7 SEV1 \u00b7 R. Okafor \u00b7 Next update 09:45 UTC",
     release_readiness: "Mismatch \u00b7 Build differs \u00b7 0 of 1 checks passed \u00b7 Rollback recorded",
-    service_catalog: "auth-service \u00b7 Identity \u00b7 Tier 1 \u00b7 On call S. Lindqvist \u00b7 Reviewed 40 days ago",
+    service_catalog: "auth-service \u00b7 Identity \u00b7 Tier 1 \u00b7 On call S. Lindqvist \u00b7 Last review 40 days ago",
   };
   for (const slug of SLUGS) {
     const v = await mountBundle(slug);
@@ -757,4 +757,58 @@ test("Incident Room, kit 3: it opens on the member's settings, and a change to o
   doc.dispatchEvent(new HEvent("pill:customize"));
   assert.equal(ui.tabs[0].active, "active", "the tab chosen here stays");
   assert.deepEqual(heads(), ["Impact", "Hypotheses", "Details"]);
+});
+
+/* ---- the other two on kit 3: a matrix, and a ledger ---- */
+
+test("Release Readiness, kit 3: only what needs a look is tinted; Ready is a plain tick; a filter leaves the rest in place, quiet; the arrows walk it", async () => {
+  const v = await mountBundle("release_readiness");
+  await flush();
+  const said = (c) => c.querySelector("b").textContent;
+  for (const c of v.own()) assert.equal(!c.hasAttribute("data-fine"), /^(Mismatch|Failed|Stale check|No proof)$/.test(said(c)), said(c));
+  const ready = v.own().find((c) => said(c) === "Ready").querySelector("pill-icon");
+  assert.deepEqual([ready.getAttribute("name"), ready.getAttribute("data-tone")], ["check-circle", "ok"]);
+  v.ui.tabs[0].pick("mismatch"); await flush();
+  assert.equal(v.own().filter((c) => !c.hasAttribute("data-dim")).length, 2);
+  assert.ok(v.own().filter((c) => c.hasAttribute("data-dim")).every((c) => c.hasAttribute("data-fine")), "what does not match is never tinted");
+  v.ui.tabs[0].pick("all"); await flush();
+  const now = () => v.own().find((c) => c.getAttribute("aria-current") === "true");
+  const first = v.own()[0];
+  click(first);
+  first.dispatchEvent(new HEvent("keydown", { key: "ArrowRight" }));
+  assert.equal(now().getAttribute("data-id"), "checkout-api@canary");
+  now().dispatchEvent(new HEvent("keydown", { key: "ArrowDown" }));
+  assert.equal(now().getAttribute("data-id"), "payments-gw@canary");
+  assert.equal(v.doc.activeElement, now(), "the keyboard goes with it");
+});
+
+test("Release Readiness, kit 3: on a phone each service is a group, each environment a row; Not deployed is in the filter's menu", async () => {
+  const v = await mountBundle("release_readiness", { wide: false, choose: { menu: "pending" } });
+  await flush();
+  const { groups } = v.list;
+  assert.deepEqual(plain([groups.length, groups[0].label, groups[0].count, groups[0].rows.map((r) => r.title)]), [6, "checkout-api \u00b7 a41c9e2", false, ["staging", "canary", "prod-eu", "prod-us"]]);
+  assert.equal(v.own().length, 0, "no matrix");
+  click(v.ids["sv-sort"]); await flush();
+  const menu = v.ui.menus.at(-1).items;
+  assert.deepEqual(plain([menu[0].label, menu[0].hint, menu[1]]), ["Not deployed", "11", "-"]);
+  assert.equal(v.ids["sv-sort"].getAttribute("aria-label"), "Sort and filter: Not deployed");
+  assert.equal(v.rows(), 11);
+});
+
+test("Service Catalog, kit 3: what a service lacks is its icon and a word; its links switch in place, and a row goes to that service", async () => {
+  const v = await mountBundle("service_catalog");
+  await flush();
+  const row = (name) => v.own().find((r) => r.querySelector(".sk-t").textContent === name);
+  const sign = (name) => { const i = row(name).querySelector("pill-icon"); return `${i.getAttribute("name")} ${i.getAttribute("data-tone")}`; };
+  assert.deepEqual([sign("Checkout API"), sign("Webhooks"), sign("Auth service")], ["link warn", "clock warn", "server muted"]);
+  assert.match(row("Checkout API").textContent, /Dangling/);
+  click(row("User preferences"));
+  const links = () => v.$("sv-body").querySelectorAll(".sc-link").map((l) => l.children[0].childNodes[0].textContent);
+  assert.deepEqual(plain(links()), ["Notifications"]);
+  const which = v.ui.tabs.at(-1);
+  assert.deepEqual(plain(which.opts.tabs.map((t) => [t.label, t.count])), [["Depends on", 1], ["Used by", 3]]);
+  which.pick("used");
+  assert.deepEqual(plain(links()), ["Cart service", "Auth service", "Notifications"]);
+  click(v.$("sv-body").querySelectorAll(".sc-link")[1]);
+  assert.equal(v.title(), "Auth service");
 });

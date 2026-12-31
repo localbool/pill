@@ -892,3 +892,68 @@ test("escalations: a paused clock says Paused, never late or time left, whatever
   // With no deadline kept, as in the sample: Paused alone.
   assert.deepEqual(seen(doc, "CS-48098").slice(0, 2), ["Service deadlinePaused", "Paused"]);
 });
+
+/* ---- on kit 3 ---- */
+
+const signsOf = (doc) => Object.fromEntries(doc.getElementById("cs-rows").querySelectorAll(".cs-row").map((r) => { const i = r.querySelector("pill-icon"); return [r.getAttribute("data-id"), `${i.getAttribute("name")} ${i.getAttribute("data-tone")}`]; }));
+
+test("kit 3: a row's icon is its state; missing data is never a hue; a fix shipped with a customer owed is still a fault", async () => {
+  const accounts = signsOf((await run(pkg("account_review").html, 1440)).doc);
+  assert.equal(accounts["ACC-104"], "alert-circle fault", "a missed milestone");
+  assert.equal(accounts["ACC-117"], "alert-triangle warn", "a recorded concern");
+  assert.equal(accounts["ACC-156"], "minus-circle muted", "missing data");
+  const issues = signsOf((await run(pkg("customer_issues").html, 1440)).doc);
+  assert.deepEqual([issues["ENG-1482"], issues["ENG-1475"]], ["alert-circle fault", "clock info"]);
+  assert.deepEqual([...new Set(Object.values(issues))].sort(), ["alert-circle fault", "check muted", "check-circle merged", "clock info", "eye info"]);
+  const cases = signsOf((await run(pkg("escalations").html, 1440)).doc);
+  assert.deepEqual([cases["CS-48190"], cases["CS-48098"]], ["alert-circle fault", "pause muted"], "late; and a paused clock");
+});
+
+test("answer_gaps, kit 3: a press or an arrow chooses a topic's language; over a third tinted, the icon alone says it; Back is to that cell", async () => {
+  const { doc } = await run(pkg("answer_gaps").html, 1440);
+  const cells = () => doc.getElementById("cs-mx").querySelectorAll(".sk-cell");
+  const now = () => cells().filter((c) => c.getAttribute("aria-current") === "true").map((c) => [c.closest(".cs-row").getAttribute("data-id"), c.getAttribute("data-col")]);
+  assert.deepEqual(now(), [["TOP-07", "DE"]], "its first gap");
+  assert.ok(cells().every((c) => c.hasAttribute("data-fine")), "a third of them would be tinted: none is");
+  assert.ok(cells().filter((c) => c.hasAttribute("data-gap")).every((c) => c.querySelector("pill-icon") && /missing|outdated|unreviewed/.test(c.getAttribute("aria-label"))));
+  const cell = cells().find((c) => c.getAttribute("data-col") === "FR" && c.closest(".cs-row").getAttribute("data-id") === "TOP-03");
+  cell.click();
+  assert.deepEqual(now(), [["TOP-03", "FR"]]);
+  cell.dispatchEvent(new HEvent("keydown", { key: "ArrowRight" }));
+  assert.deepEqual(now(), [["TOP-03", "JA"]]);
+  assert.equal(doc.activeElement.getAttribute("data-col"), "JA", "the keyboard goes with it");
+  const tablet = await run(pkg("answer_gaps").html, 834);
+  UI.get(tablet.doc).splitPanes[0].opts.onBack();
+  await settle();
+  assert.equal(tablet.doc.activeElement.getAttribute("aria-current"), "true");
+});
+
+test("kit 3: it opens on the member's tab and sort; a section they left out is not drawn; a change to one leaves the filter set here", async () => {
+  const { html } = pkg("escalations");
+  const chosen = html.replace('{"v":1,', '{"v":1,"values":{"start":"accepted","sort":"deadline","sections":["history"]},');
+  const { doc } = await run(chosen, 1440);
+  assert.equal(tabsOf(doc).active, "accepted");
+  assert.equal(doc.getElementById("cs-rows").querySelectorAll(".sk-gh").length, 0, "one stage: no groups");
+  const sections = () => doc.getElementById("cs-body").querySelectorAll(".u-isec").map((s) => s.getAttribute("aria-label"));
+  assert.ok(!sections().includes("Details") && sections().includes("Handoff notes"));
+  tabsOf(doc).pick("external");
+  const block = doc.getElementById("pill-customize");
+  block.textContent = JSON.stringify({ ...JSON.parse(block.textContent), values: { start: "accepted", sort: "deadline", sections: ["details", "history"] } });
+  doc.dispatchEvent(new HEvent("pill:customize"));
+  assert.equal(tabsOf(doc).active, "external", "the tab pressed here stays");
+  assert.ok(sections().includes("Details"));
+});
+
+test("kit 3: a menu opens under its button, the current choice checked; with one pane the third action is in the menu too", async () => {
+  const { doc, said } = await run(pkg("customer_issues").html, 390, undefined, { menu: () => null });
+  openRow(doc, "ENG-1482");
+  const buttons = doc.getElementById("cs-acts").children;
+  assert.deepEqual(buttons.map((b) => b.textContent), ["Discuss", "Assign", "State"]);
+  buttons[2].click();
+  await settle();
+  assert.equal(UI.get(doc).menus.at(-1).anchor, buttons[2]);
+  assert.deepEqual(said.menus.at(-1).filter((i) => i.checked).map((i) => i.label), ["Fix shipped"]);
+  doc.getElementById("cs-more").click();
+  await settle();
+  assert.ok(said.menus.at(-1).some((i) => i.label === "State"));
+});

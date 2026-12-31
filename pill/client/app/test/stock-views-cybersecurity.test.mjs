@@ -809,3 +809,46 @@ test("coverage, kit 3: it opens on the member's tab, and History may be left out
   assert.equal(ui.tabs[0].active, "gaps");
   assert.deepEqual(doc.querySelectorAll("#cv-body .u-isec-t").map((t) => t.textContent), ["Details", "Linked in Pill"]);
 });
+
+/* ---- Asset Inventory on kit 3: a workbench ---- */
+
+test("asset inventory, kit 3: grouped by owner with those of none first; a filtered group says how many of its own it shows; an icon is the change", async () => {
+  const v = await run("asset_inventory");
+  const groups = v.ui.groupedLists[0].groups;
+  assert.match(groups[0].label, /^Unassigned/);
+  const some = groups.filter((g) => / \u00b7 \d+ of \d+$/.test(g.label));
+  assert.ok(some.length > 0 && some.every((g) => g.count === false && Number(/(\d+) of/.exec(g.label)[1]) === g.rows.length), JSON.stringify(groups.map((g) => g.label)));
+  const icon = Object.fromEntries(drawn(v).map((r) => [r.icon.label, `${r.icon.name} ${r.icon.tone}`]));
+  assert.deepEqual(icon, { Unmatched: "alert-circle fault", Unobserved: "alert-triangle warn", Changed: "diff info", New: "plus muted" });
+  v.seen.filter.onChange({ query: "", tab: "all" });
+  assert.ok(v.ui.groupedLists[0].groups.every((g) => g.count !== false), "unfiltered, the kit counts");
+});
+
+test("asset inventory, kit 3: it opens on Since review, or the member's tab; its views are Overview and History; Mark reviewed is only for what changed or is new", async () => {
+  const v = await run("asset_inventory");
+  assert.equal(listTabs(v.ui).active, "since");
+  assert.deepEqual([...v.ui.tabs.find((t) => t.el.id === "ai-dtabs").opts.tabs.map((t) => t.label)], ["Overview", "History"]);
+  const third = () => v.$("#ai-acts").children[2].hidden;
+  openRow(v, drawn(v).find((r) => r.icon.label === "Changed").id);
+  assert.equal(third(), false);
+  openRow(v, drawn(v).find((r) => r.icon.label === "Unmatched").id);
+  assert.equal(third(), true);
+  assert.match(v.$("#ai-overview .sk-call").textContent, /Alias not matched/);
+});
+
+/* ---- Findings on kit 3: how it behaves is held in findings-behaviour.test.mjs ---- */
+
+test("findings, kit 3: what waits on a decision first, what is done last; severity is a word, critical alone in the fault's ink; receipts differ by a step, never a hue", async () => {
+  const html = read("findings", "index.html");
+  const quiet = { ready() {}, toast() {}, call: async () => null, store: { get: async () => null, set: async () => null } };
+  const { ui, doc } = await runBundle(html, quiet);
+  const [list] = ui.groupedLists;
+  assert.deepEqual([...list.groups.map((g) => g.label)], ["Decide", "Open", "Done"]);
+  assert.ok(list.groups[0].rows.every((r) => /Disputed|Unknown impact/.test(r.icon.label)));
+  assert.ok(list.groups[2].rows.every((r) => /Mitigated|Refuted|Accepted/.test(r.icon.label) && r.icon.tone === "muted"));
+  for (const r of list.groups.flatMap((g) => g.rows)) assert.equal(r.meta[1].tone, r.meta[1].text === "Critical" ? "fault" : undefined);
+  const views = ui.tabs.find((t) => t.el.id === "fx-dtabs");
+  assert.deepEqual([...views.opts.tabs.map((t) => t.label)], ["Overview", "Receipts", "History"], "its receipts are there to compare");
+  assert.equal(ui.diffs.length > 0 && doc.getElementById("fx-diff") !== null, true);
+  assert.match(html, /#fx-diff \.u-diff-row:not\(\[data-kind="same"\]\) > :is\(\.u-diff-a, \.u-diff-b\):not\(\[data-blank\]\) \{ background: var\(--u-step\); \}/);
+});
