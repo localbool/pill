@@ -11,10 +11,11 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
+import * as train from "../pill-merge-train.mjs";
 import {
   AGENT_SKILL_PKG,
   CliBoard,
@@ -1199,7 +1200,11 @@ test("planVerification: a change to what pill-agent.mjs is built from runs pill/
   // it is held here to the files the committed pill-agent.mjs names (esbuild heads each module with its path).
   assert.match(JSON.parse(manifest).scripts.test, /\bnpm run check\b.*\btest\/\*\.test\.mjs/);
   const guard = readFileSync(join(root, AGENT_SKILL_PKG, "test/inputs-coverage.test.mjs"), "utf8");
-  assert.match(guard, /import \{ AGENT_SKILL_PKG, touchesAgentSkill \} from "\.\.\/\.\.\/scripts\/pill-merge-train\.mjs";/);
+  // What it imports from the train, in any order: a rename here that forgets it would leave its import unresolved.
+  const [, names] = /import\s*\{([^}]*)\}\s*from "\.\.\/\.\.\/scripts\/pill-merge-train\.mjs"/.exec(guard) || assert.fail("the guard imports from the merge train");
+  const imported = names.split(",").map((n) => n.trim().split(/\s+as\s+/)[0]).filter(Boolean);
+  assert.ok(imported.length > 0, "by name");
+  for (const name of imported) assert.ok(name in train, `test/inputs-coverage.test.mjs imports ${name}, which pill-merge-train.mjs does not export`);
   const built = readFileSync(join(root, AGENT_SKILL_PKG, "pill-agent.mjs"), "utf8");
   const bundled = [...built.matchAll(/^\/\/ (\S+\.(?:ts|md))$/gm)].map(([, path]) => join(AGENT_SKILL_PKG, path));
   for (const file of ["pill/agent-skill/SKILL.md", "pill/agent-skill/src/main.ts", "pill/client/sync/src/frames.ts", "pill/client/sync/src/pill_link/tunnel.ts"]) assert.ok(bundled.includes(file), `${file} in ${bundled.join()}`);

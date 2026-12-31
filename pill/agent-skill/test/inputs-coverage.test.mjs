@@ -1,6 +1,7 @@
 // Every file this package is built from, checked against or tested with plans its check in the merge train
 // (`touchesAgentSkill`), so none can change and leave pill-agent.mjs behind. Here and not in the train's own tests,
-// which a branch that adds an import does not run.
+// which a branch that adds an import does not run. One file is left out: pill-merge-train.mjs, which this test imports.
+// A change to it runs the train's own tests, which hold it to what this one needs of it.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -16,6 +17,7 @@ import { AGENT_SKILL_PKG, touchesAgentSkill } from "../../scripts/pill-merge-tra
 const here = dirname(fileURLToPath(import.meta.url));
 const pkg = join(here, "..");
 const root = join(pkg, "../..");
+const TRAIN = join(root, "pill/scripts/pill-merge-train.mjs");
 const node = (...args) => execFileSync(process.execPath, args, { cwd: pkg, encoding: "utf8" });
 /** Paths as esbuild and tsc give them, from the package or absolute, as the repository's; none of node_modules. */
 const inRepo = (paths) => paths.map((p) => relative(root, resolve(pkg, p)).split(sep).join("/")).filter((p) => !p.includes("node_modules/"));
@@ -37,12 +39,13 @@ test("so does every file typechecked with it, those imported for their types alo
   covered(files, "typechecked by tsc -p .");
 });
 
-test("and every source file its tests load", async () => {
-  const entryPoints = new Set();
-  for (const name of readdirSync(here).filter((n) => n.endsWith(".mjs"))) {
+test("and every file its tests import or load", async () => {
+  const names = readdirSync(here).filter((n) => n.endsWith(".mjs"));
+  const entryPoints = new Set(names.map((name) => `test/${name}`));
+  for (const name of names) {
     for (const [, path] of readFileSync(join(here, name), "utf8").matchAll(/\bload\("([^"]+)"\)/g)) entryPoints.add(path);
   }
   assert.ok(entryPoints.has("src/pair.ts"), [...entryPoints].join());
-  const { metafile } = await build({ absWorkingDir: pkg, entryPoints: [...entryPoints], bundle: true, write: false, metafile: true, outdir: "out", format: "esm", platform: "node", loader: { ".md": "text" } });
-  covered(inRepo(Object.keys(metafile.inputs)), "loaded by a test");
+  const { metafile } = await build({ absWorkingDir: pkg, entryPoints: [...entryPoints], bundle: true, write: false, metafile: true, outdir: "out", format: "esm", platform: "node", packages: "external", external: [TRAIN], loader: { ".md": "text" } });
+  covered(inRepo(Object.keys(metafile.inputs)), "imported or loaded by a test");
 });
