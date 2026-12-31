@@ -151,6 +151,8 @@ case "$where" in
   *) bins="$FAKE_BINS" ;;
 esac
 for b in $bins; do
+  # One that does not build, for one target.
+  [ "${FAKE_UNBUILT:-}" != "$t/$b" ] || continue
   macho "$where/target/$t/release/$b" "$b for $t, cgu $CARGO_PROFILE_RELEASE_CODEGEN_UNITS, ${PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET-none} ${PILL_TELEGRAM_API_ID-none}"
 done
 FAKE
@@ -324,6 +326,11 @@ for a in aarch64 x86_64; do
 done
 exits "  ... ad hoc, it is not run" 0 br whole "${secrets[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-adhoc"
 is "  ... as no signature is read back" "$(worked)" ""
+# A signed dry run that could not build one arch's checks the other's, for its arch.
+unbuilt=(FAKE_UNBUILT=x86_64-apple-darwin/pill-dictation-worker)
+exits "a signed dry run with one arch's dictation worker alone" 0 br whole "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
+is "  ... runs that one, held to its arch" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-half/bin/aarch64/pill-dictation-worker"
+exits "  ... and no other build goes on without one" 1 br whole "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" -- "$version" macos "$tmp/app" "$tmp/o-half-real"
 # --vm-helpers alone, given these variables and no other of its own.
 other="Developer ID Application: Other (OTHERTEAM9)"
 vm_sign() { env -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP PATH="$fake:$PATH" "$@" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/aarch64"; }
@@ -536,10 +543,6 @@ unpart x86_64; rm "$tmp/edit/bin/x86_64/pill-gateway"
 retar "$tmp/less" x86_64 bin/x86_64
 refused "a part that lacks a program" "$tmp/less" "not built: pill-gateway"
 exits "  ... but in a dry run, which packs what built" 0 join PILL_PACKAGE_ALLOW_MISSING=1 -- --parts "$tmp/less" "$version" macos "$tmp/app" "$tmp/o-dry"
-unpart x86_64; rm "$tmp/edit/bin/x86_64/pill-dictation-worker"
-retar "$tmp/less" x86_64 bin/x86_64
-exits "a signed dry run with one arch's dictation worker alone" 0 join "${signed[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- --parts "$tmp/less" "$version" macos "$tmp/app" "$tmp/o-dry-worker"
-is "  ... runs that one, for its arch" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-dry-worker/bin/aarch64/pill-dictation-worker"
 
 # -------------------------------------------- what a part is refused for
 exits "a part of a release with no secret" 1 br arm PILL_MACOS_PART=aarch64 -- "$version" macos "$tmp/o-x"
