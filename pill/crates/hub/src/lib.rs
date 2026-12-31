@@ -49,6 +49,7 @@ pub mod assistant_pulse;
 pub mod attachments;
 pub mod calendar;
 pub mod jobs;
+mod job_folder_cache;
 pub mod job_output;
 pub mod job_receipts;
 pub mod board;
