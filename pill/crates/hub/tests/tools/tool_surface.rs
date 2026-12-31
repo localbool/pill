@@ -791,6 +791,17 @@ async fn the_full_surface_lists_every_tool_and_no_tool_find_or_tool_run() {
     w.hub.stop().await;
 }
 
+/// The systems a screen may run are found by name: `tool_find` reads a
+/// tool's name and description, never its schema's enums.
+#[test]
+fn a_sandboxs_screen_is_found_by_the_system_it_runs() {
+    let screens = pill_hub::sandbox_screens::specs();
+    for os in ["Linux", "Windows", "macOS", "Android"] {
+        let found = pill_hub::tools::find(&screens, &[], os, None);
+        assert_eq!(found["matches"][0]["name"], "sandbox_screen_start", "{os}: {found}");
+    }
+}
+
 const SENDBLUE: &str = "dev.pill.sendblue";
 const OWNER_PHONE: &str = "+15550100";
 
