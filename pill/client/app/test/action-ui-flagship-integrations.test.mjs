@@ -602,11 +602,14 @@ test("Find opens a drawer to the words these draw", () => {
 });
 
 test("hostile and huge answers read in time", () => {
-  /** A pattern that ran away would take seconds; each of these is a few ms, with room for a slow box. */
+  /** A pattern that ran away would take seconds, and as long each time; a busy box is slow once. So the best of three. */
   const quick = (what, run) => {
-    const at = process.cpuUsage().user;
-    run();
-    const ms = (process.cpuUsage().user - at) / 1000;
+    let ms = Infinity;
+    for (let go = 0; go < 3 && ms >= 250; go++) {
+      const at = process.cpuUsage().user;
+      run();
+      ms = Math.min(ms, (process.cpuUsage().user - at) / 1000);
+    }
     assert.ok(ms < 250, `${what}: ${Math.round(ms)} ms`);
   };
   const N = 60_000;
