@@ -748,10 +748,22 @@ fn about_access(said: &str) -> bool {
 }
 
 /// Whether a driver's refusal says a window is no longer there as it was
-/// named: closed, or now another process's.
+/// named: closed, or now another process's. macOS's gives a code for it;
+/// Linux's and Windows's say it in words alone.
 fn window_gone(said: &str) -> bool {
     let said = said.to_ascii_lowercase();
-    ["window_id_not_found", "window_owner_pid_mismatch", "window not found", "no such window"].iter().any(|phrase| said.contains(phrase))
+    const PHRASES: [&str; 6] = [
+        "window_id_not_found",
+        "window_owner_pid_mismatch",
+        "window not found",
+        "no such window",
+        // Linux: the process ended, or the window is not its own.
+        "is stale or no longer running",
+        // Windows: no such window.
+        "no window with window_id",
+    ];
+    // Windows: `window_id 7 belongs to pid 12, not pid 4.`
+    PHRASES.iter().any(|phrase| said.contains(phrase)) || said.split_once(" belongs to pid ").is_some_and(|(_, owner)| owner.contains(", not pid "))
 }
 
 /// The first text of a result.
@@ -1729,7 +1741,7 @@ impl CuaRuntime {
     }
 
     /// Waits for the next frame to be due, and takes it.
-    async fn pip_once(&self) {
+    async fn pip_once(self: &Arc<Self>) {
         let interval = self.pip_interval();
         let now_wanted = tokio::select! {
             _ = self.pip_wake.notified() => true,
@@ -1768,8 +1780,10 @@ impl CuaRuntime {
     }
 
     /// One live frame of the window `holder`'s agent works in, or none. A
-    /// window that is gone is forgotten.
-    async fn window_frame(&self, observer: &mcp::McpClient, holder: &ThreadId, (pid, window_id): (u32, u32)) -> Option<actions::Frame> {
+    /// window that is gone is forgotten; where it was a browser's, the driver
+    /// is asked once where the agent's is now: a browser started again by the
+    /// last call has frames before the next one ends.
+    async fn window_frame(self: &Arc<Self>, observer: &mcp::McpClient, holder: &ThreadId, (pid, window_id): (u32, u32)) -> Option<actions::Frame> {
         let arguments = json!({
             "pid": pid,
             "window_id": window_id,
@@ -1789,12 +1803,22 @@ impl CuaRuntime {
         };
         tracing::debug!(why = %why, "no live frame of the window");
         if window_gone(&why) {
-            let mut pip = locked(&self.pip);
-            if let Some(of) = pip.threads.get_mut(holder).filter(|of| of.target == Some((pid, window_id))) {
-                of.target = None;
-                // Its process may be gone with it: a browser of the driver's
-                // own is started again as another.
-                of.forget_driver();
+            let hold = locked(&self.holds).get(holder).copied();
+            let before = {
+                let mut pip = locked(&self.pip);
+                pip.threads.get_mut(holder).filter(|of| of.target == Some((pid, window_id))).and_then(|of| {
+                    of.target = None;
+                    // Its process may be gone with it: a browser of the
+                    // driver's own is started again as another.
+                    let browser = of.browser.is_some();
+                    of.forget_driver();
+                    browser.then(|| of.known())
+                })
+            };
+            // During a call the driver refuses to say, and the call's own end
+            // asks.
+            if let (Some(hold), Some(before)) = (hold, before) {
+                self.look_where(holder, hold, WhereLook { before, selects: false, window: None, or_nowhere: false, wakes: true });
             }
         }
         None
@@ -1805,7 +1829,7 @@ impl CuaRuntime {
     /// window its agent works in, where that is known. Without one, it is the
     /// whole desktop, but none at all while the agent works in an app or a
     /// browser ([`Works::App`]): the person's desktop is not where it is.
-    pub async fn take_frame(&self, holder: &ThreadId) -> bool {
+    pub async fn take_frame(self: &Arc<Self>, holder: &ThreadId) -> bool {
         if self.lease.holder().as_ref() != Some(holder) || !self.watched(holder) || !self.settings().streams_pip() {
             return false;
         }
@@ -2526,6 +2550,9 @@ impl CuaRuntime {
                     if failed {
                         of.selected = None;
                     }
+                    // Nor is the browser of the call before known to be the
+                    // one selected still.
+                    of.browser = None;
                     let look = WhereLook { before: of.known(), selects: true, window: None, or_nowhere: entered, wakes: true };
                     self.look_where(thread, hold, look);
                 }

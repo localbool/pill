@@ -52,14 +52,22 @@ elif args and args[0] == "mcp":
     # The browsers' windows, by process: any other app's is 88. A
     # `closed-<window_id>` file has one's gone, and another in its place with
     # a `reopened-<window_id>` file. The driver's own browser (9100), its
-    # window closed, is started again as another process (9101).
+    # window closed, is started again as another process (9101). A
+    # `restarted-91` file has it so with the same window number, as X11 gives
+    # it, and holds what the driver says of the old process's.
     every = {9100: (91, "Chromium"), 9101: (94, "Chromium"), 9200: (92, "Google Chrome"), 9300: (93, "Chromium")}
     own = {9100, 9101, 9300}
     def has(name):
         return os.path.exists(os.path.join(log, name))
     class Browsers(dict):
         def items(self):
+            again = has("restarted-91")
             for pid, (window, app) in every.items():
+                if again and pid == 9100:
+                    continue
+                if again and pid == 9101:
+                    yield pid, (91, app)
+                    continue
                 if pid == 9101 and not has("closed-91"):
                     continue
                 if has("closed-%d" % window):
@@ -193,7 +201,7 @@ elif args and args[0] == "mcp":
             if name == "browser":
                 profile = str(given.get("profile") or "")
                 if profile.startswith("isolated"):
-                    selected["pid"] = 9300 if ":" in profile else 9101 if has("closed-91") else 9100
+                    selected["pid"] = 9300 if ":" in profile else 9101 if has("closed-91") or has("restarted-91") else 9100
                     selected["at"] = selected["pid"]
                 elif given.get("pid") or given.get("app"):
                     selected["pid"] = given.get("pid") or 9200
@@ -235,7 +243,10 @@ elif args and args[0] == "mcp":
                 # The live preview's read: the window as the OS draws it, unless
                 # it closed (a `closed-<window_id>` file in the log folder).
                 a = p.get("arguments") or {}
-                if os.path.exists(os.path.join(log, "closed-%s" % a.get("window_id"))):
+                if a.get("pid") == 9100 and has("restarted-91"):
+                    with open(os.path.join(log, "restarted-91")) as f:
+                        r = {"content": [{"type": "text", "text": f.read()}], "isError": True}
+                elif os.path.exists(os.path.join(log, "closed-%s" % a.get("window_id"))):
                     r = {"content": [{"type": "text", "text": "window_id_not_found: no window %s" % a.get("window_id")}], "isError": True}
                 elif os.path.exists(os.path.join(log, "moved-%s" % a.get("window_id"))) or any(window == a.get("window_id") and pid != a.get("pid") for pid, (window, _) in browsers.items()):
                     r = {"content": [{"type": "text", "text": "window_owner_pid_mismatch: window %s is not pid %s's" % (a.get("window_id"), a.get("pid"))}], "isError": True}
@@ -949,12 +960,18 @@ async fn live_frames_go_to_the_holder_alone() {
     assert_eq!(recorded.pips.lock().unwrap().len(), before);
 }
 
+/// What cua-driver 0.87.0 says on Linux and Windows of a window that closed or
+/// is another process's now, with no code.
+const GONE_ON_LINUX: &str = "Window target pid 9100, window_id 91 is stale or no longer running; refresh list_windows.";
+const GONE_ON_WINDOWS: &str = "No window with window_id 91 exists. Call `list_windows({\"pid\": 9100})` for candidates.";
+const TAKEN_ON_WINDOWS: &str = "window_id 91 belongs to pid 9101, not pid 9100. Call `list_windows({\"pid\": 9100})` to get this pid's own windows.";
+
 #[test]
 fn a_window_gone_is_told_from_one_not_drawn_now() {
-    for said in ["window_id_not_found: no window 7", "{\"code\":\"WINDOW_OWNER_PID_MISMATCH\",\"owner_pid\":12}", "Window not found", "no such window 3"] {
+    for said in ["window_id_not_found: no window 7", "{\"code\":\"WINDOW_OWNER_PID_MISMATCH\",\"owner_pid\":12}", "Window not found", "no such window 3", GONE_ON_LINUX, GONE_ON_WINDOWS, TAKEN_ON_WINDOWS] {
         assert!(super::window_gone(said), "{said}");
     }
-    for said in ["px_capture_unavailable: window 7 is minimized", "timed out", ""] {
+    for said in ["px_capture_unavailable: window 7 is minimized", "timed out", "", "window screenshot failed for window 91: BadMatch", "This belongs to pid 12."] {
         assert!(!super::window_gone(said), "{said}");
     }
 }
@@ -2841,10 +2858,11 @@ async fn live_frames_of_web_work_are_never_the_persons_desktop() {
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
     settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
-    // One that closed its window and has another: the next frame finds it.
+    // One that closed its window and has another: the next frame is of that.
     std::fs::write(log("closed-92"), "").unwrap();
     std::fs::write(log("reopened-92"), "").unwrap();
     assert!(!runtime.take_frame(&thread(1)).await);
+    drop(runtime.where_look.lock().await);
     assert!(runtime.take_frame(&thread(1)).await);
     assert_eq!(at(&runtime).0, Some((9200, 192)));
 
@@ -3011,6 +3029,90 @@ async fn the_browser_the_agent_is_in_is_known_as_the_driver_has_it() {
     std::fs::remove_file(log("closed-91")).unwrap();
     settled(&runtime, "browser", isolated()).await;
     assert_eq!(followed(&runtime), (Some((9100, 91)), chromium()));
+    assert!(runtime.take_frame(&thread(1)).await);
+}
+
+/// The driver's own browser, started again, may have the window number of the
+/// one before (X11 gives it so): the old process's frame refused, in each
+/// system's words, the frames are the new one's with no other call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_started_again_with_the_same_window_has_frames_again() {
+    for (name, said) in [("linux", GONE_ON_LINUX), ("windows", GONE_ON_WINDOWS), ("windows-taken", TAKEN_ON_WINDOWS)] {
+        let Some(mock) = Mock::new(&format!("packed-restarted-{name}")) else { return };
+        let (runtime, _) = runtime(&mock).await;
+        let isolated = || json!({ "profile": "isolated" });
+        let looks = || count(&mock, "apps");
+        runtime.set_watched([thread(1)]);
+        settled(&runtime, "browser", isolated()).await;
+        assert_eq!(followed(&runtime).0, Some((9100, 91)), "{name}");
+        assert!(runtime.take_frame(&thread(1)).await, "{name}");
+
+        // Neither call can tell: the same profile, and the same window.
+        std::fs::write(mock.dir.join("log/restarted-91"), said).unwrap();
+        settled(&runtime, "browser", isolated()).await;
+        settled(&runtime, "computer", json!({})).await;
+        assert_eq!(followed(&runtime).0, Some((9100, 91)), "{name}");
+        let before = looks();
+        assert!(!runtime.take_frame(&thread(1)).await, "{name}");
+        drop(runtime.where_look.lock().await);
+        assert_eq!(followed(&runtime), (Some((9101, 91)), Some("Chromium".into())), "{name}");
+        assert_eq!(looks(), before + 1, "{name}: asked once");
+        assert!(runtime.take_frame(&thread(1)).await, "{name}");
+
+        // It stays the one followed.
+        settled(&runtime, "computer", json!({})).await;
+        settled(&runtime, "browser", isolated()).await;
+        settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
+        assert_eq!(followed(&runtime), (Some((9101, 91)), Some("Chromium".into())), "{name}");
+        assert!(runtime.take_frame(&thread(1)).await, "{name}");
+        assert!(!mock.calls().contains(&"get_desktop_state".to_owned()), "{name}: never the desktop");
+    }
+}
+
+/// Closed while the agent is at a long call, its window is asked after by that
+/// call's end: the driver takes no question meanwhile, and nothing is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_lost_during_a_call_is_found_as_the_call_ends() {
+    let Some(mock) = Mock::new("packed-lost-in-call") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    let log = |name: &str| mock.dir.join("log").join(name);
+    let isolated = || json!({ "profile": "isolated" });
+    runtime.set_watched([thread(1)]);
+    settled(&runtime, "browser", isolated()).await;
+    std::fs::write(log("slow-browser"), "").unwrap();
+    let before = mock.ran("browser");
+    let running = begun(&runtime, "browser", isolated());
+    ran(&mock, "browser", before + 1).await;
+    std::fs::write(log("restarted-91"), GONE_ON_LINUX).unwrap();
+    assert!(!runtime.take_frame(&thread(1)).await);
+    drop(runtime.where_look.lock().await);
+    assert_eq!(followed(&runtime).0, None);
+    std::fs::remove_file(log("slow-browser")).unwrap();
+    assert_eq!(running.await.unwrap()["isError"], false);
+    drop(runtime.where_look.lock().await);
+    assert_eq!(followed(&runtime).0, Some((9101, 91)));
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert!(!log("cancelled.log").exists());
+    assert_eq!((abandoned(&runtime), mock.serves().len()), (0, 1));
+}
+
+/// An app selected and not brought forward is where the agent is, and the
+/// browser it was in before is not: a `browser` call that names none is asked
+/// after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_left_by_a_failed_focus_is_not_the_one_the_agent_is_in() {
+    let Some(mock) = Mock::new("packed-failed-focus") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    let failed = json!({ "content": [{ "type": "text", "text": "focus refused" }], "isError": true });
+    let steps = || json!({ "steps": [{ "eval": "1" }] });
+    runtime.set_watched([thread(1)]);
+    settled(&runtime, "browser", json!({ "profile": "isolated" })).await;
+    std::fs::write(mock.dir.join("log/result-apps"), failed.to_string()).unwrap();
+    settled(&runtime, "apps", json!({ "select": 5150, "focus": true })).await;
+    assert_eq!(locked(&runtime.pip).threads.get(&thread(1)).unwrap().browser, None);
+    // The app is no browser: the driver chooses the person's.
+    settled(&runtime, "browser", steps()).await;
+    assert_eq!(followed(&runtime).0, Some((9200, 92)));
     assert!(runtime.take_frame(&thread(1)).await);
 }
 
