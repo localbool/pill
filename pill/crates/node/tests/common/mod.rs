@@ -1720,6 +1720,11 @@ impl NodeProcess {
     }
 
     /// Start it again in the same folder, as after a crash or a restart.
+    ///
+    /// The tests may themselves run in a harness's thread, which gives them
+    /// variables a version probe is told by ([`PROBE_VARIABLES`]). The node
+    /// is given none of those, unless `env` says so: all it runs would pass
+    /// for a probe.
     pub fn start_again(&mut self, env: &[(&str, &str)]) {
         assert!(self.child.is_none(), "the node is still running");
         if let Some(home) = &self.home {
@@ -1739,7 +1744,7 @@ impl NodeProcess {
             None => Command::new(node_program()),
         };
         for (name, _) in std::env::vars() {
-            if name.starts_with("ZERON_") || name.starts_with("PILL_") {
+            if name.starts_with("ZERON_") || name.starts_with("PILL_") || PROBE_VARIABLES.contains(&name.as_str()) {
                 command.env_remove(name);
             }
         }
@@ -1943,6 +1948,10 @@ pub fn started_with(pid: u32, name: &str) -> bool {
     table.process(sysinfo::Pid::from_u32(pid)).is_some_and(|process| process.environ().iter().any(|var| var.to_string_lossy().starts_with(&wanted)))
 }
 
+/// The variables a version probe of the node's own is told by: two of those
+/// it is given (`setup::PROBE_NO_AUTO_UPDATE_ENV`).
+pub const PROBE_VARIABLES: [&str; 2] = ["MUSE_NO_AUTO_UPDATE", "OPENCODE_DISABLE_AUTOUPDATE"];
+
 /// What a live node has running beside its own harness version probes, each
 /// with what it is, for the message of a test that wants none of it.
 ///
@@ -1950,7 +1959,7 @@ pub fn started_with(pid: u32, name: &str) -> bool {
 /// on first use (as some sandbox images' do) one runs on for seconds, in its
 /// own time, while a test looks. Only what is known to be of one is left out:
 /// it carries no thread's mark, and either it carries the variables the
-/// node's own probes are given (`setup::PROBE_NO_AUTO_UPDATE_ENV`), or it is,
+/// node's own probes are told by ([`PROBE_VARIABLES`]), or it is,
 /// or descends from, a command the node itself started that [`asks_a_version`]
 /// (the engine's are given no such variables: `zeron_harness::executable`
 /// waits 5 s for one, `zeron_engine::harness_updates` 20 s).
@@ -1981,7 +1990,7 @@ pub fn running_beside_probes(node: &NodeProcess) -> Vec<String> {
             continue;
         }
         let of_a_thread = has(process, "PILL_THREAD=");
-        let given_the_variables = has(process, "MUSE_NO_AUTO_UPDATE=") && has(process, "OPENCODE_DISABLE_AUTOUPDATE=");
+        let given_the_variables = PROBE_VARIABLES.iter().all(|name| has(process, &format!("{name}=")));
         if !of_a_thread && (given_the_variables || of_a_version_probe(process)) {
             continue;
         }
