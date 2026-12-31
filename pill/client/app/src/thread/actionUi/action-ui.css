@@ -181,6 +181,17 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-path{position:relative;display:inline-flex;align-items:center;gap:6px;justify-self:start;max-width:100%;min-height:24px;margin:0;margin-inline-start:28px;padding:0;border:0;background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
 .th .na-path>span{min-width:0;overflow-wrap:anywhere}
 .th .na-path>.ic{flex:none;width:12px;height:12px;color:var(--u-text-2)}
+/* One file of several: its path, its lines, and whether it is new, gone or moved, over its own change. */
+.th .na-fhead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;padding-inline-start:28px}
+.th .na-fhead>.na-path{margin-inline-start:0}
+.th .na-fhead>:is(.na-delta,.na-fnote){font:var(--u-t-small)}
+.th .na-fnote{min-width:0;color:var(--u-text-2);overflow-wrap:anywhere}
+/* A file found, a row that opens it. */
+.th .na-fr{box-sizing:border-box;width:calc(100% + 8px);border:0;background:none;font:var(--u-t-ui);text-align:start}
+.th button.na-fr{cursor:pointer}
+.th .na-fr>.na-t{line-height:20px}
+.th button.na-fr:is(:focus-visible,:active){background:color-mix(in srgb,var(--u-text) 6%,transparent)}
+@media (hover:hover){.th button.na-fr:hover{background:color-mix(in srgb,var(--u-text) 5%,transparent)}}
 .th .na-lines{padding-block:6px;font:400 12px/18px var(--u-mono)}
 .th .na-line{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:10px;padding-inline-end:12px}
 .th .na-line>code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -269,6 +280,7 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
   .th .na-grid>[data-link]>*{padding-block:12px}
   .th .na-href::after{content:"";position:absolute;inset:-12px 0}
   .th .na-r{padding-block:8px}
+  .th .na-fr{min-height:44px;padding-block:12px}
   .th[data-pw~="ge600"] .na-rec{padding-block:12px}
 }
 @media (prefers-reduced-motion:reduce){.th :is(.na-chip>span,.na-btn){transition:none}}

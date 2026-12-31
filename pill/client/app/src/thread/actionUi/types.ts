@@ -63,6 +63,27 @@ export interface ResultRow {
 export interface MatchFile {
   path: string;
   lines: Array<{ n: number | null; text: string }>;
+  /** Where it is opened from, when its path is said from the folder searched. */
+  open?: string;
+  /** The machine it is on, where the call named one: it is opened there. */
+  node?: string;
+}
+
+/** A file a listing found, a row each. */
+export interface FileRow {
+  path: string;
+  open?: string;
+  node?: string;
+  /** A folder is said and never pressed: what opens here is a file. */
+  folder?: boolean;
+}
+
+/** One file of a change that has several: said over its lines. */
+export interface FileHead {
+  added: number;
+  removed: number;
+  /** New, deleted, or where it was moved from. */
+  note?: string;
 }
 
 export interface TableCol {
@@ -76,7 +97,13 @@ export interface TableCol {
 
 export type Section =
   | { kind: "records"; rows: RecordRow[] }
-  | { kind: "diff"; path: string; patch: string; numbered: boolean; lines: number }
+  /** `head`: its file said over it, for one of several. `lines` 0: its file alone (moved, or a change not drawn).
+   * `read`: lines of a file as they were read, no change at all. */
+  | { kind: "diff"; path: string; patch: string; numbered: boolean; lines: number; head?: FileHead; read?: boolean }
+  | { kind: "files"; rows: FileRow[] }
+  /** One thing and how it stands, a glyph and a word: a task, an outcome. With no `title`, or one the line over it says
+   * whole, how it stands is what is read first. `id`: which it was, where nothing here has its name. */
+  | { kind: "card"; glyph: string; hue: Hue; title: string; state: string; id?: string }
   | { kind: "mail"; subject: string; body: string }
   | { kind: "bubble"; body: string; said?: Status }
   | { kind: "results"; rows: ResultRow[] }

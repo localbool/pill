@@ -71,7 +71,7 @@ function RawBlock(props: { label: string; text: string; tail?: boolean; command?
  * where the view has none of its own. `find`: words Find opened it for: Raw, which holds every one, where the view does
  * not show them.
  */
-export function ActionView(props: { id: string; view: ActionPresentation; said: string; output: string; when: string; failed: boolean; reason: string; files?: JSX.Element; find?: string; onOpenFile?: (path: string) => void }): JSX.Element {
+export function ActionView(props: { id: string; view: ActionPresentation; said: string; output: string; when: string; failed: boolean; reason: string; files?: JSX.Element; find?: string; onOpenFile?: (path: string, node?: string) => void }): JSX.Element {
   const v = () => props.view;
   const [raw, setRaw] = createSignal(false, { ownedWrite: true });
   let byFind = false;
@@ -147,7 +147,7 @@ export function ActionView(props: { id: string; view: ActionPresentation; said: 
             <For each={sections()} keyed={false}>
               {(s) => (
                 <div class="na-sec" data-kind={s().kind}>
-                  <SectionView s={s()} told={told} onOpenFile={props.onOpenFile} />
+                  <SectionView s={s()} told={told} said={(words) => props.said.includes(words)} onOpenFile={props.onOpenFile} />
                 </div>
               )}
             </For>

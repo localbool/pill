@@ -1088,7 +1088,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
   // Opened to why it failed, the fault mark is on the reason and the line has its own again: one of them, never two.
   const toldWhy = () => open() && !!native() && !!failReason(detail());
   const took = () => (props.item.end ?? 0) - (props.item.at ?? props.item.end ?? 0) >= 1000;
-  const openNamed = (path: string) => void openActionFile(props.thread, { path }, props.messageable !== false);
+  const openNamed = (path: string, node?: string) => void openActionFile(props.thread, { path, ...(node ? { node } : {}) }, props.messageable !== false);
   // The integration it used, drawn in place of the plug (a line that is a subagent, a computer step or a file is not one).
   const brand = createMemo(() => (isAction() && !props.agent && !step() && !parts() ? integrationIconOf(props.item) : null));
   const mark = () => (
@@ -2323,7 +2323,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
             reason={reason()}
             files={v().subject ? undefined : <ActionFiles thread={props.thread} input={call()?.input} parts={file()} messageable={props.messageable !== false} />}
             find={props.found}
-            onOpenFile={(path) => void openActionFile(props.thread, { path }, props.messageable !== false)}
+            onOpenFile={(path, node) => void openActionFile(props.thread, { path, ...(node ? { node } : {}) }, props.messageable !== false)}
           />
         )}
       </Show>

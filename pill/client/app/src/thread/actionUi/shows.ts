@@ -30,9 +30,13 @@ function sectionWords(s: Section): string[] {
       return [lines(s.body, 14)];
     case "text":
       return [lines(s.text, 12)];
-    // A change is drawn in a tree of its own, which Find does not read.
+    case "files":
+      return first(s.rows, 8).map((r) => r.path);
+    case "card":
+      return [s.title, s.state, s.id ?? ""];
+    // A change is drawn in a tree of its own, which Find does not read: its file's name, over it, is.
     case "diff":
-      return [];
+      return s.head ? [s.path, s.head.note ?? ""] : [];
   }
 }
 

@@ -8,11 +8,13 @@ import { Words } from "../../../md/Words";
 import { Ic, ago } from "../../../ui";
 import { dayClock, isoTime } from "../../../times";
 import { clipPatch } from "../parsers/coding";
-import type { MatchFile, RecordRow, ResultRow, Section, Status } from "../types";
+import type { FileRow, MatchFile, RecordRow, ResultRow, Section, Status } from "../types";
 import { say, statusSaid } from "../words";
-import { Block, More, Parted, useFirst, useLong } from "./parts";
+import { Block, Delta, More, Parted, useFirst, useLong } from "./parts";
 
 type Of<K extends Section["kind"]> = Extract<Section, { kind: K }>;
+/** Opens a file, on the machine it is on where that is not the thread's own. */
+type OpenFile = (path: string, node?: string) => void;
 
 function When(props: { at: number | undefined }): JSX.Element {
   return (
@@ -121,7 +123,7 @@ function Marked(props: { text: string; query: string }): JSX.Element {
   );
 }
 
-function Matches(props: { s: Of<"matches">; onOpenFile?: (path: string) => void }): JSX.Element {
+function Matches(props: { s: Of<"matches">; onOpenFile?: OpenFile }): JSX.Element {
   const list = useFirst<MatchFile>(() => props.s.files, 5);
   return (
     <>
@@ -129,7 +131,7 @@ function Matches(props: { s: Of<"matches">; onOpenFile?: (path: string) => void 
         <For each={list.shown()}>
           {(f) => (
             <li class="na-file">
-              <button type="button" class="na-path" onClick={() => props.onOpenFile?.(f.path)}>
+              <button type="button" class="na-path" onClick={() => props.onOpenFile?.(f.open ?? f.path, f.node)}>
                 <span class="na-mono" dir="ltr">{f.path}</span>
                 <Ic i="i-open" class="ic s" />
               </button>
@@ -156,15 +158,88 @@ function Matches(props: { s: Of<"matches">; onOpenFile?: (path: string) => void 
   );
 }
 
+/** Files a listing found: each one press whole; a folder is said alone. */
+function Files(props: { s: Of<"files">; onOpenFile?: OpenFile }): JSX.Element {
+  const list = useFirst<FileRow>(() => props.s.rows, 8);
+  const row = (f: FileRow) => (
+    <>
+      <span class="na-g" aria-hidden="true">
+        <Ic i={f.folder ? "i-folder" : "i-doc"} />
+      </span>
+      <bdi class="na-t na-mono" dir="ltr">
+        <Parted text={f.path} />
+      </bdi>
+    </>
+  );
+  return (
+    <>
+      <ul class="na-rows">
+        <For each={list.shown()}>
+          {(f) => (
+            <li>
+              <Show when={!f.folder} fallback={<div class="na-r na-fr">{row(f)}</div>}>
+                <button type="button" class="na-r na-fr" onClick={() => props.onOpenFile?.(f.open ?? f.path, f.node)}>
+                  {row(f)}
+                </button>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+      <Show when={list.long()}>
+        <More open={list.open()} all={say("thread.native.showAll", { n: props.s.rows.length })} onPress={list.toggle} />
+      </Show>
+    </>
+  );
+}
+
+/** One thing and how it stands; `said`: whether the line this opened from says its name already. */
+function Card(props: { s: Of<"card">; said: boolean }): JSX.Element {
+  const named = () => !!props.s.title && !props.said;
+  return (
+    <div class="na-r">
+      <span class="na-g" data-hue={props.s.hue} aria-hidden="true">
+        <Ic i={props.s.glyph} />
+      </span>
+      <bdi class="na-t">{named() ? props.s.title : props.s.state}</bdi>
+      <Show when={named() || props.s.id}>
+        <span class="na-m">
+          <Show when={named()} fallback={<bdi class="na-mono" dir="ltr">{props.s.id}</bdi>}>
+            <span class="na-st">{props.s.state}</span>
+          </Show>
+        </span>
+      </Show>
+    </div>
+  );
+}
+
 const DIFF_MOST = 24;
-function Change(props: { s: Of<"diff"> }): JSX.Element {
+function Change(props: { s: Of<"diff">; onOpenFile?: OpenFile }): JSX.Element {
   const list = useLong(() => props.s.lines, DIFF_MOST);
   const patch = () => (list.long() && !list.open() ? clipPatch(props.s.patch, DIFF_MOST) : props.s.patch);
   return (
     <>
-      <div class="na-code na-diff">
-        <Diff name={props.s.path} before="" after="" patch={patch()} numbered={props.s.numbered} label={props.s.path} overflow={overflowFor(props.s.path)} />
-      </div>
+      <Show when={props.s.head}>
+        {(h) => (
+          <div class="na-fhead">
+            <button type="button" class="na-path" onClick={() => props.onOpenFile?.(props.s.path)}>
+              <span class="na-mono" dir="ltr">{props.s.path}</span>
+              <Ic i="i-open" class="ic s" />
+            </button>
+            <Show when={h().added || h().removed}>
+              <Delta added={h().added} removed={h().removed} />
+            </Show>
+            <Show when={h().note}>
+              <bdi class="na-fnote">{h().note}</bdi>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={props.s.lines > 0}>
+        <div class="na-code na-diff">
+          <Diff name={props.s.path} before="" after="" patch={patch()} numbered={props.s.numbered} read={props.s.read} label={props.s.path} overflow={overflowFor(props.s.path)} />
+        </div>
+      </Show>
       <Show when={list.long()}>
         <More open={list.open()} all={say("thread.pane.showAllLines", { n: props.s.lines })} onPress={list.toggle} />
       </Show>
@@ -282,15 +357,17 @@ function Grid(props: { s: Of<"facts"> }): JSX.Element {
   );
 }
 
-/** `told`: whether the line this opened from says how it stands already. */
-export function SectionView(props: { s: Section; told: (status: Status) => boolean; onOpenFile?: (path: string) => void }): JSX.Element {
+/** `told`: whether the line this opened from says how it stands already; `said`, whether it says these words whole. */
+export function SectionView(props: { s: Section; told: (status: Status) => boolean; said?: (words: string) => boolean; onOpenFile?: OpenFile }): JSX.Element {
   const as = <K extends Section["kind"]>(k: K) => (props.s.kind === k ? (props.s as Of<K>) : null);
   return (
     <Switch>
       <Match when={as("records")}>{(s) => <Records s={s()} />}</Match>
       <Match when={as("results")}>{(s) => <Results s={s()} />}</Match>
       <Match when={as("matches")}>{(s) => <Matches s={s()} onOpenFile={props.onOpenFile} />}</Match>
-      <Match when={as("diff")}>{(s) => <Change s={s()} />}</Match>
+      <Match when={as("diff")}>{(s) => <Change s={s()} onOpenFile={props.onOpenFile} />}</Match>
+      <Match when={as("files")}>{(s) => <Files s={s()} onOpenFile={props.onOpenFile} />}</Match>
+      <Match when={as("card")}>{(s) => <Card s={s()} said={props.said?.(s().title) === true} />}</Match>
       <Match when={as("mail")}>
         {(s) => (
           <Paper lines={linesIn(s().body)}>
