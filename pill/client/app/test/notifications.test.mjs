@@ -1593,6 +1593,33 @@ test("IM-3 desktop: the assistant's In-app message shows with its reply field an
   assert.equal(old.said.shown.at(-1).quickReply, undefined);
 });
 
+test("a browser's notification never reads the pairing: a tab left behind never forgets the one another tab made since", async () => {
+  const link = await load("shell/link");
+  const kept = new Map();
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
+  const pairing = (token, device) => JSON.stringify({ url: "wss://pill.link/x", mode: "relay", hubId: HUB, device, token });
+  const s = standIn("web");
+  s.doc.hasFocus = () => false;
+  s.deps.reply = async () => ({ ok: true });
+  // As the shell's `ids()` reads it: through `heldHub`, which remembers the pairing as this screen's.
+  let reads = 0;
+  s.deps.ids = () => (reads++, rt.pushIdsFrom(link.heldHub(store), "dev_1"));
+  store.setItem(link.HUB_KEY, pairing("tok-old", "dev_1"));
+  link.heldHub(store);
+  const r = rt.startBridgeRuntime(s.deps);
+  await settle();
+  // Another tab pairs anew; a message with a reply field then comes to this one, not in front.
+  const newer = pairing("tok-new", "dev_2");
+  store.setItem(link.HUB_KEY, newer);
+  s.fire.notify({ v: 1, id: "ntf_1", kind: "in_app_assistant", title: "Robin", body: "New message", quick_reply: { channel: "In-app", reply_label: "Reply", placeholder: "Message" } });
+  assert.deepEqual(s.said.shown, [{ title: "Robin", body: "New message", id: "ntf_1" }], "shown, with no reply field");
+  // Signing out of this tab leaves the other's pairing.
+  assert.equal(link.forgetHub(store), false);
+  assert.equal(store.getItem(link.HUB_KEY), newer, "the other tab's pairing is still kept");
+  assert.equal(reads, 0);
+  r.stop();
+});
+
 test("IM-3 soundOf and replyOf: the device asked for none or subtle, else its own; a reply field only where one may be", () => {
   assert.equal(rt.soundOf("none"), "none");
   assert.equal(rt.soundOf("subtle"), "subtle");

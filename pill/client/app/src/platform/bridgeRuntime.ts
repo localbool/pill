@@ -526,9 +526,10 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
       if (!showsOwn) return;
       // The body is the hub's for this device: a private preview's "New message" stays as it came, never the words.
       const sound = soundOf(n.sound);
-      // A reply field only with the hub it goes to: typed after pairing anew, it never goes to the other hub.
-      const hubId = deps.ids()?.hub;
-      const reply = deps.reply && platform.push.onQuickReply && hubId ? replyOf(n) : undefined;
+      // A reply field only with the hub it goes to: typed after pairing anew, it never goes to the other hub. Read only
+      // where the device takes replies: in a browser, `ids()` would make another tab's newer pairing this tab's to forget.
+      const hubId = deps.reply && platform.push.onQuickReply ? deps.ids()?.hub : undefined;
+      const reply = hubId ? replyOf(n) : undefined;
       void platform.push.notifyLocal({
         title: n.title ?? "",
         body: n.body ?? "",
