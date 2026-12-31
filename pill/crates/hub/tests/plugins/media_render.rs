@@ -421,15 +421,16 @@ async fn media_render_approved_counts_only_in_a_thread_the_owner_started() {
 async fn media_render_with_no_known_price_waits_and_a_quote_alone_prices_it() {
     let mut w = world("niw7-unlisted").await;
     let writer = w.writer.clone();
-    for (provider, operation) in [("elevenlabs", "creative_execute_sandbox"), ("runway", "create_ad"), ("runway", "analyze_image")] {
-        let bare = w.call(&writer, "media_render_estimate", json!({ "provider": provider, "operation": operation })).await.unwrap();
+    for (provider, operation) in [("elevenlabs", "creative_execute_sandbox"), ("elevenlabs", "creative_run_app"), ("runway", "create_ad"), ("runway", "analyze_image")] {
+        // A character is no price for any of them.
+        let bare = w.call(&writer, "media_render_estimate", json!({ "provider": provider, "operation": operation, "character_count": 1 })).await.unwrap();
         assert_eq!((&bare["estimate"]["confirmation_reasons"], &bare["estimate"]["credits_est"]), (&json!(["unlisted_rate"]), &Value::Null), "{operation}: {bare}");
         let started = w.call(&writer, "media_render_start", json!({ "provider": provider, "operation": operation, "label": "Unpriced" })).await.unwrap();
         assert_eq!(render_of(&started).1, "awaiting_approval", "{operation}: {started}");
         let quoted = w.call(&writer, "media_render_start", json!({ "provider": provider, "operation": operation, "label": "Quoted", "live_quote": { "credits": 20 } })).await.unwrap();
         assert_eq!((render_of(&quoted).1.as_str(), quoted["render"]["cost_estimate"]["quote_source"].as_str()), ("queued", Some("provider_live")), "{operation}: {quoted}");
     }
-    let none = w.call(&writer, "media_render_estimate", json!({ "provider": "elevenlabs", "operation": "creative_run_app" })).await.unwrap_err();
+    let none = w.call(&writer, "media_render_estimate", json!({ "provider": "elevenlabs", "operation": "run_app" })).await.unwrap_err();
     assert!(none.contains("live_quote"), "{none}");
 }
 

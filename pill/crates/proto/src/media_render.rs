@@ -518,6 +518,9 @@ pub enum ElevenlabsWork {
     /// A command run in its sandbox, billed by the second at a rate it does
     /// not list.
     Sandbox,
+    /// A Flow's nodes or an app, by their tool's own name: work of any kind,
+    /// which its characters say nothing of.
+    Unlisted,
 }
 
 impl ElevenlabsWork {
@@ -527,6 +530,9 @@ impl ElevenlabsWork {
     /// `music_for_video`).
     pub fn of(operation: &str) -> ElevenlabsWork {
         let op = normalized_operation(operation);
+        if matches!(op.as_str(), "creative_generate_in_flow" | "creative_run_flow_nodes" | "creative_run_app") {
+            return ElevenlabsWork::Unlisted;
+        }
         let has = |parts: &[&str]| parts.iter().any(|part| op.contains(part));
         // Whole words: `describe` is no `scribe`, `dubstep` no dub.
         let word = |words: &[&str]| op.split('_').any(|w| words.contains(&w));
@@ -580,11 +586,11 @@ impl ElevenlabsWork {
     /// [`ElevenlabsWork::Image`]), as elevenlabs.io/pricing gave them on
     /// 2026-12-27: apart where each model has a price of its own, which only
     /// its tools' `estimate_only` tells. None for what `estimate` prices by
-    /// characters or by whether a length was asked for, and for a sandbox's
-    /// unlisted rate. A dub is priced for one language.
+    /// characters or by whether a length was asked for, and for what has no
+    /// listed rate (a sandbox, a Flow, an app). A dub is priced for one language.
     fn credit_rate(self, model: Option<&str>) -> Option<(f64, f64)> {
         Some(match self {
-            ElevenlabsWork::Speech | ElevenlabsWork::SoundEffects | ElevenlabsWork::Music | ElevenlabsWork::Sandbox => return None,
+            ElevenlabsWork::Speech | ElevenlabsWork::SoundEffects | ElevenlabsWork::Music | ElevenlabsWork::Sandbox | ElevenlabsWork::Unlisted => return None,
             ElevenlabsWork::Transcript => (330.0 / 60.0, 330.0 / 60.0),
             ElevenlabsWork::VoiceChange => (1_000.0 / 60.0, 1_000.0 / 60.0),
             // 3,000 a minute on v1, 13,500 on v2 and v2.5 (the default).
@@ -751,10 +757,11 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
                     let per = if music { secs * 80.0 } else if asked.is_some() { secs * 40.0 } else { 200.0 };
                     Some((per, per, 5.0 + secs * 0.5))
                 }
-                (ElevenlabsWork::Sandbox, None) => {
+                (ElevenlabsWork::Sandbox | ElevenlabsWork::Unlisted, None) => {
                     if !quoted {
                         unlisted = true;
-                        warnings.push("Sandbox credits billed per second · unlisted rate".into());
+                        let why = if work == ElevenlabsWork::Sandbox { "Sandbox credits billed per second · unlisted rate" } else { "Unlisted operation · confirmation required" };
+                        warnings.push(why.into());
                     }
                     None
                 }
@@ -1124,6 +1131,18 @@ mod tests {
         }
         // One that names what the catalog prices keeps that price.
         assert_eq!(ElevenlabsWork::of("sandbox_text_to_video"), ElevenlabsWork::Video);
+        // A Flow or an app makes any kind: a character says nothing of it.
+        for operation in ["creative_generate_in_flow", "creative_run_flow_nodes", "creative_run_app", "Creative run app"] {
+            assert_eq!(ElevenlabsWork::of(operation), ElevenlabsWork::Unlisted, "{operation}");
+            for live_quote in [None, Some(LiveQuote::default())] {
+                let said = estimate(&MediaEstimateArgs { character_count: Some(1), ..eleven(operation, live_quote) }).unwrap();
+                assert_eq!((said.credits_est, said.usd_min, said.usd_max, said.billing_unit.as_str()), (None, None, None, "credits"), "{operation}");
+                assert_eq!((said.requires_confirmation, said.confirmation_reasons.as_slice()), (true, ["unlisted_rate".to_owned()].as_slice()), "{operation}");
+                assert_eq!(said.warnings, ["Unlisted operation · confirmation required"], "{operation}");
+            }
+            let quoted = estimate(&MediaEstimateArgs { character_count: Some(1), ..eleven(operation, quote(40.0)) }).unwrap();
+            assert_eq!((quoted.credits_est, quoted.billing_unit.as_str(), quoted.requires_confirmation), (Some(40.0), "credits", false), "{operation}: {quoted:?}");
+        }
         for operation in ["creative_execute_sandbox", "run_app", "creative_run_app", "composition", "audio_effects", "llm", "creative_generate_in_flow", "creative_run_flow_nodes", "text_to_speech"] {
             let low = estimate(&eleven(operation, quote(40.0))).unwrap_or_else(|why| panic!("{operation}: {why}"));
             assert_eq!((low.credits_est, low.usd_min, low.usd_max, low.duration_est_s), (Some(40.0), Some(0.0048), Some(0.012), Some(30.0)), "{operation}");
@@ -1138,7 +1157,7 @@ mod tests {
         assert_eq!(usd.confirmation_reasons, ["cost"]);
         // Neither, or a quote that says nothing.
         for live_quote in [None, Some(LiveQuote::default())] {
-            let why = estimate(&eleven("creative_run_app", live_quote.clone())).unwrap_err();
+            let why = estimate(&eleven("run_app", live_quote.clone())).unwrap_err();
             assert!(why.contains("`character_count`") && why.contains("`live_quote`"), "{why}");
             assert!(estimate(&eleven("creative_execute_sandbox", live_quote)).unwrap().requires_confirmation);
         }
@@ -1269,7 +1288,7 @@ mod tests {
         let alone = LiveQuote { credits: Some(1.0), usd_min: None, usd_max: None };
         let video = estimate(&MediaEstimateArgs { duration_s: Some(20.0), live_quote: Some(alone.clone()), ..args(MediaProvider::Runway, "generate_video") }).unwrap();
         assert_eq!((video.usd_max, video.confirmation_reasons.as_slice()), (Some(0.01), ["cost".to_owned(), "credits".to_owned()].as_slice()));
-        for operation in ["text_to_speech", "creative_run_app"] {
+        for operation in ["text_to_speech", "run_app"] {
             let speech = estimate(&MediaEstimateArgs { character_count: Some(6_000), live_quote: Some(alone.clone()), ..args(MediaProvider::Elevenlabs, operation) }).unwrap();
             assert_eq!((speech.credits_est, speech.billing_unit.as_str()), (Some(1.0), "chars"), "{operation}");
             assert_eq!(speech.confirmation_reasons, ["cost", "credits", "characters"], "{operation}");

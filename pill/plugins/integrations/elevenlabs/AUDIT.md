@@ -185,8 +185,15 @@ the run, does not bypass it.
 
 - **By kind.** An image render opens the two image tools; a video or a video upscale, `creative_generate_video`; speech,
   `creative_generate_speech` and `creative_design_voice`; a transcript, `creative_transcribe_audio`; a sandbox run,
-  `creative_execute_sandbox`. A render whose `operation` is the tool's own name opens that tool. `creative_generate_in_flow`,
-  `creative_run_flow_nodes` and `creative_run_app` make any kind, so any ElevenLabs render opens them.
+  `creative_execute_sandbox`. A render whose `operation` is the tool's own name opens that tool.
+- **Flows and apps.** `creative_generate_in_flow` is opened by a render of what its `node_type` makes: video
+  (`video-generation`, `studio-video`, `avatar`, `reframe`), image (`image-generation`, `image-transform`), music (`music`,
+  `composition`, `video-to-music`), sound effects (`sfx`, `audio-effects`), transcript (`speech-to-text`), speech (`tts`,
+  `voice-creation`, `studio-audio`), dubbing (`dubbing-audio`, `dubbing-video`), voice changing (`voice-changer`,
+  `voice-isolator`) or a sandbox run (`sandbox`). With no `node_type`, or any other (`llm`, `random`, one added since), only
+  a render named `creative_generate_in_flow` opens it. `creative_run_flow_nodes` and `creative_run_app` do not say what they
+  make, so only a render of their own name opens each. Named so, all three are priced by `live_quote` alone, never by
+  `character_count`: with no quote they wait for Approve.
 - **Tools added since.** A tool not named here whose live `inputSchema` takes `estimate_only` is held the same, opened by
   any ElevenLabs render, and named once in the hub's log.
 - **`approved: true`** passes on the owner's yes only in a thread the owner started. In any other (a routine's, the hub's,

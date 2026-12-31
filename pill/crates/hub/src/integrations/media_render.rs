@@ -380,8 +380,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ("deliverable_name", text("Output file name.")),
         ("media_type", text("Output type.")),
         ("external_task_id", text("Provider task id.")),
-        ("approved", json!({ "type": "boolean", "description": "The owner said yes to this cost." })),
-        ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments run in the background (Replicate, Blender)." })),
+        ("approved", json!({ "type": "boolean", "description": "The owner said yes: counts only in a thread the owner started." })),
+        ("command", json!({ "type": "array", "items": { "type": "string" }, "description": "CLI arguments (Replicate, Blender)." })),
         ("output_file_path", text(&format!("Where `command` writes its output (<={file_mib} MiB)."))),
         ("timeout_s", int("1 to 600, default 300; never retried.")),
     ] {
@@ -1035,23 +1035,48 @@ fn note_error(way: &WayIn, job: &MediaRenderJob, why: &str) -> MediaRenderJob {
         .unwrap_or_else(|_| job.clone())
 }
 
+/// What a Runway operation, or its tool's name, makes: what it is turned
+/// `_to_` first, then anything it names. A video keeps its sound
+/// (`translate_video_audio`), and is what one that names nothing makes.
+fn runway_media_type(operation: &str) -> &'static str {
+    let op = normalized_operation(operation);
+    let of = |made: &str| {
+        let has = |parts: &[&str]| parts.iter().any(|part| made.contains(part));
+        Some(if has(&["video"]) {
+            "video/mp4"
+        } else if has(&["3d"]) {
+            "model/gltf-binary"
+        } else if has(&["music", "speech", "sound", "sfx", "audio", "voice", "dub"]) {
+            "audio/mpeg"
+        } else if has(&["image", "background", "relight"]) {
+            "image/png"
+        } else {
+            return None;
+        })
+    };
+    // What it says of what it was given, whatever that was.
+    if op.starts_with("analyze") {
+        return "text/plain";
+    }
+    op.rsplit_once("_to_").and_then(|(_, made)| of(made)).or_else(|| of(&op)).unwrap_or("video/mp4")
+}
+
 fn default_media_type(provider: MediaProvider, operation: &str) -> &'static str {
-    let op = operation.to_ascii_lowercase();
     match provider {
         MediaProvider::Elevenlabs => match ElevenlabsWork::of(operation) {
             ElevenlabsWork::Transcript => "text/plain",
             ElevenlabsWork::Image => "image/png",
             ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale | ElevenlabsWork::Lipsync => "video/mp4",
-            // Whatever its command wrote.
-            ElevenlabsWork::Sandbox => "application/octet-stream",
+            // Whatever its command wrote, or its Flow or app made.
+            ElevenlabsWork::Sandbox | ElevenlabsWork::Unlisted => "application/octet-stream",
             // A dub of a video is one: its thread says so (`media_type`).
             _ => "audio/mpeg",
         },
         // Blender (Baku) renders 3D stills.
         MediaProvider::Blender => "image/png",
-        _ if op.ends_with("image") => "image/png",
+        MediaProvider::Replicate if operation.to_ascii_lowercase().ends_with("image") => "image/png",
         MediaProvider::Replicate => "application/octet-stream",
-        MediaProvider::Runway => "video/mp4",
+        MediaProvider::Runway => runway_media_type(operation),
     }
 }
 
@@ -1061,6 +1086,7 @@ fn default_name(job: &MediaRenderJob) -> String {
         "video/mp4" => "mp4",
         "image/png" => "png",
         "text/plain" => "txt",
+        "model/gltf-binary" => "glb",
         _ => "bin",
     };
     let base: String = job.label.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1386,6 +1412,15 @@ fn drifted_tools<'t>(integration: &str, tools: &'t [Value]) -> Vec<&'t str> {
 /// The most tools [`log_hosted_tool_drift`] remembers having said.
 const DRIFT_SAID_MOST: usize = 512;
 
+/// What [`log_hosted_tool_drift`] said since the hub started.
+static DRIFT_SAID: Mutex<Option<std::collections::HashSet<(String, String)>>> = Mutex::new(None);
+
+/// Whether the log named `tool` of `integration` as one not known here.
+#[cfg(test)]
+pub(crate) fn drift_was_said(integration: &str, tool: &str) -> bool {
+    DRIFT_SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|said| said.contains(&(integration.to_owned(), tool.to_owned())))
+}
+
 /// What of a drifted tool is said: the integration, and its name held to a
 /// name's own characters, as its server chose it. None once said, or once
 /// [`DRIFT_SAID_MOST`] were.
@@ -1400,52 +1435,46 @@ fn drift_line(said: &mut std::collections::HashSet<(String, String)>, integratio
 /// Says in the log, once for each tool, what a hosted provider's list, just
 /// kept, holds that the lists here do not know ([`drifted_tools`]).
 pub(crate) fn log_hosted_tool_drift(integration: &str, tools: &[Value]) {
-    static SAID: Mutex<Option<std::collections::HashSet<(String, String)>>> = Mutex::new(None);
     let drifted = drifted_tools(integration, tools);
     if drifted.is_empty() {
         return;
     }
-    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut said = DRIFT_SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let said = said.get_or_insert_with(Default::default);
     for line in drifted.into_iter().filter_map(|tool| drift_line(said, integration, tool)) {
         eprintln!("{line}");
     }
 }
 
-/// Runway's metered tools that make or change a video: opened by a render
-/// priced by the second of one.
-const RUNWAY_VIDEO_TOOLS: &[&str] = &[
-    "generate_video",
-    "generate_multishot_video",
-    "generate_talking_video",
-    "edit_video",
-    "expand_video",
-    "upscale_video",
-    "enhance_video_draft",
-    "convert_video_to_hdr",
-    "enhance_frame_rate",
-    "stitch_videos",
-    "add_audio_to_video",
-    "remove_video_background",
-    "swap_character",
-    "translate_video_audio",
-    "localize_ad",
-];
-
-/// What kind of Runway work outside its images and videos a tool or an
-/// operation (as [`normalized_operation`] gives it) names, the first of these
-/// that it does; none for any other.
-fn runway_kind(name: &str) -> Option<&'static str> {
-    [("analyze", "analyze"), ("3d", "3d"), ("music", "music"), ("sound", "sound"), ("sfx", "sound"), ("speech", "speech"), ("background", "background"), ("upscale", "upscale"), ("audio", "audio")].into_iter().find(|(part, _)| name.contains(part)).map(|(_, kind)| kind)
+/// What a node of an ElevenLabs Flow makes, by the `node_type` that
+/// `creative_generate_in_flow` is called with; none for one not known here, or
+/// that may make any kind (`llm`, `random`).
+fn flow_node_work(node_type: &str) -> Option<ElevenlabsWork> {
+    Some(match node_type {
+        "video-generation" | "studio-video" | "avatar" | "reframe" => ElevenlabsWork::Video,
+        "image-generation" | "image-transform" => ElevenlabsWork::Image,
+        "music" | "composition" | "video-to-music" => ElevenlabsWork::Music,
+        "sfx" | "audio-effects" => ElevenlabsWork::SoundEffects,
+        "speech-to-text" => ElevenlabsWork::Transcript,
+        "tts" | "voice-creation" | "studio-audio" => ElevenlabsWork::Speech,
+        // Billed by the second of a recording: a few characters read aloud
+        // never open them.
+        "dubbing-audio" | "dubbing-video" => ElevenlabsWork::Dubbing,
+        "voice-changer" | "voice-isolator" => ElevenlabsWork::VoiceChange,
+        "sandbox" => ElevenlabsWork::Sandbox,
+        _ => return None,
+    })
 }
 
-/// Whether a render of `operation`, under way, opens the hosted `tool`: one
-/// named for that very tool, or of its kind, so what a cheap render costs
-/// never opens dearer work. ElevenLabs's flow and app tools make any kind, so
-/// any of its renders opens them, and one known by its `estimate_only` alone.
-fn opens_tool(provider: MediaProvider, tool: &str, operation: &str) -> bool {
-    let (op, name) = (normalized_operation(operation), normalized_operation(tool));
-    if op == name {
+/// Whether a render of `operation`, under way, opens the hosted `tool` called
+/// with `arguments`: one named for that very tool, or of its kind, so what a
+/// cheap render costs never opens dearer work. A Flow's node is of the kind its
+/// `node_type` says; what does not say its kind (several nodes, an app), and
+/// what of Runway's the catalog has no price for, only its own name opens. An
+/// ElevenLabs tool known by its `estimate_only` alone, any of its renders do.
+fn opens_tool(provider: MediaProvider, tool: &str, arguments: Option<&Value>, operation: &str) -> bool {
+    let op = normalized_operation(operation);
+    if op == normalized_operation(tool) {
         return true;
     }
     match provider {
@@ -1457,17 +1486,20 @@ fn opens_tool(provider: MediaProvider, tool: &str, operation: &str) -> bool {
                 "creative_generate_speech" | "creative_design_voice" => work == ElevenlabsWork::Speech,
                 "creative_transcribe_audio" => work == ElevenlabsWork::Transcript,
                 "creative_execute_sandbox" => work == ElevenlabsWork::Sandbox,
+                "creative_generate_in_flow" => arguments.and_then(|given| given.get("node_type")).and_then(Value::as_str).and_then(flow_node_work) == Some(work),
+                "creative_run_flow_nodes" | "creative_run_app" => false,
                 _ => true,
             }
         }
-        MediaProvider::Runway => match tool {
-            "generate_image" => RunwayWork::of(operation) == RunwayWork::Image,
-            _ if RUNWAY_VIDEO_TOOLS.contains(&tool) => RunwayWork::of(operation) == RunwayWork::Video,
-            "run_workflow" => op.contains("workflow"),
-            // A whole word: `add_audio_to_video` and `upload` are no ad.
-            "create_ad" | "message_agent_run" | "answer_agent_run" => op.contains("agent_run") || op.split('_').any(|word| matches!(word, "ad" | "ads")),
-            _ => runway_kind(&name).is_some_and(|kind| runway_kind(&op) == Some(kind)),
-        },
+        // Its other names for a sound effect: none has a price in the catalog,
+        // so each was quoted or approved as that.
+        MediaProvider::Runway if tool == "generate_sound_effect" => matches!(op.as_str(), "sound_effect" | "sound_effects" | "sfx" | "text_to_sound_effect" | "text_to_sound_effects" | "generate_sound_effects"),
+        MediaProvider::Runway => {
+            // An upscale is priced under a video made: neither opens the other.
+            let upscales = |name: &str| name.contains("upscale");
+            let work = RunwayWork::of(tool);
+            work != RunwayWork::Unlisted && work == RunwayWork::of(operation) && upscales(tool) == upscales(&op)
+        }
         // Run as programs, held by [`direct_check`].
         MediaProvider::Replicate | MediaProvider::Blender => false,
     }
@@ -1482,7 +1514,7 @@ fn opens_tool(provider: MediaProvider, tool: &str, operation: &str) -> bool {
 pub(crate) fn mcp_direct_check(way: Option<&WayIn>, thread: &ThreadId, integration: &str, tool: &str, arguments: &Value, descriptor: Option<&Value>) -> Result<(), String> {
     let Some(provider) = metered_mcp_tool(integration, tool, arguments, descriptor) else { return Ok(()) };
     let way = way.ok_or("the hub is still starting: retry")?;
-    if !way.offers_feature(FEATURE) || way.media_renders.under_way(thread, provider, way.clock.now(), |operation| opens_tool(provider, tool, operation)).unwrap_or(false) {
+    if !way.offers_feature(FEATURE) || way.media_renders.under_way(thread, provider, way.clock.now(), |operation| opens_tool(provider, tool, Some(arguments), operation)).unwrap_or(false) {
         return Ok(());
     }
     Err(mcp_direct_refusal(provider, tool))
@@ -2317,13 +2349,12 @@ mod tests {
     #[test]
     fn media_render_opens_only_tools_of_its_kind() {
         for tool in METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS) {
-            assert!(opens_tool(MediaProvider::Elevenlabs, tool, tool), "{tool}");
+            assert!(opens_tool(MediaProvider::Elevenlabs, tool, None, tool), "{tool}");
         }
         for tool in METERED_RUNWAY {
-            assert!(opens_tool(MediaProvider::Runway, tool, tool), "{tool}");
+            assert!(opens_tool(MediaProvider::Runway, tool, None, tool), "{tool}");
         }
-        let eleven = |operation: &str| METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS).copied().filter(|tool| opens_tool(MediaProvider::Elevenlabs, tool, operation)).collect::<Vec<_>>();
-        let any = ["creative_generate_in_flow", "creative_run_flow_nodes", "creative_run_app"];
+        let eleven = |operation: &str| METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS).copied().filter(|tool| opens_tool(MediaProvider::Elevenlabs, tool, Some(&json!({ "prompt": "x" })), operation)).collect::<Vec<_>>();
         for (operation, opened) in [
             ("sound_effects", &[][..]),
             ("music", &[]),
@@ -2334,47 +2365,78 @@ mod tests {
             ("text_to_speech", &["creative_generate_speech", "creative_design_voice"]),
             ("transcription", &["creative_transcribe_audio"]),
             ("sandbox", &["creative_execute_sandbox"]),
+            // By name alone: none opens another's, nor the sandbox.
+            ("creative_generate_in_flow", &["creative_generate_in_flow"]),
+            ("creative_run_flow_nodes", &["creative_run_flow_nodes"]),
+            ("creative_run_app", &["creative_run_app"]),
+            ("run_app", &["creative_generate_speech", "creative_design_voice"]),
         ] {
-            let got = eleven(operation);
-            assert!(any.iter().all(|tool| got.contains(tool)), "{operation}: flows and apps make any kind");
-            assert_eq!(got.into_iter().filter(|tool| !any.contains(tool)).collect::<Vec<_>>(), opened, "{operation}");
+            assert_eq!(eleven(operation), opened, "{operation}");
         }
-        assert!(opens_tool(MediaProvider::Elevenlabs, "creative_new_thing", "sound_effects"), "one known by its `estimate_only` alone");
+        assert!(opens_tool(MediaProvider::Elevenlabs, "creative_new_thing", None, "sound_effects"), "one known by its `estimate_only` alone");
 
-        let runway = |operation: &str| METERED_RUNWAY.iter().copied().filter(|tool| opens_tool(MediaProvider::Runway, tool, operation)).collect::<Vec<_>>();
-        for tool in RUNWAY_VIDEO_TOOLS {
-            assert!(METERED_RUNWAY.contains(tool), "{tool}");
-        }
+        let runway = |operation: &str| METERED_RUNWAY.iter().copied().filter(|tool| opens_tool(MediaProvider::Runway, tool, None, operation)).collect::<Vec<_>>();
         for operation in ["text_to_image", "Image to Image", "generate_image"] {
             assert_eq!(runway(operation), ["generate_image"], "{operation}");
         }
-        let videos: Vec<&str> = METERED_RUNWAY.iter().copied().filter(|tool| RUNWAY_VIDEO_TOOLS.contains(tool)).collect();
-        for operation in ["image_to_video", "generate_video", "act_two"] {
-            assert_eq!(runway(operation), videos, "{operation}");
+        for operation in ["image_to_video", "text_to_video", "generate_video", "act_two", "character_performance"] {
+            assert_eq!(runway(operation), ["generate_video"], "{operation}");
         }
-        for (operation, opened) in [
-            ("run_workflow", &["run_workflow"][..]),
-            ("workflow", &["run_workflow"]),
-            ("create_ad", &["create_ad", "message_agent_run", "answer_agent_run"]),
-            ("agent_run", &["create_ad", "message_agent_run", "answer_agent_run"]),
-            ("add_audio_to_video", &["separate_audio", "add_audio_to_video"]),
-            ("upload", &[]),
-            ("analyze_image", &["analyze_video", "analyze_audio", "analyze_image"]),
-            ("text_to_3d", &["generate_3d_model"]),
-            ("music", &["generate_music"]),
-            ("sfx", &["generate_sound_effect"]),
-            ("text_to_speech", &["generate_speech"]),
-            ("separate_audio", &["separate_audio"]),
-            ("remove_image_background", &["remove_image_background"]),
-            ("upscale_image", &["upscale_image"]),
-            ("edit_video", &["edit_video"]),
-            ("something else", &[]),
-        ] {
-            assert_eq!(runway(operation), opened, "{operation}");
+        for operation in ["upscale_video", "video_upscale"] {
+            assert_eq!(runway(operation), ["upscale_video"], "{operation}");
         }
-        // One its server added since: by its own name or its kind.
-        for (tool, operation, opens) in [("generate_avatar", "generate_avatar", true), ("generate_avatar", "image_to_video", false), ("generate_avatar", "generate_image", false), ("generate_music_video", "music", true), ("upscale_audio", "upscale_image", true)] {
-            assert_eq!(opens_tool(MediaProvider::Runway, tool, operation), opens, "{tool} {operation}");
+        for operation in ["sfx", "Sound effects", "text_to_sound_effect"] {
+            assert_eq!(runway(operation), ["generate_sound_effect"], "{operation}");
+        }
+        for operation in ["workflow", "agent_run", "text_to_3d", "music", "text_to_speech", "upscale", "remove_background", "upload", "something else"] {
+            assert_eq!(runway(operation), Vec::<&str>::new(), "{operation}");
+        }
+        // What the catalog has no price for, its own name alone opens.
+        for tool in METERED_RUNWAY.iter().filter(|tool| RunwayWork::of(tool) == RunwayWork::Unlisted) {
+            assert_eq!(runway(tool), [*tool], "{tool}");
+        }
+        // One its server added since, too.
+        for (tool, operation, opens) in [("generate_avatar", "generate_avatar", true), ("generate_avatar", "image_to_video", false), ("generate_avatar", "generate_image", false), ("generate_music_video", "generate_music", false), ("upscale_audio", "upscale_video", false)] {
+            assert_eq!(opens_tool(MediaProvider::Runway, tool, None, operation), opens, "{tool} {operation}");
+        }
+    }
+
+    /// A Flow's node is opened by a render of what its `node_type` makes; one
+    /// that does not say, or is not known, by the tool's own name alone.
+    #[test]
+    fn media_render_opens_a_flow_node_by_what_it_makes() {
+        let kinds: [(&str, &[&str]); 9] = [
+            ("text_to_video", &["video-generation", "studio-video", "avatar", "reframe"]),
+            ("text_to_image", &["image-generation", "image-transform"]),
+            ("music", &["music", "composition", "video-to-music"]),
+            ("sound_effects", &["sfx", "audio-effects"]),
+            ("transcription", &["speech-to-text"]),
+            ("text_to_speech", &["tts", "voice-creation", "studio-audio"]),
+            ("dubbing", &["dubbing-audio", "dubbing-video"]),
+            ("voice_changer", &["voice-changer", "voice-isolator"]),
+            ("creative_execute_sandbox", &["sandbox"]),
+        ];
+        let flow = "creative_generate_in_flow";
+        let unknown = [json!({ "node_type": "llm" }), json!({ "node_type": "random" }), json!({ "node_type": "hologram" }), json!({ "node_type": "SFX" }), json!({ "node_type": ["sfx"] }), json!({ "node_type": null }), json!({ "prompt": "sfx" })];
+        for (operation, _) in kinds {
+            for (makes, nodes) in kinds {
+                for node in nodes {
+                    let args = json!({ "node_type": node });
+                    assert_eq!(opens_tool(MediaProvider::Elevenlabs, flow, Some(&args), operation), makes == operation, "{operation} {node}");
+                    assert!(opens_tool(MediaProvider::Elevenlabs, flow, Some(&args), flow), "{node}: its own name");
+                    for other in ["creative_run_app", "creative_run_flow_nodes"] {
+                        assert!(!opens_tool(MediaProvider::Elevenlabs, flow, Some(&args), other), "{other} {node}");
+                        assert!(!opens_tool(MediaProvider::Elevenlabs, other, Some(&args), operation), "{operation} {other}");
+                    }
+                }
+            }
+            for args in &unknown {
+                assert!(!opens_tool(MediaProvider::Elevenlabs, flow, Some(args), operation), "{operation} {args}");
+            }
+            assert!(!opens_tool(MediaProvider::Elevenlabs, flow, None, operation), "{operation}");
+        }
+        for args in &unknown {
+            assert!(opens_tool(MediaProvider::Elevenlabs, flow, Some(args), flow), "{args}: its own name");
         }
     }
 
@@ -2519,6 +2581,7 @@ mod tests {
             assert!(said(name, "output_file_path").contains("<=64 MiB"), "{name}: {}", said(name, "output_file_path"));
         }
         assert!(said(UPDATE_TOOL, "output_bytes_base64").contains("<=6 MiB"));
+        assert!(said(START_TOOL, "approved").contains("only in a thread the owner started"), "{}", said(START_TOOL, "approved"));
         for words in ["<=64 MiB", "<=6 MiB", "`batch_count` > 1", "`deliverable_commit`", "`render_job_id`"] {
             assert!(of(UPDATE_TOOL).description.contains(words), "{words}: {}", of(UPDATE_TOOL).description);
         }
@@ -2533,11 +2596,32 @@ mod tests {
             ("speech_to_text", "text/plain", "Turntable.txt"),
             ("text_to_image", "image/png", "Turntable.png"),
             ("image_to_video", "video/mp4", "Turntable.mp4"),
+            ("creative_run_app", "application/octet-stream", "Turntable.bin"),
         ] {
             let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
             (j.provider, j.operation) = (MediaProvider::Elevenlabs, operation.to_owned());
             assert_eq!((default_media_type(j.provider, &j.operation), default_name(&j).as_str()), (media_type, name), "{operation}");
         }
+    }
+
+    /// Runway's too, by its tools' own names, as agents are told to say them.
+    #[test]
+    fn media_render_runway_outputs_default_to_what_was_made() {
+        for (media_type, name, operations) in [
+            ("audio/mpeg", "Turntable.mp3", &["generate_music", "generate_speech", "generate_sound_effect", "separate_audio", "text_to_speech"][..]),
+            ("image/png", "Turntable.png", &["generate_image", "text_to_image", "Image to Image", "upscale_image", "remove_image_background", "relight"]),
+            ("model/gltf-binary", "Turntable.glb", &["generate_3d_model", "image_to_3d"]),
+            ("text/plain", "Turntable.txt", &["analyze_video", "analyze_audio", "analyze_image"]),
+            ("video/mp4", "Turntable.mp4", &["generate_video", "image_to_video", "upscale_video", "remove_video_background", "add_audio_to_video", "translate_video_audio", "convert_video_to_hdr", "stitch_videos", "swap_character", "act_two", "create_ad", "run_workflow"]),
+        ] {
+            for operation in operations {
+                let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
+                (j.provider, j.operation) = (MediaProvider::Runway, (*operation).to_owned());
+                assert_eq!((default_media_type(j.provider, &j.operation), default_name(&j).as_str()), (media_type, name), "{operation}");
+            }
+        }
+        // Replicate's, as before: an image where its operation says so.
+        assert_eq!((default_media_type(MediaProvider::Replicate, "text to image"), default_media_type(MediaProvider::Replicate, "predict")), ("image/png", "application/octet-stream"));
     }
 
     /// Registered, a render says no more why an earlier try was not, and

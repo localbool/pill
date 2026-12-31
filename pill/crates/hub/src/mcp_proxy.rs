@@ -5628,8 +5628,11 @@ impl McpHub {
             }
             (answer, _) => (answer, None),
         };
-        if let Some(line) = listed.and_then(|listed| listed.cut_line(Some(&plan.integration), &key.1)) {
-            eprintln!("{line}");
+        if let Some(listed) = listed {
+            media_render::log_hosted_tool_drift(&plan.integration, &listed.tools);
+            if let Some(line) = listed.cut_line(Some(&plan.integration), &key.1) {
+                eprintln!("{line}");
+            }
         }
         {
             let mut state = self.state();
@@ -6182,6 +6185,7 @@ impl McpHub {
             }
         }
         let tools = given;
+        media_render::log_hosted_tool_drift(&s.plan.integration, &tools);
         // Held to the View's level under the sign-in it goes with, and to
         // the input schema approved: else nothing is called.
         crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &remote_policy(&s.plan, s.tokens.as_ref()).speaking(s.era)).map_err(|_| ViewMcpError::NotRun)?;
@@ -15502,16 +15506,34 @@ mod tests {
         for tool in ["creative_generate_video", "creative_generate_image", "creative_generate_speech", "creative_transcribe_audio", "creative_execute_sandbox"] {
             w.refused(mine, "elevenlabs", tool, json!({ "prompt": "x" }), "a sound's").await;
         }
-        w.passes(mine, "elevenlabs", "creative_generate_in_flow", json!({ "node_type": "sfx" }), "a sound's").await;
+        let flow = "creative_generate_in_flow";
+        w.passes(mine, "elevenlabs", flow, json!({ "node_type": "sfx" }), "a sound's").await;
+        for args in [json!({ "node_type": "video-generation" }), json!({ "node_type": "sandbox" }), json!({ "node_type": "dubbing-audio" }), json!({ "node_type": "llm" }), json!({ "node_type": "hologram" }), json!({ "prompt": "x" })] {
+            w.refused(mine, "elevenlabs", flow, args, "a sound's").await;
+        }
+        for tool in ["creative_run_flow_nodes", "creative_run_app"] {
+            w.refused(mine, "elevenlabs", tool, json!({ "node_type": "sfx" }), "of no kind it says").await;
+        }
+        assert_eq!(w.render(mine, json!({ "provider": "elevenlabs", "operation": "creative_run_app", "character_count": 1, "label": "App" })).await.1, "awaiting_approval", "a character is no price for it");
+        w.refused(mine, "elevenlabs", "creative_run_app", json!({}), "waiting for its Approve").await;
+        assert_eq!(w.render(mine, json!({ "provider": "elevenlabs", "operation": "creative_run_app", "live_quote": { "credits": 12 }, "label": "App" })).await.1, "queued", "quoted");
+        w.passes(mine, "elevenlabs", "creative_run_app", json!({}), "its own").await;
+        w.refused(mine, "elevenlabs", "creative_run_flow_nodes", json!({}), "an app's").await;
+        w.refused(mine, "elevenlabs", "creative_execute_sandbox", json!({}), "an app's").await;
+        w.refused(mine, "elevenlabs", flow, json!({ "node_type": "video-generation" }), "an app's").await;
         for tool in ["generate_video", "run_workflow", "create_ad", "analyze_image", "upscale_image", "generate_3d_model"] {
             w.refused(mine, "runway", tool, json!({ "promptText": "x" }), "an image's").await;
         }
         w.passes(mine, "runway", "generate_image", json!({ "promptText": "x" }), "an image's").await;
 
         assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "image_to_video", "duration_s": 5, "label": "Pier" })).await.1, "queued");
-        w.passes(other, "runway", "edit_video", json!({ "promptText": "x" }), "a video's").await;
-        w.refused(other, "runway", "generate_image", json!({ "promptText": "x" }), "a video's").await;
-        w.refused(other, "runway", "run_workflow", json!({}), "a video's").await;
+        w.passes(other, "runway", "generate_video", json!({ "promptText": "x" }), "a video's").await;
+        for tool in ["generate_image", "run_workflow", "edit_video", "localize_ad", "swap_character", "generate_multishot_video", "upscale_video"] {
+            w.refused(other, "runway", tool, json!({ "promptText": "x" }), "a video's").await;
+        }
+        assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "upscale_video", "model": "upscale_v1", "duration_s": 5, "label": "Sharper" })).await.1, "queued");
+        w.passes(other, "runway", "upscale_video", json!({}), "an upscale's").await;
+        w.refused(other, "runway", "upscale_image", json!({}), "a video upscale's").await;
         assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "run_workflow", "label": "Graph" })).await.1, "awaiting_approval", "unquoted");
         assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "run_workflow", "live_quote": { "credits": 12 }, "label": "Graph" })).await.1, "queued");
         w.passes(other, "runway", "run_workflow", json!({}), "its own").await;
@@ -19219,6 +19241,25 @@ mod tests {
         }
     }
 
+    /// NI-W7: a tool the gate does not know is named in the log from the list a
+    /// harness asks for itself, the way a session is given one, page by page.
+    #[tokio::test]
+    async fn a_tool_the_gate_does_not_know_is_logged_as_a_harness_lists_it() {
+        let write = |name: &str| serde_json::json!({ "name": name, "annotations": { "readOnlyHint": false }, "inputSchema": { "type": "object" } });
+        let server = Arc::new(Strict::new(vec![vec![write("rent_harness_studio"), write("generate_video"), reads("list_harness_studios")]], |_, _| says("ok")));
+        let (dir, _record, _me, hub, mut plan, key, node) = speaking("mcp-proxy-stateless-drift", &server, false).await;
+        plan.integration = "runway".into();
+        fresh_session(&hub, &key, &plan, &node);
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        assert!(!media_render::drift_was_said("runway", "rent_harness_studio"), "not listed yet");
+        let got = answered(&hub, &key, &plan, &node, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} })).await;
+        assert_eq!(got["result"]["tools"].as_array().map(Vec::len), Some(3), "{got}");
+        assert_eq!(server.bodies("tools/list").len(), 1, "the harness's own, none of the hub's");
+        assert!(media_render::drift_was_said("runway", "rent_harness_studio"));
+        assert!(!media_render::drift_was_said("runway", "generate_video") && !media_render::drift_was_said("runway", "list_harness_studios"), "known, or only reads");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// At Read-only, a tool that no longer says it only reads once it is
     /// listed again is not sent its call again, nor called after.
     #[tokio::test]
@@ -19547,6 +19588,10 @@ mod tests {
             assert_eq!((got.is_ok(), calls_sent(&script) - before), (runs, usize::from(runs)), "{integration} {tool} {args}: {got:?}");
             assert!(runs || got == Err(ViewMcpError::NotRun), "{got:?}");
         }
+        // A list a View's call reads names what the gate does not know, too.
+        listing(json!({ "name": "rent_view_studio", "annotations": { "readOnlyHint": false }, "inputSchema": schema }));
+        hub.view_remote_call(plan("runway", false), &called("runway", "rent_view_studio", json!({}), &schema)).await.unwrap();
+        assert!(media_render::drift_was_said("runway", "rent_view_studio"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
