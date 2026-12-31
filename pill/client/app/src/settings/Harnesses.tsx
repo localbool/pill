@@ -1581,8 +1581,9 @@ function ProviderOrAccount(props: { name: string; d: ReturnType<typeof useModels
   const arriving = () => !acct() && (adding() || !!links()[props.name]);
   // Drawn once, it stays while its row is here, or on its way. The accounts are not all in for a moment whenever one is
   // added anywhere (its name comes before its row) and through a reconnect's catch-up: a page put away then and drawn
-  // again would lose what is open on it, such as a model's capabilities half changed, and one just added would blink.
-  const ready = createMemo<boolean>((was) => props.d.loaded() || (was === true && (!!acct() || arriving())));
+  // again would lose what is open on it, such as a model's capabilities half changed, and one just added would blink. One
+  // that was here and is gone is not on its way.
+  const ready = createMemo<boolean>((was) => props.d.loaded() || (was === true && (!!acct() || (arriving() && !seenAccounts.has(props.name)))));
   return (
     <Show when={ready()}>
       <Show

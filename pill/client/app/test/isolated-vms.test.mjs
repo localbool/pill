@@ -8,6 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
+import { endCatchUp, holdCatchUp, rowDrawn } from "./catch-up-hold.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
 import { machine, nodeOf, only, open, settle, show, vm } from "./isolated-vms-world.mjs";
 import { REFUSED, refuseAll } from "./settings-refusal-world.mjs";
@@ -399,7 +400,7 @@ test("a page open as a machine is added stays, with what is open on it: the only
     await unfold();
     assert.equal(await watch(MACHINE), true);
     made.push(await machine(app.hub, "Spare laptop", { gb: 16, cpus: 8 }));
-    await new Promise((r) => setTimeout(r, 700));
+    await rowDrawn(app, "node", made[1].id);
     assert.deepEqual([await seen("__gone"), await seen("__blank")], [0, 0], "never drawn again");
     assert.equal(await app.run(`!!${ROW("VMs at once")}`), true, "its limits as they were left");
 
@@ -411,6 +412,38 @@ test("a page open as a machine is added stays, with what is open on it: the only
     assert.deepEqual([await seen("__gone"), await seen("__blank")], [0, 0], "never drawn again");
   } finally {
     for (const m of made) m.leave();
+    await app.close();
+  }
+});
+
+test("a machine paired while the line was down never takes the only one's page before the catch-up ends", { timeout: 300_000 }, async (t) => {
+  const app = await openApp({ signal: t.signal, hover: true });
+  let laptop;
+  try {
+    const studio = rows(app.hub, "node").find((n) => n.name === "Studio server");
+    assert.ok(await settle(() => nodeOf(app.hub, studio.id).microvm?.available === true && !!nodeOf(app.hub, studio.id).capacity, 20_000), "the Studio server said what it has");
+    only(app.hub, [studio.id]);
+    await show(app, { width: 1440, height: 900 });
+    await open(app, "isolated-vms");
+    await click(app, ROW("Custom limits"));
+    await app.until(`!!${ROW("VMs at once")}`);
+    const DRAWN = `[...${PAGE}.querySelectorAll('[data-vm]')].map((e) => e.dataset.vm)`;
+    assert.deepEqual(await app.run(DRAWN), [studio.id]);
+
+    step("still catching up, one whose name comes first already in: the page is the same machine's, as it was left");
+    await holdCatchUp(app);
+    laptop = await machine(app.hub, "Old laptop", { gb: 16, cpus: 8 });
+    await rowDrawn(app, "node", laptop.id);
+    assert.deepEqual(await app.run(DRAWN), [studio.id], "whose settings are drawn");
+    assert.equal(await app.run(LINE("Isolated VMs")), "Studio server");
+    assert.equal(await app.run(`!!${ROW("VMs at once")}`), true, "its limits as they were left");
+
+    step("caught up: the overview, with both");
+    await endCatchUp(app);
+    await app.until([studio.id, laptop.id].map((id) => `!!${PAGE}?.querySelector('li[data-machine=${J(id)}]')`).join(" && "));
+    assert.deepEqual(await app.run(DRAWN), []);
+  } finally {
+    laptop?.leave();
     await app.close();
   }
 });

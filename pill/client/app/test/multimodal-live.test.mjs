@@ -12,7 +12,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { openApp } from "./browser.mjs";
-import { rows } from "./deliverables-seed.mjs";
+import { endCatchUp, holdCatchUp, rowDrawn } from "./catch-up-hold.mjs";
+import { cmd, rows } from "./deliverables-seed.mjs";
 import { mediaRouter } from "./media-router.mjs";
 
 const J = JSON.stringify;
@@ -240,7 +241,7 @@ test("a model's editor open on its provider's page stays, with what was changed 
     assert.equal(await app.run(`${pdf}?.getAttribute('aria-checked') ?? 'no editor'`), "true", "the editor is as it was left");
   }));
 
-test("a provider just added says so until its row is in, never put away as its name comes first", live, async (t) => {
+test("a provider just added says so until its row is in, never put away as its name comes first, and never of one since removed", live, async (t) => {
   // It lists a model for any key, so the hub takes the one typed.
   const provider = createServer((_req, res) => (res.writeHead(200, { "content-type": "application/json" }), res.end(J({ object: "list", data: [{ id: "lab-model-7", object: "model" }] }))));
   await new Promise((r) => provider.listen(0, "127.0.0.1", r));
@@ -282,6 +283,14 @@ test("a provider just added says so until its row is in, never put away as its n
     assert.equal(await app.run(`${adding}?.__kept === true`), true, "the same words, its name in and its row still on its way");
     await app.run("window.__gate.let('row')");
     await app.until(`!${adding} && document.querySelector('.us-page #us-t')?.textContent.trim() === ${J(NAME)} && !!document.querySelector('.us-page .acx-models')`, 10_000).catch(async () => assert.fail(`its page is not drawn once its row is in: ${await app.run("document.querySelector('.us-page')?.textContent.slice(0, 400) ?? 'no page'")}`));
+
+    // Removed elsewhere while the line was down: gone from the copy before the catch-up ends, and not on its way again.
+    await holdCatchUp(app);
+    cmd(app.hub, "api_provider.remove", { name: NAME });
+    await rowDrawn(app, "account", NAME, false);
+    assert.equal(await app.run(`!!${adding}`), false, "one that was here and is gone is not being added");
+    await endCatchUp(app);
+    await app.until("location.hash === '#/settings/models'", 10_000);
   });
 });
 
