@@ -7,6 +7,12 @@
 </p>
 
 <p align="center">
+
+[简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | **English**
+
+</p>
+
+<p align="center">
   <strong>Take the pill. Let go of control.</strong><br />
   An open-source, self-hosted workspace where every project is its own hive mind. Talk to it across a
   hundred threads at once, and it builds, ships, markets and runs the project end to end.
