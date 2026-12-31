@@ -520,6 +520,30 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   ])
     assert.equal(reads(type(file, r, c, after), r, c), want, `${r}:${c} ${JSON.stringify(after)}`);
 
+  // An edit up to a symbol or a line's end stays on the side it was typed, whatever letters it has in common with the other
+  // (`*` and `|` stand in the cell as they are read back).
+  const one = (cell) => {
+    const inner = cell.split(/([*|])/).map((x) => (x === "*" ? TICK : x === "|" ? BR : x && words(x))).join("");
+    return docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>${tr(tc(p(inner)))}</w:tbl>${p(words("After"))}${section(11906, 16838)}`, Buffer.alloc(0));
+  };
+  for (const [cell, want] of [
+    ["57*44", "57*74"],
+    ["12*50", "25*50"],
+    ["Yes *50", "Yes *1.5"],
+    ["10*20|5*50", "10*59|5*50"],
+    ["two*|two three", "not*|two three"],
+    // One word written over by two, the last of them starting (or the first ending) as the old one did.
+    ["Yes *no", "Yes *ok not"],
+    ["Yes *50", "Yes *1 5"],
+    ["55* 15", "65 17* 15"],
+    // Changed on both sides, with no space on one of them.
+    ["Yes *no", "Yes, *no not"],
+  ]) {
+    const was = one(cell);
+    assert.equal(reads(was, 0, 0), cell);
+    assert.equal(reads(type(was, 0, 0, want.replace(/[*|]/g, ""), await draw(was)), 0, 0), want, `${cell} typed over`);
+  }
+
   // The box holds no line breaks, so a cell of more than one line that nobody typed in, or one already saved, is no edit.
   const lines = cellsOf(file)[1][0];
   assert.deepEqual(O.cellSpanOps(O.cellWrite(0, 1, 0, M.cellSpans(table, 1, 0, 3, lines), lines.replaceAll("\n", ""))), []);

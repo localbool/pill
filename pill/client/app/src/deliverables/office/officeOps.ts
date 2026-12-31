@@ -195,11 +195,13 @@ export interface CellSpan {
 /** The most two texts are compared letter by letter (their lengths multiplied): past it an edit is taken as one. */
 const ALIGN_MOST = 4_000_000;
 const WORD = /[\p{L}\p{N}]/u;
+const BLANK = /\s/;
 
 /**
  * How `next` falls into the stretches `texts` read, one after another, before it was typed: each keeps its own words, so
  * what stands between two of them (a symbol, a line's end) stays between the same words. Words put in between two
  * stretches go on from the first. Where little of what was there is left, all of it goes in the first stretch changed.
+ * An edit that only comes up to the end of a stretch stays on its own side, but where that end stood between two spaces.
  */
 export function restretch(texts: readonly string[], next: string): string[] {
   const d = textDiff(texts.join(""), next);
@@ -233,28 +235,22 @@ export function restretch(texts: readonly string[], next: string): string[] {
     }
     return { early, late };
   };
-  // Worked out only for an edit that reaches the end of a stretch: `across` one, or up to it.
+  /** Whether `at` stood between two spaces. Only there does an edit that comes up to it show that its other side changed too. */
+  const spaced = (at: number): boolean => BLANK.test(a[at - 1] ?? "") && BLANK.test(a[at] ?? "");
+  const across = (at: number): boolean => (at > d.start && at < d.end) || (d.start < d.end && (at === d.start || at === d.end) && spaced(at));
   let sum = 0;
-  let [reaches, across] = [false, false];
-  for (const t of d.start < d.end ? texts.slice(0, -1) : []) {
-    sum += cps(t).length;
-    reaches ||= sum > 0 && sum >= d.start && sum <= d.end;
-    across ||= sum > d.start && sum < d.end;
-  }
-  const old = reaches ? align() : { early: [], late: [] };
+  const old = texts.slice(0, -1).some((t) => across((sum += cps(t).length))) ? align() : { early: [], late: [] };
   const place = (at: number): number => {
-    if (at < d.start || !at) return at;
-    const moved = at + typed - (d.end - d.start);
-    if (d.start === d.end) return moved;
-    if (!old) return at === d.start ? at : across ? b.length : moved;
-    if (at > d.end) return moved;
+    // Where it is with all that was typed on one side of it.
+    const own = !at || at < d.start || (at === d.start && at < d.end) ? at : at + typed - (d.end - d.start);
+    if (!across(at)) return own;
+    const touched = at === d.start || at === d.end;
+    if (!old) return touched ? own : b.length;
     const lo = old.early.slice(0, at - from).reduce((last, x) => (x < 0 ? last : x + 1), from);
-    // Between the two letters it stood between, where they are side by side still.
-    for (let k = old.late.slice(at - from).find((x) => x >= 0) ?? to; k >= lo; k--) if (b[k - 1] === a[at - 1] && b[k] === a[at]) return k;
+    // Between the two spaces it stood between, where they are side by side still.
+    if (spaced(at)) for (let k = old.late.slice(at - from).find((x) => x >= 0) ?? to; k >= lo; k--) if (b[k - 1] === a[at - 1] && b[k] === a[at]) return k;
+    if (touched) return own;
     const hi = old.early.slice(at - from).find((x) => x >= 0) ?? to;
-    // An edit up to it, nothing put in between: the words written over stay on their own side.
-    if (at === d.end) return moved;
-    if (at === d.start && !(old.early[0]! >= 0)) return at;
     // As far on as it may be, but never inside a word.
     for (let k = hi; k >= lo; k--) if (!(k > 0 && k < b.length && WORD.test(b[k - 1]!) && WORD.test(b[k]!))) return k;
     return hi;
