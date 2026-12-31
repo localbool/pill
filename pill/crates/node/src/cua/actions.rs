@@ -258,6 +258,12 @@ pub fn enters_app(tool: &str, args: &Value) -> bool {
     tool.trim().eq_ignore_ascii_case("browser") || selects_app(tool, args)
 }
 
+/// Whether the browser a call named ([`browser_named`]) is one of the driver's
+/// own, which it stays in by itself.
+pub fn own_browser(named: &str) -> bool {
+    named.strip_prefix("profile ").is_some_and(|profile| isolated_browser(&serde_json::json!({ "profile": profile })))
+}
+
 /// The process a window is of, and its app as people know it, from the
 /// driver's list of windows.
 pub fn window_owner(listed: &Value, window_id: u32) -> Option<(u32, Option<String>)> {

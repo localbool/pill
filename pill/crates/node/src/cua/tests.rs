@@ -5,7 +5,8 @@
 //! how it was started, and each call which of the two took it. As the driver
 //! does, a packed tool refuses an argument it does not know, a `browser` call
 //! that names its browser selects it for `computer`, `apps` with nothing asked
-//! says which app that is and which browser is attached, and the agents'
+//! says which app that is and which browser is attached, a call cancelled while
+//! it runs lets go of both, and the agents'
 //! connection takes a tool it does not list and hangs up on a line over
 //! 65,536 bytes. Skipped where there is no
 //! `python3`.
@@ -50,13 +51,17 @@ elif args and args[0] == "mcp":
     selected = {"pid": None, "at": None}
     # The browsers' windows, by process: any other app's is 88. A
     # `closed-<window_id>` file has one's gone, and another in its place with
-    # a `reopened-<window_id>` file.
-    every = {9100: (91, "Chromium"), 9200: (92, "Google Chrome"), 9300: (93, "Chromium")}
+    # a `reopened-<window_id>` file. The driver's own browser (9100), its
+    # window closed, is started again as another process (9101).
+    every = {9100: (91, "Chromium"), 9101: (94, "Chromium"), 9200: (92, "Google Chrome"), 9300: (93, "Chromium")}
+    own = {9100, 9101, 9300}
     def has(name):
         return os.path.exists(os.path.join(log, name))
     class Browsers(dict):
         def items(self):
             for pid, (window, app) in every.items():
+                if pid == 9101 and not has("closed-91"):
+                    continue
                 if has("closed-%d" % window):
                     if has("reopened-%d" % window):
                         yield pid, (window + 100, app)
@@ -89,7 +94,15 @@ elif args and args[0] == "mcp":
     hung = {}
     def refused(i, why):
         send({"jsonrpc": "2.0", "id": i, "error": {"code": -32000, "message": why + " No actions queued."}})
+    # The agents' calls running now, and those cancelled meanwhile.
+    running, dropped = set(), set()
     def cancelled(request):
+        with open(os.path.join(log, "cancelled.log"), "a") as f:
+            f.write("%s\n" % request)
+        if request in running:
+            # As the driver does, whichever call it is.
+            dropped.add(request)
+            selected["pid"] = selected["at"] = None
         if request is not None and hung.get("id") == request:
             hung["stopping"] = True
             unwinds = os.path.join(log, "unwinds")
@@ -98,6 +111,7 @@ elif args and args[0] == "mcp":
                     threading.Timer(float(f.read()), hung.clear).start()
     exempt = {"end_session", "start_session", "check_permissions", "health_report", "get_guide", "get_session", "list_sessions"}
     def send(o):
+        running.discard(o.get("id"))
         with lock:
             sys.stdout.write(json.dumps(o) + "\n")
             sys.stdout.flush()
@@ -129,6 +143,18 @@ elif args and args[0] == "mcp":
                 return refused(i, "Previous call still stopping.")
             with open(os.path.join(log, "ran.log"), "a") as f:
                 f.write(name + "\n")
+            if agent:
+                running.add(i)
+            # A `slow-<tool>` file: that tool takes until it is gone, every
+            # other call refused meanwhile.
+            if has("slow-" + name):
+                if agent:
+                    hung["id"] = i
+                while has("slow-" + name):
+                    time.sleep(0.01)
+                hung.clear()
+                if i in dropped:
+                    return
             if os.path.exists(os.path.join(log, "hang-" + name)):
                 hung["id"] = i
                 os.remove(os.path.join(log, "hang-" + name))
@@ -167,14 +193,16 @@ elif args and args[0] == "mcp":
             if name == "browser":
                 profile = str(given.get("profile") or "")
                 if profile.startswith("isolated"):
-                    selected["pid"] = 9300 if ":" in profile else 9100
+                    selected["pid"] = 9300 if ":" in profile else 9101 if has("closed-91") else 9100
                     selected["at"] = selected["pid"]
                 elif given.get("pid") or given.get("app"):
                     selected["pid"] = given.get("pid") or 9200
                     selected["at"] = selected["pid"]
-                elif profile == "existing" or selected["at"] is None:
-                    # The person's own, which `computer` is not moved to.
-                    selected["at"] = 9200
+                elif profile == "existing" or selected["at"] not in own or selected["at"] != selected["pid"]:
+                    # It stays only in one of its own that is selected too.
+                    # Else it chooses: the one selected, or the person's own,
+                    # which `computer` is not moved to.
+                    selected["at"] = selected["pid"] if profile != "existing" and selected["pid"] in dict(browsers.items()) else 9200
                 # A `steps-fail-browser` file: it attached, and a step failed.
                 if has("steps-fail-browser"):
                     os.remove(os.path.join(log, "steps-fail-browser"))
@@ -2363,6 +2391,14 @@ async fn a_step_stopped_while_it_waits_is_never_sent() {
 
 // --- the packed tools --------------------------------------------------------
 
+/// One call of thread 1's, and what the node then asked of where it left the
+/// agent answered.
+async fn settled(runtime: &Arc<CuaRuntime>, name: &str, arguments: Value) -> Value {
+    let result = runtime.call(&thread(1), call(name, arguments)).await;
+    drop(runtime.where_look.lock().await);
+    result
+}
+
 fn call(name: &str, arguments: Value) -> Value {
     json!({ "name": name, "arguments": arguments })
 }
@@ -2638,7 +2674,7 @@ async fn a_packed_look_wakes_no_frame_and_a_step_does() {
         ("browser", json!({ "steps": [{ "eval": "1" }] }), true),
         ("computer", json!({ "stop": true }), false),
     ] {
-        runtime.call(&thread(1), call(name, arguments.clone())).await;
+        settled(&runtime, name, arguments.clone()).await;
         assert_eq!(woken().await, wakes, "{name} {arguments}");
     }
 }
@@ -2672,53 +2708,55 @@ async fn live_frames_follow_the_browser_a_browser_call_selects() {
         entries.iter().filter_map(|(_, _, _, entry)| if let EntryBody::CuaAction { action } = entry { (action.tool == "computer" && action.status == CuaActionStatus::Completed).then(|| action.app_name.clone()) } else { None }).collect()
     };
     runtime.set_watched([thread(1)]);
-    runtime.call(&thread(1), call("apps", json!({ "launch": "Notes" }))).await;
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "apps", json!({ "launch": "Notes" })).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!((at(&runtime), looks(&mock)), ((Some((7007, 88)), app("Notes")), 0), "an app apps named is not asked after");
 
-    runtime.call(&thread(1), call("browser", json!({ "profile": "isolated" }))).await;
+    settled(&runtime, "browser", json!({ "profile": "isolated" })).await;
     assert_eq!(at(&runtime), (Some((9100, 91)), app("Chromium")), "the browser's own process, never Notes', before any look at it");
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9100, 91)), app("Chromium")));
     let desktops = count(&mock, "get_desktop_state");
     assert!(runtime.take_frame(&thread(1)).await);
     assert_eq!(count(&mock, "get_desktop_state"), desktops, "the browser's window, not the person's desktop");
     let frame = recorded.pips.lock().unwrap().last().cloned().unwrap();
     assert_eq!((frame.mime_type.as_str(), frame.active_app), ("image/jpeg", app("Chromium")));
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(looks(&mock), 0, "its name is known");
     assert_eq!(steps(&recorded), [app("Notes"), app("Chromium"), app("Chromium")], "no step in the browser says Notes");
 
     // One in the page of the browser it is in already selects nothing else.
-    runtime.call(&thread(1), call("browser", json!({ "steps": [{ "eval": "1" }] }))).await;
+    settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
     assert_eq!(at(&runtime).0, Some((9100, 91)));
     // By its app, by its process, and by its window too.
-    runtime.call(&thread(1), call("browser", json!({ "app": "Google Chrome" }))).await;
+    settled(&runtime, "browser", json!({ "app": "Google Chrome" })).await;
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
-    runtime.call(&thread(1), call("browser", json!({ "pid": 9100, "window_id": 91 }))).await;
+    settled(&runtime, "browser", json!({ "pid": 9100, "window_id": 91 })).await;
     assert_eq!(at(&runtime), (Some((9100, 91)), None), "both named: followed at once");
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9100, 91)), app("Chromium")));
 
     // A failed one may have selected its browser first, so the driver is asked;
     // so may an `apps` whose app would not come forward.
     let failed = |said: &str| json!({ "content": [{ "type": "text", "text": said }], "isError": true }).to_string();
-    runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
+    settled(&runtime, "apps", json!({ "select": 42 })).await;
     std::fs::write(mock.dir.join("log/result-browser"), failed("attach: closed")).unwrap();
-    runtime.call(&thread(1), call("browser", json!({ "pid": 9200 }))).await;
+    settled(&runtime, "browser", json!({ "pid": 9200 })).await;
     assert_eq!(at(&runtime), (None, None), "still 42, which has no window listed");
-    runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
+    settled(&runtime, "apps", json!({ "select": 42 })).await;
     std::fs::write(mock.dir.join("log/result-apps"), failed("focus refused")).unwrap();
-    runtime.call(&thread(1), call("apps", json!({ "select": 9200, "focus": true }))).await;
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "apps", json!({ "select": 9200, "focus": true })).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")), "never the app selected before");
 
     // Its owner not found: no window is followed, rather than a wrong one.
-    std::fs::write(mock.dir.join("log/result-apps"), failed("focus refused")).unwrap();
-    runtime.call(&thread(1), call("apps", json!({ "select": 9200, "focus": true }))).await;
-    runtime.call(&thread(1), call("computer", json!({ "window": 77 }))).await;
+    settled(&runtime, "computer", json!({ "stop": true })).await;
+    settled(&runtime, "computer", json!({ "window": 77 })).await;
+    settled(&runtime, "apps", json!({ "select": 9200 })).await;
+    locked(&runtime.pip).threads.get_mut(&thread(1)).unwrap().selected = None;
+    settled(&runtime, "computer", json!({ "window": 77 })).await;
     assert_eq!(at(&runtime), (None, None));
 }
 
@@ -2731,14 +2769,14 @@ async fn live_frames_of_web_work_are_never_the_persons_desktop() {
     let at = |runtime: &Arc<CuaRuntime>| locked(&runtime.pip).threads.get(&thread(1)).map(|of| (of.target, of.app.clone())).unwrap_or_default();
     let app = |name: &str| Some(name.to_owned());
     let log = |name: &str| mock.dir.join("log").join(name);
-    let isolated = || call("browser", json!({ "profile": "isolated", "steps": [{ "eval": "1" }] }));
+    let isolated = || settled(&runtime, "browser", json!({ "profile": "isolated", "steps": [{ "eval": "1" }] }));
     runtime.set_watched([thread(1)]);
 
     // While the first call runs, no window is known: there is no frame.
     std::fs::write(log("hang-browser"), "").unwrap();
     let running = {
         let runtime = runtime.clone();
-        tokio::spawn(async move { runtime.call(&thread(1), call("browser", json!({ "profile": "isolated" }))).await })
+        tokio::spawn(async move { settled(&runtime, "browser", json!({ "profile": "isolated" })).await })
     };
     for _ in 0..200 {
         if mock.ran("browser") == 1 && !log("hang-browser").exists() {
@@ -2756,15 +2794,15 @@ async fn live_frames_of_web_work_are_never_the_persons_desktop() {
     // Found with no `computer` call, and asked after once.
     let asked = |mock: &Mock| mock.calls_with().iter().filter(|call| call["name"] == "apps").inspect(|call| assert_eq!((&call["agent"], &call["arguments"]), (&json!(true), &json!({})), "on the hold's own connection")).count();
     let before = asked(&mock);
-    runtime.call(&thread(1), isolated()).await;
+    isolated().await;
     assert_eq!(at(&runtime), (Some((9100, 91)), app("Chromium")));
     assert!(runtime.take_frame(&thread(1)).await);
     let frame = recorded.pips.lock().unwrap().last().cloned().unwrap();
     assert_eq!((frame.mime_type.as_str(), frame.active_app), ("image/jpeg", app("Chromium")));
-    runtime.call(&thread(1), isolated()).await;
-    runtime.call(&thread(1), call("browser", json!({ "steps": [{ "eval": "1" }] }))).await;
+    isolated().await;
+    settled(&runtime, "browser", json!({ "steps": [{ "eval": "1" }] })).await;
     std::fs::write(log("steps-fail-browser"), "").unwrap();
-    assert_eq!(runtime.call(&thread(1), isolated()).await["isError"], true);
+    assert_eq!(isolated().await["isError"], true);
     assert_eq!(at(&runtime), (Some((9100, 91)), app("Chromium")), "the same browser keeps its window, a failed step's too");
     assert_eq!(asked(&mock), before + 1);
     assert!(!recorded.entries.lock().unwrap().iter().any(|(_, _, _, entry)| matches!(entry, EntryBody::CuaAction { action } if action.tool == "apps")), "no step of the agent's");
@@ -2774,48 +2812,259 @@ async fn live_frames_of_web_work_are_never_the_persons_desktop() {
     assert!(!runtime.take_frame(&thread(1)).await);
     assert_eq!(at(&runtime).0, Some((9100, 91)));
     std::fs::remove_file(log("hidden-91")).unwrap();
-    // Closed: forgotten, and the next frame finds the one it has now.
+    // Closed: forgotten. The driver starts its own browser again as another
+    // process, which is asked after.
     std::fs::write(log("closed-91"), "").unwrap();
     assert!(!runtime.take_frame(&thread(1)).await);
     assert_eq!(at(&runtime).0, None);
     assert!(!runtime.take_frame(&thread(1)).await, "it has none");
-    std::fs::write(log("reopened-91"), "").unwrap();
+    isolated().await;
+    assert_eq!(at(&runtime), (Some((9101, 94)), app("Chromium")));
     assert!(runtime.take_frame(&thread(1)).await);
-    assert_eq!(at(&runtime).0, Some((9100, 191)));
+    settled(&runtime, "computer", json!({})).await;
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(at(&runtime), (Some((9101, 94)), app("Chromium")));
 
     // Another profile is another browser; so is the person's own, which
     // `computer` is not moved to.
-    runtime.call(&thread(1), call("browser", json!({ "profile": "isolated:work" }))).await;
+    settled(&runtime, "browser", json!({ "profile": "isolated:work" })).await;
     assert_eq!(at(&runtime).0, Some((9300, 93)));
-    runtime.call(&thread(1), call("browser", json!({ "profile": "existing" }))).await;
+    settled(&runtime, "browser", json!({ "profile": "existing" })).await;
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9300, 93)), app("Chromium")), "computer is still in the one it had");
     // Its process then named, it is selected too.
-    runtime.call(&thread(1), call("browser", json!({ "profile": "existing" }))).await;
-    runtime.call(&thread(1), call("browser", json!({ "pid": 9200 }))).await;
+    settled(&runtime, "browser", json!({ "profile": "existing" })).await;
+    settled(&runtime, "browser", json!({ "pid": 9200 })).await;
     assert_eq!(at(&runtime).0, None, "by its process alone, found as a frame is due");
     assert!(runtime.take_frame(&thread(1)).await);
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "computer", json!({})).await;
     assert_eq!(at(&runtime), (Some((9200, 92)), app("Google Chrome")));
+    // One that closed its window and has another: the next frame finds it.
+    std::fs::write(log("closed-92"), "").unwrap();
+    std::fs::write(log("reopened-92"), "").unwrap();
+    assert!(!runtime.take_frame(&thread(1)).await);
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(at(&runtime).0, Some((9200, 192)));
 
     // An app whose window is not found, and a driver that does not say where
     // the agent is: no frame.
-    runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
+    settled(&runtime, "apps", json!({ "select": 42 })).await;
     assert!(!runtime.take_frame(&thread(1)).await);
     std::fs::write(log("result-apps"), json!({ "content": [{ "type": "text", "text": "Said another way" }] }).to_string()).unwrap();
-    runtime.call(&thread(1), isolated()).await;
+    isolated().await;
     assert_eq!(at(&runtime), (None, None));
     assert!(!runtime.take_frame(&thread(1)).await);
-    runtime.call(&thread(1), isolated()).await;
-    assert_eq!(at(&runtime).0, Some((9100, 191)), "asked again while it is not known");
+    isolated().await;
+    assert_eq!(at(&runtime).0, Some((9101, 94)), "asked again while it is not known");
     assert!(!mock.calls().contains(&"get_desktop_state".to_owned()), "never once the desktop");
 
     // It lets go: at no app, the frames are the desktop's again.
-    runtime.call(&thread(1), call("computer", json!({ "stop": true }))).await;
+    settled(&runtime, "computer", json!({ "stop": true })).await;
     assert!(runtime.take_frame(&thread(1)).await);
     assert_eq!(count(&mock, "get_desktop_state"), 1);
+}
+
+/// The window and app thread 1's live frames are of.
+fn followed(runtime: &CuaRuntime) -> (Option<(u32, u32)>, Option<String>) {
+    locked(&runtime.pip).threads.get(&thread(1)).map(|of| (of.target, of.app.clone())).unwrap_or_default()
+}
+
+/// Waits until the stand-in has run `tool` `times`.
+async fn ran(mock: &Mock, tool: &str, times: usize) {
+    for _ in 0..400 {
+        if mock.ran(tool) >= times {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(mock.ran(tool), times, "{tool}");
+}
+
+/// A call of thread 1's under way.
+fn begun(runtime: &Arc<CuaRuntime>, name: &'static str, arguments: Value) -> tokio::task::JoinHandle<Value> {
+    let runtime = runtime.clone();
+    tokio::spawn(async move { runtime.call(&thread(1), call(name, arguments)).await })
+}
+
+/// Any call cancelled has the driver end the agent's browser session: asking
+/// where the agent is, for the live frames alone, never cancels one, however
+/// late the answer, and the agent's next call waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_look_for_the_window_never_costs_the_agent_its_browser() {
+    let Some(mock) = Mock::new("packed-slow-look") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    let slow = mock.dir.join("log/slow-apps");
+    let cancelled = mock.dir.join("log/cancelled.log");
+    let steps = || json!({ "steps": [{ "eval": "1" }] });
+    runtime.set_watched([thread(1)]);
+    runtime.call(&thread(1), call("apps", json!({}))).await;
+
+    std::fs::write(&slow, "").unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), runtime.call(&thread(1), call("browser", json!({ "profile": "isolated" })))).await;
+    assert_eq!(result.expect("the call waits for no look")["isError"], false);
+    ran(&mock, "apps", 2).await;
+    assert_eq!(followed(&runtime), (None, None));
+    assert!(!runtime.take_frame(&thread(1)).await, "not known yet: no frame");
+    // One its harness gives up on while it waits was never sent.
+    let given_up = begun(&runtime, "browser", steps());
+    let next = begun(&runtime, "browser", steps());
+    tokio::time::sleep(super::OWNER_WAIT + Duration::from_millis(500)).await;
+    given_up.abort();
+    assert!(given_up.await.unwrap_err().is_cancelled());
+    assert!(!next.is_finished(), "it waits, and is not refused as busy");
+    assert_eq!(count(&mock, "browser"), 1);
+
+    std::fs::remove_file(&slow).unwrap();
+    assert_eq!(next.await.unwrap()["isError"], false);
+    assert_eq!(count(&mock, "browser"), 2);
+    assert_eq!(followed(&runtime), (Some((9100, 91)), Some("Chromium".into())), "a late answer still counts");
+    assert!(!cancelled.exists(), "the driver was told of nothing cancelled");
+    assert_eq!((abandoned(&runtime), mock.serves().len()), (0, 1));
+    let said = text(&runtime.call(&thread(1), call("apps", json!({}))).await);
+    assert!(said.contains("Selected: 9100."), "the agent is still in its browser: {said}");
+
+    // Stopped by the person while it waits: never sent.
+    std::fs::write(&slow, "").unwrap();
+    runtime.call(&thread(1), call("browser", json!({ "profile": "isolated:work" }))).await;
+    let waits = begun(&runtime, "browser", steps());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    runtime.control(CuaControl::StopThread { thread: thread(1) }).await.unwrap();
+    assert!(text(&waits.await.unwrap()).contains("stopped"));
+    assert_eq!(count(&mock, "browser"), 3);
+    assert!(!cancelled.exists());
+}
+
+/// A driver stuck at the node's own question is as stuck for the agent's next
+/// call, which has its whole time before the driver is reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_look_the_driver_never_answers_is_ended_by_the_call_that_waited_for_it() {
+    let Some(mock) = Mock::new("packed-stuck-look") else { return };
+    let (runtime, _) = runtime_waiting(&mock, CallWaits { long: Duration::from_secs(4), ..short_waits() }).await;
+    runtime.call(&thread(1), call("apps", json!({}))).await;
+    hang(&mock, "apps");
+    runtime.call(&thread(1), call("browser", json!({ "profile": "isolated" }))).await;
+    let said = text(&runtime.call(&thread(1), call("browser", json!({ "steps": [{ "eval": "1" }] }))).await);
+    assert!(said.contains("wasn't run") && said.contains("The driver was reset"), "{said}");
+    assert_eq!(count(&mock, "browser"), 1);
+    assert!(!runtime.supervisor.running());
+    settled(&runtime, "browser", json!({ "profile": "isolated" })).await;
+    assert_eq!(followed(&runtime).0, Some((9100, 91)));
+}
+
+/// Pill knows where the agent is only as the driver has it: a browser it left
+/// or lost is never taken for the one it is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_browser_the_agent_is_in_is_known_as_the_driver_has_it() {
+    let Some(mock) = Mock::new("packed-where") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    let log = |name: &str| mock.dir.join("log").join(name);
+    let isolated = || json!({ "profile": "isolated" });
+    let steps = || json!({ "steps": [{ "eval": "1" }] });
+    let chromium = || Some("Chromium".to_owned());
+    runtime.set_watched([thread(1)]);
+
+    // Naming none after the person's own, the agent is back in its own.
+    settled(&runtime, "browser", isolated()).await;
+    settled(&runtime, "browser", json!({ "profile": "existing" })).await;
+    assert_eq!(followed(&runtime).0, Some((9200, 92)));
+    std::fs::write(log("slow-apps"), "").unwrap();
+    runtime.call(&thread(1), call("browser", steps())).await;
+    assert_eq!(followed(&runtime), (None, None), "never the person's while it is asked");
+    assert!(!runtime.take_frame(&thread(1)).await);
+    std::fs::remove_file(log("slow-apps")).unwrap();
+    drop(runtime.where_look.lock().await);
+    assert_eq!(followed(&runtime), (Some((9100, 91)), chromium()));
+    assert!(runtime.take_frame(&thread(1)).await);
+
+    // Its call cancelled, the driver let go of it: none named is the person's.
+    settled(&runtime, "browser", isolated()).await;
+    std::fs::write(log("slow-browser"), "").unwrap();
+    let before = mock.ran("browser");
+    let running = begun(&runtime, "browser", isolated());
+    ran(&mock, "browser", before + 1).await;
+    running.abort();
+    let _ = running.await;
+    for _ in 0..400 {
+        if log("cancelled.log").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    std::fs::remove_file(log("slow-browser")).unwrap();
+    settled(&runtime, "browser", steps()).await;
+    assert_eq!(followed(&runtime).0, Some((9200, 92)));
+
+    // Its window closed with no frame to notice, the same profile is another
+    // process, which `computer` is then in.
+    settled(&runtime, "browser", isolated()).await;
+    assert_eq!(followed(&runtime).0, Some((9100, 91)));
+    std::fs::write(log("closed-91"), "").unwrap();
+    settled(&runtime, "browser", isolated()).await;
+    settled(&runtime, "computer", json!({})).await;
+    assert_eq!(followed(&runtime), (Some((9101, 94)), chromium()));
+    assert!(runtime.take_frame(&thread(1)).await);
+
+    // A driver started again has the agent nowhere.
+    runtime.stop_driver("a test").await;
+    std::fs::remove_file(log("closed-91")).unwrap();
+    settled(&runtime, "browser", isolated()).await;
+    assert_eq!(followed(&runtime), (Some((9100, 91)), chromium()));
+    assert!(runtime.take_frame(&thread(1)).await);
+}
+
+/// A first call that got the agent into no app leaves it at the desktop, as it
+/// was; one that may have is asked after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_app_that_did_not_open_leaves_the_frames_the_desktops() {
+    let Some(mock) = Mock::new("packed-nowhere") else { return };
+    let (runtime, _) = runtime(&mock).await;
+    let says = |said: &str, failed: bool| {
+        let result = json!({ "content": [{ "type": "text", "text": said }], "isError": failed });
+        std::fs::write(mock.dir.join("log/says-apps"), json!({ "result": result }).to_string()).unwrap();
+    };
+    runtime.set_watched([thread(1)]);
+    for (said, failed) in [("No app named Nots.", true), ("Launched Notes. It has no process yet.", false)] {
+        says(said, failed);
+        settled(&runtime, "apps", json!({ "launch": "Nots" })).await;
+        assert!(runtime.take_frame(&thread(1)).await, "{said}");
+    }
+    let long = "x".repeat(70_000);
+    let said = text(&settled(&runtime, "browser", json!({ "steps": [{ "eval": long }] })).await);
+    assert!(said.contains("Nothing was sent"), "{said}");
+    assert!(runtime.take_frame(&thread(1)).await, "never sent");
+    assert_eq!(count(&mock, "get_desktop_state"), 3);
+
+    // It selected the app and did not bring it forward.
+    let failed = json!({ "content": [{ "type": "text", "text": "focus refused" }], "isError": true });
+    std::fs::write(mock.dir.join("log/result-apps"), failed.to_string()).unwrap();
+    settled(&runtime, "apps", json!({ "select": 9200, "focus": true })).await;
+    assert_eq!(followed(&runtime), (Some((9200, 92)), Some("Google Chrome".into())));
+    assert!(runtime.take_frame(&thread(1)).await);
+    assert_eq!(count(&mock, "get_desktop_state"), 3);
+}
+
+/// A frame of the desktop begun before the agent went into its browser is not
+/// shown as the browser's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_desktop_frame_taken_as_the_agent_leaves_it_is_not_sent() {
+    let Some(mock) = Mock::new("packed-leaves") else { return };
+    let (runtime, recorded) = runtime(&mock).await;
+    let slow = mock.dir.join("log/slow-get_desktop_state");
+    runtime.call(&thread(1), call("apps", json!({}))).await;
+    runtime.set_watched([thread(1)]);
+    std::fs::write(&slow, "").unwrap();
+    let frame = {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.take_frame(&thread(1)).await })
+    };
+    ran(&mock, "get_desktop_state", 1).await;
+    settled(&runtime, "browser", json!({ "profile": "isolated" })).await;
+    std::fs::remove_file(&slow).unwrap();
+    assert!(!frame.await.unwrap());
+    assert!(recorded.pips.lock().unwrap().is_empty());
+    assert!(runtime.take_frame(&thread(1)).await, "the browser's");
 }
 
 /// The frames' head names an app once the call that asks for it was in it, and
@@ -2825,8 +3074,8 @@ async fn an_app_is_named_only_once_the_agent_is_in_it() {
     let Some(mock) = Mock::new("packed-named") else { return };
     let (runtime, _) = runtime(&mock).await;
     let named = |runtime: &Arc<CuaRuntime>| locked(&runtime.pip).threads.get(&thread(1)).and_then(|of| of.app.clone());
-    runtime.call(&thread(1), call("apps", json!({ "launch": "Notes" }))).await;
-    runtime.call(&thread(1), call("computer", json!({}))).await;
+    settled(&runtime, "apps", json!({ "launch": "Notes" })).await;
+    settled(&runtime, "computer", json!({})).await;
     for (tool, arguments) in [("apps", json!({ "launch": "Mail" })), ("browser", json!({ "app": "Google Chrome" }))] {
         std::fs::write(mock.dir.join(format!("log/hang-{tool}")), "").unwrap();
         std::fs::write(mock.dir.join("log/unwinds"), "0").unwrap();
@@ -2848,15 +3097,23 @@ async fn an_app_is_named_only_once_the_agent_is_in_it() {
     }
 
     let looks = || count(&mock, "list_windows");
-    runtime.call(&thread(1), call("apps", json!({ "select": 42 }))).await;
+    settled(&runtime, "apps", json!({ "select": 42 })).await;
     locked(&runtime.pip).threads.get_mut(&thread(1)).unwrap().selected = Some((42, None));
     let before = looks();
     for _ in 0..3 {
-        runtime.call(&thread(1), call("computer", json!({}))).await;
+        settled(&runtime, "computer", json!({})).await;
     }
     assert_eq!(looks(), before + 1, "once");
-    runtime.call(&thread(1), call("computer", json!({ "window": 90 }))).await;
+    settled(&runtime, "computer", json!({ "window": 90 })).await;
     assert_eq!(looks(), before + 2, "another window's may have one");
+
+    // Left by its process and come back to, it is named again.
+    for _ in 0..2 {
+        settled(&runtime, "browser", json!({ "pid": 9200 })).await;
+        settled(&runtime, "computer", json!({})).await;
+        assert_eq!(named(&runtime).as_deref(), Some("Google Chrome"));
+        settled(&runtime, "browser", json!({ "pid": 9100 })).await;
+    }
 }
 
 /// A call the driver would hang up on is refused here, in words that say what
