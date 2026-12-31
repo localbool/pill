@@ -12,9 +12,10 @@ img.pg.pgi{flex:none;width:16px;height:16px;object-fit:contain}
 .pkp.plp :not(.pkfr)>.pka{min-width:10ch;overflow-wrap:break-word;text-wrap:balance}
 /* A task's holders: a role's harness keeps its whole word, and a name with no room beside it wraps between its own, the
    lines under each other past its mark. Every name that fits takes its own width, as before. */
-.bd .pkp.plp.hdp:not(.pkp-lock) .pkl{grid-template-columns:minmax(0,max-content) minmax(max-content,1fr)}
+.bd .pkp.plp.hdp:not(.pkp-lock) .pkl{grid-template-columns:minmax(0,max-content) minmax(min-content,1fr)}
 .pkp.plp.hdp .pka{min-width:0;white-space:nowrap}
-/* A holder with no harness to say beside it (someone outside, a system) has the whole row to be read in. */
+/* A holder with no harness to say beside it (someone outside, a system) has the whole row to be read in. The column of
+   harnesses is as wide as its longest word (`min-content`, over), never as this name on one line: that left the rest none. */
 .pkp.plp.hdp .pkn:only-child{grid-column:1/-1}
 /* The names of both lists, and the room over and under the ones on more than a line. */
 .pkp.plp .pkl :is(ui-listbox-item,[data-slot="listbox-item"]):not(.pkfr){padding-block:4px}
