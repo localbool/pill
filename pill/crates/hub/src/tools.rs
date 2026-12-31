@@ -4457,7 +4457,7 @@ pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
 /// name, as calling it would ([`TOOL_RUN`]): read as the node reads them
 /// ([`pill_proto::tool_run`]).
 pub use pill_proto::tool_run::{normalized_name, FIND_NAMES, RUN_DEPTH, RUN_NAMES, TOOL_FIND, TOOL_RUN};
-use pill_proto::tool_run::{reads_from_folder, run_shape, Shape};
+use pill_proto::tool_run::{reads_from_folder, run_shape, through_view, Shape};
 /// The two tools of the tiered surface, made here rather than from the
 /// record's commands and reads.
 pub const META_TOOLS: &[&str] = &[TOOL_FIND, TOOL_RUN];
@@ -6303,7 +6303,8 @@ fn asks_to_wait(args: &Value) -> bool {
 /// `thread_ask_peer`, a git handoff or origin call, a sign-in the hub runs,
 /// started or finished, a file carried to or from the thread's folder
 /// ([`carries_file`], [`reads_from_folder`]), and a `board_read` or
-/// `board_task_claim` (one naming no task) that asks to `wait`.
+/// `board_task_claim` (one naming no task) that asks to `wait`. A
+/// `sidebar_page_call` as the call it carries ([`through_view`]).
 fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = asks_to_wait(args);
     let blocking = args.get("blocking").and_then(Value::as_bool);
@@ -6320,6 +6321,7 @@ fn waits_long(tool: &str, args: &Value) -> bool {
         "thread_ask_peer" => blocking == Some(true) || (wait && blocking != Some(false)),
         "board_read" => wait,
         "board_task_claim" => args.get("seq").is_none_or(Value::is_null) && wait,
+        "sidebar_page_call" => through_view(tool, args).is_some_and(|(tool, args)| waits_long(tool, &args)),
         _ => reads_from_folder(tool, args),
     }
 }
@@ -6582,6 +6584,8 @@ const CALL_LOG_KEPT: usize = 64;
 /// `board_task_claim` (of no one task) with a `wait`, `recall_ask`, a
 /// blocking `thread_ask_peer`, a blocking `consult_model` (the default), or
 /// a call whose file is read where the thread runs ([`reads_from_folder`]).
+/// A `sidebar_page_call` is one when the call it carries is
+/// ([`through_view`]).
 /// As the node judges how long to wait for it (`node::tools::wait_for`).
 /// A `thread_ask_peer` with a `wait` and no `blocking` is admitted as one
 /// too: the hub reads it as blocking, and holds it no longer than a read
@@ -6627,6 +6631,7 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
         "board_read" => asks_to_wait(arguments),
         "board_task_claim" => asks_to_wait(arguments) && arguments.get("seq").is_none_or(Value::is_null),
+        "sidebar_page_call" => through_view(tool, arguments).is_some_and(|(tool, arguments)| long_poll(tool, &arguments)),
         // A file read where the thread runs, a piece at a time (up to 20 s
         // each), may take minutes.
         _ => reads_from_folder(tool, arguments),
@@ -11511,6 +11516,10 @@ pub(crate) mod tests {
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
             ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "name": "prs", "path": "out/prs.json" } }), true),
             ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": "" } }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See /w/a.png" }), false),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "hi" }), false),
         ]
     }
 
@@ -11549,7 +11558,41 @@ pub(crate) mod tests {
                 carried.push(name);
             }
         }
-        assert_eq!(carried, ["sidebar_page.dataset_put"]);
+        assert_eq!(carried, ["sidebar_page.dataset_put", "thread.send"]);
+    }
+
+    /// Every command and read a View's bridge carries for a thread is let in
+    /// through it as by its own name, a wait and a file named included; one
+    /// it refuses a thread is a short call. One the bridge carries later that
+    /// the hub may hold fails here until `through_view` names it.
+    #[test]
+    fn everything_a_view_carries_is_held_as_its_direct_call() {
+        use crate::sidebar_page_bridge::{carried_for_a_thread, Scope, COMMANDS, READS};
+        let refused = [("board.task_claim", Scope::Project), ("thread.steer", Scope::Thread), ("thread.ask_peer", Scope::Thread), ("recall.ask", Scope::Project)];
+        let mut held = std::collections::BTreeSet::new();
+        for (name, _) in COMMANDS.iter().chain(READS).chain(&refused) {
+            let tool = tool_name(name);
+            for args in [
+                json!({}),
+                json!({ "wait": 30 }),
+                json!({ "wait": "30" }),
+                json!({ "wait": 0 }),
+                json!({ "path": "a", "file_path": "a", "source": { "path": "a" }, "files": [{ "path": "a" }] }),
+                json!({ "text": "See [[pill:file::a.md]]", "body": "See [[pill:file::a.md]]", "first_message": "See [[pill:file::a.md]]" }),
+            ] {
+                // An ask is the thread's own to raise, never through a View.
+                let through = carried_for_a_thread(name) && *name != "ask.raise";
+                for said in [tool.as_str(), *name] {
+                    let call = json!({ "page": "spg_1", "tool": said, "args": args });
+                    assert_eq!(Held::of("sidebar_page_call", &call), if through { Held::of(&tool, &args) } else { Held::Short }, "{call}");
+                    assert_eq!(waits_long("sidebar_page_call", &call), through && waits_long(&tool, &args), "{call}");
+                    if long_poll("sidebar_page_call", &call) {
+                        held.insert(*name);
+                    }
+                }
+            }
+        }
+        assert_eq!(held.into_iter().collect::<Vec<_>>(), ["board.read", "sidebar_page.dataset_put", "thread.send"]);
     }
 
     /// A View published over a cloud sandbox's link, or from the node whose

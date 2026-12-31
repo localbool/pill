@@ -98,7 +98,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use pill_proto::ThreadId;
-use pill_proto::tool_run::reads_from_folder;
+use pill_proto::tool_run::{reads_from_folder, through_view};
 use pill_proto::board::{CLAIM_WAIT_MOST, READ_WAIT_MOST};
 use pill_proto::wire::{CancelToolCall, NodeFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec};
 use serde_json::{Value, json};
@@ -194,7 +194,7 @@ const UPLOAD_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 const UPLOAD_MANY_FROM_FOLDER_WAIT: Duration = Duration::from_secs(600);
 /// The tools waited for [`UPLOAD_MANY_FROM_FOLDER_WAIT`] when they name a
 /// file to be read.
-const UPLOADS_MANY: &[&str] = &["thread_send_attached", "ask_raise", "ask_update"];
+const UPLOADS_MANY: &[&str] = &["thread_send_attached", "thread_send", "thread_steer", "ask_raise", "ask_update"];
 /// A `sandbox_screen_start` is waited for this long: the hub's own most (its
 /// `sandbox_screens::START_MOST`), a sandbox made, a desktop installed and a
 /// first picture.
@@ -1831,10 +1831,14 @@ async fn ask_hub_reply(tools: &Tools, frame: ToolCallFrame, wait: Duration, kind
 /// [`UPLOAD_MANY_FROM_FOLDER_WAIT`]) plus the grace; the same tool given its
 /// content inline keeps the settings' time.
 ///
-/// A [`TOOL_RUN`] call is waited for as the call of the tool it runs.
+/// A [`TOOL_RUN`] call is waited for as the call of the tool it runs, and a
+/// `sidebar_page_call` as the call it carries ([`through_view`]).
 pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
     let run = runs(tool, arguments);
     let (tool, arguments) = (run.tool.as_ref(), run.arguments.as_ref());
+    if let Some((carried, arguments)) = through_view(tool, arguments) {
+        return wait_for(carried, &arguments, wait);
+    }
     match tool {
         "recall_ask" => wait.max(RECALL_ASK_WAIT),
         "channel_send" => wait.max(channel_send_wait(arguments)),
@@ -2043,14 +2047,30 @@ fn wait_left(tool: &str, arguments: &Value, elapsed: Duration) -> Option<(&'stat
 /// (written into its `name`, or sent as JSON text) is sent again in the
 /// canonical shape, `{"name": <tool>, "args": {...}}`, which every hub reads
 /// the same.
+///
+/// A `sidebar_page_call` of one ([`through_view`]) asks the same in the
+/// `args` of the call it carries, however it was itself reached; `args` that
+/// are no object the hub refuses, and are left as they were.
 fn replayed(mut frame: ToolCallFrame, elapsed: Duration) -> ToolCallFrame {
-    let ((name, left), tool, at, arguments) = {
+    let ((name, left), tool, at, arguments, in_view) = {
         let run = runs(&frame.tool, &frame.arguments);
-        let Some(left) = wait_left(&run.tool, &run.arguments, elapsed) else { return frame };
+        let carried = through_view(&run.tool, &run.arguments);
+        let left = match &carried {
+            Some((tool, arguments)) => wait_left(tool, arguments, elapsed),
+            None => wait_left(&run.tool, &run.arguments, elapsed),
+        };
+        let Some(left) = left else { return frame };
+        let in_view = carried.is_some();
         let arguments = (run.at == ArgsAt::Written).then(|| run.arguments.clone().into_owned());
-        (left, run.tool.into_owned(), run.at, arguments)
+        (left, run.tool.into_owned(), run.at, arguments, in_view)
     };
     let ask = |args: &mut serde_json::Map<String, Value>| {
+        let args = if in_view {
+            let Some(carried) = args.get_mut("args").and_then(Value::as_object_mut) else { return };
+            carried
+        } else {
+            args
+        };
         args.insert(name.to_owned(), json!(left));
         if name == "wait_ms" && tool != "job_start" && let Some(older) = args.get_mut("timeout_ms").filter(|older| !older.is_null()) {
             *older = json!(left);
@@ -3231,6 +3251,12 @@ mod tests {
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
             ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "name": "prs", "path": "out/prs.json" } }), true),
             ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": "" } }), false),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_send", json!({ "thread": "thr_1", "text": "See /w/a.png" }), false),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" }), true),
+            ("thread_steer", json!({ "thread": "thr_1", "text": "hi" }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": "hi" } }), false),
         ]
     }
 
@@ -3254,7 +3280,8 @@ mod tests {
         assert!(UPLOAD_FROM_FOLDER_WAIT > secs(9 * pieces(64 << 20)), "past the hub's reads of the largest file at 9 s a piece");
         assert!(UPLOAD_MANY_FROM_FOLDER_WAIT > secs(20 * (pieces(pill_proto::attach::UPLOAD_MOST) + 1)), "past the hub's reads of the largest file");
         for (tool, args, reads) in folder_reads() {
-            let floor = if ["thread_send_attached", "ask_raise", "ask_update"].contains(&tool) { many } else { one };
+            let carried = through_view(tool, &args).map_or(tool, |(carried, _)| carried);
+            let floor = if ["thread_send_attached", "thread_send", "thread_steer", "ask_raise", "ask_update"].contains(&carried) { many } else { one };
             let held = if reads { floor } else { settings };
             assert_eq!(wait_for(tool, &args, settings), held, "{tool} {args}");
             assert_eq!(wait_for(tool, &args, secs(900)), secs(900), "{tool} {args}: a longer setting still wins");
@@ -4484,6 +4511,59 @@ mod tests {
         }
         // A direct long poll, as before.
         assert_eq!(replayed(frame("board_read", json!({ "wait": 120 })), secs(45)).arguments, json!({ "wait": 75 }));
+    }
+
+    /// A board read that waits, made through a View (`sidebar_page_call`), is
+    /// waited for as the direct one is, and sent again asking only for the
+    /// `wait` it has left, in the carried call's own `args`, directly and in
+    /// every shape of `tool_run`. Any other call through a View is sent again
+    /// as it was.
+    #[test]
+    fn a_long_poll_through_a_view_is_waited_for_and_sent_again_as_the_direct_one() {
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        let frame = |tool: &str, arguments: Value| ToolCallFrame { call: "c1".into(), thread: thread.clone(), tool: tool.into(), arguments, at: 7 };
+        let secs = Duration::from_secs;
+        let settings = Duration::from_millis(DEFAULT_WAIT_MS);
+        const VIEW: &str = "sidebar_page_call";
+        let call = |said: &str, wait: Value| json!({ "page": "spg_1", "tool": said, "args": { "channel": "ops/", "wait": wait }, "call": "k" });
+        for said in ["board.read", "board_read"] {
+            let (sent, again, gone) = (call(said, json!(120)), call(said, json!(75)), call(said, json!(0)));
+            assert_eq!(wait_for(VIEW, &sent, settings), secs(150), "{said}");
+            assert_eq!(wait_for(VIEW, &sent, secs(900)), secs(900), "{said}: a longer setting still wins");
+            assert_eq!(wait_for(VIEW, &call(said, json!(86_400)), settings), secs(u64::from(READ_WAIT_MOST)) + LONG_POLL_GRACE, "{said}: clamped as the hub clamps it");
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(45)), frame(VIEW, again.clone()), "{said}");
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(200)), frame(VIEW, gone), "{said}: its wait gone");
+            for (run, rerun) in [
+                (json!({ "name": VIEW, "args": sent }), json!({ "name": VIEW, "args": again })),
+                (json!({ "name": VIEW, "arguments": sent }), json!({ "name": VIEW, "arguments": again })),
+                (json!({ "name": TOOL_RUN, "args": { "name": VIEW, "args": sent } }), json!({ "name": TOOL_RUN, "args": { "name": VIEW, "args": again } })),
+                // In no object of the call: the canonical shape.
+                (json!({ "name": VIEW, "args": sent.to_string() }), json!({ "name": VIEW, "args": again })),
+            ] {
+                assert_eq!(wait_for(TOOL_RUN, &run, settings), secs(150), "{run}");
+                assert_eq!(replayed(frame(TOOL_RUN, run.clone()), secs(45)), frame(TOOL_RUN, rerun), "{run}");
+            }
+        }
+        for sent in [
+            call("board_read", json!(0)),
+            call("board_read", json!(null)),
+            // Refused a View by the hub at once, or no long poll.
+            call("board_task_claim", json!(120)),
+            call("board_search", json!(120)),
+            // A `wait` of the View's call itself is none of the read's.
+            json!({ "page": "spg_1", "tool": "board_read", "args": {}, "wait": 120 }),
+            json!({ "page": "spg_1", "tool": "board_read", "wait": 120 }),
+        ] {
+            assert_eq!(wait_for(VIEW, &sent, settings), settings, "{sent}");
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(30)), frame(VIEW, sent.clone()), "{sent}");
+        }
+        // `args` as text, which the hub refuses, and a file read: as they were.
+        for sent in [
+            json!({ "page": "spg_1", "tool": "board_read", "args": "{\"wait\": 120}" }),
+            json!({ "page": "spg_1", "tool": "thread.send", "args": { "thread": "thr_1", "text": "See [[pill:file::/w/a.png]]", "wait": 120 } }),
+        ] {
+            assert_eq!(replayed(frame(VIEW, sent.clone()), secs(30)), frame(VIEW, sent.clone()), "{sent}");
+        }
     }
 
     /// What a late answer is told of a call in any `tool_run` shape: what

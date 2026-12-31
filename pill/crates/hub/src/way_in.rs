@@ -5929,7 +5929,10 @@ impl WayIn {
         upload.at.clear();
         upload.media_type.clear();
         upload.size = 0;
-        let (path, data, attachment) = (upload.path.take(), upload.data_base64.take(), upload.attachment.take());
+        // Blank is absent: a harness may fill an optional string with "" (a
+        // blank `attachment` is read as none before it comes here).
+        let filled = |text: &String| !text.trim().is_empty();
+        let (path, data, attachment) = (upload.path.take().filter(filled), upload.data_base64.take().filter(filled), upload.attachment.take());
         let given = [path.is_some(), data.is_some(), attachment.is_some()].into_iter().filter(|given| *given).count();
         if given > 1 {
             return Err(Rejected::invalid("give the picture once: a `path`, `data_base64` or an `attachment`, one of them"));
