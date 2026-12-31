@@ -7602,7 +7602,7 @@ mod held_across_a_move {
         until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
         until("nothing is counted any more", async || stranded(&node, thread).is_none()).await;
         assert!(node.store().steers_to_put_back(thread).unwrap().iter().any(|(message, untaken)| message.id == "T" && *untaken), "given past the action, and the agent yet to take it");
-        assert_eq!(shown(&node, &new.chat).await.last().map(String::as_str), Some("T"), "the engine took it");
+        until("the engine took it", async || shown(&node, &new.chat).await.last().is_some_and(|id| id == "T")).await;
         assert!(node.threads.busy(thread) && node.threads.followed(thread), "past the action, by the same follower");
     }
 
