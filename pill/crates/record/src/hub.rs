@@ -7638,28 +7638,67 @@ pub(crate) fn sandbox_waiters(ctx: &Ctx) -> R<Vec<SandboxWaiter>> {
     let mut waiters = Vec::new();
     for entry in derive::order_queue(waiting) {
         let Runner::Thread { thread } = &entry.who else { continue };
-        let Some(mut row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
         if blocked_by(ctx, &row.id)?.is_some() {
             continue;
         }
-        // Weighed as `admit_in` weighs it: where the message it takes runs,
-        // or, for a turn that takes none (the hub's carry-on of a cut one),
-        // where the thread is, whatever heads its queue.
-        let at = if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
-            row
-        } else {
-            match crate::reduce::run::head_move(ctx, &row)? {
-                crate::reduce::run::HeadMove::Stay => row,
-                crate::reduce::run::HeadMove::Move(moved, _) => *moved,
-                crate::reduce::run::HeadMove::Held(_) => continue,
-            }
-        };
+        let Some(at) = weighed_as(ctx, row)? else { continue };
         let providers = cloud_sandbox_providers(ctx, &at)?;
         if !providers.is_empty() && matches!(try_start(ctx, &at, None)?, Start::Go(..)) {
             waiters.push(SandboxWaiter { thread: thread.clone(), providers, image: at.sandbox_image.clone(), run_next: entry.run_next.is_some(), person_waiting: entry.person_waiting });
         }
     }
     Ok(waiters)
+}
+
+/// The row a waiting thread's turn is weighed as, as [`admit_in`] weighs it:
+/// where the message it takes runs, or, for a turn that takes none (the
+/// hub's carry-on of a cut one), where the thread is, whatever heads its
+/// queue. None where that message's target cannot run now.
+fn weighed_as(ctx: &Ctx, mut row: Thread) -> R<Option<Thread>> {
+    if crate::reduce::run::reconcile_queued_turn_at_admit(ctx, &mut row)? {
+        return Ok(Some(row));
+    }
+    Ok(match crate::reduce::run::head_move(ctx, &row)? {
+        crate::reduce::run::HeadMove::Stay => Some(row),
+        crate::reduce::run::HeadMove::Move(moved, _) => Some(*moved),
+        crate::reduce::run::HeadMove::Held(_) => None,
+    })
+}
+
+/// Those of `threads` that wait in the queue now for their role to have room
+/// (its `at_once`) and would start if only room were lacking: weighed again
+/// as the queue would let them in, never by what their entry says they wait
+/// for, which is what they lacked as they entered.
+///
+/// Full, the role is what [`try_start`] says first, before it looks at
+/// anything else, so each is weighed once more with room no bar
+/// (`over_room`, [`try_start_in`]). One whose place, or whose Isolated VM,
+/// is full as well is among them still. One that could not start with room
+/// everywhere is not: its model down, no account or place reaching it, its
+/// place off or that place's machine away, none of the places it is offered
+/// one its role may use, or a sealed wall in its way. Nor is one its project
+/// or the hub, paused or stopped, holds back, one an open ask blocks, or one
+/// whose entry [`admit_in`] starts no turn for: it waits for a resource, its
+/// turn was let in already, or nothing waits to run.
+pub(crate) fn role_room_waiters(ctx: &Ctx, threads: &[ThreadId]) -> R<HashSet<ThreadId>> {
+    let mut waiting = HashSet::new();
+    for thread in threads {
+        let Some(row) = ctx.get::<Thread>(thread.as_str())?.filter(|row| row.state == ThreadState::Queued) else { continue };
+        let Some(entry) = ctx.get::<QueueEntry>(&Runner::Thread { thread: thread.clone() }.key())? else { continue };
+        let starts_no_turn = matches!(entry.waits_for, Capacity::Resource { .. }) || !entry.stranded.is_empty() || (row.turn.is_none() && row.queued.is_empty());
+        if starts_no_turn || blocked_by(ctx, thread)?.is_some() {
+            continue;
+        }
+        let only = queue_keeps_to(ctx, &entry)?;
+        let Some(at) = weighed_as(ctx, row)? else { continue };
+        if matches!(try_start(ctx, &at, only.as_ref())?, Start::Full(Capacity::Role { .. }))
+            && matches!(try_start_in(ctx, &at, only.as_ref(), true, None)?, Start::Go(..))
+        {
+            waiting.insert(thread.clone());
+        }
+    }
+    Ok(waiting)
 }
 
 /// [`admit`]; with `kept`, only of the thread whose cloud sandbox the hub

@@ -5237,6 +5237,16 @@ impl SqliteStore {
         self.reading(now, crate::hub::sandbox_waiters)
     }
 
+    /// Those of `threads` that wait in the queue now for their role to have
+    /// room (its `at_once`) and would start if only room were lacking (their
+    /// place may be full too; a model that is down or a place that is off,
+    /// say, keeps one out): what the runner's claim keepalive
+    /// (`runner/delegation.rs`) asks of the threads whose claims are due. No
+    /// other thread is read.
+    pub fn role_room_waiters(&self, threads: &[ThreadId], now: Millis) -> Result<std::collections::HashSet<ThreadId>, StoreError> {
+        self.reading(now, |ctx| crate::hub::role_room_waiters(ctx, threads))
+    }
+
     /// How a thread's running turn would wait there: whether it was said to
     /// run next, and whether a person waits on it.
     pub fn sandbox_wait_standing(&self, thread: &ThreadId, now: Millis) -> Result<(bool, bool), StoreError> {
