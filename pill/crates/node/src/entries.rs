@@ -619,6 +619,10 @@ pub struct CodeModeStep {
     /// How its answer is counted for its folded line ([`OpenAction::tally`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tally: Option<row_hint::Tally>,
+    /// Its program ended with an error of its own
+    /// ([`row_hint::ended_badly`]): its words never say its work done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_badly: bool,
 }
 
 /// What a Code Mode call's script did: the steps kept (at most
@@ -3358,6 +3362,10 @@ impl Merge {
         }
         action.seal_output(failed || exit_code.is_some_and(|code| code != 0), &mut output);
         action.row_hint = if failed { None } else { row_hint::settled(action.row_hint.as_ref(), action.tally.as_ref(), output.as_deref(), exit_code) };
+        // One that failed says so itself; this one's words would say it done.
+        if !failed && row_hint::ended_badly(action.tally.as_ref(), output.as_deref(), exit_code) {
+            action.done_label = Some(action_label::ended_badly(action.integration.as_deref()));
+        }
         // The pictures its script showed (Pi's `image()`).
         if action.runs_code {
             let new = action.code_mode.new_images(images);
@@ -3823,6 +3831,9 @@ impl Merge {
                 }
                 let internal = narrated.is_internal();
                 let hinted = row_hint::plan(called, narrated.integration.as_deref());
+                // Said again once it ended badly, it is still no work done.
+                let badly = run.steps.iter().any(|step| step.summary.id == id && step.ended_badly);
+                let narrated = if badly { NarratedAction { done: action_label::ended_badly(narrated.integration.as_deref()), ..narrated } } else { narrated };
                 // Said as a direct call of its tool is: its plumbing tucked
                 // away, its integration's icon, when it started.
                 let summary = CodeModeStepSummary {
@@ -3873,7 +3884,7 @@ impl Merge {
                             input: Some(clip_input(called.clone())),
                             ..CodeModeCallDetail::default()
                         });
-                        run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false, keeps_secret: *keeps, tally: hinted.tally });
+                        run.steps.push(CodeModeStep { summary, active: narrated.active, internal, started_at: now, made: false, keeps_secret: *keeps, tally: hinted.tally, ended_badly: false });
                     }
                     None => {
                         // Counted the first time it is said.
@@ -3919,9 +3930,14 @@ impl Merge {
                 step.summary.duration_ms = took;
                 let exit = inner.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
                 step.summary.row_hint = if failed { None } else { row_hint::settled(step.summary.row_hint.as_ref(), step.tally.as_ref(), output, exit) };
-                let (tool_id, keeps) = (step.summary.tool_id.clone(), step.keeps_secret);
+                step.ended_badly = !failed && row_hint::ended_badly(step.tally.as_ref(), output, exit);
+                if step.ended_badly {
+                    step.summary.label = action_label::ended_badly(step.summary.integration.as_deref());
+                }
+                let (tool_id, keeps, label) = (step.summary.tool_id.clone(), step.keeps_secret, step.summary.label.clone());
                 step.summary.images.extend(images);
                 if let Some(call) = run.calls.iter_mut().find(|call| call.id == id) {
+                    call.label = label;
                     call.ok = Some(!failed);
                     call.duration_ms = took;
                     // Without a secret it was given, before it is cut.
@@ -7666,6 +7682,65 @@ mod tests {
         }
         merge.journal(17, &json!({ "type": "toolCall", "id": "d", "call": { "kind": "editFile", "path": "a.rs", "old_string": "a\nb", "new_string": "a\nc\nd" } }), 17, &who);
         assert_eq!(hints_of(merge.take().unwrap().pieces.last().unwrap()).0, Some(json!({ "added": 2, "removed": 1 })));
+    }
+
+    /// An integration's program that ended with an error of its own, or was
+    /// stopped, is never said to have done what it was run for: not on its own
+    /// line, a script's step, that step said again, nor the script's line. One
+    /// that went well keeps its words, and so does a call that failed, which
+    /// is marked.
+    #[test]
+    fn a_run_that_ended_badly_is_not_said_done() {
+        let purge = json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "cloudflare", "args": ["zones", "purge", "--zone", "northwind"] } });
+        let said = |code: Value| json!({ "duration_ms": 9, "exit_code": code, "integration": "cloudflare", "profile": null, "stderr": "no such zone", "stdout": "", "truncated": false }).to_string();
+        let label = |piece: &EntryFrame| match &piece.entry {
+            Some(EntryBody::Action { label, state, inner_calls, .. }) => (label.clone(), *state, inner_calls.iter().map(|step| step.label.clone()).collect::<Vec<_>>()),
+            other => panic!("{other:?}"),
+        };
+        let (done, ran) = ("Purged zones on Cloudflare", "Ran a command on Cloudflare");
+        for (output, failed, want) in [(said(json!(0)), false, done), (said(json!(1)), false, ran), (said(Value::Null), false, ran), ("refused".to_owned(), true, done)] {
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "a", "call": purge }), 1, &who);
+            assert_eq!(label(merge.take().unwrap().pieces.last().unwrap()).0, "Purging zones on Cloudflare");
+            merge.journal(2, &json!({ "type": "toolResult", "id": "a", "isError": failed, "output": output }), 2, &who);
+            let batch = merge.take().unwrap();
+            let ended = batch.pieces.last().unwrap();
+            assert_eq!(label(ended).0, want, "{output}");
+            assert_eq!(ended.detail.as_ref().unwrap().output.as_deref(), Some(output.as_str()), "what it said is whole");
+
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "await tools.pill.integration_exec({})") }), 1, &who);
+            merge.journal(2, &nested("cm", json!({ "type": "toolCall", "id": "s", "call": purge })), 2, &who);
+            merge.journal(3, &nested("cm", json!({ "type": "toolResult", "id": "s", "isError": failed, "output": output })), 3, &who);
+            merge.journal(4, &nested("cm", json!({ "type": "toolCall", "id": "s", "call": purge })), 4, &who);
+            merge.journal(5, &json!({ "type": "toolResult", "id": "cm", "isError": false, "output": "done" }), 5, &who);
+            let batch = merge.take().unwrap();
+            let ended = batch.pieces.last().unwrap();
+            let (line, _, steps) = label(ended);
+            assert_eq!((line.as_str(), steps), (want, vec![want.to_owned()]), "{output}");
+            assert_eq!(ended.detail.as_ref().unwrap().code_mode_calls[0].label, want, "{output}");
+        }
+    }
+
+    /// An answer as Claude Code's adapter keeps it, whole and cut at its
+    /// start's end: the first is counted, the second says where and how it
+    /// ended and counts nothing.
+    #[test]
+    fn a_claude_code_answer_is_counted_whole_and_never_cut() {
+        let list = json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "github", "args": ["pr", "list", "--repo", "northwind/trading-core"] } });
+        let rows: String = (0..900).map(|n| format!("{n}\tSettle partial fills\tOPEN\n")).collect();
+        let said = |code: i32, rows: &str| json!({ "duration_ms": 692, "exit_code": code, "integration": "github", "profile": "personal", "stderr": "", "stdout": rows, "truncated": false }).to_string();
+        let cut = |whole: String| format!("{}\n\u{2026} [truncated]", &whole[..16 * 1024]);
+        for (output, hint) in [
+            (said(0, "7\tSettle\tOPEN\n8\tRound\tOPEN\n"), json!({ "target": "trading-core", "count": 2, "unit": "pr" })),
+            (cut(said(0, &rows)), json!({ "target": "trading-core" })),
+            (cut(said(4, &rows)), json!({ "target": "trading-core", "count": 4, "unit": "exit" })),
+        ] {
+            let (mut merge, who, _) = setup();
+            merge.journal(1, &json!({ "type": "toolCall", "id": "a", "call": list }), 1, &who);
+            merge.journal(2, &json!({ "type": "toolResult", "id": "a", "isError": false, "output": output }), 2, &who);
+            assert_eq!(hints_of(merge.take().unwrap().pieces.last().unwrap()).0, Some(hint));
+        }
     }
 
     /// How an answer is counted outlives a restart between a call and its

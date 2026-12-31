@@ -727,32 +727,201 @@ fn empty_tool_result(id: impl Into<String>, is_error: bool) -> AgentEvent {
     }
 }
 
-/// Records `f`'s Bash calls, so their results carry the command's output.
-fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<String, bool>) {
+/// How the answer of a call not yet returned is kept. One of a call with none
+/// noted stays off the event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    /// A Bash call's: the end of what it printed, and how it exited.
+    Command { background: bool },
+    /// A tool server's, or a web search's: its start, at most this many
+    /// bytes, with the credentials in it put out of sight.
+    Tool { most: usize },
+}
+
+/// The most bytes kept of a tool's answer: what the other adapters keep. Its
+/// start, where `integration_exec` says how its program ended, and marked
+/// where it was cut, so nothing is counted from a part.
+const ANSWER_CAP: usize = 16 * 1024;
+
+/// The same for a subagent's step. A trace holds 500 steps in 512 KiB: with
+/// long answers in it, it would stop short of what the subagent did.
+const STEP_ANSWER_CAP: usize = 2 * 1024;
+
+/// Notes how the answer of each of `f`'s calls is kept ([`Answer`]). `nested`:
+/// they are a subagent's.
+fn note_answers(f: &MessageFrame, nested: bool, answers: &mut std::collections::HashMap<String, Answer>) {
     for b in f.message.blocks() {
-        if b.kind == "tool_use" && b.name == "Bash" {
-            let background = b
-                .input
-                .get("run_in_background")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            commands.insert(b.id, background);
+        if b.kind != "tool_use" {
+            continue;
+        }
+        let answer = if b.name == "Bash" {
+            let background = b.input.get("run_in_background").and_then(Value::as_bool).unwrap_or(false);
+            Answer::Command { background }
+        } else if keeps_answer(&b.name, &b.input) {
+            Answer::Tool { most: if nested { STEP_ANSWER_CAP } else { ANSWER_CAP } }
+        } else {
+            // Said again as another call, it keeps nothing of the first.
+            answers.remove(&b.id);
+            continue;
+        };
+        answers.insert(b.id, answer);
+    }
+}
+
+/// Whether a call's answer is kept: a tool server's (Pill's own and any
+/// other) and a web search's, but for one that may hold a secret or that says
+/// what is in a file ([`withheld`]). Claude Code's own file tools (`Read`,
+/// `Grep`, `Edit`) stay out: a file may hold a key, and the file is there to
+/// read. So do a page fetched and a subagent's reply, which is shown as its
+/// own words.
+fn keeps_answer(name: &str, input: &Value) -> bool {
+    match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        Some((server, tool)) => !names_vault(server) && !withheld(tool, input, 0),
+        None => name == "WebSearch",
+    }
+}
+
+/// Words of a tool's name that say it gives out, or is given, a credential.
+const SECRET_WORDS: &[&str] = &[
+    "secret", "secrets", "vault", "totp", "otp", "password", "passwords", "passphrase", "credential", "credentials", "token", "tokens", "key", "keys", "apikey", "apikeys", "pair", "pairing", "oauth", "login",
+];
+/// The same, of names whose words alone do not say it: a sign-in's steps say
+/// its codes, a node's its join key, and a download's link opens with no
+/// sign-in.
+const SECRET_NAMES: &[&str] = &["sign_in", "owner_step", "node_attach", "download_link"];
+/// Tools that say what is in a file, by the names Pill and common file
+/// servers give them.
+const FILE_TOOLS: &[&str] = &["files_read_from_node", "files_grep", "attachment_file", "read_file", "read_text_file", "read_multiple_files", "get_file_contents"];
+/// Password managers and secret stores, by a word of an integration's id, a
+/// server's name or a program's.
+const VAULTS: &[&str] = &[
+    "apw", "security", "keychain", "vault", "secret", "bitwarden", "bw", "bws", "onepassword", "1password", "op", "openbao", "bao", "pass", "gopass", "protonpass", "passwords", "keeper", "dashlane", "dcli", "keepass", "keepassxc", "lastpass", "lpass", "doppler", "infisical", "secrets",
+];
+/// Words of a command line that say it prints a credential (`auth token`,
+/// `secretsmanager get-secret-value`, `get secret web`), and the flags that do.
+const COMMAND_WORDS: &[&str] = &["secret", "secrets", "secretsmanager", "token", "tokens", "password", "passwords", "credential", "credentials", "keyvault", "kubeconfig", "apikey", "apikeys", "key", "keys", "passwd", "passphrase", "otp", "totp", "login", "env", "printenv", "config", "variables"];
+const COMMAND_FLAGS: &[&str] = &["--with-decryption", "--show-token", "--show-secrets", "--show-secret", "--show-keys", "--reveal", "--unmask"];
+/// What in a script says it may read a secret.
+const SCRIPT_WORDS: &[&str] = &["secret", "vault", "totp", "password", "credential", "keychain", "apw", "bitwarden", "openbao", "files_read_from_node", "files_grep", "node_attach", "token", "cookie", "storage", "sign_in", "owner_step"];
+/// The keys a script is given under.
+const SCRIPT_KEYS: &[&str] = &["code", "script", "source", "expression", "function", "js", "javascript"];
+/// Tools that look up tools: what they answer is no answer of the work's.
+const LOOKUPS: &[&str] = &["tool_find", "search_tools"];
+/// Tools that run another one their arguments name.
+const RUNNERS: &[&str] = &["tool_run", "call_tool", "call_mcp_tool"];
+/// How many of those deep a call is read: past it, nothing of it is kept.
+const RUNS_READ: usize = 4;
+
+/// The words of a name, in lowercase (`secret.totp-code` is three, and so is
+/// `getApiKey`).
+fn words_of(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() || (small && c.is_ascii_uppercase()) {
+            words.push(String::new());
+        }
+        small = c.is_ascii_lowercase() || c.is_ascii_digit();
+        if c.is_ascii_alphanumeric() {
+            words.last_mut().expect("never empty").push(c.to_ascii_lowercase());
         }
     }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+fn names_vault(name: &str) -> bool {
+    words_of(name).iter().any(|word| VAULTS.contains(&word.as_str()))
+}
+
+/// Whether what `tool` answers is never kept: it may hold a secret, says what
+/// is in a file, or is plumbing. Read through whatever runs another tool, and closed
+/// where it cannot be read: a doubt keeps nothing.
+fn withheld(tool: &str, input: &Value, deep: usize) -> bool {
+    let words = words_of(tool);
+    let name = words.join("_");
+    if words.iter().any(|word| SECRET_WORDS.contains(&word.as_str())) || SECRET_NAMES.iter().any(|said| name.contains(said)) || FILE_TOOLS.iter().chain(LOOKUPS).any(|said| name.ends_with(said)) {
+        return true;
+    }
+    if name.ends_with("integration_exec") {
+        return runs_a_secret(input);
+    }
+    if RUNNERS.iter().any(|runner| name.ends_with(runner)) {
+        return runs_withheld(input, deep);
+    }
+    if SCRIPT_KEYS.iter().any(|key| input.get(*key).is_some_and(|given| !given.is_null())) {
+        let said = input.to_string().to_ascii_lowercase();
+        return SCRIPT_WORDS.iter().any(|word| said.contains(word));
+    }
+    ["command", "cmd"].iter().filter_map(|key| input.get(*key)?.as_str()).any(crate::redact::command_prints_secrets)
+}
+
+/// The same of the tool a runner was given to run, by every name and every
+/// arguments it may be sent under.
+fn runs_withheld(input: &Value, deep: usize) -> bool {
+    // Its arguments may come as the JSON text of their object.
+    let read;
+    let input = match input {
+        Value::String(text) => match serde_json::from_str::<Value>(text) {
+            Ok(json) => {
+                read = json;
+                &read
+            }
+            Err(_) => return true,
+        },
+        other => other,
+    };
+    let Some(given) = input.as_object().filter(|_| deep < RUNS_READ) else { return true };
+    let names: Vec<&str> = ["name", "tool", "tool_name", "toolName", "ToolName"].iter().filter_map(|key| given.get(*key)?.as_str()).filter(|name| !name.trim().is_empty()).collect();
+    let servers = ["server", "server_name", "serverName", "ServerName"].iter().filter_map(|key| given.get(*key)?.as_str());
+    // A name with more than a name in it holds the whole call.
+    let plain = |name: &&str| name.trim().chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/' | ' '));
+    if names.is_empty() || !names.iter().all(plain) || servers.into_iter().any(names_vault) {
+        return true;
+    }
+    let args: Vec<&Value> = ["args", "arguments", "input", "params", "parameters", "Arguments"].iter().filter_map(|key| given.get(*key)).filter(|args| !args.is_null()).collect();
+    names.iter().any(|name| {
+        if args.is_empty() {
+            return withheld(name, &Value::Null, deep + 1);
+        }
+        args.iter().any(|args| match args {
+            Value::String(text) => serde_json::from_str::<Value>(text).map_or(true, |args| withheld(name, &args, deep + 1)),
+            args => withheld(name, args, deep + 1),
+        })
+    })
+}
+
+/// Whether an `integration_exec` may print a secret: a vault's own program,
+/// or a command that asks another for one.
+fn runs_a_secret(input: &Value) -> bool {
+    let Some(integration) = input.get("integration").and_then(Value::as_str) else { return true };
+    if names_vault(integration) {
+        return true;
+    }
+    let args = match input.get("args") {
+        None | Some(Value::Null) => return false,
+        Some(args) => args.as_array().and_then(|args| args.iter().map(Value::as_str).collect::<Option<Vec<&str>>>()),
+    };
+    let Some(args) = args else { return true };
+    // A message or a query is somebody's own words, not a command's, but for
+    // a shell's line (`exec web -- sh -c "cat .env"`).
+    let (said, command): (Vec<&str>, Vec<&str>) = args.into_iter().partition(|arg| arg.contains(char::is_whitespace));
+    said.into_iter().any(crate::redact::command_prints_secrets) || command.iter().any(|arg| COMMAND_FLAGS.iter().any(|flag| arg.split('=').next() == Some(*flag)) || (!arg.starts_with('-') && words_of(arg).iter().any(|word| COMMAND_WORDS.contains(&word.as_str()))))
 }
 
 /// A `tool_result` block as its event. A Bash call's carries its output (the
 /// end of it, [`zeron_proto::command_output_cap`]) and exit code: Claude Code
 /// leads a failed command's text with `Exit code N`; one that succeeded says
 /// nothing, so it exited 0 — unless it went to the background, which says
-/// only that it started. Every other tool's output stays off the event.
+/// only that it started. A tool server's carries the start of its answer
+/// ([`kept_answer`]). Every other tool's stays off the event.
 fn tool_result(
     b: &ContentBlock,
-    commands: &mut std::collections::HashMap<String, bool>,
+    answers: &mut std::collections::HashMap<String, Answer>,
 ) -> AgentEvent {
     let is_error = b.is_error.unwrap_or(false);
-    let (output, exit_code) = match commands.remove(&b.tool_use_id) {
-        Some(background) => {
+    let (output, exit_code) = match answers.remove(&b.tool_use_id) {
+        Some(Answer::Command { background }) => {
             let text = result_text(&b.content);
             let (code, rest) = match text
                 .strip_prefix("Exit code ")
@@ -767,6 +936,7 @@ fn tool_result(
             let exit = code.or((!is_error && !background).then_some(0));
             (zeron_proto::command_output_cap(rest), exit)
         }
+        Some(Answer::Tool { most }) => (kept_answer(&result_text(&b.content), most), None),
         None => (None, None),
     };
     AgentEvent::ToolResult {
@@ -778,6 +948,109 @@ fn tool_result(
         image_payloads: Vec::new(),
         exit_code,
     }
+}
+
+/// What is kept of a tool's answer: its start, at most `most` bytes, marked
+/// where it was cut. Its credentials go before the cut, which could leave half
+/// of one that no longer reads as one. None where it said nothing.
+fn kept_answer(text: &str, most: usize) -> Option<String> {
+    let text = text.trim();
+    let text = text.strip_prefix("<tool_use_error>").and_then(|text| text.strip_suffix("</tool_use_error>")).unwrap_or(text);
+    let (text, cut) = match spilled(text) {
+        Some(start) => (start, true),
+        None => (text, false),
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut kept = without_credentials(text);
+    let whole = kept.len();
+    let mut end = whole.min(most);
+    while !kept.is_char_boundary(end) {
+        end -= 1;
+    }
+    kept.truncate(end);
+    if cut || end < whole {
+        kept.push_str(CUT);
+    }
+    Some(kept)
+}
+
+/// How an answer that was cut ends, as the other adapters write it: its
+/// readers count nothing in one that says so.
+const CUT: &str = "\n\u{2026} [truncated]";
+
+/// The start of an answer too long for Claude Code to pass on: it keeps the
+/// whole in a file and says a note in its place, with a preview. The file's
+/// path is this machine's own, and no answer. None for any other text.
+fn spilled(text: &str) -> Option<&str> {
+    let note = text.strip_prefix("<persisted-output>")?;
+    let note = note.trim_end().strip_suffix("</persisted-output>").unwrap_or(note);
+    let (_, preview) = note.split_once("\nPreview (").and_then(|(_, rest)| rest.split_once('\n')).unwrap_or_default();
+    let preview = preview.trim_end();
+    Some(preview.strip_suffix("\n...").unwrap_or(preview))
+}
+
+/// `text` with the credentials in it put out of sight: the value of a key that
+/// names one ([`names_credential`]), and whatever reads as one by itself
+/// ([`crate::redact_secrets`]). JSON stays JSON, however deep a text in it
+/// holds JSON of its own. One with a private key in it is not kept at all.
+fn without_credentials(text: &str) -> String {
+    if text.contains("PRIVATE KEY-----") {
+        return crate::redact::SECRET_OUTPUT_WITHHELD.to_owned();
+    }
+    let named = without_named(text);
+    // A credential ends at a quote, but takes the backslash before an escaped
+    // one with it, which would end the text it is in: looked for with each of
+    // those written as the other quote, and a mark to know it by.
+    const QUOTE: &str = "'\u{1}";
+    crate::redact_secrets(&named.replace("\\\"", QUOTE)).replace(QUOTE, "\\\"")
+}
+
+/// Whether a JSON key names a credential (`access_token`, `clientSecret`).
+fn names_credential(key: &str) -> bool {
+    const ENDS: &[&str] = &["password", "passwd", "passphrase", "secret", "token", "apikey", "secretkey", "accesskey", "privatekey", "authorization", "cookie", "otp", "credential", "credentials"];
+    let plain: String = key.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    ENDS.iter().any(|end| plain.ends_with(end))
+}
+
+/// `text` with the text each key that names a credential is given hidden, in
+/// JSON or in JSON held as a text in it (`{\"token\":\"…\"}`), whole or cut
+/// short. Read once from its start to its end.
+fn without_named(text: &str) -> String {
+    let slashes_before = |at: usize| text[..at].len() - text[..at].trim_end_matches('\\').len();
+    let (mut out, mut copied, mut at) = (String::with_capacity(text.len()), 0, 0);
+    // Where the quote before this one ended: a key stands between the two.
+    let mut opened = 0;
+    while let Some(quote) = text[at..].find('"').map(|found| at + found) {
+        let key = &text[opened..quote];
+        at = quote + 1;
+        opened = at;
+        let Some(given) = text[at..].trim_start().strip_prefix(':').map(str::trim_start) else { continue };
+        let deep = given.len() - given.trim_start_matches('\\').len();
+        let Some(value) = given[deep..].strip_prefix('"').filter(|_| names_credential(key)) else { continue };
+        let from = text.len() - value.len();
+        // It ends at a quote written as the one that opened it: a quote in it
+        // has more backslashes before it.
+        let mut end = from;
+        let closed = loop {
+            let Some(found) = text[end..].find('"').map(|found| end + found) else { break text.len() };
+            let slashes = slashes_before(found).min(found - from);
+            if slashes < deep || slashes % (2 * (deep + 1)) == deep {
+                break found - slashes.min(deep);
+            }
+            end = found + 1;
+        };
+        if closed > from {
+            out.push_str(&text[copied..from]);
+            out.push_str("[REDACTED]");
+            copied = closed;
+        }
+        at = closed;
+        opened = closed;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// A `tool_result`'s text: its string, or its text blocks joined.
@@ -1049,9 +1322,9 @@ pub(crate) struct Normalizer {
     /// can be labeled with the file the tool named. Removed when the result
     /// arrives.
     tool_paths: std::collections::HashMap<String, String>,
-    /// Bash calls not yet answered, tool_use id → whether it runs in the
-    /// background: their results carry the command's output and exit code.
-    command_calls: std::collections::HashMap<String, bool>,
+    /// Calls not yet answered whose results are kept, tool_use id → how
+    /// ([`Answer`]).
+    answers: std::collections::HashMap<String, Answer>,
     /// The typed fork of the turn under way (a turn runs one at most). Its
     /// replay feeds its chip only until the turn ends: a `forked-command-*`
     /// id after that stays the CLI's own, which no chip carries.
@@ -1145,7 +1418,7 @@ impl Normalizer {
             skill_calls: std::collections::HashMap::new(),
             agent_spawn_tools: std::collections::HashSet::new(),
             tool_paths: std::collections::HashMap::new(),
-            command_calls: std::collections::HashMap::new(),
+            answers: std::collections::HashMap::new(),
             typed_fork: None,
             fork_transcripts: true,
             assistant_message_id: new_message_id(),
@@ -1363,7 +1636,7 @@ impl Normalizer {
     }
 
     /// Tool results on a user frame. A Bash call's carries its output tail
-    /// and exit code ([`tool_result`]). Image bytes ride the result's content
+    /// and exit code, a tool server's the start of its answer ([`tool_result`]). Image bytes ride the result's content
     /// blocks (or `toolUseResult` when those blocks have none) and stay off
     /// the journal: only `image_payloads` carries them, and the engine strips
     /// that before publish.
@@ -1385,7 +1658,7 @@ impl Normalizer {
                 .remove(&block.tool_use_id)
                 .unwrap_or_else(|| "image.png".into());
             let images = images_in_content(Some(&block.content), &name);
-            let event = tool_result(&block, &mut self.command_calls);
+            let event = tool_result(&block, &mut self.answers);
             pending.push((event, name, images));
         }
         if pending.len() == 1 && pending[0].2.is_empty() {
@@ -1646,7 +1919,7 @@ impl Normalizer {
         };
         let events = if assistant {
             self.note_fork_model(&chip, &f);
-            note_commands(&f, &mut self.command_calls);
+            note_answers(&f, true, &mut self.answers);
             subagent_message(&mut self.tool_paths, &chip, &f)
         } else {
             // Disk replay shows tool results only, the same as before. Image
@@ -2141,7 +2414,8 @@ impl Normalizer {
             }
 
             Frame::Assistant(f) => {
-                note_commands(&f, &mut self.command_calls);
+                let nested = subagent_parent(f.parent_tool_use_id.as_deref()).is_some();
+                note_answers(&f, nested, &mut self.answers);
                 if let Some(parent) = subagent_parent(f.parent_tool_use_id.as_deref()) {
                     let parent = &self.route(parent).to_owned();
                     if self.fork_repeat(parent, f.uuid.as_deref()) {
@@ -2945,6 +3219,202 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// What the event of a call's result carries, made by the run itself or
+    /// by a subagent of it.
+    fn answer_of(name: &str, input: Value, content: Value, is_error: bool, nested: bool) -> Option<String> {
+        let parent = nested.then_some("toolu_agent");
+        let mut n = Normalizer::new();
+        let mut events = Vec::new();
+        for raw in [
+            json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [
+                {"type": "tool_use", "id": "toolu_1", "name": name, "input": input}
+            ]}}),
+            json!({"type": "user", "parent_tool_use_id": parent, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": content, "is_error": is_error}
+            ]}}),
+        ] {
+            events.extend(n.normalize(crate::claude::wire::parse_frame(&raw.to_string()).unwrap(), false));
+        }
+        assert!(n.answers.is_empty(), "let go once it returned");
+        let said = events.into_iter().find_map(|event| {
+            let event = match event {
+                AgentEvent::Subagent { event, .. } => *event,
+                event => event,
+            };
+            match event {
+                AgentEvent::ToolResult { output, is_error: failed, exit_code, .. } => {
+                    assert_eq!((failed, exit_code), (is_error, None));
+                    Some(output)
+                }
+                _ => None,
+            }
+        });
+        said.expect("a result")
+    }
+
+    fn exec(integration: &str, args: &[&str]) -> Value {
+        json!({ "integration": integration, "args": args })
+    }
+
+    /// The hub's answer of an `integration_exec`, as it writes one.
+    fn ran(code: i32, stdout: &str) -> String {
+        json!({ "duration_ms": 692, "exit_code": code, "integration": "github", "profile": "personal", "stderr": "", "stdout": stdout, "truncated": false }).to_string()
+    }
+
+    const EXEC: &str = "mcp__pill__integration_exec";
+
+    /// A tool server's answer is kept as it was said, well or failed, as is a
+    /// web search's; the doc, which syncs, still keeps none of it.
+    #[test]
+    fn a_tool_servers_answer_is_kept_as_it_was_said() {
+        let list = || exec("github", &["pr", "list", "--repo", "northwind/core"]);
+        let said = ran(0, "7\tSettle\tOPEN\n8\tRound\tOPEN\n");
+        for nested in [false, true] {
+            assert_eq!(answer_of(EXEC, list(), json!([{"type": "text", "text": said}]), false, nested).as_deref(), Some(said.as_str()));
+        }
+        for (name, input) in [
+            ("mcp__pill__board_post", json!({ "channel": "waves", "body": "the secret_store tool" })),
+            ("mcp__pill__wiki_search", json!({ "query": "vault" })),
+            ("mcp__pill__record_rows", json!({ "collection": "projects" })),
+            ("mcp__pill__job_start", json!({ "command": "cargo test" })),
+            ("mcp__pill__tool_run", json!({ "name": "items_list", "args": { "state": "open" } })),
+            ("mcp__pill__tool_run", json!({ "tool": "integration_exec", "args": { "integration": "github", "args": ["pr", "list"] } })),
+            ("mcp__exa__web_search_exa", json!({ "query": "password managers" })),
+            ("mcp__linear__list_issues", json!({})),
+            ("mcp__acme__listMonkeys", json!({})),
+            (EXEC, exec("github", &["issue", "create", "--title", "Rotate the secret token", "--body", "print env for the key"])),
+            ("WebSearch", json!({ "query": "half to even" })),
+        ] {
+            assert_eq!(answer_of(name, input.clone(), json!("three found"), false, false).as_deref(), Some("three found"), "{name} {input}");
+        }
+        assert_eq!(answer_of(EXEC, list(), json!("<tool_use_error>No such integration</tool_use_error>"), true, false).as_deref(), Some("No such integration"));
+        assert_eq!(answer_of(EXEC, list(), json!(" \n"), false, false), None);
+        let part = folded_tool(EXEC, list(), json!(said), false);
+        assert!(matches!(&part, zeron_doc::MessagePart::Tool { output: None, .. }), "{part:?}");
+    }
+
+    /// Nothing of a call that may give out a secret, however it is made, nor
+    /// of what is in a file.
+    #[test]
+    fn an_answer_that_may_hold_a_secret_is_never_kept() {
+        const VALUE: &str = "hunter2-Zq81kf";
+        let run = |name: &str, args: Value| json!({ "name": name, "args": args });
+        for (name, input) in [
+            ("mcp__pill__secret_store", json!({ "name": "acme", "value": VALUE })),
+            ("mcp__pill__secret_totp_code", json!({ "name": "acme" })),
+            ("mcp__pill__secrets_list", json!({})),
+            ("mcp__pill__vault_read", json!({})),
+            ("mcp__pill__node_join_token", json!({})),
+            ("mcp__pill__integration_owner_step_poll", json!({})),
+            ("mcp__bitwarden__list_items", json!({})),
+            ("mcp__1password__read", json!({})),
+            ("mcp__acme__get_api_key", json!({})),
+            ("mcp__pill__tool_run", run("secret_totp_code", json!({ "name": "acme" }))),
+            ("mcp__pill__tool_run", run("secret.totp_code", json!({}))),
+            ("mcp__pill__tool_run", run("mcp__pill__secret_totp_code", Value::Null)),
+            ("mcp__pill__tool_run", run("tool_run", run("tool_run", run("secret_totp_code", json!({}))))),
+            ("mcp__pill__tool_run", run("tool_run", json!(run("secret_totp_code", json!({})).to_string()))),
+            ("mcp__pill__tool_run", json!({ "name": "secret_totp_code\", \"args\": {\"name\": \"acme\"}" })),
+            ("mcp__pill__tool_run", json!({ "name": " ", "tool": "secret_totp_code" })),
+            ("mcp__pill__tool_run", json!("{\"name\": \"secret_totp")),
+            ("mcp__pill__tool_run", json!({})),
+            ("mcp__pill__tool_run", run("integration_exec", exec("me.example.apw", &["get", "acme.example"]))),
+            ("mcp__pill__tool_run", run("integration_exec", json!("{\"integration\": \"apw"))),
+            ("mcp__hub__call_mcp_tool", json!({ "ServerName": "bitwarden", "ToolName": "get", "Arguments": {} })),
+            (EXEC, exec("bitwarden", &["get", "item", "acme"])),
+            (EXEC, exec("openbao", &["kv", "get", "x"])),
+            (EXEC, exec("security", &["find-generic-password", "-w"])),
+            (EXEC, exec("github", &["auth", "token"])),
+            (EXEC, exec("github", &["auth", "status", "--show-token"])),
+            (EXEC, exec("aws", &["secretsmanager", "get-secret-value", "--secret-id", "x"])),
+            (EXEC, exec("aws", &["ssm", "get-parameter", "--name", "x", "--with-decryption"])),
+            (EXEC, exec("kubectl", &["-n", "web", "get", "secret/acme", "-o", "yaml"])),
+            (EXEC, exec("vercel", &["env", "pull"])),
+            (EXEC, exec("aws", &["iam", "create-access-key", "--output", "text"])),
+            (EXEC, exec("kubectl", &["exec", "web", "--", "sh", "-c", "cat .env"])),
+            (EXEC, exec("docker", &["exec", "web", "printenv"])),
+            ("mcp__acme__getApiKey", json!({})),
+            ("mcp__secret-manager__access", json!({})),
+            (EXEC, json!({ "args": ["pr", "list"] })),
+            (EXEC, json!({ "integration": "github", "args": "auth token" })),
+            ("mcp__pill__job_start", json!({ "command": "security find-generic-password -s acme -w" })),
+            ("mcp__pill__codemode", json!({ "code": "return await tools.pill.secret_totp_code({ name: 'acme' })" })),
+            ("mcp__dia__dia_evaluate", json!({ "expression": "localStorage['hub']" })),
+            ("mcp__pill__files_read_from_node", json!({ "path": "/w/.env" })),
+            ("mcp__pill__tool_run", run("files_grep", json!({ "query": "KEY" }))),
+            ("mcp__github__get_file_contents", json!({ "path": ".env" })),
+            ("Read", json!({ "file_path": "/w/.env" })),
+            ("Grep", json!({ "pattern": "KEY", "path": "/w/.env" })),
+            ("WebFetch", json!({ "url": "https://one.example" })),
+            ("Edit", json!({ "file_path": "/w/.env" })),
+        ] {
+            for failed in [false, true] {
+                assert_eq!(answer_of(name, input.clone(), json!(format!("it is {VALUE}")), failed, false), None, "{name} {input}");
+            }
+        }
+        // Deeper than it is read.
+        let deep = (0..8).fold(run("items_list", json!({})), |inner, _| run("tool_run", inner));
+        assert_eq!(answer_of("mcp__pill__tool_run", deep, json!("x"), false, false), None);
+    }
+
+    /// A long answer keeps its start, cut on a character and marked; a
+    /// subagent's step far less of it. How a program ended is at its start.
+    #[test]
+    fn a_long_answer_keeps_its_start_and_says_it_was_cut() {
+        let long = ran(3, &"7\tR\u{e9}gler \u{1f600}\tOPEN\n".repeat(4_000));
+        for (nested, most) in [(false, ANSWER_CAP), (true, STEP_ANSWER_CAP)] {
+            let kept = answer_of(EXEC, exec("github", &["pr", "list"]), json!(long), false, nested).unwrap();
+            let start = kept.strip_suffix(CUT).expect("it says it was cut");
+            assert!(start.len() <= most && start.len() > most - 4 && long.starts_with(start), "{}", start.len());
+            assert!(kept.contains("\"exit_code\":3,"));
+        }
+        for by in 0..8 {
+            let text = format!("{}{}", "x".repeat(by), "\u{1f600}".repeat(ANSWER_CAP / 4));
+            let kept = kept_answer(&text, ANSWER_CAP).unwrap();
+            assert_eq!(kept.ends_with(CUT), text.len() > ANSWER_CAP, "{by}");
+        }
+        // One Claude Code put in a file: its preview, never the file's path.
+        let note = |rest: &str| format!("<persisted-output>\nOutput too large (39.2KB). Full output saved to: /home/me/.claude/x.txt\n{rest}</persisted-output>");
+        let kept = kept_answer(&note(&format!("\nPreview (first 2KB):\n{}\n...\n", &long[..200])), ANSWER_CAP).unwrap();
+        assert_eq!(kept, format!("{}{CUT}", long[..200].trim_end()));
+        assert_eq!(kept_answer(&note(""), ANSWER_CAP), None, "no preview: nothing, and no path");
+    }
+
+    /// Credentials in an answer are put out of sight before it is cut, and
+    /// JSON is read as the JSON it was, a text in it that holds more too.
+    #[test]
+    fn credentials_in_an_answer_are_out_of_sight() {
+        let key = "sk-ant-api03-abcdefghijklmnop";
+        let inner = json!([{ "name": "web", "password": "it's \"q\" \\", "nested": json!({ "access_token": "a\"b", "id": 7 }).to_string(), "note": format!("Bearer {key}"), "other": key }]).to_string();
+        let kept = kept_answer(&ran(0, &inner), ANSWER_CAP).unwrap();
+        let outer: Value = serde_json::from_str(&kept).expect("still JSON");
+        assert_eq!((outer["exit_code"].as_i64(), outer["integration"].as_str()), (Some(0), Some("github")));
+        let list: Value = serde_json::from_str(outer["stdout"].as_str().unwrap()).expect("and the text in it");
+        assert_eq!((list[0]["name"].as_str(), list[0]["password"].as_str(), list[0]["other"].as_str()), (Some("web"), Some("[REDACTED]"), Some("[REDACTED]")));
+        assert_eq!(serde_json::from_str::<Value>(list[0]["nested"].as_str().unwrap()).unwrap(), json!({ "access_token": "[REDACTED]", "id": 7 }));
+        assert!(!kept.contains("sk-ant") && !kept.contains("it's"), "{kept}");
+        // Cut inside a value, and split by the cut.
+        assert_eq!(without_named(r#"{"a":"b","clientSecret":"hunt"#), r#"{"a":"b","clientSecret":"[REDACTED]"#);
+        let split = kept_answer(&format!("{}{key}", "x ".repeat(ANSWER_CAP / 2 - 5)), ANSWER_CAP).unwrap();
+        assert!(!split.contains("sk-"), "{}", &split[ANSWER_CAP - 20..]);
+        assert_eq!(kept_answer("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn", ANSWER_CAP).as_deref(), Some(crate::redact::SECRET_OUTPUT_WITHHELD));
+        // What holds none is as it was.
+        for plain in [r#"{"name":"a","n":[1,"\"x\"",null],"token":"","path":"C:\\new"}"#, "a \"quoted\": \"word\"", "\"", "\\\"\\", ""] {
+            assert_eq!(without_credentials(plain), plain);
+        }
+    }
+
+    /// Reading an answer takes time in step with its length, whatever is in it.
+    #[test]
+    fn a_hostile_answer_is_read_in_step_with_its_length() {
+        for unit in ["\"", "\\", "\\\"", "\"token\":\"", "\":\\\\\\\"", "\" ", "sk-", "\"password\": \\\""] {
+            let text = unit.repeat(1_000_000 / unit.len());
+            let from = std::time::Instant::now();
+            assert!(kept_answer(&text, ANSWER_CAP).is_some());
+            assert!(from.elapsed() < std::time::Duration::from_secs(5), "{unit:?}: {:?}", from.elapsed());
+        }
     }
 
     /// A file read's result never reaches the event, let alone the doc.

@@ -2035,6 +2035,14 @@ fn integration_exec(args: &Value, outer: Option<&Value>) -> Said {
     own.map_or_else(|| cli(id, name, &argv), |(active, done)| said(active, done, ActionCategory::Integration))
 }
 
+/// What a run of `integration`'s program is said as once it ended with an
+/// error of its own: that it ran, never that what it was run for was done
+/// (`Purged the cache` beside `Exit 1`). Its call went well, so nothing else
+/// on its line says it did not.
+pub fn ended_badly(integration: Option<&str>) -> String {
+    integration.and_then(integration_display_name).map_or_else(|| "Used an integration".to_owned(), |name| tidy(&format!("Ran a command on {name}")))
+}
+
 /// The verbs that say only that something is used.
 const USES: &[&str] = &["use", "using", "used", "run", "running", "ran", "call", "calling", "called", "execute", "executing", "executed", "invoke", "invoking", "invoked"];
 
