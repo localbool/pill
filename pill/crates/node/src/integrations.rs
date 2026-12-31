@@ -21102,6 +21102,8 @@ mod arrival_tests {
     #[test]
     fn a_runs_output_is_never_missed_between_the_run_and_its_reads() {
         use std::sync::atomic::AtomicBool;
+        // The count is the process's: its neighbours look for it at 0.
+        let _one = one_drain().blocking_lock();
         let data = std::env::temp_dir().join(format!("pill-integration-unread-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&data).unwrap();
         for round in 0..100 {
