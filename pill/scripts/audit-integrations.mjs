@@ -71,6 +71,7 @@
 
 import { readFileSync, readdirSync, existsSync, statSync, writeFileSync, appendFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -3387,10 +3388,16 @@ function retryAnonymously(ask) {
 const request = retryAnonymously(send);
 
 // Why an HTTP answer is an error, with what the server said: a 403 alone
-// does not tell a rate limit from a refusal. The reports are public, so
-// nothing in it is markup, a mention or the runner's address.
+// does not tell a rate limit from a refusal. The reports are public, so the
+// runner's address and the ids GitHub gives a request, an installation or a
+// user are left out, as are the characters that make markup or a mention; the
+// report's cells show what is left as code (codeCell).
 function httpProblem(res) {
-  const said = String(res.json?.message ?? '').replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, 'this address').replace(/[`|\\<>@[\]\s]+/g, ' ').trim().slice(0, 200);
+  const said = String(res.json?.message ?? '')
+    .replace(/(?<![\w:])[\da-f:]*:[\da-f:.]*[\da-f:](?!\w)/gi, (x) => (isIPv6(x) || isIPv6(x.replace(/:$/, '')) ? 'this address' : x))
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, 'this address')
+    .replace(/\b(request|installation|user|app) ID:?\s+(?=[\w:-]*\d)[\w:-]+/gi, '$1 ID')
+    .replace(/[`|\\<>@[\]\s]+/g, ' ').trim().slice(0, 200);
   return `HTTP ${res.status}${res.anonymous ? " without the token, which the owner's IP allow list refuses" : ''}${said ? ` (${said})` : ''}`;
 }
 
@@ -4270,8 +4277,14 @@ function provenanceMissing(e) {
 
 // Upstream's own words in a table cell of a public issue: code, so nothing
 // in them is a link, a mention or a new column.
-function codeCell(text) {
-  return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, 160)}\``;
+function codeCell(text, most = 160) {
+  return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, most)}\``;
+}
+
+// Why a lookup failed, in the same cells: an address and what the server
+// said (httpProblem) both fit.
+function errorCell(text) {
+  return codeCell(text, 400);
 }
 
 // A failed lookup in a few words: an address says nothing the row does not,
@@ -4286,7 +4299,7 @@ function provenanceCell(e, offline) {
   if (p.status === 'not_applicable') return `n/a (${p.summary})`;
   const who = p.publishers ? p.publishers.map((x) => [x.kind, x.repository, x.workflow, x.environment].filter(Boolean).join(' ')) : p.workflows ?? [];
   const lines = [`${p.status === 'unknown' ? '**unknown**' : p.status.replaceAll('_', ' ')}: ${p.summary}`];
-  const list = (values) => `${values.slice(0, 3).map(codeCell).join(', ')}${values.length > 3 ? ` and ${values.length - 3} more` : ''}`;
+  const list = (values) => `${values.slice(0, 3).map((x) => codeCell(x)).join(', ')}${values.length > 3 ? ` and ${values.length - 3} more` : ''}`;
   if (p.predicate_types?.length) lines.push(list(p.predicate_types));
   if (who.length) lines.push(`by ${list(who)}`);
   if (p.sidecars?.length) lines.push(`on the release: ${list(p.sidecars)}`);
@@ -4302,8 +4315,15 @@ function summarize(entries) {
     invalid: entries.filter((e) => e.errors.length).length,
     vulnerable: entries.filter((e) => e.advisory?.hits.length).length,
     lookupFailed: entries.filter((e) => e.advisory?.errors.length).length,
+    osvOnly: entries.filter((e) => e.advisory?.notRead).length,
     updates: entries.filter((e) => e.update).length,
   };
+}
+
+// What a run with no failed lookup may say of them: GitHub's advisories for a
+// repository that is not public (PRIVATE_UPSTREAMS) were not read.
+function answeredLine(s) {
+  return `every advisory lookup answered${s.osvOnly ? `, except GitHub's for ${s.osvOnly} whose repository is not public (OSV alone answered)` : ''}`;
 }
 
 function exitCode(s, { offline, failOnAdvisory, requireProvenance = false }, entries = []) {
@@ -4332,7 +4352,7 @@ function advisoryCell(e, offline) {
   }
   const hits = a.hits.map((h) => `[${h.id}](${h.url})${h.cves.length ? ` (${h.cves.join(', ')})` : ''}${h.note ? ` (${h.note})` : ''}`);
   const cleared = (a.notAffected ?? []).map((h) => `not affected: [${h.id}](${h.url}) (${h.note})`);
-  if (a.errors.length) return `**unknown**: ${a.errors.join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
+  if (a.errors.length) return `**unknown**: ${a.errors.map(errorCell).join('; ')}${hits.length ? `<br>${hits.join('<br>')}` : ''}`;
   const notRead = a.notRead ? [`GitHub's not read: ${a.notRead}`] : [];
   return [...(hits.length ? hits : [`none (${a.sources.join(' + ')})`]), ...cleared, ...notRead].join('<br>');
 }
@@ -4342,7 +4362,7 @@ function markdown(entries, offline, { provenanceColumn = true } = {}) {
   const lines = ['# Integrations audit', ''];
   lines.push(`${entries.length} integrations checked offline against the schema and packaging rules: ${s.invalid ? `**${s.invalid} invalid**` : 'all valid'}.`);
   if (!offline) {
-    lines.push(`${s.updates} with a newer upstream release; ${s.vulnerable} with an advisory against the audited version; ${s.lookupFailed ? `**${s.lookupFailed} whose advisory lookup failed (result unknown)**` : 'every advisory lookup answered'}.`);
+    lines.push(`${s.updates} with a newer upstream release; ${s.vulnerable} with an advisory against the audited version; ${s.lookupFailed ? `**${s.lookupFailed} whose advisory lookup failed (result unknown)**` : answeredLine(s)}.`);
     if (opts.overrides.size) lines.push('', `Test run: advisories checked against overridden versions (${[...opts.overrides].map(([f, v]) => `${f}=${v}`).join(', ')}).`);
     lines.push('', 'Nothing here changes a manifest: re-pin a version and its SHA-256 sums in a reviewed pull request.');
   }
@@ -4353,7 +4373,7 @@ function markdown(entries, offline, { provenanceColumn = true } = {}) {
   for (const e of entries) {
     const override = opts.overrides.get(e.folder);
     const pinned = (e.manifest.install?.version ?? (e.manifest.runtime?.mode === 'remote_mcp' ? 'hosted' : 'node’s own')) + (override ? ` (audited as ${override})` : '');
-    const upstream = offline ? '–' : e.upstreamError ? `unknown (${e.upstreamError})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
+    const upstream = offline ? '–' : e.upstreamError ? `unknown (${errorCell(e.upstreamError)})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
     const manifest = e.errors.length ? `${e.errors.length} problem(s)` : e.warnings.length ? `ok, ${e.warnings.length} warning(s)` : 'ok';
     lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} |${column(provenanceCell(e, offline))} ${manifest} |`);
   }
@@ -4403,7 +4423,7 @@ async function reportIssue(entries, s, http = request) {
   const existing = (open ?? []).find((i) => i.title === title);
   const action = issueAction(s, existing);
   if (action === 'close') {
-    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, { method: 'POST', headers: h, body: JSON.stringify({ body: 'Every advisory lookup answered, every pinned integration is current and none has a known advisory. Closing.' }) });
+    await call(`https://api.github.com/repos/${repo}/issues/${existing.number}/comments`, { method: 'POST', headers: h, body: JSON.stringify({ body: `${answeredLine(s).replace('every', 'Every')}. Every pinned integration is current and none has a known advisory. Closing.` }) });
     await call(`https://api.github.com/repos/${repo}/issues/${existing.number}`, { method: 'PATCH', headers: h, body: JSON.stringify({ state: 'closed' }) });
   } else if (action === 'update') {
     await call(`https://api.github.com/repos/${repo}/issues/${existing.number}`, { method: 'PATCH', headers: h, body: JSON.stringify({ body }) });
@@ -5384,6 +5404,22 @@ async function selfTest() {
   ok(es[0].advisory.errors.some((x) => x.includes('(rate limited)')), 'a GitHub error says what GitHub said');
   ok(httpProblem({ status: 403, json: { message: 'API rate limit exceeded for 192.0.2.7. | <b>@o `x`' } }) === 'HTTP 403 (API rate limit exceeded for this address. b o x)', 'an error carries no markup, mention or address into the public issue');
   ok(httpProblem({ status: 500, json: null }) === 'HTTP 500', 'an error with no message is its status');
+  for (const [said, want] of [
+    ['API rate limit exceeded for 2001:db8::7.', 'API rate limit exceeded for this address.'],
+    ['2001:db8:0:1:2:3:4:7: refused, ::ffff:192.0.2.7 too', 'this address refused, this address too'],
+    ['API rate limit exceeded for installation ID 81234567. If you reach out to GitHub Support for help, please include the request ID 0400:1A2B:3C4D5E:6F7A8B:6B363BAC and timestamp 2026-12-31 11:25:33 UTC.', 'API rate limit exceeded for installation ID. If you reach out to GitHub Support for help, please include the request ID and timestamp 2026-12-31 11:25:33 UTC.'],
+    ['The user ID is missing for std::io', 'The user ID is missing for std::io'],
+  ]) ok(httpProblem({ status: 403, json: { message: said } }) === `HTTP 403 (${want})`, `an error leaves out addresses and ids, and nothing else (${httpProblem({ status: 403, json: { message: said } })})`);
+  {
+    // Whatever is left is code in both cells of the public issue.
+    const said = 'see https://x.test #7 o/r#12 **b** &#64;name';
+    const cells = [entry('c', { name: 'C' })];
+    cells[0].upstreamError = `https://api.github.com/x: ${httpProblem({ status: 403, json: { message: said } })}`;
+    await advisories(cells, async (url) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : { ok: false, status: 403, json: { message: said } }));
+    const line = markdown(cells, false).split('\n').find((l) => l.startsWith('| C |'));
+    const bare = line.replace(/`[^`]*`/g, '');
+    ok(line.split(said).length === 3 && !/https?:|#|&|\*\*b/.test(bare) && bare.split('|').length === 8, `an error is code in the upstream and advisory cells (${line})`);
+  }
   // An IP allow list refuses the token, not the request: only that refusal
   // is asked again without it, and then so is the rest of that owner.
   {
@@ -5420,12 +5456,31 @@ async function selfTest() {
     await ask(`${gh}/Listed/a/issues`, { headers: { accept: 'x' } });
     await ask('https://example.com/repos/Listed/a', { headers });
     ok(asked.length === 3, 'a write, a request without a token and another host are asked once');
+    // An owner already read without the token is still written with it.
+    asked = [];
+    ask = github(asked, listed);
+    await ask(`${gh}/Listed/a/releases`, { headers });
+    for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) res = await ask(`${gh}/Listed/a/issues`, { method, headers });
+    ok(res === refusal && asked.slice(2).join() === Array(4).fill('token repos/Listed/a/issues').join(), `a write to an owner read without the token keeps it, and is asked once (${asked.join()})`);
     // Refused both ways is unknown, and says why.
     const osv = (http) => async (url, init) => (url.includes('osv.dev') ? { ok: true, status: 200, json: { results: [{}] } } : http(url, { ...init, headers }));
     const spent = { ok: false, status: 403, remaining: 0, json: { message: 'API rate limit exceeded for 192.0.2.7.' } };
     const locked = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
     await advisories([locked], osv(github([], (url, token) => (token ? refusal : spent))));
     ok(exitCode(summarize([locked]), { offline: false, failOnAdvisory: true }) === 4 && /HTTP 403 without the token.*rate limit exceeded/.test(locked.advisory.errors.join()), `refused with and without the token fails closed (${locked.advisory.errors.join()})`);
+    // So is a read without the token that never connects, on the first try
+    // and once the owner is known to refuse it.
+    asked = [];
+    const cut = github(asked, (url, token) => {
+      if (token) return refusal;
+      throw new Error('connect ECONNREFUSED');
+    });
+    for (const which of ['first', 'next']) {
+      const unread = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
+      await advisories([unread], osv(cut));
+      ok(exitCode(summarize([unread]), { offline: false, failOnAdvisory: true }) === 4 && unread.advisory.errors.join() === 'GitHub advisories for Listed/a: connect ECONNREFUSED', `the ${which} read without the token that does not connect fails closed (${unread.advisory.errors.join()})`);
+    }
+    ok(asked.map((x) => x.split(' ')[0]).join() === 'token,anonymous,anonymous', `the token is not tried again after such a read (${asked.join()})`);
     // An advisory only the anonymous answer holds still counts.
     const found = entry('a', { upstream_repo: 'https://github.com/Listed/a' });
     await advisories([found], osv(github([], (url, token) => (token ? refusal : fine([{ ghsa_id: 'GHSA-1', state: 'published', vulnerabilities: [{ package: { name: 'a' }, vulnerable_version_range: '< 2.0.0' }] }])))));
@@ -5445,6 +5500,28 @@ async function selfTest() {
     };
     let r = await look(answers(404));
     ok(r.code === 0 && r.a.sources.join() === 'OSV' && r.cell === "none (OSV)<br>GitHub's not read: o/a is not public", `a private upstream is answered by OSV alone, and says so (${r.cell})`);
+    {
+      // So do the summary and the comment that closes the tracking issue.
+      const [shut, open] = [entry('a'), entry('b')];
+      await look(answers(404), shut);
+      await look(answers(200, { json: [] }), open);
+      const except = "very advisory lookup answered, except GitHub's for 1 whose repository is not public (OSV alone answered).";
+      ok(markdown([shut, open], false).includes(`e${except}`) && markdown([open], false).includes('every advisory lookup answered.'), 'the summary says whose GitHub advisories were not read, and only then');
+      const kept = Object.fromEntries(['GITHUB_REPOSITORY', 'GITHUB_TOKEN'].map((k) => [k, process.env[k]]));
+      Object.assign(process.env, { GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 't' });
+      try {
+        for (const [rows, want] of [[[shut, open], `E${except}`], [[open], 'Every advisory lookup answered.']]) {
+          let said = null;
+          const action = await reportIssue(rows, summarize(rows), async (url, init) => {
+            if (init.method === 'POST') said = JSON.parse(init.body).body;
+            return { ok: true, status: 200, json: init.method ? {} : [{ number: 2, title: 'Integrations: upstream releases and advisories' }] };
+          });
+          ok(action === 'close' && said === `${want} Every pinned integration is current and none has a known advisory. Closing.`, `the closing comment says it too (${said})`);
+        }
+      } finally {
+        for (const [k, v] of Object.entries(kept)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
     r = await look(answers(404, { vulns: [{ id: 'OSV-1' }] }));
     ok(r.code === 2 && r.cell.includes('OSV-1') && r.cell.includes('not public'), 'an OSV advisory on a private upstream still counts');
     ok((await look(answers(404), entry('a'), {})).code === 4 && (await look(answers(404), entry('b'))).code === 4, 'any other 404 is a failed lookup');
@@ -7342,7 +7419,7 @@ for (const e of entries) {
 if (!opts.offline) console.log(`\n${provenanceLine(entries)}`);
 const s = summarize(entries);
 console.log(`\n${triggerCoverageLine(triggerCoverage(entries))}`);
-console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups`}`);
+console.log(`${entries.length} integrations, ${s.invalid} invalid${opts.offline ? ' (offline)' : `, ${s.updates} with updates, ${s.vulnerable} with advisories, ${s.lookupFailed} with failed advisory lookups, ${s.osvOnly} answered by OSV alone`}`);
 
 if (opts.json) writeFileSync(opts.json, jsonReport(entries));
 if (opts.markdown) writeFileSync(opts.markdown, report);
