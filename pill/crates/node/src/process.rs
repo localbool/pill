@@ -13,10 +13,17 @@
 //! shell has gone), or a process a job left (`setsid`, `nohup`), outlives the
 //! node's restart, clean or a crash. Of what a thread or a job started, the
 //! node stops only a harness agent the engine recorded, the shell of a job
-//! that had not ended ([`crate::jobs::recorded_orphans`]), what descends from
-//! anything stopped, and what shares a recorded agent's or job's process
-//! group ([`find_orphans`]). Ending the thread is what ends the rest of the
-//! thread's (`stop::sweep`, by [`of_thread`]).
+//! that had not ended ([`crate::jobs::recorded_orphans`]) and what of that
+//! job is still in its session, what descends from anything stopped, and
+//! what shares a recorded agent's or job's process group ([`find_orphans`]).
+//! Ending the thread is what ends the rest of the thread's (`stop::sweep`, by
+//! [`of_thread`]).
+//!
+//! That is what the node itself spares. Where it runs as a systemd service
+//! (Linux, `KillMode=mixed`), systemd ends all that is left in the unit's
+//! cgroup as the unit stops, restarts or crashes, a job's detached process
+//! with it: there one lives through an update's `exec` in place only.
+//! launchd (macOS) ends no more than the node's own process group.
 
 use std::path::Path;
 use std::time::Duration;
@@ -149,13 +156,91 @@ struct Marked {
     name: String,
     /// It carries a thread's mark ([`THREAD`]): a thread started it.
     of_thread: bool,
-    /// It carries a job's mark ([`JOB`]): a job started it.
-    of_job: bool,
+    /// The job whose mark it carries ([`JOB`]): that job started it.
+    job_id: Option<String>,
     helper: bool,
     /// Its parent, its parent's parent, and on up (marked or not).
     ancestors: Vec<u32>,
     /// Its process group (Unix); none on Windows, or once it is gone.
     pgid: Option<u32>,
+    /// Its session ([`sid_of`]).
+    sid: Option<i32>,
+}
+
+/// The session a process is in (Unix); none on Windows, once it is gone, or
+/// for one begun outside this process's pid namespace (0, which names none).
+pub(crate) fn sid_of(pid: u32) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+        // SAFETY: a read-only syscall; a pid gone since gives -1.
+        Some(unsafe { libc::getsid(pid) }).filter(|sid| *sid > 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Every process there is, with its environment and executable.
+fn all_processes() -> sysinfo::System {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        ProcessRefreshKind::new().with_environ(UpdateKind::Always).with_exe(UpdateKind::Always),
+    );
+    system
+}
+
+/// This process and all it descends from: never stopped, as a node started
+/// from inside a marked process must not stop what started it.
+fn spared(system: &sysinfo::System) -> Vec<u32> {
+    let me = std::process::id();
+    let mut spared = vec![me];
+    let mut at = sysinfo::Pid::from_u32(me);
+    while let Some(parent) = system.process(at).and_then(|process| process.parent()) {
+        if spared.contains(&parent.as_u32()) {
+            break;
+        }
+        spared.push(parent.as_u32());
+        at = parent;
+    }
+    spared
+}
+
+/// The job whose mark an environment carries: none for an empty one, nor for
+/// `inherited`, the one this very process was started with. A node started
+/// from inside a job (a test run, a throwaway node) carries that job's mark,
+/// and so does all it starts: not a job of its.
+fn job_in(environ: &[std::ffi::OsString], inherited: Option<&str>) -> Option<String> {
+    let job = environ.iter().find_map(|var| var.to_string_lossy().strip_prefix(JOB)?.strip_prefix('=').map(str::to_owned))?;
+    (!job.is_empty() && inherited != Some(job.as_str())).then_some(job)
+}
+
+/// What a job of this node's started that still runs in the session `sid`,
+/// the job's own: what left its process group (`timeout` leads one of its
+/// own) but began no session, as what is detached on purpose does
+/// (`setsid`). By the job's mark, and this node's where it has one.
+#[cfg(unix)]
+pub(crate) fn job_session_survivors(job: &str, sid: i32) -> Vec<i32> {
+    let ours = std::env::var(MARK).ok().map(|mark| format!("{MARK}={mark}"));
+    let inherited = std::env::var(JOB).ok();
+    let system = all_processes();
+    let spared = spared(&system);
+    let mut found: Vec<i32> = system
+        .processes()
+        .iter()
+        .filter(|(pid, process)| process.thread_kind().is_none() && !spared.contains(&pid.as_u32()))
+        .filter(|(_, process)| job_in(process.environ(), inherited.as_deref()).as_deref() == Some(job))
+        .filter(|(_, process)| ours.as_ref().is_none_or(|ours| process.environ().iter().any(|var| var.to_string_lossy() == *ours)))
+        .filter(|(pid, _)| sid_of(pid.as_u32()) == Some(sid))
+        .map(|(pid, _)| pid.as_u32() as i32)
+        .filter(|pid| alive(*pid))
+        .collect();
+    found.sort_unstable();
+    found
 }
 
 /// The processes carrying `mark` that an earlier run of this node left
@@ -166,8 +251,10 @@ struct Marked {
 /// thread or a job started, only a harness agent the engine recorded in
 /// `engine_dir` (`zeron_harness::process::registry::recorded_orphans`), the
 /// shell of a job recorded in `data_dir` that had not ended
-/// ([`crate::jobs::recorded_orphans`]), what descends from anything stopped,
-/// and what shares a recorded agent's or job's process group. A server a
+/// ([`crate::jobs::recorded_orphans`]) and what that job started that is
+/// still in its session (`timeout` leads a group of its own there), what
+/// descends from anything stopped, and what shares a recorded agent's or
+/// job's process group. A server a
 /// thread started and left running on its own (a dev server, `nohup`) is the
 /// thread's, and outlives the node's restart: ending the thread ends it
 /// (`stop::sweep`). So does what a job left running once it had ended, or
@@ -183,34 +270,15 @@ pub fn find_orphans(mark: &str, engine_dir: Option<&Path>, data_dir: Option<&Pat
 /// [`find_orphans`] with the ledgers already read, and `stopped`: what an
 /// earlier look stopped, so whatever still descends from it goes too.
 fn select_orphans(mark: &str, recorded: &zeron_harness::process::registry::RecordedOrphans, recorded_jobs: &crate::jobs::RecordedJobs, stopped: &[i32]) -> Vec<Orphan> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     let wanted = format!("{MARK}={mark}");
     let thread_var = format!("{THREAD}=");
     // A node started from inside a thread (an agent running one) carries
     // that thread's mark, and so does all it starts: not a thread of its.
     let inherited = std::env::var(THREAD).ok().map(|thread| format!("{THREAD}={thread}"));
-    // And one started from inside a job (a test run, a throwaway node)
-    // carries that job's.
-    let job_var = format!("{JOB}=");
-    let inherited_job = std::env::var(JOB).ok().map(|job| format!("{JOB}={job}"));
-    let me = std::process::id();
+    let inherited_job = std::env::var(JOB).ok();
     let own = std::env::current_exe().ok();
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        ProcessRefreshKind::new().with_environ(UpdateKind::Always).with_exe(UpdateKind::Always),
-    );
-    // Never this process, nor anything it descends from: a node started from
-    // inside a marked process must not stop what started it.
-    let mut spared = vec![me];
-    let mut at = sysinfo::Pid::from_u32(me);
-    while let Some(parent) = system.process(at).and_then(|process| process.parent()) {
-        if spared.contains(&parent.as_u32()) {
-            break;
-        }
-        spared.push(parent.as_u32());
-        at = parent;
-    }
+    let system = all_processes();
+    let spared = spared(&system);
     let our_group = os::own_group();
     let mut marked = Vec::new();
     for (pid, process) in system.processes() {
@@ -242,21 +310,22 @@ fn select_orphans(mark: &str, recorded: &zeron_harness::process::registry::Recor
                 let var = var.to_string_lossy();
                 var.starts_with(&thread_var) && inherited.as_deref() != Some(&*var)
             }),
-            of_job: environ.iter().any(|var| {
-                let var = var.to_string_lossy();
-                var.starts_with(&job_var) && var.len() > job_var.len() && inherited_job.as_deref() != Some(&*var)
-            }),
+            job_id: job_in(environ, inherited_job.as_deref()),
             helper: is_node_helper(&name, process.exe(), own.as_deref()),
             name,
             ancestors,
             pgid: os::group_of(pid.as_u32()),
+            sid: sid_of(pid.as_u32()),
         });
     }
     let groups: Vec<u32> =
         recorded.pgids.iter().chain(&recorded_jobs.pgids).filter_map(|group| u32::try_from(*group).ok()).filter(|group| *group > 1 && Some(*group) != our_group).collect();
     let is_recorded = |pid: u32| recorded.pids.contains(&(pid as i32)) || recorded_jobs.pids.contains(&(pid as i32));
+    // Still in the session of a job that had not ended, by that job's mark.
+    let in_jobs_session =
+        |process: &Marked| recorded_jobs.sessions.iter().any(|(job, sid)| process.job_id.as_ref() == Some(job) && process.sid == Some(*sid));
     let mut chosen: std::collections::HashSet<u32> = stopped.iter().map(|pid| *pid as u32).collect();
-    chosen.extend(marked.iter().filter(|process| (!process.of_thread && !process.of_job) || process.helper || is_recorded(process.pid)).map(|process| process.pid));
+    chosen.extend(marked.iter().filter(|process| (!process.of_thread && process.job_id.is_none()) || process.helper || is_recorded(process.pid) || in_jobs_session(process)).map(|process| process.pid));
     // Then what descends from any of them, or shares a recorded agent's
     // or job's group.
     loop {
@@ -312,7 +381,7 @@ fn ended_unreaped(pid: i32) -> bool {
 /// agent as the leader of a group of its own, so the commands an agent
 /// started go with it even when they no longer carry the mark. (Windows has
 /// no groups: the process alone, which its own Job takes down with it.)
-fn signal(pid: i32, signal: Signal) {
+pub(crate) fn signal_pid(pid: i32, signal: Signal) {
     let Ok(pid) = u32::try_from(pid) else { return };
     // A group is only signalled when the process leads it and it is not this
     // node's own.
@@ -352,7 +421,7 @@ pub fn stop_orphans(mark: &str, engine_dir: Option<&Path>, data_dir: Option<&Pat
     };
     refresh_settles();
     for orphan in &orphans {
-        signal(orphan.pid, Signal::Terminate);
+        signal_pid(orphan.pid, Signal::Terminate);
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline && orphans.iter().any(|orphan| alive(orphan.pid)) {
@@ -361,18 +430,19 @@ pub fn stop_orphans(mark: &str, engine_dir: Option<&Path>, data_dir: Option<&Pat
     // A refresh begun since (or still held), with what is left of the wait.
     refresh_settles();
     for orphan in orphans.iter().filter(|orphan| alive(orphan.pid)) {
-        signal(orphan.pid, Signal::Kill);
+        signal_pid(orphan.pid, Signal::Kill);
     }
     // A second look, by the same rules and with what was stopped as seeds:
     // whatever it finds that the first did not (started meanwhile, or so
     // early in its start that it showed no environment yet) is made to end
     // at once. One whose parent was stopped and that init has taken over
     // since is found only by the rules themselves: no thread's or job's
-    // mark, a node helper, or a recorded agent's or job's group.
+    // mark, a node helper, a recorded agent's or job's group, or a recorded
+    // job's session.
     let stopped: Vec<i32> = orphans.iter().map(|orphan| orphan.pid).collect();
     for late in select_orphans(mark, &recorded, &recorded_jobs, &stopped) {
         if !stopped.contains(&late.pid) {
-            signal(late.pid, Signal::Kill);
+            signal_pid(late.pid, Signal::Kill);
         }
     }
     orphans
@@ -612,14 +682,14 @@ pub fn reap_crash_orphans(thread: &str, since_s: u64, cutoff_s: u64, grace: Dura
 pub fn end(pids: &[i32], grace: Duration) -> Vec<i32> {
     let found: Vec<i32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
     for pid in &found {
-        signal(*pid, Signal::Terminate);
+        signal_pid(*pid, Signal::Terminate);
     }
     let deadline = std::time::Instant::now() + grace;
     while std::time::Instant::now() < deadline && found.iter().any(|pid| alive(*pid)) {
         std::thread::sleep(Duration::from_millis(50));
     }
     for pid in found.iter().filter(|pid| alive(**pid)) {
-        signal(*pid, Signal::Kill);
+        signal_pid(*pid, Signal::Kill);
     }
     found
 }
@@ -1482,6 +1552,49 @@ mod tests {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+        }
+    }
+
+    /// Of what is in a session a cut job ran in, only what carries that very
+    /// job's mark is that job's, its shell long gone or not: never another
+    /// job's or a thread's there, nor what is in another session.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_cut_jobs_own_processes_in_its_session_are_stopped() {
+        use std::os::unix::process::CommandExt;
+        let mark = format!("a-mark-job-session-{}", uuid::Uuid::new_v4());
+        let data = Scratch::new();
+        // Each a session of its own, told by its leader's pid.
+        let in_a_session = |job: &str| {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("120").env(MARK, &mark).env_remove(THREAD).env(JOB, job);
+            // SAFETY: `setsid` is async-signal-safe, and touches no memory.
+            unsafe { command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+            command.spawn().unwrap()
+        };
+        let mut children = [in_a_session("job_cut"), in_a_session("job_cut"), in_a_session("job_other")];
+        let [cut, elsewhere, other] = [0, 1, 2].map(|at| children[at].id() as i32);
+        let _ends = Ends(vec![cut, elsewhere, other]);
+        wait_shown(&mark, &[cut, elsewhere, other]);
+        assert_eq!(sid_of(cut as u32), Some(cut));
+        let write = |jobs: &[(&str, i32)]| {
+            let dir = data.path().join(crate::jobs::LEDGER_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            // Shells long gone, whose groups are too.
+            let jobs: Vec<serde_json::Value> = jobs.iter().map(|(job, sid)| serde_json::json!({"job": job, "pid": i32::MAX, "start": 1, "pgid": i32::MAX, "sid": sid})).collect();
+            std::fs::write(dir.join("2147483647-1.json"), serde_json::json!({"node": {"pid": i32::MAX, "start": 1}, "jobs": jobs}).to_string()).unwrap();
+        };
+        let job = "job_01JD0000000000000000000001";
+        write(&[(job, cut), (job, other), (job, 0)]);
+        assert_eq!(crate::jobs::recorded_orphans(data.path()).sessions, { let mut both = [(job.to_owned(), cut), (job.to_owned(), other)]; both.sort(); both });
+        assert!(find_orphans(&mark, None, Some(data.path())).is_empty(), "another job's there is not that job's");
+        let recorded = crate::jobs::RecordedJobs { sessions: vec![("job_cut".into(), cut), ("job_cut".into(), other)], ..Default::default() };
+        assert_eq!(pids(&select_orphans(&mark, &Default::default(), &recorded, &[])), [cut]);
+        assert_eq!(job_session_survivors("job_cut", cut), [cut]);
+        assert_eq!(job_session_survivors("job_cut", other), Vec::<i32>::new());
+        for child in &mut children {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
