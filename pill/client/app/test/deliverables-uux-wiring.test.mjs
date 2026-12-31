@@ -898,7 +898,9 @@ describe("Step 4 fix round", () => {
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-adapter="builtin\.data"\]>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}/);
     // And on a phone on its side, for the same words beside a file's tools and the steps between files.
     assert.match(css, /\n {2}\.dlv\[data-placement=mobile\]\[data-short-wide=true\]>\.dlv-bar\[data-steps\]:has\(\.dlv-tools>\*\)[^{}]*:has\(\.dlv-save:is\(\.is-error,\.is-conflict\)\) \.dlv-rev-btn~\.dlv-proposal-pill\[data-listed\]\{display:none\}/);
-    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 5, "nowhere else");
+    // And in the bar of a small window or a wide Side Panel (600 to 699px), for a word that needs the member or an upload's.
+    assert.match(css, /@container dlv \(min-width:600px\) and \(max-width:699px\)\{\s*\.dlv:not\(\[data-placement=mobile\]\)>\.dlv-bar:not\(:has\(\.dlv-sig-btn\)\):has\(\.dlv-save:is\(\.is-error,\.is-conflict,\.is-uploading\)\) \.dlv-proposal-pill\[data-listed\]\{display:none\}\s*\}/);
+    assert.equal([...css.matchAll(/\.dlv-proposal-pill(?:\[[^\]]*\]|[.:][\w-]+)*\{display:none\}/g)].length, 6, "nowhere else");
     assert.match(css, /\n\.dlv-save:is\(\.is-conflict,\.is-error\)\{color:var\(--u-text\);font-weight:500\}/);
     assert.doesNotMatch(css, /is-unsaved|dlv-save-tool|dlv-save-busy/);
     // What a rule only asks for (`:has(.dlv-save.is-error) .dlv-sig-n`) is not what it hides.
