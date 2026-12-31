@@ -59,26 +59,39 @@ const NOT_SENT = /^(?:an )?error\b|^(?:failed|unable|could ?n[o'’]t|cannot|(?:
 /** The record an answer is, and those a service puts what it says of the message in. */
 const parts = (b: Bag): Bag[] => [b, ...["result", "data", "output", "message"].map((k) => bag(b[k])).filter((x) => x !== null)];
 const refuses = (r: Bag): boolean => ["ok", "success", "sent"].some((k) => r[k] === false) || ["error", "errors", "isError", "failed"].some((k) => isSaidTo(r[k])) || /fail|error|reject|denied|bounce|undeliver/i.test(word(r.status));
-/** Whether an answer says outright that nothing was sent. */
-function refused(output: string): boolean {
+/** Words of one that is still on its way, or waits on somebody: neither sent nor refused. */
+const WAITS = /\b(?:queued|queueing|enqueued|pending|(?:a?waiting|awaits?|needs|requires|for|under|in) (?:your |an? |the )?(?:approval|review|moderation|confirmation)|on hold|not yet sent|will be sent|sending later)\b/i;
+/** The fields a service says in how a thing stands. */
+const STATES = ["status", "state", "delivery_status", "deliveryStatus", "message_status", "messageStatus"];
+const statesOf = (all: readonly Bag[]): string[] => all.flatMap((r) => STATES.map((k) => word(r[k]))).filter(Boolean);
+/** What a service says beside its answer, in a sentence. One that only says the message again (`own`) says nothing of it. */
+const NOTES = ["message", "result", "text", "detail", "details", "note", "info"];
+const notesOf = (b: Bag, own: string): string[] => NOTES.map((k) => word(b[k]).trim()).filter((s) => s && s !== own.trim());
+/** Whether an answer says outright that nothing was sent, or that it is not sent yet. */
+function refused(output: string, own: string): boolean {
   const b = bag(jsonOf(output));
-  return b ? parts(b).some(refuses) : NOT_SENT.test(output.trim());
+  if (!b) return NOT_SENT.test(output.trim()) || (output.trim() !== own.trim() && WAITS.test(output.slice(0, 4_000)));
+  return parts(b).some(refuses) || [...statesOf(parts(b)), ...notesOf(b, own)].some((s) => WAITS.test(s.slice(0, 4_000)));
 }
 /**
  * What an answer says became of a message: it went, or it is kept (a draft, one to go later). Null where it says neither:
  * a service may refuse one in an answer like any other (Telegram's do), so what is not known to be a yes is never taken for one.
+ * `own`: the words that were sent, which an answer may say again.
  */
-function fateOf(output: string): "sent" | "kept" | null {
+function fateOf(output: string, own: string): "sent" | "kept" | null {
   if (saysNothing(output)) return "sent";
-  const said = (text: string) => (DOUBTS.test(text.slice(0, 4_000)) ? null : SAYS_WENT.test(text) ? "sent" : SAYS_KEPT.test(text) ? "kept" : null);
+  const doubted = (text: string) => DOUBTS.test(text.slice(0, 4_000)) || WAITS.test(text.slice(0, 4_000));
+  const said = (text: string) => (doubted(text) ? null : SAYS_WENT.test(text) ? "sent" : SAYS_KEPT.test(text) ? "kept" : null);
   const json = jsonOf(output);
   if (json === undefined) return said(output.trim());
   const b = bag(json);
   if (!b) return null;
   const all = parts(b);
   if (all.some(refuses) || all.some((r) => isSaidTo(r.reason))) return null;
-  const states = all.map((r) => word(r.status)).filter(Boolean);
+  const states = statesOf(all);
   if (states.some((s) => !WENT.test(s) && !KEPT.test(s))) return null;
+  // A yes beside a doubt is no yes (`{ "ok": true, "message": "Queued for approval" }`).
+  if (notesOf(b, own).some(doubted)) return null;
   if (states.some((s) => KEPT.test(s)) || all.some((r) => isSaidTo(r.scheduled_message_id))) return "kept";
   if (states.length || all.some((r) => ["ok", "success", "sent"].some((k) => r[k] === true) || RECEIPTS.some((k) => isSaidTo(r[k])))) return "sent";
   return ["result", "message", "text"].map((k) => said(word(b[k]))).find(Boolean) ?? null;
@@ -88,20 +101,23 @@ const answered = (output: string, how: Kept): Section[] => answerOf(output, [], 
 
 export function message(call: Call, output: string, state: string): Shown | null {
   // Its program ended well, so it went unless it says that it did not: why is then under it.
-  const no = state === "done" && refused(output);
-  const status = state === "done" && !no ? said(output) : undefined;
-  const why = no ? answered(output, {}) : [];
+  const went = (body: string): { status: Status | undefined; why: Section[] } => {
+    const no = state === "done" && refused(output, body);
+    return { status: state === "done" && !no ? said(output) : undefined, why: no ? answered(output, {}) : [] };
+  };
   if (call.kind === "cli") {
     const verb = call.words.slice(0, 2).join(" ");
     if (call.integration === "emails" && /^(?:message|template) (?:send|write)$/.test(verb)) {
       const mail = readMail(call.words[2] ?? "");
       if (!mail) return null;
       const to = person(mail.to);
+      const { status, why } = went(mail.body);
       return { chip: named(to), subject: null, person: to, facts: factRows([[say("thread.native.fact.cc"), person(mail.cc).name], [col("bcc"), person(mail.bcc).name]]), status, sections: [{ kind: "mail", subject: mail.subject, body: mail.body }, ...why] };
     }
     const to = flagOf(call, "to");
     const body = flagOf(call, "text") || flagOf(call, "message");
     if (call.words[0] !== "send" || !to || !body) return null;
+    const { status, why } = went(body);
     return { chip: named(person(to)), subject: null, person: person(to), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }, ...why] };
   }
   if (call.tool !== "channel_send") return null;
@@ -109,6 +125,7 @@ export function message(call: Call, output: string, state: string): Shown | null
   const many = Array.isArray(call.args.messages) ? call.args.messages.map(word) : [word(call.args.text) || word(call.args.message)];
   const body = many.filter(Boolean).join("\n\n");
   if (!body) return null;
+  const { status, why } = went(body);
   return { chip: to ? named(person(to)) : null, subject: null, ...(to ? { person: person(to) } : {}), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }, ...why] };
 }
 
@@ -151,7 +168,7 @@ function threadRow(t: Bag): Bag | null {
 
 const inboxColumns = (): readonly Column[] => [
   { label: col("from"), of: (r) => namesOf(whoAt(r, "from", "sender")) },
-  { label: col("subject"), of: (r) => oneLine(word(r.subject)) || "–" },
+  { label: col("subject"), of: (r) => oneLine(word(r.subject)) || "–", main: true },
   { label: col("unread"), of: (r) => isUnread(r) === true, as: "flag" },
   { label: col("attachment"), of: (r) => r.hasAttachment === true || (Array.isArray(r.attachments) && r.attachments.length > 0), as: "flag" },
   { label: col("date"), of: (r) => isoAt(r, ...DATES), as: "time" },
@@ -271,7 +288,7 @@ function mailWritten(call: ToolCall, output: string, state: string, how: Kept): 
   if (!/(?:send|reply|forward|draft)/.test(call.tool) || !(word(a.subject) || (body && to.length))) return null;
   const draft = /draft/.test(call.tool);
   const who = (keys: readonly string[]) => oneLine(namesOf(whoAt(a, ...keys)));
-  const fate = state === "done" ? fateOf(output) : null;
+  const fate = state === "done" ? fateOf(output, body) : null;
   return {
     ...(to[0] ? { person: to.length === 1 ? to[0] : { name: to.map((p) => p.name).join(", "), address: to.map((p) => p.address).join(", ") } } : {}),
     subject: null,
@@ -332,7 +349,7 @@ function saidIn(rows: Bag[]): View | null {
   const chats = new Set(rows.map(chatOf));
   const view = gridView(rows, some("messages", rows.length), [
     { label: col("sender"), of: speaker },
-    { label: col("message"), of: (r) => oneLine(uttered(r), 600) },
+    { label: col("message"), of: (r) => oneLine(uttered(r), 600), main: true },
     ...(chats.size > 1 ? [{ label: col("chat"), of: chatOf }] : []),
     { label: col("when"), of: saidAt, as: "time" },
   ]);
@@ -365,7 +382,7 @@ function spoken(call: ToolCall, output: string, state: string, how: Kept): View 
   const own = (...keys: string[]) => keys.find((k) => textAt(a, k)) ?? "";
   const [words, chat] = [own("message", "text", "markdown_text"), own("channel_name", "channel", "chat_id", "channel_id")];
   if (!words) return null;
-  const fate = state === "done" ? fateOf(output) : null;
+  const fate = state === "done" ? fateOf(output, textAt(a, words)) : null;
   const later = isSaidTo(a.post_at);
   const sent = fate === "sent" && !later && !/draft|schedule/.test(call.tool);
   return {

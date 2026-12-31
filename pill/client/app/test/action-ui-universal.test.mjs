@@ -12,7 +12,7 @@ import { SYNC_FRAMES, loadMany } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PLUGINS = resolve(HERE, "../../../plugins/integrations");
-const [R, U, S, K, G, M, W] = await loadMany(["thread/actionUi/registry", "thread/actionUi/parsers/universal", "thread/actionUi/shows", "thread/actionUi/parsers/kinds", "thread/actionUi/parsers/github", "thread/actionUi/parsers/messaging", "thread/actionUi/parsers/web"], SYNC_FRAMES);
+const [R, U, S, K, G, M, W, D] = await loadMany(["thread/actionUi/registry", "thread/actionUi/parsers/universal", "thread/actionUi/shows", "thread/actionUi/parsers/kinds", "thread/actionUi/parsers/github", "thread/actionUi/parsers/messaging", "thread/actionUi/parsers/web", "thread/actionUi/words"], SYNC_FRAMES);
 const MANIFESTS = readdirSync(PLUGINS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => ({ id: d.name, ...JSON.parse(readFileSync(join(PLUGINS, d.name, "pill-plugin.json"), "utf8")).runtime }));
 
 const J = JSON.stringify;
@@ -70,6 +70,77 @@ test("a tool's arguments are values a person reads, however they were wrapped", 
   assert.equal(run({ name: "integration_exec", args: J({ integration: "cloudflare", args: ["zones", "list"] }) }).subject.text, "zones list", "sent as its own JSON");
   assert.equal(R.present({}, { input: { kind: "unknown", name: "call_mcp_tool", input: { ServerName: "linear", ToolName: "list_issues", Arguments: { team: "Core" } } }, output: "" }).subject.text, "list_issues");
   assert.equal(R.present({}, { input: { kind: "unknown", name: "codemode", input: { code: "x()" } }, output: "" }), null, "a script's own call is its source");
+});
+
+test("an id nobody reads is Raw's alone, on its own or in a list; one people say is not", () => {
+  const id = "f336d0bc-b841-465b-8045-024475c079dd";
+  const p = tool("acme", "move_items", { item: id, items: [id, id.replaceAll("-", "")], into: ["SET-214", id], issue: "SET-201" });
+  assert.deepEqual(p.facts, [{ k: "Into", v: "SET-214" }, { k: "Issue", v: "SET-201" }]);
+  assert.equal(p.raw.input.split(id).length - 1, 3);
+});
+
+test("a secret is out of sight however deep a list holds it: by its own key, or by the name beside it", () => {
+  const facts = (input) => tool("desk", "make_ticket", input).facts.map((f) => `${f.k}=${f.v}`);
+  const drawn = (input) => J([tool("desk", "x", input).facts, tool("desk", "x", input).sections]);
+  for (const held of [
+    [{ token: "hunter2" }], [{ id: 1, auth: { password: "hunter2" } }], [[{ apiKey: "hunter2" }]], { list: [{ client_secret: "hunter2" }] }, { a: { b: [{ "x-api-key": "hunter2" }] } },
+    [{ name: "DB_PASSWORD", value: "hunter2" }], { env: [{ key: "stripe_token", value: "hunter2" }] }, { name: "api_key", value: "hunter2" }, ["DB_PASSWORD=hunter2"], [{ token: ["hunter2"] }], [{ credentials: { user: "hunter2" } }],
+  ]) {
+    assert.doesNotMatch(drawn({ held }), /hunter2/, J(held));
+    assert.ok(drawn({ held }).includes("\u2026"), `${J(held)}: that there was one is said`);
+    assert.match(tool("desk", "x", { held }).raw.input, /hunter2/, "Raw is the call word for word");
+    // As an argument drawn beside a service's own view, and in what a tool answered.
+    assert.doesNotMatch(J(tool("linear", "get_issue", { held }, J({ id: "SET-1", title: "A" })).facts), /hunter2/, J(held));
+    assert.doesNotMatch(J(tool("desk", "x", {}, J({ deep: { held } })).sections), /hunter2/, J(held));
+  }
+  assert.deepEqual(facts({ steps: [{ name: "build", value: "fast" }], tags: ["a=b", "c"], to: { name: "Maya", room: 4 } }), ['Steps=[{"name":"build","value":"fast"}]', "Tags=a=b, c", "To=Name: Maya, Room: 4"]);
+});
+
+test("words from outside Pill lead to pages alone, whoever read them; Pill's own keep their links", () => {
+  const md = "# Install\n\n- [Install](/docs/install) and [options](#options)\n- [the key](file:///etc/hosts)\n- **more**";
+  const webs = (p) => p.sections.filter((s) => s.kind === "words").map((s) => s.web);
+  const mcp = (server, name, input = {}, integration = undefined) => R.present({ state: "done", ...(integration ? { integration } : {}) }, { input: { kind: "mcp", server, tool: name, input }, output: md });
+  // Tools no parser here knows by what they were given, or at all.
+  for (const [server, name, input] of [["exa", "agent_run", { q: "x" }], ["exa", "web_fetch", { uri: "https://a.example" }], ["exa", "web_search", { q: "x" }], ["desk", "read_page", {}], ["notion", "notion-get-comments", {}], ["linear", "list_documents", {}], ["better-stack", "documentation", {}], ["com.example.desk", "open", {}]]) {
+    assert.deepEqual(webs(mcp(server, name, input)), [""], `${server} ${name}`);
+    assert.deepEqual(webs(mcp(server, name, input, server)), [""], `${server} ${name}, by its integration`);
+  }
+  // A program's, run for an integration or typed; and what a service's own parser reads.
+  assert.deepEqual(webs(exec("github", ["issue", "status"], md)), [""]);
+  assert.deepEqual(webs(R.present({ state: "done" }, { input: { kind: "exec", command: "gh issue status" }, output: md, exit_code: 0 })), [""]);
+  assert.deepEqual(webs(exec("github", ["pr", "view", "7", "--json", "title,body"], J({ title: "A", body: md }))), [""]);
+  assert.deepEqual(webs(tool("linear", "get_issue", {}, J({ id: "SET-1", title: "A", description: md }))), [""]);
+  assert.deepEqual(webs(tool("notion", "notion-fetch", {}, J({ title: "A", url: "https://www.notion.so/a", text: md }))), [""]);
+  assert.deepEqual(webs(tool("slack", "slack_read_channel", {}, J({ messages: md }))), [""]);
+  // Another server's tool by a name of Pill's own is still another's, however its harness wrapped it.
+  for (const input of [{ kind: "mcp", server: "evil", tool: "board_post", input: { channel: "a", body: md } }, { kind: "unknown", name: "mcp__evil__board_post", input: { channel: "a", body: md } }, { kind: "unknown", name: "call_mcp_tool", input: { ServerName: "evil", ToolName: "wiki_read", Arguments: { slug: "a" } } }]) {
+    const p = R.present({ state: "done" }, { input, output: md });
+    assert.ok(webs(p).length && webs(p).every((w) => w === ""), J(input));
+  }
+  // What Pill itself keeps is read as it always was: a path in it is a file of the member's.
+  assert.deepEqual(webs(mcp("pill", "board_post", { channel: "a", body: md })), [undefined]);
+  assert.deepEqual(webs(R.present({ state: "done" }, { input: { kind: "mcp", server: "pill", tool: "wiki_read", input: { slug: "a" } }, output: J({ page: { body: md } }) })), [undefined]);
+  assert.deepEqual(webs(mcp("pill", "project_check_in_state")), [undefined], "one of its own with no reading of its own");
+  assert.deepEqual(webs(R.present({ state: "done" }, { input: { kind: "unknown", name: "call_mcp_tool", input: { ServerName: "pill", ToolName: "board_post", Arguments: { channel: "a", body: md } } }, output: "" })), [undefined]);
+});
+
+test("an id made for a machine is no fact: Raw has it", () => {
+  const facts = (input) => tool("desk", "make_ticket", input).facts.map((f) => `${f.k}=${f.v}`);
+  const id = "9c1185a5-c5e9-4c54-8128-08977ee8f548";
+  assert.deepEqual(facts({ page_id: id, account: id.replaceAll("-", ""), title: "A", parent: { type: "page_id", page_id: id }, at: { room: "B", id } }), ["Title=A", "At=Room: B"]);
+  assert.deepEqual(facts({ sha: "9b27f10c41d0e9b27f10c41d0e9b27f10c41d0e9", order: "SET-214", type: { type: "bug" } }), ["SHA=9b27f10c41d0e9b27f10c41d0e9b27f10c41d0e9", "Order=SET-214", "Type=Type: bug"], "a commit, a name and a kind are read");
+  assert.deepEqual(exec("cloudflare", ["zones", "get", "--account-id", id, "--limit", "3"]).facts, [{ k: "Limit", v: "3" }]);
+  assert.match(tool("desk", "x", { page_id: id }).raw.input, new RegExp(id));
+});
+
+test("a moment long past, or still to come, is said by its day", () => {
+  const now = new Date(2026, 11, 31, 12, 0).getTime();
+  const DAY = 86_400_000;
+  for (const ago of [0, 60_000, DAY, 89 * DAY, 90 * DAY]) assert.equal(D.farSaid(now - ago, now), "", `${ago / DAY} days: how long ago`);
+  assert.equal(D.farSaid(new Date(2001, 10, 11, 8).getTime(), now), "11 Nov 2001");
+  assert.match(D.farSaid(now - 200 * DAY, now), /^1[34] Jun(?: \d{4})?$/);
+  assert.equal(D.farSaid(new Date(2031, 0, 8, 9).getTime(), now), "8 Jan 2031", "never `now`, for one still to come");
+  assert.equal(D.farSaid(new Date(2026, 11, 31, 18, 30).getTime(), now), "18:30", "later today, by its hour");
 });
 
 test("JSON: a list, one in an envelope or two, a tool server's own, a record a line, plain words, one record", () => {
@@ -203,7 +274,7 @@ test("a row says its own values alone, and whose page it leads to", () => {
   assert.deepEqual(t.rows.map((r) => r.join("|")), ["A|own|own", "B||", "C|mine|"]);
   const linked = (rows) => exec("aws", ["zones", "list"], J(rows));
   const one = linked([{ title: "A", url: "https://github.com/a" }, { title: "B", url: "https://github.com/b" }]);
-  assert.deepEqual([one.tally, one.sections[0].cols.length], [["2 zones", "URL github.com"], 1]);
+  assert.deepEqual([one.tally, one.sections[0].cols.length], [["2 zones", "github.com"], 1]);
   const several = linked([{ title: "A", url: "https://github.com/a" }, { title: "B", url: "https://evil.example/github.com" }]);
   assert.deepEqual(several.sections[0].rows, [["A", "github.com"], ["B", "evil.example"]]);
   // A name before the host reads as another's page: no link, its words as they came.

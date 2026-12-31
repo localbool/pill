@@ -331,12 +331,15 @@ const PATH_MOST = 1024;
 /** Whether a line is a path and no sentence: one with a space in it has a folder's mark too, and a `:` is a drive's alone (`src/a.rs:7` is what a search counted). */
 const isPath = (l: string): boolean => l.length <= PATH_MOST && l === l.trim() && !/[\p{Cc}":]/u.test(l.replace(/^[a-z]:(?=[\\/])/i, "")) && (/[\\/]/.test(l) || !/\s/.test(l));
 
+/** Whether a line is what a tool said, though it names a path (`No matches in src/a`): by its words before the first folder's mark. A folder may have several of its own (`Q4 Board Deck/fees.md`). */
+const isSaying = (l: string): boolean => /^(?:no|none|nothing|found|searched|skipped|ignored|binary file)\s|\s(?:in|under|within|matching|matched|matches)\s/i.test(l.slice(0, PATH_MOST).split(/[\\/]/, 1)[0]!);
+
 /** Paths, one a line; `more` where the tool said in brackets under them that there are others. Null where any line is none. */
 export function readPaths(output: string): { paths: string[]; more: boolean } | null {
   const lines = output.split("\n").map((l) => l.trimEnd()).filter(Boolean);
   const more = /^\(.{1,300}\)$/.test(lines.at(-1) ?? "");
   if (more) lines.pop();
-  return lines.length && lines.every(isPath) ? { paths: lines, more } : null;
+  return lines.length && lines.every((l) => isPath(l) && !isSaying(l)) ? { paths: lines, more } : null;
 }
 
 /** A path under the folder it was said from; as it is where that is not known. */

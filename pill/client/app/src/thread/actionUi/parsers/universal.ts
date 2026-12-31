@@ -6,8 +6,9 @@
 // The node reads the same calls for a folded line's chip (`crates/node/src/row_hint.rs`), and one table of cases holds
 // the two alike (`row_hint_cases.json`): a flag, a noun or an envelope learnt here is learnt there too.
 
-import type { Fact, Section, TableCol } from "../types";
+import type { Fact, Section, Subject, TableCol } from "../types";
 import { counted, say } from "../words";
+import { fitted } from "./fit";
 import { isKind } from "./kinds";
 
 export type Bag = Record<string, unknown>;
@@ -182,8 +183,10 @@ export function readCall(input: unknown, integration = ""): Call | null {
   }
   let tool = word(call.tool) || word(call.name) || word(call.kind);
   let args = bag(call.input) ?? call;
-  const server = word(call.server);
+  // Whose tool it was, by its own field, its name's, or its wrapper's: one of another server's is never taken for Pill's.
+  let server = word(call.server) || (/^mcp__(\w+?)__/.exec(tool)?.[1] ?? "");
   for (let depth = 0; depth < 3 && /(?:^|_)(?:tool_run|call_mcp_tool)$/.test(tool); depth++) {
+    server = word(args.ServerName) || word(args.serverName) || word(args.server_name) || server;
     tool = word(args.name) || word(args.ToolName) || word(args.tool);
     // Arguments a model sent as their own JSON are the object they are.
     const given = [args.args, args.arguments, args.Arguments, args.input].find((v) => v !== undefined && v !== null);
@@ -207,7 +210,18 @@ const PLUMBING = new Set(
 /** What names a key, a token or a password, on its own or under another name (`auth.password`, `db:token`): its value is never drawn as a fact, whoever wrote it there. */
 const SECRET = /(?:^|[\s_.:-])(?:token|secret|password|passwd|passphrase|passcode|(?:api|access|private|secret|signing)[\s_-]?key|secret[\s_-]?(?:string|binary)|credentials?|auth|authorization|bearer|cookie|otp)$/i;
 /** One put inside another (`config[secret]`, `data[token][]`, as a form writes it) is one by any part of its name. */
-export const isSecret = (key: string): boolean => key.replace(/%5b/gi, "[").replace(/%5d/gi, "]").split(/[[\]]+/).some((part) => SECRET.test(part.replace(/([a-z\d])([A-Z])/g, "$1-$2")));
+const namesSecret = (key: string): boolean => key.replace(/%5b/gi, "[").replace(/%5d/gi, "]").split(/[[\]]+/).some((part) => SECRET.test(part.replace(/([a-z\d])([A-Z])/g, "$1-$2")));
+/** A list's rows have the same few keys thousands of times over: what was found of a short one is kept, a few hundred at most. */
+const KNOWN = new Map<string, boolean>();
+export function isSecret(key: string): boolean {
+  if (key.length > 64) return namesSecret(key);
+  let is = KNOWN.get(key);
+  if (is === undefined) {
+    if (KNOWN.size >= 512) KNOWN.clear();
+    KNOWN.set(key, (is = namesSecret(key)));
+  }
+  return is;
+}
 
 const ACRONYMS: ReadonlySet<string> = new Set(["id", "ttl", "url", "ip", "arn", "cpu", "dns", "api", "cidr", "vpc", "sha", "os"]);
 /** A key as a label: `headRefName` is "Head ref name", `ttl` "TTL". */
@@ -239,11 +253,24 @@ export function flagFacts(c: CliCall, skip: readonly string[] = []): Fact[] {
   const out: Fact[] = [];
   for (const [k, v] of c.flags) {
     if (PLUMBING.has(k) || skip.includes(k) || isSecret(k) || givesSecret(c, k)) continue;
-    const said = v === true ? "" : valueOf(k, v);
+    const said = v === true ? "" : isUnread(v) ? null : valueOf(k, v);
     if (said !== null) out.push(v === true ? { v: labelOf(k) } : { k: labelOf(k), v: said });
   }
   if (c.profile) out.push({ k: say("thread.native.fact.profile"), v: c.profile });
   return out;
+}
+
+/** What a command does with a thing, where the line over its drawer says it in words of its own. */
+const DOES: ReadonlySet<string> = new Set("list ls get show read view describe ps all upcoming".split(" "));
+/** Whether a command reads a kind of thing and says nothing else (`ec2 describe-instances`): the line is made of the same words. One that does something (`deploy`) keeps them. */
+const isOwnWords = (c: CliCall): boolean => {
+  const parts = c.words.flatMap((w) => w.split(/[-_]/));
+  return parts.some((p) => DOES.has(p)) && parts.every((p) => DOES.has(p) || isKind(p));
+};
+/** A command's words as what its drawer is about: quieter than what it was on. */
+export function commandSubject(c: CliCall): Subject | null {
+  const text = wordsOf(c);
+  return text ? { text, mono: true, command: true, ...(isOwnWords(c) ? { own: true } : {}) } : null;
 }
 
 /** The most of a command's own words its drawer says: past it, or at one that is a whole text, they stop. */
@@ -260,14 +287,40 @@ export function wordsOf(c: CliCall): string {
   return said;
 }
 
-/** An argument of a tool's, as a value a person reads: a list of words as words, a record inside it a key at a time. */
+/** An id made to tell one record from another and none to a person: a UUID, or the same without its hyphens. Raw has it. */
+export const isUnread = (v: unknown): boolean => typeof v === "string" && /^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(v);
+/** What every row says alike, said once: a value under its name, or a host, which is its own. */
+export const alike = (f: Fact): string => (f.k ? `${f.k} ${f.v}` : f.v);
+/** A host as it is read. */
+export const hostSaid = (host: string): string => host.replace(/^www\./, "");
+
+/** What a setting is called where it is one of a list of them (`{ "name": "DB_PASSWORD", "value": "…" }`): what it holds is a secret by that name. */
+const holdsSecret = (b: Bag): boolean => ["name", "key", "Name", "Key"].some((k) => typeof b[k] === "string" && isSecret(b[k]));
+/** A setting written whole (`DB_PASSWORD=…`), by its name alone where that is a secret's. */
+const setting = (s: string): string => (valueOf("", s) === null ? `${s.split("=", 1)[0]!}=\u2026` : s);
+/** `v` as JSON, less any secret however deep in it: by its own key, by the name beside it, or written whole in a list. */
+const asJson = (v: unknown, indent?: number): string =>
+  JSON.stringify(
+    v,
+    (k, x: unknown) => {
+      if (k && isSecret(k)) return "\u2026";
+      if (Array.isArray(x)) return x.map((s: unknown) => (typeof s === "string" ? setting(s) : s));
+      const b = bag(x);
+      return b && holdsSecret(b) ? Object.fromEntries(Object.entries(b).map(([n, held]) => [n, /^value/i.test(n) ? "\u2026" : held])) : x;
+    },
+    indent,
+  );
+
+/** An argument of a tool's, as a value a person reads: a list of words as words, a record inside it a key at a time; "" for one that is ids alone. */
 export function argOf(v: unknown): string {
   if (typeof v === "boolean") return v ? say("thread.native.yes") : say("thread.native.no");
   if (v === null || typeof v !== "object") return String(v);
   const plain = (x: unknown) => typeof x === "string" || typeof x === "number";
-  if (Array.isArray(v)) return v.every(plain) ? v.join(", ") : JSON.stringify(v);
-  const all = Object.entries(v as Bag);
-  return all.length && all.every(([k, x]) => (plain(x) || typeof x === "boolean") && !isSecret(k)) ? all.map(([k, x]) => `${labelOf(k)}: ${argOf(x)}`).join(", ") : JSON.stringify(v, (k, x: unknown) => (k && isSecret(k) ? "\u2026" : x));
+  if (Array.isArray(v)) return v.every(plain) ? v.filter((x) => !isUnread(x)).map((x) => setting(String(x))).join(", ") : asJson(v);
+  // Which record it is under, by an id and the name of that id (`{ type: "page_id", page_id: "…" }`), says nothing.
+  const all = Object.entries(v as Bag).filter(([k, x]) => !isUnread(x) && !(k === "type" && typeof x === "string" && Object.hasOwn(v, x)));
+  if (!all.length && Object.keys(v).length) return "";
+  return all.length && all.every(([k, x]) => (plain(x) || typeof x === "boolean") && !isSecret(k)) && !holdsSecret(v as Bag) ? all.map(([k, x]) => `${labelOf(k)}: ${argOf(x)}`).join(", ") : asJson(v);
 }
 
 /** Flags that say which of a member's own places a call was about: safe on a folded line, first that is given. Never `env`: several programs are given a secret by it. */
@@ -501,18 +554,18 @@ export function jqColumns(jq: string): string[] {
   return parts.map((p) => /\.([A-Za-z_]\w*)/.exec(p)?.[1] ?? "");
 }
 
+/** The most columns a printed table is read with. */
+const COLUMNS_READ = 64;
 /** Tab separated rows, two columns or more and as many in each; `names` for them where the command says. */
 export function tabRows(text: string, names: readonly string[] = []): Bag[] | null {
   const lines = text.replace(/\r/g, "").split("\n").filter((l) => l.trim());
   if (!lines.length) return null;
-  const cells = lines.map((l) => l.split("\t"));
+  const cells = lines.map((l) => l.split("\t", COLUMNS_READ + 1));
   const n = cells[0]!.length;
-  if (n < 2 || cells.some((c) => c.length !== n)) return null;
+  if (n < 2 || n > COLUMNS_READ || cells.some((c) => c.length !== n)) return null;
   return cells.map((c) => Object.fromEntries(c.map((v, i) => [names.length === n && names[i] ? names[i]! : `#${i}`, v])));
 }
 
-/** The most columns a table set by spaces is read with. */
-const COLUMNS_READ = 64;
 /** A program's own table: a line of names in capitals, two spaces or more between them, each row's values under them (`kubectl get`, `docker ps`). */
 export function columnRows(text: string): Bag[] | null {
   const lines = text.replace(/\r/g, "").split("\n").filter((l) => l.trim());
@@ -620,7 +673,7 @@ const pageOf = (r: Bag): { key: string; href: string } => {
   return { key: "", href: "" };
 };
 /** An address as it is read: its host as the page it opens has it, whatever was written, then the rest of it. */
-export const readOf = (href: string): string => trimOf(href.slice("https://".length), "/");
+export const readOf = (href: string): string => trimOf(hostSaid(href.slice("https://".length)), "/");
 
 /**
  * Records as a table a person scans: the column that names each first, then its kind, times last, six at most. An id
@@ -634,9 +687,9 @@ export function tableOf(all: Bag[]): { section: Extract<Section, { kind: "table"
   const linked = hrefs.some(Boolean);
   const keys = [...new Set(rows.slice(0, 50).flatMap((r) => Object.keys(r).slice(0, KEYS_MOST)))].slice(0, KEYS_MOST).filter((k) => !isSecret(k) && !(linked && PAGES.includes(k)));
   // Whose pages they are is said, as a press goes there: once where they are all of one host.
-  const hosts = hrefs.map((h) => (h ? new URL(h).host : ""));
+  const hosts = hrefs.map((h) => (h ? hostSaid(new URL(h).host) : ""));
   const oneHost = new Set(hosts.filter(Boolean)).size === 1;
-  const same: Fact[] = linked && oneHost ? [{ k: labelOf("url"), v: hosts.find(Boolean)! }] : [];
+  const same: Fact[] = linked && oneHost ? [{ v: hosts.find(Boolean)! }] : [];
   const cols: Array<TableCol & { rank: number; cells: string[] }> = [];
   for (const [at, key] of keys.entries()) {
     // A row's own, never what every object has (`constructor`).
@@ -665,7 +718,8 @@ export function tableOf(all: Bag[]): { section: Extract<Section, { kind: "table"
   const times = cols.filter((c) => c.rank >= 300);
   const when = times.find((c) => /modif|updat|chang|last/i.test(c.key)) ?? times.at(-1);
   const kept = [...cols.filter((c) => c.rank < 300).slice(0, when ? COLUMNS_MOST - 1 : COLUMNS_MOST), ...(when ? [when] : [])];
-  return { section: { kind: "table", cols: kept.map(({ key, label, num, mono, flag, time }) => ({ key, label, num, mono, flag, time })), rows: rows.map((_, i) => kept.map((c) => c.cells[i]!)), ...(linked ? { hrefs } : {}) }, same: same.slice(0, 3) };
+  const said = rows.map((_, i) => kept.map((c) => c.cells[i]!));
+  return { section: { kind: "table", cols: fitted(kept.map(({ key, label, num, mono, flag, time }) => ({ key, label, num, mono, flag, time })), said), rows: said, ...(linked ? { hrefs } : {}) }, same: same.slice(0, 3) };
 }
 
 /** A name a machine gave (`AIDAEXAMPLE7QX2:release`): one long word of capitals and digits, set as the ids beside it are. */
@@ -712,5 +766,5 @@ export function answerOf(text: string, columns: readonly string[] = [], { cut = 
   const facts = one ? factsOf(bag(one.result) ?? bag(one.output) ?? one) : [];
   if (facts.length) return { sections: [{ kind: "facts", rows: facts }], same: [], count };
   if (json === undefined && read && isMarkdown(said)) return { sections: [{ kind: "words", body: said }], same: [], count };
-  return { sections: [{ kind: "text", text: json === undefined ? said : JSON.stringify(json, (k, v: unknown) => (k && isSecret(k) ? "\u2026" : v), 2) }], same: [], count };
+  return { sections: [{ kind: "text", text: json === undefined ? said : asJson(json, 2) }], same: [], count };
 }
