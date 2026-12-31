@@ -530,7 +530,7 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   assert.ok(css.indexOf(".pgr-a .btn.pgr-note.is-on{") > css.indexOf(".pgr-a .btn.ton.is-on{"), "after the toggle's own pressed look, at its weight");
   // Its tracks are drawn in the pair every choice in the app is (the buttons' tone, then the tone of what the ask
   // stands on), on the ground and on a panel alike.
-  assert.match(css, /\.pgr-a\.is-view\{--vt-h:32px;--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-track:var\(--step,var\(--u-step\)\);--vt-on:var\(--surf,var\(--u-surf\)\)\}/);
+  assert.match(css, /\.pgr-a\.is-view\{--vt-h:min\(32px,var\(--u-tap,32px\)\);--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-track:var\(--step,var\(--u-step\)\);--vt-on:var\(--surf,var\(--u-surf\)\)\}/);
   assert.doesNotMatch(css, /\.pgr-(b|c|t|v)[^{}]*\{[^}]*box-shadow:inset 0 0 0 1px/, "no ring on what a page's tray or its tracks draw");
   // A small page among an ask's blocks: its window is the one container it has, at every width (one of things compared
   // keeps no tinted box of its own round it: one soft panel, never one nested in another).
@@ -547,7 +547,9 @@ test("a web page on the ask has no page gutter, edge, tint or scrolling frame of
   const canvas = src("design/canvas.css").replace(/\/\*[\s\S]*?\*\//g, "");
   // One kind of track wherever a view's tools are drawn: a glyph a part, named by its word, sized from the control's
   // own height (32px with a mouse; 44px to press under a finger, the part in force a 32px face).
-  assert.match(canvas, /\.vsg\{--vt-h:32px;--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-bx:min\(2px,var\(--vt-pad\)\);/);
+  assert.match(canvas, /\.vsg\{--vt-h:min\(32px,var\(--u-tap,32px\)\);--vt-pad:calc\(\(var\(--u-tap,32px\) - var\(--vt-h\)\) \/ 2\);--vt-bx:min\(2px,var\(--vt-pad\)\);/);
+  assert.match(canvas, /\.viz\.vhv\{[^}]*--vt-h:min\(32px,var\(--u-tap,32px\)\);/, "never painted taller than it is pressed (28px at Compact density)");
+  assert.match(css, /@media \(forced-colors:active\)\{\s*\.pgr-a>\.btn\.ghost\{--_edge:ButtonBorder;background-color:ButtonFace!important\}/, "High Contrast: Expand and Full screen have the edge the Note beside them has");
   assert.match(canvas, /:where\(html\[data-u-at="phone"\],\.phn\) \.vsg\{--vt-h:44px\}/, "a phone paints what it presses, as its buttons do");
   // A web page's Note and Full screen, in its header, are pressed and painted as the tracks beside them are.
   assert.match(css, /\.pgr-a\.is-view>\.btn\{box-sizing:border-box;height:auto;min-height:var\(--u-tap,32px\);border:solid transparent;border-width:var\(--vt-pad\) 0;border-radius:calc\(var\(--vt-h\) \/ 2\) \/ calc\(var\(--u-tap,32px\) \/ 2\);background-clip:padding-box\}/);

@@ -2879,19 +2879,35 @@ const BARS = (f) => [
     { "an ask's Note and Full screen": [".pgr-a.is-view > .btn", 2], "a track's part": [".pgr-a.is-view .vsg > [data-slot=segmented-control-item]", 4] },
   ],
 ];
-for (const v of VIEWS)
-  test(`in the app, ${v.view}: a web page's Note, Done, Full screen and tracks are painted with half circles for ends, whatever a finger's target adds round them, either way the page is read, High Contrast or not`, { skip: !live && "CHROME is not set" }, async (t) => {
+/** A device's own Appearance, kept as Settings keeps it and read as the app next loads. */
+const DENSE = (density) => `(localStorage.setItem('pill.appearance.device', ${J(J({ density }))}), true)`;
+for (const v of [...VIEWS, { ...VIEWS[0], density: "compact" }])
+  test(`in the app, ${v.view}${v.density ? " at Compact density" : ""}: a web page's Note, Done, Full screen and tracks are painted with half circles for ends, whatever a finger's target adds round them, either way the page is read, High Contrast or not; High Contrast gives an ask's Full screen its Note's edge`, { skip: !live && "CHROME is not set" }, async (t) => {
     const app = await openFour({ ...v, signal: t.signal });
     try {
-      const wrong = [], face = v.view === "phone" ? 44 : 32;
+      // What is painted is never taller than what is pressed: Compact's 28px with a mouse.
+      const wrong = [], face = v.density ? 28 : v.view === "phone" ? 44 : 32;
+      if (v.density) await app.run(DENSE(v.density));
       for (const forced of [false, true])
         for (const [scene, pills] of BARS(fours(app))) {
           await stand(app, { ...v, mode: "ink", forced }, scene);
+          // Drawn at it, not only kept: a hub that offers no Appearance leaves every density at its default.
+          assert.equal(await app.run(`document.documentElement.getAttribute('data-u-density')`), v.density ?? null);
+          if (forced && scene.name === "page-ask") {
+            // At rest: a mouse over one gives it an edge of its own.
+            if (!v.finger) await away(app);
+            await fadesOver(app, 300);
+            const sys = await app.run(PROBE);
+            for (const is of ["pgr-note", "pgr-full"]) {
+              const got = J(paint(await read(app, `.pgr-a.is-view > .${is}`)));
+              if (got !== J(FACED(sys))) wrong.push(`${v.view} forced: an ask's .${is} at rest: ${got}`);
+            }
+          }
           for (const dir of ["ltr", "rtl"]) {
             await app.run(`(document.documentElement.dir = ${J(dir)}, true)`);
             await still(app);
             for (const [name, [sel, count]] of Object.entries(pills)) {
-              const said = `${v.view} ${forced ? "forced" : "normal"} ${dir} ${scene.name}: ${name}`;
+              const said = `${v.view}${v.density ? ` ${v.density}` : ""} ${forced ? "forced" : "normal"} ${dir} ${scene.name}: ${name}`;
               const got = await app.run(`[...document.querySelectorAll(${J(sel)})].filter((e) => e.getClientRects().length).map(${ENDS})`);
               console.log(`${said} ${J(got)}`);
               if (got.length !== count) wrong.push(`${said}: ${got.length} of them, not ${count}`);
