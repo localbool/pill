@@ -204,6 +204,14 @@ test("a secret inside a field's name, or given to be kept, is no fact and no par
     assert.doesNotMatch(shown(p), /hunter2/i, more.join(" "));
     assert.ok(p.facts.some((f) => f.v === REPO) && p.subject.text.startsWith("secret set DEPLOY_KEY"));
   }
+  // Written on to its flag, before the name: the name is still said, and the value is not.
+  for (const value of ["hunter2 two words", "hunter2/x", "aGk/hunter2==", "/hunter2=x y", "9hunter2 x"]) {
+    for (const args of [[`-b${value}`, "DEPLOY_KEY"], ["-R", REPO, `-b${value}`, "DEPLOY_KEY"], ["DEPLOY_KEY", `-b${value}`]]) {
+      const p = gh(["secret", "set", ...args], "");
+      assert.doesNotMatch(shown(p), /hunter2/, args.join(" "));
+      assert.equal(p.subject.text, "secret set DEPLOY_KEY", args.join(" "));
+    }
+  }
   assert.equal(facts(gh(["variable", "set", "SCALE", "--body", "2"], "").facts).Body, "2", "a variable is no secret");
   const kept = (args, out) => shown(exec("aws", args, out));
   assert.doesNotMatch(kept(["secretsmanager", "create-secret", "--name", "db", "--secret-string", "hunter2"], { Name: "db", ARN: "x" }), /hunter2/);
@@ -358,8 +366,9 @@ test("AWS: an instance is named by its tag, wherever it is held; a service, a fu
   assert.deepEqual(inside.sections[0].rows, [["2026/", "", ""], ["a file.csv", "1 MB", "2026-10-02"]]);
   // Sizes as a person reads them, with the switch before the address or after it.
   const human = "                           PRE 2026/\n2026-10-02 09:00:00    1.2 MiB a.txt\n2026-10-02 09:00:00    5 Bytes b.txt\n2026-10-02 09:00:00    0 Bytes 7 KiB c.txt\n\nTotal Objects: 3\n   Total Size: 1.2 MiB\n";
-  for (const args of ["s3 ls s3://northwind-ledger/ --human-readable --summarize", "s3 ls --human-readable s3://northwind-ledger/", "s3 ls --summarize --human-readable northwind-ledger"]) {
+  for (const args of ["s3 ls s3://northwind-ledger/ --human-readable --summarize", "s3 ls --human-readable s3://northwind-ledger/", "s3 ls --summarize --human-readable northwind-ledger", "s3 ls --recursive --human-readable --summarize s3://northwind-ledger/x/"]) {
     const h = exec("aws", args, human);
+    assert.deepEqual(h.subject, { text: `s3 ls ${args.split(" ").find((w) => w.includes("northwind"))}`, mono: true, command: true }, args);
     assert.deepEqual([h.tally[0], h.sections[0].rows], ["4 objects", [["2026/", "", ""], ["a.txt", "1.2 MiB", "2026-10-02"], ["b.txt", "5 Bytes", "2026-10-02"], ["7 KiB c.txt", "0 Bytes", "2026-10-02"]]], args);
     assert.ok(h.facts.some((f) => f.v === "Human readable") && !J(h.facts).includes("northwind-ledger"), args);
   }

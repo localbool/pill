@@ -251,8 +251,9 @@ const WORDS_MOST = 80;
 /** A command's words, as what its drawer is about. A letter given as a word is no word of it. */
 export function wordsOf(c: CliCall): string {
   let said = "";
-  for (const [i, w] of c.words.entries()) {
-    // A value written on to its flag (`-b'two words'`) is read as a word: past a secret's own name there is none to say.
+  // A value written on to its flag (`-b'two words'`) is read as a word: of a secret's, none that starts as a flag does is said, nor any past its own name.
+  const words = keepsSecret(c) ? c.words.filter((w) => !w.startsWith("-")) : c.words;
+  for (const [i, w] of words.entries()) {
     if ((keepsSecret(c) && i > 2) || /\n/.test(w) || said.length + w.length > WORDS_MOST || valueOf("", w) === null) return said ? `${said} \u2026` : "";
     said = said ? `${said} ${w}` : w;
   }

@@ -8,7 +8,7 @@ import type { Fact } from "../types";
 import { counted } from "../words";
 import { at, bagsAt, clockAt, col, countOfWords, factRows, factsSection, gridView, isWhole, isoAt, linkFact, listAt, markdownRows, numAt, oneLine, ranFor, rowsIn, rowsOrOne, stateWord, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
-import { bag, flagFacts, flagOf, labelOf, shellLine, trimOf, word } from "./universal";
+import { bag, flagFacts, flagOf, labelOf, shellLine, trimOf, word, wordsOf } from "./universal";
 import type { Bag, Call, CliCall, Kept, ToolCall } from "./universal";
 
 const text = (label: string, ...paths: string[]): Column => ({ label, of: (r) => oneLine(textAt(r, ...paths)) });
@@ -138,8 +138,8 @@ function s3(call: CliCall, output: string, how: Kept): View | null {
     rows.push(under ? { name: under[1] } : { name: sized ? sized[2] : m![2], size: sized ? (/\D/.test(sized[1]!) ? sized[1] : sizeWords(Number(sized[1]))) : "", day: m![1] });
   }
   const view = listed(call, rows, [mono(col("name"), "name"), text(col("size"), "size"), text(col("date"), "day")], undefined, [inside ? "object" : "bucket", "list"]);
-  // As they are read here: a switch says no address.
-  return view && { ...view, facts: asked(call) };
+  // As they are read here: a switch says no address, and the address is said where the command is, wherever it was given.
+  return view && { ...view, subject: { text: wordsOf(call), mono: true, command: true }, facts: asked(call) };
 }
 
 // ------------------------------------------------------------------------------------------- Vercel, Docker, servers
