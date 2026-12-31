@@ -1,5 +1,8 @@
 //! The owner's setup: signing in, pairing, installs, plugins of one's own, and each machine's wipes.
 
+use super::super::custom_plugins::setup_command_by;
+use super::super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread, PinnedPair};
+use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed};
 use super::*;
 
 #[test]
@@ -3072,7 +3075,7 @@ async fn sent_on(hub: &crate::Hub, actor: &Actor, thread: &ThreadId, tool: &str,
     let name = tool.replacen('_', ".", 1);
     match tool {
         OWNER_STEP_START_TOOL => owner_step::command_by(&hub.way, actor, Some(thread), &name, args).await,
-        _ => setup_command(&hub.way, actor, &name, args).await,
+        _ => setup_command_by(&hub.way, actor, Some(thread), &name, args).await,
     }
 }
 
@@ -3145,6 +3148,409 @@ async fn a_threads_step_naming_no_profile_stays_on_the_machine_weighed() {
         assert_eq!(run.profile, DEFAULT_PROFILE, "{tool} {args}");
     }
     assert!(wiped_order(&mut there, Duration::from_millis(300)).await.is_none(), "the machine never weighed is asked nothing");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `integration` connected on `node`.
+async fn connected(hub: &crate::Hub, actor: &Actor, integration: &str, node: &NodeId) {
+    send_wiped(hub, actor, &format!("connect-{integration}"), json!({ "name": "integration.connect", "args": { "integration_id": integration, "default_node": node } })).await;
+}
+
+/// A profile of `integration`'s under `slug`, on `node` or on its
+/// connection's machine.
+async fn kept_profile(hub: &crate::Hub, actor: &Actor, integration: &str, slug: &str, node: Option<&NodeId>) -> IntegrationProfileRow {
+    let args = json!({ "integration_id": integration, "name": format!("The {slug} one"), "slug": slug, "node": node, "capability_tier": "standard" });
+    let id = hub.way.command_id("add", slug);
+    let pill_proto::Output::Created { row } = send_wiped(hub, actor, &id, json!({ "name": "integration.profile_add", "args": args })).await else { panic!("no profile {slug}") };
+    hub.record.read(move |store| store.find::<IntegrationProfileRow>(&row.id)).await.unwrap().unwrap()
+}
+
+async fn updated(hub: &crate::Hub, actor: &Actor, row: &IntegrationProfileRow, change: Value) {
+    let mut args = json!({ "profile": row.id });
+    args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    send_wiped(hub, actor, &hub.way.command_id("update", row.id.as_str()), json!({ "name": "integration.profile_update", "args": args })).await;
+}
+
+/// A project behind a sealed wall, and its compartment.
+async fn sealed_project(hub: &crate::Hub, actor: &Actor) -> (String, String) {
+    let made = |output: pill_proto::Output| match output {
+        pill_proto::Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let project = made(send_wiped(hub, actor, "sealed-project", json!({ "name": "project.create", "args": { "name": "Client A" } })).await);
+    let compartment = made(send_wiped(hub, actor, "sealed-compartment", json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } })).await);
+    send_wiped(hub, actor, "sealed-in", json!({ "name": "project.set_compartment", "args": { "project": project, "compartment": compartment } })).await;
+    (project, compartment)
+}
+
+/// `row` held to the reach of a Git account that `sealed` alone had
+/// (`git_config.legacy_reach`): no thread outside that project sees it.
+fn hidden_in(hub: &crate::Hub, row: &IntegrationProfileRow, sealed: &str) {
+    let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Only { projects: vec![pill_proto::ProjectId::parse(sealed).unwrap()] }, ..pill_proto::Reach::nowhere() };
+    let git = json!({ "forge": "github", "legacy_reach": reach });
+    crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_integration_profile SET body = json_set(body, '$.git_config', json('{git}')) WHERE id = '{}'", row.id));
+}
+
+/// Nothing is asked of any of `machines`.
+async fn nothing_asked(case: &str, machines: [&mut tokio::sync::mpsc::Receiver<crate::outbox::Out>; 2]) {
+    for sent in machines {
+        let order = wiped_order(sent, Duration::from_millis(300)).await;
+        assert!(order.is_none(), "{case}: {order:?}");
+    }
+}
+
+/// A call refused without a machine to answer it: one that waits on a
+/// machine was sent to one.
+async fn refused_at_once<T: std::fmt::Debug>(case: &str, call: impl std::future::Future<Output = Result<T, String>>) -> String {
+    match tokio::time::timeout(Duration::from_secs(5), call).await {
+        Ok(refused) => refused.expect_err(case),
+        Err(_) => panic!("{case}: a machine was asked"),
+    }
+}
+
+/// A thread's steps of Your Browser's setup that reach a machine.
+fn pair_steps(profile: Option<&str>) -> [Value; 2] {
+    ["poll", "test"].map(|step| json!({ "integration": "your-browser", "step": step, "profile": profile }))
+}
+
+/// A step of [`pair_steps`] as [`setup_tool`] runs it, once weighed.
+async fn pair_run(hub: &crate::Hub, actor: &Actor, pinned: &PinnedPair, args: &Value) -> Result<Value, String> {
+    match args["step"].as_str() {
+        Some("poll") => client_extension_pair_by(&hub.way, actor, Some(pinned), args).await,
+        _ => pair_command_by(&hub.way, actor, Some(pinned), args).await.map(|applied| crate::tools::command_answer(&applied)).map_err(|why| why.to_string()),
+    }
+}
+
+/// `itm_01MB56HTZMDMS4BSAQ6QNQG0GT` (F1): a thread's step of an extension's
+/// setup that names no profile is the only profile's there is, and so is the
+/// machine weighed for it: never one it may not set an integration up on,
+/// behind the connection's own it may; and one it does not see is no profile
+/// to it, named or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_naming_no_profile_is_weighed_as_the_only_ones() {
+    let (dir, hub, actor, node) = connected_hub("pair-only").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "your-browser", &node).await;
+    let row = kept_profile(&hub, &actor, "your-browser", "chrome", Some(&attic)).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let call = |args: &Value| {
+        let (way, by, args) = (hub.way.clone(), thread.clone(), args.clone());
+        async move { setup_tool(&way, &by, EXTENSION_PAIR_TOOL, &args).await }
+    };
+
+    // On a machine the thread may use: run there, named or not.
+    for args in pair_steps(None).into_iter().chain(pair_steps(Some("chrome"))) {
+        let called = tokio::spawn(call(&args));
+        let order = wiped_order(&mut there, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{args}: its profile's machine is asked"));
+        wiped_answer(&hub, &attic, order.id, IntegrationResult::Refused { reason: "asked of the attic".into() });
+        let said = format!("{:?}", called.await.unwrap());
+        assert!(said.contains("asked of the attic"), "{args}: {said}");
+    }
+
+    // Its place kept for a sealed compartment the thread is outside.
+    let (sealed, compartment) = sealed_project(&hub, &actor).await;
+    let on = attic.clone();
+    let place = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap().into_iter().find(|place| place.node.as_ref() == Some(&on)).expect("the attic's place");
+    let reach = json!({ "projects": { "kind": "compartments", "compartments": [compartment] }, "threads": { "kind": "none" } });
+    send_wiped(&hub, &actor, "place-sealed", json!({ "name": "reach.set", "args": { "target": { "kind": "place", "place": place.id }, "reach": reach } })).await;
+    for args in pair_steps(None).into_iter().chain(pair_steps(Some("chrome"))) {
+        let refused = refused_at_once(&args.to_string(), call(&args)).await;
+        assert!(refused.contains("is no machine this thread may set an integration up on"), "{args}: {refused}");
+    }
+    nothing_asked("a sealed machine", [&mut studio, &mut there]).await;
+
+    // On the connection's own machine, but one the thread does not see.
+    updated(&hub, &actor, &row, json!({ "node": node })).await;
+    hidden_in(&hub, &row, &sealed);
+    for args in pair_steps(None) {
+        let refused = refused_at_once(&args.to_string(), call(&args)).await;
+        assert!(refused.contains("name the profile of your-browser to set up"), "{args}: {refused}");
+        assert!(!refused.contains("chrome") && !refused.contains(node.as_str()), "{args}: {refused}");
+    }
+    // By its slug, its name in any case, or its id: as one not there.
+    for named in ["chrome", "CHROME", "the chrome one", row.id.as_str()] {
+        for args in pair_steps(Some(named)) {
+            let refused = refused_at_once(&args.to_string(), call(&args)).await;
+            assert!(refused.contains(&format!("your-browser has no profile {named:?}")), "{args}: {refused}");
+        }
+    }
+    nothing_asked("a profile not seen", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The same, the setup changed between the machine weighed and the step run:
+/// refused, with nothing asked of any machine, whether its profile moved or
+/// was hidden, one was added where there was none, or the connection's own
+/// machine changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_is_refused_once_what_was_weighed_changed() {
+    for (case, named) in [("moved", Some("chrome")), ("moved", None), ("hidden", Some("chrome")), ("removed", Some("chrome")), ("added elsewhere", None), ("added unseen", None), ("reconnected elsewhere", None)] {
+        let (dir, hub, actor, node) = connected_hub(&format!("pair-changed-{}-{}", case.replace(' ', "-"), named.is_some())).await;
+        let attic = another_machine(&hub, &actor).await;
+        connected(&hub, &actor, "your-browser", &node).await;
+        let (sealed, _) = sealed_project(&hub, &actor).await;
+        let row = match case {
+            "moved" | "hidden" | "removed" => Some(kept_profile(&hub, &actor, "your-browser", "chrome", None).await),
+            _ => None,
+        };
+        let thread = thread_on(&hub, &actor, &node).await;
+        let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+        let pinned = weigh_for_thread(&hub.way, &thread, "your-browser", named).await.unwrap();
+        match (case, &row) {
+            ("moved", Some(row)) => updated(&hub, &actor, row, json!({ "node": attic })).await,
+            ("hidden", Some(row)) => hidden_in(&hub, row, &sealed),
+            ("removed", Some(row)) => {
+                send_wiped(&hub, &actor, "remove", json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).await;
+                // Another by its slug is not it.
+                kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+            }
+            ("added elsewhere", _) => {
+                kept_profile(&hub, &actor, "your-browser", "chrome", Some(&attic)).await;
+            }
+            ("added unseen", _) => {
+                let row = kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+                hidden_in(&hub, &row, &sealed);
+            }
+            ("reconnected elsewhere", _) => {
+                let connection = hub.record.read(|store| store.integration_connection_of("your-browser")).await.unwrap().unwrap().id;
+                send_wiped(&hub, &actor, "elsewhere", json!({ "name": "integration.update", "args": { "connection": connection, "default_node": attic } })).await;
+            }
+            other => panic!("{other:?}"),
+        }
+        for args in pair_steps(named) {
+            let refused = refused_at_once(&format!("{case} {args}"), pair_run(&hub, &actor, &pinned, &args)).await;
+            assert!(refused.contains("changed since this step was checked"), "{case} {args}: {refused}");
+            assert!(!refused.contains(attic.as_str()) && !refused.contains("Attic") && !refused.contains("chrome"), "{case} {args}: {refused}");
+        }
+        nothing_asked(case, [&mut studio, &mut there]).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A profile weighed is that very one whatever its slug is by then, never
+/// another given it since; and one the thread sees, added on the machine
+/// weighed for a new browser's setup, holds nothing up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_is_the_profile_weighed_whoever_has_its_slug() {
+    let (dir, hub, actor, node) = connected_hub("pair-swapped").await;
+    connected(&hub, &actor, "your-browser", &node).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let mut studio = wiped_machine(&hub, &node);
+    let new = weigh_for_thread(&hub.way, &thread, "your-browser", None).await.unwrap();
+    let row = kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+    let named = weigh_for_thread(&hub.way, &thread, "your-browser", Some("chrome")).await.unwrap();
+    for (case, pinned, profile, slug) in [("new", new, None, "chrome"), ("swapped", named, Some("chrome"), "first")] {
+        if case == "swapped" {
+            updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+            hidden_in(&hub, &kept_profile(&hub, &actor, "your-browser", "chrome", None).await, &sealed);
+        }
+        for args in pair_steps(profile) {
+            let answers = async {
+                let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{case} {args}: its machine is asked"));
+                wiped_answer(&hub, &node, order.id, IntegrationResult::Refused { reason: "asked of the studio".into() });
+                order.op
+            };
+            let (op, said) = tokio::join!(answers, pair_run(&hub, &actor, &pinned, &args));
+            assert!(format!("{said:?}").contains("asked of the studio"), "{case} {args}: {said:?}");
+            assert_eq!(op.profile_scope(), Some(("your-browser", slug)), "{case} {args}");
+        }
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a thread's live test says of its profile is read with the browsers
+/// paired on the machine weighed: a profile moved while its test ran has
+/// nothing asked of the machine it moved to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_test_reads_no_pairing_where_its_profile_moved_to() {
+    use pill_proto::integrations_exec::ExtensionPairStatus;
+    let (dir, hub, actor, node) = connected_hub("pair-tested").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "your-browser", &node).await;
+    let row = kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    for moves in [false, true] {
+        let pinned = weigh_for_thread(&hub.way, &thread, "your-browser", Some("chrome")).await.unwrap();
+        let [_, args] = pair_steps(Some("chrome"));
+        let answers = async {
+            let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("tested where it was weighed");
+            assert!(matches!(order.op, IntegrationOp::ExtensionPairTest { .. }), "{:?}", order.op);
+            if moves {
+                updated(&hub, &actor, &row, json!({ "node": attic })).await;
+            }
+            wiped_answer(&hub, &node, order.id, IntegrationResult::PairTested { ok: true, reason: None });
+            if !moves {
+                let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("its pairings read there");
+                assert!(matches!(order.op, IntegrationOp::ExtensionPairPoll { .. }), "{:?}", order.op);
+                wiped_answer(&hub, &node, order.id, IntegrationResult::PairStatus(ExtensionPairStatus { paired: true, ..ExtensionPairStatus::default() }));
+            }
+        };
+        let ran = tokio::time::timeout(KEEPS_WAIT, async { tokio::join!(answers, pair_run(&hub, &actor, &pinned, &args)) }).await;
+        let ((), said) = ran.unwrap_or_else(|_| panic!("moved {moves}: a machine never weighed was asked"));
+        assert!(said.is_ok(), "moved {moves}: {said:?}");
+        nothing_asked("after its test", [&mut studio, &mut there]).await;
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// (M2) A thread's test, step or read of what is kept is sent on for the very
+/// profile weighed, by its id: another it does not see, given that slug on
+/// the same machine before the command looked again, is never run as it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_is_the_profile_weighed_whoever_has_its_slug() {
+    let (dir, hub, actor, node, row) = wiped_hub("weighed-swapped").await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let mut studio = signing_machine(&hub, &node);
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(Some("work")) {
+        let args = super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"));
+        assert_eq!((&args["node_id"], &args["profile_id"]), (&json!(node), &json!(row.id)), "{tool} {step}");
+        weighed.push((tool, args));
+    }
+    let named = json!({ "integration_id": "github", "profile_id": "work" });
+    let status = secrets_status_weighed(&hub.way, &thread, &named).await.unwrap();
+    assert_eq!((&status["node_id"], &status["profile_id"]), (&json!(node), &json!(row.id)));
+    weighed.push((SECRETS_STATUS_READ, status));
+
+    updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+    hidden_in(&hub, &kept_profile(&hub, &actor, "github", "work", None).await, &sealed);
+    for (tool, args) in weighed {
+        let answers = async {
+            let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{tool} {args}: its machine is asked"));
+            wiped_answer(&hub, &node, order.id, IntegrationResult::Refused { reason: "asked of the studio".into() });
+            order.op
+        };
+        let runs = async {
+            match tool {
+                SECRETS_STATUS_READ => format!("{:?}", client_secrets_status_by(&hub.way, &actor, Some(&thread), &args).await),
+                _ => format!("{:?}", sent_on(&hub, &actor, &thread, tool, &args).await),
+            }
+        };
+        let (op, said) = tokio::join!(answers, runs);
+        assert!(said.contains("asked of the studio"), "{tool} {args}: {said}");
+        assert_eq!(op.profile_scope(), Some(("github", "first")), "{tool} {args}");
+    }
+    // Named by its slug still, the one there now is none to the thread.
+    let refused = refused_at_once("by its slug", client_secrets_status_by(&hub.way, &actor, Some(&thread), &named)).await;
+    assert!(refused.contains("has no profile \"work\""), "{refused}");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a profile keeps, read for a thread: on the machine weighed, and
+/// refused once it moved, with the one it moved to asked nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_secrets_status_never_follows_its_profile_to_a_machine_not_weighed() {
+    let (dir, hub, actor, node, row) = wiped_hub("status-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let named = json!({ "integration_id": "github", "profile_id": "work" });
+    let answers = async {
+        let order = wiped_order(&mut studio, KEEPS_WAIT).await.expect("its machine is asked");
+        wiped_answer(&hub, &node, order.id, IntegrationResult::SecretsStatus { present: Vec::new() });
+    };
+    let ((), said) = tokio::join!(answers, secrets_status_for_thread(&hub.way, &thread, &named));
+    assert!(said.unwrap()["keys"].is_object());
+
+    let args = secrets_status_weighed(&hub.way, &thread, &named).await.unwrap();
+    updated(&hub, &actor, &row, json!({ "node": attic })).await;
+    let refused = refused_at_once("moved", client_secrets_status_by(&hub.way, &actor, Some(&thread), &args)).await;
+    assert!(refused.contains("that profile is kept on another machine"), "{refused}");
+    nothing_asked("moved", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hosted server's API-key profile is the hub's own to test and to tell
+/// of: no machine is needed, and it is held to that very profile too, never
+/// the one given its slug since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_hosted_key_profile_is_the_one_weighed_and_needs_no_machine() {
+    const HOSTED: &str = "browser-use-cloud";
+    let (dir, hub, actor, node) = connected_hub("hosted-weighed").await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": HOSTED } })).await;
+    let row = kept_profile(&hub, &actor, HOSTED, "work", None).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let named = json!({ "integration_id": HOSTED, "profile_id": "work" });
+    let name = PROFILE_TEST_TOOL.replacen('_', ".", 1);
+    assert_eq!(secrets_status_for_thread(&hub.way, &thread, &named).await.unwrap(), json!({ "keys": { "api_key": false } }));
+    let said = setup_tool(&hub.way, &thread, PROFILE_TEST_TOOL, &named).await.unwrap().to_string();
+    assert!(said.contains("No API key is kept"), "{said}");
+
+    let args = on_hub_key(&hub.way, &thread, &named).await.unwrap().expect("the hub's own");
+    assert_eq!(args["profile_id"], json!(row.id));
+    assert_eq!(secrets_status_weighed(&hub.way, &thread, &named).await.unwrap(), args);
+    // Another has its slug now, and a key: one the thread does not see.
+    updated(&hub, &actor, &row, json!({ "slug": "first" })).await;
+    let other = kept_profile(&hub, &actor, HOSTED, "work", None).await;
+    hidden_in(&hub, &other, &sealed);
+    let key = crate::remote_mcp_key::kept_key("bu_of_another", "https://api.browser-use.com/v3/mcp").unwrap();
+    crate::remote_mcp::RemoteMcpTokenStore::new(hub.way.keys.clone()).save(&crate::remote_mcp::token_key(HOSTED, Some(other.id.as_str())), &key, 1).unwrap();
+    assert_eq!(client_secrets_status(&hub.way, &actor, &named).await.unwrap(), json!({ "keys": { "api_key": true } }), "the premise");
+    assert_eq!(client_secrets_status_by(&hub.way, &actor, Some(&thread), &args).await.unwrap(), json!({ "keys": { "api_key": false } }));
+    let said = format!("{:?}", setup_command_by(&hub.way, &actor, Some(&thread), &name, &args).await.unwrap().output);
+    assert!(said.contains("No API key is kept"), "{said}");
+    for refused in [secrets_status_for_thread(&hub.way, &thread, &named).await, setup_tool(&hub.way, &thread, PROFILE_TEST_TOOL, &named).await] {
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("has no profile \"work\""), "{refused}");
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// (F2) A thread's step naming no profile, none kept as `default` as its
+/// machine was weighed: one it does not see, kept there since, is no profile
+/// to it as the step is run either, never probed nor signed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_never_takes_up_a_default_profile_it_does_not_see() {
+    let (dir, hub, actor, node) = connected_hub("weighed-default-unseen").await;
+    let attic = another_machine(&hub, &actor).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(None) {
+        weighed.push((tool, super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"))));
+    }
+    hidden_in(&hub, &kept_profile(&hub, &actor, "github", DEFAULT_PROFILE, None).await, &sealed);
+    for (tool, args) in weighed {
+        let refused = refused_at_once(&format!("{tool} {args}"), async { sent_on(&hub, &actor, &thread, tool, &args).await.map_err(|why| why.to_string()) }).await;
+        assert!(refused.contains("has no profile \"default\""), "{tool} {args}: {refused}");
+    }
+    nothing_asked("a default unseen", [&mut studio, &mut there]).await;
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A sign-in finished with a code its page shows the owner is his own, said
+/// again as the step is run: a `default` profile that signs in so may be kept
+/// after a thread's call was weighed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_sign_in_is_never_one_that_takes_the_owners_code() {
+    let (dir, hub, actor, node) = connected_hub("weighed-pasted").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "gcp", &node).await;
+    kept_profile(&hub, &actor, "gcp", DEFAULT_PROFILE, None).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+    // As one weighed before that profile was kept is sent on.
+    let args = json!({ "integration_id": "gcp", "node_id": node, "step": "login" });
+    for tool in [OWNER_STEP_START_TOOL, OWNER_STEP_TOOL] {
+        let refused = refused_at_once(tool, async { sent_on(&hub, &actor, &thread, tool, &args).await.map_err(|why| why.to_string()) }).await;
+        assert!(refused.contains(PASTED_CODE_IS_THE_OWNERS), "{tool}: {refused}");
+    }
+    nothing_asked("a pasted code", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

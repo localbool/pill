@@ -4,6 +4,8 @@
 //! ([`unrecorded`]); and the same setup run for the owner by a thread
 //! (Wave 1 parity, [`run_setup_step`]).
 
+use super::custom_plugins::setup_command_by;
+use super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread};
 use super::*;
 
 /// Whether `args` name `what` among what their screen `draws`.
@@ -384,7 +386,8 @@ pub(super) async fn target_for(way: &WayIn, thread: &ThreadId, args: &Value, req
     target_in(way, args, required, Some(thread)).await
 }
 
-async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&ThreadId>) -> Result<Target, pill_proto::Rejected> {
+/// [`target_for`] where a thread asks (`by`), else [`target_of`].
+pub(super) async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&ThreadId>) -> Result<Target, pill_proto::Rejected> {
     use pill_proto::Rejected;
     let integration = opt_text(args, "integration_id")?.ok_or_else(|| Rejected::invalid("name the `integration_id`"))?.to_lowercase();
     // The owner's own setup: the built-ins and every plugin of the owner's,
@@ -503,11 +506,23 @@ pub(super) fn slug_of(row: Option<&IntegrationProfileRow>) -> String {
 /// secret the profile's way in asks for, read from its machine; never a
 /// value.
 pub async fn client_secrets_status(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
+    client_secrets_status_by(way, actor, None, args).await
+}
+
+/// [`client_secrets_status`] for a thread (`by`), the profile looked up as
+/// the thread sees it and its machine weighed for it, or the owner's own
+/// screen's (none).
+pub(super) async fn client_secrets_status_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<Value, String> {
     owner_only(way, actor, SECRETS_STATUS_READ).await.map_err(|why| why.to_string())?;
     if let Some(status) = crate::remote_mcp_key::secrets_status(way, args).await? {
         return Ok(status);
     }
-    let target = target_of(way, args, true).await.map_err(|why| why.to_string())?;
+    let target = target_in(way, args, true, by).await.map_err(|why| why.to_string())?;
+    // One whose key the hub was to keep names no machine weighed: should it
+    // be a machine's by now, that one is weighed here.
+    if let Some(thread) = by {
+        node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+    }
     let names = secret_names(&target.entry, target.entry.provider_of(target.row.as_ref()));
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::ProfileSecretsStatus { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()) };
@@ -1133,9 +1148,36 @@ pub(super) fn machines_for(capabilities: serde_json::Map<String, Value>, found: 
 /// the owner for a thread [`setup_thread_owner`] lets through.
 pub async fn secrets_status_for_thread(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, String> {
     let owner = setup_thread_owner(way, thread).await?;
-    let target = target_for(way, thread, args, true).await.map_err(|why| why.to_string())?;
-    node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
-    client_secrets_status(way, &owner, args).await
+    let args = secrets_status_weighed(way, thread, args).await.map_err(|why| why.to_string())?;
+    client_secrets_status_by(way, &owner, Some(thread), &args).await
+}
+
+/// `args` of a thread's [`secrets_status_for_thread`] as they are sent on:
+/// the very profile it named, by its id, and the machine weighed for it, as
+/// [`on_weighed_machine`] names them. A hosted server's API-key profile has
+/// none ([`hub_keyed_for`]).
+pub(super) async fn secrets_status_weighed(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Value, Rejected> {
+    if let Some(args) = on_hub_key(way, thread, args).await? {
+        return Ok(args);
+    }
+    let target = target_for(way, thread, args, true).await?;
+    node_for_thread(way, thread, &target.node).await?;
+    let mut args = args.clone();
+    args["node_id"] = json!(target.node);
+    if let Some(row) = &target.row {
+        args["profile_id"] = json!(row.id.as_str());
+    }
+    Ok(args)
+}
+
+/// `args` with a hosted server's API-key profile ([`hub_keyed_for`]) named by
+/// its id: another given its slug since is never the one tested or told of.
+/// `None`: any other.
+pub(super) async fn on_hub_key(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Option<Value>, Rejected> {
+    let Some(target) = hub_keyed_for(way, thread, args).await? else { return Ok(None) };
+    let mut args = args.clone();
+    args["profile_id"] = json!(target.row.id.as_str());
+    Ok(Some(args))
 }
 
 /// A hosted server's API-key profile a thread's setup names
@@ -1271,7 +1313,8 @@ pub async fn drop_ended_staged_secrets_in(record: &crate::record::Record, keys: 
 /// owner, and a profile moved since, or a `default` one kept since on another
 /// machine, would else take the step to one never weighed: named, the first
 /// is refused ([`target_in`]) and the second is a setup of its own on the
-/// machine weighed ([`owner_target_in`]).
+/// machine weighed ([`owner_target_in`]). A profile is named by its id, so
+/// another given its slug since is never taken for it.
 pub(super) async fn on_weighed_machine(way: &WayIn, thread: &ThreadId, tool: &str, step: &str, mut args: Value) -> Result<Value, String> {
     // An owner's step naming no profile is a kept `default` profile's
     // ([`owner_target_in`]): its machine is the one weighed, and the step is
@@ -1286,7 +1329,7 @@ pub(super) async fn on_weighed_machine(way: &WayIn, thread: &ThreadId, tool: &st
     }
     if let Some(map) = args.as_object_mut() {
         map.insert("node_id".into(), json!(target.node));
-        if let (true, Some(row)) = (of_a_step, &target.row) {
+        if let Some(row) = &target.row {
             map.insert("profile_id".into(), json!(row.id.as_str()));
         }
     }
@@ -1324,6 +1367,15 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
     if (tool == OWNER_STEP_TOOL && step == "logout") || (tool == EXTENSION_PAIR_TOOL && matches!(step.as_str(), "revoke" | "cancel")) {
         return Err(DESTRUCTIVE_SETUP_REFUSED.to_owned());
     }
+    // A hosted server's API-key profile is tested by the hub itself: no
+    // machine is asked for, or needed online.
+    let keyed = match tool {
+        PROFILE_TEST_TOOL => built_on_heap(|| on_hub_key(way, thread, &args)).await.map_err(|why| why.to_string())?,
+        _ => None,
+    };
+    let hub_keyed = keyed.is_some();
+    args = keyed.unwrap_or(args);
+    let mut pinned = None;
     // The machine each acts on is one this thread may set an integration
     // up on ([`node_for_thread`]); a live session's is bound when started.
     match tool {
@@ -1332,9 +1384,7 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
             let node = node.parse::<NodeId>().map_err(|_| format!("{INVALID_ARG}: `node` is not a machine's id"))?;
             node_for_thread(way, thread, &node).await.map_err(|why| why.to_string())?;
         }
-        // A hosted server's API-key profile is tested by the hub itself: no
-        // machine is asked for, or needed online.
-        PROFILE_TEST_TOOL if hub_keyed_for(way, thread, &args).await.map_err(|why| why.to_string())?.is_some() => {}
+        PROFILE_TEST_TOOL if hub_keyed => {}
         PROFILE_TEST_TOOL | OWNER_STEP_TOOL | OWNER_STEP_START_TOOL => {
             // A hosted server's profile is checked by the hub itself, as
             // the member's test checks it: no machine keeps it, so none is
@@ -1348,9 +1398,9 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
             args = built_on_heap(|| on_weighed_machine(way, thread, tool, &step, args)).await?;
         }
         EXTENSION_PAIR_TOOL => {
-            let named = json!({ "integration_id": text_arg(&args, "integration"), "profile_id": text_arg(&args, "profile") });
-            let target = target_for(way, thread, &named, false).await.map_err(|why| why.to_string())?;
-            node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+            // Held to the profile and the machine weighed, as it is run.
+            let integration = text_arg(&args, "integration").ok_or("name the `integration`")?;
+            pinned = Some(built_on_heap(|| weigh_for_thread(way, thread, integration, text_arg(&args, "profile"))).await.map_err(|why| why.to_string())?);
         }
         _ => {}
     }
@@ -1368,14 +1418,14 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
                 map.remove("node");
                 map.remove("node_id");
             }
-            return built_on_heap(|| client_extension_pair(way, &owner, &args)).await;
+            return built_on_heap(|| client_extension_pair_by(way, &owner, pinned.as_ref(), &args)).await;
         }
-        EXTENSION_PAIR_TOOL => built_on_heap(|| pair_command(way, &owner, &args)).await,
+        EXTENSION_PAIR_TOOL => built_on_heap(|| pair_command_by(way, &owner, pinned.as_ref(), &args)).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => built_on_heap(|| owner_step::command_by(way, &owner, Some(thread), &name, &args)).await,
         PLUGIN_CHECK_TOOL => built_on_heap(|| plugin_checked(way, &args, Some(thread))).await.map(|output| pill_proto::Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false }),
         OWNER_STEP_TOOL if step == "open_privacy_pane" => built_on_heap(|| open_privacy_pane(way, &owner, &args)).await,
-        PROFILE_TEST_TOOL | OWNER_STEP_TOOL => built_on_heap(|| setup_command(way, &owner, &name, &args)).await,
+        PROFILE_TEST_TOOL | OWNER_STEP_TOOL => built_on_heap(|| setup_command_by(way, &owner, Some(thread), &name, &args)).await,
         other => return Err(format!("`{other}` is not an integration setup tool")),
     };
     applied.map(|applied| crate::tools::command_answer(&applied)).map_err(|why| why.to_string())

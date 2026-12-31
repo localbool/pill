@@ -2,6 +2,7 @@
 //! commands' own steps (an install, a profile's secrets, its check); and a
 //! removed profile wiped from its machine ([`spawn_wipe_profiles`]).
 
+use super::owner_setup::target_in;
 use super::*;
 
 /// The longest `from` or `written_by` a screen may say of a plugin.
@@ -620,6 +621,14 @@ async fn asked_first(way: &WayIn, actor: &Actor, target: &Target, provider: Opti
 /// whichever ran (0.9 MiB of a worker's 2 MiB; wiki
 /// `engineering/hub-debug-stack-headroom`).
 pub(super) async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    setup_command_by(way, actor, None, name, args).await
+}
+
+/// [`setup_command`] for a test or an owner's step a thread runs for the
+/// owner (`by`), or his own screen's (none): the profile is looked up as the
+/// thread sees it, so one it does not see, kept since its call was weighed,
+/// is no profile to it here either.
+pub(super) async fn setup_command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
     use pill_proto::{Applied, Rejected};
     owner_only(way, actor, name).await?;
     // A hosted server's API key is the hub's to keep and test, never a
@@ -633,8 +642,8 @@ pub(super) async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: 
         SECRET_SET_COMMAND => built_on_heap(|| secret_set_step(way, files, args)).await?,
         SECRET_IMPORT_COMMAND => built_on_heap(|| secret_import_step(way, files, args)).await?,
         SECRET_CLEAR_COMMAND => built_on_heap(|| secret_clear_step(way, files, args)).await?,
-        TEST_COMMAND => built_on_heap(|| test_step(way, actor, args)).await?,
-        OWNER_STEP_COMMAND => built_on_heap(|| one_owner_step(way, actor, args)).await?,
+        TEST_COMMAND => built_on_heap(|| test_step(way, actor, by, args)).await?,
+        OWNER_STEP_COMMAND => built_on_heap(|| one_owner_step(way, actor, by, args)).await?,
         other => return Err(Rejected::invalid(format!("`{other}` is not an integration's setup command"))),
     };
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
@@ -763,16 +772,21 @@ async fn secret_clear_step(way: &WayIn, files: &std::sync::Arc<crate::files::Fil
 }
 
 /// `integration.profile_test`: the profile's sign-in renewed where it is due,
-/// then its check run.
-async fn test_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+/// then its check run. `by`: as [`setup_command_by`]'s.
+async fn test_step(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let failed = |error: String| Rejected::Failed { error };
     // A hosted server's profile is checked by the hub itself, as
     // the health check checks it: no machine keeps it.
-    if let Some(output) = built_on_heap(|| health::manual_remote_test(way, args, None)).await? {
+    if let Some(output) = built_on_heap(|| health::manual_remote_test(way, args, by)).await? {
         return Ok(output);
     }
-    let target = target_of(way, args, true).await?;
+    let target = target_in(way, args, true, by).await?;
+    // One the hub was to test itself names no machine weighed: should it be
+    // a machine's by now, that one is weighed here.
+    if let Some(thread) = by {
+        node_for_thread(way, thread, &target.node).await?;
+    }
     // A profile of an integration with more than one way in is
     // checked under its own, never passed for want of a test.
     chosen_way(&target.entry, target.entry.provider_of(target.row.as_ref()))?;
@@ -802,8 +816,8 @@ async fn test_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_prot
 }
 
 /// `integration.owner_step`: a sign-in, its second half, a check or a sign-out
-/// run on the profile's machine.
-async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+/// run on the profile's machine. `by`: as [`setup_command_by`]'s.
+async fn one_owner_step(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let failed = |error: String| Rejected::Failed { error };
     let step = match opt_text(args, "step")?.as_deref() {
@@ -821,20 +835,20 @@ async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill
         (_, Some(_)) => return Err(Rejected::invalid("only `step: login_complete` takes a `code`")),
         (_, None) => None,
     };
-    let mut target = owner_target_in(way, args, None).await?;
+    let mut target = owner_target_in(way, args, by).await?;
     // A sign-in finished with a pasted code runs live
     // (`integration.owner_step_start`), never as one step: only a
     // screen from before those asks for it here, and it has nowhere
     // to take the code. Said before anything is sent to the machine.
     if step == OwnerStep::Login && signing_way(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).is_some_and(|auth_way| auth_way.pastes_code()) {
-        return Err(Rejected::invalid(PASTED_CODE_NEEDS_A_NEWER_SCREEN));
+        return Err(Rejected::invalid(if by.is_some() { PASTED_CODE_IS_THE_OWNERS } else { PASTED_CODE_NEEDS_A_NEWER_SCREEN }));
     }
     // A sign-out with no profile named runs in the `default` folder:
     // where a profile is kept under that slug, it is that profile's,
     // held to its own way in and kept as signed out, never a session
     // gone from its machine while its row still says signed in.
     if step == OwnerStep::Logout && default_kept(way, &target).await?.is_some() {
-        target = target_of(way, &naming_default(args), true).await?;
+        target = target_in(way, &naming_default(args), true, by).await?;
     }
     // The host's check runs as `integration.profile_test` does: its
     // test, then its cleanup whatever the test did (Blender's
