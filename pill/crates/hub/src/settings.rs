@@ -2168,8 +2168,9 @@ fn opencode_jsonc(have: &BTreeMap<String, String>) -> Option<(&String, &String)>
 
 /// Why `command`, a `harness.set` or `harness.add` of OpenCode over `row`, its
 /// row now, is refused: it would leave the runs through the gateway a settings
-/// file ([`opencode_configs`], each of them) that is not one JSON object, or an
-/// `opencode.jsonc` ([`opencode_jsonc`]) that is none once its comments and
+/// file ([`opencode_configs`], each of them) that is not one JSON object or
+/// whose policies are no list of rules ([`policies_unread`]), or an
+/// `opencode.jsonc` ([`opencode_jsonc`]) that is no object once its comments and
 /// trailing commas are gone, on which the node starts none of them. Said as it
 /// is saved, not when a run fails.
 ///
@@ -2199,8 +2200,12 @@ pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harne
     let named = |key: &str| key.strip_prefix("file.").unwrap_or(key).trim().to_owned();
     let before = opencode_configs(&had);
     for (key, body) in opencode_configs(&have).into_iter().filter(|now| !before.contains(now)) {
-        if let Some(why) = json_object_unread(body) {
-            return Some(format!("OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas", named(key)));
+        let config = match json_object(body) {
+            Ok(config) => config,
+            Err(why) => return Some(format!("OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas", named(key))),
+        };
+        if let Some(policies) = policies_unread(&config) {
+            return Some(format!("`{policies}` in OpenCode's settings file `{}` is not a list of rules. Its runs through Pill's gateway start only where it is one, each rule a JSON object, or is left out", named(key)));
         }
     }
     let (key, body) = opencode_jsonc(&have).filter(|now| opencode_jsonc(&had) != Some(*now))?;
@@ -2210,15 +2215,27 @@ pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harne
     Some(format!("OpenCode's settings file `{}` is not a JSON object. Its runs through Pill's gateway start only on one, though comments and trailing commas are fine in it", named(key)))
 }
 
-/// Why `body`, a settings file as a harness's row holds it, is no JSON object
-/// once a node has filled it in, in words that quote none of it (it may hold a
-/// key). None: it is one.
-fn json_object_unread(body: &str) -> Option<String> {
+/// `body`, a settings file as a harness's row holds it, as the JSON object it
+/// is once a node has filled it in. An error where it is none: why, in words
+/// that quote none of it (it may hold a key).
+fn json_object(body: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     match serde_json::from_str::<serde_json::Value>(&filled_blank(body)) {
-        Ok(serde_json::Value::Object(_)) => None,
-        Ok(_) => Some("is not a JSON object".to_owned()),
-        Err(err) => Some(format!("is not JSON ({err})")),
+        Ok(serde_json::Value::Object(object)) => Ok(object),
+        Ok(_) => Err("is not a JSON object".to_owned()),
+        Err(err) => Err(format!("is not JSON ({err})")),
     }
+}
+
+/// Which of the policies `config`, an OpenCode config, has is no list of rules,
+/// each a JSON object: the node (its `gateway_policies`) cannot keep those to
+/// the gateway's providers, and starts no run through it. None: each it has is
+/// one.
+fn policies_unread(config: &serde_json::Map<String, serde_json::Value>) -> Option<&'static str> {
+    let unread = |policies: Option<&serde_json::Value>| policies.is_some_and(|policies| policies.as_array().is_none_or(|rules| !rules.iter().all(serde_json::Value::is_object)));
+    if unread(config.get("policies")) {
+        return Some("policies");
+    }
+    unread(config.get("experimental").and_then(|experimental| experimental.get("policies"))).then_some("experimental.policies")
 }
 
 /// `body`, a settings file as a harness's row holds it, as a node writes it,
@@ -4360,8 +4377,9 @@ mod upgrade_tests {
     }
 
     /// A save that would leave OpenCode's runs through the gateway a settings
-    /// file that is no JSON object is refused, wherever its home names it and
-    /// whichever of the two changed; anything else is saved as before.
+    /// file that is no JSON object, or whose policies are no list of rules, is
+    /// refused, wherever its home names it and whichever of the two changed;
+    /// anything else is saved as before.
     #[test]
     fn a_save_of_an_opencode_config_the_gateway_cannot_run_on_is_refused() {
         use pill_proto::{command::{HarnessAdd, HarnessSet}, Command};
@@ -4385,7 +4403,24 @@ mod upgrade_tests {
         let add = |settings: BTreeMap<String, String>| Command::HarnessAdd(HarnessAdd { name: "opencode".into(), icon: None, version: LATEST.into(), from: String::new(), settings, available: false });
 
         let wrong = ["// sk-mine\n{}", "{\"a\": 1, /* sk-mine */ \"b\": 2}", "{\"a\": [1,],}", "{\"sk-mine\": ", "[]", "\"sk-mine\"", "null", " \n", "{verbatim}// sk-mine\n{}", "{verbatim}{\"mcp\": {mcp_servers}}"];
-        for body in wrong {
+        // Nor on policies that are no list of rules, in either place.
+        let policies = ["{}", "null", "\"sk-mine\"", "true", "{\"action\": \"sk-mine\"}", "[\"sk-mine\"]", "[null]", "[[]]", "[{\"action\": \"provider.use\"}, \"sk-mine\"]"];
+        let policies: Vec<(&str, String)> = policies
+            .iter()
+            .flat_map(|said| {
+                [
+                    ("`policies`", format!("{{\"policies\": {said}}}")),
+                    ("`policies`", format!("{{\"policies\": {said}, \"experimental\": {{\"policies\": []}}}}")),
+                    ("`experimental.policies`", format!("{{\"policies\": [], \"experimental\": {{\"policies\": {said}}}}}")),
+                    ("`experimental.policies`", format!("{{verbatim}}{{\"experimental\": {{\"policies\": {said}}}}}")),
+                ]
+            })
+            .collect();
+        for (named, body) in &policies {
+            let refused = opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {body}"));
+            assert!(refused.starts_with(named) && refused.contains("not a list of rules"), "{body}: {refused}");
+        }
+        for body in wrong.into_iter().chain(policies.iter().map(|(_, body)| body.as_str())) {
             let refused = opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {body}"));
             assert!(refused.contains("`{home}/xdg/config/opencode/opencode.json`") && refused.contains("Pill's gateway") && !refused.contains("sk-mine"), "{refused}");
             assert!(opencode_config_refused(&set("OpenCode", &[(OPENCODE_CONFIG, body)]), Some(&have)).is_some(), "however it is named");
@@ -4442,6 +4477,11 @@ mod upgrade_tests {
             "{\"theme\": \"// not a comment, {address}\"}\n",
             "{\"mcp\": {mcp_servers}, \"skills\": {skills}, \"n\": {models.count}, \"x\": {\"y\": \"{env:HOME}\"}}",
             "{verbatim}{\"theme\": \"dark\"}",
+            "{\"policies\": [], \"experimental\": {\"policies\": [{}]}}",
+            "{\"policies\": [{\"action\": \"provider.use\", \"resource\": \"*\", \"effect\": \"deny\"}, {\"action\": 1}]}",
+            // Policies the node looks for nowhere else.
+            "{\"experimental\": [], \"agent\": {\"policies\": {}}}",
+            "{\"experimental\": null}",
         ] {
             assert_eq!(opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&have)), None, "{body}");
         }
@@ -4517,6 +4557,12 @@ mod upgrade_tests {
         let refused = opencode_config_refused(&set(&[("home", &home), (JSONC, "// mine\n{}")]), Some(&have)).unwrap();
         assert!(refused.contains("no comments or trailing commas"), "{refused}");
         assert_eq!(opencode_config_refused(&set(&[("home", &home), (JSONC, "{}")]), Some(&have)), None);
+        // So are its policies, which the node only reads for what they deny
+        // where it is not.
+        let policies = "{\"policies\": {}}";
+        assert_eq!(opencode_config_refused(&set(&[(JSONC, policies)]), Some(&have)), None);
+        assert!(opencode_config_refused(&set(&[("home", &home), (JSONC, policies)]), Some(&have)).unwrap().starts_with("`policies` in"));
+        assert!(opencode_config_refused(&set(&[("home", &home)]), Some(&row(&with(&[(JSONC, policies)])))).is_some());
     }
 
     /// However a member wrote their Codex config, its remote feature gates
