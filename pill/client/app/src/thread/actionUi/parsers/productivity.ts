@@ -6,9 +6,9 @@ import { currencyCode, minorDigits, minorWords } from "../../../asks/currency";
 import { dayClock, hm } from "../../../times";
 import type { ResultRow, Section } from "../types";
 import { counted, say } from "../words";
-import { at, bagsAt, between, clockAt, col, countOfWords, factRows, factsSection, gridView, isWhole, isoAt, linkFact, listAt, msAt, namesAt, numAt, oneLine, rowsIn, rowsOrOne, stateWord, textAt, wholeJson } from "./records";
+import { at, bagsAt, between, clockAt, col, countOfWords, factRows, factsSection, grid, gridView, isWhole, isoAt, linkFact, listAt, msAt, namesAt, numAt, oneLine, otherArgs, rowsIn, rowsOrOne, saysNothing, stateWord, tabled, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
-import { bag, flagFacts, httpsHref, word } from "./universal";
+import { answerOf, bag, flagFacts, httpsHref, word } from "./universal";
 import type { Bag, Call, CliCall, Kept, ToolCall } from "./universal";
 
 const text = (label: string, ...paths: string[]): Column => ({ label, of: (r) => oneLine(textAt(r, ...paths)) });
@@ -37,6 +37,11 @@ function eventWhen(r: Bag): string {
   if (r.all_day === true) return to === undefined || dayOf(from) === dayOf(to - 1) || to <= from ? dayOf(from) : `${dayOf(from)} – ${dayOf(to - 1)}`;
   return `${dayClock(from)}${to === undefined || to <= from ? "" : ` – ${sameDay ? hm(to) : dayClock(to)}`}`;
 }
+/** When an event starts, for its place among others: one that is all of a day is there from that day's midnight, here. */
+const startsAt = (r: Bag): number => {
+  const ms = msAt(r, "start_date", "start.dateTime") ?? Date.parse(`${textAt(r, "start.date")}T00:00:00`);
+  return Number.isFinite(ms) ? ms : Number.MAX_SAFE_INTEGER;
+};
 const isEvent = (r: Bag): boolean => (typeof r.title === "string" || typeof r.summary === "string") && (Object.hasOwn(r, "start_date") || !!bag(r.start));
 function calendar(call: Call, output: string, how: Kept): View | null {
   const asked = call.kind === "cli" ? flagFacts(call) : [];
@@ -53,7 +58,7 @@ function calendar(call: Call, output: string, how: Kept): View | null {
         ...words(textAt(one, "notes", "description")),
       ],
     };
-  return gridView([...rows].sort((a, b) => (msAt(a, "start_date", "start.dateTime") ?? 0) - (msAt(b, "start_date", "start.dateTime") ?? 0)), some("events", rows.length), [
+  return gridView([...rows].sort((a, b) => startsAt(a) - startsAt(b)), some("events", rows.length), [
     text(col("title"), "title", "summary"),
     { label: col("when"), of: eventWhen },
     text(col("calendar"), "calendar"),
@@ -150,12 +155,34 @@ function linear(call: ToolCall, output: string, how: Kept): View | null {
 
 /** A page's own words out of the tags Notion's server sends them in. */
 const pageWords = (said: string): string => between(said, "<content>", "</content>") || said;
+/** The most pages made in one call that are drawn with their words: the rest are named under them. */
+const PAGES_MOST = 3;
+const pageTitle = (p: Bag): string => textAt(p, "properties.title", "properties.Name", "title") || Object.values(bag(p.properties) ?? {}).map(word).find(Boolean) || "";
+/** Pages made: each as it was given and where the answer says it is now. An answer that lists none (why they were refused) is drawn itself. */
+function pagesMade(call: ToolCall, pages: Bag[], output: string, how: Kept): View {
+  const listed = saysNothing(output) ? [] : (rowsIn(output, how, ["pages", "results"]) ?? []);
+  const made = listed.every((r) => httpsHref(r.url)) ? listed : [];
+  // As many as were given are those, in their order; any other number is a list of its own.
+  const each = made.length === pages.length;
+  const named = pages.map((p, i) => ({ title: pageTitle(p), content: textAt(p, "content"), url: each ? made[i]!.url : "" }));
+  const columns: Column[] = [{ label: col("title"), of: (p) => oneLine(textAt(p, "title") || pageTitle(p)) || "–" }];
+  return {
+    facts: otherArgs(call.args, ["pages"]),
+    tally: made.length ? [counted("page", made.length)] : [],
+    sections: [
+      ...named.slice(0, PAGES_MOST).flatMap((p): Section[] => [...factsSection([...factRows([[col("title"), p.title || (p.content ? "" : "–")]]), ...linkFact(col("url"), p.url)]), ...words(p.content)]),
+      ...tabled(grid(named.slice(PAGES_MOST), columns, (p) => p.url)),
+      ...(made.length && !each ? tabled(grid(made, columns, (p) => p.url)) : []),
+      ...(made.length || saysNothing(output) ? [] : answerOf(output, [], how).sections),
+    ],
+    given: true,
+  };
+}
 function notion(call: ToolCall, output: string, how: Kept): View | null {
   const tool = call.tool.replace(/^notion[-_]/, "").replace(/_/g, "-");
   if (tool === "create-pages") {
     const pages = bagsAt(call.args, "pages");
-    if (!pages.length) return null;
-    return { sections: pages.slice(0, 3).flatMap((p): Section[] => [...factsSection(factRows([[col("title"), textAt(p, "properties.title", "properties.Name", "title")]])), ...words(textAt(p, "content"))]), given: true };
+    return pages.length ? pagesMade(call, pages, output, how) : null;
   }
   if (tool === "search") {
     const query = word(call.args.query);
@@ -182,12 +209,14 @@ function notion(call: ToolCall, output: string, how: Kept): View | null {
 
 // ---------------------------------------------------------------------------------------------------------- Stripe
 
-/** Two currencies Stripe counts in hundredths, though they have none. */
+/** Two currencies Stripe counts in hundredths, though they have none; and one it counts whole, though it has them. */
 const HUNDREDTHS = new Set(["ISK", "UGX"]);
+const WHOLE = new Set(["MGA"]);
 /** An amount of Stripe's, in the smallest unit of its currency, as money; "" where it is none. */
 export function moneyOf(amount: unknown, currency: unknown): string {
   const code = currencyCode(currency);
   if (typeof amount !== "number" || !Number.isFinite(amount) || !code) return "";
+  if (WHOLE.has(code)) return minorWords(amount * 10 ** minorDigits(code), code);
   return minorWords(HUNDREDTHS.has(code) && !minorDigits(code) ? amount / 100 : amount, code);
 }
 const money = (label: string, ...paths: string[]): Column => ({ label, of: (r) => moneyOf(numAt(r, ...paths), r.currency), as: "num" });

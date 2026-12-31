@@ -205,8 +205,9 @@ const PLUMBING = new Set(
     "output-format jsonpath verbose debug silent header H preview hostname config no-input non-interactive no-prompt").split(" "),
 );
 /** What names a key, a token or a password, on its own or under another name (`auth.password`, `db:token`): its value is never drawn as a fact, whoever wrote it there. */
-const SECRET = /(?:^|[\s_.:-])(?:token|secret|password|passwd|passphrase|passcode|(?:api|access|private|secret|signing)[\s_-]?key|credentials?|auth|authorization|bearer|cookie|otp)$/i;
-export const isSecret = (key: string): boolean => SECRET.test(key.replace(/([a-z\d])([A-Z])/g, "$1-$2"));
+const SECRET = /(?:^|[\s_.:-])(?:token|secret|password|passwd|passphrase|passcode|(?:api|access|private|secret|signing)[\s_-]?key|secret[\s_-]?(?:string|binary)|credentials?|auth|authorization|bearer|cookie|otp)$/i;
+/** One put inside another (`config[secret]`, `data[token][]`, as a form writes it) is one by any part of its name. */
+export const isSecret = (key: string): boolean => key.replace(/%5b/gi, "[").replace(/%5d/gi, "]").split(/[[\]]+/).some((part) => SECRET.test(part.replace(/([a-z\d])([A-Z])/g, "$1-$2")));
 
 const ACRONYMS: ReadonlySet<string> = new Set(["id", "ttl", "url", "ip", "arn", "cpu", "dns", "api", "cidr", "vpc", "sha", "os"]);
 /** A key as a label: `headRefName` is "Head ref name", `ttl` "TTL". */
@@ -227,11 +228,17 @@ function valueOf(flag: string, v: string): string | null {
   return GIVEN.test(flag) ? `${v.slice(0, at)}=\u2026` : v;
 }
 
+/** Whether a command is given a secret to keep, under a name that says nothing of it: what is said of it is only what is named here. */
+const keepsSecret = (c: CliCall): boolean => c.program === "gh" && c.words[0] === "secret";
+const BESIDE_SECRET = new Set(["repo", "org", "env", "e", "app", "a", "user", "u", "visibility", "v", "repos", "r", "no-store"]);
+/** Whether a flag's value is a secret by what the command does with it (`gh secret set --body`, a `SecureString`'s `--value`). */
+const givesSecret = (c: CliCall, flag: string): boolean => (keepsSecret(c) && !BESIDE_SECRET.has(flag)) || (flag === "value" && c.words[1] === "put-parameter" && flagOf(c, "type") === "SecureString");
+
 /** What a command was asked, as facts: its flags less the plumbing and those `skip` names, and the profile it ran as. */
 export function flagFacts(c: CliCall, skip: readonly string[] = []): Fact[] {
   const out: Fact[] = [];
   for (const [k, v] of c.flags) {
-    if (PLUMBING.has(k) || skip.includes(k) || isSecret(k)) continue;
+    if (PLUMBING.has(k) || skip.includes(k) || isSecret(k) || givesSecret(c, k)) continue;
     const said = v === true ? "" : valueOf(k, v);
     if (said !== null) out.push(v === true ? { v: labelOf(k) } : { k: labelOf(k), v: said });
   }
@@ -244,8 +251,9 @@ const WORDS_MOST = 80;
 /** A command's words, as what its drawer is about. A letter given as a word is no word of it. */
 export function wordsOf(c: CliCall): string {
   let said = "";
-  for (const w of c.words) {
-    if (/\n/.test(w) || said.length + w.length > WORDS_MOST || valueOf("", w) === null) return said ? `${said} \u2026` : "";
+  for (const [i, w] of c.words.entries()) {
+    // A value written on to its flag (`-b'two words'`) is read as a word: past a secret's own name there is none to say.
+    if ((keepsSecret(c) && i > 2) || /\n/.test(w) || said.length + w.length > WORDS_MOST || valueOf("", w) === null) return said ? `${said} \u2026` : "";
     said = said ? `${said} ${w}` : w;
   }
   return said;
@@ -703,5 +711,5 @@ export function answerOf(text: string, columns: readonly string[] = [], { cut = 
   const facts = one ? factsOf(bag(one.result) ?? bag(one.output) ?? one) : [];
   if (facts.length) return { sections: [{ kind: "facts", rows: facts }], same: [], count };
   if (json === undefined && read && isMarkdown(said)) return { sections: [{ kind: "words", body: said }], same: [], count };
-  return { sections: [{ kind: "text", text: json === undefined ? said : JSON.stringify(json, null, 2) }], same: [], count };
+  return { sections: [{ kind: "text", text: json === undefined ? said : JSON.stringify(json, (k, v: unknown) => (k && isSecret(k) ? "\u2026" : v), 2) }], same: [], count };
 }

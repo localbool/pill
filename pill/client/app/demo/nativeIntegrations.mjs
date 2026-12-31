@@ -38,7 +38,7 @@ index ecf0b81beea..f9ff2bcc78b 100644
  use rust_decimal::Decimal;
 -use rust_decimal::RoundingStrategy::MidpointAwayFromZero;
 +use rust_decimal::RoundingStrategy::MidpointNearestEven;
- 
+\x20
 -/// Rounds a settled amount to two places.
 -pub fn settle(amount: Decimal) -> Decimal {
 -    amount.round_dp_with_strategy(2, MidpointAwayFromZero)

@@ -2,11 +2,12 @@
 // said it; a call that merely returned was Sent. Then what was read: an inbox a letter a row, a letter on its own paper,
 // chats, and what was said in one, whichever service it came by. An address or a number is said in the drawer alone.
 
-import type { ActionPresentation, Status } from "../types";
-import { say } from "../words";
-import { at, bagsAt, clockAt, col, factRows, factsSection, gridView, isWhole, isoAt, numAt, oneLine, rowsOrOne, textAt, wholeJson } from "./records";
+import { dayClock } from "../../../times";
+import type { ActionPresentation, Section, Status } from "../types";
+import { counted, say } from "../words";
+import { at, bagsAt, clockAt, col, factRows, factsSection, gridView, isWhole, isoAt, msOf, numAt, oneLine, otherArgs, rowsOrOne, saysNothing, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
-import { bag, flagFacts, flagOf, isSayable, jsonOf, trimOf, word } from "./universal";
+import { answerOf, bag, flagFacts, flagOf, isSayable, jsonOf, trimOf, word } from "./universal";
 import type { Bag, Call, Kept, ToolCall } from "./universal";
 
 type Shown = Omit<ActionPresentation, "raw">;
@@ -21,13 +22,13 @@ export function person(said: string): { name: string; address: string } {
 }
 
 /** An email as its program was given it: headers, a blank line, its words. */
-export function readMail(raw: string): { to: string; cc: string; subject: string; body: string } | null {
+export function readMail(raw: string): { to: string; cc: string; bcc: string; subject: string; body: string } | null {
   const text = raw.replace(/\r\n/g, "\n");
   const cut = text.indexOf("\n\n");
   if (cut < 0) return null;
   const head = (name: string) => new RegExp(`^${name}:[ \\t]*(.*)$`, "im").exec(text.slice(0, cut))?.[1]?.trim() ?? "";
   const to = head("To");
-  return to ? { to, cc: head("Cc"), subject: head("Subject"), body: text.slice(cut + 2).trim() } : null;
+  return to ? { to, cc: head("Cc"), bcc: head("Bcc"), subject: head("Subject"), body: text.slice(cut + 2).trim() } : null;
 }
 
 /**
@@ -39,30 +40,76 @@ const named = (to: { name: string; address: string }): ActionPresentation["chip"
 const said = (output: string): Status => {
   const b = bag(jsonOf(output));
   const status = word(b?.status) || word(bag(b?.output)?.status) || output;
-  return /\bdelivered\b/i.test(status) ? "delivered" : "sent";
+  return /\bdelivered\b/i.test(status) && !/\bnot\b|n['’]t\b/i.test(status) ? "delivered" : "sent";
 };
 
+/** What a service says of a thing it did, in a field: that it went, or that it is kept to go later. */
+const WENT = /^(?:ok|okay|success|successful|succeeded|sent|delivered)$/i;
+const KEPT = /^(?:scheduled|created|saved|updated|draft)$/i;
+/** The same in a sentence, at its start (`Message sent successfully.`, `✅ Email sent! Message ID: 19a`). */
+const SAYS_WENT = /^[^\p{L}\p{N}]{0,8}(?:(?:the |your )?(?:message|e-?mail|reply|text|post)s? (?:was |were |has been |have been )?(?:successfully )?(?:sent|delivered|forwarded|posted)|(?:successfully )?(?:sent|delivered|forwarded|posted|replied)|ok|success)\b/iu;
+const SAYS_KEPT = /^[^\p{L}\p{N}]{0,8}(?:(?:the |your )?(?:message|e-?mail|reply|draft)s? (?:was |were |has been |have been )?(?:successfully )?(?:scheduled|created|saved|updated)|(?:successfully )?(?:scheduled|created|saved|updated))\b/iu;
+/** Any word that takes some of it back. */
+const DOUBTS = /n['’]t\b|\b(?:not|never|no|false|0|fail(?:ed|s|ure|ures)?|errors?|unable|cannot|denied|refused|reject(?:ed|s)?|restricted|invalid|blocked|bounced|undeliver\w{0,8}|queued|pending|only|but|except|skipped|warnings?)\b/i;
+/** What a service names a message by once it has one. */
+const RECEIPTS = ["id", "messageId", "message_id", "message_ids", "messageIds", "emailId", "ts", "message_ts", "message_link", "permalink"];
+/** Whether a field holds anything: not where it is no, none or empty. */
+const isSaidTo = (v: unknown): boolean => !!v && !(typeof v === "object" && !Object.keys(v).length);
+const NOT_SENT = /^(?:an )?error\b|^(?:failed|unable|could ?n[o'’]t|cannot|(?:message|e-?mail) (?:was )?not sent)\b/i;
+/** The record an answer is, and those a service puts what it says of the message in. */
+const parts = (b: Bag): Bag[] => [b, ...["result", "data", "output", "message"].map((k) => bag(b[k])).filter((x) => x !== null)];
+const refuses = (r: Bag): boolean => ["ok", "success", "sent"].some((k) => r[k] === false) || ["error", "errors", "isError", "failed"].some((k) => isSaidTo(r[k])) || /fail|error|reject|denied|bounce|undeliver/i.test(word(r.status));
+/** Whether an answer says outright that nothing was sent. */
+function refused(output: string): boolean {
+  const b = bag(jsonOf(output));
+  return b ? parts(b).some(refuses) : NOT_SENT.test(output.trim());
+}
+/**
+ * What an answer says became of a message: it went, or it is kept (a draft, one to go later). Null where it says neither:
+ * a service may refuse one in an answer like any other (Telegram's do), so what is not known to be a yes is never taken for one.
+ */
+function fateOf(output: string): "sent" | "kept" | null {
+  if (saysNothing(output)) return "sent";
+  const said = (text: string) => (DOUBTS.test(text.slice(0, 4_000)) ? null : SAYS_WENT.test(text) ? "sent" : SAYS_KEPT.test(text) ? "kept" : null);
+  const json = jsonOf(output);
+  if (json === undefined) return said(output.trim());
+  const b = bag(json);
+  if (!b) return null;
+  const all = parts(b);
+  if (all.some(refuses) || all.some((r) => isSaidTo(r.reason))) return null;
+  const states = all.map((r) => word(r.status)).filter(Boolean);
+  if (states.some((s) => !WENT.test(s) && !KEPT.test(s))) return null;
+  if (states.some((s) => KEPT.test(s)) || all.some((r) => isSaidTo(r.scheduled_message_id))) return "kept";
+  if (states.length || all.some((r) => ["ok", "success", "sent"].some((k) => r[k] === true) || RECEIPTS.some((k) => isSaidTo(r[k])))) return "sent";
+  return ["result", "message", "text"].map((k) => said(word(b[k]))).find(Boolean) ?? null;
+}
+/** What came back of a message that is not known to have gone, under it: why, in the service's own words. */
+const answered = (output: string, how: Kept): Section[] => answerOf(output, [], how).sections;
+
 export function message(call: Call, output: string, state: string): Shown | null {
-  const status = state === "done" ? said(output) : undefined;
+  // Its program ended well, so it went unless it says that it did not: why is then under it.
+  const no = state === "done" && refused(output);
+  const status = state === "done" && !no ? said(output) : undefined;
+  const why = no ? answered(output, {}) : [];
   if (call.kind === "cli") {
     const verb = call.words.slice(0, 2).join(" ");
     if (call.integration === "emails" && /^(?:message|template) (?:send|write)$/.test(verb)) {
       const mail = readMail(call.words[2] ?? "");
       if (!mail) return null;
       const to = person(mail.to);
-      return { chip: named(to), subject: null, person: to, facts: mail.cc ? [{ k: say("thread.native.fact.cc"), v: person(mail.cc).name }] : [], status, sections: [{ kind: "mail", subject: mail.subject, body: mail.body }] };
+      return { chip: named(to), subject: null, person: to, facts: factRows([[say("thread.native.fact.cc"), person(mail.cc).name], [col("bcc"), person(mail.bcc).name]]), status, sections: [{ kind: "mail", subject: mail.subject, body: mail.body }, ...why] };
     }
     const to = flagOf(call, "to");
     const body = flagOf(call, "text") || flagOf(call, "message");
     if (call.words[0] !== "send" || !to || !body) return null;
-    return { chip: named(person(to)), subject: null, person: person(to), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }] };
+    return { chip: named(person(to)), subject: null, person: person(to), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }, ...why] };
   }
   if (call.tool !== "channel_send") return null;
   const to = word(call.args.to) || word(call.args.channel);
   const many = Array.isArray(call.args.messages) ? call.args.messages.map(word) : [word(call.args.text) || word(call.args.message)];
   const body = many.filter(Boolean).join("\n\n");
   if (!body) return null;
-  return { chip: to ? named(person(to)) : null, subject: null, ...(to ? { person: person(to) } : {}), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }] };
+  return { chip: to ? named(person(to)) : null, subject: null, ...(to ? { person: person(to) } : {}), facts: [], sections: [{ kind: "bubble", body, ...(status ? { said: status } : {}) }, ...why] };
 }
 
 // ------------------------------------------------------------------------------------------------------ what was read
@@ -196,28 +243,51 @@ function printedLetter(output: string): View | null {
   return letter({ from: own("from"), to: own("to"), cc: own("cc"), subject: own("subject"), text: body.join("\n"), ...(Number.isFinite(when) ? { date: when } : {}) });
 }
 
-/** What was sent through a mail service's own tool, or drafted: as `emails` sends one. A draft is not said to be sent. */
-function mailWritten(call: ToolCall, state: string): View | null {
+const FILES = ["attachments", "attachment", "files", "file_paths", "attachment_paths"];
+/** What was sent with a letter, by name: a path's own last word. One given as its bytes has none, and is counted. */
+function filesSaid(a: Bag): string {
+  const all = FILES.flatMap((k) => (Array.isArray(a[k]) ? a[k] : isSaidTo(a[k]) ? [a[k]] : []));
+  const names = all.map((f) => {
+    // An address may hold a key in its query.
+    const at = (word(f) || textAt(f, "filename", "fileName", "name", "path", "url")).replace(/^(https?:[^?#]*)[?#].*$/s, "$1");
+    return at.length <= 400 && !/^data:|\n/.test(at) ? (at.split(/[\\/]/).filter(Boolean).at(-1) ?? "") : "";
+  });
+  const unnamed = names.filter((n) => !n).length;
+  return [...names.filter(Boolean), ...(unnamed ? [counted("file", unnamed)] : [])].join(", ");
+}
+const TO = ["to", "toRecipients"];
+const CC = ["cc", "ccRecipients"];
+const BCC = ["bcc", "bccRecipients"];
+const FROM = ["from", "from_email", "fromEmail", "sender", "send_as", "sendAs"];
+const BODY = ["body", "text", "textBody", "plaintextBody", "bodyText"];
+const HTML = ["htmlBody", "html"];
+
+/** What was sent through a mail service's own tool, or drafted: as `emails` sends one. A draft is not said to be sent, nor is one the answer does not say was. */
+function mailWritten(call: ToolCall, output: string, state: string, how: Kept): View | null {
   const a = call.args;
-  const to = people(whoAt(a, "to", "toRecipients"));
-  const body = tidy(textAt(a, "body", "text", "textBody", "plaintextBody", "bodyText")) || wordsOfHtml(textAt(a, "htmlBody", "html"));
+  const to = people(whoAt(a, ...TO));
+  const body = tidy(textAt(a, ...BODY)) || wordsOfHtml(textAt(a, ...HTML));
   // With nobody it is to and no subject it is a chat's own (`spoken`).
   if (!/(?:send|reply|forward|draft)/.test(call.tool) || !(word(a.subject) || (body && to.length))) return null;
   const draft = /draft/.test(call.tool);
-  const cc = namesOf(whoAt(a, "cc", "ccRecipients"));
+  const who = (keys: readonly string[]) => oneLine(namesOf(whoAt(a, ...keys)));
+  const fate = state === "done" ? fateOf(output) : null;
   return {
     ...(to[0] ? { person: to.length === 1 ? to[0] : { name: to.map((p) => p.name).join(", "), address: to.map((p) => p.address).join(", ") } } : {}),
     subject: null,
-    facts: factRows([[say("thread.native.fact.cc"), oneLine(cc)]]),
-    ...(state === "done" && !draft && /send/.test(call.tool) ? { status: "sent" as const } : {}),
-    sections: [{ kind: "mail", subject: word(a.subject), body }],
+    facts: [
+      ...factRows([[col("from"), who(FROM)], [say("thread.native.fact.cc"), who(CC)], [col("bcc"), who(BCC)], [col("attachments"), oneLine(filesSaid(a))]]),
+      ...otherArgs(a, ["subject", ...TO, ...CC, ...BCC, ...FROM, ...FILES, ...BODY, ...HTML]),
+    ],
+    ...(fate === "sent" && !draft && /send/.test(call.tool) ? { status: "sent" as const } : {}),
+    sections: [{ kind: "mail", subject: word(a.subject), body }, ...(state === "done" && !fate ? answered(output, how) : [])],
     given: true,
   };
 }
 
 function mail(call: Call, output: string, state: string, how: Kept): View | null {
   if (call.kind === "tool") {
-    const sent = mailWritten(call, state) ?? spoken(call, output, state);
+    const sent = mailWritten(call, output, state, how) ?? spoken(call, output, state, how);
     if (sent) return sent;
   }
   if (!output.trim()) return null;
@@ -286,20 +356,29 @@ function chats(rows: Bag[]): View | null {
 }
 const kindOf = (said: string): string => (/^(?:dm|user|direct|private)$/i.test(said) ? say("thread.native.int.chat.direct") : /group/i.test(said) ? say("thread.native.int.chat.group") : /channel|broadcast|newsletter/i.test(said) ? say("thread.native.int.chat.channel") : said);
 
+/** A moment as Slack is given one, in seconds (`1798600000`, or `1798600000.123400` for the message sent then), by the clock; else as it was written. */
+const momentOf = (v: unknown): string => dayClock(msOf(/^\d{9,11}(?:\.\d{1,9})?$/.test(word(v)) ? Number(v) : v)) || word(v);
 /** A message sent by a service's own tool: the bubble it is. Where it went is an id there, so only a name is drawn as someone. */
-function spoken(call: ToolCall, output: string, state: string): View | null {
+function spoken(call: ToolCall, output: string, state: string, how: Kept): View | null {
   if (!/(?:^|_)(?:send|reply|schedule)(?:_to)?_message(?:_draft)?$/.test(call.tool)) return null;
-  const body = textAt(call.args, "message", "text", "markdown_text");
-  if (!body) return null;
-  const to = textAt(call.args, "channel_name", "channel", "chat_id", "channel_id");
-  const failed = /^(?:an )?error\b/i.test(output.trim());
-  const sent = state === "done" && !failed && !/draft|schedule/.test(call.tool);
-  return { subject: null, facts: factRows([[col("chat"), to]]), sections: [{ kind: "bubble", body, ...(sent ? { said: "sent" as const } : {}) }, ...(failed ? [{ kind: "text" as const, text: output.trim() }] : [])], given: true };
+  const a = call.args;
+  const own = (...keys: string[]) => keys.find((k) => textAt(a, k)) ?? "";
+  const [words, chat] = [own("message", "text", "markdown_text"), own("channel_name", "channel", "chat_id", "channel_id")];
+  if (!words) return null;
+  const fate = state === "done" ? fateOf(output) : null;
+  const later = isSaidTo(a.post_at);
+  const sent = fate === "sent" && !later && !/draft|schedule/.test(call.tool);
+  return {
+    subject: null,
+    facts: [...factRows([[col("chat"), chat && textAt(a, chat)], [col("when"), momentOf(a.post_at)], [col("replyTo"), momentOf(a.thread_ts)]]), ...otherArgs(a, [words, chat, "post_at", "thread_ts"])],
+    sections: [{ kind: "bubble", body: textAt(a, words), ...(sent ? { said: "sent" as const } : {}) }, ...(state === "done" && !fate ? answered(output, how) : [])],
+    given: true,
+  };
 }
 
 function chat(call: Call, output: string, state: string, how: Kept): View | null {
   if (call.kind === "tool") {
-    const sent = spoken(call, output, state);
+    const sent = spoken(call, output, state, how);
     if (sent) return sent;
   }
   if (!output.trim()) return null;

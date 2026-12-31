@@ -7,9 +7,9 @@ import { sizeWords } from "../../../files/progress";
 import { parsePatch } from "../../../md/patch";
 import type { ActionPresentation, Fact, Hue, RecordRow, Section, Subject } from "../types";
 import { counted, say } from "../words";
-import { bagsAt, clockAt, col, countOfWords, factRows, factsSection, grid, gridView, isWhole, linkFact, msAt, namesAt, numAt, oneLine, ranFor, rowsIn, textAt, wholeJson, without } from "./records";
-import type { View } from "./records";
-import { answerOf, bag, flagFacts, flagOf, httpsHref, isCut, isSecret, jqColumns, jsonOf, labelOf, listOf, scopeOf, shellLine, tabRows, timeOf, trimOf, word } from "./universal";
+import { bagsAt, clockAt, col, countOfWords, factRows, factsSection, grid, gridView, isWhole, linkFact, msAt, namesAt, numAt, oneLine, othersOf, ranFor, rowsIn, stateWord, tabled, textAt, wholeJson, without } from "./records";
+import type { Column, View } from "./records";
+import { answerOf, bag, flagFacts, flagOf, httpsHref, isCut, isSecret, jqColumns, jsonOf, labelOf, listOf, scopeOf, shellLine, tabRows, timeOf, word } from "./universal";
 import type { Bag, CliCall, Kept } from "./universal";
 
 type State = "open" | "draft" | "merged" | "closed";
@@ -110,7 +110,22 @@ function settled(c: CliCall): CliCall {
   const flags = c.flags.map(([k, v]): CliCall["flags"][number] => ((BARE.has(k) || METHOD.test(k)) && v !== true ? (words.push(v), [k, true]) : [k, v]));
   return { ...c, words, flags };
 }
-const given = (c: CliCall, name: string): boolean => c.flags.some(([k]) => k === name);
+const given = (c: CliCall, name: string): boolean => c.flags.some(([k, v]) => k === name && v !== "false");
+const jqOf = (c: CliCall): string => flagOf(c, "jq") || flagOf(c, "q");
+/**
+ * The rows gh wrote: its `--json`, what a `--jq … | @tsv` wrote under the names it says, else its own columns. Null where a
+ * `--jq` wrote a column that is not one of `drawn`: the universal reading says every one.
+ */
+function rowsBy(c: CliCall, output: string, how: Kept, plain: readonly string[], drawn: readonly string[]): Bag[] | null {
+  if (wholeJson(output, how) !== undefined) return rowsIn(output, how);
+  if (!isWhole(output, how)) return null;
+  const jq = jqOf(c);
+  if (!jq && !flagOf(c, "json") && !flagOf(c, "template") && !flagOf(c, "t")) return tabRows(output, plain);
+  const columns = jqColumns(jq);
+  const known = columns.length > 0 && new Set(columns).size === columns.length && columns.every((k) => drawn.includes(k));
+  const rows = known ? tabRows(output, columns) : null;
+  return rows?.every((r) => Object.hasOwn(r, columns[0]!)) ? rows : null;
+}
 
 const NUMBER = /^#?(\d{1,7})$/;
 const PAGE = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/(?:pull|issues)\/(\d{1,7})(?:[/?#]|$)/;
@@ -118,11 +133,16 @@ interface Target {
   repo: string;
   number: string;
 }
+/** The pull request or issue an address of GitHub's is of. */
+function pageAt(said: string): Target | null {
+  const page = said.length < 400 ? PAGE.exec(said) : null;
+  return page && isRepo(page[1]!) ? { repo: page[1]!, number: page[2]! } : null;
+}
 /** Which pull request or issue: by its number, or its page's address; its repository, by that or by `--repo`. */
 function targetOf(c: CliCall, said = c.words[2] ?? ""): Target {
-  const page = said.length < 400 ? PAGE.exec(said) : null;
-  const repo = page?.[1] ?? flagOf(c, "repo");
-  return { repo: isRepo(repo) ? repo : "", number: page?.[2] ?? NUMBER.exec(said)?.[1] ?? "" };
+  const page = pageAt(said);
+  const repo = page?.repo ?? flagOf(c, "repo");
+  return { repo: isRepo(repo) ? repo : "", number: page?.number ?? NUMBER.exec(said)?.[1] ?? "" };
 }
 const subjectOf = ({ repo, number }: Target, path: "pull" | "issues"): Subject | undefined =>
   repo ? { text: number ? `${repo} #${number}` : repo, href: `https://github.com/${repo}${number ? `/${path}/${number}` : ""}` } : number ? { text: `#${number}` } : undefined;
@@ -174,8 +194,8 @@ const spent = (r: Bag, from: string, to: string): number | undefined => {
 };
 
 /** `gh pr checks`: a line each, or its `--json`; what failed first. */
-function checks(output: string, how: Kept): Ran[] | null {
-  const rows = wholeJson(output, how) !== undefined ? rowsIn(output, how) : isWhole(output, how) ? tabRows(output, ["name", "bucket", "ran", "link", "description"]) : null;
+function checks(c: CliCall, output: string, how: Kept): Ran[] | null {
+  const rows = rowsBy(c, output, how, ["name", "bucket", "ran", "link", "description"], ["name", "bucket", "state", "link", "startedAt", "completedAt"]);
   const read = rows?.map((r): Ran | null => {
     const went = wentOf(word(r.bucket), word(r.state));
     const title = word(r.name);
@@ -186,9 +206,10 @@ function checks(output: string, how: Kept): Ran[] | null {
 const ranView = (rows: Ran[]): Pick<View, "tally" | "sections"> => ({ tally: wentTally(rows.map((r) => r.went)), sections: rows.length ? [{ kind: "records", rows: rows.map(ranRow) }] : [] });
 
 /** `gh run list`: a line each, or its `--json`. */
-function runs(output: string, how: Kept, repo: string): Ran[] | null {
+function runs(c: CliCall, output: string, how: Kept, repo: string): Ran[] | null {
   const plain = ["status", "conclusion", "displayTitle", "workflowName", "headBranch", "event", "databaseId", "ran", "createdAt"];
-  const rows = wholeJson(output, how) !== undefined ? rowsIn(output, how) : isWhole(output, how) ? tabRows(output, plain) : null;
+  // Its number is in its page's address alone, so there only where its repository is known.
+  const rows = rowsBy(c, output, how, plain, ["status", "conclusion", "displayTitle", "workflowName", "name", "headBranch", "createdAt", "startedAt", "updatedAt", "url", ...(repo ? ["databaseId"] : [])]);
   const read = rows?.map((r): Ran | null => {
     const went = wentOf(word(r.conclusion), word(r.status));
     const flow = textAt(r, "workflowName", "name");
@@ -208,8 +229,8 @@ function runs(output: string, how: Kept, repo: string): Ran[] | null {
   });
   return read && read.every((r) => r !== null) ? read : null;
 }
-function runList(output: string, how: Kept, repo: string, asked: readonly Fact[]): View | null {
-  const rows = runs(output, how, repo);
+function runList(c: CliCall, output: string, how: Kept, repo: string, asked: readonly Fact[]): View | null {
+  const rows = runs(c, output, how, repo);
   if (!rows) return null;
   // The branch they are all on is said once; where they are on several, each says its own.
   const branches = new Set(rows.map((r) => r.branch));
@@ -234,7 +255,8 @@ function runView(output: string, how: Kept, repo: string): View | null {
     const failed = jobs.flatMap((j) => bagsAt(j, "steps").filter((s) => wentOf(word(s.conclusion)) === "failed").map((s) => `${word(j.name)}: ${word(s.name)}`));
     const about = factRows([[col("title"), textAt(r, "displayTitle", "workflowName")], [col("status"), went ? say(`thread.native.int.went.${went}`) : ""], [col("branch"), word(r.headBranch), "mono"], [col("failedAt"), oneLine(failed.join(", "))]]);
     const view = ranView(read as Ran[]);
-    return { ...view, sections: [...factsSection([...about, ...linkFact(col("url"), r.url)]), ...view.sections] };
+    const others = othersOf(r, new Set(["jobs", "conclusion", "status", "headBranch", "url", textAt(r, "displayTitle") ? "displayTitle" : "workflowName"]));
+    return { ...view, sections: [...factsSection([...about, ...linkFact(col("url"), r.url), ...others]), ...view.sections] };
   }
   if (!isWhole(output, how)) return null;
   const lines = output.split("\n");
@@ -298,14 +320,34 @@ const wordsSection = (body: string): Section[] => {
 };
 
 const REVIEWED: Readonly<Record<string, "approved" | "changes" | "required">> = { APPROVED: "approved", CHANGES_REQUESTED: "changes", REVIEW_REQUIRED: "required" };
-/** `gh pr view` and `gh issue view`: it as its list has it, what is known of it, its words, and what was said under it. */
+const WHEN: readonly string[] = ["mergedAt", "closedAt", "updatedAt", "createdAt"];
+/** Lists a pull request or an issue is asked for, each a table of its own: what they hold is too much for a fact. */
+const UNDER: Readonly<Record<string, () => Column[]>> = {
+  files: () => [{ label: col("file"), of: (f) => word(f.path), as: "mono" }, { label: col("changes"), of: (f) => (numAt(f, "additions") === undefined ? "" : `+${numAt(f, "additions")} −${numAt(f, "deletions") ?? 0}`) }],
+  commits: () => [{ label: col("title"), of: (c) => oneLine(word(c.messageHeadline)) }, { label: col("id"), of: (c) => word(c.oid).slice(0, 7), as: "mono" }, { label: col("author"), of: (c) => namesAt(c, "authors") }, { label: col("when"), of: (c) => word(c.committedDate), as: "time" }],
+  reviews: () => reviewed(),
+  latestReviews: () => reviewed(),
+  comments: () => [{ label: col("author"), of: (c) => namesAt(c, "author") || "–" }, { label: col("comment"), of: (c) => oneLine(without(word(c.body), "<!--", "-->"), 400) }, { label: col("when"), of: (c) => word(c.createdAt), as: "time" }],
+};
+const reviewed = (): Column[] => [{ label: col("author"), of: (r) => namesAt(r, "author") || "–" }, { label: col("status"), of: (r) => stateWord(word(r.state)) }, { label: col("comment"), of: (r) => oneLine(without(word(r.body), "<!--", "-->"), 400) }, { label: col("when"), of: (r) => word(r.submittedAt), as: "time" }];
+
+/**
+ * `gh pr view` and `gh issue view`: it as its list has it, what is known of it, its words, and what was said under it.
+ * Every field that was asked for is somewhere here: what has no place of its own is a fact under its own name.
+ */
 function ticket(output: string, how: Kept, noun: "pr" | "issue", target: Target): View | null {
   const plain = wholeJson(output, how) === undefined && isWhole(output, how) ? headed(output) : null;
   const r = plain?.head ?? bag(wholeJson(output, how));
   if (!r || !word(r.title)) return null;
+  const drawn = new Set(["title", "body", "url"]);
+  /** A fact of these fields: where it says nothing, they are not drawn yet. */
+  const of = (keys: readonly string[], label: string, v: string, mono?: "mono"): Fact[] => {
+    if (v) for (const k of keys) drawn.add(k);
+    return factRows([[label, v, mono]]);
+  };
   const url = onGitHub(r.url);
-  const page = PAGE.exec(url);
-  const number = NUMBER.exec(word(r.number))?.[1] ?? page?.[2] ?? target.number;
+  const page = pageAt(url);
+  const number = NUMBER.exec(word(r.number))?.[1] ?? page?.number ?? target.number;
   // Plain counts come as words, and no count is no change.
   const plus = numAt(r, "additions") ?? (plain && /^\d{1,9}$/.test(word(r.additions)) ? Number(r.additions) : undefined);
   const minus = numAt(r, "deletions") ?? (plain && /^\d{1,9}$/.test(word(r.deletions)) ? Number(r.deletions) : undefined);
@@ -314,31 +356,47 @@ function ticket(output: string, how: Kept, noun: "pr" | "issue", target: Target)
   const rollup = bagsAt(r, "statusCheckRollup").map((c) => wentOf(word(c.conclusion), word(c.state), word(c.status))).filter((w) => w !== null);
   const branch = [word(r.headRefName), word(r.baseRefName)];
   const said = word(r.state).toUpperCase();
-  const comments = bagsAt(r, "comments").filter((c) => word(c.body));
-  const about = factRows([
-    [col("branch"), branch[0] && branch[1] ? `${branch[0]} → ${branch[1]}` : branch[0] || branch[1], "mono"],
-    [col("changes"), plus === undefined || minus === undefined ? "" : joinFacts([`+${plus} −${minus}`, ...(files ? [counted("file", files)] : [])])],
-    [col("review"), Object.hasOwn(REVIEWED, review) ? say(`thread.native.int.review.${REVIEWED[review]!}`) : ""],
-    [col("checks"), joinFacts(wentTally(rollup))],
-    // Whether it can be merged is only so while it is open.
-    [col("merge"), said === "OPEN" && word(r.mergeable) === "CONFLICTING" ? say("thread.native.int.merge.conflicts") : said === "OPEN" && word(r.mergeable) === "MERGEABLE" ? say("thread.native.int.merge.clean") : ""],
-    [col("author"), namesAt(r, "author")],
-    [col("reviewers"), oneLine(word(r.reviewers))],
-    [col("assignees"), namesAt(r, "assignees")],
-    [col("labels"), namesAt(r, "labels")],
-    [col("milestone"), namesAt(r, "milestone")],
-  ]);
+  const over = said === "MERGED" || said === "CLOSED";
   const row = said && number ? readRecord({ number, title: r.title, state: said, isDraft: r.isDraft, mergedAt: r.mergedAt, closedAt: r.closedAt, updatedAt: r.updatedAt, createdAt: r.createdAt }) : null;
+  if (row) for (const k of ["number", "state", "isDraft", ...WHEN.filter((k) => timeOf(r[k]) !== undefined).slice(0, 1)]) drawn.add(k);
+  if (number) drawn.add("number");
+  // Whether it can be merged is only so while it is open.
+  if (over) drawn.add("mergeable");
+  const states: Readonly<Record<string, State>> = { OPEN: r.isDraft === true ? "draft" : "open", DRAFT: "draft", MERGED: "merged", CLOSED: "closed" };
+  const about = [
+    ...(row ? [] : [...of([], col("title"), word(r.title)), ...of(["state", "isDraft"], col("status"), Object.hasOwn(states, said) ? stateSaid(states[said]!) : "")]),
+    ...of(["headRefName", "baseRefName"], col("branch"), branch[0] && branch[1] ? `${branch[0]} → ${branch[1]}` : branch[0]! || branch[1]!, "mono"),
+    ...of(["additions", "deletions", "changedFiles"], col("changes"), plus === undefined || minus === undefined ? "" : joinFacts([`+${plus} −${minus}`, ...(files ? [counted("file", files)] : [])])),
+    ...of(["reviewDecision"], col("review"), Object.hasOwn(REVIEWED, review) ? say(`thread.native.int.review.${REVIEWED[review]!}`) : ""),
+    ...of(["statusCheckRollup"], col("checks"), joinFacts(wentTally(rollup))),
+    ...of(["mergeable"], col("merge"), over ? "" : word(r.mergeable) === "CONFLICTING" ? say("thread.native.int.merge.conflicts") : word(r.mergeable) === "MERGEABLE" ? say("thread.native.int.merge.clean") : ""),
+    ...of(["author"], col("author"), namesAt(r, "author")),
+    ...of(["reviewers"], col("reviewers"), oneLine(word(r.reviewers))),
+    ...of(["assignees"], col("assignees"), namesAt(r, "assignees")),
+    ...of(["labels"], col("labels"), namesAt(r, "labels")),
+    ...of(["milestone"], col("milestone"), namesAt(r, "milestone")),
+  ];
+  const under = Object.entries(UNDER).flatMap(([k, columns]): Section[] => {
+    const all = Array.isArray(r[k]) ? bagsAt(r, k) : null;
+    const made = all?.length ? tabled(grid(all, columns())) : [];
+    if (made.length) drawn.add(k);
+    // Asked for, and there are none: that is its answer.
+    else if (all && !(r[k] as unknown[]).length) drawn.add(k), about.push({ k: labelOf(k), v: "0" });
+    return made;
+  });
+  // gh prints these of every one: none is no news.
+  if (plain) for (const k of ["auto-merge", "comments"]) if (/^(?:disabled|0)$/.test(word(r[k]))) drawn.add(k);
   const marks = noun === "pr" ? GLYPH : ISSUE;
-  const href = url || subjectOf({ ...target, number }, noun === "pr" ? "pull" : "issues")?.href;
-  const under = comments.length ? grid(comments, [{ label: col("author"), of: (c) => namesAt(c, "author") || "–" }, { label: col("comment"), of: (c) => oneLine(without(word(c.body), "<!--", "-->"), 400) }, { label: col("when"), of: (c) => word(c.createdAt), as: "time" }]) : null;
+  const path = noun === "pr" ? "pull" : "issues";
+  const repo = target.repo || page?.repo || "";
+  const href = url || subjectOf({ ...target, number }, path)?.href;
   return {
-    subject: target.repo ? { text: target.repo, href: `https://github.com/${target.repo}` } : page ? { text: page[1]!, href: `https://github.com/${page[1]}` } : null,
+    subject: row ? (repo ? { text: repo, href: `https://github.com/${repo}` } : null) : (subjectOf({ repo, number }, path) ?? null),
     sections: [
       ...(row ? [{ kind: "records" as const, rows: [{ glyph: marks[row.state][0], hue: marks[row.state][1], id: `#${row.number}`, title: row.title, state: stateSaid(row.state), ...(row.at !== undefined ? { at: row.at } : {}), ...(href ? { href } : {}) }] }] : []),
-      ...factsSection([...(row ? [] : factRows([[col("title"), word(r.title)]])), ...about, ...(url || !r.url ? [] : linkFact(col("url"), r.url))]),
+      ...factsSection([...about, ...(row && url ? [] : linkFact(col("url"), r.url)), ...othersOf(r, drawn)]),
       ...wordsSection(plain ? plain.body : word(r.body)),
-      ...(under ? [under.section] : []),
+      ...under,
     ],
   };
 }
@@ -353,6 +411,19 @@ interface FileDiff {
   added: number;
   removed: number;
 }
+const ESCAPED: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+/** A path as Git writes one: in quotes, each byte of what is not ASCII as `\303`, where it has any; as it is where it has none. */
+function pathOf(said: string): string {
+  const path = said.replace(/\t$/, "");
+  if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) return path;
+  const bytes: number[] = [];
+  for (const m of path.slice(1, -1).matchAll(/\\([0-3][0-7]{2})|\\(.)|([^\\]+)/gsu)) {
+    if (m[1]) bytes.push(parseInt(m[1], 8));
+    else if (m[2]) bytes.push(...(Object.hasOwn(ESCAPED, m[2]) ? [ESCAPED[m[2]]!] : new TextEncoder().encode(m[2])));
+    else for (const b of new TextEncoder().encode(m[3])) bytes.push(b);
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
 /** A patch of several files, a file at a time. What names a file stands before its first `@@`: under it, such a line is its own. */
 export function filesOf(patch: string): FileDiff[] {
   const files: FileDiff[] = [];
@@ -360,10 +431,12 @@ export function filesOf(patch: string): FileDiff[] {
   let body: string[] = [];
   const end = () => {
     if (!head.length) return;
-    const named = (mark: string) => head.find((l) => l.startsWith(mark))?.slice(mark.length) ?? "";
-    const path = named("+++ b/") || named("--- a/") || named("rename to ") || head[0]!.slice(head[0]!.lastIndexOf(" b/") + 3);
+    const named = (mark: string) => pathOf(head.find((l) => l.startsWith(mark))?.slice(mark.length) ?? "");
+    const side = (mark: string, of: string) => (named(mark).startsWith(of) ? named(mark).slice(of.length) : "");
+    const last = head[0]!.endsWith('"') ? head[0]!.lastIndexOf(' "b/') : head[0]!.lastIndexOf(" b/");
+    const path = side("+++ ", "b/") || side("--- ", "a/") || named("rename to ") || pathOf(head[0]!.slice(last + 1)).replace(/^b\//, "");
     const lines = parsePatch(body.join("\n")).flatMap((h) => h.lines);
-    files.push({ path: trimOf(path.replace(/\t$/, ""), '"', true), patch: body.join("\n"), added: lines.filter((l) => l.kind === "+").length, removed: lines.filter((l) => l.kind === "-").length });
+    files.push({ path, patch: body.join("\n"), added: lines.filter((l) => l.kind === "+").length, removed: lines.filter((l) => l.kind === "-").length });
     head = [];
     body = [];
   };
@@ -394,7 +467,7 @@ function diffView(output: string, how: Kept): View | null {
         ...(one ? [] : factsSection([{ k: col("file"), v: f.path, mono: true }, { k: col("changes"), v: lines(f) }])),
         { kind: "diff", path: f.path, patch: f.patch, numbered: true, lines: parsePatch(f.patch).reduce((n, h) => n + h.lines.length, 0) },
       ]),
-      ...(table ? [table.section] : []),
+      ...tabled(table),
     ],
     ...(one ? { facts: [{ k: col("file"), v: files[0]!.path, mono: true }] } : {}),
   };
@@ -403,12 +476,15 @@ function diffView(output: string, how: Kept): View | null {
 const TAG = /^[\w.+-]{1,100}$/;
 const releaseKind = (r: Bag): string => {
   const said = word(r.type).toLowerCase();
-  const kind = r.isDraft === true || said === "draft" ? "draft" : r.isPrerelease === true || said === "pre-release" ? "pre" : r.isLatest === true || said === "latest" ? "latest" : "";
+  const is = (k: string) => r[k] === true || r[k] === "true";
+  const kind = is("isDraft") || said === "draft" ? "draft" : is("isPrerelease") || said === "pre-release" ? "pre" : is("isLatest") || said === "latest" ? "latest" : "";
   return kind && say(`thread.native.int.release.${kind}`);
 };
-function releases(output: string, how: Kept, repo: string, asked: readonly Fact[]): View | null {
-  const rows = wholeJson(output, how) !== undefined ? rowsIn(output, how) : isWhole(output, how) ? tabRows(output, ["name", "type", "tagName", "publishedAt"]) : null;
-  if (!rows?.every((r) => word(r.tagName))) return null;
+const RELEASE_IS = ["isDraft", "isPrerelease", "isLatest"];
+function releases(c: CliCall, output: string, how: Kept, repo: string, asked: readonly Fact[]): View | null {
+  const rows = rowsBy(c, output, how, ["name", "type", "tagName", "publishedAt"], ["name", "tagName", "publishedAt", "createdAt", ...RELEASE_IS]);
+  // A column named for whether it is so may hold words a `--jq` chose instead.
+  if (!rows?.every((r) => word(r.tagName) && RELEASE_IS.every((k) => typeof r[k] !== "string" || /^(?:true|false)?$/.test(word(r[k]))))) return null;
   return gridView(rows, countOfWords(["release", "list"], rows.length), [
     { label: col("name"), of: (r) => word(r.name) || word(r.tagName) },
     { label: col("tag"), of: (r) => word(r.tagName), as: "mono" },
@@ -429,9 +505,13 @@ function release(output: string, how: Kept): View | null {
   return {
     tally: assets.length ? [counted("file", assets.length)] : [],
     sections: [
-      ...factsSection([...factRows([[col("name"), textAt(r, "name", "title")], [col("tag"), tag, "mono"], [col("type"), kind], [col("author"), namesAt(r, "author")], [col("published"), clockAt(r, "publishedAt", "published", "createdAt")]]), ...linkFact(col("url"), r.url)]),
+      ...factsSection([
+        ...factRows([[col("name"), textAt(r, "name", "title")], [col("tag"), tag, "mono"], [col("type"), kind], [col("author"), namesAt(r, "author")], [col("published"), clockAt(r, "publishedAt", "published", "createdAt")]]),
+        ...linkFact(col("url"), r.url),
+        ...(plain ? [] : othersOf(r, new Set(["name", "tagName", "author", "url", "body", "assets", ...RELEASE_IS, textAt(r, "publishedAt") ? "publishedAt" : "createdAt"]))),
+      ]),
       ...wordsSection(plain ? plain.body : word(r.body)),
-      ...(table ? [table.section] : []),
+      ...tabled(table),
     ],
   };
 }
@@ -440,21 +520,23 @@ function release(output: string, how: Kept): View | null {
 function written(c: CliCall, output: string, noun: "pr" | "issue", verb: string, how: Kept): View | null {
   const body = flagOf(c, "body") || flagOf(c, "b");
   const title = flagOf(c, "title") || flagOf(c, "t");
-  const page = isWhole(output, how) ? PAGE.exec(output.trim().split("\n").at(-1) ?? "") : null;
+  const page = isWhole(output, how) ? pageAt(output.trim().split("\n").at(-1) ?? "") : null;
+  // Where it printed no page, what it printed is all there is to say of how it went.
+  const printed = !page && output.trim() ? answerOf(output, [], how).sections : [];
   const path = noun === "pr" ? "pull" : "issues";
   if (verb === "create") {
     if (!title) return null;
-    const state: State = given(c, "draft") ? "draft" : "open";
+    const state: State = given(c, "draft") || (noun === "pr" && given(c, "d")) ? "draft" : "open";
     const marks = noun === "pr" ? GLYPH : ISSUE;
-    const made = page ? [{ kind: "records" as const, rows: [{ glyph: marks[state][0], hue: marks[state][1], id: `#${page[2]}`, title, state: stateSaid(state), href: `https://github.com/${page[1]}/${path}/${page[2]}` }] }] : factsSection(factRows([[col("title"), title]]));
+    const made = page ? [{ kind: "records" as const, rows: [{ glyph: marks[state][0], hue: marks[state][1], id: `#${page.number}`, title, state: stateSaid(state), href: `https://github.com/${page.repo}/${path}/${page.number}` }] }] : factsSection(factRows([[col("title"), title]]));
     const { repo } = targetOf(c, "");
-    return { subject: repo ? { text: repo, href: `https://github.com/${repo}` } : null, facts: facts(c, "title", "t", "body", "b", "draft"), sections: [...made, ...wordsSection(body)], given: true };
+    return { subject: repo ? { text: repo, href: `https://github.com/${repo}` } : null, facts: facts(c, "title", "t", "body", "b", "draft", "d"), sections: [...made, ...wordsSection(body), ...printed], given: true };
   }
   const target = targetOf(c);
-  const on = target.number ? target : page ? { repo: page[1]!, number: page[2]! } : target;
+  const on = target.number ? target : (page ?? target);
   const subject = subjectOf(on, path);
   // Its words may have been given on a pipe, which no call keeps.
-  return subject ? { subject, facts: facts(c, "body", "b", "edit-last"), sections: wordsSection(body), given: true } : null;
+  return subject ? { subject, facts: facts(c, "body", "b", "edit-last"), sections: [...wordsSection(body), ...printed], given: true } : null;
 }
 
 /** The fields a `gh api` call sends, by the flags they come under. */
@@ -478,9 +560,9 @@ function api(c: CliCall, output: string, how: Kept): View | null {
     const name = v.slice(0, eq);
     const said = v.slice(eq + 1);
     // A whole text (a body, a query) is Raw's.
-    return isSecret(name.replace(/\[.*$/, "")) || !said || said.length > 80 || said.includes("\n") ? [] : [{ k: labelOf(name), v: said }];
+    return isSecret(name) || !said || said.length > 80 || said.includes("\n") ? [] : [{ k: labelOf(name), v: said }];
   });
-  const answer = answerOf(output, jqColumns(flagOf(c, "jq") || flagOf(c, "q")), how);
+  const answer = answerOf(output, jqColumns(jqOf(c)), how);
   const of = endpoint.split("?")[0]!.split("/").at(-1)!.toLowerCase();
   const rest = facts(c, "method", "X", "input", ...FIELDS).filter((f) => !/^X[A-Z]/.test(f.v));
   return {
@@ -514,7 +596,7 @@ export function github(call: CliCall, output: string, how: Kept): View | null {
       return view && { facts: about.facts, ...view };
     }
     if (noun === "pr" && verb === "checks") {
-      const rows = checks(output, how);
+      const rows = checks(c, output, how);
       return rows && { ...about, ...ranView(rows) };
     }
     if (noun === "pr" && verb === "diff") {
@@ -535,7 +617,7 @@ export function github(call: CliCall, output: string, how: Kept): View | null {
     const subject = id ? page(`actions/runs/${id}`, id) : undefined;
     return view && { ...about, ...(subject ? { subject } : {}), ...view };
   }
-  const view = noun === "run" && verb === "list" ? runList(output, how, repo, asked) : noun === "release" && verb === "list" ? releases(output, how, repo, asked) : noun === "release" && verb === "view" ? release(output, how) : null;
+  const view = noun === "run" && verb === "list" ? runList(c, output, how, repo, asked) : noun === "release" && verb === "list" ? releases(c, output, how, repo, asked) : noun === "release" && verb === "view" ? release(output, how) : null;
   return view && { ...about, ...view };
 }
 

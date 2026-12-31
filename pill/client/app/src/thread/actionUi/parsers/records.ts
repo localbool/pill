@@ -6,9 +6,10 @@
 // universal reading's and these say what the drawer holds.
 
 import { dayClock, dur } from "../../../times";
+import { isBoilerplate } from "../../actionLanguage";
 import type { ActionPresentation, Fact, Section, TableCol } from "../types";
 import { counted, say } from "../words";
-import { TIME, bag, httpsHref, isCut, jsonOf, lineRecords, listOf, readOf, unitOf, word } from "./universal";
+import { TIME, argOf, bag, httpsHref, isCut, isSecret, jsonOf, labelOf, lineRecords, listOf, readOf, unitOf, word } from "./universal";
 import type { Bag, Kept } from "./universal";
 
 /** What a service's own parser says of a call. What it leaves out is as the universal reading has it. */
@@ -122,6 +123,8 @@ export function without(text: string, from: string, to: string): string {
 
 /** Whether plain words are all there: JSON that parses is whole, and rows are only so where nothing cut them. */
 export const isWhole = (text: string, { cut = false, part = false }: Kept): boolean => !cut && !part && !isCut(text);
+/** Whether an answer is there and says nothing. */
+export const saysNothing = (text: string): boolean => /^(?:\{\s*\}|\[\s*\]|null|"")?$/.test(text.trim());
 /** An answer's JSON where all of it came back. */
 export const wholeJson = (text: string, { part = false }: Kept): unknown => (part ? undefined : jsonOf(text));
 
@@ -180,11 +183,11 @@ export function markdownRows(text: string): Bag[] | null {
 // ---------------------------------------------------------------------------------------------------- a named table
 
 type ColKey =
-  | "active" | "address" | "amount" | "arrives" | "assignee" | "assignees" | "attachment" | "attachments" | "attendees" | "author" | "available" | "branch"
+  | "active" | "address" | "amount" | "arrives" | "assignee" | "assignees" | "attachment" | "attachments" | "attendees" | "author" | "available" | "bcc" | "branch"
   | "calendar" | "cause" | "changes" | "chat" | "checks" | "comment" | "cpu" | "created" | "currency" | "customer" | "date" | "description" | "domains"
   | "done" | "downloads" | "due" | "duration" | "email" | "ends" | "environment" | "events" | "failedAt" | "file" | "folder" | "framework" | "from" | "id"
   | "image" | "labels" | "lastSeen" | "list" | "memory" | "merge" | "message" | "milestone" | "name" | "node" | "note" | "number" | "paused" | "pending"
-  | "place" | "plan" | "platform" | "ports" | "priority" | "project" | "published" | "reason" | "region" | "renews" | "review" | "reviewers" | "runtime"
+  | "place" | "plan" | "platform" | "ports" | "priority" | "project" | "published" | "reason" | "region" | "renews" | "replyTo" | "review" | "reviewers" | "runtime"
   | "sender" | "size" | "started" | "starts" | "status" | "subject" | "tag" | "tasks" | "title" | "to" | "type" | "unread" | "updated" | "uptime" | "url"
   | "version" | "when" | "zone";
 /** What a column or a fact is called, in the app's words. */
@@ -263,3 +266,29 @@ export const linkFact = (label: string, v: unknown): Fact[] => {
 };
 export const factsSection = (rows: Fact[]): Section[] => (rows.length ? [{ kind: "facts", rows }] : []);
 
+/** A table under what every row of it says alike: said once, over it. */
+export const tabled = (made: ReturnType<typeof grid>): Section[] => (made ? [...factsSection(made.same), made.section] : []);
+
+/** What a call was given besides what its drawer draws: an argument each, as the universal reading says one. */
+export const otherArgs = (args: Bag, drawn: readonly string[]): Fact[] =>
+  Object.entries(args).flatMap(([k, v]): Fact[] => {
+    const said = v === null || v === undefined || drawn.includes(k) || isSecret(k) || isBoilerplate(k, v) ? "" : oneLine(argOf(v));
+    return said ? [{ k: labelOf(k), v: said }] : [];
+  });
+
+/** A list or a record as the names in it, where each has one (a person's, an issue's number); else as it is written. */
+function insideOf(v: object): string {
+  const all: unknown[] = Array.isArray(v) ? v : [v];
+  const names = all.map((x) => word(x) || textAt(x, "name", "login", "title", "displayName", "email") || (numAt(x, "number") === undefined ? "" : `#${numAt(x, "number")}`));
+  return names.every(Boolean) ? names.join(", ") : argOf(v);
+}
+/** What a record says besides what is drawn of it, a fact each: whoever asked for a field finds it. One that is empty says nothing. */
+export const othersOf = (r: Bag, drawn: ReadonlySet<string>): Fact[] =>
+  Object.entries(r).flatMap(([k, v]): Fact[] => {
+    if (drawn.has(k) || isSecret(k) || v === null || v === undefined || v === "" || (typeof v === "object" && !Object.keys(v).length)) return [];
+    const label = labelOf(k);
+    if (typeof v === "string" && TIME.test(v)) return factRows([[label, dayClock(msOf(v))]]);
+    if (typeof v === "string" && httpsHref(v)) return linkFact(label, v);
+    const said = typeof v === "object" ? insideOf(v) : typeof v === "string" && /^[A-Z]+(?:_[A-Z]+)*$/.test(v) ? stateWord(v) : argOf(v);
+    return [{ k: label, v: oneLine(said), ...(/^(?=.*\d)[\da-f]{7,64}$/.test(said) ? { mono: true } : {}) }];
+  });

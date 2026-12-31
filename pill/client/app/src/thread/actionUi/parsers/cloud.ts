@@ -8,7 +8,7 @@ import type { Fact } from "../types";
 import { counted } from "../words";
 import { at, bagsAt, clockAt, col, countOfWords, factRows, factsSection, gridView, isWhole, isoAt, linkFact, listAt, markdownRows, numAt, oneLine, ranFor, rowsIn, rowsOrOne, stateWord, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
-import { bag, flagFacts, shellLine, trimOf, word } from "./universal";
+import { bag, flagFacts, flagOf, labelOf, shellLine, trimOf, word } from "./universal";
 import type { Bag, Call, CliCall, Kept, ToolCall } from "./universal";
 
 const text = (label: string, ...paths: string[]): Column => ({ label, of: (r) => oneLine(textAt(r, ...paths)) });
@@ -63,8 +63,14 @@ const nameTag = (r: Bag): string => textAt(bagsAt(r, "Tags").find((t) => t.Key =
 /** An ARN's own name: what stands last in it. */
 const tail = (arn: string): string => arn.slice(Math.max(arn.lastIndexOf("/"), arn.lastIndexOf(":")) + 1);
 
+/** How many tasks run of how many are wanted; "" where the answer has neither, "–" for the one it has not. */
+function tasksOf(r: Bag): string {
+  const [on, wanted] = [numAt(r, "runningCount"), numAt(r, "desiredCount")];
+  return on === undefined && wanted === undefined ? "" : `${on ?? "–"}/${wanted ?? "–"}`;
+}
+
 const AWS: Readonly<Record<string, { keys: string[]; cols: () => Column[] }>> = {
-  "ecs describe-services": { keys: ["services"], cols: () => [text(col("name"), "serviceName"), state("status"), { label: col("tasks"), of: (r) => `${numAt(r, "runningCount") ?? 0}/${numAt(r, "desiredCount") ?? 0}` }, text(col("type"), "launchType"), time(col("created"), "createdAt")] },
+  "ecs describe-services": { keys: ["services"], cols: () => [text(col("name"), "serviceName"), state("status"), { label: col("tasks"), of: tasksOf }, text(col("type"), "launchType"), time(col("created"), "createdAt")] },
   "ecs describe-clusters": { keys: ["clusters"], cols: () => [text(col("name"), "clusterName"), state("status"), { label: col("tasks"), of: (r) => numAt(r, "runningTasksCount"), as: "num" }] },
   "ecs describe-tasks": { keys: ["tasks"], cols: () => [{ label: col("name"), of: (r) => tail(textAt(r, "taskDefinitionArn")) }, state("lastStatus"), text(col("cpu"), "cpu"), text(col("memory"), "memory"), text(col("zone"), "availabilityZone"), time(col("started"), "startedAt", "createdAt")] },
   "lambda list-functions": { keys: ["Functions"], cols: () => [text(col("name"), "FunctionName"), text(col("runtime"), "Runtime", "PackageType"), { label: col("memory"), of: (r) => (numAt(r, "MemorySize") === undefined ? "" : `${numAt(r, "MemorySize")} MB`) }, bytes(col("size"), "CodeSize"), time(col("updated"), "LastModified")] },
@@ -75,8 +81,24 @@ const AWS: Readonly<Record<string, { keys: string[]; cols: () => Column[] }>> = 
   "cloudformation describe-stacks": { keys: ["Stacks"], cols: () => [text(col("name"), "StackName"), state("StackStatus"), time(col("updated"), "LastUpdatedTime", "CreationTime")] },
 };
 
-function aws(call: CliCall, output: string, how: Kept): View | null {
+/** Switches of the AWS CLI's that take no value, though a word may follow one (`s3 ls --human-readable s3://ledger`). */
+const BARE = new Set(["human-readable", "summarize", "no-sign-request", "no-paginate", "no-verify-ssl"]);
+function settled(c: CliCall): CliCall {
+  const words = [...c.words];
+  const flags = c.flags.map(([k, v]): CliCall["flags"][number] => (BARE.has(k) && v !== true ? (words.push(v), [k, true]) : [k, v]));
+  return { ...c, words, flags };
+}
+/** Whether an answer is a secret under no name of its own (`--query SecretString --output text`): it is Raw's alone. */
+function isBareSecret(op: string, call: CliCall, output: string, how: Kept): boolean {
+  if (!/^secretsmanager (?:batch-get-secret-value|get-secret-value|get-random-password)$/.test(op)) return false;
+  const query = flagOf(call, "query");
+  return query ? /secret|password|[*@]/i.test(query) : !bag(wholeJson(output, how));
+}
+
+function aws(given: CliCall, output: string, how: Kept): View | null {
+  const call = settled(given);
   const op = call.words.slice(0, 2).join(" ");
+  if (isBareSecret(op, call, output, how)) return { sections: factsSection([{ k: labelOf("SecretString"), v: "\u2026" }]) };
   if (op === "ec2 describe-instances") {
     const held = rowsIn(output, how, ["Reservations"]);
     if (!held?.every((r) => Array.isArray(r.Instances))) return null;
@@ -102,16 +124,22 @@ function aws(call: CliCall, output: string, how: Kept): View | null {
 /** `aws s3 ls`: a bucket a line by the day it was made, or what is in one, its size before it. The hour is its host's own, so the day is said. */
 function s3(call: CliCall, output: string, how: Kept): View | null {
   if (!isWhole(output, how)) return null;
+  const inside = call.words.length > 2;
+  // `1.2 MiB` where it was asked for so, else a count of bytes; a name may start as either does.
+  const line = call.flags.some(([k]) => k === "human-readable") ? /^(\d{1,15}(?:\.\d{1,3})? (?:Bytes?|[KMGTPE]iB)) (.+)$/ : /^(\d{1,15}) (.+)$/;
   const rows: Bag[] = [];
   for (const l of output.split("\n")) {
     if (!l.trim() || /^(?:Total Objects:| *Total Size:)/.test(l)) continue;
     const under = /^ +PRE (\S.*)$/.exec(l);
     const m = under ? null : /^(\d{4}-\d\d-\d\d) \d\d:\d\d:\d\d +(\S.*)$/.exec(l);
     if (!under && !m) return null;
-    const sized = m && call.words.length > 2 ? /^(\d{1,15}) (.+)$/.exec(m[2]!) : null;
-    rows.push(under ? { name: under[1] } : { name: sized ? sized[2] : m![2], size: sized ? Number(sized[1]) : undefined, day: m![1] });
+    const sized = m && inside ? line.exec(m[2]!) : null;
+    if (m && inside && !sized) return null;
+    rows.push(under ? { name: under[1] } : { name: sized ? sized[2] : m![2], size: sized ? (/\D/.test(sized[1]!) ? sized[1] : sizeWords(Number(sized[1]))) : "", day: m![1] });
   }
-  return listed(call, rows, [mono(col("name"), "name"), bytes(col("size"), "size"), text(col("date"), "day")], undefined, [call.words.length > 2 ? "object" : "bucket", "list"]);
+  const view = listed(call, rows, [mono(col("name"), "name"), text(col("size"), "size"), text(col("date"), "day")], undefined, [inside ? "object" : "bucket", "list"]);
+  // As they are read here: a switch says no address.
+  return view && { ...view, facts: asked(call) };
 }
 
 // ------------------------------------------------------------------------------------------- Vercel, Docker, servers
