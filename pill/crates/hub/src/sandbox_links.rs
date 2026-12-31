@@ -801,6 +801,12 @@ pub struct EnsureOpts {
 }
 
 impl EnsureOpts {
+    /// The project whose repositories the thread works in: none for a
+    /// contact's conversation, or a thread outside any project.
+    fn owners_project(&self) -> Option<pill_proto::ProjectId> {
+        self.project.as_deref().and_then(|p| pill_proto::ProjectId::parse(p).ok()).filter(|_| !self.contact)
+    }
+
     /// The base a new sandbox is asked for at `provider`: the thread's own,
     /// else the provider's default template. None: the provider's default,
     /// or its warm base.
@@ -1738,6 +1744,8 @@ struct Making {
     endpoint: Mutex<Option<SandboxEndpoint>>,
     /// Whether its workspace is seeded, and kept with its binding.
     seeded: tokio::sync::watch::Sender<bool>,
+    /// The sandbox, or the way to it, failed its seeding.
+    unseeded: AtomicBool,
 }
 
 impl Making {
@@ -5272,41 +5280,130 @@ impl SandboxLinks {
     /// at once (nothing of the thread's is in it yet), and the next provider
     /// tried where there is one (`next`).
     async fn provision(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool) -> Result<NodeId, Unmade> {
-        // Booted from the provider's warm base where one is ready; where that
-        // does not boot, or run, the sandbox is made cold, and the base put
-        // aside once it is known not to be a glitch ([`BaseFault`]).
-        // The base is of the release the provider's sandboxes are given
+        // Booted from a warm base where one is ready: the one with its
+        // project's repositories in it, else the provider's own; where that
+        // does not boot, or run, from the next of these, and cold last. A
+        // base is put aside once it is known not to be a glitch
+        // ([`BaseFault`]); a project's own at once, as another stands behind it.
+        // The provider's is of the release its sandboxes are given
         // now, which may have moved past the last one.
         self.warm.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&self.places, &provider.id));
-        // Never for one that starts from a template: the warm base was made
-        // from the provider's own.
-        let from = match opts.image_at(provider) {
-            Some(_) => None,
-            None => self.warm.ready_base(&self.places, provider).await,
-        };
-        let Some(base) = from else { return self.provision_from(thread, provider, opts, made, next, None).await };
-        let unmade = match self.provision_from(thread, provider, opts, made, next, Some(base.clone())).await {
-            Ok(link) => {
-                self.warm.note_boot_ok(&provider.id, &base);
-                return Ok(link);
+        let (mut repos_too, mut warm) = (true, true);
+        loop {
+            // Planned for each try: what it may reach is as it is then.
+            let plan = self.plan_workspace(thread, provider, opts).await;
+            // Never for one that starts from a template: the warm base was
+            // made from the provider's own.
+            let release = match opts.image_at(provider) {
+                None if warm => self.warm.ready_base(&self.places, provider).await,
+                _ => None,
+            };
+            let scope = plan.as_ref().ok().and_then(|seeds| crate::sandbox_git::repo_scope(&opts.owners_project()?, seeds));
+            let on = release.as_deref().zip(scope.as_ref());
+            let repos = on.filter(|_| repos_too).and_then(|(release, scope)| self.warm.repo_base(&provider.id, release, scope));
+            let making = Arc::new(Making::default());
+            let from = repos.clone().or_else(|| release.clone());
+            let unmade = match self.provision_from(thread, provider, opts, made, next, from.clone(), plan, making.clone()).await {
+                Ok(link) => {
+                    let renew = match &repos {
+                        Some(base) => {
+                            let seeding = &making.times.seed;
+                            let lag = crate::sandbox_warm::RepoLag { delta_bytes: seeding.delta_bytes.load(Ordering::Relaxed), sent_whole: seeding.sent_whole.load(Ordering::Relaxed) };
+                            self.warm.repo_base_used(&provider.id, base, lag)
+                        }
+                        None => {
+                            if let Some(base) = &release {
+                                self.warm.note_boot_ok(&provider.id, base);
+                            }
+                            true
+                        }
+                    };
+                    if let Some((release, scope)) = on.filter(|_| renew) {
+                        self.make_repo_base(thread, provider, opts, release, scope, repos);
+                    }
+                    return Ok(link);
+                }
+                Err(unmade) => unmade,
+            };
+            let (Some(base), Some(release)) = (from, release) else { return Err(unmade) };
+            if let Some(repos) = &repos {
+                let gone = match unmade.base {
+                    // Its sandbox ran, and was not seeded: nothing says it is
+                    // not its disk, which the next would have too.
+                    BaseFault::None => {
+                        if making.unseeded.load(Ordering::Relaxed) {
+                            self.warm.repo_base_failed(&self.places, provider, repos, true);
+                        }
+                        return Err(unmade);
+                    }
+                    BaseFault::Missing { .. } => true,
+                    BaseFault::Unfit | BaseFault::BootFailed => false,
+                };
+                self.warm.repo_base_failed(&self.places, provider, repos, !gone);
+                eprintln!("pill-hub: {}'s warm base {base} of a project's repositories did not give a running sandbox, so this one boots from {release}, and it is let go: {}", provider.name, unmade.why);
+                repos_too = false;
+                continue;
             }
-            Err(unmade) => unmade,
-        };
-        let now = match unmade.base {
-            BaseFault::None => return Err(unmade),
-            BaseFault::Missing => {
-                self.warm.forget(&provider.id, &base);
-                "looked for again at the next sandbox"
+            let now = match unmade.base {
+                BaseFault::None => return Err(unmade),
+                BaseFault::Missing { listed } => {
+                    self.warm.lost(&provider.id, &base, listed);
+                    self.warm_again(provider);
+                    "looked for again, and made anew where it is gone"
+                }
+                BaseFault::Unfit => {
+                    self.warm.broke(&provider.id, &base);
+                    "put aside for a while"
+                }
+                BaseFault::BootFailed if self.warm.note_boot_failed(&provider.id, &base) => "failed so again, and put aside for a while",
+                BaseFault::BootFailed => "kept for the next sandbox",
+            };
+            eprintln!("pill-hub: {}'s warm base {base} did not give a running sandbox, so this one boots cold (the base is {now}): {}", provider.name, unmade.why);
+            warm = false;
+        }
+    }
+
+    /// Has the base of `scope`'s repositories made at `provider`, from
+    /// `release`'s, off the caller's way: in place of `instead_of`, or where
+    /// there was none ([`crate::sandbox_warm::Warm::ensure_repos_in_background`]).
+    /// They are planned and their keys asked for afresh as it is made, as for
+    /// `thread`, which had them; where they are others by then, it is not made.
+    fn make_repo_base(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, release: &str, scope: &crate::sandbox_git::RepoScope, instead_of: Option<String>) {
+        use futures_util::FutureExt;
+        let (links, id) = (Arc::downgrade(self), provider.id.clone());
+        let look = move || {
+            let (links, id) = (links.clone(), id.clone());
+            async move {
+                let links = links.upgrade()?;
+                let workspace = links.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.ok().flatten()?;
+                workspace.sandbox_providers.into_iter().find(|p| p.id == id).filter(|p| links.warmed_ahead(p))
             }
-            BaseFault::Unfit => {
-                self.warm.broke(&provider.id, &base);
-                "put aside for a while"
-            }
-            BaseFault::BootFailed if self.warm.note_boot_failed(&provider.id, &base) => "failed so again, and put aside for a while",
-            BaseFault::BootFailed => "kept for the next sandbox",
+            .boxed()
         };
-        eprintln!("pill-hub: {}'s warm base {base} did not give a running sandbox, so this one boots cold (the base is {now}): {}", provider.name, unmade.why);
-        self.provision_from(thread, provider, opts, made, next, None).await
+        let (links, thread, opts, wanted) = (Arc::downgrade(self), thread.clone(), opts.clone(), scope.clone());
+        let seed = move |provider: SandboxProvider, sandbox: String| {
+            let (links, thread, opts, wanted) = (links.clone(), thread.clone(), opts.clone(), wanted.clone());
+            async move {
+                let links = links.upgrade().ok_or("the hub is stopping")?;
+                let mut seeds = links.plan_workspace(&thread, &provider, &opts).await?;
+                let now = opts.owners_project().and_then(|project| crate::sandbox_git::repo_scope(&project, &seeds));
+                if now.as_ref() != Some(&wanted) {
+                    return Err("the project's repositories, or what they are reached with, changed meanwhile".into());
+                }
+                let limits = links.with_keys(&mut seeds).await;
+                crate::sandbox_git::seed_warm_base(links.sandboxes(), &provider, &sandbox, &links.config.workspace, &seeds, &limits).await
+            }
+            .boxed()
+        };
+        let work = crate::sandbox_warm::RepoWork { provider: provider.id.clone(), release: release.to_owned(), scope: scope.clone(), instead_of, look: Box::new(look), seed: Box::new(seed) };
+        self.warm.ensure_repos_in_background(&self.places, work);
+    }
+
+    /// Has `provider`'s warm base, just found gone, looked for again and made
+    /// where it is, off the caller's way.
+    fn warm_again(self: &Arc<Self>, provider: &SandboxProvider) {
+        let links = Arc::downgrade(self);
+        self.warm.ensure_in_background(&self.places, provider.clone(), move |now| links.upgrade().is_some_and(|links| links.may_warm(now)));
     }
 
     /// A new sandbox link's id at `now`, from the hub's shared generator.
@@ -5330,12 +5427,13 @@ impl SandboxLinks {
         self.timings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().cloned().collect()
     }
 
-    /// [`SandboxLinks::provision`], from the warm base `from` or cold, timed.
-    async fn provision_from(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool, from: Option<String>) -> Result<NodeId, Unmade> {
-        let making = Arc::new(Making::default());
+    /// [`SandboxLinks::provision`], from the warm base `from` or cold, seeded
+    /// as `plan` says, timed.
+    #[allow(clippy::too_many_arguments)]
+    async fn provision_from(self: &Arc<Self>, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts, made: (bool, bool, &str), next: bool, from: Option<String>, plan: Result<Vec<crate::sandbox_git::Seed>, String>, making: Arc<Making>) -> Result<NodeId, Unmade> {
         let mut timed = Timed { links: self, thread, provider, warm_base_hit: from.is_some(), began: std::time::Instant::now(), making: making.clone(), outcome: "let_go" };
         let mut fails = "plan_failed";
-        let made = self.provision_making(thread, provider, opts, made, next, from, making, &mut fails).await;
+        let made = self.provision_making(thread, provider, opts, made, next, from, plan, making, &mut fails).await;
         timed.outcome = if made.is_ok() { "ready" } else { fails };
         made
     }
@@ -5351,6 +5449,7 @@ impl SandboxLinks {
         made: (bool, bool, &str),
         next: bool,
         from: Option<String>,
+        plan: Result<Vec<crate::sandbox_git::Seed>, String>,
         making: Arc<Making>,
         fails: &mut &'static str,
     ) -> Result<NodeId, Unmade> {
@@ -5362,7 +5461,7 @@ impl SandboxLinks {
         // any sandbox is made: one its own repository could never be seeded
         // into (the settings, the record) is said at once, never made and
         // destroyed again at every try, nor tried at another provider.
-        let seeds = self.plan_workspace(thread, provider, opts).await.map_err(|why| {
+        let seeds = plan.map_err(|why| {
             let why = crate::sandbox_git::without_url_userinfo(&crate::sandboxes::redact_token(&why));
             eprintln!("pill-hub: thread {thread}'s sandbox is not made at {}: {why}", provider.name);
             Unmade::here(why)
@@ -5435,10 +5534,11 @@ impl SandboxLinks {
                 // The base itself refused (gone, not one it boots from):
                 // made cold instead. Out of room, down or slow: on to the
                 // next provider, never asked twice.
-                let base = match refused.code.as_deref().map(|c| c.trim().to_ascii_lowercase()).as_deref() {
-                    Some("not_found") if warm => BaseFault::Missing,
-                    Some("invalid_input") if warm => BaseFault::Unfit,
-                    _ => BaseFault::None,
+                let base = match crate::sandbox_warm::base_lost(&refused) {
+                    _ if !warm => BaseFault::None,
+                    Some(listed) => BaseFault::Missing { listed },
+                    None if refused.code.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("invalid_input")) => BaseFault::Unfit,
+                    None => BaseFault::None,
                 };
                 return Err(Unmade { failover: base == BaseFault::None && refused.failover_eligible(), why: refused.said(), base });
             }
@@ -5554,6 +5654,7 @@ impl SandboxLinks {
                 self.expire(&b, Some(provider)).await;
                 let why = crate::sandbox_git::without_url_userinfo(&crate::sandboxes::redact_token(&fail.why));
                 eprintln!("pill-hub: thread {thread}'s fresh sandbox at {} was let go, its repository not seeded: {why}", provider.name);
+                making.unseeded.store(fail.kind == crate::sandbox_git::SeedFailKind::Sandbox, Ordering::Relaxed);
                 return Err(match fail.kind {
                     crate::sandbox_git::SeedFailKind::Sandbox => Unmade { why, failover: next, base: BaseFault::None },
                     crate::sandbox_git::SeedFailKind::Hub => Unmade::here(why),
@@ -5606,7 +5707,7 @@ impl SandboxLinks {
     /// that cannot be seeded (or the record could not be read to tell),
     /// never a plan without it.
     async fn plan_workspace(&self, thread: &ThreadId, provider: &SandboxProvider, opts: &EnsureOpts) -> Result<Vec<crate::sandbox_git::Seed>, String> {
-        let Some(project) = opts.project.as_deref().and_then(|p| pill_proto::ProjectId::parse(p).ok()).filter(|_| !opts.contact) else { return Ok(Vec::new()) };
+        let Some(project) = opts.owners_project() else { return Ok(Vec::new()) };
         let (keys, thread) = (self.keys.clone(), thread.clone());
         // Clones into a sandbox of this provider: a forge profile's key only
         // where the project may use it there.
@@ -5628,15 +5729,7 @@ impl SandboxLinks {
     /// is empty, and the thread works in a folder of its own.
     async fn seed_workspace(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, times: &SeedTimes) -> Result<String, crate::sandbox_git::SeedError> {
         let needs = seeds.iter().any(|seed| seed.required);
-        // A CLI account's key, asked of its node for this seeding alone,
-        // within the seeding's one deadline: what asking takes is not given
-        // again to the clones.
-        let started = tokio::time::Instant::now();
-        match self.forges.get() {
-            Some(forges) => crate::sandbox_git::resolve_cli_tokens(&mut seeds, forges, &self.keys, self.config.seed.total).await,
-            None => crate::sandbox_git::cli_unasked(&mut seeds, "the hub cannot ask a Git CLI for a token here; add an app/token Git account in Settings for private repositories"),
-        }
-        let limits = crate::sandbox_git::SeedLimits { total: self.config.seed.total.saturating_sub(started.elapsed()), ..self.config.seed.clone() };
+        let limits = self.with_keys(&mut seeds).await;
         let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits, times).await;
         // Every key goes as soon as seeding is done.
         drop(seeds);
@@ -5648,6 +5741,18 @@ impl SandboxLinks {
             }
             Err(fail) => Err(fail),
         }
+    }
+
+    /// Has `seeds` hold their keys: a CLI account's is asked of its node for
+    /// this seeding alone, within the seeding's one deadline: what asking
+    /// takes is not given again to the clones, as the limits given say.
+    async fn with_keys(&self, seeds: &mut [crate::sandbox_git::Seed]) -> crate::sandbox_git::SeedLimits {
+        let started = tokio::time::Instant::now();
+        match self.forges.get() {
+            Some(forges) => crate::sandbox_git::resolve_cli_tokens(seeds, forges, &self.keys, self.config.seed.total).await,
+            None => crate::sandbox_git::cli_unasked(seeds, "the hub cannot ask a Git CLI for a token here; add an app/token Git account in Settings for private repositories"),
+        }
+        crate::sandbox_git::SeedLimits { total: self.config.seed.total.saturating_sub(started.elapsed()), ..self.config.seed.clone() }
     }
 
     /// Whether the thread is archived, or gone from the record.
@@ -7416,9 +7521,14 @@ impl SandboxLinks {
         if self.released().is_none() {
             return;
         }
-        for provider in providers.iter().filter(|p| self.warmed_ahead(p)) {
-            let (links, asked) = (Arc::downgrade(self), provider.clone());
-            self.warm.ensure_in_background(&self.places, provider.clone(), move || links.upgrade().is_some_and(|links| links.warmed_ahead(&asked)));
+        for provider in providers {
+            if !self.warmed_ahead(provider) {
+                // Asked for before, and edited since: its turn is told.
+                self.warm.provider_changed(provider);
+                continue;
+            }
+            let links = Arc::downgrade(self);
+            self.warm.ensure_in_background(&self.places, provider.clone(), move |now| links.upgrade().is_some_and(|links| links.warmed_ahead(now)));
         }
     }
 
@@ -7427,9 +7537,14 @@ impl SandboxLinks {
     /// not where a template of its own is what they start from, so no base is
     /// ever booted; nor at one being removed, or paused.
     fn warmed_ahead(&self, provider: &SandboxProvider) -> bool {
+        self.may_warm(provider) && self.store.any_at(&provider.id).unwrap_or(false)
+    }
+
+    /// Whether threads at `provider` could boot from its warm base, were one
+    /// made: as [`SandboxLinks::warmed_ahead`], whether any are there yet or not.
+    fn may_warm(&self, provider: &SandboxProvider) -> bool {
         let leaving = self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&provider.id);
-        let used = provider.supports_threads() && provider.default_base().is_none() && self.store.any_at(&provider.id).unwrap_or(false);
-        !leaving && used && self.sandboxes().provider_paused_reason(&provider.id).is_none()
+        !leaving && provider.supports_threads() && provider.default_base().is_none() && self.sandboxes().provider_paused_reason(&provider.id).is_none()
     }
 
     /// Has the provider of each running sandbox in use move on the time it
@@ -8394,7 +8509,7 @@ struct Unmade {
     why: String,
     failover: bool,
     /// What the warm base it was made from is to blame for: its sandbox is
-    /// let go, and one is made cold instead.
+    /// let go, and one is made from the base behind it, or cold, instead.
     base: BaseFault,
 }
 
@@ -8403,8 +8518,11 @@ struct Unmade {
 enum BaseFault {
     /// It did not, or none was booted from.
     None,
-    /// Its provider has it no more: looked for again at once.
-    Missing,
+    /// Its provider has it no more, or (`listed` as ready still) boots
+    /// nothing from it any more, its host's image replaced since
+    /// ([`crate::sandbox_warm::base_lost`]): looked for again at once, and
+    /// made anew.
+    Missing { listed: bool },
     /// Its provider refuses it, or its `pill-node` could not be made to go
     /// on with the thread: as it would every time, so put aside.
     Unfit,
@@ -10190,13 +10308,18 @@ esac
             /// The links of a hub started again on what this one kept, and
             /// what they tell its runner: nothing of theirs runs unasked.
             fn links_again(&self, config: LinksConfig) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
+                self.links_at(config, self.links().places.clone())
+            }
+
+            /// [`World::links_again`], of a hub whose `places` are these.
+            fn links_at(&self, config: LinksConfig, places: Arc<crate::places::Places>) -> (Arc<SandboxLinks>, mpsc::UnboundedReceiver<Msg>) {
                 let old = self.links();
                 let (tx, told) = mpsc::unbounded_channel();
                 let links = SandboxLinks::new(
                     config,
                     &old.data,
                     old.keys.clone(),
-                    old.places.clone(),
+                    places,
                     old.record.clone(),
                     old.nodes.clone(),
                     old.outbox.clone(),
@@ -11983,6 +12106,37 @@ esac
             }
             assert_eq!(saved(), [base.clone(), base.clone()]);
             assert_eq!(links.released(), Some(crate::sandbox_bin::sandbox_release(&links.places)));
+        }
+
+        /// The hub's own reaping task has warm bases begun, beside its sweeps:
+        /// neither before the release sandboxes are given is known, a sweep's
+        /// end included, and as soon as it is, with no other sweep.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn the_reaper_begins_warm_bases_once_the_release_is_known_and_never_before() {
+            let mut w = World::start("warm-reaping").await;
+            let warm = w.warm_provider().await;
+            let base = w.links().warm().base().to_owned();
+            let thread = w.thread("Build").await;
+            w.ready(&thread, std::slice::from_ref(&warm)).await.unwrap();
+            std::fs::remove_file(w.here.join("base")).unwrap();
+
+            // A hub started again that has not read what its machines took.
+            let mut config = crate::Config::clone(&w.hub.config);
+            config.sandbox_node_bin = None;
+            let old = w.links().clone();
+            let places = crate::places::Places::new(Arc::new(config), old.record.clone(), old.keys.clone());
+            let (links, _told) = w.links_at(old.config.clone(), places.clone());
+            assert!(links.released().is_none() && links.warmed_ahead(&warm), "the premise: only the release is not known");
+            let reaping = links.reaping();
+            until("its first sweep", || links.warm_swept.load(Ordering::Acquire)).await;
+            links.reap_now().await;
+            tokio::time::sleep(RELEASE_LOOK_EVERY + Duration::from_millis(500)).await;
+            let begun = || links.warm().pending_in_background(&warm.id) || links.warm().making_now(&warm.id) || !w.noted("saved").is_empty();
+            assert!(!begun(), "none of a release its sandboxes may have moved on from");
+
+            assert!(places.fleet.set(old.places.fleet.get().unwrap().clone()).is_ok());
+            until("begun by the reaper", || w.noted("saved") == [base.clone()]).await;
+            reaping.abort();
         }
 
         /// The last [`TIMINGS_KEPT`] alone are kept, a making given up part

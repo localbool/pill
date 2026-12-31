@@ -47,6 +47,8 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// noted beside it (`created-args`, `destroyed`, `endpoints`, `revokes`,
 /// `saves`).
 /// Beside it, `from-fails`: `create --from` fails with `not_found`;
+/// `from-conflicts`: with `conflict`, from a base whose name begins as a line
+/// of it does, though it is listed as ready;
 /// `from-capacity`: with `capacity_exhausted`; `from-breaks`: a sandbox
 /// made `--from` never runs; `destroy-fails`: `destroy` fails;
 /// `destroy-slow`: `destroy` sleeps the seconds it holds first;
@@ -68,6 +70,7 @@ create)
   echo "$*" >> "$here/created-args"
   from=""; prev=""; for a in "$@"; do [ "$prev" = "--from" ] && from="$a"; prev="$a"; done
   if [ -n "$from" ]; then
+    if [ -f "$here/from-conflicts" ]; then while read -r p; do case "$from" in "$p"*) echo '{"error":{"code":"conflict","message":"its image was replaced"}}'; exit 1 ;; esac; done < "$here/from-conflicts"; fi
     [ -f "$here/from-capacity" ] && { echo '{"error":{"code":"capacity_exhausted","message":"no room"}}'; exit 1; }
     if [ -f "$here/from-fails" ] || [ ! -d "$here/bases/$from" ]; then echo '{"error":{"code":"not_found","message":"no such base"}}'; exit 1; fi
   fi
@@ -631,6 +634,203 @@ async fn a_base_whose_sandbox_does_not_run_is_put_aside_and_one_out_of_room_is_n
     let made = lines(&room.here.join("created-args"));
     assert!(made.last().unwrap().contains("--from"), "never asked again cold: {made:?}");
     assert_eq!(room.base_ready_once().await.as_deref(), Some(base.as_str()), "its base kept");
+}
+
+/// The hub's `git` where real repositories are cloned: real Git, the
+/// repository `https://github.com/acme/<name>.git` being `repos/<name>`
+/// beside the plugin. Each call that asks a forge is noted in `hub-ops`.
+const REAL_HUB_GIT: &str = r#"#!/bin/sh
+here="$(cd "$(dirname "$0")/.." && pwd)"
+for a in "$@"; do case "$a" in clone|fetch|ls-remote) echo "$a" >> "$here/hub-ops"; break ;; esac; done
+n=$#
+for a in "$@"; do
+  case "$a" in https://github.com/acme/*.git) r="${a##*/}"; a="file://$here/repos/${r%.git}" ;; esac
+  set -- "$@" "$a"
+done
+shift "$n"
+exec git -c protocol.file.allow=always "$@"
+"#;
+
+impl S3 {
+    /// Has the hub and its sandboxes run real Git.
+    fn real_git(&self) {
+        write_program(&self.here.join("hub-bin").join("git"), REAL_HUB_GIT);
+        write_program(&self.here.join("bin").join("git"), "#!/bin/sh\nPATH=\"${PATH#*:}\" exec git \"$@\"\n");
+    }
+
+    /// A commit of `text` in the repository `name`, made if it is not there:
+    /// its id.
+    fn commit(&self, name: &str, text: &str) -> String {
+        let src = self.here.join("repos").join(name);
+        if !src.exists() {
+            std::fs::create_dir_all(&src).unwrap();
+            git(&src, &["init", "-q", "-b", "main"]);
+        }
+        std::fs::write(src.join("README.md"), text).unwrap();
+        git(&src, &["add", "README.md"]);
+        git(&src, &["commit", "-q", "-m", "a commit"]);
+        git(&src, &["rev-parse", "HEAD"])
+    }
+
+    /// A thread of `project` (none: outside any) with its sandbox made: how
+    /// that went, the base it was asked for from, and its workspace.
+    async fn worked(&mut self, project: Option<&str>, contact: bool) -> (pill_hub::sandbox_links::SandboxTiming, Option<String>, PathBuf) {
+        let thread = self.thread("Work", project);
+        let _conn = self.made(&thread, EnsureOpts { contact, project: project.map(str::to_owned), image: None }).await;
+        let timing = self.hub.sandbox_links.timings().pop().unwrap();
+        assert_eq!((&timing.thread, timing.outcome), (&thread, "ready"));
+        let from = lines(&self.here.join("created-ids")).into_iter().rfind(|line| line.contains(thread.as_str())).and_then(|line| line.split_once("--from ").map(|(_, rest)| rest.split(' ').next().unwrap().to_owned()));
+        (timing, from, self.box_of(&thread).join("home").join("workspace"))
+    }
+
+    /// The bases of projects' repositories the provider keeps, once no other
+    /// is being made there nor its staging sandbox left.
+    async fn repo_bases(&self) -> Vec<String> {
+        let (warm, id) = (self.hub.sandbox_links.warm().clone(), self.provider.id.clone());
+        wait_for("no base being made", || !warm.repos_pending_at(&id) && !warm.making_now(&id) && !warm.pending_in_background(&id) && warm.staging_noted().is_empty()).await;
+        let mut names: Vec<String> = std::fs::read_dir(self.here.join("bases")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(pill_hub::sandbox_warm::REPO_PREFIX)).collect();
+        names.sort();
+        names
+    }
+}
+
+/// Runs real Git in `dir` with no one's settings: what it said.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"]).args(args).current_dir(dir).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A project's first thread boots from the release's base, never held up,
+/// and a base with its repositories in it is made after, from that one. The
+/// next boots from it: sent nothing while the forge has nothing new, else
+/// only what changed, worked out on the hub. The base keeps no key and no
+/// person's identity; the thread's checkout is given its own. No other
+/// project's thread boots from it, though its repositories are the same, nor
+/// one outside any project, nor a contact's; nor the project's own once its
+/// repositories are others, whose base takes its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_threads_boot_from_a_base_with_its_repositories_and_no_others_do() {
+    let mut s = setup("s3-repo-base").await;
+    s.real_git();
+    let first = s.commit("site", "one\n");
+    s.commit("api", "api\n");
+    let key = "ghp_s3cretKeyNeverOnDisk";
+    s.hub.keys.put_secret("git:repo-key", key, now_ms()).unwrap();
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } }));
+    let project = |s: &mut S3, name: &str| {
+        let project = s.member.created("project.create", json!({ "name": name }));
+        s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+        project
+    };
+    let (ours, theirs) = (project(&mut s, "Ours"), project(&mut s, "Theirs"));
+    let release = s.base_ready().await.expect("the release's base");
+
+    let (timing, from, at) = s.worked(Some(&ours), false).await;
+    assert_eq!((from.as_deref(), timing.warm_base_hit, timing.repo_delta_hit), (Some(release.as_str()), true, false), "not held up for one of its own");
+    assert_eq!(git(&at, &["rev-parse", "HEAD"]), first);
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    assert!(base.len() <= 63 && base.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'), "{base}");
+    let staged = lines(&s.here.join("created-args")).into_iter().find(|line| line.contains(&base)).unwrap();
+    assert!(staged.contains(&format!("--from {release}")) && staged.contains("--isolated") && staged.contains("--ttl 1800") && !staged.contains("--project"), "{staged}");
+    // Nothing of a key or a person in it.
+    let kept = s.here.join("bases").join(&base);
+    let config = text(&kept.join("workspace").join(".git").join("config"));
+    assert!(config.contains("url = https://github.com/acme/site.git\n") && !config.contains("[user]") && !config.contains('@'), "{config}");
+    assert!(!kept.join(".pill").join("seed").exists());
+    for (path, bytes) in files_under(&kept) {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains(key) && !text.contains("noreply"), "{}", path.display());
+    }
+
+    // Nothing new at the forge: nothing sent.
+    let _ = std::fs::remove_file(s.here.join("hub-ops"));
+    let (timing, from, at) = s.worked(Some(&ours), false).await;
+    assert_eq!((from.as_deref(), timing.repo_delta_hit, timing.git_send_ms), (Some(base.as_str()), true, 0));
+    assert_eq!(lines(&s.here.join("hub-ops")), ["ls-remote"]);
+    assert_eq!((git(&at, &["rev-parse", "HEAD"]), git(&at, &["status", "--short", "--branch"])), (first, "## main...origin/main".to_owned()));
+    assert_eq!(git(&at, &["config", "--local", "--get", "user.email"]), "octo@users.noreply.github.com", "its own person's, given to it alone");
+    // A commit since: that alone is asked of the forge, and sent.
+    let second = s.commit("site", "two\n");
+    let _ = std::fs::remove_file(s.here.join("hub-ops"));
+    let (timing, from, at) = s.worked(Some(&ours), false).await;
+    assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), true));
+    assert_eq!(lines(&s.here.join("hub-ops")), ["ls-remote", "fetch"]);
+    assert_eq!((git(&at, &["rev-parse", "HEAD"]), text(&at.join("README.md"))), (second, "two\n".to_owned()));
+    git(&at, &["fsck", "--connectivity-only"]);
+    assert_eq!(s.repo_bases().await, std::slice::from_ref(&base), "not behind enough to be made anew");
+
+    // No one else's thread.
+    for (project, contact) in [(None, false), (Some(ours.as_str()), true), (Some(theirs.as_str()), false)] {
+        let (_, from, _) = s.worked(project, contact).await;
+        assert_eq!(from.as_deref(), Some(release.as_str()), "{project:?} {contact}");
+    }
+    let both = s.repo_bases().await;
+    assert_eq!((both.len(), both.contains(&base)), (2, true), "the other project's own, beside it");
+    let (_, from, _) = s.worked(Some(&theirs), false).await;
+    assert!(from.is_some_and(|from| from != base && both.contains(&from)));
+
+    // Its repositories others now.
+    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }, { "repo": "acme/api", "git_account": account }] }));
+    let (_, from, at) = s.worked(Some(&ours), false).await;
+    assert_eq!(from.as_deref(), Some(release.as_str()));
+    assert!(at.join("site").join("README.md").exists() && at.join("api").join("README.md").exists() && !at.join("README.md").exists());
+    let now = s.repo_bases().await;
+    assert!(now.len() == 2 && !now.contains(&base), "in place of its last: {now:?}");
+    let (timing, from, _) = s.worked(Some(&ours), false).await;
+    assert!(timing.repo_delta_hit && from.is_some_and(|from| now.contains(&from)));
+}
+
+/// A project's base its provider boots nothing from (gone, or its image
+/// replaced: `conflict`) is let go: its thread boots from the release's at
+/// once, and another is made after. The release's refused so too, though
+/// listed as ready still, the thread boots cold, and that is deleted and
+/// made anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_base_refused_falls_back_to_the_releases_then_cold_and_is_made_anew() {
+    let mut s = setup("s3-repo-base-refused").await;
+    s.real_git();
+    let head = s.commit("site", "one\n");
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+    let ours = s.member.created("project.create", json!({ "name": "Ours" }));
+    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    let release = s.base_ready().await.expect("the release's base");
+    s.worked(Some(&ours), false).await;
+    let [mut base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+
+    let asked = |s: &S3, since: usize| lines(&s.here.join("created-args")).split_off(since).into_iter().filter(|line| !line.contains("--ttl 1800")).map(|line| line.split_once("--from ").map(|(_, rest)| rest.split(' ').next().unwrap().to_owned())).collect::<Vec<_>>();
+    for conflict in [true, false] {
+        let since = lines(&s.here.join("created-args")).len();
+        if conflict {
+            std::fs::write(s.here.join("from-conflicts"), format!("{base}\n")).unwrap();
+        } else {
+            std::fs::remove_dir_all(s.here.join("bases").join(&base)).unwrap();
+        }
+        let (timing, from, at) = s.worked(Some(&ours), false).await;
+        assert_eq!((from.as_deref(), timing.warm_base_hit, timing.repo_delta_hit), (Some(release.as_str()), true, false), "{conflict}");
+        assert_eq!(git(&at, &["rev-parse", "HEAD"]), head);
+        let [anew] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+        assert_ne!(anew, base, "{conflict}: let go, and another made");
+        assert_eq!(asked(&s, since)[..2], [Some(base.clone()), Some(release.clone())], "{conflict}");
+        base = anew;
+        let (timing, from, _) = s.worked(Some(&ours), false).await;
+        assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), true), "{conflict}");
+    }
+
+    let (since, saves) = (lines(&s.here.join("created-args")).len(), lines(&s.here.join("saves")).len());
+    std::fs::write(s.here.join("from-conflicts"), "pill-sandbox-\n").unwrap();
+    let (timing, from, at) = s.worked(Some(&ours), false).await;
+    assert_eq!((from, timing.warm_base_hit), (None, false), "cold");
+    assert_eq!(git(&at, &["rev-parse", "HEAD"]), head);
+    assert_eq!(asked(&s, since)[..3], [Some(base.clone()), Some(release.clone()), None]);
+    wait_for("the release's base saved again", || lines(&s.here.join("saves")).split_off(saves).iter().any(|line| line.starts_with(&format!("{release} ")))).await;
+    let bases = s.here.join("bases");
+    wait_for("the project's that boots nothing deleted", || !bases.join(&base).exists()).await;
+    assert!(s.repo_bases().await.is_empty());
+    std::fs::remove_file(s.here.join("from-conflicts")).unwrap();
+    assert_eq!(s.base_ready().await.as_deref(), Some(release.as_str()));
+    assert_eq!(s.worked(Some(&ours), false).await.1.as_deref(), Some(release.as_str()));
+    assert_eq!(s.repo_bases().await.len(), 1);
 }
 
 /// A project's thread starts in its sandbox's workspace with the project's

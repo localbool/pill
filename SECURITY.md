@@ -492,20 +492,37 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   written in the clone's folder just before each Git run and removed when Git is done; that folder
   is removed once the clone is sent, and emptied of any left over when the hub starts. The clone
   may be sent compressed (zstd or gzip). Where the sandbox's disk came with a checkout the hub
-  seeded before, untouched since, and at another commit, the hub also asks that forge, the same way
-  and with the same key, for the commit the sandbox says it has. That is taken as a commit id alone,
-  and a forge that refuses it drops nothing cached. The sandbox is then sent a Git bundle of what
+  seeded before, untouched since, and at another commit, the sandbox is sent a Git bundle of what
   the forge's `HEAD` has that this commit does not, in place of the whole clone, and never the key.
-  The packed
-  clone, never its key, is also kept in a seed cache beside it (`<data>/seeding-cache/`: the folder
-  `0700`, its files `0600`), named by a SHA-256 of the repository's address and the key it was
-  cloned with (or none), so it is never sent for another key or for none. A cached clone is sent
-  again while the forge's `HEAD` is the same, and for up to 24 hours while the forge fails for a
-  while; a refusal is never answered from the cache and drops what it held. Its size and SHA-256
-  are checked before it is sent, and one that does not match is dropped. None is kept past 7 days
-  unused, nor past 1 GiB in all, checked as the hub starts and whenever it caches a clone (sparing
+  The commit is the one the sandbox says it has, taken as a commit id alone. Where the hub does not
+  have it already, it asks that forge for it, the same way and with the same key, and a forge that
+  refuses it drops nothing cached. A checkout of a repository the forge refuses now, which the disk
+  came with, is taken out of the sandbox before the thread starts.
+  A bare mirror of the repository, never its key, is also kept in a seed cache beside that folder
+  (`<data>/seeding-cache/`: it and each mirror's folder `0700`), named by a SHA-256 of the
+  repository's address and the key it was cloned with (or none), so it is never used for another key
+  or for none. When the forge's `HEAD` moves on, only what is new is fetched into it, with the key
+  given to Git as for a clone: the mirror's own Git config never holds it. It is sent from again
+  while the forge's `HEAD` is the same, and for up to 24 hours while the forge fails for a
+  while; a refusal is never answered from the cache and drops what it held. All of it packed to send
+  is kept beside it where a sandbox needed that (`0600`): its size and SHA-256
+  are checked before it is sent, and one that does not match is dropped. A mirror Git finds broken
+  is cloned afresh. None is kept past 7 days
+  unused, nor past 4 GiB in all, checked as the hub starts and whenever it caches a clone (sparing
   any a seeding in progress holds). Neither folder goes into a hub snapshot
   (`pill-hub snapshot export`), and one an older hub made that carries either is taken without them.
+- **Warm bases with a project's repositories.** Where a provider keeps warm bases (saved sandbox
+  disks), the hub may save one with a project's repositories already checked out, so that project's
+  next threads are sent only what changed. It is made in a sandbox of its own, isolated where the
+  provider can, from the hub's own base, and that sandbox is always destroyed. It holds the
+  repositories at one commit each, their plain addresses, and no key and no person's name or email:
+  before it is saved the hub checks that Git keeps none for them there, and one that does is not
+  saved. The disk is kept by that provider, as a stopped sandbox's is. The hub gives it only to
+  threads of the same project, at the same provider, with the same repositories reached through the
+  same accounts, by its own note of it (`<data>/sandbox-repo-bases.json`, which holds digests of
+  these, never a key), never by its name or what the provider lists; never to a contact's
+  conversation or a thread outside that project. It is deleted once a newer one takes its place, no thread has started from it for 7 days,
+  it is among the longest unused past 8 at a provider, or the hub's own base is replaced.
 - **Dictation.** A local speech model is downloaded from `huggingface.co` only when you ask for
   one. The program that runs it, when the hub's machine has none, is an official release
   downloaded from `github.com` (`k2-fsa/sherpa-onnx` for Parakeet, `ggml-org/whisper.cpp` for

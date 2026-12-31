@@ -46,16 +46,37 @@
 //! - **Never left behind.** Each staging sandbox is noted on the hub's
 //!   disk as soon as it is made, and made to expire by itself where the
 //!   provider can; one a hub that stopped left is destroyed when it starts
-//!   again ([`Warm::reap_leftovers`]).
+//!   again ([`Warm::reap_leftovers`]). So is one whose make was let go part
+//!   way, at the next sweep.
+//! - **A project's own, on top.** A project's threads boot from a base with
+//!   its repositories in it already, made from the base above
+//!   ([`Warm::ensure_repos_in_background`]), so they are sent only what
+//!   changed since. Never waited for: missing, they boot from the base above,
+//!   and it is made after. It holds the repositories and nothing else of
+//!   anyone's: no key, and no person's identity
+//!   ([`crate::sandbox_git::seed_warm_base`]).
+//! - **Never another project's.** Which may boot from one is told by the
+//!   hub's own note of it alone ([`RepoBase`]): the base it was made from,
+//!   the project, its repositories and what they are reached with, all of
+//!   them the same ([`RepoScope`]). Never by its name, nor by what a
+//!   provider lists. One of a project whose repositories or accounts changed
+//!   is booted from no more.
+//! - **One at a time, and few.** One is made at a provider at once. A newer
+//!   one takes the place of a project's last, which is deleted; so is the
+//!   one longest unused past [`REPO_BASES_MOST`] at a provider, any unused
+//!   for [`REPO_BASE_UNUSED`], and those of
+//!   a release's base that is no longer booted from.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pill_proto::{SandboxProvider, SandboxProviderId};
+use futures_util::future::BoxFuture;
+use pill_proto::{Millis, SandboxProvider, SandboxProviderId};
 
-use crate::sandboxes::{Leased, Ledger, Sandboxes, ThreadSandbox};
+use crate::sandbox_git::RepoScope;
+use crate::sandboxes::{Leased, Ledger, PluginError, Sandboxes, ThreadSandbox};
 
 /// How long a staging sandbox may live, where its provider takes `--ttl`.
 pub const STAGING_TTL_S: u64 = 1800;
@@ -84,7 +105,7 @@ pub struct WarmConfig {
     /// Where staging sandboxes are noted until destroyed.
     pub ledger: Option<PathBuf>,
     /// Where the bases this hub made are noted, by provider, until they
-    /// are retired.
+    /// are retired. Projects' own ([`RepoBase`]) are noted beside it.
     pub made: Option<PathBuf>,
 }
 
@@ -257,6 +278,108 @@ impl Made {
     fn of(&self, provider: &str) -> Vec<String> {
         let _held = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.read().remove(provider).unwrap_or_default()
+    }
+}
+
+/// The prefix every base of a project's repositories is named with: never
+/// one a release's is ([`BASE_PREFIX`]).
+pub const REPO_PREFIX: &str = "pill-sandbox-repo-";
+
+/// The most bases of projects' repositories kept at one provider: each is a
+/// disk of its own there. Past it, the one longest unused goes.
+pub const REPO_BASES_MOST: usize = 8;
+
+/// How old a base of a project's repositories may be before a thread booting
+/// from it has a newer one made.
+const REPO_BASE_OLD: Duration = Duration::from_secs(6 * 3600);
+
+/// How long one no thread boots from is kept: a project's work is not left
+/// on a provider's disk for good once no one is at it.
+const REPO_BASE_UNUSED: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// How much a thread booting from one may be sent of what changed since,
+/// before it has a newer one made.
+const REPO_DELTA_MOST: u64 = 10 * 1024 * 1024;
+
+/// Where the bases of projects' repositories are noted, beside
+/// [`WarmConfig::made`].
+const REPO_NOTES: &str = "sandbox-repo-bases.json";
+
+/// A base of one project's repositories, as this hub noted it when it made
+/// it: what alone says who may boot from it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RepoBase {
+    provider: String,
+    name: String,
+    /// The release's base it was made from.
+    release: String,
+    /// [`RepoScope::project`] and [`RepoScope::all`], whole: a name holds
+    /// only their beginnings.
+    project: String,
+    scope: String,
+    made_at: Millis,
+    used_at: Millis,
+    /// Booted from by no one: not saved yet, or to be deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retired: bool,
+}
+
+impl RepoBase {
+    /// One to be made at `now`, not booted from before it is saved. Its name
+    /// is its own, whatever was made of the same before, in letters every
+    /// provider takes: lowercase letters, digits and `-`, 59 of them.
+    fn new(provider: &SandboxProviderId, release: &str, scope: &RepoScope, now: Millis) -> RepoBase {
+        use sha2::{Digest, Sha256};
+        let of = crate::keys::hex(&Sha256::digest(format!("{release}\0{}", scope.all)));
+        let name = format!("{REPO_PREFIX}{}-{}-{:011x}", &scope.project[..12], &of[..16], now.max(0));
+        RepoBase { provider: provider.to_string(), name, release: release.to_owned(), project: scope.project.clone(), scope: scope.all.clone(), made_at: now, used_at: now, retired: true }
+    }
+
+    /// Whether `scope`'s threads may boot from it at `provider`, whose
+    /// release's base is `release`.
+    fn serves(&self, provider: &SandboxProviderId, release: &str, scope: &RepoScope) -> bool {
+        !self.retired && self.provider == provider.as_str() && self.release == release && self.project == scope.project && self.scope == scope.all
+    }
+}
+
+/// How far behind a base of a project's repositories was, as a thread booted
+/// from it ([`crate::sandbox_git::SeedTimes`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RepoLag {
+    /// What was sent of what changed since, in bytes.
+    pub delta_bytes: u64,
+    /// One of its repositories was sent whole all the same.
+    pub sent_whole: bool,
+}
+
+/// A base of a project's repositories to be made
+/// ([`Warm::ensure_repos_in_background`]).
+pub struct RepoWork {
+    pub provider: SandboxProviderId,
+    /// The release's base it is made from.
+    pub release: String,
+    pub scope: RepoScope,
+    /// The one a newer is made in place of. None: there was none.
+    pub instead_of: Option<String>,
+    /// The provider as it is once its turn comes, where one is to be made
+    /// there still.
+    pub look: Box<dyn Fn() -> BoxFuture<'static, Option<SandboxProvider>> + Send + Sync>,
+    /// Puts the repositories of `scope`, and nothing else, in the sandbox
+    /// named at that provider: an error where they are others by then.
+    pub seed: SeedRepos,
+}
+
+type SeedRepos = Box<dyn Fn(SandboxProvider, String) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
+/// Whether a `create` from a base refused with `error` says that base is of
+/// no use: gone (`not_found`), or made of an image its host has since
+/// replaced (`conflict`). In the latter case (true) it is listed as ready
+/// still.
+pub fn base_lost(error: &PluginError) -> Option<bool> {
+    match error.code.as_deref().map(|code| code.trim().to_ascii_lowercase()).as_deref() {
+        Some("not_found") => Some(false),
+        Some("conflict") => Some(true),
+        _ => None,
     }
 }
 
@@ -544,7 +667,7 @@ struct State {
     /// Providers a base was asked for in the background
     /// ([`Warm::ensure_in_background`]) that is not begun yet, nor known not
     /// to be needed: waiting for their turn, or looked at now.
-    pending_background: HashSet<SandboxProviderId>,
+    pending_background: HashMap<SandboxProviderId, PendingEntry>,
     /// Providers whose older bases were retired while the hub runs.
     retired: HashSet<SandboxProviderId>,
     /// The staging sandboxes bases are being made in now, by provider and
@@ -552,6 +675,30 @@ struct State {
     /// hub's first sweep of leftovers ([`Warm::reap_leftovers`]) never
     /// destroys one under its make.
     staging_in_use: HashSet<(String, String)>,
+    /// Bases followed that their provider lists as ready and boots nothing
+    /// from ([`base_lost`]): deleted there before one is made in their place.
+    stale: HashSet<(SandboxProviderId, String)>,
+    /// The bases of projects' repositories, as noted on disk.
+    repos: Vec<RepoBase>,
+    /// Those asked for and not made yet, by provider and [`RepoScope::all`].
+    repos_pending: HashSet<(SandboxProviderId, String)>,
+    /// Those being made now, by name: never taken for ones to delete.
+    repos_making: HashSet<String>,
+    /// Those that failed, by provider and [`RepoScope::all`].
+    repos_cooling: HashMap<(SandboxProviderId, String), Cooling>,
+    /// Each provider's one turn to make them.
+    repos_turns: HashMap<SandboxProviderId, Arc<tokio::sync::Semaphore>>,
+}
+
+/// Whether a base is still to be made at a provider, as that is now.
+type Still = Arc<dyn Fn(&SandboxProvider) -> bool + Send + Sync>;
+
+/// A provider asked for in the background, as it was last asked for.
+struct PendingEntry {
+    provider: SandboxProvider,
+    still: Still,
+    /// Asked for since it was last looked at: looked at once more.
+    asked_again: bool,
 }
 
 impl State {
@@ -576,15 +723,26 @@ impl State {
 
 /// A staging sandbox a base is being made in, spared by
 /// [`Warm::reap_leftovers`] until this is dropped: once its destroy was
-/// tried and noted, or as its make is cancelled or panics.
+/// tried and noted ([`Warm::end_staging`]). Dropped before that, as its make
+/// is cancelled or panics, it is noted as doomed: destroyed by the next sweep.
 struct StagingInUse<'a> {
     warm: &'a Warm,
     key: (String, String),
+    ended: bool,
+}
+
+impl StagingInUse<'_> {
+    fn sandbox(&self) -> &str {
+        &self.key.1
+    }
 }
 
 impl Drop for StagingInUse<'_> {
     fn drop(&mut self) {
         self.warm.state().staging_in_use.remove(&self.key);
+        if let Some(ledger) = self.warm.ledger.as_ref().filter(|_| !self.ended) {
+            ledger.doom(&self.key.0, &self.key.1);
+        }
     }
 }
 
@@ -593,11 +751,49 @@ impl Drop for StagingInUse<'_> {
 struct PendingBackground {
     warm: Arc<Warm>,
     provider: SandboxProviderId,
+    over: bool,
+}
+
+impl PendingBackground {
+    /// It as it was last asked for: what it is asked for from now is another.
+    fn take(&self) -> Option<(SandboxProvider, Still)> {
+        let mut state = self.warm.state();
+        let entry = state.pending_background.get_mut(&self.provider)?;
+        entry.asked_again = false;
+        Some((entry.provider.clone(), entry.still.clone()))
+    }
+
+    /// Lets its place go, unless it was asked for since [`PendingBackground::take`]:
+    /// in one hold of the lock, so none asked for meanwhile is lost.
+    fn over(&mut self) -> bool {
+        let mut state = self.warm.state();
+        if state.pending_background.get(&self.provider).is_some_and(|entry| entry.asked_again) {
+            return false;
+        }
+        state.pending_background.remove(&self.provider);
+        self.over = true;
+        true
+    }
 }
 
 impl Drop for PendingBackground {
     fn drop(&mut self) {
-        self.warm.state().pending_background.remove(&self.provider);
+        if !self.over {
+            self.warm.state().pending_background.remove(&self.provider);
+        }
+    }
+}
+
+/// A base of a project's repositories' place among those asked for, let go
+/// as this is dropped.
+struct PendingRepos {
+    warm: Arc<Warm>,
+    key: (SandboxProviderId, String),
+}
+
+impl Drop for PendingRepos {
+    fn drop(&mut self) {
+        self.warm.state().repos_pending.remove(&self.key);
     }
 }
 
@@ -623,13 +819,17 @@ pub struct Warm {
     /// The turns of [`Warm::ensure_in_background`]'s providers
     /// ([`BACKGROUND_PROVIDERS`]), each held until its base is made or not.
     background: Arc<tokio::sync::Semaphore>,
+    /// Where [`State::repos`] is noted.
+    repo_notes: Option<PathBuf>,
 }
 
 impl Warm {
     pub fn new(config: WarmConfig) -> Arc<Warm> {
         let ledger = config.ledger.clone().map(Ledger::new);
+        let repo_notes = config.made.as_ref().map(|path| path.with_file_name(REPO_NOTES));
+        let repos: Vec<RepoBase> = repo_notes.as_ref().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let made = config.made.clone().map(|path| Made { path, lock: Mutex::default() });
-        Arc::new(Warm { config, state: Mutex::default(), ledger, made, background: Arc::new(tokio::sync::Semaphore::new(BACKGROUND_PROVIDERS)) })
+        Arc::new(Warm { config, state: Mutex::new(State { repos, ..State::default() }), ledger, made, background: Arc::new(tokio::sync::Semaphore::new(BACKGROUND_PROVIDERS)), repo_notes })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -746,27 +946,59 @@ impl Warm {
     /// may take a while) is looked at as it is then: only while `still` says
     /// so, and for the release its sandboxes are given then, never one they
     /// were moved on from meanwhile.
-    pub fn ensure_in_background(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: SandboxProvider, still: impl Fn() -> bool + Send + 'static) {
-        if !self.config.enabled || !provider.fields.warm_bases {
+    ///
+    /// Asked for again before its turn is over, it is as it was asked for
+    /// last (edited, or for another `still`), and is looked at once more
+    /// after: neither a release moved on to, nor an edit that says no base is
+    /// to be made there, is ever missed.
+    pub fn ensure_in_background(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: SandboxProvider, still: impl Fn(&SandboxProvider) -> bool + Send + Sync + 'static) {
+        if !self.config.enabled {
             return;
         }
-        self.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(places, &provider.id));
-        if !self.state().pending_background.insert(provider.id.clone()) {
-            return;
+        let (id, keeps) = (provider.id.clone(), provider.fields.warm_bases);
+        if keeps {
+            self.follow(&id, &crate::sandbox_bin::effective_sandbox_release(places, &id));
         }
-        let pending = PendingBackground { warm: self.clone(), provider: provider.id.clone() };
-        let places = places.clone();
-        tokio::spawn(async move {
-            let me = &pending.warm;
-            let Ok(turn) = me.background.clone().acquire_owned().await else { return };
-            if !still() {
+        {
+            let mut state = self.state();
+            let asked = PendingEntry { provider, still: Arc::new(still), asked_again: false };
+            if let Some(entry) = state.pending_background.get_mut(&id) {
+                *entry = PendingEntry { asked_again: true, ..asked };
                 return;
             }
-            me.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&places, &provider.id));
-            if me.eligible(&places.sandboxes, &provider).await {
-                me.base_now(&places, &provider, Some(turn)).await;
+            if !keeps {
+                return;
+            }
+            state.pending_background.insert(id.clone(), asked);
+        }
+        let mut pending = PendingBackground { warm: self.clone(), provider: id, over: false };
+        let places = places.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok(turn) = pending.warm.background.clone().acquire_owned().await else { return };
+                let Some((provider, still)) = pending.take() else { return };
+                if still(&provider) {
+                    let me = &pending.warm;
+                    me.follow(&provider.id, &crate::sandbox_bin::effective_sandbox_release(&places, &provider.id));
+                    if me.eligible(&places.sandboxes, &provider).await {
+                        me.base_now(&places, &provider, Some(turn)).await;
+                    }
+                }
+                if pending.over() {
+                    return;
+                }
             }
         });
+    }
+
+    /// `provider` as it is now, where it waits for its turn in the
+    /// background: for one edited so that no base is to be asked for there,
+    /// whose turn then makes none.
+    pub fn provider_changed(&self, provider: &SandboxProvider) {
+        if let Some(entry) = self.state().pending_background.get_mut(&provider.id) {
+            entry.provider = provider.clone();
+            entry.asked_again = true;
+        }
     }
 
     /// What stands in for `target`'s base, not ready among `bases`: the one
@@ -824,7 +1056,7 @@ impl Warm {
             }
         };
         match bases.iter().find(|b| b.name == target.base) {
-            Some(base) if base.ready() => {
+            Some(base) if base.ready() && !self.state().stale.contains(&(provider.id.clone(), base.name.clone())) => {
                 {
                     // Followed another release while it listed: not this one.
                     let mut state = self.state();
@@ -917,6 +1149,14 @@ impl Warm {
                 }
             }
         }
+        // Projects' own made from a base no thread boots from any more.
+        {
+            let mut state = self.state();
+            let boots = [Some(self.target_in(&state, &provider.id).base), state.fallback.get(&provider.id).cloned()];
+            let old = |r: &RepoBase| r.provider == provider.id.as_str() && !boots.iter().flatten().any(|base| *base == r.release);
+            self.retire_repos_in(&mut state, old);
+        }
+        self.delete_retired_repos(sandboxes, provider).await;
         retired
     }
 
@@ -938,6 +1178,23 @@ impl Warm {
         }
         if state.boot_failures.get(provider).is_some_and(|(of, _)| of == base) {
             state.boot_failures.remove(provider);
+        }
+    }
+
+    /// `provider` boots nothing from `base` any more ([`base_lost`]):
+    /// forgotten. One it lists as ready still (`listed`) is never taken for
+    /// ready again before it is made anew: nor stands in, where it did.
+    pub fn lost(&self, provider: &SandboxProviderId, base: &str, listed: bool) {
+        self.forget(provider, base);
+        let mut state = self.state();
+        state.quiet.remove(provider);
+        if listed {
+            let key = (provider.clone(), base.to_owned());
+            if self.target_in(&state, provider).base == base {
+                state.stale.insert(key);
+            } else {
+                state.spurned.insert(key);
+            }
         }
     }
 
@@ -1085,6 +1342,7 @@ impl Warm {
             Ok(name) => {
                 state.cooling.remove(provider);
                 state.boot_failures.remove(provider);
+                state.stale.remove(&(provider.clone(), target.base.clone()));
                 state.now_ready(provider, name);
                 MakeEnd::Ready
             }
@@ -1122,23 +1380,40 @@ impl Warm {
             isolated: provider.supports_isolated_threads(),
             ttl: Some(STAGING_TTL_S),
         };
-        let staging = sandboxes.create_thread_sandbox(provider, &asked).await.map_err(|e| e.said())?;
+        // One its provider lists and boots nothing from: out of the way of
+        // the one made in its place, under its name.
+        if self.state().stale.contains(&(provider.id.clone(), target.base.clone())) {
+            sandboxes.warm_delete(provider, &target.base, false).await.map_err(|why| format!("the one there, which boots nothing any more, could not be deleted: {why}"))?;
+        }
+        let in_use = self.begin_staging(sandboxes, provider, &asked).await.map_err(|e| e.said())?;
+        let made = self.ready_and_save(sandboxes, places, provider, in_use.sandbox(), target).await;
+        self.end_staging(sandboxes, provider, in_use).await;
+        made
+    }
+
+    /// Makes a staging sandbox, for the base `asked` names it for.
+    async fn begin_staging(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, asked: &ThreadSandbox) -> Result<StagingInUse<'_>, PluginError> {
+        let staging = sandboxes.create_thread_sandbox(provider, asked).await?;
         // In use and noted on disk in one hold of the state's lock (the
         // ledger's own lock taken inside it, never the other way): a sweep
         // of leftovers sees it as both or neither. Let go only once its
-        // destroy below was tried and noted.
-        let in_use = {
-            let key = (provider.id.to_string(), staging.clone());
-            let mut state = self.state();
-            state.staging_in_use.insert(key.clone());
-            if let Some(ledger) = &self.ledger {
-                ledger.add(Leased { provider: key.0.clone(), sandbox: staging.clone(), job: format!("warm-base:{}", target.base), doomed: false, kept: false });
-            }
-            StagingInUse { warm: self, key }
-        };
-        let made = self.ready_and_save(sandboxes, places, provider, &staging, target).await;
-        // Never left behind, saved or not.
-        match sandboxes.destroy(provider, &staging).await {
+        // destroy was tried and noted.
+        let key = (provider.id.to_string(), staging.clone());
+        let mut state = self.state();
+        state.staging_in_use.insert(key.clone());
+        if let Some(ledger) = &self.ledger {
+            ledger.add(Leased { provider: key.0.clone(), sandbox: staging, job: format!("warm-base:{}", asked.thread), doomed: false, kept: false });
+        }
+        Ok(StagingInUse { warm: self, key, ended: false })
+    }
+
+    /// Destroys a staging sandbox, whatever came of it: never left behind,
+    /// its base saved or not.
+    async fn end_staging(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, mut in_use: StagingInUse<'_>) {
+        let staging = in_use.sandbox().to_owned();
+        let destroyed = sandboxes.destroy(provider, &staging).await;
+        in_use.ended = true;
+        match destroyed {
             Ok(()) => {
                 if let Some(ledger) = &self.ledger {
                     ledger.remove(provider.id.as_str(), &staging);
@@ -1151,15 +1426,227 @@ impl Warm {
                 eprintln!("pill-hub: {}'s warm base staging sandbox {staging} could not be destroyed yet: {why}", provider.name);
             }
         }
-        drop(in_use);
+    }
+
+    /// The base of `scope`'s repositories its threads boot from at
+    /// `provider`, where `release` is the one they would boot from without
+    /// it: one this hub made of exactly that.
+    pub fn repo_base(&self, provider: &SandboxProviderId, release: &str, scope: &RepoScope) -> Option<String> {
+        self.repo_base_in(&self.state(), provider, release, scope)
+    }
+
+    fn repo_base_in(&self, state: &State, provider: &SandboxProviderId, release: &str, scope: &RepoScope) -> Option<String> {
+        state.repos.iter().filter(|r| r.serves(provider, release, scope)).max_by_key(|r| r.made_at).map(|r| r.name.clone())
+    }
+
+    /// A thread booted from the base `name` of its project's repositories,
+    /// which was behind by `lag`. Whether a newer one is to be made.
+    pub fn repo_base_used(&self, provider: &SandboxProviderId, name: &str, lag: RepoLag) -> bool {
+        let now = crate::now_ms();
+        let mut state = self.state();
+        let Some(base) = state.repos.iter_mut().find(|r| r.provider == provider.as_str() && r.name == name) else { return false };
+        base.used_at = now;
+        let old = u128::try_from(now - base.made_at).is_ok_and(|age| age > REPO_BASE_OLD.as_millis());
+        self.note_repos(&state);
+        old || lag.sent_whole || lag.delta_bytes > REPO_DELTA_MOST
+    }
+
+    /// The base `name` of a project's repositories gave no sandbox its
+    /// thread could start in: booted from no more, and deleted. Where it is
+    /// the base that `failed` (not one only gone), another is made only once
+    /// it has waited that out, longer each time.
+    pub fn repo_base_failed(self: &Arc<Self>, places: &Arc<crate::places::Places>, provider: &SandboxProvider, name: &str, failed: bool) {
+        {
+            let mut state = self.state();
+            let Some(scope) = state.repos.iter().find(|r| r.provider == provider.id.as_str() && r.name == name).map(|r| r.scope.clone()) else { return };
+            self.retire_repos_in(&mut state, |r| r.name == name);
+            if failed {
+                self.repos_failed_in(&mut state, (provider.id.clone(), scope));
+            }
+        }
+        let (me, places, provider) = (self.clone(), places.clone(), provider.clone());
+        tokio::spawn(async move { me.delete_retired_repos(&places.sandboxes, &provider).await });
+    }
+
+    fn repos_failed_in(&self, state: &mut State, key: (SandboxProviderId, String)) -> Duration {
+        let wait = state.repos_cooling.get(&key).map_or(self.config.backoff_first, |c| (c.wait * 2).min(self.config.backoff_most));
+        state.repos_cooling.insert(key, Cooling { until: Instant::now() + wait, wait });
+        wait
+    }
+
+    /// Makes a base of a project's repositories off the caller's way: once
+    /// however often it is asked for, one at a time at each provider (whose
+    /// host may save few at once), and not while the last waits out a
+    /// failure. As its turn comes it is made only where it is to be still,
+    /// of the base threads boot from then.
+    pub fn ensure_repos_in_background(self: &Arc<Self>, places: &Arc<crate::places::Places>, work: RepoWork) {
+        if !self.config.enabled {
+            return;
+        }
+        let key = (work.provider.clone(), work.scope.all.clone());
+        let turns = {
+            let mut state = self.state();
+            if state.repos_cooling.get(&key).is_some_and(|c| Instant::now() < c.until) || !state.repos_pending.insert(key.clone()) {
+                return;
+            }
+            state.repos_turns.entry(key.0.clone()).or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))).clone()
+        };
+        let pending = PendingRepos { warm: self.clone(), key };
+        let places = places.clone();
+        tokio::spawn(async move {
+            let me = &pending.warm;
+            let Ok(_turn) = turns.acquire_owned().await else { return };
+            let Some(provider) = (work.look)().await else { return };
+            if !me.eligible(&places.sandboxes, &provider).await || me.boots_from(&provider.id).as_deref() != Some(&work.release) {
+                return;
+            }
+            let base = RepoBase::new(&provider.id, &work.release, &work.scope, crate::now_ms());
+            {
+                let mut state = me.state();
+                // Made anew since it was asked for.
+                let now = me.repo_base_in(&state, &provider.id, &work.release, &work.scope);
+                if now.is_some() && now != work.instead_of {
+                    return;
+                }
+                // Noted before there is one, as not to be booted from: one
+                // saved as the hub stops is deleted, never left.
+                state.repos_making.insert(base.name.clone());
+                state.repos.push(base.clone());
+                me.note_repos(&state);
+            }
+            let made = me.make_repos(&places.sandboxes, &provider, &base, &work.seed).await;
+            if let Err(why) = me.settle_repos(&pending.key, &base, made) {
+                eprintln!("pill-hub: {}'s warm base of a project's repositories could not be made, so its threads' sandboxes boot from {}: {why}", provider.name, work.release);
+            }
+            me.delete_retired_repos(&places.sandboxes, &provider).await;
+        });
+    }
+
+    /// Makes `base`: a staging sandbox booted from the release's base (never
+    /// from a bare image), given the repositories by `seed`, saved, and
+    /// destroyed whatever came of it.
+    async fn make_repos(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, base: &RepoBase, seed: &SeedRepos) -> Result<(), String> {
+        let asked = ThreadSandbox {
+            image: None,
+            // No thread's: named for the base it becomes.
+            thread: base.name.clone(),
+            project: None,
+            from: Some(base.release.clone()),
+            inbound: provider.closed_inbound(),
+            isolated: provider.supports_isolated_threads(),
+            ttl: Some(STAGING_TTL_S),
+        };
+        let in_use = self.begin_staging(sandboxes, provider, &asked).await.map_err(|error| {
+            if let Some(listed) = base_lost(&error) {
+                self.lost(&provider.id, &base.release, listed);
+            }
+            error.said()
+        })?;
+        let made = async {
+            self.staging_runs(sandboxes, provider, in_use.sandbox()).await?;
+            seed(provider.clone(), in_use.sandbox().to_owned()).await?;
+            let saved = sandboxes.warm_save(provider, &base.name, in_use.sandbox()).await?;
+            if saved.name == base.name { Ok(()) } else { Err(format!("it was saved as {}, not as asked", saved.name)) }
+        }
+        .await;
+        self.end_staging(sandboxes, provider, in_use).await;
         made
+    }
+
+    /// How the make of `base` ended, for `key` ([`State::repos_cooling`]):
+    /// booted from now, in place of any other of its project's there, and
+    /// of the one longest unused past [`REPO_BASES_MOST`]; or not, and
+    /// waited out. Why not.
+    fn settle_repos(&self, key: &(SandboxProviderId, String), base: &RepoBase, made: Result<(), String>) -> Result<(), String> {
+        let mut state = self.state();
+        state.repos_making.remove(&base.name);
+        if let Err(why) = made {
+            let wait = self.repos_failed_in(&mut state, key.clone());
+            return Err(format!("{why} (tried again in {} s at the soonest)", wait.as_secs()));
+        }
+        state.repos_cooling.remove(key);
+        if let Some(noted) = state.repos.iter_mut().find(|r| r.name == base.name) {
+            noted.retired = false;
+        }
+        let mut here: Vec<(Millis, String)> = state.repos.iter().filter(|r| r.provider == base.provider && !r.retired && r.project != base.project).map(|r| (r.used_at, r.name.clone())).collect();
+        here.sort();
+        let past = (here.len() + 1).saturating_sub(REPO_BASES_MOST);
+        let unused: Vec<String> = here.into_iter().take(past).map(|(_, name)| name).collect();
+        self.retire_repos_in(&mut state, |r| r.provider == base.provider && r.name != base.name && (r.project == base.project || unused.contains(&r.name)));
+        self.note_repos(&state);
+        Ok(())
+    }
+
+    /// Has no thread boot from those `which` says any more.
+    fn retire_repos_in(&self, state: &mut State, which: impl Fn(&RepoBase) -> bool) {
+        let mut any = false;
+        for base in state.repos.iter_mut().filter(|r| !r.retired && which(r)) {
+            base.retired = true;
+            any = true;
+        }
+        if any {
+            self.note_repos(state);
+        }
+    }
+
+    /// Deletes at `provider` the bases of projects' repositories no thread
+    /// boots from any more. One not deleted is kept noted, for the next time.
+    async fn delete_retired_repos(&self, sandboxes: &Sandboxes, provider: &SandboxProvider) {
+        let retired: Vec<String> = {
+            let state = self.state();
+            state.repos.iter().filter(|r| r.provider == provider.id.as_str() && r.retired && !state.repos_making.contains(&r.name)).map(|r| r.name.clone()).collect()
+        };
+        if retired.is_empty() {
+            return;
+        }
+        let bases = match sandboxes.warm_list(provider).await {
+            Ok(bases) => bases,
+            Err(why) => return eprintln!("pill-hub: {}'s warm bases could not be listed to delete those of projects' repositories no longer used: {why}", provider.name),
+        };
+        let mut gone = Vec::new();
+        for name in retired {
+            match bases.iter().find(|b| b.name == name) {
+                Some(base) if base.saving() => continue,
+                Some(_) => {
+                    if let Err(why) = sandboxes.warm_delete(provider, &name, false).await {
+                        eprintln!("pill-hub: {}'s warm base {name} could not be deleted yet: {why}", provider.name);
+                        continue;
+                    }
+                }
+                None => {}
+            }
+            gone.push(name);
+        }
+        let mut state = self.state();
+        state.repos.retain(|r| !(r.provider == provider.id.as_str() && gone.contains(&r.name)));
+        self.note_repos(&state);
+    }
+
+    /// Notes [`State::repos`] on disk, under the state's lock.
+    fn note_repos(&self, state: &State) {
+        let Some(path) = &self.repo_notes else { return };
+        let tmp = path.with_extension("json.tmp");
+        let written = serde_json::to_vec_pretty(&state.repos).map_err(std::io::Error::other).and_then(|bytes| std::fs::write(&tmp, bytes)).and_then(|()| std::fs::rename(&tmp, path));
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("pill-hub: the warm bases of projects' repositories could not be noted at {}: {err}", path.display());
+        }
     }
 
     /// Destroys staging sandboxes left: at the hub's start every one noted
     /// but those a base is being made in now (a make may start before the
     /// first sweep), else those whose destroy failed. One whose provider is
     /// gone is let go.
+    ///
+    /// Bases of projects' repositories to be deleted, and not yet, are
+    /// deleted too, with those unused for [`REPO_BASE_UNUSED`].
     pub async fn reap_leftovers(&self, sandboxes: &Sandboxes, providers: &[SandboxProvider], only_doomed: bool) {
+        let unused = Millis::try_from(REPO_BASE_UNUSED.as_millis()).unwrap_or(Millis::MAX);
+        let since = crate::now_ms().saturating_sub(unused);
+        self.retire_repos_in(&mut self.state(), |r| r.used_at < since);
+        for provider in providers {
+            self.delete_retired_repos(sandboxes, provider).await;
+        }
         let Some(ledger) = &self.ledger else { return };
         // Read in the hold [`Warm::make_in`] notes its staging sandbox in,
         // so none noted on disk is taken for a leftover while in use.
@@ -1198,7 +1685,7 @@ impl Warm {
     /// at there now ([`Warm::ensure_in_background`]): tests alone.
     #[doc(hidden)]
     pub fn pending_in_background(&self, provider: &SandboxProviderId) -> bool {
-        self.state().pending_background.contains(provider)
+        self.state().pending_background.contains_key(provider)
     }
 
     /// How long `provider`'s last failure set it to wait, kept (over or
@@ -1208,13 +1695,21 @@ impl Warm {
         self.state().cooling.get(provider).map(|c| c.wait)
     }
 
-    async fn ready_and_save(&self, sandboxes: &Sandboxes, places: Option<&Arc<crate::places::Places>>, provider: &SandboxProvider, staging: &str, target: &Target) -> Result<String, String> {
+    /// Whether a base of a project's repositories is asked for at `provider`
+    /// and not made yet: tests alone.
+    #[doc(hidden)]
+    pub fn repos_pending_at(&self, provider: &SandboxProviderId) -> bool {
+        self.state().repos_pending.iter().any(|(at, _)| at == provider)
+    }
+
+    /// Waits until a staging sandbox runs.
+    async fn staging_runs(&self, sandboxes: &Sandboxes, provider: &SandboxProvider, staging: &str) -> Result<(), String> {
         let until = tokio::time::Instant::now() + Duration::from_secs(300);
         let mut every = STATUS_EVERY;
         let mut glitch = None;
         loop {
             match sandboxes.status(provider, staging).await {
-                Ok(state) if state == "running" => break,
+                Ok(state) if state == "running" => return Ok(()),
                 Ok(state) if state == "not_found" => return Err("its staging sandbox was lost before it ran".into()),
                 Ok(_) => every = STATUS_EVERY,
                 Err(why) if crate::sandbox_links::is_transient_provider_error(&why) => {
@@ -1228,6 +1723,10 @@ impl Warm {
             }
             tokio::time::sleep(every).await;
         }
+    }
+
+    async fn ready_and_save(&self, sandboxes: &Sandboxes, places: Option<&Arc<crate::places::Places>>, provider: &SandboxProvider, staging: &str, target: &Target) -> Result<String, String> {
+        self.staging_runs(sandboxes, provider, staging).await?;
         // The hub's own in steps, each within what a provider lets one
         // command take; a script a test names, as one.
         let (script, within) = match self.config.staging.as_deref() {
@@ -1692,7 +2191,7 @@ here="$(dirname "$0")"
 c="$1"; shift
 case "$c" in
 describe) echo '{"api":1,"name":"Mock","create":["project","ttl","from","inbound","isolated"],"fields":{"warm_bases":true}}' ;;
-create) echo x >> "$here/made"; echo '{"id":"sb-1","state":"running"}' ;;
+create) echo x >> "$here/made"; echo "$*" >> "$here/made-args"; echo '{"id":"sb-1","state":"running"}' ;;
 status) echo '{"id":"sb-1","state":"running"}' ;;
 exec) shift 2; exec "$@" ;;
 destroy) echo '{"id":"sb-1","state":"destroyed"}' ;;
@@ -1703,7 +2202,8 @@ warm) sub="$1"; shift
     if [ -e "$here/list-gate" ] && mkdir "$here/listing" 2>/dev/null; then while [ -e "$here/list-gate" ]; do sleep 0.05; done; fi
     echo "{\"bases\":[$items],\"next\":null}" ;;
   save) : > "$here/bases/$name"; echo "{\"name\":\"$name\",\"state\":\"ready\"}" ;;
-  delete) rm -f "$here/bases/$name"; echo "{\"name\":\"$name\",\"deleted\":true}" ;;
+  delete) if [ -e "$here/delete-fails" ]; then echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; fi
+    rm -f "$here/bases/$name"; echo "{\"name\":\"$name\",\"deleted\":true}" ;;
   esac ;;
 esac
 "#,
@@ -1790,9 +2290,9 @@ esac
         let made = || std::fs::read_to_string(dir.join("made")).unwrap_or_default().lines().count();
 
         let off = Warm::new(WarmConfig { enabled: false, ..config.clone() });
-        off.ensure_in_background(&places, provider.clone(), || true);
+        off.ensure_in_background(&places, provider.clone(), |_| true);
         let warm = Warm::new(config);
-        warm.ensure_in_background(&places, mock_provider(&program), || true);
+        warm.ensure_in_background(&places, mock_provider(&program), |_| true);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(made() == 0 && !warm.making_now(&provider.id) && !off.making_now(&provider.id));
 
@@ -1800,7 +2300,7 @@ esac
         std::fs::write(dir.join("bases").join(&last), "").unwrap();
         warm.made.as_ref().unwrap().add(provider.id.as_str(), &last);
         for _ in 0..5 {
-            warm.ensure_in_background(&places, provider.clone(), || true);
+            warm.ensure_in_background(&places, provider.clone(), |_| true);
         }
         let until = Instant::now() + Duration::from_secs(20);
         while made() == 0 {
@@ -1905,7 +2405,7 @@ esac
             })
             .collect();
         for provider in &providers {
-            warm.ensure_in_background(&places, provider.clone(), || true);
+            warm.ensure_in_background(&places, provider.clone(), |_| true);
         }
         let making = || warm.state().making.len();
         until("as many as may be", || making() == BACKGROUND_PROVIDERS).await;
@@ -1944,8 +2444,8 @@ esac
         });
         let turns = warm.background.clone().acquire_many_owned(BACKGROUND_PROVIDERS as u32).await.unwrap();
         for _ in 0..50 {
-            warm.ensure_in_background(&places, provider.clone(), || true);
-            warm.ensure_in_background(&places, unused.clone(), || false);
+            warm.ensure_in_background(&places, provider.clone(), |_| true);
+            warm.ensure_in_background(&places, unused.clone(), |_| false);
         }
         assert_eq!(warm.state().pending_background.len(), 2);
         assert_eq!(Arc::strong_count(&warm), 3, "one waiting for each provider, never one for each ask");
@@ -1962,9 +2462,389 @@ esac
         until("none pending", || warm.state().pending_background.is_empty()).await;
         assert!(!dir.join("32/made").exists() && !warm.making_now(&unused.id), "not to be made any more");
 
-        warm.ensure_in_background(&places, unused.clone(), || true);
+        warm.ensure_in_background(&places, unused.clone(), |_| true);
         until("asked for again", || warm.state().ready.contains_key(&unused.id)).await;
         until("every turn back", || warm.background.available_permits() == BACKGROUND_PROVIDERS).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Asked for again while it is looked at, a provider is looked at once
+    /// more as it is then: of the release moved on to meanwhile, or not at
+    /// all where it was edited so that no base is to be made there. Edited
+    /// while it waits for its turn, it is as edited once that comes.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_provider_asked_for_again_meanwhile_is_looked_at_once_more_as_it_is_then() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-again");
+        let (places, _held) = places_at(&dir);
+        let version = crate::sandbox_bin::hub_release();
+        let config = WarmConfig { base_name: base_name_for(&version, "exit 0"), staging: Some("exit 0".into()), version, miss_quiet: Duration::ZERO, ..follow_config() };
+        let warm = Warm::new(config);
+        let at = |n: &str| {
+            let here = dir.join(n);
+            let mut provider = mock_provider(&keeps_bases(&here));
+            provider.fields.warm_bases = true;
+            provider.id = SandboxProviderId::parse(&format!("sbx_01JD00000000000000000000{n}")).unwrap();
+            (here, provider)
+        };
+        let bases = |here: &std::path::Path| {
+            let mut names: Vec<String> = std::fs::read_dir(here.join("bases")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let templated = |p: &SandboxProvider| SandboxProvider { default_image: Some("mine".into()), ..p.clone() };
+        let still = |p: &SandboxProvider| p.default_image.is_none();
+
+        // Its first look held: the release it looked for is one moved past.
+        let (here, provider) = at("51");
+        std::fs::write(here.join("list-gate"), "").unwrap();
+        warm.ensure_in_background(&places, provider.clone(), still);
+        until("its look", || here.join("listing").exists()).await;
+        warm.ensure_in_background(&places, provider.clone(), still);
+        warm.follow(&provider.id, "0.0.1");
+        std::fs::remove_file(here.join("list-gate")).unwrap();
+        until("the one followed made", || warm.state().ready.get(&provider.id).is_some_and(|b| b == warm.base())).await;
+        until("its look over", || !warm.pending_in_background(&provider.id)).await;
+        assert_eq!(bases(&here), [warm.base().to_owned()]);
+
+        // Given a template of its own while it waits for its turn, by an ask
+        // or as told: none is made.
+        for (n, told) in [("52", false), ("53", true)] {
+            let turns = warm.background.clone().acquire_many_owned(BACKGROUND_PROVIDERS as u32).await.unwrap();
+            let (here, provider) = at(n);
+            warm.ensure_in_background(&places, provider.clone(), still);
+            if told {
+                warm.provider_changed(&templated(&provider));
+            } else {
+                warm.ensure_in_background(&places, templated(&provider), still);
+            }
+            drop(turns);
+            until("its look over", || !warm.pending_in_background(&provider.id)).await;
+            assert!(!here.join("made").exists() && !warm.making_now(&provider.id), "{n}: billed for nothing");
+        }
+        // So is one that keeps no warm bases any more; and nothing is noted
+        // of one not waiting.
+        let turns = warm.background.clone().acquire_many_owned(BACKGROUND_PROVIDERS as u32).await.unwrap();
+        let (here, mut provider) = at("54");
+        warm.provider_changed(&provider);
+        assert!(!warm.pending_in_background(&provider.id));
+        warm.ensure_in_background(&places, provider.clone(), still);
+        provider.fields.warm_bases = false;
+        warm.ensure_in_background(&places, provider.clone(), still);
+        drop(turns);
+        until("its look over", || !warm.pending_in_background(&provider.id)).await;
+        assert!(!here.join("made").exists());
+        until("every turn back", || warm.background.available_permits() == BACKGROUND_PROVIDERS).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A base its provider lists as ready and boots nothing from is not
+    /// taken for ready again: it is deleted there, and made anew under its
+    /// name. One that only stood in stands in no more.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_base_listed_that_boots_nothing_is_deleted_and_made_anew() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-stale");
+        let (places, _held) = places_at(&dir);
+        let version = crate::sandbox_bin::hub_release();
+        let warm = Warm::new(WarmConfig { base_name: base_name_for(&version, "exit 0"), staging: Some("exit 0".into()), version, miss_quiet: Duration::ZERO, ..follow_config() });
+        let mut provider = mock_provider(&keeps_bases(&dir));
+        provider.fields.warm_bases = true;
+        let kept = dir.join("bases").join(warm.base());
+        std::fs::write(&kept, "the old image's").unwrap();
+        assert_eq!(warm.ready_base(&places, &provider).await.as_deref(), Some(warm.base()));
+
+        warm.lost(&provider.id, warm.base(), false);
+        assert_eq!(warm.ready_base(&places, &provider).await.as_deref(), Some(warm.base()), "only looked for again");
+        warm.lost(&provider.id, warm.base(), true);
+        assert_eq!(warm.ready_base(&places, &provider).await, None, "listed still, and never taken for ready");
+        until("made anew", || warm.state().ready.contains_key(&provider.id)).await;
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "", "deleted, and saved again");
+        assert!(warm.state().stale.is_empty() && !warm.cooling(&provider.id));
+        assert_eq!(std::fs::read_to_string(dir.join("made")).unwrap().lines().count(), 1);
+
+        warm.state().fallback.insert(provider.id.clone(), "an-older-one".into());
+        warm.lost(&provider.id, "an-older-one", true);
+        assert!(warm.state().fallback.is_empty() && warm.state().spurned.contains(&(provider.id.clone(), "an-older-one".to_owned())));
+        assert!(warm.state().ready.contains_key(&provider.id), "the one followed is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scope_of(project: char, repos: char) -> RepoScope {
+        RepoScope { project: project.to_string().repeat(64), all: format!("{project}{repos}").repeat(32) }
+    }
+
+    /// `n` milliseconds ago.
+    fn ago(n: u64) -> Millis {
+        crate::now_ms() - Millis::try_from(n).unwrap()
+    }
+
+    /// A base of a project's repositories noted as made and booted from.
+    fn noted(provider: &SandboxProviderId, release: &str, scope: &RepoScope, at: Millis) -> RepoBase {
+        RepoBase { retired: false, ..RepoBase::new(provider, release, scope, at) }
+    }
+
+    /// A base of a project's repositories is given to that project's threads
+    /// alone, with the same repositories and accounts, at the provider and
+    /// from the release's base it was made from; its name holds only
+    /// lowercase letters, digits and `-`, 63 at most, and is none a release's
+    /// base could have. What a hub noted serves it once it is started again,
+    /// and only what it noted.
+    #[test]
+    fn a_projects_base_is_given_to_none_but_its_own_threads() {
+        let dir = std::env::temp_dir().join(format!("pill-warm-repos-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = WarmConfig { made: Some(dir.join("made.json")), ..follow_config() };
+        let warm = Warm::new(config.clone());
+        let [a, b] = ["1", "2"].map(|n| SandboxProviderId::parse(&format!("sbx_01JD000000000000000000000{n}")).unwrap());
+        let release = warm.base().to_owned();
+        let ours = scope_of('a', '1');
+        let base = noted(&a, &release, &ours, ago(1000));
+        {
+            let mut state = warm.state();
+            state.repos.push(base.clone());
+            warm.note_repos(&state);
+        }
+        for warm in [&warm, &Warm::new(config.clone())] {
+            assert_eq!(warm.repo_base(&a, &release, &ours).as_ref(), Some(&base.name));
+            for (provider, release, scope) in [
+                (&a, release.as_str(), scope_of('b', '1')),
+                (&a, &release, scope_of('a', '2')),
+                // As if two digests began alike, or were given apart.
+                (&a, &release, RepoScope { all: ours.all.clone(), project: scope_of('b', '1').project }),
+                (&a, &release, RepoScope { all: scope_of('b', '1').all, project: ours.project.clone() }),
+                (&a, "pill-sandbox-base-v9-9-9-s00000000", ours.clone()),
+                (&b, &release, ours.clone()),
+            ] {
+                assert_eq!(warm.repo_base(provider, release, &scope), None, "{provider} {release} {scope:?}");
+            }
+        }
+        std::fs::remove_file(dir.join(REPO_NOTES)).unwrap();
+        assert_eq!(Warm::new(config).repo_base(&a, &release, &ours), None, "one not noted is never found by its name");
+
+        for at in [0, 1, 1_800_000_000_000, 17_592_186_044_415] {
+            let name = RepoBase::new(&a, &base_name_for(&"9".repeat(200), STAGING), &ours, at).name;
+            assert!(name.len() <= 63 && crate::sandboxes::check_base_name(&name).is_ok(), "{name}");
+            assert!(name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') && !name.ends_with('-'), "{name}");
+            assert!(name.starts_with(REPO_PREFIX) && !name.starts_with(BASE_PREFIX) && !legacy_base(&name) && !may_stand_in(&name, "9.9.9"), "{name}");
+        }
+        assert_ne!(RepoBase::new(&a, &release, &ours, 5).name, RepoBase::new(&a, &release, &ours, 6).name, "each made is its own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only a base that was behind has a newer one made: hours old, sent much
+    /// of what changed, or one of its repositories whole.
+    #[test]
+    fn a_projects_base_is_renewed_only_once_it_is_behind() {
+        let warm = Warm::new(follow_config());
+        let a = SandboxProviderId::parse("sbx_01JD0000000000000000000001").unwrap();
+        let hour = 3_600_000;
+        let (new, old) = (noted(&a, "r", &scope_of('a', '1'), ago(5 * hour)), noted(&a, "r", &scope_of('b', '1'), ago(7 * hour)));
+        warm.state().repos.extend([new.clone(), old.clone()]);
+        let used = |name: &str, delta_bytes, sent_whole| warm.repo_base_used(&a, name, RepoLag { delta_bytes, sent_whole });
+        assert!(!used(&new.name, 0, false) && !used(&new.name, 10 * 1024 * 1024, false));
+        assert!(used(&new.name, 10 * 1024 * 1024 + 1, false));
+        assert!(used(&new.name, 0, true));
+        assert!(used(&old.name, 0, false));
+        assert!(!used("another", u64::MAX, true));
+        assert!(warm.state().repos.iter().all(|r| r.used_at > r.made_at), "noted as used");
+    }
+
+    /// A newer base takes the place of its project's last, whatever that was
+    /// of; the one longest unused goes past the most kept at a provider, and
+    /// no other provider's. One that failed waits, twice as long the next
+    /// time, and leaves the one there.
+    #[test]
+    fn a_projects_newer_base_takes_the_place_of_its_last_and_few_are_kept() {
+        let warm = Warm::new(follow_config());
+        let [a, b] = ["1", "2"].map(|n| SandboxProviderId::parse(&format!("sbx_01JD000000000000000000000{n}")).unwrap());
+        let served = || {
+            let mut names: Vec<String> = warm.state().repos.iter().filter(|r| !r.retired).map(|r| r.name.clone()).collect();
+            names.sort();
+            names
+        };
+        let make = |provider: &SandboxProviderId, scope: &RepoScope, at: Millis, made: Result<(), String>| {
+            let base = RepoBase::new(provider, "r", scope, at);
+            warm.state().repos.push(base.clone());
+            (base.name.clone(), warm.settle_repos(&(provider.clone(), scope.all.clone()), &base, made))
+        };
+        let projects: Vec<char> = ('a'..='z').take(REPO_BASES_MOST).collect();
+        for (n, project) in projects.iter().enumerate() {
+            make(&a, &scope_of(*project, '1'), ago(100_000 - 1000 * n as u64), Ok(())).1.unwrap();
+        }
+        make(&b, &scope_of('a', '1'), ago(500_000), Ok(())).1.unwrap();
+        assert_eq!(served().len(), REPO_BASES_MOST + 1);
+
+        // Its repositories changed: in place of its last.
+        let last = warm.repo_base(&a, "r", &scope_of('c', '1')).unwrap();
+        let (failed, why) = make(&a, &scope_of('c', '2'), ago(900), Err("no room".into()));
+        assert!(why.unwrap_err().starts_with("no room (tried again in 60 s"));
+        assert!(served().contains(&last) && !served().contains(&failed));
+        assert!(make(&a, &scope_of('c', '2'), ago(800), Err("no room".into())).1.unwrap_err().contains("in 120 s"));
+        let (newer, _) = make(&a, &scope_of('c', '2'), ago(700), Ok(()));
+        assert!(!served().contains(&last) && served().contains(&newer) && served().len() == REPO_BASES_MOST + 1);
+        assert!(warm.state().repos_cooling.is_empty());
+
+        // One more project: the first is used since, so the second goes.
+        let first = warm.repo_base(&a, "r", &scope_of('a', '1')).unwrap();
+        warm.repo_base_used(&a, &first, RepoLag::default());
+        let (one_more, _) = make(&a, &scope_of('z', '1'), ago(600), Ok(()));
+        assert!(served().contains(&one_more) && served().contains(&first));
+        assert_eq!(warm.repo_base(&a, "r", &scope_of('b', '1')), None);
+        assert!(warm.repo_base(&b, "r", &scope_of('a', '1')).is_some(), "another provider's is left");
+        assert_eq!(served().len(), REPO_BASES_MOST + 1);
+    }
+
+    /// Work that seeds a staging sandbox by noting it, at `provider`.
+    #[cfg(unix)]
+    fn work(provider: &SandboxProvider, release: &str, scope: RepoScope, instead_of: Option<String>, seed: impl Fn(String) -> BoxFuture<'static, Result<(), String>> + Send + Sync + 'static) -> RepoWork {
+        let now = provider.clone();
+        RepoWork {
+            provider: provider.id.clone(),
+            release: release.to_owned(),
+            scope,
+            instead_of,
+            look: Box::new(move || {
+                let now = now.clone();
+                Box::pin(async move { Some(now) })
+            }),
+            seed: Box::new(move |_, sandbox| seed(sandbox)),
+        }
+    }
+
+    /// Bases of projects' repositories are made one at a time at a provider,
+    /// each once however often it is asked for, from the release's base and
+    /// never without one, in an isolated sandbox that is gone after, made or
+    /// not. One not made any more, or of a base no longer booted from, is
+    /// not. What they replace is deleted at the provider, and what a hub that
+    /// stopped as it saved one left.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn projects_bases_are_made_one_at_a_time_from_the_releases() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = scratch("warm-repos-make");
+        let (places, _held) = places_at(&dir);
+        let config = WarmConfig { made: Some(dir.join("made.json")), ledger: Some(dir.join("staging.json")), ..follow_config() };
+        let warm = Warm::new(config);
+        let mut provider = mock_provider(&keeps_bases(&dir));
+        provider.fields.warm_bases = true;
+        let release = warm.base().to_owned();
+        let saved = || {
+            let mut names: Vec<String> = std::fs::read_dir(dir.join("bases")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        let over = || !warm.repos_pending_at(&provider.id);
+        let made = || std::fs::read_to_string(dir.join("made")).unwrap_or_default().lines().count();
+        let (seeded, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let seeds = {
+            let (seeded, most) = (seeded.clone(), most.clone());
+            let running = Arc::new(AtomicUsize::new(0));
+            move |_: String| -> BoxFuture<'static, Result<(), String>> {
+                let (seeded, most, running) = (seeded.clone(), most.clone(), running.clone());
+                Box::pin(async move {
+                    most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    seeded.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+        };
+
+        // The release's not ready: none is made.
+        warm.ensure_repos_in_background(&places, work(&provider, &release, scope_of('a', '1'), None, seeds.clone()));
+        until("looked at", over).await;
+        assert_eq!((made(), saved().len()), (0, 0), "never from a bare image");
+
+        std::fs::write(dir.join("bases").join(&release), "").unwrap();
+        warm.state().now_ready(&provider.id, release.clone());
+        for _ in 0..5 {
+            for project in ['a', 'b', 'c'] {
+                warm.ensure_repos_in_background(&places, work(&provider, &release, scope_of(project, '1'), None, seeds.clone()));
+            }
+        }
+        until("all made", over).await;
+        assert_eq!((seeded.load(Ordering::SeqCst), most.load(Ordering::SeqCst), made()), (3, 1, 3), "each once, one at a time");
+        let args = std::fs::read_to_string(dir.join("made-args")).unwrap();
+        assert!(args.lines().all(|l| l.contains(&format!("--from {release}")) && !l.contains("--project")), "{args}");
+        let of = |project: char| warm.repo_base(&provider.id, &release, &scope_of(project, '1')).unwrap();
+        let mut want = vec![release.clone(), of('a'), of('b'), of('c')];
+        want.sort();
+        assert_eq!(saved(), want);
+        assert!(warm.staging_noted().is_empty() && warm.state().staging_in_use.is_empty());
+
+        // Made already: not again, but in place of the one named.
+        warm.ensure_repos_in_background(&places, work(&provider, &release, scope_of('a', '1'), None, seeds.clone()));
+        until("looked at", over).await;
+        assert_eq!(made(), 3);
+        let first = of('a');
+        warm.ensure_repos_in_background(&places, work(&provider, &release, scope_of('a', '1'), Some(first.clone()), seeds.clone()));
+        until("made anew", over).await;
+        assert!(of('a') != first && !saved().contains(&first) && saved().contains(&of('a')), "the last deleted once the new one is ready");
+
+        // One that is not seeded is not saved, waits, and leaves nothing.
+        let fails = |_: String| -> BoxFuture<'static, Result<(), String>> { Box::pin(async { Err("not reached".to_owned()) }) };
+        warm.ensure_repos_in_background(&places, work(&provider, &release, scope_of('d', '1'), None, fails));
+        until("given up", over).await;
+        assert_eq!((saved().len(), made()), (4, 5));
+        assert!(warm.staging_noted().is_empty() && warm.state().repos.len() == 3, "nothing left noted");
+        warm.ensure_repos_in_background(&places, work(&provider, &release, scope_of('d', '1'), None, seeds.clone()));
+        assert!(over(), "waits out its failure");
+
+        // A hub stopped as it saved one: deleted by the next, never booted from.
+        let left = RepoBase::new(&provider.id, &release, &scope_of('e', '1'), ago(10));
+        std::fs::write(dir.join("bases").join(&left.name), "").unwrap();
+        places.sandboxes.forget_lists(&provider);
+        warm.state().repos.push(left.clone());
+        assert_eq!(warm.repo_base(&provider.id, &release, &scope_of('e', '1')), None);
+        warm.retire_older_now(&places.sandboxes, &provider).await;
+        assert!(!saved().contains(&left.name) && saved().len() == 4);
+
+        // One no thread booted from for a week goes at the next sweep, once
+        // it can be deleted.
+        let unused = of('c');
+        warm.state().repos.iter_mut().filter(|r| r.name == unused).for_each(|r| r.used_at = ago(8 * 24 * 3_600_000));
+        std::fs::write(dir.join("delete-fails"), "").unwrap();
+        warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+        assert!(warm.repo_base(&provider.id, &release, &scope_of('c', '1')).is_none() && saved().contains(&unused));
+        std::fs::remove_file(dir.join("delete-fails")).unwrap();
+        warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+        assert!(!saved().contains(&unused) && saved().len() == 3);
+
+        // The release moves on, and its base is ready: those of the last go.
+        warm.follow(&provider.id, "0.2.0");
+        warm.retire_older_now(&places.sandboxes, &provider).await;
+        assert_eq!(saved().len(), 3, "the last release's stands in still, and so do they");
+        let new = warm.target(&provider.id);
+        assert_eq!(warm.settle_made(&provider.id, &new, Ok(new.base.clone())), MakeEnd::Ready);
+        warm.retire_older_now(&places.sandboxes, &provider).await;
+        assert!(saved().iter().all(|name| !name.starts_with(REPO_PREFIX)), "{:?}", saved());
+        assert!(warm.state().repos.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A make let go part way leaves its staging sandbox noted as doomed, so
+    /// the next sweep destroys it, not only the hub's next start.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_make_let_go_part_way_dooms_its_staging_sandbox() {
+        use crate::sandbox_git::tests::{mock_provider, scratch};
+        let dir = scratch("warm-let-go");
+        let (places, _held) = places_at(&dir);
+        let warm = Warm::new(WarmConfig { ledger: Some(dir.join("staging.json")), ..follow_config() });
+        let mut provider = mock_provider(&keeps_bases(&dir));
+        provider.fields.warm_bases = true;
+        let base = RepoBase::new(&provider.id, warm.base(), &scope_of('a', '1'), ago(0));
+        let never: SeedRepos = Box::new(|_, _| Box::pin(std::future::pending()));
+        assert!(tokio::time::timeout(Duration::from_secs(3), warm.make_repos(&places.sandboxes, &provider, &base, &never)).await.is_err());
+        assert_eq!(warm.staging_noted().len(), 1, "the premise: it was at it");
+        assert!(warm.state().staging_in_use.is_empty());
+        warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+        assert!(warm.staging_noted().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
