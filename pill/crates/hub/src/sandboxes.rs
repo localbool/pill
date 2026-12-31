@@ -11227,14 +11227,17 @@ mod tests {
         boat.sizing.max_size = Some("xlarge".into());
         let medium = pill_proto::JobSandbox { size: Some("medium".into()), ..Default::default() };
         let twelve = pill_proto::JobSandbox { vcpu: Some(12), ram_gb: Some(24), ..Default::default() };
-        for (asked, size) in [(medium, "default"), (twelve, "xlarge")] {
+        // From a warm base too, whose own size is had by asking none.
+        let warm = pill_proto::JobSandbox { from: Some("pill-base".into()), ..Default::default() };
+        let warm_medium = pill_proto::JobSandbox { size: Some("medium".into()), ..warm.clone() };
+        for (asked, size) in [(medium, Some("default")), (twelve, Some("xlarge")), (warm_medium, Some("default")), (warm, None)] {
             let shape = boat.check_job_request(&asked).unwrap();
             let mut run = job_run(Path::new("/opt/pill-sandbox-boat"), "true", asked);
             // As boat.dev's plugin says it.
             run.create = ["project", "ttl", "from", "inbound", "isolated", "size", "job", "ephemeral"].map(String::from).to_vec();
             run.shape = shape;
             let args = run.create_args().unwrap();
-            assert!(args.windows(2).any(|w| w == ["--size", size]), "{args:?}");
+            assert_eq!(args.iter().position(|a| a == "--size").map(|at| args[at + 1].as_str()), size, "{args:?}");
             assert!(!args.iter().any(|a| a == "--vcpu" || a == "--ram-gb"), "{args:?}");
         }
     }

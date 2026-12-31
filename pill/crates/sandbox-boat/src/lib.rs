@@ -568,8 +568,8 @@ pub struct CreateOpts<'a> {
     /// exec`; without them a stop erases the sandbox.
     pub ephemeral: bool,
     /// v1.2 `--size`: one of [`SIZES`], checked by [`size`]. Given, it is
-    /// the size asked, whatever `--image` names; `default` then asks what
-    /// `--image default` does (from a warm base: the base's own size).
+    /// the size asked, whatever `--image` names, `default` too: from a warm
+    /// base it is sent, where `--image default` alone leaves the base's own.
     pub size: Option<&'a str>,
     /// The heavy job the sandbox is for (`--job`): labelled [`JOB_LABEL`],
     /// and never a thread's own.
@@ -598,9 +598,9 @@ pub fn create_body(image: &str, thread: &str, opts: &CreateOpts) -> Value {
     let sized = resources(image).is_some();
     match opts.from {
         None => body["type"] = json!(if sized { image } else { "default" }),
-        Some(_) if sized && image != "default" => body["type"] = json!(image),
-        // From a warm base with no size asked (pill's `default` is none):
-        // the size it was saved from.
+        Some(_) if sized && (opts.size.is_some() || image != "default") => body["type"] = json!(image),
+        // From a warm base with no size asked (no `--size`, and pill's
+        // `--image default` is none): the size it was saved from.
         Some(_) => {}
     }
     if let Some(from) = opts.from {
@@ -2217,8 +2217,12 @@ mod tests {
         assert_eq!(create_body("pill-rust", "t", &opts("large", None))["type"], "large");
         assert_eq!(create_body("small", "t", &opts("xlarge", None))["type"], "xlarge");
         assert_eq!(create_body("large", "t", &opts("default", None))["type"], "default");
-        // From a warm base, `default` asks no size (the base's), as `--image default` does.
-        assert!(create_body("large", "t", &opts("default", Some("pill-base"))).get("type").is_none());
+        // From a warm base too, `default` among them: never the base's own
+        // size, which is had with no `--size`.
+        for image in ["default", "large", "pill-rust"] {
+            assert_eq!(create_body(image, "t", &opts("default", Some("pill-base")))["type"], "default", "{image}");
+        }
+        assert!(create_body("default", "t", &CreateOpts { from: Some("pill-base"), ..CreateOpts::default() }).get("type").is_none());
         assert_eq!(create_body("default", "t", &opts("small", Some("pill-base")))["type"], "small");
         // No `--size`: `--image` as before.
         assert_eq!(create_body("large", "t", &CreateOpts::default())["type"], "large");

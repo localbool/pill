@@ -572,7 +572,7 @@ alone names one provider, and is never passed over.
 | `warm delete` | `DELETE /saved-snapshots/{name}`; an `--id` is matched to its name with `GET /saved-snapshots` first |
 | `create` | `POST /sandboxes` `{"type": "<size>"}`: `--image` `small`, `default`, `large` or `xlarge` as given, any other image (`pill-rust`, `ubuntu:24.04`) `default`. The answer's optional `image` is that size, `running` or `starting` alike, so a job can say when it fell back to `default` |
 | `create` retries | Each `POST /sandboxes` carries an `Idempotency-Key`; a transient failure (network, `502`-`504`) is asked again under the same key twice at most (E2B's bound), after a poll's pause and then two (2 s, then 4 s), a `409 idempotency_in_progress` between them or not, and `409 idempotency_in_progress` (boat.dev still making the sandbox for that key) a poll apart under it, so boat.dev makes one sandbox for it (`503`, `409`, `502`, `201` is one sandbox, none deleted), and only while the wait leaves that ask's pause and 5 s for its `POST`. A last `503` that says only that boat.dev is busy (`service_unavailable`, or no code: `http_503`) is `overloaded`, its message kept, so pill asks again later; one that names its capacity (`capacity_exhausted`) keeps its code. After a lost answer (or a `409 idempotency_in_progress`) a sandbox may have been made, so a last refusal in a code that says nothing was (`invalid_input`, `unsupported`, `size_refused`, `unauthorized`, `forbidden`, `api_key_action_forbidden`, `quota_exceeded`, `rate_limited`) is given as `create_failed`; any other code (`capacity_exhausted`, `overloaded`, `http_500`) is passed on as it is, so pill can still wait for room, and looks for the sandbox all the same. Only `create`'s first `POST` takes 60 s outright; every other (a same-key re-ask, a fresh one) ends within what is left of the wait, 60 s at most and 5 s at least. Any other refusal (`4xx`, `500`, `501`: the key, the account, the ask, capacity) is never asked again: passed on at once by its own code (after a lost answer, as above), save a thread's `400 trial_auto_stop_required`, asked once more at `ttlSeconds: 7200`. A sandbox that lands in `failed`, `error`, `cancelled`, `deleted`, `stopped` or `archived` while starting, or cannot make `/home/user/work`, is deleted as `destroy` deletes it (a transient failure of its `DELETE` asked again once; a running one stopped first) and a fresh one asked under a new key: 3 sandboxes at most, within `create`'s one wait. So is one still starting 60 s after its `POST` answered (`PILL_SANDBOX_BOAT_BOOT_WAIT_MS`, in milliseconds; `0` for no such limit), unless it starts from a warm base (`--from`), reads `updating`, the latest look at it was not answered, or no attempt or no time for a fresh one's `POST` is left: that one is kept, and said `starting` if the whole wait runs out. One whose delete fails, whether it failed, could not make `/home/user/work`, was given up so or could not be looked at (the key taken back), is still there and may yet start: `create` asks no fresh one and says it `starting` at once, with why on stderr, so the hub records it (a job's in its destroy ledger), asks `status`, and if it never runs deletes it and tries a fresh one or the next provider: at once for a job's said `stopped`, after 6 looks in a row that say so (about 3 s) for a thread's. `create`'s one wait is 177 s under the hub's 180 s call (the call's time less the 3 s answer margin; 180 s when pill gives none). Once a sandbox is made, each look, its work folder's `mkdir` and a failed one's delete end within what is left of the wait (1 s at least); one running with less than 5 s left is said `running` without the `mkdir`, which `exec` makes before each command, and so is one whose `mkdir` the wait alone cuts short (never refused or failed: a sandbox still being made past the wait's end, too little of it left to ask, a request let go at its end, or a command timeout the wait shortened), never deleted. A `mkdir` that exits non-zero, is refused for good, or fails with time left still fails the sandbox. A fresh one is asked only once the failed one is deleted (`DELETE` answered, or `404`/`410`) and while the wait leaves a poll's pause and 5 s for its `POST`. Otherwise, for one deleted, `create` fails at once with `create_failed`, naming the sandbox, and `(after N attempts)` past the first |
-| `create --from` | `POST /sandboxes` `{"from": "<name>"}`: a name, or a share code (`bsh_...`) as given; an id is matched to its name first. `type` is sent only for an explicit size other than `default` (`small`, `large`, `xlarge`); with `default` or no size in `--image`, the size the base was saved from. The answer leaves `image` out: it started from the base, not a size |
+| `create --from` | `POST /sandboxes` `{"from": "<name>"}`: a name, or a share code (`bsh_...`) as given; an id is matched to its name first. `type` is sent for any `--size`, `default` too, and for an `--image` of `small`, `large` or `xlarge`; with no `--size` and any other `--image` (`default` too), the size the base was saved from. The answer leaves `image` out: it started from the base, not a size |
 | `create --inbound` | `POST /sandboxes` `{"network": {"inbound": "open" \| "boat-only"}}`. boat.dev lets only a key with `network.write` (its `admin` preset) set a network policy, a tighter one included; any other key gets `403 api_key_action_forbidden`, passed on by that code (not `unauthorized`) |
 | `create --isolated` | `POST /sandboxes` `{"noEnv": true}`, `keepFiles` never sent: none of the account's environment, secret files or credentials, the sandbox confined to itself; with `from`, the base's per-sandbox env is dropped and its third-party credential files removed |
 | `create --ephemeral` | `POST /sandboxes` `{"snapshots": false}`: no background disk and Docker snapshots, which pause every running container while they are taken (`docker exec` and `docker compose up` fail meanwhile). A stop then erases the sandbox, so `destroy` takes a `404` or `410` after its stop as destroyed. Without the flag `snapshots` is not sent, and boat.dev's default (on) holds |
@@ -659,11 +659,20 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   `--gpu <type>` when `create` names `size`, `vcpu`, `ram_gb` or `gpu`.
   They are passed only for a heavy job that asks for them (`job_start`'s
   `sandbox: { size, vcpu, ram_gb, gpu }`): a thread's sandbox is always
-  made at the provider's base size. A plugin refuses a size or GPU it
-  does not have with `invalid_input` (exit 2), and one its provider refuses
-  for this account or template with `size_refused` (exit 1), only when a
-  size was asked for and nothing was made: E2B's `400` where resizable
-  templates are not enabled. The next provider is then tried.
+  made at the provider's base size. A plugin that takes numbers also says
+  the most it takes, `max_vcpu` and `max_ram_gb` in `describe.resources`:
+  each is passed only where its own most is said. Otherwise a job that asks
+  numbers is given as `--size`, the smallest of `sizes` that holds them
+  (never one past the ceiling below), or refused where no `sizes` are
+  said. `--size` is always one of the plugin's own names: where it names no
+  `medium`, a job's `size: "medium"` is its `default`, and where it names
+  no `default`, `size: "default"` is the size that `default_vcpu` and
+  `default_ram_gb` both match. With neither, the job is refused there. A
+  plugin refuses a size or GPU it does not have with `invalid_input` (exit
+  2), and one its provider refuses for this account or template with
+  `size_refused` (exit 1), only when a size was asked for and nothing was
+  made: E2B's `400` where resizable templates are not enabled. The next
+  provider is then tried.
 - **Max job size.** pill holds every heavy job to a ceiling per provider
   before `create`: the member's (Settings, Places, a provider's Max job
   size; Max vCPU and Max RAM where the provider says numbers), else its
@@ -674,7 +683,11 @@ them stays readable by an older hub, and an older plugin by a newer hub.
   past it, as is one when the member's Max vCPU or Max RAM is under the
   provider's default. A provider that says no default is held to its
   smallest size, or, saying numbers alone, refuses numbers until the
-  member sets them. A GPU is asked only of a provider that lists GPUs and
+  member sets them. A Max vCPU or Max RAM set there holds a job with no
+  size too: its default is not known, so the job is made at the ceiling,
+  or at the largest size within it where numbers are not taken. Say
+  `default_vcpu` and `default_ram_gb` (or a size named `default`) to have
+  such a job left at the default. A GPU is asked only of a provider that lists GPUs and
   whose member turned on Allow GPUs (up to its Max GPU, in the order the
   provider lists them, cheapest first): a heavy-job provider so set takes
   GPU heavy jobs. A Max GPU the provider no longer lists closes GPU jobs
