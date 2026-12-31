@@ -31,6 +31,7 @@ struct World {
     reader: ThreadId,
     other: ThreadId,
     sent: u64,
+    clock: Arc<ManualClock>,
 }
 
 impl World {
@@ -146,7 +147,7 @@ async fn world_as(name: &str, told: impl FnOnce(&mut Config)) -> World {
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let member = Actor::Member { member: MemberId::parse(&owner).unwrap() };
-    let mut w = World { _scratch: scratch, hub, member: member.clone(), studio: String::new(), writer: IdGen::new().id(2), reader: IdGen::new().id(3), other: IdGen::new().id(4), sent: 0 };
+    let mut w = World { _scratch: scratch, hub, member: member.clone(), studio: String::new(), writer: IdGen::new().id(2), reader: IdGen::new().id(3), other: IdGen::new().id(4), sent: 0, clock };
     w.done(&member, "harness.add", json!({ "name": "a-harness", "version": "1" })).await;
     w.studio = w.created("project.create", json!({ "name": "Studio" })).await;
     let elsewhere = w.created("project.create", json!({ "name": "Elsewhere" })).await;
@@ -376,6 +377,60 @@ async fn media_render_cli_output_on_another_machine_is_refused_before_it_runs() 
     // Over the threshold and approved by the thread itself: said so.
     let agent = w.call(&writer, "media_render_start", json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 10, "batch_count": 3, "label": "Teaser", "approved": true })).await.unwrap();
     assert_eq!((agent["render"]["state"].as_str(), agent["render"]["approved_by"].as_str()), (Some("queued"), Some("agent")), "{agent}");
+}
+
+/// `approved: true` passes on the owner's yes only in a thread the owner
+/// started: in one the hub, another thread or an import did, a render over
+/// the threshold waits for the Approve on its card, nothing run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_approved_counts_only_in_a_thread_the_owner_started() {
+    let mut w = world("niw7-origins").await;
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    pill_hub::integrations::media_render::set_exec_for_tests(&w.hub.way, fake(false, runs.clone(), || Box::pin(async { Ok(json!({ "exit_code": 0, "duration_ms": 1 })) })));
+    let member = w.member.clone();
+    let over = json!({ "provider": "runway", "operation": "image_to_video", "model": "gen4_turbo", "duration_s": 10, "batch_count": 3, "label": "Teaser", "approved": true });
+    let command = json!({ "provider": "replicate", "operation": "predict", "batch_count": 3, "label": "Stills", "command": ["run", "a/b"], "approved": true });
+    let origins = [pill_proto::ThreadOrigin::Hub { why: "a role's work".into(), hidden: false, scope: None }, pill_proto::ThreadOrigin::Thread { thread: w.writer.clone() }, pill_proto::ThreadOrigin::Import { from: "elsewhere".into() }];
+    for (n, origin) in origins.into_iter().enumerate() {
+        let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Cut clips", "project": w.studio, "harness": "a-harness" })).unwrap();
+        create.origin = Some(origin.clone());
+        let made = w.hub.record.apply(pill_proto::Envelope::new(format!("niw7-origin-{n}"), Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap();
+        let Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+        let thread = ThreadId::parse(&row.id).unwrap();
+        for start in [&over, &command] {
+            let started = w.call(&thread, "media_render_start", start.clone()).await.unwrap();
+            let (id, state) = render_of(&started);
+            assert_eq!((state.as_str(), &started["render"]["approved_by"]), ("awaiting_approval", &Value::Null), "{origin:?}: {started}");
+            assert!(started["next"].as_str().unwrap().contains("only in a thread the owner started"), "{started}");
+            if start == &over {
+                w.done(&member, "media_render.approve", json!({ "render": id })).await;
+                let read = render_read(&w, &id).await;
+                assert_eq!((read["state"].as_str(), read["approved_by"].as_str()), (Some("queued"), Some("member")), "{origin:?}");
+            }
+        }
+        // Under the threshold there is no yes to pass on.
+        let under = w.call(&thread, "media_render_start", json!({ "provider": "runway", "operation": "image_to_video", "duration_s": 5, "label": "Pier", "approved": true })).await.unwrap();
+        assert_eq!((render_of(&under).1.as_str(), &under["render"]["approved_by"]), ("queued", &Value::Null), "{origin:?}");
+    }
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "no command ran");
+}
+
+/// What no price is known for waits for the owner's Approve; its provider's
+/// own quote alone prices it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_with_no_known_price_waits_and_a_quote_alone_prices_it() {
+    let mut w = world("niw7-unlisted").await;
+    let writer = w.writer.clone();
+    for (provider, operation) in [("elevenlabs", "creative_execute_sandbox"), ("runway", "create_ad"), ("runway", "analyze_image")] {
+        let bare = w.call(&writer, "media_render_estimate", json!({ "provider": provider, "operation": operation })).await.unwrap();
+        assert_eq!((&bare["estimate"]["confirmation_reasons"], &bare["estimate"]["credits_est"]), (&json!(["unlisted_rate"]), &Value::Null), "{operation}: {bare}");
+        let started = w.call(&writer, "media_render_start", json!({ "provider": provider, "operation": operation, "label": "Unpriced" })).await.unwrap();
+        assert_eq!(render_of(&started).1, "awaiting_approval", "{operation}: {started}");
+        let quoted = w.call(&writer, "media_render_start", json!({ "provider": provider, "operation": operation, "label": "Quoted", "live_quote": { "credits": 20 } })).await.unwrap();
+        assert_eq!((render_of(&quoted).1.as_str(), quoted["render"]["cost_estimate"]["quote_source"].as_str()), ("queued", Some("provider_live")), "{operation}: {quoted}");
+    }
+    let none = w.call(&writer, "media_render_estimate", json!({ "provider": "elevenlabs", "operation": "creative_run_app" })).await.unwrap_err();
+    assert!(none.contains("live_quote"), "{none}");
 }
 
 /// Runway and ElevenLabs are hosted: a `command` is refused with the way to
@@ -752,6 +807,25 @@ async fn a_direct_metered_render_runs_only_while_its_own_render_is_under_way() {
     let ended = w.call(&thread, "integration_exec", exec_of(frame)).await.unwrap_err();
     assert!(ended.contains("media_render_start"), "{ended}");
     assert_eq!(*ran.lock().unwrap(), [frame, frame], "while queued and while running, no more");
+}
+
+/// A render the agent drives and says nothing of for half an hour opens its
+/// direct runs no more, until it is reported on again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_render_never_reported_on_opens_no_direct_run_after_half_an_hour() {
+    let mut w = world("niw7-stale").await;
+    let (thread, ran) = on_a_studio(&mut w).await;
+    let frame = "blender --session s1 render.frame";
+    let started = w.call(&thread, "media_render_start", json!({ "provider": "blender", "operation": "render", "frame_count": 1, "label": "Still" })).await.unwrap();
+    let (id, state) = render_of(&started);
+    assert_eq!(state, "queued", "the premise");
+    w.clock.advance(pill_hub::integrations::media_render::AGENT_RENDER_GATE_TTL_MS + 1);
+    let stale = w.call(&thread, "integration_exec", exec_of(frame)).await.unwrap_err();
+    assert!(stale.contains("not reported on for 30 minutes"), "{stale}");
+    assert!(ran.lock().unwrap().is_empty());
+    w.call(&thread, "media_render_update", json!({ "render": id, "progress": { "stage": "rendering" } })).await.unwrap();
+    w.call(&thread, "integration_exec", exec_of(frame)).await.unwrap_or_else(|why| panic!("reported on: {why}"));
+    assert_eq!(*ran.lock().unwrap(), [frame]);
 }
 
 /// A render the hub runs (`command`) lets the agent run no second one of its
