@@ -1055,6 +1055,9 @@ const POLICIES = {
     if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--next-token' && !f.subcommand)) err('Azure must block --next-token at Read-only: the token holds any address of ARM\'s');
     // Listed at Read-only only while each value az leaves as typed is held.
     const listed = m.runtime?.tier_subcommands?.read_only ?? [];
+    const network = m.permissions?.network ?? [];
+    if (has(listed, ['containerapp', 'logs', 'show']) && !hostCovered(network, 'eastus.azurecontainerapps.dev')) err('Azure lists containerapp logs show, so it must reach *.azurecontainerapps.dev: az reads the logs from there');
+    for (const host of ['app.eastus.azurecontainerapps.io', 'app.azurewebsites.net']) if (hostCovered(network, host)) err(`Azure reaches no host where anyone can have an app: ${host}`);
     for (const [words, flags] of AZURE_TYPED_VALUES) {
       if (!has(listed, words)) continue;
       for (const flag of flags) {
@@ -5650,6 +5653,8 @@ async function selfTest() {
       for (const c of refused) ok(policy((m) => { const e = at(m.runtime.blocked_flag_value_substrings, words, flag); e.substrings = e.substrings.filter((s) => s !== c); }).length > 0, `Azure refuses ${c} in ${words.join(' ')} ${flag}`);
     }
     ok(policy((m) => { at(m.runtime.flag_value_hosts, ['batch'], '--account-endpoint').hosts.push('*.azurewebsites.net'); }).length > 0, 'Azure adds no host where anyone can have a site');
+    ok(policy((m) => { m.permissions.network = m.permissions.network.filter((h) => h !== '*.azurecontainerapps.dev'); }).length === 1, 'Azure reaches the host containerapp logs show reads from');
+    for (const host of ['*.azurecontainerapps.io', '*.azurewebsites.net']) ok(policy((m) => { m.permissions.network.push(host); }).length === 1, `Azure does not reach ${host}`);
     ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag); }).length === 1, 'Azure refuses a registry given as an address');
     ok(policy((m) => { delete m.runtime.tier_blocked_arg_prefixes; }).length === 1, 'Azure refuses @<file> words at Read-only');
     ok(policy((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--next-token'); }).length === 1, 'Azure blocks --next-token at Read-only');

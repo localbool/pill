@@ -393,6 +393,54 @@ fn a_plan_holds_a_flags_values_to_the_callers_level_and_carries_its_rules() {
     assert_eq!(plan_run(&entry, "work", &v(&["pr", "list"])).unwrap().blocked_flag_value_substrings.len(), 2);
 }
 
+/// `#90676` Minor 1: a call that breaks a rule of its level and one of every
+/// level is told of no level that allows it, whichever rule is met first.
+#[test]
+fn a_call_refused_at_every_level_names_no_level_that_allows_it() {
+    use pill_plugin::integration::{BlockedFlagValueSuffix, CapabilityTier as Level, FlagValueHosts};
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let catalog = bundled();
+    let azure = catalog.get("azure").unwrap();
+    let list = v(&["ad", "app", "list"]);
+    // Each is Read-only's alone: a blocked flag, an `@` word.
+    let own = [v(&["--next-token", "t"]), v(&["--filter", "@f"])];
+    for own in &own {
+        let words = [list.clone(), own.clone()].concat();
+        let why = plan_run_for_tier(azure, "work", ReadOnly, &words).unwrap_err();
+        assert!(why.ends_with("at read-only: the standard level allows it"), "{own:?}: {why}");
+        assert!(plan_run_for_tier(azure, "work", Standard, &words).is_ok(), "{own:?}: as the refusal says");
+        for every in [v(&["--query", "[].keyCredentials"]), v(&["--a.b", "x"])] {
+            let words = [list.clone(), own.clone(), every.clone()].concat();
+            for tier in [ReadOnly, Standard, Admin] {
+                let why = plan_run_for_tier(azure, "work", tier, &words).unwrap_err();
+                assert!(!why.contains("allows it"), "{tier:?} {own:?} {every:?}: {why}");
+            }
+        }
+    }
+
+    // A rule Azure has none of: a value's blocked suffix.
+    let mut entry = azure.clone();
+    entry.manifest.runtime.blocked_flag_value_suffixes = vec![BlockedFlagValueSuffix { flag: "--to".into(), suffix: "lua".into(), strip_after: Vec::new() }];
+    entry.manifest.runtime.flag_value_hosts = vec![FlagValueHosts { subcommand: None, flag: "--app".into(), abbrev_from: None, hosts: v(&["*.example.com"]), tier: Some(Level::ReadOnly) }];
+    let refused = |more: &[&str]| plan_run_for_tier(&entry, "work", ReadOnly, &[list.clone(), v(&["--app", "https://other.test"]), v(more)].concat()).unwrap_err();
+    assert!(refused(&[]).ends_with("at read-only: the standard level allows it"), "{}", refused(&[]));
+    let why = refused(&["--to", "x.lua"]);
+    assert!(!why.contains("allows it"), "{why}");
+}
+
+/// `#90743` Minor 4: a call from elsewhere reaches the regional hosts
+/// `containerapp logs show` reads from, never one an app is served at.
+#[test]
+fn azure_reaches_the_container_apps_log_stream_and_no_app() {
+    let catalog = bundled();
+    let run = plan_run_for_tier(catalog.get("azure").unwrap(), "work", CapabilityTier::ReadOnly, &v(&["containerapp", "logs", "show", "-n", "ca1", "-g", "rg"])).unwrap();
+    let reaches = |host: &str| pill_proto::integrations_exec::network_host_covered(&run.allowed_hosts, host);
+    assert!(reaches("eastus.azurecontainerapps.dev") && reaches("northcentralus.azurecontainerapps.dev"));
+    for host in ["ca1.happy-hill-1a2b3c4d.eastus.azurecontainerapps.io", "azurecontainerapps.dev", "evilazurecontainerapps.dev", "eastus.azurecontainerapps.dev.example.com"] {
+        assert!(!reaches(host), "{host}");
+    }
+}
+
 #[test]
 fn a_plan_carries_blocked_flags_the_link_pattern_and_a_per_machine_config_folder() {
     let catalog = bundled();

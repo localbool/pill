@@ -95,6 +95,41 @@ fn flags_allowed_at(entry: &Entry, held: CapabilityTier, fixed: &[String], after
         .find(|tier| flags_pass_at(entry, *tier, fixed, after, argv) && tier_allows_offered(&rules, &offered, *tier, CapabilityTier::Admin, argv).is_ok())
 }
 
+/// Why no level runs `argv`, by a rule none may set of its own: it names a
+/// config file in place of the run's, or holds a word, a flag's value or a
+/// dotted flag the manifest blocks outright. [`flags_pass_at`] reads the rest.
+fn refused_at_every_level(entry: &Entry, spec: &ProfileSpec, prefix_args: &[String], argv: &[String]) -> Option<String> {
+    let runtime = &entry.manifest.runtime;
+    // A run's own config file, secret or pinned, is pill's to name: no call
+    // points the tool at another, whatever the manifest's blocked flags say.
+    let config_flags = spec.secret_config_file.iter().map(|config| &config.flag).chain(spec.pinned_config_file.iter().map(|config| &config.flag));
+    for config_flag in config_flags {
+        if let Some(rule) = config_flag_override(config_flag, prefix_args, &runtime.args, argv) {
+            return Some(blocked_flag_reason(&rule, entry.name()));
+        }
+        if runtime.normalize_blocked_flags() {
+            if let Some(rule) = config_flag_override_normalized(config_flag, prefix_args, &runtime.args, argv) {
+                return Some(blocked_flag_reason(&rule, entry.name()));
+            }
+        }
+        if runtime.argparse_clusters() {
+            if let Some(rule) = config_flag_override_argparse(config_flag, prefix_args, &runtime.args, argv) {
+                return Some(argparse_blocked_flag_reason(&rule, entry.name()));
+            }
+        }
+    }
+    if let Some((sub, _)) = blocked_arg_substring(&runtime.blocked_arg_substrings, argv) {
+        return Some(blocked_arg_substring_reason(sub, entry.name()));
+    }
+    // A flag value ending in a blocked suffix (`runtime.blocked_flag_value_suffixes`:
+    // Pandoc's `-t ./wlua`), the plugin runner's and the node's one rule.
+    let value_suffixes: Vec<_> = runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect();
+    if let Some(hit) = blocked_flag_value_suffix(&value_suffixes, argv) {
+        return Some(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, entry.name()));
+    }
+    (runtime.block_dotted_flags() && dotted_flag(argv).is_some()).then(|| dotted_flag_reason(entry.name()))
+}
+
 /// A flag and its value, as one word when the flag ends in `=`.
 fn flag(words: &mut Vec<String>, flag: &str, value: &str) {
     if flag.ends_with('=') {
@@ -297,10 +332,14 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     }
     let blocked_flags = entry.blocked_flags_for(tier);
     // A flag blocked at the caller's level alone names the level that
-    // allows it; one blocked at every level, or its level unknown, none.
+    // allows it; one blocked at every level, or its level unknown, none,
+    // nor does a call another rule refuses at every level.
     // `--profile` refused where Pill keeps the profiles says where one is
     // named; never where there is only one to name.
-    let allowed_above = || tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?)));
+    let allowed_above = || {
+        let held = tier.filter(|_| refused_at_every_level(entry, &spec, &prefix_args, argv).is_none())?;
+        Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))
+    };
     let refused = |why: String| match allowed_above() {
         Some((held, allowed_at)) => allowed_above_reason(&why, held, allowed_at),
         None => why,
@@ -334,23 +373,8 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
             return Err(argparse_tail_reason(&flag_refused(rule)));
         }
     }
-    // A run's own config file, secret or pinned, is pill's to name: no call
-    // points the tool at another, whatever the manifest's blocked flags say.
-    let config_flags = spec.secret_config_file.iter().map(|config| &config.flag).chain(spec.pinned_config_file.iter().map(|config| &config.flag));
-    for config_flag in config_flags {
-        if let Some(rule) = config_flag_override(config_flag, &prefix_args, &manifest.runtime.args, argv) {
-            return Err(blocked_flag_reason(&rule, entry.name()));
-        }
-        if normalize {
-            if let Some(rule) = config_flag_override_normalized(config_flag, &prefix_args, &manifest.runtime.args, argv) {
-                return Err(blocked_flag_reason(&rule, entry.name()));
-            }
-        }
-        if argparse {
-            if let Some(rule) = config_flag_override_argparse(config_flag, &prefix_args, &manifest.runtime.args, argv) {
-                return Err(argparse_blocked_flag_reason(&rule, entry.name()));
-            }
-        }
+    if let Some(why) = refused_at_every_level(entry, &spec, &prefix_args, argv) {
+        return Err(why);
     }
     // The prefixes of every level and of the caller's own
     // (`runtime.tier_blocked_arg_prefixes`), sent to the node as one list, so
@@ -359,15 +383,6 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let blocked_arg_prefixes = manifest.runtime.arg_prefixes_blocked_at(level);
     if let Some((prefix, _)) = blocked_arg_prefix(&blocked_arg_prefixes, argv) {
         return Err(refused(blocked_arg_prefix_reason(prefix, entry.name())));
-    }
-    if let Some((sub, _)) = blocked_arg_substring(&manifest.runtime.blocked_arg_substrings, argv) {
-        return Err(blocked_arg_substring_reason(sub, entry.name()));
-    }
-    // A flag value ending in a blocked suffix (`runtime.blocked_flag_value_suffixes`:
-    // Pandoc's `-t ./wlua`), the plugin runner's and the node's one rule.
-    let value_suffixes: Vec<_> = manifest.runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect();
-    if let Some(hit) = blocked_flag_value_suffix(&value_suffixes, argv) {
-        return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, entry.name()));
     }
     // A flag value holding what the manifest blocks for it
     // (`runtime.blocked_flag_value_substrings`: a `/` in Azure's `ad user show
@@ -381,9 +396,6 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let value_hosts = manifest.runtime.flag_value_hosts_at(level);
     if let Some(rule) = flag_value_off_hosts(&value_hosts, &fixed, after, argv) {
         return Err(refused(flag_value_off_hosts_reason(rule, entry.name())));
-    }
-    if manifest.runtime.block_dotted_flags() && dotted_flag(argv).is_some() {
-        return Err(dotted_flag_reason(entry.name()));
     }
     // The opt-outs: the baseline is forced on the node anyway, and a
     // switch of it said the tool's own equal way (`DISABLE_TELEMETRY=true`)
@@ -422,7 +434,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         blocked_flags,
         blocked_arg_prefixes,
         blocked_arg_substrings: manifest.runtime.blocked_arg_substrings.clone(),
-        blocked_flag_value_suffixes: value_suffixes,
+        blocked_flag_value_suffixes: manifest.runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect(),
         blocked_flag_value_substrings: value_substrings,
         flag_value_hosts: value_hosts,
         block_dotted_flags: manifest.runtime.block_dotted_flags(),
