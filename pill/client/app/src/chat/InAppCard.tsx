@@ -477,8 +477,8 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
     // Held from when its page starts, not from when its frame is made: one out of view (`loading="lazy"`) starts only once
     // it is scrolled to.
     unhand = handDoc(el, m.channel, page, window, () => {
-      worn = css;
       if (again) tall.hold();
+      worn = css;
       props.onLoad?.();
     });
   };
