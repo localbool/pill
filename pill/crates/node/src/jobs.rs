@@ -1,8 +1,17 @@
 //! Jobs: a command run for a thread, in the thread's folder, with `sh -c`,
 //! as the member's Play on a command block or his terminal asks. Its output
 //! streams back to the hub as it comes; a stop ends it and everything it
-//! started (its own process group). It inherits the node's mark, so what a
-//! crash leaves of it is stopped at the node's next start.
+//! started (its own process group).
+//!
+//! It inherits the node's mark and carries its own
+//! ([`crate::process::JOB`]). On Unix each job is recorded from its start to
+//! its end in the node's folder ([`LEDGER_DIR`]): what a crash (or a stop
+//! that ran out of time) leaves of one that had not ended, its shell, its
+//! process group and what descends from them, is stopped at the node's next
+//! start ([`recorded_orphans`], through [`crate::process::stop_orphans`]).
+//! What a job left running on purpose, in a session of its own (`setsid`) or
+//! still there once the job had ended (`nohup ... &`), is no part of that,
+//! and outlives the node's restarts.
 //!
 //! A thread that runs in an Isolated VM never runs a job here: its
 //! commands run only inside its VM, never on the machine instead.
@@ -123,6 +132,365 @@ struct Table {
 fn table() -> std::sync::MutexGuard<'static, Table> {
     static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
     TABLE.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The folder in the node's own where each run of the node keeps its ledger
+/// of the jobs it runs (`<node pid>-<node start>.json`).
+pub const LEDGER_DIR: &str = "job-processes";
+
+/// What the ledgers in a node's folder say an earlier run left of its jobs
+/// ([`recorded_orphans`]).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RecordedJobs {
+    /// The shells of jobs that had not ended, provably still the ones
+    /// recorded: same pid and start time.
+    pub pids: Vec<i32>,
+    /// Those jobs' process groups (more than 1, never this process's own):
+    /// one whose shell is gone only when no process holds the group's pid,
+    /// so its members can only be what that group was (a pid is never given
+    /// out again while a group holds it).
+    pub pgids: Vec<i32>,
+}
+
+/// A process as the ledger names it: its start time tells it apart from an
+/// unrelated one that later gets the same pid.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LedgerNode {
+    pid: i32,
+    start: u64,
+}
+
+/// One job as recorded at its start.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LedgerJob {
+    job: JobId,
+    /// Its shell.
+    pid: i32,
+    start: u64,
+    pgid: i32,
+}
+
+#[cfg(unix)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct LedgerFile {
+    node: LedgerNode,
+    /// The boot it was written in (Linux): start times count from boot, so
+    /// one from an earlier boot names no process running now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot_id: Option<String>,
+    jobs: Vec<LedgerJob>,
+}
+
+/// The folders this process's jobs are recorded in ([`attach_ledger`]), and
+/// its jobs that have not ended.
+#[cfg(unix)]
+#[derive(Default)]
+struct LedgerState {
+    dirs: Vec<std::path::PathBuf>,
+    jobs: Vec<LedgerJob>,
+}
+
+/// A lock of its own, held across the ledger's writes so they land in order:
+/// never taken with the table's held, nor the table's under it.
+#[cfg(unix)]
+fn ledger() -> std::sync::MutexGuard<'static, LedgerState> {
+    static LEDGER: OnceLock<Mutex<LedgerState>> = OnceLock::new();
+    LEDGER.get_or_init(Mutex::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// When a process started, as the system's process table says it: in ticks
+/// since boot on Linux, in microseconds since 1970 on macOS. One that has
+/// ended and is not yet waited for still says.
+#[cfg(unix)]
+pub(crate) fn start_time(pid: i32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Field 22, counted from the third: the name before it, in brackets,
+        // may hold anything.
+        stat[stat.rfind(')')? + 1..].split_whitespace().nth(19)?.parse().ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: a zeroed `proc_bsdinfo` is a valid value to fill, and the
+        // call fills at most the size said. (Its `1`: one that has ended is
+        // told of too.)
+        let (info, whole) = unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+            let len = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
+            (info, len == size)
+        };
+        whole.then(|| info.pbi_start_tvsec.saturating_mul(1_000_000).saturating_add(info.pbi_start_tvusec))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// This boot, as Linux names it; none elsewhere, or unreadable.
+#[cfg(unix)]
+fn this_boot() -> Option<&'static str> {
+    static BOOT: OnceLock<Option<String>> = OnceLock::new();
+    BOOT.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|id| id.trim().to_owned()).filter(|id| !id.is_empty())
+    })
+    .as_deref()
+}
+
+/// This process, as its ledger names it. An `exec` in place (an update)
+/// keeps both its pid and its start time.
+#[cfg(unix)]
+fn this_node() -> Option<LedgerNode> {
+    static NODE: OnceLock<Option<LedgerNode>> = OnceLock::new();
+    *NODE.get_or_init(|| {
+        let pid = std::process::id() as i32;
+        start_time(pid).map(|start| LedgerNode { pid, start })
+    })
+}
+
+#[cfg(unix)]
+impl LedgerNode {
+    fn file(self) -> String {
+        format!("{}-{}.json", self.pid, self.start)
+    }
+
+    /// The node a ledger's file (or its half-written `.tmp`) is named for.
+    fn of_file(name: &str) -> Option<LedgerNode> {
+        let (pid, start) = name.split('.').next()?.split_once('-')?;
+        Some(LedgerNode { pid: pid.parse().ok()?, start: start.parse().ok()? })
+    }
+
+    /// Whether it is another process than this one, and still runs: its
+    /// ledger is its own. One that has ended and only waits for its parent
+    /// to take note of it runs no more.
+    fn runs_elsewhere(self) -> bool {
+        self.pid != std::process::id() as i32 && start_time(self.pid) == Some(self.start) && crate::process::alive(self.pid)
+    }
+}
+
+#[cfg(unix)]
+impl LedgerFile {
+    fn of_another_boot(&self) -> bool {
+        matches!((self.boot_id.as_deref(), this_boot()), (Some(theirs), Some(ours)) if theirs != ours)
+    }
+}
+
+/// Writes this process's ledger in each folder it is recorded in, or, with
+/// no job left, removes it.
+#[cfg(unix)]
+fn write_ledger(state: &LedgerState) {
+    if state.dirs.is_empty() {
+        return;
+    }
+    let Some(node) = this_node() else {
+        tracing::warn!("the node's own start time can't be read, so its jobs are not recorded");
+        return;
+    };
+    let file = LedgerFile { node, boot_id: this_boot().map(str::to_owned), jobs: state.jobs.clone() };
+    for (at, dir) in state.dirs.iter().enumerate() {
+        if state.dirs[..at].contains(dir) {
+            continue;
+        }
+        let path = dir.join(LEDGER_DIR).join(node.file());
+        if let Err(err) = write_ledger_file(&path, &file) {
+            tracing::warn!(path = %path.display(), error = %err, "the node's jobs could not be recorded");
+        }
+    }
+}
+
+/// In one step, so never read half written. Not synced: a power loss ends
+/// every job anyway.
+#[cfg(unix)]
+fn write_ledger_file(path: &std::path::Path, file: &LedgerFile) -> std::io::Result<()> {
+    if file.jobs.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = std::path::PathBuf::from(temp);
+    let written = std::fs::write(&temp, serde_json::to_vec(file)?).and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+/// Records a job whose shell, `pid`, leads its group, before the shell is
+/// waited for.
+#[cfg(unix)]
+fn record_job(job: &JobId, pid: i32) {
+    let Some(start) = start_time(pid).filter(|_| pid > 1) else {
+        tracing::warn!(job = %job, pid, "a job's start time can't be read, so it is not recorded");
+        return;
+    };
+    let mut state = ledger();
+    state.jobs.retain(|recorded| recorded.pid != pid);
+    state.jobs.push(LedgerJob { job: job.clone(), pid, start, pgid: pid });
+    write_ledger(&state);
+}
+
+/// Takes a job that has ended out of the ledger: only from [`end_job_with`],
+/// never as its shell exits (what it started may still be in its group) nor
+/// as its task is dropped (the node's next start stops what is left of it).
+/// By its shell's `pid` too: the same job may be running anew by now.
+#[cfg(unix)]
+fn forget_job(job: &JobId, pid: i32) {
+    let mut state = ledger();
+    let before = state.jobs.len();
+    state.jobs.retain(|recorded| recorded.job != *job || recorded.pid != pid);
+    if state.jobs.len() != before {
+        write_ledger(&state);
+    }
+}
+
+/// Windows: a job ends with its Job Object, whatever becomes of the node.
+#[cfg(not(unix))]
+fn forget_job(_job: &JobId, _pid: i32) {}
+
+/// The ledgers in a node's folder, each with its path; one that cannot be
+/// read whole has none.
+#[cfg(unix)]
+fn ledgers_in(data_dir: &std::path::Path) -> Vec<(std::path::PathBuf, Option<LedgerFile>)> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join(LEDGER_DIR)) else { return Vec::new() };
+    let paths = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "json"));
+    paths
+        .map(|path| {
+            let file = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            (path, file)
+        })
+        .collect()
+}
+
+/// What earlier runs of the node on `data_dir` left of jobs that had not
+/// ended. Read only: no ledger is changed, nothing is signalled.
+///
+/// For the node's start, before it takes any job: a ledger of this very
+/// process is then an earlier run's too, since an update's `exec` in place
+/// keeps the pid and start time. One of a node that still runs is left to
+/// it, and one from an earlier boot names nothing.
+#[cfg(unix)]
+pub fn recorded_orphans(data_dir: &std::path::Path) -> RecordedJobs {
+    // SAFETY: getpgid(0) only reads this process's own group.
+    let ours = unsafe { libc::getpgid(0) };
+    let mut found = RecordedJobs::default();
+    for file in ledgers_in(data_dir).into_iter().filter_map(|(_, file)| file) {
+        if file.of_another_boot() || file.node.runs_elsewhere() {
+            continue;
+        }
+        for job in &file.jobs {
+            let now = start_time(job.pid);
+            let live = now == Some(job.start);
+            if live {
+                found.pids.push(job.pid);
+            }
+            // With another process at its pid, neither: the group is that
+            // one's by now.
+            let leader_gone = if job.pgid == job.pid { now.is_none() } else { start_time(job.pgid).is_none() };
+            if job.pgid > 1 && job.pgid != ours && (live || leader_gone) {
+                found.pgids.push(job.pgid);
+            }
+        }
+    }
+    for pids in [&mut found.pids, &mut found.pgids] {
+        pids.sort_unstable();
+        pids.dedup();
+    }
+    found
+}
+
+/// Windows keeps no ledger: a job ends with its Job Object, whatever becomes
+/// of the node.
+#[cfg(not(unix))]
+pub fn recorded_orphans(_data_dir: &std::path::Path) -> RecordedJobs {
+    RecordedJobs::default()
+}
+
+/// While held, this process's jobs are recorded in the node's folder.
+#[must_use]
+pub struct LedgerAttachment {
+    #[cfg(unix)]
+    dir: std::path::PathBuf,
+}
+
+/// Records this process's jobs in `data_dir` from now on, and removes the
+/// ledgers earlier runs left there: call it once what they name is stopped
+/// ([`crate::process::stop_orphans`]). That of a node that still runs is
+/// left alone.
+#[cfg(unix)]
+pub fn attach_ledger(data_dir: &std::path::Path) -> LedgerAttachment {
+    let me = std::process::id() as i32;
+    let mut state = ledger();
+    for (path, file) in ledgers_in(data_dir) {
+        let stale = match &file {
+            None => true,
+            Some(file) if file.of_another_boot() => true,
+            // This very process's, before its `exec`: written anew below if
+            // it has jobs by now.
+            Some(file) if file.node.pid == me => state.jobs.is_empty() || Some(file.node) != this_node(),
+            Some(file) => !file.node.runs_elsewhere(),
+        };
+        if stale {
+            remove_stale(&path);
+        }
+    }
+    // What a node that ended while writing one left of it.
+    for entry in std::fs::read_dir(data_dir.join(LEDGER_DIR)).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".tmp") && !LedgerNode::of_file(&name).is_some_and(LedgerNode::runs_elsewhere) {
+            remove_stale(&entry.path());
+        }
+    }
+    let dir = data_dir.to_path_buf();
+    state.dirs.push(dir.clone());
+    if !state.jobs.is_empty() {
+        write_ledger(&state);
+    }
+    LedgerAttachment { dir }
+}
+
+#[cfg(unix)]
+fn remove_stale(path: &std::path::Path) {
+    if let Err(err) = std::fs::remove_file(path) {
+        tracing::warn!(path = %path.display(), error = %err, "an earlier run's record of its jobs could not be removed");
+    }
+}
+
+/// Windows keeps no ledger ([`recorded_orphans`]).
+#[cfg(not(unix))]
+pub fn attach_ledger(_data_dir: &std::path::Path) -> LedgerAttachment {
+    LedgerAttachment {}
+}
+
+/// Its ledger stays while any job in it has not ended, for the node's next
+/// start to stop what is left.
+#[cfg(unix)]
+impl Drop for LedgerAttachment {
+    fn drop(&mut self) {
+        let mut state = ledger();
+        if let Some(at) = state.dirs.iter().position(|dir| *dir == self.dir) {
+            state.dirs.remove(at);
+        }
+        if state.jobs.is_empty()
+            && !state.dirs.contains(&self.dir)
+            && let Some(node) = this_node()
+        {
+            let _ = std::fs::remove_file(self.dir.join(LEDGER_DIR).join(node.file()));
+        }
+    }
 }
 
 /// How many jobs are taken and not ended: an update's drain waits for
@@ -514,7 +882,7 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     cmd.arg("-c").arg(&command).current_dir(&folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // Colours stay on for tools that check, and nothing waits for a
     // person to type.
-    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env("PILL_JOB", job.as_str());
+    cmd.env("CLICOLOR_FORCE", "1").env("FORCE_COLOR", "1").env("GIT_TERMINAL_PROMPT", "0").env(crate::process::JOB, job.as_str());
     // The shell's own libraries are looked for before the command's first
     // word: never in the folder, whose writer may have put some there.
     for (var, kept) in pill_git_confine::loader_vars() {
@@ -534,6 +902,9 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
         }
     };
     let group = child.id().map(|p| p as i32).unwrap_or(0);
+    // Before it is waited for, so even one that has ended already still has
+    // its start time to be told by.
+    record_job(&job, group);
     // A stop that came while it started ends it now.
     let stopped = {
         let mut t = table();
@@ -597,7 +968,7 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
         .env("CLICOLOR_FORCE", "1")
         .env("FORCE_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("PILL_JOB", job.as_str())
+        .env(crate::process::JOB, job.as_str())
         .envs(env);
     let mut tree = match crate::process::spawn_tree(spec) {
         Ok(tree) => tree,
@@ -778,8 +1149,9 @@ fn end_job<S: Sink>(sink: &S, job: &JobId, group: i32, status: &std::io::Result<
 /// table's lock, so a stop that comes as its shell ends is never missed.
 /// Its end is handed to the line before it leaves the table, under the
 /// same lock: a hello made at any moment names the job, as running or as
-/// waiting to say how it ended. `code` is none for a shell a signal
-/// ended, or one cut on Windows.
+/// waiting to say how it ended. Only then is it taken out of the ledger
+/// ([`forget_job`]), the table's lock let go. `code` is none for a shell a
+/// signal ended, or one cut on Windows.
 fn end_job_with<S: Sink>(sink: &S, job: &JobId, group: i32, code: Result<Option<i32>, &std::io::Error>, wait_for_group: bool) -> Option<tokio::time::Instant> {
     let mut t = table();
     let lingering = match t.running.get(job) {
@@ -803,6 +1175,8 @@ fn end_job_with<S: Sink>(sink: &S, job: &JobId, group: i32, code: Result<Option<
     };
     sink.send(JobOut { job: job.clone(), out: end });
     t.running.remove(job);
+    drop(t);
+    forget_job(job, group);
     None
 }
 
@@ -1440,6 +1814,293 @@ mod tests {
     /// its jobs' ends are handed over.
     fn seen_now(seen: &Seen) -> Vec<JobOut> {
         seen.0.lock().unwrap().clone()
+    }
+
+    /// Runs the test `name` again in a process of its own, where no other
+    /// test's jobs are in the ledger; false there, where the test is to run.
+    #[cfg(unix)]
+    fn ran_on_its_own(name: &str) -> bool {
+        const AGAIN: &str = "PILL_TEST_JOB_LEDGER";
+        if std::env::var_os(AGAIN).is_some() {
+            return false;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap()).args([&format!("jobs::tests::{name}"), "--exact", "--nocapture"]).env(AGAIN, "1").output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        true
+    }
+
+    /// A node's folder of a test's own; gone with it, as are the processes
+    /// the test names.
+    #[cfg(unix)]
+    struct Ground {
+        dir: std::path::PathBuf,
+        mark: String,
+        ends: Vec<i32>,
+    }
+
+    #[cfg(unix)]
+    impl Ground {
+        fn new() -> Self {
+            let name = format!("pill-job-ledger-{}", uuid::Uuid::new_v4());
+            let dir = std::env::temp_dir().join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self { dir, mark: name, ends: Vec::new() }
+        }
+
+        fn at(&self, name: &str) -> std::path::PathBuf {
+            self.dir.join(name)
+        }
+
+        /// Runs `command` as a job with this node's own mark.
+        fn job(&self, job: JobId, command: String) -> Seen {
+            let seen = Seen::default();
+            spawn_with(seen.clone(), job, command, self.dir.clone(), vec![(crate::process::MARK.to_owned(), self.mark.clone())]);
+            seen
+        }
+
+        /// The pid written to `name`, ended with the test.
+        async fn pid(&mut self, name: &str) -> i32 {
+            let pid = pid_in(&self.at(name)).await;
+            self.ends.push(pid);
+            pid
+        }
+
+        /// This process's own ledger here.
+        fn ledger(&self) -> std::path::PathBuf {
+            self.at(LEDGER_DIR).join(this_node().unwrap().file())
+        }
+
+        /// The shell and group this process's ledger here records `job` with.
+        fn recorded(&self, job: &JobId) -> Option<(i32, i32)> {
+            let file: LedgerFile = serde_json::from_slice(&std::fs::read(self.ledger()).ok()?).unwrap();
+            file.jobs.iter().find(|recorded| recorded.job == *job).map(|recorded| (recorded.pid, recorded.pgid))
+        }
+
+        /// A job's end is said before it leaves the ledger.
+        async fn until_forgotten(&self, job: &JobId) {
+            for _ in 0..400 {
+                if self.recorded(job).is_none() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("{job} ended and is still recorded");
+        }
+
+        /// What the node's next start stops.
+        fn stopped(&self) -> Vec<i32> {
+            crate::process::stop_orphans(&self.mark, None, Some(&self.dir)).iter().map(|orphan| orphan.pid).collect()
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Ground {
+        fn drop(&mut self) {
+            for pid in &self.ends {
+                // SAFETY: a signal to a process this test started.
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Shell that leaves a `sleep` in a session of its own, its parent gone,
+    /// its pid in the file `detached`.
+    #[cfg(target_os = "linux")]
+    const DETACH: &str = "(setsid sleep 120 >/dev/null 2>&1 </dev/null & echo $! > detached)";
+    #[cfg(all(unix, not(target_os = "linux")))]
+    const DETACH: &str = "(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 120 >/dev/null 2>&1 </dev/null & echo $! > detached)";
+
+    /// Waits for a detached process to lead a group of its own.
+    #[cfg(unix)]
+    async fn until_detached(pid: i32) {
+        for _ in 0..400 {
+            // SAFETY: a read-only syscall.
+            if unsafe { libc::getpgid(pid) } == pid {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{pid} never left its job's group");
+    }
+
+    /// A job is in the ledger from its start to its end, and what it
+    /// detached (`setsid`) or left behind (`nohup`) outlives the node's next
+    /// start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_job_is_recorded_until_it_ends_and_what_it_left_running_survives_a_restart() {
+        if ran_on_its_own("a_job_is_recorded_until_it_ends_and_what_it_left_running_survives_a_restart") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let command = format!("{DETACH}; nohup sleep 120 >/dev/null 2>&1 </dev/null & echo $! > left; until [ -e go ]; do sleep 0.05; done");
+        let seen = ground.job(id(95), command);
+        let (detached, left) = (ground.pid("detached").await, ground.pid("left").await);
+        until_detached(detached).await;
+        let group = group_of(&id(95)).await;
+        assert_eq!(ground.recorded(&id(95)), Some((group, group)));
+        assert_eq!(recorded_orphans(&ground.dir), RecordedJobs { pids: vec![group], pgids: vec![group] });
+
+        std::fs::write(ground.at("go"), "").unwrap();
+        assert_eq!(seen.until_ended().await.last().unwrap().out, JobOutKind::Ended { exit_code: Some(0), stopped: false });
+        ground.until_forgotten(&id(95)).await;
+        assert!(!ground.ledger().exists(), "a ledger of no job is removed");
+        for _ in 0..2 {
+            assert_eq!(ground.stopped(), Vec::<i32>::new());
+            assert!(alive(detached) && alive(left), "what the job left running was stopped");
+        }
+    }
+
+    /// The node's own stop ends a job's whole group and takes it out of the
+    /// ledger; what the job had detached before is spared by it and by the
+    /// next start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_nodes_stop_ends_a_recorded_job_and_spares_what_it_detached() {
+        if ran_on_its_own("the_nodes_stop_ends_a_recorded_job_and_spares_what_it_detached") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let seen = ground.job(id(96), format!("{DETACH}; sleep 120 & echo $! > grouped; wait"));
+        let (detached, grouped) = (ground.pid("detached").await, ground.pid("grouped").await);
+        until_detached(detached).await;
+        assert!(ground.recorded(&id(96)).is_some());
+        stop_all_because(RESTART).await;
+        assert!(matches!(seen_now(&seen).last().unwrap().out, JobOutKind::Failed { .. }));
+        ground.until_forgotten(&id(96)).await;
+        assert!(!ground.ledger().exists());
+        assert!(!alive(grouped), "a process of the job's group outlived the node's stop");
+        assert!(alive(detached), "the node's stop ended what the job had detached");
+        assert_eq!(ground.stopped(), Vec::<i32>::new());
+        assert!(alive(detached), "the node's next start ended what the job had detached");
+    }
+
+    /// A stopped job whose shell is gone stays recorded while what it
+    /// started is still in its group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_job_stays_recorded_until_its_group_is_gone() {
+        TEST_GRACE.set(Some(Duration::from_secs(2)));
+        let mut ground = Ground::new();
+        let _attached = attach_ledger(&ground.dir);
+        let command = "trap 'exit 143' TERM; sh -c 'trap \"\" TERM; echo $$ > holds; exec sleep 120' >/dev/null 2>&1 & wait";
+        let seen = ground.job(id(97), command.into());
+        ground.pid("holds").await;
+        let group = group_of(&id(97)).await;
+        stop(&StopJob { job: id(97) });
+        for _ in 0..100 {
+            if start_time(group).is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(start_time(group), None, "its shell ends at its SIGTERM");
+        assert_eq!(ground.recorded(&id(97)), Some((group, group)));
+        let recorded = recorded_orphans(&ground.dir);
+        assert!(!recorded.pids.contains(&group) && recorded.pgids.contains(&group), "{recorded:?}");
+        seen.until_ended().await;
+        ground.until_forgotten(&id(97)).await;
+    }
+
+    /// A job whose task the runtime's end drops is still recorded, though
+    /// the node lets go of its ledger: the next start stops what is left.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_cut_with_the_runtime_stays_recorded_for_the_next_start() {
+        if ran_on_its_own("a_job_cut_with_the_runtime_stays_recorded_for_the_next_start") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let attached = attach_ledger(&ground.dir);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (detached, grouped) = runtime.block_on(async {
+            ground.job(id(98), format!("{DETACH}; sleep 120 & echo $! > grouped; wait"));
+            let pids = (ground.pid("detached").await, ground.pid("grouped").await);
+            until_detached(pids.0).await;
+            pids
+        });
+        runtime.shutdown_timeout(Duration::from_secs(2));
+        assert!(ground.recorded(&id(98)).is_some());
+        drop(attached);
+        assert!(ground.recorded(&id(98)).is_some(), "an unfinished job's record is never erased");
+        assert!(alive(grouped));
+        assert!(ground.stopped().contains(&grouped));
+        for _ in 0..100 {
+            if !alive(grouped) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(grouped), "what the cut job left in its group outlived the next start");
+        assert!(alive(detached), "the next start ended what the job had detached");
+    }
+
+    /// The ledgers of dead nodes, of an earlier boot, of this process before
+    /// an `exec`, and those that cannot be read go as the node attaches its
+    /// own; another node's that still runs stays.
+    #[cfg(unix)]
+    #[test]
+    fn attaching_the_ledger_removes_stale_ones_and_no_live_nodes() {
+        if ran_on_its_own("attaching_the_ledger_removes_stale_ones_and_no_live_nodes") {
+            return;
+        }
+        let mut ground = Ground::new();
+        let dir = ground.at(LEDGER_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut other = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+        let mut ended = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+        ground.ends.extend([other.id() as i32, ended.id() as i32]);
+        let node = |pid: u32| LedgerNode { pid: pid as i32, start: start_time(pid as i32).unwrap() };
+        let (live, unreaped, me) = (node(other.id()), node(ended.id()), this_node().unwrap());
+        ended.kill().unwrap();
+        for _ in 0..200 {
+            if !crate::process::alive(unreaped.pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let gone = LedgerNode { pid: i32::MAX, start: 1 };
+        let earlier = LedgerNode { pid: me.pid, start: me.start.wrapping_add(1) };
+        let write = |name: String, node: LedgerNode, boot_id: Option<&str>| {
+            // A job that is there: itself, so each ledger would name it.
+            let jobs = vec![LedgerJob { job: id(99), pid: live.pid, start: live.start, pgid: live.pid }];
+            std::fs::write(dir.join(name), serde_json::to_vec(&LedgerFile { node, boot_id: boot_id.map(str::to_owned), jobs }).unwrap()).unwrap();
+        };
+        write(live.file(), live, None);
+        assert_eq!(recorded_orphans(&ground.dir), RecordedJobs::default(), "a live node's jobs are its own");
+        for node in [gone, unreaped, earlier, me] {
+            write(node.file(), node, None);
+        }
+        for node in [gone, me, live] {
+            write(format!("{}.tmp", node.file()), node, None);
+        }
+        std::fs::write(dir.join("5-5.json"), "{\"node\":").unwrap();
+        let mut kept = vec![live.file(), format!("{}.tmp", live.file())];
+        if cfg!(target_os = "linux") {
+            write("7-7.json".into(), LedgerNode { pid: live.pid, start: live.start }, Some("an-earlier-boot"));
+        }
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(recorded_orphans(&ground.dir), RecordedJobs { pids: vec![live.pid], pgids: vec![live.pid] }, "each job once");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before, "reading them changes nothing");
+
+        let attached = attach_ledger(&ground.dir);
+        let left = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
+        };
+        kept.sort();
+        assert_eq!(left(), kept);
+        drop(attached);
+        assert_eq!(left(), kept);
+        for child in [&mut other, &mut ended] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     /// [#44028] A stopping node refuses every job, saying it never ran and
