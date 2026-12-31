@@ -116,6 +116,35 @@ test("a list whose first reason and last both end in a bracket is never read as 
   });
 });
 
+test("a name with a colon in it is said whole, and a list of reasons is still never read as one name", async () => {
+  const R = await load("settings/targetReason.ts");
+  const SAYS = {
+    "this thread runs on Office: Mac mini and stays there": ["此会话固定在 Office: Mac mini 上运行", "此對話串固定在 Office: Mac mini 上執行"],
+    "no Office: Lab sandbox is connected yet": ["尚未连接 Office: Lab 沙箱", "尚未連線到 Office: Lab 沙箱"],
+    "no Office: Lab sandbox is connected for threads yet; jobs run in one made on demand": ["尚无可运行会话的 Office: Lab 沙箱，作业会按需新建沙箱运行", "尚無可執行對話串的 Office: Lab 沙箱，作業會視需要建立沙箱執行"],
+  };
+  for (const [words, said] of Object.entries(SAYS)) assert.deepEqual(await each(() => R.reasonSaid(words)), [words, ...said]);
+  const lists = [
+    "no Lab sandbox is connected yet; Cloud: no Cloud sandbox is connected yet",
+    "no Lab: quota exceeded; Cloud: no Cloud sandbox is connected yet",
+    "this thread runs on Studio and stays there; Lab: this thread runs on Lab and stays there",
+    "Lab: quota exceeded; Cloud: no Cloud sandbox is connected yet",
+  ];
+  for (const words of lists) assert.deepEqual(await each(() => R.reasonSaid(words)), [words, words, words]);
+});
+
+test("an operator's own `; ` after a nested bracket is the last provider's, where nothing after it is named", async () => {
+  const R = await load("settings/targetReason.ts");
+  const paused = "Lab: Lab is paused by its operator (a (b); c)";
+  assert.deepEqual(await each(() => R.reasonSaid(paused)), [paused, "Lab：Lab 已被运营方暂停", "Lab：Lab 已由營運方暫停"]);
+  await inLocale("zh-CN", () => {
+    assert.equal(R.reasonSaid("Lab: Lab is paused by its operator (a (b); c (d); e)"), "Lab：Lab 已被运营方暂停");
+    assert.equal(R.reasonSaid(`Home: Home is offline; ${paused}`), "Home：Home 已离线；Lab：Lab 已被运营方暂停");
+    // Named, it may be another provider's; and words after a reason with no bracket of its own are nobody's.
+    for (const words of ["Lab: Lab is paused by its operator (a (b); c: d)", `${paused}; Cloud: quota exceeded`, `${paused}; quota exceeded`, "Lab: Lab is offline; c)"]) assert.equal(R.reasonSaid(words), words);
+  });
+});
+
 test("an integration's line with space or a new line at its end is said, or shown as it is, and never throws", async () => {
   const A = await load("thread/actionLanguage.ts");
   const said = (text) => A.saidLabel({ kind: "action", text, state: "done", category: "integration", toolId: "integration_exec" });

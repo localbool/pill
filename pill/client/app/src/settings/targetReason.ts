@@ -12,14 +12,16 @@ import "../i18n/catalogs/en/settingsInline";
  * A name, never past the `; ` that parts one provider's reason from the next's nor the `: ` after a provider's own name, so
  * no list is read as one reason; and the shortest that reads: an operator's own words may hold the same ones again.
  */
-const reason = (words: string): RegExp => new RegExp(`^${words.replace("NAME", "((?:(?!; |: ).)+?)")}$`, "s");
+const reason = (words: string, stops = "; |: "): RegExp => new RegExp(`^${words.replace("NAME", `((?:(?!${stops}).)+?)`)}$`, "s");
+/** One that opens with its own words, where a list opens with a provider's name: a `: ` in it is the name's own (`Office: Mac mini`). */
+const opens = (words: string): RegExp => reason(words, "; ");
 const REASONS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
   [reason("the hub is paused"), () => t("settingsInline.target.hubPaused")],
-  [reason("this thread runs on NAME and stays there"), (m) => t("settingsInline.target.stays", { name: m[1]! })],
+  [opens("this thread runs on NAME and stays there"), (m) => t("settingsInline.target.stays", { name: m[1]! })],
   [/^a thread inside an Isolated VM cannot move out\b/, () => t("settingsInline.target.vmOnly")],
   [reason("none of its sandbox providers runs threads"), () => t("settingsInline.target.noneRuns")],
-  [reason("no NAME sandbox is connected yet"), (m) => t("settingsInline.target.noSandbox", { name: m[1]! })],
-  [reason("no NAME sandbox is connected for threads yet; jobs run in one made on demand"), (m) => t("settingsInline.target.jobsOnly", { name: m[1]! })],
+  [opens("no NAME sandbox is connected yet"), (m) => t("settingsInline.target.noSandbox", { name: m[1]! })],
+  [opens("no NAME sandbox is connected for threads yet; jobs run in one made on demand"), (m) => t("settingsInline.target.jobsOnly", { name: m[1]! })],
   [reason("NAME is paused by its operator \\(.*\\)"), (m) => t("settingsInline.target.byOperator", { name: m[1]! })],
   [reason("its plugin cannot be run on the hub's machine \\(.*\\)"), () => t("settingsInline.target.pluginStuck")],
   [reason("NAME is not installed on the hub's machine \\(.*\\)"), (m) => t("settingsInline.target.notInstalled", { name: m[1]! })],
@@ -67,6 +69,7 @@ function each(reason: string): string | undefined {
   const out: string[] = [];
   // A `; ` may be an operator's own, within its brackets: a part goes on until it reads.
   let held = "";
+  let last = "";
   for (const part of reason.split("; ")) {
     held = held ? `${held}; ${part}` : part;
     // Nor is a `: ` within them the end of a name, and no name goes past a `; `: what is left of an operator's words is none.
@@ -74,9 +77,12 @@ function each(reason: string): string | undefined {
     const why = m ? one(m[2]!) : undefined;
     if (why === undefined) continue;
     out.push(t("settingsInline.target.of", { name: m![1]!, why }));
+    last = m![2]!;
     held = "";
   }
-  return held ? undefined : out.join("；");
+  // What is left with no name before it is no provider's: the end of the last one's brackets, if that still reads with it.
+  if (held && (!last || held.includes(": ") || one(`${last}; ${held}`) === undefined)) return undefined;
+  return out.join("；");
 }
 
 /** The hub's reason, or a machine's, as the app says it. */
