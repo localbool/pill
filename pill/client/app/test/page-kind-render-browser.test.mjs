@@ -1384,6 +1384,22 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
         assert.ok(tapped.includes(TAPPED), `a press heard by its own script: ${J(tapped)}`);
       }
       await snap(app, sessions, join(shots, `surface-${name}-preview.png`));
+      if (name === "phone-dark") {
+        // The bar's end moves at 440px (8px from the edge up to it, the gutter over it): the line under it moves with it.
+        for (const width of [360, 440, 441, 560]) {
+          step(`${name}: ${width}px wide, Full screen still under the bar's last action`);
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: h, deviceScaleFactor: 0, mobile: true });
+          await app.until(`Math.round(document.querySelector('section.dlv:has(.dla-html)').getBoundingClientRect().width) === ${width}`, 10_000);
+          await sleep(300);
+          const now = await app.run(surfaceAt);
+          assert.equal(now.where, "bottom", `${width}px: a phone's bottom bar`);
+          assert.ok(Math.abs(now.full.r - now.lastAct.r) <= 1.5, `${width}px: Full screen stands under the bar's last action: ${J([now.full, now.lastAct])}`);
+          assert.ok(now.rows === 1 && !now.over, `${width}px: one line, nothing past it: ${J(now.boxes)}`);
+        }
+        await app.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: true });
+        await app.until(`Math.round(document.querySelector('section.dlv:has(.dla-html)').getBoundingClientRect().width) === ${w}`, 10_000);
+        await sleep(300);
+      }
       {
         // The page's own window: as wide as it is laid out (a desktop's, drawn smaller, on an iPad upright) and the
         // stage's height at that size. A page taller than it scrolls there, under a real wheel; the stage stays put.
