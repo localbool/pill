@@ -1397,6 +1397,14 @@ export const AGENT_SKILL_PKG = "pill/agent-skill";
 export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mjs", scans: /^src\/.+\.[cm]?[jt]sx?$/, says: /iframe/i });
 
 /**
+ * pill-link's vectors, which the client packages' tests (`test/*.test.mjs`, `test/*.test.ts`) hold their TypeScript to,
+ * as the crypto crate's hold the Rust: a change to one plans the tests that name it (planVerification), found by
+ * reading them, so no table can miss one. `skip`: the tests that start a real relay or hub (Rust builds) say so in
+ * their names, as CI's "Sync client pill.link tests (no hub)" relies on too.
+ */
+export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\/web\/test\/vectors[^/]*\.json)$/, skip: "the real hub" });
+
+/**
  * The checks a change to `files` needs, scoped to what it touched.
  * `fs` answers questions about the tree being verified:
  *   exists(path), readJson(path), listDir(path), readText(path)
@@ -1419,6 +1427,8 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  * plans that table's drift guard (MOBILE_READS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
+ * One of pill-link's vectors files (CLIENT_VECTORS) plans the client packages'
+ * tests that name it, beside the crypto crate's.
  * A file another crate's tests read at run time (RUNTIME_READS: a
  * `CARGO_MANIFEST_DIR` join, as pill-hub's sidebar_page_smoke.rs reads the
  * app's route.ts) plans just the test target that reads it (`--test`,
@@ -1496,6 +1506,24 @@ export function planVerification(files, fs, plan = {}) {
       // Strict as `npm test` and green-main-watch: a CDP deviceScaleFactor other than the launch's throws (app test/browser.mjs).
       add({ name: `${pkg}: node tests (${tests.size})`, cmd: `PILL_DSF_STRICT=1 node --test --test-concurrency=1 --test-timeout=180000 ${[...tests].sort().map(sh).join(" ")}`, ...js });
     }
+  }
+
+  // pill-link's vectors: the client tests that read them, on every lane.
+  const vectors = files.map((f) => CLIENT_VECTORS.files.exec(f)?.[1]).filter(Boolean);
+  for (const name of vectors.length > 0 ? fs.listDir("pill/client") : []) {
+    const pkg = `pill/client/${name}`;
+    if (!fs.exists(`${pkg}/package.json`)) continue;
+    const tests = fs.listDir(`${pkg}/test`).filter((n) => /\.test\.(?:mjs|ts)$/.test(n)).filter((n) => {
+      const text = fs.readText(`${pkg}/test/${n}`) || "";
+      return vectors.some((v) => text.includes(v));
+    });
+    if (tests.length === 0) continue;
+    const forceCi = files.includes(`${pkg}/package.json`) || files.includes(`${pkg}/package-lock.json`);
+    const js = { cwd: pkg, pkg, forceCi, prepPkgs: [...siblingPackages(pkg, fs), pkg], keys: [`js:${pkg}`] };
+    // The TypeScript ones run as built (client/sync's, into dist/); client/app's compile what they load themselves.
+    if (tests.some((n) => n.endsWith(".ts"))) add({ name: `${pkg}: build`, cmd: "npm run build", ...js });
+    const run = tests.map((n) => (n.endsWith(".ts") ? `dist/test/${n.slice(0, -3)}.js` : `test/${n}`));
+    add({ name: `${pkg}: tests that read pill-link's vectors (${run.length})`, cmd: `node --test --test-concurrency=1 --test-timeout=180000 --test-skip-pattern=${sh(CLIENT_VECTORS.skip)} ${run.map(sh).join(" ")}`, ...js });
   }
 
   // pill/mobile: the shell's static checks (every scripts/*.test.mjs: the iOS Swift read as text, beside the installed

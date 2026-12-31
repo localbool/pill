@@ -134,6 +134,7 @@ import {
   hubCallOf,
   neverCompiledIn,
   COMPILED_IN_DIRS,
+  CLIENT_VECTORS,
   COMPILED_IN_ELSEWHERE,
   COMPILED_IN_FILES,
   COMPILED_IN_GUARD,
@@ -4967,6 +4968,62 @@ test("#74653 each pill-link vectors file on its own plans the crypto crate's cli
   for (const file of ["vectors.json", "vectors-v2.json", "vectors-v3.json"]) {
     const plan = planVerification([`pill/vendor/pill-link/web/test/${file}`], fs);
     assert.deepEqual(plan.map((s) => s.name), ["rust: clippy pill-link-crypto", "rust: tests pill-link-crypto"], file);
+  }
+});
+
+test("each pill-link vectors file plans the client tests that read it, on every lane, and no others", () => {
+  const web = "vendor/pill-link/web/test";
+  const [sync, app] = ["pill/client/sync", "pill/client/app"];
+  const fs = fakeFs({
+    [`${sync}/package.json`]: JSON.stringify({ scripts: { build: "tsc -p ." } }),
+    [`${sync}/test/v1.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors.json"))`,
+    [`${sync}/test/v2.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors-v2.json"))`,
+    [`${sync}/test/v3.test.ts`]: `readFileSync(resolve(PILL, "${web}/vectors-v3.json")); readFileSync(resolve(PILL, "${web}/vectors-v2.json"))`,
+    [`${sync}/test/none.test.ts`]: 'import "../src/feed.js";',
+    [`${sync}/test/helper.ts`]: `"${web}/vectors-v2.json"`,
+    [`${app}/package.json`]: JSON.stringify({ scripts: { build: "vite build" } }),
+    [`${app}/tsconfig.json`]: JSON.stringify({ compilerOptions: { paths: { "@pill/sync": ["../sync/src/index.ts"] } } }),
+    [`${app}/test/join.test.mjs`]: `new URL("../../../${web}/vectors.json", import.meta.url)`,
+    [`${app}/test/widget.test.mjs`]: '"../../../mobile/test-vectors/widget-vectors.json"',
+  });
+  const step = (pkg, n) => `${pkg}: tests that read pill-link's vectors (${n})`;
+  const ran = (plan, pkg) => (plan.find((s) => s.name.startsWith(`${pkg}: tests that read`))?.cmd.match(/\S+\.test\.m?js/g)) ?? [];
+  for (const [file, inSync, inApp] of [
+    ["vectors.json", ["dist/test/v1.test.js"], ["test/join.test.mjs"]],
+    ["vectors-v2.json", ["dist/test/v2.test.js", "dist/test/v3.test.js"], []],
+    ["vectors-v3.json", ["dist/test/v3.test.js"], []],
+  ]) {
+    for (const lane of ["A", "B", "C", "C-leaf"]) {
+      const plan = planVerification([`pill/${web}/${file}`], fs, { lane });
+      // Built first: the sync tests run from dist/. The app's need no build of it.
+      const want = [...(inApp.length ? [step(app, inApp.length)] : []), `${sync}: build`, step(sync, inSync.length)];
+      assert.deepEqual(plan.map((s) => s.name), want, `${file} ${lane}`);
+      assert.deepEqual(ran(plan, sync), inSync, file);
+      assert.deepEqual(ran(plan, app), inApp, file);
+      for (const s of plan) assert.deepEqual([s.cwd, s.pkg, s.keys], s.name.startsWith(app) ? [app, app, [`js:${app}`]] : [sync, sync, [`js:${sync}`]], s.name);
+      if (inApp.length) assert.deepEqual(plan[0].prepPkgs, [sync, app], "its sibling's node_modules too");
+    }
+  }
+  // Beside a change to the package itself: one build, before the tests.
+  assert.deepEqual(planVerification([`pill/${web}/vectors-v3.json`, `${sync}/src/relay.ts`], fs).map((s) => s.name), [`${sync}: build`, step(sync, 1)]);
+  assert.deepEqual(planVerification([`pill/${web}/other.json`, "pill/vendor/pill-link/docs/protocol.md"], fs), []);
+});
+
+test("the client tests that read pill-link's vectors, in this tree: each version's, with those that start a real hub left out by name", () => {
+  const fs = checkoutFs();
+  const cmds = (file) => planVerification([`pill/vendor/pill-link/web/test/${file}`], fs, { lane: "A" }).filter((s) => s.name.includes("tests that read pill-link's vectors")).map((s) => s.cmd).join("\n");
+  assert.match(cmds("vectors-v3.json"), /dist\/test\/relay-early\.test\.js/);
+  assert.match(cmds("vectors-v2.json"), /dist\/test\/pill-link-v2-vectors\.test\.js/);
+  assert.match(cmds("vectors-v2.json"), /dist\/test\/relay-early\.test\.js/, "it reads version 2's reply too");
+  const v1 = cmds("vectors.json");
+  assert.match(v1, /dist\/test\/relay\.test\.js/);
+  assert.match(v1, / test\/hub-config\.test\.mjs/);
+  // No Rust is built for them: a planned sync test that starts the real hub must say so in its name, or it fails for want of one.
+  for (const [, name] of v1.matchAll(/dist\/test\/(\S+)\.test\.js/g)) {
+    const text = fs.readText(`pill/client/sync/test/${name}.test.ts`);
+    for (const body of text.split(/^(?=test\()/m).slice(1)) {
+      if (/\bRealHub\.start\(/.test(body)) assert.ok(body.split("\n", 1)[0].includes(CLIENT_VECTORS.skip), `${name}.test.ts: ${body.split("\n", 1)[0]}`);
+    }
   }
 });
 
