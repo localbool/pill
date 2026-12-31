@@ -919,7 +919,10 @@ impl SoundBridge {
         if let Some((task, file)) = finished.filter(|(task, _)| self.owners().owns(task, thread)) {
             // As it is given, with no address or key in it.
             let said = Some(out.to_string()).filter(|said| said.len() <= SOUND_RESULT_JSON_MOST);
-            self.note(|keys| keys.sound_task_mark_kept(&task, thread, &file, said.as_deref(), now)).await;
+            // Noted as its thread's too, where that was missed before.
+            if self.note(|keys| keys.sound_task_mark_kept(&task, thread, &file, said.as_deref(), TASKS_MOST, now)).await == Some(false) {
+                self.owners().let_go(&task, thread);
+            }
         }
         result(out)
     }
@@ -1238,6 +1241,7 @@ mod tests {
     /// finished task `snd_1`, for a thread of work.
     struct OneSound {
         dir: std::path::PathBuf,
+        owner: pill_proto::MemberId,
         bridge: SoundBridge,
         stores: Stores,
         thread: ThreadId,
@@ -1247,6 +1251,11 @@ mod tests {
     }
 
     async fn one_sound(name: &str) -> OneSound {
+        one_sound_saying(name, json!({})).await
+    }
+
+    /// [`one_sound`], its every answer saying `more` too.
+    async fn one_sound_saying(name: &str, more: Value) -> OneSound {
         let wav = [b"RIFF\x24\0\0\0WAVE".as_slice(), &[0u8; 88]].concat();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
@@ -1257,7 +1266,8 @@ mod tests {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut asked = [0u8; 4096];
                 let n = stream.read(&mut asked).await.unwrap_or(0);
-                let said = json!({ "task_id": "snd_1", "status": "completed", "file": { "url": "/v1/sound/files/f1", "name": "a.wav" } });
+                let mut said = json!({ "task_id": "snd_1", "status": "completed", "file": { "url": "/v1/sound/files/f1", "name": "a.wav" } });
+                said.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
                 let body = if asked[..n].starts_with(b"GET") {
                     fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     wav.clone()
@@ -1271,7 +1281,7 @@ mod tests {
         let dir = crate::nodes::door_tests::scratch(name);
         let (record, owner, _node, _transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
         let made = pill_proto::Command::ThreadCreate(serde_json::from_value(json!({ "title": "film" })).unwrap());
-        let made = record.apply(pill_proto::Envelope::new("t-1", pill_proto::Actor::Member { member: owner }, made)).await.unwrap();
+        let made = record.apply(pill_proto::Envelope::new("t-1", pill_proto::Actor::Member { member: owner.clone() }, made)).await.unwrap();
         let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
         let thread: ThreadId = row.id.parse().unwrap();
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
@@ -1279,10 +1289,26 @@ mod tests {
         let stores = Stores::under(&dir);
         bridge.set_stores(stores.clone());
         let plan = SoundPlan { root, path: "/v1/mcp/sound".into(), has_key: false };
-        OneSound { dir, bridge, stores, thread, plan, fetched }
+        OneSound { dir, owner, bridge, stores, thread, plan, fetched }
     }
 
     impl OneSound {
+        /// Has the owner send one command: the id of the row it made, if any.
+        async fn send(&self, id: &str, name: &str, args: Value) -> Option<String> {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let sent = self.bridge.record.apply(pill_proto::Envelope::new(id, pill_proto::Actor::Member { member: self.owner.clone() }, command)).await.unwrap();
+            match sent.output {
+                pill_proto::Output::Created { row } => Some(row.id.to_string()),
+                _ => None,
+            }
+        }
+
+        /// The answer to its finished task from what was kept alone.
+        async fn recalled(&self) -> Option<Value> {
+            let upstream = self.bridge.upstream(&self.plan).await.unwrap();
+            self.bridge.recall_kept_result(&self.thread, "snd_1", &upstream).await
+        }
+
         /// The structured answer to one call of `tool`, within `budget`.
         async fn call(&self, tool: &str, budget: Duration) -> Value {
             let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": { "task_id": "snd_1" } } });
@@ -1376,7 +1402,7 @@ mod tests {
         let other = json!({ "isError": false, "structuredContent": { "file": { "attachment_id": "att_01ARZ3NDEKTSV4RRFFQ69G5F09" } } }).to_string();
         let failed = json!({ "isError": true, "structuredContent": { "file": { "attachment_id": file } } }).to_string();
         for said in [None, Some("no JSON"), Some(other.as_str()), Some(failed.as_str())] {
-            one.bridge.keys.sound_task_mark_kept("snd_1", &one.thread, &file, said, 2).unwrap();
+            one.bridge.keys.sound_task_mark_kept("snd_1", &one.thread, &file, said, 9, 2).unwrap();
             let made = recalled(&one.thread).await.unwrap_or_else(|| panic!("{said:?}"));
             let uri = format!("pill-att://{file}");
             let structured = &made["structuredContent"];
@@ -1387,6 +1413,71 @@ mod tests {
         }
         crate::attachments::forget(&one.stores.uploads, &file);
         assert_eq!(recalled(&one.thread).await, None, "its file is gone");
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// What was kept is given to a thread only while it may send the file:
+    /// not once it is moved to another project, until it is back, nor once
+    /// it is archived.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_kept_is_not_given_to_a_thread_moved_or_archived() {
+        let one = one_sound("sound-moved").await;
+        let film = one.send("p-1", "project.create", json!({ "name": "Film" })).await.unwrap();
+        let other = one.send("p-2", "project.create", json!({ "name": "Other" })).await.unwrap();
+        one.send("m-1", "thread.move", json!({ "thread": one.thread, "project": film })).await;
+        one.file("generate_audio").await;
+        let given = one.recalled().await;
+        assert!(given.is_some());
+        one.send("m-2", "thread.move", json!({ "thread": one.thread, "project": other })).await;
+        assert_eq!(one.recalled().await, None, "moved to another project");
+        one.send("m-3", "thread.move", json!({ "thread": one.thread, "project": film })).await;
+        assert_eq!(one.recalled().await, given, "back in its own");
+        one.send("a-1", "thread.archive", json!({ "thread": one.thread })).await;
+        assert_eq!(one.recalled().await, None, "archived");
+        assert!(one.bridge.keys.sound_task_kept("snd_1", &one.thread).unwrap().is_some(), "refused, not forgotten");
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// An answer too long to keep is given whole, its file alone noted: it
+    /// is made again from that once pill-router no longer has the task.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_too_long_to_keep_is_made_again_from_its_file() {
+        let notes = "x".repeat(SOUND_RESULT_JSON_MOST);
+        let one = one_sound_saying("sound-too-long", json!({ "notes": notes })).await;
+        let said = one.call("generate_audio", Duration::from_secs(30)).await;
+        assert_eq!(said["notes"].as_str().map(str::len), Some(SOUND_RESULT_JSON_MOST), "given whole");
+        let file: AttachmentId = said["file"]["attachment_id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(one.bridge.keys.sound_task_kept("snd_1", &one.thread), Ok(Some((file.clone(), None))));
+        let meta = crate::attachments::recall(&one.stores.uploads, &file).unwrap();
+        assert_eq!(one.recalled().await, Some(kept_result("snd_1", &meta)));
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// A task whose first note was missed is noted once it is asked for and
+    /// finished: its thread's, and its file, after a restart too. One that
+    /// `keys.db` has as another thread's by then stays theirs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_task_not_noted_at_first_is_noted_with_its_file() {
+        let one = one_sound("sound-noted-late").await;
+        let held = one.bridge.keys.vault_rekey.write().await;
+        let file = one.file("generate_audio").await;
+        drop(held);
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(Vec::new()), "missed");
+        assert_eq!(one.file(GET_RESULT).await, file);
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(vec![("snd_1".to_owned(), one.thread.clone(), Some(file.clone()))]));
+        let again = SoundBridge::new(one.bridge.record.clone(), one.bridge.keys.clone());
+        assert!(again.owners().owns("snd_1", &one.thread), "after a restart");
+        assert!(one.recalled().await.is_some());
+
+        let _ = std::fs::remove_dir_all(&one.dir);
+
+        let one = one_sound("sound-noted-late-taken").await;
+        let stranger: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F09".parse().unwrap();
+        one.bridge.owners().bind("snd_1", &one.thread);
+        one.bridge.keys.sound_task_bind("snd_1", &stranger, 9, 1).unwrap();
+        one.file(GET_RESULT).await;
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(vec![("snd_1".to_owned(), stranger, None)]), "taken from no one");
+        assert!(!one.bridge.owners().owns("snd_1", &one.thread));
         let _ = std::fs::remove_dir_all(&one.dir);
     }
 

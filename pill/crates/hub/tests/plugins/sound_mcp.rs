@@ -628,6 +628,54 @@ async fn a_finished_task_outlives_pill_routers_keeping_of_it() {
     w.hub.stop().await;
 }
 
+/// What `keys.db` keeps of an answer is what its thread was given: no
+/// address, key or `_meta`, whatever pill-router said. One too long is not
+/// kept at all, and is made again from its file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_is_kept_with_no_address_or_key_and_only_up_to_its_most() {
+    let mut w = world("sound-stored").await;
+    let film = w.film.clone();
+    let (maker, _) = w.thread(&film).await;
+    let host = w.router.url["http://".len()..].to_owned();
+    let stored = |w: &World, task: &str| -> (Option<String>, Option<String>) {
+        let db = rusqlite::Connection::open_with_flags(w.hub.config.data.join("keys.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.query_row("SELECT attachment_id, result_json FROM sound_task WHERE task_id = ?1", [task], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+    };
+    let saying = |w: &World, task: &str, more: Value| {
+        let mut said = finished(task, &format!("{}/v1/sound/files/f1", w.router.url));
+        said["structuredContent"].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        said["content"][0]["text"] = json!(said["structuredContent"].to_string());
+        said["content"].as_array_mut().unwrap().push(json!({ "type": "text", "text": format!("made at {} ({host}) with {KEY}", w.router.url) }));
+        said
+    };
+    let leaky = json!({ "_meta": { "token": "t" }, "seen": [{ "_meta": 1, "at": format!("{}/v1/mcp/sound", w.router.url), "host": host.clone(), "sent": format!("Bearer {KEY}") }] });
+    let answer = saying(&w, "snd_1", leaky);
+    for leak in [KEY, "_meta", "http://", &host] {
+        assert!(answer.to_string().contains(leak), "the router says {leak}");
+    }
+    w.router.says(Say::Result(answer));
+    let made = w.call(&maker, "generate_audio", json!({})).await;
+    let (file, kept) = stored(&w, "snd_1");
+    let kept = kept.expect("its answer is kept");
+    assert_eq!(file.as_deref(), made["structuredContent"]["file"]["attachment_id"].as_str());
+    assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), made);
+    for leak in [KEY, "Bearer sk-", "_meta", "http", &host] {
+        assert!(!kept.contains(leak), "{leak} is kept: {kept}");
+    }
+
+    let long = saying(&w, "snd_2", json!({ "notes": "x".repeat(64 * 1024) }));
+    w.router.says(Say::Result(long));
+    let made = w.call(&maker, "generate_audio", json!({})).await;
+    let file = &made["structuredContent"]["file"];
+    assert!(made["structuredContent"]["notes"].is_string() && file["attachment_id"].is_string(), "given whole");
+    assert_eq!(stored(&w, "snd_2"), (file["attachment_id"].as_str().map(str::to_owned), None));
+    let again = w.asks(&maker, "snd_2", expired()).await;
+    let said = &again["structuredContent"];
+    assert_eq!((again["isError"].as_bool(), said["task_id"].as_str(), said["status"].as_str()), (Some(false), Some("snd_2"), Some("completed")));
+    assert_eq!((&said["file"], said.get("notes")), (file, None));
+    w.hub.stop().await;
+}
+
 /// Step 2 P2-2: a router with no account free, or one a look failed to
 /// reach, takes nothing from a turn that has Sound: its render under way is
 /// answered and kept, and its tasks can be asked for. No new turn is given

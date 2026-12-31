@@ -1497,6 +1497,47 @@ impl Keys {
     /// thread's stays theirs, its row untouched. Ordered by a count of its
     /// own, never by the clock.
     pub(crate) fn sound_task_bind(&self, task_id: &str, thread: &ThreadId, limit: usize, now: Millis) -> Result<bool, String> {
+        self.sound_task_note(task_id, thread, limit, |tx, noted| {
+            if noted {
+                tx.execute("UPDATE sound_task SET seq = (SELECT MAX(seq) + 1 FROM sound_task), updated_at = ?1 WHERE task_id = ?2", params![now, task_id])?;
+            } else {
+                tx.execute(
+                    "INSERT INTO sound_task (task_id, thread_id, seq, updated_at) VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sound_task), ?3)",
+                    params![task_id, thread.as_str(), now],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Notes the file a Sound task of `thread`'s was kept as, and the answer
+    /// that named it (`result_json`, none where it is too long to keep).
+    /// Whether it is `thread`'s, as [`Keys::sound_task_bind`] says it: one
+    /// not noted as anyone's (that note was missed) is noted now, the
+    /// newest; one that is, keeps its place.
+    pub(crate) fn sound_task_mark_kept(&self, task_id: &str, thread: &ThreadId, attachment: &AttachmentId, result_json: Option<&str>, limit: usize, now: Millis) -> Result<bool, String> {
+        self.sound_task_note(task_id, thread, limit, |tx, noted| {
+            if noted {
+                tx.execute("UPDATE sound_task SET attachment_id = ?1, result_json = ?2, updated_at = ?3 WHERE task_id = ?4", params![attachment.as_str(), result_json, now, task_id])?;
+            } else {
+                tx.execute(
+                    "INSERT INTO sound_task (task_id, thread_id, attachment_id, result_json, seq, updated_at) VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sound_task), ?5)",
+                    params![task_id, thread.as_str(), attachment.as_str(), result_json, now],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Lets go of every Sound task past the newest `?1`. By its index, never
+    /// the whole table: no two rows have one `seq`, so all from the first
+    /// past them go, and none where there is no such row.
+    const SOUND_TASKS_PAST: &'static str = "DELETE FROM sound_task WHERE seq <= (SELECT seq FROM sound_task ORDER BY seq DESC LIMIT 1 OFFSET ?1)";
+
+    /// Has `write` change `thread`'s row of a Sound task, told whether there
+    /// is one yet, then lets go of the oldest past `limit` where it made
+    /// one. False, and nothing written, where the task is another thread's.
+    fn sound_task_note(&self, task_id: &str, thread: &ThreadId, limit: usize, write: impl FnOnce(&rusqlite::Transaction<'_>, bool) -> rusqlite::Result<()>) -> Result<bool, String> {
         let failed = |err: rusqlite::Error| format!("keys.db: {err}");
         let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(failed)?;
@@ -1504,28 +1545,12 @@ impl Keys {
         if owner.as_deref().is_some_and(|owner| owner != thread.as_str()) {
             return Ok(false);
         }
-        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM sound_task", [], |row| row.get(0)).map_err(failed)?;
-        if owner.is_some() {
-            tx.execute("UPDATE sound_task SET seq = ?1, updated_at = ?2 WHERE task_id = ?3 AND thread_id = ?4", params![seq, now, task_id, thread.as_str()]).map_err(failed)?;
-        } else {
-            tx.execute("INSERT INTO sound_task (task_id, thread_id, seq, updated_at) VALUES (?1, ?2, ?3, ?4)", params![task_id, thread.as_str(), seq, now]).map_err(failed)?;
-            tx.execute("DELETE FROM sound_task WHERE task_id NOT IN (SELECT task_id FROM sound_task ORDER BY seq DESC LIMIT ?1)", [limit as i64]).map_err(failed)?;
+        write(&tx, owner.is_some()).map_err(failed)?;
+        if owner.is_none() {
+            tx.execute(Self::SOUND_TASKS_PAST, [limit as i64]).map_err(failed)?;
         }
         tx.commit().map_err(failed)?;
         Ok(true)
-    }
-
-    /// Notes the file a Sound task of `thread`'s was kept as, and the answer
-    /// that named it (`result_json`, none where it is too long to keep).
-    /// Never makes a task, nor gives one to another thread.
-    pub(crate) fn sound_task_mark_kept(&self, task_id: &str, thread: &ThreadId, attachment: &AttachmentId, result_json: Option<&str>, now: Millis) -> Result<(), String> {
-        self.conn_to_write()?
-            .execute(
-                "UPDATE sound_task SET attachment_id = ?1, result_json = ?2, updated_at = ?3 WHERE task_id = ?4 AND thread_id = ?5",
-                params![attachment.as_str(), result_json, now, task_id, thread.as_str()],
-            )
-            .map(|_| ())
-            .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// The file a Sound task of `thread`'s was kept as, and the answer that
@@ -3035,7 +3060,7 @@ mod tests {
             ("the person key", Box::new(|| keys.person_key_secret().map(drop))),
             ("a View's sign-in", Box::new(|| keys.page_auth_put(&member, "workspace", "github", &bundle, 2).map(drop))),
             ("a sound's task", Box::new(|| keys.sound_task_bind("snd_1", &thread, 8, 2).map(drop))),
-            ("a sound's file", Box::new(|| keys.sound_task_mark_kept("snd_1", &thread, &file, None, 2))),
+            ("a sound's file", Box::new(|| keys.sound_task_mark_kept("snd_1", &thread, &file, None, 8, 2).map(drop))),
             ("a secret let go", Box::new(|| keys.drop_secret("kept").map(drop))),
         ];
         keys.closed_for_copy().await;
@@ -3972,6 +3997,23 @@ mod tests {
         // One let go is no one's: the next to name it has it.
         assert_eq!(keys.sound_task_bind("t-1", &b, 3, 9), Ok(true));
         assert_eq!(order(&keys, 9), [own("t-0", &a), own("t-3", &b), own("t-1", &b)]);
+
+        // Exactly the most stay: at it, none go; one past it, one; held to
+        // fewer, all past that.
+        for (task, most, left) in [("t-4", 4, vec!["t-0", "t-3", "t-1", "t-4"]), ("t-5", 4, vec!["t-3", "t-1", "t-4", "t-5"]), ("t-6", 2, vec!["t-5", "t-6"]), ("t-7", 1, vec!["t-7"])] {
+            assert_eq!(keys.sound_task_bind(task, &a, most, 9), Ok(true));
+            assert_eq!(order(&keys, 9).into_iter().map(|(task, _)| task).collect::<Vec<_>>(), left, "{task}, at most {most}");
+        }
+        // The oldest are found by the index, never by reading every row.
+        let plan: Vec<String> = keys
+            .file()
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", Keys::SOUND_TASKS_PAST))
+            .unwrap()
+            .query_map([4096], |row| row.get("detail"))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(plan.iter().filter(|step| step.contains("sound_task_seq")).count(), 2, "{plan:?}");
         drop(keys);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3987,12 +4029,11 @@ mod tests {
         let keys = Keys::open(&db, &local).unwrap();
         keys.sound_task_bind("t-0", &a, 9, 1).unwrap();
         assert_eq!(keys.sound_task_kept("t-0", &a), Ok(None), "not finished");
-        // Another thread's, or no task at all: nothing is noted.
+        // Another thread's: nothing is noted.
         let was = every_row(&keys);
-        keys.sound_task_mark_kept("t-0", &b, &one, Some("{}"), 2).unwrap();
-        keys.sound_task_mark_kept("t-9", &a, &one, Some("{}"), 2).unwrap();
+        assert_eq!(keys.sound_task_mark_kept("t-0", &b, &one, Some("{}"), 9, 2), Ok(false));
         assert_eq!(every_row(&keys), was);
-        keys.sound_task_mark_kept("t-0", &a, &one, Some("{\"n\":1}"), 3).unwrap();
+        assert_eq!(keys.sound_task_mark_kept("t-0", &a, &one, Some("{\"n\":1}"), 9, 3), Ok(true));
         // Named again, it still has its file.
         keys.sound_task_bind("t-0", &a, 9, 4).unwrap();
         drop(keys);
@@ -4002,13 +4043,42 @@ mod tests {
         assert_eq!(keys.sound_tasks_load(9), Ok(vec![("t-0".to_owned(), a.clone(), Some(one))]));
         // Kept anew with an answer too long to keep: the file alone, never
         // the answer that named the one before.
-        keys.sound_task_mark_kept("t-0", &a, &two, None, 5).unwrap();
+        assert_eq!(keys.sound_task_mark_kept("t-0", &a, &two, None, 9, 5), Ok(true));
         assert_eq!(keys.sound_task_kept("t-0", &a), Ok(Some((two, None))));
 
         keys.sound_task_bind("t-1", &a, 9, 6).unwrap();
         keys.file().execute_batch("UPDATE sound_task SET attachment_id = 'nonsense' WHERE task_id = 't-0'; UPDATE sound_task SET thread_id = 'nonsense' WHERE task_id = 't-1';").unwrap();
         assert_eq!(keys.sound_task_kept("t-0", &a), Ok(None));
         assert_eq!(keys.sound_tasks_load(9), Ok(vec![("t-0".to_owned(), a, None)]));
+        drop(keys);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finished Sound task whose first note was missed is noted with its
+    /// file, as its thread's and the newest, the oldest let go for it; from
+    /// then on it is no other thread's. One noted already keeps its place.
+    #[test]
+    fn a_finished_sound_task_never_noted_is_noted_with_its_file() {
+        let dir = scratch("sound-kept-unnoted");
+        let (db, local) = (dir.join("keys.db"), dir.join("local.key"));
+        let (a, b): (ThreadId, ThreadId) = (thread(0), thread(1));
+        let (one, two): (AttachmentId, AttachmentId) = (IdGen::new().id(1), IdGen::new().id(2));
+        let keys = Keys::open(&db, &local).unwrap();
+        // The first there is, too.
+        assert_eq!(keys.sound_task_mark_kept("t-0", &b, &two, None, 3, 1), Ok(true));
+        for task in ["t-1", "t-2"] {
+            assert_eq!(keys.sound_task_bind(task, &b, 3, 1), Ok(true));
+        }
+        assert_eq!(keys.sound_task_mark_kept("t-9", &a, &one, Some("{\"n\":1}"), 3, 2), Ok(true));
+        assert_eq!(keys.sound_task_kept("t-9", &a), Ok(Some((one.clone(), Some("{\"n\":1}".to_owned())))));
+        let was = every_row(&keys);
+        assert_eq!(keys.sound_task_mark_kept("t-9", &b, &two, None, 3, 3), Ok(false));
+        assert_eq!(keys.sound_task_bind("t-9", &b, 3, 3), Ok(false));
+        assert_eq!(every_row(&keys), was);
+        assert_eq!(keys.sound_task_mark_kept("t-1", &b, &two, None, 3, 4), Ok(true));
+        drop(keys);
+        let keys = Keys::open(&db, &local).unwrap();
+        assert_eq!(keys.sound_tasks_load(9), Ok(vec![("t-1".to_owned(), b.clone(), Some(two)), ("t-2".to_owned(), b, None), ("t-9".to_owned(), a, Some(one))]));
         drop(keys);
         let _ = std::fs::remove_dir_all(&dir);
     }
