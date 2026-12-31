@@ -3235,8 +3235,9 @@ impl McpHub {
                 // Waited for without holding its place among the messages
                 // being checked.
                 None => match self.list_for_call(caller, &req, host, integration, permit.take(), Some(place)).await {
-                    Ok((tools, full)) => {
-                        hydrated = Some((tools.clone(), full));
+                    Ok(list) => {
+                        let tools = list.tools.clone();
+                        hydrated = Some(list);
                         tools
                     }
                     // Its host no longer holds the session either: its caller
@@ -3371,8 +3372,8 @@ impl McpHub {
             bound.caller = caller.clone();
             bound.last = now;
             bound.touch = touch;
-            if let Some((tools, full)) = hydrated.filter(|_| bound.tools.is_none()) {
-                bound.listed().keep(ToolList { tools, full, hydrated: true });
+            if let Some(list) = hydrated.filter(|_| bound.tools.is_none()) {
+                bound.listed().keep(list);
             }
             if bound.host != *host {
                 // The server moved to another host: the old one lets go.
@@ -5353,7 +5354,9 @@ impl McpHub {
         if calls && era.stateless() && posted.as_ref().is_ok_and(|posted| posted.refused_code() == Some(crate::remote_mcp::HEADER_MISMATCH)) && Instant::now() < deadline {
             // Stopped while it is listed, it was never sent.
             if_stopped(&mut preflight, &mut outward_settle, Ended::NotSent);
-            let let_go = self.state().remote.get_mut(key).is_some_and(|bound| {
+            // Only of the opening it was sent in: one opened since under the
+            // same key may hold the very same list ([`ToolLists`]).
+            let let_go = self.state().remote_of(key, instance).is_some_and(|bound| {
                 // Unless another call has listed them since.
                 let ours = bound.tools.as_ref().zip(tools.as_ref()).is_some_and(|(held, used)| Arc::ptr_eq(held, used));
                 if ours {
@@ -5926,13 +5929,19 @@ impl McpHub {
         let token_key = crate::remote_mcp::token_key(integration, profile.map(|p| p.as_str()));
         let plan = plan.filter(|plan| plan.token_key == token_key);
         let same_headers = |bound: &RemotePlan| plan.as_ref().is_none_or(|plan| plan.headers == bound.headers);
-        // Never another call's own, which ends with that call.
+        // Never another call's own, which ends with that call. Used from now:
+        // no message of it is under way for this call, so its time alone
+        // keeps it from being the one ended to make room
+        // ([`McpHub::make_remote_room`]).
         let held = self
             .state()
             .remote
-            .iter()
+            .iter_mut()
             .find(|(key, bound)| !bound.hub_owned && key.0 == *thread && bound.plan.integration == integration && bound.plan.token_key == token_key && (any_tier || bound.plan.tier != CapabilityTier::ReadOnly) && same_headers(&bound.plan))
-            .map(|(key, bound)| (key.clone(), bound.plan.clone(), bound.caller.clone()));
+            .map(|(key, bound)| {
+                bound.last = Instant::now();
+                (key.clone(), bound.plan.clone(), bound.caller.clone())
+            });
         if let Some((key, plan, caller)) = held {
             if let Some(done) = self.hub_call_in(&key, &plan, &caller, tool, &arguments).await? {
                 return Ok(done);
@@ -6312,7 +6321,7 @@ impl McpHub {
     /// call's own budget ([`MCP_PROXY_CALL_TIMEOUT_MS`]) and ended at once by
     /// a cancel of it, a close of its session, its caller's link going or
     /// its server being taken away ([`Listed::Stopped`]: never sent).
-    async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>, place: Option<&mut HostPlace>) -> Result<(Arc<Vec<Value>>, bool), Listed> {
+    async fn list_for_call(&self, caller: &NodeId, req: &McpProxyReq, host: &NodeId, integration: Option<&str>, permit: Option<tokio::sync::OwnedSemaphorePermit>, place: Option<&mut HostPlace>) -> Result<ToolList, Listed> {
         let key: SessionKey = (req.thread.clone(), req.server.clone(), req.session_id.clone());
         self.asked_for_call(caller, req, host, (permit, place), self.hydrate_host(host, integration, &key)).await
     }
@@ -6471,11 +6480,12 @@ impl McpHub {
     /// that no longer holds the session says so ([`Hydrate::Gone`]): its
     /// caller opens it again and calls once more. With the list, whether it
     /// was cut short ([`Bound::tools_full`]), which is said in the log
-    /// ([`HubListed::cut_line`]).
-    async fn hydrate_host(&self, host: &NodeId, integration: Option<&str>, key: &SessionKey) -> Result<(Arc<Vec<Value>>, bool), Hydrate> {
+    /// ([`HubListed::cut_line`]), and whether the hub made it: one the
+    /// session holds by then is handed back as it is, its harness's own too.
+    async fn hydrate_host(&self, host: &NodeId, integration: Option<&str>, key: &SessionKey) -> Result<ToolList, Hydrate> {
         let (lock, _forget) = self.one_listing(key);
         let _one = lock.lock().await;
-        if let Some(held) = self.state().sessions.get(key).and_then(|bound| Some((bound.tools.clone()?, bound.tools_full))) {
+        if let Some(held) = self.state().sessions.get_mut(key).and_then(|bound| bound.listed().held()) {
             return Ok(held);
         }
         let mut given = HubListed::default();
@@ -6530,13 +6540,13 @@ impl McpHub {
         if let Some(line) = given.cut_line(integration, &key.1) {
             eprintln!("{line}");
         }
-        let (kept, full) = (self.shared_list(Arc::new(given.tools)), given.full);
+        let list = ToolList { tools: self.shared_list(Arc::new(given.tools)), full: given.full, hydrated: true };
         // A list its harness asked for, kept meanwhile, stands: what that
         // harness was given. The call this was listed for goes by this one.
         if let Some(bound) = self.state().sessions.get_mut(key).filter(|bound| bound.tools.is_none()) {
-            bound.listed().keep(ToolList { tools: kept.clone(), full, hydrated: true });
+            bound.listed().keep(list.clone());
         }
-        Ok((kept, full))
+        Ok(list)
     }
 
     /// A hosted server's session's tools, listed by the hub itself (as
@@ -8215,7 +8225,8 @@ struct ListKept {
     /// Whether no later page adds to them ([`Bound::tools_full`]).
     full: bool,
     /// How many of this page's tools were past the bounds, or not on the
-    /// hub's own list.
+    /// hub's own list. After that list, never one only kept from sight (by
+    /// the level, or an alias that meets another's name).
     dropped: usize,
     /// The list goes on past what is kept: tools dropped, or pages its
     /// caller is not told of.
@@ -8311,8 +8322,10 @@ fn shape_list(shape: &Shape, held: Option<&ToolList>, framing: Option<&Framing<'
             (next, full, cut) = (None, true, true);
             if let Some((at, _)) = listed.get(fits) {
                 let (at, past) = (*at, &page[*at..]);
-                dropped = if own.is_some() { page.len() - fits } else { past.len() };
-                if own.is_none() {
+                if own.is_some() {
+                    dropped += listed.len() - fits;
+                } else {
+                    dropped = past.len();
                     let mut tools = [earlier.map_or(&[][..], |(tools, _)| tools), &page[..at]].concat();
                     drop_named(&mut tools, past);
                     kept = Arc::new(tools);
@@ -11329,9 +11342,9 @@ mod tests {
             let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": tools, "nextCursor": next } });
             at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
         }
-        let (tools, full) = within("listed", listing).await.unwrap().unwrap();
+        let ToolList { tools, full, hydrated } = within("listed", listing).await.unwrap().unwrap();
         let whole = held_list(&at.hub, &key).unwrap();
-        assert!(Arc::ptr_eq(&whole.tools, &tools) && whole.hydrated && !full);
+        assert!(Arc::ptr_eq(&whole.tools, &tools) && whole.hydrated && hydrated && !full);
         assert_eq!(tools.as_slice(), own.as_slice());
 
         for (full, next) in [(false, Some("p2")), (true, None)] {
@@ -11350,6 +11363,55 @@ mod tests {
         at.hub.take_reply(&at.host, McpProxyReply { call_id: "mcp-first".into(), session_id: key.2.clone(), message: Some(answer), error: None });
         let anew = held_list(&at.hub, &key).unwrap();
         assert_eq!((anew.tools.len(), anew.full, anew.hydrated), (3, false, false));
+        let _ = std::fs::remove_dir_all(&at.dir);
+    }
+
+    /// A list the session holds by the time the hub would make its own is
+    /// handed back as it is: its harness's first page is never taken for a
+    /// list the hub made whole, though the call it is for finds the session
+    /// without one again and puts it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_harnesss_list_found_for_a_call_is_never_said_to_be_the_hubs_own() {
+        let at = AwayHost::new("harness-list-found").await;
+        let mut at_host = at.raise_host(2).await;
+        let (turn, runtime, servers) = at.run_a_turn().await;
+        at.give(at.judged(), &turn, &runtime, &servers);
+        written(&at.hub, &at.caller, &at.thread, 1, vec![turn_started()]).await;
+        let page = Arc::new(vec![serde_json::json!({ "name": "perplexity_search", "annotations": { "readOnlyHint": true } })]);
+        for (n, hydrated) in [false, true].into_iter().enumerate() {
+            let call = format!("c-{n}");
+            let key: SessionKey = (at.thread.clone(), at.server.clone(), Some(call.clone()));
+            at.hub.state().sessions.insert(key.clone(), bound(&at.caller, &at.host, Instant::now()));
+            let held = ToolList { tools: page.clone(), full: true, hydrated };
+            let is_held = |list: &ToolList| Arc::ptr_eq(&list.tools, &page) && list.full && list.hydrated == hydrated;
+
+            // The call waits for a listing under way, and its harness's page
+            // comes meanwhile.
+            let (lock, forget) = at.hub.one_listing(&key);
+            let listing = lock.lock().await;
+            let (checked, go) = at.hub.outbox.pause_at(OUTWARD_GATED);
+            at.ask_alone(&call, "tools/call");
+            within("it waits for its tools", async {
+                while at.hub.state().listing.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await;
+            at.hub.state().sessions.get_mut(&key).unwrap().listed().keep(held);
+            drop(listing);
+            within("checked", checked.notified()).await;
+            let found = at.hub.hydrate_host(&at.host, Some("perplexity"), &key).await.unwrap();
+            assert!(is_held(&found), "hydrated: {hydrated}: {found:?}");
+            // Let go of before the call is under way.
+            at.hub.state().sessions.get_mut(&key).unwrap().listed().forget();
+            go.notify_one();
+            let sent = until_asked(&mut at_host, 1).await;
+            assert!(sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(asked) if asked.message["method"] == "tools/call")), "nothing listed: {sent:?}");
+            let after = held_list(&at.hub, &key).expect("put back");
+            assert!(is_held(&after), "hydrated: {hydrated}: {after:?}");
+            drop(forget);
+            at.closes(&call);
+        }
         let _ = std::fs::remove_dir_all(&at.dir);
     }
 
@@ -11545,6 +11607,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A harness's session the hub makes a call of its own in is used from
+    /// then on: idle longest until that call, it is not the one ended to make
+    /// room while the call lists its tools or runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_the_hubs_own_call_goes_in_is_not_the_idlest() {
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-own-call-room").await;
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(60));
+        // All last used at one instant, and it the first of them opened.
+        let start = Instant::now();
+        hub.state().remote.get_mut(&key).unwrap().last = start;
+        for n in 1..REMOTE_SESSIONS_MOST {
+            let other: SessionKey = (id("thr_", (n % 90) as u8 + 1), id("mcp_", (n / 90) as u8 + 1), Some(format!("s-{n}")));
+            open_remote(&hub, &other, &node, &plan);
+            hub.state().remote.get_mut(&other).unwrap().last = start;
+        }
+        assert_eq!(hub.remote_sessions(), REMOTE_SESSIONS_MOST);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let paused = ["tools/list", "tools/call"].map(|method| (method, server.pause(method, served(method))));
+        let calling = own_call(&hub, &key, &plan);
+        for (method, (reached, go)) in &paused {
+            within(method, reached.notified()).await;
+            {
+                let mut state = hub.state();
+                assert!(state.remote_calls.is_empty(), "{method}: the premise: nothing says it is busy");
+                assert!(state.remote[&key].last > start, "{method}: used by the call");
+                assert!(McpHub::make_remote_room(&mut state).unwrap().is_some(), "{method}: one is ended");
+                assert!(state.remote.contains_key(&key), "{method}: and not the one the call is in");
+            }
+            // As many as before, for the next.
+            fresh_session(&hub, &(id("thr_", 99), id("mcp_", 99), Some((*method).to_owned())), &plan, &node);
+            go.notify_one();
+        }
+        let answer = within("answered", calling).await.unwrap();
+        assert!(said_ok(&answer), "{answer:?}");
+        assert!(server.started("initialize").is_empty(), "in the thread's own session throughout");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// R3b: a list the hub makes itself says in the log which bound cut it
     /// short, and nothing its server said; one that is whole says nothing.
     #[test]
@@ -11615,7 +11715,7 @@ mod tests {
             let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": many_tools(n, n + 1, 0), "nextCursor": format!("p{n}") } });
             at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
         }
-        let (tools, full) = within("listed", listing).await.unwrap().unwrap();
+        let ToolList { tools, full, .. } = within("listed", listing).await.unwrap().unwrap();
         assert_eq!((tools.len(), full, held_list(&at.hub, &key).unwrap().full), (HYDRATE_PAGES_MOST, true, true));
         let _ = std::fs::remove_dir_all(&at.dir);
     }
@@ -11708,6 +11808,37 @@ mod tests {
         let ShapedList::Listed(result, listed) = shape_list(&list_shape(true), Some(&own), Some(&framing), &answer) else { panic!("not listed") };
         assert_eq!(result, serde_json::json!({ "tools": page[..2] }));
         assert!(Arc::ptr_eq(&listed.tools, &own.tools) && listed.cut && listed.dropped == 1);
+    }
+
+    /// Held to the hub's own list and cut to its frame, a page counts as
+    /// dropped what is not that list's own and what did not fit: never a tool
+    /// its level hides, or one left out as its alias is another's name, which
+    /// are kept as they were, as on a page that fits.
+    #[test]
+    fn a_page_cut_to_its_frame_counts_no_hidden_tool_as_dropped() {
+        let most = tool_name_most("google-workspace_work_sheets");
+        let long = "copy_sheet_0_to_another_spreadsheet_of_mine";
+        let alias = harness_tool_name(long, most).into_owned();
+        assert!(long.len() > most && alias != long);
+        let named = |name: &str| serde_json::json!({ "name": name });
+        let may: Arc<[String]> = [alias.as_str(), long, "t0", "t1", "t2", "stray"].map(str::to_owned).into();
+        let shape = Shape { method: Shaped::List { paged: true }, policy: stdio_policy(CapabilityTier::Standard, None, Some(&may)), tool_most: most };
+        // The three fill the frame to the byte: with one more ahead of them,
+        // the last is past it.
+        let filling = tools_framed_in(&UNFRAMED, 3, MCP_PROXY_REPLY_MOST);
+        let [t0, t1, t2] = &filling[..] else { panic!("three") };
+        let page = [named(&alias), named("hidden-0"), t0.clone(), named(long), t1.clone(), named("stray"), named("hidden-1"), t2.clone()];
+        let own = ToolList { tools: Arc::new(page.iter().filter(|tool| tool["name"] != "stray").cloned().collect()), full: false, hydrated: true };
+        let answer = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "tools": page, "nextCursor": "more" } });
+        let server: McpServerId = id("mcp_", 1);
+        for (framing, given, full, dropped) in [(None, vec![alias.as_str(), "t0", "t1", "t2"], false, 1), (Some(&UNFRAMED), vec![alias.as_str(), "t0", "t1"], true, 2)] {
+            let ShapedList::Listed(result, listed) = shape_list(&shape, Some(&own), framing, &answer) else { panic!("not listed") };
+            assert_eq!(listed_names(&serde_json::json!({ "result": result })), given);
+            assert_eq!((listed.dropped, listed.full, listed.cut), (dropped, full, true), "{given:?}");
+            assert!(Arc::ptr_eq(&listed.tools, &own.tools), "unchanged");
+            let line = listed.cut_line(Some("google-workspace"), &server).expect("said");
+            assert!(line.ends_with(&format!(" kept=7 dropped={dropped}")), "{line}");
+        }
     }
 
     /// R3c, end to end: a list that fits as its server answered it, and not
@@ -18861,6 +18992,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A call refused for its headers once its session was opened again under
+    /// the same key says nothing of the new opening's tools, though its server
+    /// gave both the same and they share one list: they are kept, and the next
+    /// call goes by them.
+    #[tokio::test]
+    async fn a_call_from_before_an_opening_never_lets_go_of_the_list_shared_since() {
+        let holder: Arc<std::sync::OnceLock<(std::sync::Weak<McpHub>, SessionKey)>> = Arc::default();
+        let held = holder.clone();
+        let list = |hub: &McpHub| ToolList { tools: hub.shared_list(Arc::new(vec![reads("query")])), full: false, hydrated: true };
+        let server = Turning::new(Strict::new(vec![vec![reads("query")]], |_, _| says("ok")), move |asked, before| {
+            if (asked, before) != ("tools/call", 0) {
+                return Turn::Strict;
+            }
+            // Opened again and listed while the call is with its server.
+            let (hub, key) = held.get().unwrap();
+            let hub = hub.upgrade().unwrap();
+            let again = list(&hub);
+            let mut state = hub.state();
+            let bound = state.remote.get_mut(key).unwrap();
+            bound.instance = RemoteInstance::next();
+            bound.listed().keep(again);
+            Turn::Says(mismatched())
+        });
+        let (dir, _record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-reopened", &server, false).await;
+        assert!(holder.set((Arc::downgrade(&hub), key.clone())).is_ok());
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        let first = list(&hub);
+        hub.state().remote.get_mut(&key).unwrap().listed().keep(first.clone());
+        let opened = hub.state().remote[&key].instance;
+        let before = server.strict.methods().len();
+        let got = answered(&hub, &key, &plan, &node, call(2, "query")).await;
+        assert_eq!(got["error"]["code"], -32020, "{got}");
+        assert!(hub.state().remote[&key].instance != opened, "the premise: another opening");
+        let kept = held_list(&hub, &key).expect("the new opening's list stands");
+        assert!(Arc::ptr_eq(&kept.tools, &first.tools) && kept.hydrated, "the very list both hold");
+        let got = answered(&hub, &key, &plan, &node, call(3, "query")).await;
+        assert!(got["result"]["content"].is_array(), "{got}");
+        assert_eq!(server.strict.methods()[before..], ["tools/call", "tools/call"], "none listed again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Nor is one the harness was given while the hub listed them again: the
     /// call goes by the hub's own, and refused still, neither is kept.
     #[tokio::test]
@@ -22528,7 +22700,7 @@ mod tests {
         let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": [{ "name": "search" }] } });
         at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
         let tools = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("listed").unwrap().unwrap();
-        assert_eq!((tools.0.len(), tools.1), (1, false));
+        assert_eq!((tools.tools.len(), tools.full, tools.hydrated), (1, false, true));
         assert!(at.hub.state().internal.is_empty());
 
         // One the harness was given while the hub asks for its own stands;
@@ -22545,7 +22717,7 @@ mod tests {
         let answer = serde_json::json!({ "jsonrpc": "2.0", "id": asked.message["id"], "result": { "tools": [{ "name": "search" }] } });
         at.hub.take_reply(&at.host, McpProxyReply { call_id: asked.call_id, session_id: asked.session_id, message: Some(answer), error: None });
         let tools = tokio::time::timeout(Duration::from_secs(10), listing).await.expect("listed").unwrap().unwrap();
-        assert_eq!((tools.0[0]["name"].as_str(), tools.1), (Some("search"), false));
+        assert_eq!((tools.tools[0]["name"].as_str(), tools.full, tools.hydrated), (Some("search"), false, true));
         assert_eq!((kept_names(&at.hub, &key), kept_list(&at.hub, &key).1), (vec!["other".to_owned()], true));
         at.hub.state().sessions.remove(&key);
 
