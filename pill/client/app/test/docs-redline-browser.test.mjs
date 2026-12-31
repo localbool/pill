@@ -604,8 +604,9 @@ test("while changes are tracked, a cell that holds a symbol keeps what is typed 
     const id = w.file("Checks.docx", Buffer.from(apply_operations(plain, J([{ op: "docx_set_track_revisions", enabled: true }]))));
     await w.open(id);
     await until(`!!document.querySelector(${J(`${cell} .dlv-doc-sym`)})`);
-    for (const [first, then] of [["Maybee", "Maybe"], ["Maybe not", "Later"]]) {
-      await press(cell);
+    // Pressed the second time on the words put in: a press on those struck shows their change, and opens no box.
+    for (const [on, first, then] of [[cell, "Maybee", "Maybe"], [`${cell} .dlv-rl-ins`, "Maybe not", "Later"]]) {
+      await press(on);
       await until(`document.activeElement?.matches(${J(box)})`);
       await run(`(document.activeElement.select(), true)`);
       await type(first);
