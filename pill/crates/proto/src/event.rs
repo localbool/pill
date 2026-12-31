@@ -855,6 +855,8 @@ event_kinds! {
     /// A rollout of a release to the fleet started, paused, resumed or was
     /// called off.
     FleetSet => "workspace.fleet_set",
+    /// The hub's report moved a rollout on: `{version, state, wave}`.
+    FleetProgressed => "workspace.fleet_progressed",
     /// What the hub updates by itself, when, or whether it downloads ahead
     /// changed: `{auto_update, schedule, auto_download}`.
     AutoUpdateSet => "workspace.auto_update_set",
@@ -862,6 +864,13 @@ event_kinds! {
     /// updates_hub, updates_nodes, interrupts_threads}`; or the one it
     /// offered is offered no more: `{version, cleared: true}`.
     UpdateAvailable => "workspace.update_available",
+    /// A look for a release changed what the hub keeps of it with no release
+    /// newly offered or gone (what taking the one on offer does, or the
+    /// hub's own version): `{version, running}`, `version` null with none on
+    /// offer.
+    UpdateChecked => "workspace.update_checked",
+    /// Another release channel is followed: `{release_channel}`.
+    ReleaseChannelSet => "workspace.release_channel_set",
     /// How screens reach the hub changed, or the hub found its machine.
     ConnectionSet => "workspace.connection_set",
     /// The owner set who may use a vaulted card without asking (or let the
