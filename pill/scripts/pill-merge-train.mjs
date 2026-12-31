@@ -1447,6 +1447,10 @@ export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\
  * of such a manifest's workspace: pill/Cargo.toml's (pill-proto), but not
  * the root Cargo.toml's, whose zeron-* crates only pill-node links.
  *
+ * A crate its workspace excludes (EXCLUDED_CRATES: the vendored keepass) can't
+ * be tested there: a change to it plans the crate that builds it by path and
+ * holds our tests of it (pill-vault-sync).
+ *
  * A workspace root that is a package too (pill-node's): a change to its own
  * Cargo.toml or Cargo.lock reaches every member, but plans only that
  * package's clippy and tests, so the workspace's `cargo check` is planned
@@ -1660,11 +1664,15 @@ export function planVerification(files, fs, plan = {}) {
   const ownWorkspaceFiles = new Set();
   // crate name -> its changed files, to tell a test-target-only change (C-leaf scoping).
   const crateFiles = new Map();
-  // The crate a folder is in (crateOf, by folder): a batch's many files in one folder walk up once.
+  // The crate a folder's changes plan (crateOf, by folder; for one in EXCLUDED_CRATES, the crate that tests it): a
+  // batch's many files in one folder walk up once.
   const crateByDir = new Map();
   const crateOfCached = (file) => {
     const dir = dirname(file);
-    if (!crateByDir.has(dir)) crateByDir.set(dir, crateOf(file, fs));
+    if (!crateByDir.has(dir)) {
+      const testedBy = EXCLUDED_CRATES.find(([excluded]) => `${dir}/`.startsWith(`${excluded}/`))?.[1];
+      crateByDir.set(dir, crateOf(testedBy ? `${testedBy}/Cargo.toml` : file, fs));
+    }
     return crateByDir.get(dir);
   };
   // The crate in a folder COMPILED_IN_ELSEWHERE names, once each.
@@ -1965,6 +1973,19 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/desktop/src/oauth_capture.rs", ["pill/crates/proto"]],
   // The stack scan compiles in the crypto crate's channel (#[path]), to reach what it keeps to itself.
   ["pill/vendor/pill-link/crates/crypto/src/channel.rs", ["pill/scripts/pill-link-stack-scan"]],
+]);
+
+/**
+ * Crates their workspace leaves out (`exclude`) that are no workspace of their
+ * own: another project's, vendored, which `cargo nextest run -p` refuses there
+ * ("requires dev-dependencies and is not a member of the workspace"). A change
+ * to one plans the clippy and tests of the crate that builds it by path and
+ * holds our tests of it instead. `[crate folder, that crate's folder]`; a test
+ * holds this to the tree's `exclude`s.
+ */
+export const EXCLUDED_CRATES = Object.freeze([
+  // KeePassXC databases: keepassxc.rs's tests (history_versions_*) cover our fix to it.
+  ["pill/vendor/keepass", "pill/crates/vault-sync"],
 ]);
 
 /** The merge train's test of COMPILED_IN_ELSEWHERE against the tree, and the name pattern that runs it alone. */

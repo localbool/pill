@@ -137,6 +137,7 @@ import {
   CLIENT_VECTORS,
   COMPILED_IN_ELSEWHERE,
   COMPILED_IN_FILES,
+  EXCLUDED_CRATES,
   COMPILED_IN_GUARD,
   compiledInBy,
   FRAME_TEST,
@@ -5133,6 +5134,61 @@ test(GUARD_TITLE, () => {
   // And each reader runs where it is planned: a target its Cargo.toml has, its module declared (#33453 R1-M-b).
   const problems = [...new Set(RUNTIME_READS.flatMap(([, srcs]) => srcs))].map((src) => readerTargetProblem(src, tree)).filter(Boolean);
   assert.deepEqual(problems, [], "fix runtimeReadTarget, or the reader's entry in RUNTIME_READS");
+});
+
+test("#74862 a change to the vendored keepass, which its workspace excludes, plans pill-vault-sync's clippy and tests, not its own", () => {
+  const vaultSync = ["rust: clippy pill-vault-sync", "rust: tests pill-vault-sync"];
+  const fs = fakeFs({
+    "pill/Cargo.toml": '[workspace]\nmembers = ["crates/vault-sync"]\nexclude = ["vendor/keepass"]\n',
+    "pill/crates/vault-sync/Cargo.toml": '[package]\nname = "pill-vault-sync"\n',
+    "pill/vendor/keepass/Cargo.toml": '[package]\nname = "keepass"\n',
+    "pill/vendor/keepass-other/Cargo.toml": '[package]\nname = "keepass-other"\n',
+  });
+  const rust = (files, lane, tree = fs) => planVerification(files, tree, { lane }).filter((s) => /^rust: (clippy|tests) /.test(s.name));
+  const names = (...args) => rust(...args).map((s) => s.name);
+  for (const lane of [undefined, "A", "B", "C", "C-leaf"]) {
+    for (const file of ["src/format/xml_db/entry.rs", "src/lib.rs", "Cargo.toml", "README.md"]) {
+      const steps = rust([`pill/vendor/keepass/${file}`], lane);
+      assert.deepEqual(steps.map((s) => s.name), vaultSync, `${file}, lane ${lane}`);
+      // From pill/, where pill-vault-sync is a member, and its whole suite, lane C-leaf's too.
+      assert.match(steps[0].cmd, /^cd pill && cargo clippy --locked -p pill-vault-sync --all-targets /);
+      assert.match(steps[1].cmd, /^cd pill && .*cargo nextest run --locked -p pill-vault-sync --no-tests=pass; else cargo test --locked -p pill-vault-sync; fi$/);
+      for (const { cmd } of steps) assert.doesNotMatch(cmd, /keepass/);
+    }
+    assert.deepEqual(names(["pill/vendor/keepass/PILL.md"], lane), [], "its notes are compiled into nothing");
+    assert.deepEqual(names(["pill/vendor/keepass/src/lib.rs", "pill/crates/vault-sync/src/lib.rs"], lane), vaultSync, "both changed: once");
+    assert.deepEqual(names(["pill/vendor/keepass-other/src/lib.rs"], lane), ["rust: clippy keepass-other", "rust: tests keepass-other"], "a folder's name, whole");
+  }
+
+  // The tree's own: the same, and pill-node, which links it through pill-vault-sync, is still checked off lane A.
+  const tree = checkoutFs();
+  if (!tree.exists("pill/vendor/keepass/Cargo.toml")) return; // not run from a pill checkout, or upstream has the fix
+  for (const lane of ["A", "C"]) {
+    const plan = planVerification(["pill/vendor/keepass/src/lib.rs"], tree, { lane }).map((s) => s.name);
+    assert.deepEqual(plan.filter((n) => /^rust: (clippy|tests) /.test(n)), vaultSync, `lane ${lane}`);
+    assert.equal(plan.includes(`rust: cargo check ${NODE_WORKSPACE}`), lane !== "A", `lane ${lane}`);
+  }
+});
+
+test("#74862 drift guard: EXCLUDED_CRATES is each crate a workspace excludes that is none of its own, by the member that builds it by path", () => {
+  const fs = checkoutFs();
+  if (!fs.exists("pill/crates/hub/Cargo.toml")) return; // not run from a pill checkout
+  const excludes = (manifest) => {
+    const list = /^exclude\s*=\s*\[([^\]]*)\]/m.exec(fs.readText(manifest).replace(/#.*$/gm, ""))?.[1] || "";
+    return [...list.matchAll(/"([^"]+)"/g)].map((m) => normPath(`${dirname(manifest)}/${m[1]}`));
+  };
+  const excluded = workspacesUnder(".", fs).flatMap(excludes);
+  assert.ok(excluded.length > 0, "no workspace excludes any: is it reading the tree?");
+  const text = (dir) => fs.readText(`${dir}/Cargo.toml`) || "";
+  const bare = excluded.filter((dir) => packageName(text(dir)) && !/^\[workspace\]/m.test(text(dir)));
+  assert.deepEqual(EXCLUDED_CRATES.map(([dir]) => dir).sort(), bare.sort(), "EXCLUDED_CRATES in pill-merge-train.mjs");
+  for (const [dir, testedBy] of EXCLUDED_CRATES) {
+    const paths = [...text(testedBy).matchAll(/\bpath\s*=\s*"([^"]+)"/g)].map((m) => normPath(`${testedBy}/${m[1]}`));
+    assert.ok(paths.includes(dir), `${testedBy} builds ${dir} by path`);
+    const { workspace } = crateOf(`${testedBy}/Cargo.toml`, fs);
+    assert.ok(workspaceMembers(workspace, fs).includes(packageName(text(testedBy))), `${testedBy} is a member of ${workspace}`);
+    assert.ok(!excluded.includes(testedBy), `${testedBy} is not excluded itself`);
+  }
 });
 
 test("#33453 M1 COMPILED_IN_GUARD.pattern names exactly one test of this file, the drift guard", () => {
