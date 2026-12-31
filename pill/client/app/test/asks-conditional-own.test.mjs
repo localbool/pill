@@ -924,6 +924,99 @@ test("the other question taken out by its asker, this page not told yet: the wor
   });
 });
 
+test("the ask changed, closed or cut by its asker while a press beside typed words waits on the record: nothing typed is sent or lost unsaid", { timeout: 300_000 }, async (t) => {
+  await withApp(t, async (app, thread) => {
+    const WORDS = "Use the team's phone number";
+    const P5 = { id: "p5", kind: "text", question: "Who looks after it?" };
+    const extraField = (id) => `${part(id, "extra")}?.querySelector('textarea')`;
+    const does = (name, args) => {
+      const out = cmd(app.hub, name, args);
+      assert.ok(out.ok !== false, J(out));
+    };
+    /**
+     * Words and the secret typed on an ask whose choice is open; then, on the hub, the choice answered elsewhere and
+     * `change` made, neither of which the page hears of until `__hear()`.
+     */
+    const typedThen = async (title, more, change) => {
+      const id = raise(app.hub, thread, title, more);
+      await open(app, id, `!!${field(part(id, "p2"), "api_id")} && !!${extraField(id)}`);
+      await typeIn(app, extraField(id), WORDS);
+      await fillSecret(app, part(id, "p2"));
+      await app.run(`window.__sent = []; window.__held = __pill.the().row('ask', ${J(id)}); true`);
+      does("ask.answer", { ask: id, part: "p1", value: { kind: "chosen", options: ["app"] } });
+      change(id);
+      const before = await pageSays(app, id, extraField(id));
+      assert.deepEqual(before.copy, { ...before.copy, state: "open", answered: [] }, "the page has not heard");
+      return { id, before };
+    };
+    /** Save secret pressed, the record slow, and the news in while it waits. */
+    const heardMeanwhile = async (id) => {
+      await app.run(hang(id));
+      await press(app, save(part(id, "p2")));
+      await app.until("window.__hung", 10_000);
+      assert.deepEqual(await sentParts(app), [], "nothing goes while it waits");
+      await app.run("window.__hear()");
+    };
+    const changesShown = (id) => `!${view(id)}?.querySelector('.akv-up') && !!${view(id)}?.querySelector('details.akl-ch[open]')`;
+    /** Refused with `words`, the changes shown, all that was typed still there; pressed again, the words go, then the secret. */
+    const refusedThenTaken = async (id, name, words, before) => {
+      const p2 = part(id, "p2");
+      await app.until(`${errOf(p2)} !== ''`, 10_000);
+      assert.equal(await app.run(errOf(p2)), words);
+      await app.until(changesShown(id), 5_000);
+      await sentAre(app, id, [], before);
+      assert.equal(await app.run(`${extraField(id)}?.value`), WORDS);
+      assert.deepEqual(await values(app, p2), [API_ID, API_HASH]);
+      // The changes just shown may have moved what was under the pointer: a press counts again a moment later.
+      await sleep(700);
+      await press(app, save(p2));
+      await waitSaved(app, id, name, p2);
+      await sentAre(app, id, [["ask.answer", "extra"], ["ask.answer", "p2"]], before);
+      assert.equal(partOf(app.hub, id, "extra").answer.value.text, WORDS);
+    };
+
+    step("another question rewritten: the ask is said updated, never this part");
+    const other = await typedThen("Telegram sign-in (another rewritten)", [needed("tg-w-other"), EXTRA], (id) =>
+      does("ask.update", { ask: id, replace_parts: [{ ...EXTRA, question: "Anything the team should know?" }], reason: "Asked more plainly." }));
+    await heardMeanwhile(other.id);
+    await refusedThenTaken(other.id, "tg-w-other", "The assistant updated this ask", other.before);
+
+    step("this very part rewritten: said of it");
+    const own = await typedThen("Telegram sign-in (this one rewritten)", [needed("tg-w-own"), EXTRA], (id) =>
+      does("ask.update", { ask: id, replace_parts: [{ ...needed("tg-w-own"), what: "The ID and hash of the team's own Telegram app" }], reason: "It is the team's app." }));
+    await heardMeanwhile(own.id);
+    await refusedThenTaken(own.id, "tg-w-own", R.REWRITTEN(), own.before);
+
+    step("this part taken out, and the page told: the changes are shown, and nothing goes");
+    const cut = await typedThen("Telegram sign-in (taken out, told)", [needed("tg-w-cut"), EXTRA, P5], (id) =>
+      does("ask.update", { ask: id, remove_parts: ["p2"], reason: "No key is needed." }));
+    await heardMeanwhile(cut.id);
+    await app.until(`${changesShown(cut.id)} && !${part(cut.id, "p2")}`, 10_000);
+    await sleep(500);
+    await sentAre(app, cut.id, [], cut.before);
+    assert.equal(await app.run(`${extraField(cut.id)}?.value`), WORDS);
+
+    step("this part taken out, and only the record says so: nothing goes before it, and the hub refuses it");
+    const gone = await typedThen("Telegram sign-in (taken out, not told)", [needed("tg-w-gone"), EXTRA, P5], (id) =>
+      does("ask.update", { ask: id, remove_parts: ["p2"], reason: "No key is needed." }));
+    await press(app, save(part(gone.id, "p2")));
+    await app.until(`${errOf(part(gone.id, "p2"))} !== ''`, 20_000);
+    await sentAre(app, gone.id, [["ask.answer", "p2"]], gone.before);
+    assert.equal(partOf(app.hub, gone.id, "extra").answer ?? null, null);
+    assert.equal(await app.run(`${extraField(gone.id)}?.value`), WORDS);
+    await app.run("window.__hear()");
+
+    step("the ask closed: nothing goes before the secret, and the hub refuses it");
+    const shut = await typedThen("Telegram sign-in (closed)", [needed("tg-w-shut"), EXTRA], (id) => does("ask.withdraw", { ask: id, note: "Not needed any more." }));
+    await heardMeanwhile(shut.id);
+    await app.until(`window.__sent.some(([n]) => n.startsWith('ask.answer'))`, 10_000);
+    await sleep(500);
+    await sentAre(app, shut.id, [["ask.answer", "p2"]], shut.before);
+    const left = askRow(app.hub, shut.id);
+    assert.deepEqual([left.state, ...left.parts.filter((p) => p.answer).map((p) => p.id)], ["withdrawn", "p1"], "the hub kept neither");
+  });
+});
+
 /** Raised, its choice answered: what closes it is a part with its own controls (`p2`), asked already. */
 const choiceIn = (app, thread, title, more) => {
   const id = raise(app.hub, thread, title, more);
