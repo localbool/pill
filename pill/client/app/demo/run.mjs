@@ -703,6 +703,7 @@ const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_A
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
 const { TOUR, TOUR_HELPERS, TOUR_REVIEW, tourWork } = await import("./discussionTour.mjs");
 const { NATIVE_ACTIONS_ASK, nativeActionsWork } = await import("./nativeActions.mjs");
+const { NATIVE_INTEGRATIONS_ASK, nativeIntegrationsWork } = await import("./nativeIntegrations.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
 const richSeeded = () => !!world.rich;
 // --quiet: none, so nothing is told slowly or asked again.
@@ -821,6 +822,11 @@ async function tell(t, roles) {
     // A turn whose actions open to native drawers (native-actions shots).
     if (t.origin?.kind !== "channel" && asked.includes(NATIVE_ACTIONS_ASK)) {
       await ask("play", { thread: t.id, turn: turn.turn, steps: nativeActionsWork(turn.text, OWNER), hold_ms: 300 });
+      return;
+    }
+    // And one whose actions are flagship integrations' (native-integrations shots).
+    if (t.origin?.kind !== "channel" && asked.includes(NATIVE_INTEGRATIONS_ASK)) {
+      await ask("play", { thread: t.id, turn: turn.turn, steps: nativeIntegrationsWork(turn.text, OWNER), hold_ms: 300 });
       return;
     }
     // A turn of Code Mode scripts, and a long one held open at work (code-mode shots).

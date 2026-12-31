@@ -204,8 +204,8 @@ const PLUMBING = new Set(
   ("json jq q format output o template t query color no-color paginate no-cli-pager quiet per-page page page-size page-token max-width no-headers no-header no-pager pretty compact raw plain csv tsv " +
     "output-format jsonpath verbose debug silent header H preview hostname config no-input non-interactive no-prompt").split(" "),
 );
-/** What names a key, a token or a password: its value is never drawn as a fact, whoever wrote it there. */
-const SECRET = /(?:^|[\s_-])(?:token|secret|password|passwd|passphrase|passcode|(?:api|access|private|secret|signing)[\s_-]?key|credentials?|auth|authorization|bearer|cookie|otp)$/i;
+/** What names a key, a token or a password, on its own or under another name (`auth.password`, `db:token`): its value is never drawn as a fact, whoever wrote it there. */
+const SECRET = /(?:^|[\s_.:-])(?:token|secret|password|passwd|passphrase|passcode|(?:api|access|private|secret|signing)[\s_-]?key|credentials?|auth|authorization|bearer|cookie|otp)$/i;
 export const isSecret = (key: string): boolean => SECRET.test(key.replace(/([a-z\d])([A-Z])/g, "$1-$2"));
 
 const ACRONYMS: ReadonlySet<string> = new Set(["id", "ttl", "url", "ip", "arn", "cpu", "dns", "api", "cidr", "vpc", "sha", "os"]);
@@ -222,7 +222,8 @@ const GIVEN = /^(?:e|env|env-?vars?|set-env-vars|update-env-vars|build-arg|from-
 function valueOf(flag: string, v: string): string | null {
   const at = v.indexOf("=");
   if (at < 0) return v;
-  if (isSecret(v.slice(0, at))) return null;
+  // Several may be given in one (`--set auth.enabled=true,auth.password=…`, an address and its query): any of them is enough.
+  if (v.split(/[\s,;&?]/).some((pair) => pair.includes("=") && isSecret(pair.slice(0, pair.indexOf("="))))) return null;
   return GIVEN.test(flag) ? `${v.slice(0, at)}=\u2026` : v;
 }
 
@@ -358,8 +359,12 @@ export function jsonOf(text: string): unknown {
 
 /** The most a harness's adapter keeps of an answer (`COMMAND_OUTPUT_CAP`, `crates/proto/src/agent.rs`): its end, with no word of the rest. */
 export const TAIL_BYTES = 32 * 1024;
-/** Whether an answer stands at the size it was cut to: `short` bytes or fewer from it, where a character did not fit. */
-export const fills = (text: string, most: number, short = 3): boolean => text.length <= most && text.length * 3 >= most - short && new TextEncoder().encode(text).length >= most - short;
+/** Whether an answer stands at the size it was cut to: `short` bytes or fewer from it, where a character did not fit, and never past it, as the node reads one (`is_cut`, `row_hint.rs`). */
+export function fills(text: string, most: number, short = 3): boolean {
+  if (text.length > most || text.length * 3 < most - short) return false;
+  const n = new TextEncoder().encode(text).length;
+  return n >= most - short && n <= most;
+}
 
 /** Whether an answer was cut short, by its own word or by its size: what is left of it is read as words, and nothing of it is counted. */
 export const isCut = (text: string): boolean => /\u2026(?: \[truncated\])?\s*$|(?:characters|lines|bytes|tokens|output) (?:truncated|omitted)/i.test(text) || fills(text, TAIL_BYTES);
@@ -552,7 +557,7 @@ export function commaRows(text: string): Bag[] | null {
 }
 
 /** A record a line, each its own JSON. */
-function lineRecords(text: string): Bag[] | null {
+export function lineRecords(text: string): Bag[] | null {
   const lines = text.split("\n").filter((l) => l.trim());
   if (lines.length < 2 || !lines.every((l) => /^\s*\{.*\}\s*$/.test(l))) return null;
   const rows = lines.map((l) => bag(jsonOf(l)));
@@ -606,7 +611,7 @@ const pageOf = (r: Bag): { key: string; href: string } => {
   return { key: "", href: "" };
 };
 /** An address as it is read: its host as the page it opens has it, whatever was written, then the rest of it. */
-const readOf = (href: string): string => trimOf(href.slice("https://".length), "/");
+export const readOf = (href: string): string => trimOf(href.slice("https://".length), "/");
 
 /**
  * Records as a table a person scans: the column that names each first, then its kind, times last, six at most. An id
