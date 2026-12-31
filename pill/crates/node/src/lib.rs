@@ -143,3 +143,5 @@ pub mod watch;
 pub mod watchdog;
 #[cfg(test)]
 pub(crate) mod test_files;
+#[cfg(test)]
+pub(crate) mod test_log;
