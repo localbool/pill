@@ -435,6 +435,9 @@ function frontAt(pieces: Piece[], seq: number): number {
   return at >= 0 ? at : pieces.findIndex((p) => p.seq >= seq);
 }
 
+/** Whether a read carries what is the paired hub's alone: a View's sign-in as it is connected, with its key, tokens or cookies. */
+const givesSignIn = (f: Cmd | Get): boolean => f.t === "get" && f.what === "sidebar_page_auth" && f.action?.op === "connect";
+
 /** The most thread rows one `get` `threads` asks for whole. */
 const FILL_MOST = 200;
 
@@ -696,8 +699,8 @@ export class Engine {
   private jobsLine = false;
   /**
    * This line's welcome was read and named no other hub than the one this device is paired with (`sawHubKey`), so what
-   * is that hub's alone (the device's token, its push registration) may be said on it: false from a new line's hello
-   * until then, as `jobsLine`. `welcomed` does not do: it stays true on a line moved to without a drop.
+   * is that hub's alone (the device's token, its push registration, a View's sign-in) may be said on it: false from a
+   * new line's hello until then, as `jobsLine`. `welcomed` does not do: it stays true on a line moved to without a drop.
    */
   private hubSeen = false;
   /** Whether the line is taken as on a slow link: as measured, or as the person says. */
@@ -1847,6 +1850,13 @@ export class Engine {
     }
     for (const turn of turns) {
       const f = turn.item.frame;
+      // Never sent, and not to be before this line's welcome: refused, as one asked for now is (`ask`).
+      if (f.t === "get" && givesSignIn(f)) {
+        const page = this.requests.get(f.req);
+        this.requests.delete(f.req);
+        if (page !== undefined) this.post({ op: "reply", req: page, failed: "offline" });
+        continue;
+      }
       if (f.t === "get" && (this.requests.has(f.req) || this.filling.has(f.req))) this.greetUp(out, turn.key, f);
     }
     // One waits its turn: a read receipt after everything that went, so it goes as soon as the hub has read them.
@@ -3649,6 +3659,11 @@ export class Engine {
     const bad = badIdOf(f);
     if (bad !== null) {
       this.post({ op: "reply", req: page, failed: `${INVALID_ID}: ${bad}` });
+      return null;
+    }
+    // Only to the hub this line's welcome showed, as `device_key_add`.
+    if (!this.hubSeen && givesSignIn(f)) {
+      this.post({ op: "reply", req: page, failed: "offline" });
       return null;
     }
     this.requests.set(req, page);

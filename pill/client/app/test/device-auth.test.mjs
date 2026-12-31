@@ -543,6 +543,13 @@ test("on a line dialled again a key that is due waits for the welcome, and is no
   saw({ ...up, sync: { phase: "reconnecting" } });
   await sleep(60);
   assert.equal(t.keys.length, was, "not before the hub said which it is");
+  // Another hub answered: said with the line still open, just before it stops. Each of the two says so alone.
+  saw({ ...up, sync: { phase: "offline" } });
+  await sleep(60);
+  assert.equal(t.keys.length, was, "not as the line is about to stop");
+  saw({ ...up, hubKeyChanged: { key: "hub_key", pinned: "a", said: "b", routeId: null, primary: true } });
+  await sleep(60);
+  assert.equal(t.keys.length, was, "nor to another hub");
   saw({ ...up, sync: { phase: "core" } });
   for (let i = 0; i < 100 && t.keys.length === was; i++) await sleep(10);
   assert.equal(t.keys.length, was + 1, "at once when it has");
