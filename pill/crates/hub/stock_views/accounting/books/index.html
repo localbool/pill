@@ -134,20 +134,20 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-sign:empty { display: none; }
 .sk-m .u-sep { margin-inline-end: 3px; }
 /* Its code (or an entry's date) in the icon's place, with room for it; a bound ledger's ref is its name already. */
-.ac-books :is(.sk-cols, .sk-gh, .sk-row, .ac-line) { --_lead-w: 44px; }
-.ac-books[data-live] :is([data-tab="trial"], [data-tab="accounts"], .sk-cols:has(+ :is([data-tab="trial"], [data-tab="accounts"]))) { --_lead-w: 0px; }
+.ac-books { --ac-lead: 44px; }
+.ac-books :is(.sk-cols, .sk-gh, .sk-row, .ac-line) { grid-template-columns: var(--ac-lead) minmax(0, 1fr) var(--sk-cols); }
+.ac-books[data-live] :is([data-tab="trial"], [data-tab="accounts"], .sk-cols:has(+ :is([data-tab="trial"], [data-tab="accounts"]))) { --ac-lead: 0px; }
 .ac-code { overflow: hidden; color: var(--u-text-2); font: 500 12px/16px var(--u-mono); white-space: nowrap; }
 .ac-row { min-height: 36px; }
 html[data-pointer="coarse"] .ac-row { min-height: 44px; }
 html[data-frame="phone"] .ac-row { min-height: 60px; }
-.ac-line { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: baseline; column-gap: 10px; margin-inline: 8px; padding: 8px 12px; line-height: 20px; }
+.ac-line { display: grid; align-items: baseline; column-gap: 10px; margin-inline: 8px; padding: 8px 12px; line-height: 20px; }
 .ac-line[data-total] { margin-bottom: 12px; padding-block: 2px; font-weight: 600; }
 .ac-line[data-total] > .u-num { padding-block: 6px 4px; border-top: 1px solid var(--ac-line); }
 .ac-line[data-total="close"] > .u-num { border-bottom: 3px double var(--ac-line); }
 /* A phone's trial balance has two figures a row: the code gives way, and a long name takes a second line. */
 @container u-page (max-width: 640px) {
-  :is([data-tab="trial"], .sk-cols:has(+ [data-tab="trial"])) .ac-code { visibility: hidden; }
-  .ac-rows[data-tab="trial"] :is(.sk-row, .ac-line), .sk-cols:has(+ [data-tab="trial"]) { --_lead-w: 0px !important; }
+  [data-tab="trial"], .sk-cols:has(+ [data-tab="trial"]) { --ac-lead: 0px; }
   .ac-rows:not([data-tab="journal"]) .sk-t { white-space: normal; overflow-wrap: anywhere; }
 }
 .ac-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; margin: 0; line-height: 20px; }

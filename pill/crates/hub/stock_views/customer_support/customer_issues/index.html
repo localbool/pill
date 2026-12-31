@@ -124,20 +124,21 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
   .sk-gh, .sk-call { border: 1px solid; }
 }
 /*sheet:end*/
-/* The support Views' own, the same in all four. A row's columns stand on a desk; on a phone, or beside its detail as narrow,
-   its last one says what matters most. A word has its state's ink, and a figure none. */
+/* The support Views' own, the same in all four. A row's columns stand on a desk; narrower, one says what matters most. */
 .sk { --sk-cols: var(--cs-cols); }
-/* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's columns. */
+/* The list is measured by its own width: a landscape iPad leaves it a phone's columns. */
 .u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
 @container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row { --sk-cols: max(92px, calc(var(--u-fs) * 7)); } }
-@container u-page (max-width: 350px) { .cs-id { display: none; } }
+@container u-page (max-width: 480px) { .cs-id { display: none; } }
 .u-split[data-stack] .sk-cols { top: var(--_bar); }
 .sk-cols > :nth-child(n+3) { text-align: end; }
 .sk-sign:empty { display: none; }
 .sk-m .u-sep { margin-inline-end: 3px; }
+.sk-gh > :first-child { grid-column: 2 / -1; }
 .sk-gh .u-group-n { margin-inline-start: 8px; }
 .cs-n { max-width: 100%; overflow: hidden; line-height: 20px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .cs-n[data-tone] { color: var(--_ink); }
+html[data-frame="phone"] .cs-row { padding-block: 8px; }
 html[data-frame="phone"] .cs-row .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 /* A line of the detail: an icon, words and a state. */
 .cs-subs { list-style: none; margin: 0; padding: 0; }
@@ -147,6 +148,7 @@ html[data-frame="phone"] .cs-row .sk-t { display: -webkit-box; -webkit-box-orien
 .cs-sub small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .cs-sub-a { display: flex; align-items: center; gap: 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .cs-sub-a > .u-btn { margin-inline-end: -12px; padding-inline: 12px; }
+.cs-subs + .sk-acts { margin-top: 8px; }
 .cs-nw { white-space: nowrap; }
 </style>
 <script>
@@ -268,7 +270,8 @@ var V = {
   first: "ENG-1482", none: "No issues match", pick: "Pick an issue",
   tabs: [["all", "All"], ["open", "Open"], ["owed", "Update owed"], ["closed", "Closed"]],
   inTab: function (r, t) { return t === "all" || (t === "shipped" && r.state === "Fix shipped") || (t === "open" && r.state !== "Closed") || (t === "owed" && owed(r).length > 0) || (t === "closed" && r.state === "Closed"); },
-  kpis: [["all", "Issues"], ["open", "Open"], ["shipped", "Fix shipped", function (rows) { return rows.filter(function (r) { return r.state === "Fix shipped"; }).length; }], ["owed", "Customers owed", function (rows) { return rows.reduce(function (n, r) { return n + owed(r).length; }, 0); }]],
+  /* What the tabs do not count: each filters too, from the menu. */
+  kpis: [["shipped", "Fix shipped", function (rows) { return rows.filter(function (r) { return r.state === "Fix shipped"; }).length; }], ["owed", "Customers owed", function (rows) { return rows.reduce(function (n, r) { return n + owed(r).length; }, 0); }]],
   sorts: [
     ["priority", "Priority", function (a, b) { return (owed(b).length > 0) - (owed(a).length > 0) || STATE_ORDER[a.state] - STATE_ORDER[b.state] || (SEV[a.severity] === undefined ? 3 : SEV[a.severity]) - (SEV[b.severity] === undefined ? 3 : SEV[b.severity]) || b.customers.length - a.customers.length; }],
     ["reports", "Most reports", function (a, b) { return b.customers.length - a.customers.length; }],
@@ -488,7 +491,7 @@ var $id = function (id) { return document.getElementById(id); };
 var list = $id("cs-rows"), listEl = $id("cs-list"), none = $id("cs-none"), splitEl = $id("cs-split"), insp = $id("cs-body"), sortBtn = $id("cs-sort"), moreBtn = $id("cs-more");
 var tabsNow = function () { return V.tabs.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
 /* The figures that are no tab: each filters on top of All. */
-var EXTRA = V.kpis.filter(function (k) { return !isTab(k[0]); });
+var EXTRA = V.kpis;
 var drawBar = function () {
   var k = EXTRA.filter(function (x) { return x[0] === state.kpi; })[0];
   bar.update({ tabs: tabsNow(), active: state.tab });
@@ -496,14 +499,14 @@ var drawBar = function () {
 };
 var setTab = function (t) { if (isTab(t)) { state.tab = t; state.kpi = null; } else { state.tab = "all"; state.kpi = t; } drawBar(); drawList(); };
 var bar = pill.ui.tabs($id("cs-tabs"), { label: V.label, tabs: tabsNow(), active: state.tab, onChange: function (t) { setTab(t); } });
-// All pressed while a figure filters: the tabs hear no change, as they stand there already.
+// The tabs hear no change when All is pressed over a figure: they stand there already.
 $id("cs-tabs").addEventListener("click", function () { if (state.kpi) setTab("all"); });
 var search = skSearch({ field: $id("cs-find"), tabs: $id("cs-tabs"), input: $id("cs-q"), button: $id("cs-search"), onInput: function (q) { state.q = q; drawList(); } });
 sortBtn.addEventListener("click", function () {
-  hostMenu(EXTRA.map(function (k) { return { id: "f:" + k[0], label: k[1], hint: String(k[2](ROWS)), checked: state.kpi === k[0] }; }).concat("-", V.sorts.map(function (s) { return { id: "s:" + s[0], label: s[1], checked: state.sort === s[0] }; })), sortBtn).then(function (id) {
+  hostMenu(EXTRA.map(function (k) { return { id: "f:" + k[0], label: k[1], hint: String(k[2](ROWS)), checked: (state.kpi || state.tab) === k[0] }; }).concat("-", V.sorts.map(function (s) { return { id: "s:" + s[0], label: s[1], checked: state.sort === s[0] }; })), sortBtn).then(function (id) {
     if (!id) return;
     var what = id.slice(2);
-    if (id.charAt(0) === "f") return setTab(state.kpi === what ? "all" : what);
+    if (id.charAt(0) === "f") return setTab((state.kpi || state.tab) === what ? "all" : what);
     state.sort = what; drawList();
   });
 });
@@ -525,8 +528,8 @@ var drawAttn = function () {
 
 /* ---- the list: rows under their columns, or topics by language ---- */
 var toned = function (e, tone) { if (tone && tone !== "muted") e.setAttribute("data-tone", tone); return e; };
-var signOf = function (r, size) { var s = V.sign(r); return skIcon(s[0], s[1], s[2], size); };
-/* A fact is its words, or `{ t, few, more, id }`: `few` where the columns do not say it, `more` where there is room. */
+var signOf = function (r) { return skIcon.apply(null, V.sign(r)); };
+/* A fact: words, or `{ t, few, more, id }`: `few` where no column says it, `more` where there is room. */
 var factsLine = function (r) {
   var m = skEl("span", "sk-m");
   V.meta(r).forEach(function (f) {
@@ -536,7 +539,6 @@ var factsLine = function (r) {
   });
   return m;
 };
-/* A figure or a state over what is said of it, all of it named for a screen reader. */
 var cellEl = function (c, cls) {
   var e = skEl("span", "sk-e " + cls); if (c.label) e.setAttribute("aria-label", c.label);
   e.append(toned(skEl("span", "cs-n", c.n), c.tone)); if (c.s) e.append(toned(skEl("span", "sk-w", c.s), c.stone)); return e;
@@ -558,7 +560,6 @@ var mark = function () {
   all.forEach(function (x) { x.setAttribute("aria-selected", String(idOf(x) === state.sel)); x.tabIndex = x === stop ? 0 : -1; });
 };
 var moved = false;
-/* The list, and the detail too when a filter moved the selection off its row. */
 var drawList = function () { renderList(); if (moved) { moved = false; drawInsp(); } };
 var renderList = function () {
   var rows = shown(), heads = $id("cs-heads");
@@ -597,7 +598,7 @@ listEl.addEventListener("keydown", function (e) {
 });
 
 /* ---- the detail ---- */
-/* What can be done with the row chosen, beside Discuss: `{ label, menu, run(button) }`. A button stays while its words do. */
+/* Beside Discuss: `{ label, menu, run(button) }`. A button stays while its words do. */
 var acts = [], drawnActs = "";
 var drawActs = function (r) {
   var at = $id("cs-acts"), all = [{ label: "Discuss", icon: "message", run: function () { discuss(row(state.sel)); } }].concat(r ? V.actions(r, api) : []), as = all.map(function (a) { return a.label; }).join("|");
@@ -615,7 +616,7 @@ moreBtn.addEventListener("click", function () {
     else extra.forEach(function (x) { if (x.id === id) x.run(); });
   });
 });
-/* A quiet action on one line, `[label, run, what]`: `what` names its row to a screen reader. */
+/* `[label, run, what, icon]`: `what` names its row to a screen reader. */
 var act = function (x, kind) { var b = skButton(x[0], kind === undefined ? "quiet" : kind, x[1], { icon: x[3] }); if (x[2]) b.setAttribute("aria-label", x[0] + ": " + x[2]); return b; };
 var pairs = function (into, rows) {
   var dl = skEl("dl", "sk-dl");
@@ -634,12 +635,12 @@ var subEl = function (x) {
 var shows = function (id) { return !state.sections || state.sections.indexOf(id) >= 0; };
 var drawInsp = function () {
   var r = row(state.sel), sign = $id("cs-sign");
-  // A section the member folded stays folded as the detail is drawn again.
+  // What the member folded stays folded.
   var shut = Array.prototype.map.call(insp.querySelectorAll('.u-isec-t[aria-expanded="false"]'), function (t) { return t.textContent; });
   insp.textContent = ""; sign.textContent = ""; $id("cs-title").textContent = r ? V.title(r) : V.pick;
   moreBtn.hidden = $id("cs-foot").hidden = !r; drawActs(r);
   if (!r) {
-    // The row open on one pane is gone from its source: back to the list, the keyboard too if it was in here.
+    // Gone from its source while open on one pane: back to the list.
     if (narrow() && splitEl.getAttribute("data-show") === "detail") {
       var had = document.activeElement, first = items()[0]; split.show("list");
       if (first && had && had.closest && had.closest("#cs-insp")) first.focus();
@@ -655,7 +656,6 @@ var drawInsp = function () {
     if (c.acts && c.acts.length) { var ca = skEl("div", "sk-acts"); c.acts.forEach(function (x) { ca.append(act(x, "")); }); box.append(ca); }
   }
   (V.sections ? V.sections(r, api) : []).forEach(function (s) {
-    /* With nothing in it, a section is its heading and that word, on one line. */
     var some = s.subs.length > 0, at = skSec(insp, s.label, some ? [s.n === undefined ? "" : String(s.n), s.note].filter(Boolean).join(" \u00b7 ") : s.empty || "None"), ul = skEl("ul", "cs-subs");
     if (some) { ul.setAttribute("aria-label", s.label); s.subs.forEach(function (x) { ul.append(subEl(x)); }); at.append(ul); }
     if (s.acts && s.acts.length) { var sa = skEl("div", "sk-acts"); s.acts.forEach(function (x) { sa.append(act(x, "")); }); at.append(sa); }
@@ -682,7 +682,7 @@ var drawInsp = function () {
 
 /* ---- the frame of it all ---- */
 var split = pill.ui.splitPane(splitEl, { label: V.label, detail: innerWidth < 1200 ? 380 : 440, min: 320, max: 560, fill: true, stack: V.stack || 860, show: "list", onBack: function () {
-  // Back to the row or the cell, once the kit has looked for one.
+  // Once the kit has looked for a row.
   Promise.resolve().then(focusRow);
 } });
 var narrow = function () { return splitEl.hasAttribute("data-stack"); };
@@ -695,7 +695,7 @@ var select = function (id, openIt) {
 var redraw = function () { moved = false; if (state.sel && !row(state.sel)) state.sel = null; if (!state.sel && ROWS[0] && !narrow()) state.sel = ROWS[0].id; drawBar(); drawSrc(); drawAttn(); drawList(); moved = false; drawInsp(); split.update({}); };
 var shape = function () { return narrow() + "," + (V.shape ? V.shape() : ""); }, was = shape();
 addEventListener("resize", function () { var now = shape(); if (now !== was) { was = now; drawList(); drawInsp(); } });
-// A setting changed while it is open: that one alone, so what was filtered here since stays.
+// A setting changed while open: that one alone.
 var prefs = skPrefs.now;
 skPrefs.follow(function (p) { if (p.start !== prefs.start) { state.tab = p.start; state.kpi = null; } if (p.sort !== prefs.sort) state.sort = p.sort; state.sections = p.sections; prefs = p; redraw(); });
 document.addEventListener("keydown", function (e) {

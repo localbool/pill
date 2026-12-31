@@ -710,7 +710,7 @@ mod tests {
         assert!(STOCK_VIEWS.windows(2).all(|w| w[0].template_id < w[1].template_id), "sorted by template id");
         // The first approved niche's View: Findings, as its manifest says.
         let findings = find(STOCK_VIEWS, "cybersecurity.findings").expect("Findings ships");
-        assert_eq!((findings.template_version, findings.title, findings.icon), ("1.0.0", "Findings", "shield"));
+        assert_eq!((findings.template_version, findings.title, findings.icon), ("2.0.0", "Findings", "shield"));
         assert_eq!(findings.scope, StockViewScope::Project);
         assert_eq!(findings.layout, SidebarPageLayout::Full);
         assert_eq!(
