@@ -1320,17 +1320,29 @@ test("Bills & Invoices: a phone's control note leaves no fact cut, nor a dot wit
   await v.page.frameLocator("iframe").getByRole("tab", { name: "Bills", exact: true }).click();
   await v.page.frameLocator("iframe").locator("#ac-note .sk-m").waitFor();
   await v.run(() => document.fonts.ready.then(() => true));
-  const lines = await v.run(() => [...document.querySelectorAll("#ac-note .sk-m > span")].map((s) => [s.scrollWidth, s.clientWidth]));
-  assert.ok(lines.length === 1 && lines.every(([all, room]) => all <= room + 1), JSON.stringify(lines));
+  const { line, facts } = await v.run(() => {
+    const s = document.querySelector("#ac-note .sk-m > span"), box = s.getBoundingClientRect();
+    // Each fact on the line shown: whether it ends inside it, and whether what follows its dot is on that line too.
+    const shown = [...s.querySelectorAll(".sk-f")].filter((f) => f.getBoundingClientRect().top < box.bottom - 1);
+    return { line: [s.scrollWidth, s.clientWidth], facts: shown.map((f) => {
+      const g = document.createRange(); g.selectNodeContents(f); if (f.querySelector(".sk-dot")) g.setStartAfter(f.querySelector(".sk-dot"));
+      const r = g.getBoundingClientRect();
+      return { says: g.toString().trim(), whole: f.getBoundingClientRect().right <= box.right + 1, after: r.width > 0 && r.top < box.bottom - 1 };
+    }) };
+  });
+  assert.ok(line[0] <= line[1] + 1, JSON.stringify(line));
+  assert.ok(facts.length >= 2 && facts.every((f) => f.says && f.whole && f.after), JSON.stringify(facts));
 });
 
-/** What is wrong with the lines of facts now in sight: a first fact squeezed to nothing, a fact cut short, a line that starts with a dot. */
+/** The lines of facts now in sight, and what is wrong with them: a first fact squeezed to nothing, a fact cut short, a line that starts with a dot, a dot typed in the words (it may end a line). */
 const FACTS = () => {
   const bad = [];
+  let lines = 0;
   const seen = (e) => e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0;
   for (const line of document.querySelectorAll(".u-wrow-m, .sk-row .sk-m")) {
     if (!seen(line)) continue;
     const box = line.getBoundingClientRect();
+    lines++;
     [...line.children].filter((f) => f.textContent.trim() && getComputedStyle(f).display !== "none").forEach((f, i) => {
       const r = f.getBoundingClientRect();
       if (r.top >= box.bottom - 1) return;
@@ -1343,23 +1355,69 @@ const FACTS = () => {
     const line = f.parentElement, r = f.getBoundingClientRect(), hidden = f.closest(".sk-attn, .sk-src");
     if (!hidden && r.top > f.previousElementSibling.getBoundingClientRect().top + 8 && getComputedStyle(line).clipPath === "none") bad.push(`starts with a dot: ${f.textContent}`);
   }
-  return bad;
+  for (const says of document.querySelectorAll(".sk-row .ac-says")) if (seen(says)) lines++;
+  for (const small of document.querySelectorAll("small, .sk-dl dd")) if (seen(small)) for (const n of small.childNodes) if (n.nodeType === 3 && n.data.includes(" \u00b7 ")) bad.push(`a typed dot: ${n.data}`);
+  return { bad, lines };
 };
+/** The 12 Views that joined the pilots on kit 3, each with the tabs its lines of facts are read on (its first, unless said). */
+const JOINED = { "accounting/books": ["Balance", "Journal"], "accounting/cash_planner": ["Weeks", "Inflows"], "accounting/close_board": [], "accounting/reconcile": [], "customer_support/account_review": [], "customer_support/answer_gaps": [], "customer_support/customer_issues": [], "customer_support/escalations": [], "cybersecurity/asset_inventory": [], "cybersecurity/findings": [], "software_devops/release_readiness": [], "software_devops/service_catalog": [] };
 for (const [size, theme, width, height] of [["small phone", PHONE, 320, 480], ["phone", PHONE, 390, 740], ["landscape iPad", TABLET, 869, 780]]) {
   test(`stock Views: on a ${size} a row's facts stay whole, and no line starts with a dot`, async (t) => {
     const bad = [];
-    for (const name of ["accounting/cash_planner", "accounting/reconcile", "customer_support/account_review", "customer_support/answer_gaps", "customer_support/customer_issues", "customer_support/escalations", "cybersecurity/asset_inventory", "cybersecurity/findings", "software_devops/release_readiness", "software_devops/service_catalog"]) {
+    for (const [name, tabs] of Object.entries(JOINED)) {
+      let lines = 0;
+      // A name the View's own data gives keeps the dot it came with.
+      const named = (w) => w.startsWith("a typed dot: ") && stockViews().get(name).includes(JSON.stringify(w.slice(13)));
+      const read = async (where) => { const got = await v.run(FACTS); lines += got.lines; bad.push(...got.bad.filter((w) => !named(w)).map((w) => `${name} ${where}, ${w}`)); };
       const v = await view(t, stockViews().get(name), null, { fonts: FONTS, theme, width, height });
       await v.page.frameLocator("iframe").locator(FIRST).first().waitFor();
       await v.run(() => document.fonts.ready.then(() => true));
-      bad.push(...(await v.run(FACTS)).map((w) => `${name} list, ${w}`));
+      await read("list");
+      for (const tab of tabs) { await v.page.frameLocator("iframe").getByRole("tab", { name: new RegExp(`^${tab}\\b`) }).click(); await wait(80); await read(`list, ${tab}`); }
       await openFirst(v);
       await wait(150);
-      bad.push(...(await v.run(FACTS)).map((w) => `${name} detail, ${w}`));
+      await read("detail");
+      if (theme === PHONE) assert.ok(lines > 0, `${name}: no line of facts was read`);
     }
     assert.deepEqual(bad, []);
   });
 }
+
+test("stock Views: what needs a look is named whole over the list, on a phone and beside a landscape iPad's detail", async (t) => {
+  const cut = [];
+  let read = 0;
+  for (const [size, theme, width, height] of [["phone", PHONE, 390, 740], ["landscape iPad", TABLET, 869, 780]]) for (const name of [...Object.keys(JOINED), ...Object.values(PILOTS)]) {
+    const v = await view(t, stockViews().get(name), null, { fonts: FONTS, theme, width, height });
+    await v.page.frameLocator("iframe").locator(FIRST).first().waitFor();
+    await v.run(() => document.fonts.ready.then(() => true));
+    for (const [words, short] of await v.run(() => [...document.querySelectorAll(".sk-attn .sk-t")].filter((e) => e.getClientRects().length).map((e) => [e.textContent, e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1]))) { read++; if (short) cut.push(`${name}, ${size}: ${words}`); }
+  }
+  assert.ok(read >= 12, `${read} read`);
+  assert.deepEqual(cut, []);
+});
+
+test("stock Views: a ledger's rows are a whole number of pixels, and a quiet figure on the row chosen or in focus takes the ink that reads there", async (t) => {
+  for (const [name, tab] of [["accounting/books", "Trial"], ["accounting/cash_planner", "Weeks"], ["accounting/reconcile"], ["software_devops/service_catalog"], ["customer_support/escalations"], ["customer_support/customer_issues"], ["customer_support/account_review"], ["accounting/bills_invoices"]]) {
+    const v = await view(t, stockViews().get(name), null, { fonts: FONTS });
+    await v.page.frameLocator("iframe").locator(FIRST).first().waitFor();
+    await v.run(() => document.fonts.ready.then(() => true));
+    if (tab) { await v.page.frameLocator("iframe").getByRole("tab", { name: new RegExp(`^${tab}\\b`) }).click(); await wait(80); }
+    const got = await v.run(() => {
+      const rows = [...document.querySelectorAll(".sk-row")].filter((r) => r.getClientRects().length), dim = rows.find((r) => r.querySelector(".u-dim"));
+      const ink = (token) => { const i = document.createElement("i"); i.style.color = `var(${token})`; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
+      const out = { odd: rows.map((r) => r.getBoundingClientRect().height).filter((h) => Math.abs(h - Math.round(h)) > 0.01), n: rows.length, inks: null };
+      if (dim) {
+        const now = () => getComputedStyle([...dim.querySelectorAll(".u-dim")].find((d) => d.getClientRects().length) ?? dim.querySelector(".u-dim")).color;
+        rows.forEach((r) => r.setAttribute("aria-selected", "false")); const rest = now();
+        dim.setAttribute("aria-selected", "true"); out.inks = [rest === ink("--u-text-3"), now() === ink("--u-text-2")];
+      }
+      return out;
+    });
+    assert.ok(got.n > 2, name);
+    assert.deepEqual(got.odd, [], `${name}: heights`);
+    if (/books|cash_planner|service_catalog/.test(name)) assert.deepEqual(got.inks, [true, true], `${name}: quiet at rest, and lifted when chosen`);
+  }
+});
 
 test("Bills & Invoices: the aging figures stand three and three where the list is 640px or less, and in one row above that", async (t) => {
   const seen = new Set();

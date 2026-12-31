@@ -26,11 +26,11 @@
 </main>
 <style>
 /*sheet:begin*/
-/* What every Kit 3 stock View adds to the kit, the same in all of them. */
-/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
-/* skDots: a line breaks between facts, never at a dot. */
+/* A line breaks between facts. */
 .sk-f, .sk-dot { display: inline-block; }
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -43,7 +43,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sk-attn .sk-m > span { height: 16px; white-space: normal; }
 .sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
@@ -67,6 +67,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
@@ -98,7 +99,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
-/* One pane: nothing is beside the list, so nothing reads as chosen. */
+/* One pane: nothing reads as chosen. */
 .u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
@@ -109,13 +110,13 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
 @container u-page (max-width: 350px) {
   .sk .u-acts > :nth-child(n+3) { display: none; }
-  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
 @media (forced-colors: active) {
   :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
@@ -128,7 +129,11 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 /* Beside the detail the list is measured by its own width: a landscape iPad leaves it a phone's columns. */
 .u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
 @container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row, .ac-line { --sk-cols: var(--ac-cols-n); } }
-@container u-page (max-width: 350px) { .ac-id { display: none; } }
+@container u-page (max-width: 350px) {
+  .ac-id { display: none; }
+  .ac-row .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+  .sk-figs { align-items: end; }
+}
 /* On a phone the last facts give way whole, never the first by halves. */
 @container u-page (max-width: 480px) { .ac-row .sk-m { flex-wrap: wrap; height: 16px; } }
 .u-split[data-stack] .sk-cols { top: var(--_bar); }
@@ -146,6 +151,10 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .ac-ents > li > :first-child { line-height: 20px; overflow-wrap: anywhere; }
 .ac-ents > li > .u-btn { padding-inline: 12px; margin-inline-end: -12px; }
 .ac-ents small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.ac-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.ac-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.ac-dots > .sk-f:first-child { padding-inline-start: 14px; }
 .ac-ents + .ac-sum { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--_hair); }
 /* The statement's own sum, under its lines: the ending ruled twice. */
 .ac-end { margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); }
@@ -595,8 +604,6 @@ var rowOf = function (key, lead, title, said, cells) {
   if (m.children.length) n.append(m);
   r.append(lead, n); cells.forEach(function (c) { r.append(c); }); return r;
 };
-/* A line that opens nothing: a group's name, a total. */
-var lineOf0 = function (cls, cells) { var l = skEl("div", cls); l.setAttribute("role", "presentation"); cells.forEach(function (c) { l.append(c); }); return l; };
 /* A table in the detail, its figures on one edge; a row with a `pick` opens it. */
 var table = function (into, label, heads, rows, foot) {
   var t = skEl("table", "ac-tbl"), tr = function (cells, tag) { var x = skEl("tr"); cells.forEach(function (c, i) { var td = skEl(tag, i ? "u-num" : null); td.append(c); x.append(td); }); return x; };
@@ -613,7 +620,7 @@ var table = function (into, label, heads, rows, foot) {
   if (foot) { var tf = skEl("tfoot"); tf.append(tr(foot, "td")); t.append(tf); }
   into.append(t);
 };
-var twoLines = function (title, sub) { var s = skEl("span", null, title); s.append(skEl("small", null, sub)); return s; };
+var twoLines = function (title, sub) { var s = skEl("span", null, title); s.append(skDots(skEl("small", "ac-dots"), sub.filter(Boolean))); return s; };
 var still = function (b, off) { if (off) b.setAttribute("disabled", ""); else b.removeAttribute("disabled"); };
 var relabel = function (b, words) { b.querySelector("span").textContent = words; };
 /* The actions stay as rows are walked; each is of the row chosen. */
@@ -816,12 +823,12 @@ var inspect = function (into, id, S, sign, title) {
     if (r && !candidates(l).length) facts(skCall(into, "fault", "alert-circle", "No entry in the books"), [["Unexplained", money(r)]]);
     var s0 = skSec(into, "Allocation");
     if (al.length) entries(s0, "Allocated to " + l.id, al.map(function (m) {
-      var p = postOf(m.entry); return { title: p ? entryLabel(p) : m.entry, sub: [p && p.entry !== p.id ? p.entry : null, m.by, stampOf(m.at)].filter(Boolean).join(" \u00b7 "), figure: money(m.amount), act: "Remove", run: function () { unallocate(l, m); } };
+      var p = postOf(m.entry); return { title: p ? entryLabel(p) : m.entry, sub: [p && p.entry !== p.id ? p.entry : null, m.by, stampOf(m.at)], figure: money(m.amount), act: "Remove", run: function () { unallocate(l, m); } };
     }));
     sums(s0, "Allocation of " + l.id, [["Statement line", money(cents(l.amount))], ["Allocated", money(allocated(l))], ["Remaining", money(r), { total: true }]]);
     var cand = r ? candidates(l) : [];
     if (cand.length) entries(skSec(into, "Book entries", String(cand.length)), "Book entries for " + l.id, cand.map(function (p) {
-      var o = openOf(p); return { title: entryLabel(p), sub: [p.entry !== p.id ? p.entry : null, dateOf(p.date), o === r ? "Exact" : Math.abs(o) > Math.abs(r) ? "Part " + money(r) : null].filter(Boolean).join(" \u00b7 "), figure: money(o), act: "Allocate", run: function () { allocate(l, p); } };
+      var o = openOf(p); return { title: entryLabel(p), sub: [p.entry !== p.id ? p.entry : null, dateOf(p.date), o === r ? "Exact" : Math.abs(o) > Math.abs(r) ? "Part " + money(r) : null], figure: money(o), act: "Allocate", run: function () { allocate(l, p); } };
     }));
   }
   if (shows("evidence")) facts(skSec(into, "Evidence"), [["Statement", a.statement], ["Reference", l.ref], ["Kind", l.kind], ["Value date", l.date], ["Account", a.account + (a.name && a.name !== a.account ? " " + a.name : "")], ["Posting", "Draft only"]]);

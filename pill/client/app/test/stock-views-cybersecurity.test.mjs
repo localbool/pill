@@ -844,9 +844,10 @@ test("findings, kit 3: what waits on a decision first, what is done last; severi
   const quiet = { ready() {}, toast() {}, call: async () => null, store: { get: async () => null, set: async () => null } };
   const { ui, doc } = await runBundle(html, quiet);
   const [list] = ui.groupedLists;
-  assert.deepEqual([...list.groups.map((g) => g.label)], ["Decide", "Open", "Done"]);
+  assert.deepEqual([...list.groups.map((g) => g.label)], ["Decide", "Other open", "Done"], "the tab's Open counts the disputed one too: the group is the others");
   assert.ok(list.groups[0].rows.every((r) => /Disputed|Unknown impact/.test(r.icon.label)));
-  assert.ok(list.groups[2].rows.every((r) => /Mitigated|Refuted|Accepted/.test(r.icon.label) && r.icon.tone === "muted"));
+  assert.ok(list.groups[2].rows.every((r) => /Mitigated|Refuted|Accepted/.test(r.icon.label) && r.icon.tone === "muted" && r.icon.name !== "x"), "an x is a failed check's");
+  assert.ok(list.groups.flatMap((g) => g.rows).every((r) => !/^None /.test(r.meta[2].text ?? r.meta[2])), "no impact is `No impact`");
   for (const r of list.groups.flatMap((g) => g.rows)) assert.equal(r.meta[1].tone, r.meta[1].text === "Critical" ? "fault" : undefined);
   const views = ui.tabs.find((t) => t.el.id === "fx-dtabs");
   assert.deepEqual([...views.opts.tabs.map((t) => t.label)], ["Overview", "Receipts", "History"], "its receipts are there to compare");

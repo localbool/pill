@@ -885,6 +885,8 @@ test("Cash Planner, kit 3: Move opens under its button with this week checked, U
 test("Cash Planner, kit 3: on the scenario the weeks under the reserve say so by icon and word, and the note opens the first", async () => {
   const v = await runView("cash_planner");
   assert.equal(v.doc.getElementById("ac-note").hidden, true, "none on the baseline");
+  const week = v.$("#ac-rows .sk-row")[0];
+  assert.deepEqual([week.querySelector(".cp-no").textContent, week.querySelector(".sk-m").classList.contains("sk-slim")], ["W1", true], "a desk's week is one line, its number where a flow has its icon");
   v.ui.tabs[1].pick("scen");
   const under = signs(v, "#ac-rows .sk-row").filter(([, name]) => name === "alert-circle").map(([key]) => key);
   assert.ok(under.length > 0 && under.every((k) => /Below reserve/.test(v.$(`#ac-rows .ac-row[data-key="${k}"]`)[0].textContent)));

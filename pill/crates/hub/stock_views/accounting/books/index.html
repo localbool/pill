@@ -26,11 +26,11 @@
 </main>
 <style>
 /*sheet:begin*/
-/* What every Kit 3 stock View adds to the kit, the same in all of them. */
-/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
-/* skDots: a line breaks between facts, never at a dot. */
+/* A line breaks between facts. */
 .sk-f, .sk-dot { display: inline-block; }
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -43,7 +43,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sk-attn .sk-m > span { height: 16px; white-space: normal; }
 .sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
@@ -67,6 +67,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
@@ -98,7 +99,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
-/* One pane: nothing is beside the list, so nothing reads as chosen. */
+/* One pane: nothing reads as chosen. */
 .u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
@@ -109,13 +110,13 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
 @container u-page (max-width: 350px) {
   .sk .u-acts > :nth-child(n+3) { display: none; }
-  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
 @media (forced-colors: active) {
   :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
@@ -165,6 +166,10 @@ html[data-frame="phone"] .ac-row { min-height: 60px; }
 .ac-tbl tr > :last-child { padding-inline-end: 8px; border-radius: 0 12px 12px 0; }
 .ac-tbl tr > * + * { padding-inline-start: 12px; }
 .ac-tbl small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.ac-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.ac-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.ac-dots > .sk-f:first-child { padding-inline-start: 14px; }
 .ac-tbl tr[data-pick] { cursor: pointer; }
 .ac-tbl tr[data-pick]:hover > td { background: var(--u-panel); }
 .ac-tbl tr[data-pick]:focus-visible > td { background: var(--_lit); }
@@ -556,7 +561,7 @@ var sums = function (into, label, lines) {
 };
 var facts = function (into, pairs) {
   var dl = skEl("dl", "sk-dl");
-  pairs.forEach(function (p) { dl.append(skEl("dt", null, p[0]), skEl("dd", null, p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : p[1])); });
+  pairs.forEach(function (p) { var dd = skEl("dd"); if (Array.isArray(p[1])) dd.append(skDots(skEl("div", "ac-dots"), p[1])); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : p[1]; dl.append(skEl("dt", null, p[0]), dd); });
   into.append(dl);
 };
 var linked = function (into) {
@@ -633,7 +638,7 @@ var table = function (into, label, heads, rows, foot) {
   if (foot) { var tf = skEl("tfoot"); tf.append(tr(foot, "td")); t.append(tf); }
   into.append(t);
 };
-var twoLines = function (title, sub) { var s = skEl("span", null, title); s.append(skEl("small", null, sub)); return s; };
+var twoLines = function (title, sub) { var s = skEl("span", null, title); s.append(skDots(skEl("small", "ac-dots"), sub.filter(Boolean))); return s; };
 var relabel = function (b, words) { b.querySelector("span").textContent = words; };
 /* The actions stay as rows are walked; each is of the row chosen. */
 var withRow = function (run) { return function (button) { if (view.S.sel) run(view.S.sel, button); }; };
@@ -861,12 +866,12 @@ var inspectAccount = function (into, a, sign) {
   if (p && p.diff) { sign.append(skIcon("alert-triangle", "warn", "Second book differs")); sums(skCall(into, "warn", "alert-triangle", "Second book differs"), "Parity", ruled(t, p)); }
   var s1 = skSec(into, "Balance");
   sums(s1, "Balance", (live() ? [] : [["Opening", money(open0)]]).concat([["Movement", money(shown(a) - open0, { plus: true }), { sub: posts.length ? word(posts.length, "posting", "postings") : null }], ["Balance", money(shown(a)), { total: true }]]));
-  facts(s1, [["Normal side", debitSide(a.type) ? "Debit" : "Credit"], ["Last posted", posts.length ? posts[posts.length - 1].date : null]].concat(p && !p.diff ? [["Second book", money(t * p.theirs) + " \u00b7 agrees"]] : []));
+  facts(s1, [["Normal side", debitSide(a.type) ? "Debit" : "Credit"], ["Last posted", posts.length ? posts[posts.length - 1].date : null]].concat(p && !p.diff ? [["Second book", [money(t * p.theirs), "agrees"]]] : []));
   if (shows("postings")) {
     var s2 = skSec(into, "Postings", String(posts.length));
     if (!posts.length) s2.append(skEl("p", "u-muted", "No postings this period"));
     else table(s2, "Postings to " + a.code, ["Entry", "Amount", "Balance"], posts.slice().reverse().slice(0, 200).map(function (x) {
-      return { pick: "j:" + x.je, cells: [twoLines(x.memo || dateOf(x.date), (live() ? "" : x.je + " \u00b7 ") + dateOf(x.date)), money(t * x.signed, { plus: true }), skEl("span", "u-muted", money(t * x.run))] };
+      return { pick: "j:" + x.je, cells: [twoLines(x.memo || dateOf(x.date), [live() ? null : x.je, dateOf(x.date)]), money(t * x.signed, { plus: true }), skEl("span", "u-muted", money(t * x.run))] };
     }));
   }
   linked(into);
@@ -879,7 +884,7 @@ var inspectEntry = function (into, j, sign) {
   if (off) { sign.append(skIcon("alert-circle", "fault", "Out of balance")); facts(skCall(into, "fault", "alert-circle", "Out of balance"), [["Difference", money(d, { plus: true })]]); }
   table(skSec(into, j.posting ? "Posting" : "Lines", j.posting || off ? null : "Balanced"), "Lines of " + (j.posting ? "the posting" : j.id), ["Account", "Debit", "Credit"], j.lines.map(function (l) {
     var a = accOf(l.account, j.currency), dv = cents(l.debit, j.currency), cv = cents(l.credit, j.currency), none = function () { return skEl("span", "u-dim", "\u2014"); };
-    return { pick: "a:" + l.account + "|" + j.currency, cells: [twoLines(a ? a.name : l.account, l.account + (a ? " \u00b7 " + TYPES[a.type] : "")), dv ? money(dv) : none(), cv ? money(cv) : none()] };
+    return { pick: "a:" + l.account + "|" + j.currency, cells: [twoLines(a ? a.name : l.account, [l.account, a ? TYPES[a.type] : null]), dv ? money(dv) : none(), cv ? money(cv) : none()] };
   }), j.posting ? null : ["Totals", money(dr), money(dr - d)]);
   if (shows("source")) facts(skSec(into, "Source"), [["Source", j.source], ["Posted", j.date], ["Period", SCOPE.period], ["Basis", SCOPE.basis]]);
   linked(into);

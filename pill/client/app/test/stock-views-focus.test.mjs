@@ -78,8 +78,7 @@ test("each chosen row, cell and chip takes the focus tone, in a wide View and a 
       assert.ok(rest && focus, who);
       assert.match(focus.sel, /:focus-visible/, `${who}: the chosen tone paints the focus away (${focus.sel})`);
       assert.notEqual(focus.bg, rest.bg, who);
-      // The kit's own row, chosen, in focus and pointed at at once, is its chosen tone (kit.css `.u-wrow[aria-selected]:hover`): the kit's to mend.
-      if (!t.kit) assert.equal(painted(t, [":focus-visible", ":hover"], { narrow, light }).bg, focus.bg, `${who}: pointed at as well`);
+      assert.equal(painted(t, [":focus-visible", ":hover"], { narrow, light }).bg, focus.bg, `${who}: pointed at as well`);
       if (t.inverse) continue;
       assert.equal(focus.bg, tone, who);
       assert.equal(painted(t, [":focus-visible"], { narrow, light, chosen: false }).bg, tone, `${who}: one not chosen, the same`);
@@ -106,6 +105,22 @@ test("on kit 3 an ink in a hue is lifted on what is in focus, over what it is at
   for (const [id, rules] of VIEWS) {
     const lit = (tone) => rules.filter((r) => r.sel === `:is(.sk-row, .sk-cell):focus-visible [data-tone="${tone}"]`).map((r) => declOf(r.body, "color"));
     if (rules.some((r) => r.sel === ".sk-cell")) for (const tone of ["fault", "warn", "info"]) assert.deepEqual(lit(tone), [`var(--_${tone}-lit)`], `${id} ${tone}`);
+  }
+});
+
+test("on kit 3 a quiet figure on a ledger row chosen or in focus takes the ink that reads there", () => {
+  const SEL = '.sk-row:is([aria-selected="true"], :focus-visible) .u-dim', DIM = KIT.find((r) => r.sel === ".u-dim");
+  assert.equal(declOf(DIM.body, "color"), "var(--u-text-3)");
+  const ledgers = [...VIEWS].filter(([, rules]) => rules.some((r) => r.sel === ".sk-row"));
+  assert.ok(ledgers.length >= 15, `${ledgers.length} Views`);
+  for (const [id, rules] of ledgers) {
+    const inks = rules.filter((r) => /\.u-dim$/.test(r.sel) && declOf(r.body, "color"));
+    assert.deepEqual(inks.map((r) => [r.sel, declOf(r.body, "color")]), [[SEL, "var(--u-text-2)"]], id);
+    assert.ok(weight(SEL) > weight(DIM.sel), id);
+  }
+  for (const [mode, t] of Object.entries(TOKENS)) for (const tone of ["var(--u-step)", "var(--_lit)"]) {
+    assert.ok(contrast("var(--u-text-2)", tone, t) >= 4.5, `${mode} ${tone}: ${contrast("var(--u-text-2)", tone, t).toFixed(2)}`);
+    assert.ok(contrast("var(--u-text-3)", tone, t) < 4.5, `${mode} ${tone}: the quiet ink reads there now, so the rule may go`);
   }
 });
 

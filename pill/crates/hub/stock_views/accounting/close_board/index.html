@@ -25,11 +25,11 @@
 </main>
 <style>
 /*sheet:begin*/
-/* What every Kit 3 stock View adds to the kit, the same in all of them. */
-/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+/* What every Kit 3 stock View adds to the kit. */
+/* Icon buttons leave the tabs room; a detail's bar wraps. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
-/* skDots: a line breaks between facts, never at a dot. */
+/* A line breaks between facts. */
 .sk-f, .sk-dot { display: inline-block; }
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -42,7 +42,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; height: 16px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
 .sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sk-attn .sk-m > span { height: 16px; white-space: normal; }
 .sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
@@ -66,6 +66,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
+.sk-row:is([aria-selected="true"], :focus-visible) .u-dim { color: var(--u-text-2); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
 .sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
@@ -97,7 +98,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
-/* One pane: nothing is beside the list, so nothing reads as chosen. */
+/* One pane: nothing reads as chosen. */
 .u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
@@ -108,13 +109,13 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
 }
 @container u-page (max-width: 350px) {
   .sk .u-acts > :nth-child(n+3) { display: none; }
-  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
 }
 @media (forced-colors: active) {
   :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
@@ -130,14 +131,19 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .ac-mxw > .sk-mx { min-width: calc(200px + 88px * var(--ac-n, 3)); }
 .ac-mxw thead th { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
 .ac-mxw tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); overflow-wrap: anywhere; }
-.ac-mxw thead th:first-child { inset-inline-start: 0; z-index: 3; width: max(200px, 42%); }
+.ac-mxw thead th:first-child { inset-inline-start: 0; z-index: 3; width: 38%; }
 .ac-mxw tbody tr { cursor: pointer; }
 .sk-cell[data-fine]:not([data-tone="muted"]) b { color: var(--u-text); }
 .sk-cell[aria-disabled], .sk-cell[aria-disabled]:hover { background: none; cursor: default; }
 .sk-row { grid-template-columns: var(--_lead-w) minmax(0, 1fr); }
 .sk-row .sk-t { white-space: normal; }
-.ac-says { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.ac-says { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.ac-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.ac-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.ac-dots > .sk-f:first-child { padding-inline-start: 14px; }
 .sk-row:focus-visible [data-tone="merged"] { color: var(--_merged-lit); }
+.ac-steps > .u-insp-link { grid-template-columns: 6ch minmax(0, 1fr) auto; }
 .ac-ents { margin-bottom: 14px; }
 .ac-note { margin-top: 8px; line-height: 20px; }
 .ac-go { display: flex; align-items: center; gap: 6px; font-size: 12px; }
@@ -429,7 +435,7 @@ var pick = function (title, options) {
 /* ---- the detail's parts ---- */
 var facts = function (into, pairs) {
   var dl = skEl("dl", "sk-dl");
-  pairs.forEach(function (p) { dl.append(skEl("dt", null, p[0]), skEl("dd", null, p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : p[1])); });
+  pairs.forEach(function (p) { var dd = skEl("dd"); if (Array.isArray(p[1])) dd.append(skDots(skEl("div", "ac-dots"), p[1])); else dd.textContent = p[1] === null || p[1] === undefined || p[1] === "" ? "\u2014" : p[1]; dl.append(skEl("dt", null, p[0]), dd); });
   into.append(dl);
 };
 var linked = function (into) {
@@ -528,7 +534,7 @@ var drawList = function () {
     var r = skEl("div", "sk-row ac-row"), n = skEl("span"), states = ENTS.map(function (e) { return stateOf(cellOf(s.id, e.id)); });
     var worst = URGENT.concat("in_progress", "open", "signed", "na").filter(function (st) { return states.indexOf(st) >= 0; })[0] || "na";
     r.setAttribute("role", "option"); r.setAttribute("data-key", s.id);
-    n.append(skEl("span", "sk-t", s.title), skDots(skEl("span", "ac-says"), ENTS.map(function (e, i) { var w = skEl("span", null, e.id + " "); w.setAttribute("data-entity", e.id); w.append(stateWord(states[i])); return w; })));
+    n.append(skEl("span", "sk-t", s.title), skDots(skEl("span", "ac-says ac-dots"), ENTS.map(function (e, i) { var w = skEl("span", null, e.id + " "); w.setAttribute("data-entity", e.id); w.append(stateWord(states[i])); return w; })));
     r.append(signOf(worst), n); rowsEl.append(r);
   });
   else if (rows.length) {
@@ -538,7 +544,7 @@ var drawList = function () {
     head("Step"); ENTS.forEach(function (e) { head(e.id); }); th.append(hr);
     rows.forEach(function (s) {
       var tr = skEl("tr", "ac-row"), h = skEl("th", null, s.title); tr.setAttribute("data-key", s.id); h.scope = "row";
-      h.append(skEl("small", null, s.id + (s.depends.length ? " \u00b7 After " + s.depends.join(", ") : ""))); tr.append(h);
+      h.append(skDots(skEl("small", "ac-dots"), [s.id].concat(s.depends.length ? "After " + s.depends.join(", ") : []))); tr.append(h);
       ENTS.forEach(function (e) { var td = skEl("td"); td.append(cellNode(s, e, loud)); tr.append(td); });
       tb.append(tr);
     });
@@ -599,7 +605,7 @@ var signOff = function (c) {
   });
 };
 var linkRows = function (into, title, steps) {
-  var box = skEl("div", "u-insp-links");
+  var box = skEl("div", "u-insp-links ac-steps");
   steps.forEach(function (x) {
     var b = skEl("button", "u-insp-link"), end = skEl("span", "ac-go"); b.type = "button";
     end.append(stateWord(stateOf(cellOf(x.id, ENT))), skIcon("chevron-right", null, null, 14));
@@ -623,11 +629,11 @@ var inspect = function (into, id) {
   if (st === "review" || st === "stale") acts[1].removeAttribute("disabled"); else acts[1].setAttribute("disabled", "");
   var r = lastSign(c), before = pending(c);
   into.append(skDots(skEl("p", "sk-lead"), [id, e.name, e.currency, SCOPE.period].filter(Boolean)));
-  if (st === "stale") facts(skCall(into, "warn", "alert-triangle", "Needs fresh review"), [["Signed", "r" + r.rev + " \u00b7 " + r.by], ["Workpaper", "r" + c.rev]]);
+  if (st === "stale") facts(skCall(into, "warn", "alert-triangle", "Needs fresh review"), [["Signed", ["r" + r.rev, r.by]], ["Workpaper", "r" + c.rev]]);
   if (st === "blocked") skCall(into, "fault", "alert-circle", "Blocked").append(skEl("span", null, c.blocker || "No reason given"));
   if (before.length && (st === "review" || st === "stale")) skCall(into, "info", "clock", "Waiting on").append(skDots(skEl("span"), before.map(function (d) { return d.step + " " + WORD[stateOf(d)]; })));
   var s0 = skSec(into, "Details");
-  facts(s0, [["Workpaper", c.workpaper ? c.workpaper + "\u00a0· r" + c.rev : null], ["Preparer", c.preparer], ["Reviewer", c.reviewer], ["Updated", c.updated || null], ["Ledger lock", e.lock]].concat(c.task ? [["Task", c.task + (c.task_state ? " · " + c.task_state.replace(/_/g, " ") : "")]] : []));
+  facts(s0, [["Workpaper", c.workpaper ? [c.workpaper, "r" + c.rev] : null], ["Preparer", c.preparer], ["Reviewer", c.reviewer], ["Updated", c.updated || null], ["Ledger lock", e.lock]].concat(c.task ? [["Task", [c.task].concat(c.task_state ? c.task_state.replace(/_/g, " ") : [])]] : []));
   if (c.note) s0.append(skEl("p", "ac-note u-muted", c.note));
   var after = STEPS.filter(function (x) { return x.depends.indexOf(id) >= 0; });
   if (shows("steps") && s.depends.length) linkRows(into, "Depends on", s.depends.map(stepOf).filter(Boolean));

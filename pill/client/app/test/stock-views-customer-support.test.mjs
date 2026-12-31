@@ -147,8 +147,8 @@ test("the four Views share one runtime, word for word", () => {
     return s.slice(at);
   });
   for (const c of core.slice(1)) assert.equal(c, core[0]);
-  // Their style too, up to what a View adds of its own (its clocks, or the matrix), said last.
-  const css = Object.keys(VIEWS).map((slug) => /<style>([\s\S]*?)<\/style>/.exec(pkg(slug).html)[1].split(/\n\/\* (?:Its clocks|Answer Gaps' own)|\n$/)[0]);
+  // Their style too, up to what a View adds of its own (its clocks, the matrix, or an ink), said last.
+  const css = Object.keys(VIEWS).map((slug) => /<style>([\s\S]*?)<\/style>/.exec(pkg(slug).html)[1].split(/\n\/\* (?:Its clocks|Answer Gaps' own|Customer Issues' own)|\n$/)[0]);
   for (const c of css.slice(1)) assert.equal(c, css[0]);
 });
 
@@ -902,6 +902,8 @@ test("kit 3: a row's icon is its state; missing data is never a hue; a fix shipp
   assert.equal(accounts["ACC-104"], "alert-circle fault", "a missed milestone");
   assert.equal(accounts["ACC-117"], "alert-triangle warn", "a recorded concern");
   assert.equal(accounts["ACC-156"], "minus-circle muted", "missing data");
+  const slim = (await run(pkg("account_review").html, 390)).doc.getElementById("cs-rows").querySelectorAll(".sk-m .u-tone");
+  assert.deepEqual([...new Set(slim.map((f) => `${f.textContent.replace(/^\d+ /, "")} ${f.getAttribute("data-tone")}`))].sort(), ["Concern warn", "No data null", "missed fault"], "a phone's facts are in the same tones");
   const issues = signsOf((await run(pkg("customer_issues").html, 1440)).doc);
   assert.deepEqual([issues["ENG-1482"], issues["ENG-1475"]], ["alert-circle fault", "clock info"]);
   assert.deepEqual([...new Set(Object.values(issues))].sort(), ["alert-circle fault", "check muted", "check-circle merged", "clock info", "eye info"]);
@@ -911,6 +913,7 @@ test("kit 3: a row's icon is its state; missing data is never a hue; a fix shipp
 
 test("answer_gaps, kit 3: a press or an arrow chooses a topic's language; over a third tinted, the icon alone says it; Back is to that cell", async () => {
   const { doc } = await run(pkg("answer_gaps").html, 1440);
+  assert.equal(doc.getElementById("cs-rows").hasAttribute("role"), false, "no empty listbox beside the matrix");
   const cells = () => doc.getElementById("cs-mx").querySelectorAll(".sk-cell");
   const now = () => cells().filter((c) => c.getAttribute("aria-current") === "true").map((c) => [c.closest(".cs-row").getAttribute("data-id"), c.getAttribute("data-col")]);
   assert.deepEqual(now(), [["TOP-07", "DE"]], "its first gap");
@@ -953,6 +956,7 @@ test("kit 3: a menu opens under its button, the current choice checked; with one
   await settle();
   assert.equal(UI.get(doc).menus.at(-1).anchor, buttons[2]);
   assert.deepEqual(said.menus.at(-1).filter((i) => i.checked).map((i) => i.label), ["Fix shipped"]);
+  assert.deepEqual(UI.get(doc).menus.at(-1).items.slice(-2).map((i) => (i === "-" ? i : [i.label, !!i.danger])), ["-", ["Closed", true]], "closing stands apart, as the danger it is");
   doc.getElementById("cs-more").click();
   await settle();
   assert.ok(said.menus.at(-1).some((i) => i.label === "State"));
