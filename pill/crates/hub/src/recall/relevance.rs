@@ -99,7 +99,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use pill_proto::{
     watch_path_readings, Actor, AssistantSession, DecisionAuthor, DecisionRow, DecisionStatus, Millis, ProjectId, RecallFilter, Rule, RuleKind, SessionContext, Thread, ThreadId, ThreadOrigin, ThreadState, Tier, WikiPage,
 };
-use pill_record::{CuratedHit, CuratedReach, SqliteStore, StoreError};
+use pill_record::{curated_filled, CuratedHit, CuratedReach, SqliteStore, StoreError};
 
 use crate::runner::prompt::{age_words, clip_bytes, relevance_block, RelevanceLine};
 
@@ -114,6 +114,10 @@ const KINDS: &[&str] = &["decision", "rule", "ask", "wiki", "outcome"];
 
 /// How many candidates the search reads before they are held to the floor.
 const CANDIDATES_MOST: u32 = 16;
+/// The most documents a turn's search goes through for that many the thread
+/// sees, past those it does not ([`hold_to_sight`]): every turn with words
+/// is searched for, so far fewer than Memory's own reads go through.
+const CANDIDATES_READ_MOST: u32 = 500;
 
 /// The fewest of the turn's meaningful words a document must share, close
 /// together.
@@ -1100,12 +1104,24 @@ fn curated_relevance(store: &SqliteStore, row: &Thread, own: &pill_proto::Projec
     } else {
         None
     };
-    let mut hits = if terms.is_empty() { Vec::new() } else { store.curated_search(&reach, &terms.join(" "), KINDS, None, None, CANDIDATES_MOST)? };
-    hits.retain(|hit| hit.project.as_ref() == Some(&own));
     // Held to the thread's sight before anything is weighed: a document of
-    // a thread it does not see never ranks, never pushes another out, and
-    // never names that thread.
-    hold_to_sight(store, row, &mut hits)?;
+    // a thread it does not see never ranks, never takes the place of one it
+    // does (the search reads on past it), and never names that thread.
+    let words = terms.join(" ");
+    let hits = if terms.is_empty() {
+        Vec::new()
+    } else {
+        curated_filled(
+            CANDIDATES_MOST,
+            CANDIDATES_READ_MOST,
+            |past, most| store.curated_search_page(&reach, &words, KINDS, None, None, past, most),
+            |mut hits| {
+                hits.retain(|hit| hit.project.as_ref() == Some(&own));
+                hold_to_sight(store, row, &mut hits)?;
+                Ok::<_, StoreError>(hits)
+            },
+        )?
+    };
     if hits.is_empty() && mentioned.is_empty() {
         return Ok(Curated { repeat, ..nothing() });
     }

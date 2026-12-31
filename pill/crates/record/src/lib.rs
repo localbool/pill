@@ -53,8 +53,8 @@ pub use deliverables_touched::deliverables_touched_sql;
 pub use wiki::ContactTurnWikis;
 pub use zone::known as timezone_known;
 pub use curated::{
-    copy_database, is_doc_id as curated_is_doc_id, match_query as curated_match_query, CatalogueEntry, CircleReach, CuratedHealth, CuratedHit, CuratedReach, CuratedState, EnrichSource, Enriched, PageMeta, Superseded, BY_IDS_MOST as CURATED_BY_IDS_MOST,
-    BackfillAt as CuratedBackfillAt, CuratedKindStats, CuratedStats, ENRICH_KINDS as CURATED_ENRICH_KINDS, KINDS as CURATED_KINDS, REPLACES_MOST as CURATED_REPLACES_MOST, SUPERSEDABLE_KINDS as CURATED_SUPERSEDABLE_KINDS,
+    copy_database, is_doc_id as curated_is_doc_id, filled as curated_filled, match_query as curated_match_query, CatalogueEntry, CatalogueOf, CircleReach, CuratedHealth, CuratedHit, CuratedPage, CuratedReach, CuratedState, EnrichSource, Enriched, PageMeta, Superseded, BY_IDS_MOST as CURATED_BY_IDS_MOST,
+    BackfillAt as CuratedBackfillAt, CuratedKindStats, CuratedStats, ENRICH_KINDS as CURATED_ENRICH_KINDS, KINDS as CURATED_KINDS, READ_MOST as CURATED_READ_MOST, REPLACES_MOST as CURATED_REPLACES_MOST, SUPERSEDABLE_KINDS as CURATED_SUPERSEDABLE_KINDS,
 };
 /// Who wrote in a group, told apart the one way everywhere.
 pub use pill_proto::{resolve_group_sender, GroupSender};

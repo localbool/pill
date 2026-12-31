@@ -4070,6 +4070,19 @@ impl SqliteStore {
         self.curated_found(crate::curated::search(&self.conn, reach, &terms, kinds, after, before, limit))
     }
 
+    /// One page of [`Self::curated_search`], for a caller that leaves out
+    /// more than `reach` does and reads on for others in their places
+    /// ([`crate::curated_filled`]): at most `most`, past the best `past`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curated_search_page(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], after: Option<Millis>, before: Option<Millis>, past: u32, most: u32) -> Result<crate::curated::CuratedPage<crate::curated::CuratedHit>, StoreError> {
+        let terms = recall_terms(words);
+        let (page, damage) = self.curated(crate::curated::search_page(&self.conn, reach, &terms, kinds, after, before, past, most))?;
+        if let Some(err) = &damage {
+            crate::curated::note_damage(&self.conn, self.reader, err);
+        }
+        Ok(page)
+    }
+
     /// The documents named by `ids` (`<kind>:<row id>`, three at most) of
     /// `kinds`, said within `[after, before)`, each only where `reach` lets
     /// it in, held in SQL as [`Self::curated_search`] holds what it finds:
@@ -4086,6 +4099,16 @@ impl SqliteStore {
     pub fn curated_catalogue(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], newest: u32, matched: u32) -> Result<Vec<crate::curated::CatalogueEntry>, StoreError> {
         let terms = recall_terms(words);
         self.curated(crate::curated::catalogue(&self.conn, reach, &terms, kinds, newest, matched))
+    }
+
+    /// One page of the documents a [`Self::curated_catalogue`] is made of,
+    /// in the order `of` says: those of the `most` past the first `past`
+    /// that `reach` lets in, as [`Self::curated_search_page`] gives a
+    /// search's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn curated_catalogue_page(&self, reach: &crate::curated::CuratedReach, words: &str, kinds: &[&str], of: crate::curated::CatalogueOf, past: u32, most: u32) -> Result<crate::curated::CuratedPage<crate::curated::CatalogueEntry>, StoreError> {
+        let terms = recall_terms(words);
+        self.curated(crate::curated::catalogue_page(&self.conn, reach, &terms, kinds, of, past, most))
     }
 
     /// Every superseded document of `kinds` `reach` lets in whose newer
@@ -4116,6 +4139,10 @@ impl SqliteStore {
         // What `sees` failed with, kept whole past the walk it ends.
         let mut failed = None;
         let found = crate::curated::superseded_for(&self.conn, reach, doc_ids, pages, &mut |id| {
+            // Nothing it finds from here on is given: it is asked no more.
+            if failed.is_some() {
+                return Ok(false);
+            }
             Ok(sees(id).unwrap_or_else(|err| {
                 failed.get_or_insert(err);
                 false
@@ -4899,8 +4926,9 @@ impl SqliteStore {
     /// whole of `Viewer::sees_ask`, the rule its commands go by: for a read
     /// that weighs nothing of an ask by a sight of its own (Memory's curated
     /// tier, whose document of an ask names its project and thread alone).
-    /// A removed thread an ask names is judged by its row as it was kept, so
-    /// what an open one left is still seen.
+    /// A removed thread an ask of a project names is judged by its row as it
+    /// was kept, so what an open one left there is still seen. One an ask in
+    /// no project names fails closed: no thread sees that ask any more.
     pub fn asks_unseen_by<'a>(&self, reader: &Thread, asks: impl IntoIterator<Item = &'a Ask>) -> Result<std::collections::HashSet<AskId>, StoreError> {
         self.reading_as(&Actor::Hub, |ctx| asks_unseen(ctx, reader, asks))
     }
