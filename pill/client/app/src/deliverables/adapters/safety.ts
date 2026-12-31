@@ -120,9 +120,9 @@ const IMPORTS = /(?:^|[;}\n\r\u2028\u2029])[^\S\n\r\u2028\u2029]*(?:import\b\s*|
 const IMPORT_CALL = /(?<![.\w$])import\s*\(\s*"/;
 /**
  * What stands before a `/` that opens a regular expression; after anything else, it divides. `+` and `-` are here, `++` and
- * `--` are not (`n++ / 2`), nor is `of`: minified code has variables of that name (`of/2`).
+ * `--` are not (`n++ / 2`), nor is `of`: minified code has variables of that name (`of/2`). A `.` is not, a spread's `...` is.
  */
-const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<!\+)\+|(?<!-)-|(?<![.\w$])(?:return|default|typeof|case|in|do|else|void|delete|throw|yield|await))$/;
+const BEFORE_REGEX = /(?:^|[(,=:[!&|?{;>~^%*<]|(?<!\+)\+|(?<!-)-|\.{3}|(?<![.\w$])(?:return|default|typeof|case|in|do|else|void|delete|throw|yield|await))$/;
 /** What ends a line of a script, and so a `//` comment. */
 const LINE_END = /[\n\r\u2028\u2029]/g;
 

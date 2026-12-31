@@ -997,12 +997,14 @@ test("a module's imports are read from its code, never from its comments, string
     'const s = "a\\\r\nb"; import("x")',
     'const t = html`<p>${on ? html`<b>${{ a: 1 }.a}</b>` : ""} // `; import("x")',
     'const t = `${await import("x")}`',
-    // A regular expression after a sign or `default`, and a division after `++`, `--` or a variable named `of`.
+    // A regular expression after a sign, `default` or a spread, and a division after `++`, `--` or a variable named `of`.
     'x = a + /`/.source; import("x")',
     'x = a+/`/.source; import("x")',
     'x = a - /`/.exec(s); import("x")',
     'x = -/`/.exec(s); import("x")',
     'export default /[`"]/; import("x")',
+    'x = [.../`/.exec(s)]; import("x")',
+    'let n = 1. / 2; const s = "/"; import("x")',
     'let n = i++ / 2; const s = "/"; import("x")',
     'let n = i-- / 2; const s = "/"; import("x")',
     'let n = of/2; const s = "/"; import("x")',
