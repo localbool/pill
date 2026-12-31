@@ -473,7 +473,7 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   const xml = (bytes) => zipEntries(bytes).find((e) => e.name === "word/document.xml").data.toString("utf8");
   /** A cell as the file has it: its words, `*` for each symbol, `|` a line break, `/` between paragraphs. */
   const reads = (bytes, r, c) => {
-    const cell = xml(bytes).split("<w:tr>")[r + 1].split("<w:tc>")[c + 1];
+    const cell = xml(bytes).split("<w:tr>")[r + 1].split("<w:tc>")[c + 1].split("</w:tc>")[0];
     return cell.split("</w:p>").slice(0, -1).map((q) => [...q.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>|<w:sym |<w:br\/>/g)].map((m) => m[1] ?? (m[0] === "<w:br/>" ? "|" : "*")).join("")).join("/");
   };
   const table = await draw(file);
