@@ -1646,7 +1646,7 @@ test("names longer than their list: a task's holder who is not in it stands firs
       await app.until(`[...document.querySelectorAll('.hdp[data-open] [role=option]')].some((r) => r.textContent.includes('Release changelog writer'))`, 10_000);
       return unmoved(app, NAMES);
     };
-    const STARTS = "Workshop render machine in the back room by the north window", AWAY = "Travelling edit suite that comes along to every client visit";
+    const STARTS = "Workshop render machine in the back room by the north window, kept for the long overnight exports and nothing else", AWAY = "Travelling edit suite that comes along to every client visit";
     const studio = rows(app.hub, "node").find((n) => n.name === "Studio server").id;
     made(app, "node.rename", { node: studio, name: STARTS });
     made(app, "workspace.set_target", { target: `node:${studio}` });
@@ -1769,9 +1769,11 @@ test("a picker the composer opened, closed: the words have the focus again, but 
       await gone(`${what}, Escape`);
       await app.until(inWords, 3_000).catch(say(app, has));
     }
-    await show(HOME[1], null, gones);
+    // In a thread of its own: its lineage stays open for the visit, and on a tablet would lie over the composer.
+    const apart = thread("Home's other", null);
+    await show(apart, null, gones);
     await send("the model picker, asked for by a send");
-    await elsewhere(HOME[1], null, "asked for by a send");
+    await elsewhere(apart, null, "asked for by a send");
     assert.ok(await app.run(inWords), `asked for by a send: the words lost the focus to ${await app.run(has)}`);
 
     step("a tablet's finger: another field tapped keeps the focus");
