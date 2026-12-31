@@ -7069,6 +7069,29 @@ fn csi_ends_at(bytes: &[u8], last: usize) -> bool {
     false
 }
 
+/// Where the end of an ANSI CSI sequence that a front cut split, left at
+/// the start of `bytes`, ends, past its final letter (0: none): what may be
+/// left of its ESC (raw, nothing; JSON-escaped, any end of `u001b`, or all
+/// of it after backslashes, the cut having taken whether they were an even
+/// run) and its `[`, then at most [`CSI_BODY_MOST`] parameters and a letter
+/// (`[1;32m`, `1b[1m`, `;32m`, `m`). A word's own first letter reads as one
+/// too (`cvc`): so this only ever says where a word may begin besides the
+/// start, and which brackets and `;` are no place to cut.
+fn cut_csi_end(bytes: &[u8]) -> usize {
+    const ESC: &[u8] = b"u001b";
+    let slashes = bytes.iter().take_while(|b| **b == b'\\').count();
+    let rest = &bytes[slashes..];
+    let least = if slashes > 0 { ESC.len() } else { 0 };
+    let bracket = (least..=ESC.len()).find(|left| rest.get(*left) == Some(&b'[') && rest[..*left].eq_ignore_ascii_case(&ESC[ESC.len() - left..]));
+    let body = match bracket {
+        Some(left) => slashes + left + 1,
+        None if slashes == 0 => 0,
+        None => return 0,
+    };
+    let params = bytes[body..].iter().take(CSI_BODY_MOST).take_while(|b| (0x30..=0x3f).contains(*b)).count();
+    if bytes.get(body + params).is_some_and(u8::is_ascii_alphabetic) { body + params + 1 } else { 0 }
+}
+
 /// Whether a word runs on into the byte at `i` from before it: a word byte
 /// precedes it, and is no part of a JSON escape (`\n`, `\t`, `\r`, `\b`,
 /// `\f`, `\uXXXX`) or an ANSI CSI sequence (`\x1b[1m`, or JSON-escaped
@@ -7092,7 +7115,9 @@ fn word_before(bytes: &[u8], i: usize) -> bool {
 
 /// Where a JSON string is open, read forward through `bytes` once: the
 /// matches of one pass come in order, so each is answered from where the
-/// last left off.
+/// last left off. Read from where the text is kept: a front cut may split a
+/// string, and its lone closing `"` in the piece dropped would turn every
+/// string after it inside out.
 struct JsonStrings<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -7101,11 +7126,12 @@ struct JsonStrings<'a> {
 }
 
 impl<'a> JsonStrings<'a> {
-    fn of(bytes: &'a [u8]) -> Self {
-        JsonStrings { bytes, at: 0, inside: false, escaped: false }
+    fn from(bytes: &'a [u8], at: usize) -> Self {
+        JsonStrings { bytes, at, inside: false, escaped: false }
     }
 
-    /// Whether a `"`-quoted string is open at `to` (escapes respected).
+    /// Whether a `"`-quoted string is open at `to` (escapes respected);
+    /// never one before where it reads from, which leaves it as it was.
     fn inside_at(&mut self, to: usize) -> bool {
         while self.at < to.min(self.bytes.len()) {
             let byte = self.bytes[self.at];
@@ -7263,14 +7289,16 @@ fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: b
 
 /// `text` with the value under every one of `keys` that is `least` to
 /// `most` digits put as [`CARD_REDACTED`], the key kept, and where `kept`
-/// of it now is ([`Redacting`]).
-fn redact_keyed(text: &str, kept: Range<usize>, keys: &[&str], least: usize, most: usize, separated: bool) -> (String, Range<usize>) {
+/// of it now is ([`Redacting`]). Where `front` was cut, a key may also begin
+/// right after a colour code the cut split ([`cut_csi_end`]).
+fn redact_keyed(text: &str, kept: Range<usize>, front: bool, keys: &[&str], least: usize, most: usize, separated: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
-    let mut strings = JsonStrings::of(bytes);
+    let mut strings = JsonStrings::from(bytes, kept.start);
+    let begins = if front { cut_csi_end(bytes) } else { 0 };
     let mut out = Redacting::of(text, kept);
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i].is_ascii_alphabetic() && !word_before(bytes, i) {
+        if bytes[i].is_ascii_alphabetic() && (i == begins || !word_before(bytes, i)) {
             let key = keys.iter().find(|key| bytes.get(i..i + key.len()).is_some_and(|said| said.eq_ignore_ascii_case(key.as_bytes())));
             let after_key = key.map(|key| i + key.len()).filter(|end| !bytes.get(*end).is_some_and(|b| word_byte(*b)));
             if let Some((from, to)) = after_key.and_then(|end| keyed_digits(bytes, end, least, most, separated)) {
@@ -7312,15 +7340,16 @@ fn card_number(bytes: &[u8], from: usize, to: usize) -> bool {
 /// single spaces or `-`) that passes Luhn, and is no part of a word, put as
 /// [`CARD_REDACTED`]: every such window of a run, wherever it starts, and
 /// where windows overlap, all they cover together. And where `kept` of it
-/// now is ([`Redacting`]).
-fn redact_luhn(text: &str, kept: Range<usize>) -> (String, Range<usize>) {
+/// now is ([`Redacting`]). `front` as for [`redact_keyed`].
+fn redact_luhn(text: &str, kept: Range<usize>, front: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut strings = JsonStrings::of(bytes);
+    let mut strings = JsonStrings::from(bytes, kept.start);
+    let begins = if front { cut_csi_end(bytes) } else { 0 };
     let mut out = Redacting::of(text, kept);
     let mut i = 0;
     while i < len {
-        if !(bytes[i].is_ascii_digit() && !word_before(bytes, i)) {
+        if !(bytes[i].is_ascii_digit() && (i == begins || !word_before(bytes, i))) {
             i += 1;
             continue;
         }
@@ -7373,34 +7402,43 @@ fn redact_luhn(text: &str, kept: Range<usize>) -> (String, Range<usize>) {
 /// `text` with every payment card's number and security code put as
 /// [`CARD_REDACTED`] (`runtime.output_redaction` `payment_card`):
 ///
-/// 1. a 3 or 4 digit value under a security code's key (`cvc`, `cvv`,
-///    `cvv2`, `cid`, `security_code`, `card_code`, any ASCII case, camel
-///    case too), the key kept;
-/// 2. a 12 to 19 digit value (single spaces or `-` between digits) under a
-///    card number's key (`number`, `card_number`, `cardNumber`, `pan`),
-///    Luhn or not;
-/// 3. anywhere, 13 to 19 digits, alone or in groups split by single spaces
+/// 1. a 12 to 19 digit value (single spaces or `-` between digits) under a
+///    card number's key (`number`, `card_number`, `cardNumber`, `pan`, any
+///    ASCII case), Luhn or not, the key kept;
+/// 2. anywhere, 13 to 19 digits, alone or in groups split by single spaces
 ///    or `-`, that pass Luhn and are no part of a word (never 13 starting
-///    with `1`: a time in milliseconds).
+///    with `1`: a time in milliseconds);
+/// 3. a 3 or 4 digit value under a security code's key (`cvc`, `cvv`,
+///    `cvv2`, `cid`, `security_code`, `card_code`, any ASCII case, camel
+///    case too), the key kept.
+///
+/// In that order: a code's key may stand right before a number (`CVC` last
+/// in a table's head, `4242 4242 4242 4242` first in its row), whose first
+/// four digits taken for the code would leave twelve that no longer read as
+/// a card's.
 ///
 /// Never touched: `last4`, an expiry, an amount, a Stripe id
 /// (`lsrq_...`), a time in milliseconds, a hex digest. A value that stood
 /// bare as a JSON value goes as the string `"[redacted]"`.
 pub fn redact_payment_cards(text: &str) -> String {
-    redact_cards_keeping(text, 0..text.len()).0
+    redact_cards_keeping(text, 0..text.len(), false).0
 }
 
-/// [`redact_payment_cards`], and where `kept` of `text` now is.
-fn redact_cards_keeping(text: &str, kept: Range<usize>) -> (String, Range<usize>) {
-    let (coded, kept) = redact_keyed(text, kept, CARD_CODE_KEYS, 3, 4, false);
-    let (numbered, kept) = redact_keyed(&coded, kept, CARD_NUMBER_KEYS, 12, 19, true);
-    redact_luhn(&numbered, kept)
+/// [`redact_payment_cards`], and where `kept` of `text`, cut at its `front`
+/// or not, now is.
+fn redact_cards_keeping(text: &str, kept: Range<usize>, front: bool) -> (String, Range<usize>) {
+    let (numbered, kept) = redact_keyed(text, kept, front, CARD_NUMBER_KEYS, 12, 19, true);
+    let (checked, kept) = redact_luhn(&numbered, kept, front);
+    redact_keyed(&checked, kept, front, CARD_CODE_KEYS, 3, 4, false)
 }
 
 /// `text`, cut out of something longer at its `front` or `back`, with the
 /// piece at a cut edge dropped: back to the last line, `,`, `;` or bracket
 /// within [`REDACTION_EDGE`] bytes of it (else that many bytes), so a card
-/// number or code the cut split (`"cvc": "1`) never comes back in part.
+/// number or code the cut split (`"cvc": "1`) never comes back in part. At
+/// the front, a `[` or `;` of an ANSI CSI sequence (`\x1b[1;32m`, whole, or
+/// split by the cut) is no such place: `32m4242...` left after it would read
+/// as a word.
 pub fn trim_cut_edges(text: &str, front: bool, back: bool) -> &str {
     &text[within_cut_edges(text, front, back)]
 }
@@ -7423,10 +7461,20 @@ fn within_cut_edges(text: &str, front: bool, back: bool) -> Range<usize> {
     let mut start = 0;
     if front {
         let ceiling = REDACTION_EDGE.min(end);
-        start = match bytes[..ceiling].iter().position(|b| EDGES.contains(b)) {
-            Some(at) => at + 1,
-            None => ceiling,
-        };
+        start = ceiling;
+        let mut i = cut_csi_end(bytes);
+        while i < ceiling {
+            // `\\u001b` is a literal backslash, then words: no sequence.
+            if let Some(past) = csi_from(bytes, i).filter(|_| bytes[i] == 0x1b || !escaped_at(bytes, i)) {
+                i = past;
+                continue;
+            }
+            i += 1;
+            if EDGES.contains(&bytes[i - 1]) {
+                start = i;
+                break;
+            }
+        }
         while start < end && !text.is_char_boundary(start) {
             start += 1;
         }
@@ -7491,7 +7539,7 @@ pub fn redact_output(text: &str, presets: &[RedactionPreset], front: bool, back:
         match preset {
             RedactionPreset::PaymentCard => {
                 (out, kept) = redact_cut_digits(&out, kept, front, back);
-                (out, kept) = redact_cards_keeping(&out, kept);
+                (out, kept) = redact_cards_keeping(&out, kept, front);
                 if front || back {
                     out = redact_payment_cards(&out[kept]);
                     kept = 0..out.len();
@@ -17926,27 +17974,122 @@ mod tests {
         // The longest run of digits, single separators passed over.
         let longest = |text: &str| text.split(|c: char| !(c.is_ascii_digit() || matches!(c, ' ' | '-'))).map(|run| run.chars().filter(char::is_ascii_digit).count()).max().unwrap_or(0);
         let words = "word ".repeat(30);
-        for said in [
-            format!("{words}number: 4242 4242 4242 4242 cvc: 987 {words}"),
-            format!("{words}{{\"number\": 4242424242424242, \"cvc\": 987}} {words}"),
-            format!("{words}\"cvc\": \"987\", \"number\": \"4242424242424242\" {words}"),
-            format!("{words}card 4000-0566-5566-5556\ncvc:{}987 {words}", " ".repeat(30)),
-        ] {
-            let (key, code) = (said.find("cvc").unwrap(), said.find("987").unwrap());
+        // Each with how far apart its second cuts are tried.
+        let mut streams = vec![
+            (format!("{words}number: 4242 4242 4242 4242 cvc: 787 {words}"), 7),
+            (format!("{words}{{\"number\": 4242424242424242, \"cvc\": 787}} {words}"), 7),
+            (format!("{words}\"cvc\": \"787\", \"number\": \"4242424242424242\" {words}"), 7),
+            (format!("{words}card 4000-0566-5566-5556\ncvc:{}787 {words}", " ".repeat(30)), 7),
+        ];
+        // The same in colour, its codes raw and JSON-escaped, the code on the
+        // key's line and on the next (no `7` in any colour).
+        for on in ["\x1b[1m", "\x1b[1;32m", "\x1b[38;5;196m", "\x1b[m", r"\u001b[1m", r"\u001b[1;32m", r"\u001B[38;5;196m", r"\u001b[m", r"\\\u001b[1;32m"] {
+            let off = if on.starts_with('\x1b') { "\x1b[0m" } else { r"\u001b[0m" };
+            streams.push((format!("some words {on}4242 4242 4242 4242{off} {on}cvc: 787{off} {words}"), 23));
+            streams.push((format!("some words {on}4000-0566-5566-5556{off}, {on}cvc{off}: 787{off}, {words}"), 23));
+            streams.push((format!("some words {on}cvc:\n787{off}\n{on}4242424242424242{off}\n{words}"), 23));
+        }
+        for (said, step) in streams {
+            let (key, code) = (said.find("cvc").unwrap(), said.find("787").unwrap());
             for cut in 0..=said.len() {
                 let (ended, begun) = (redact_output(&said[..cut], &presets, false, true), redact_output(&said[cut..], &presets, true, false));
                 for (out, piece) in [(&ended, &said[..cut]), (&begun, &said[cut..])] {
                     assert!(longest(out) <= 4, "cut at {cut}: {piece:?} -> {out:?}");
                 }
-                assert!(cut < code + 3 || !ended.contains('9'), "cut at {cut}: {ended:?}");
-                assert!(cut > key || !begun.contains('9'), "cut at {cut}: {begun:?}");
-                for end in (cut..=said.len()).step_by(7) {
+                assert!(cut < code + 3 || !ended.contains('7'), "cut at {cut}: {ended:?}");
+                assert!(cut > key || !begun.contains('7'), "cut at {cut}: {begun:?}");
+                for end in (cut..=said.len()).step_by(step) {
                     let out = redact_output(&said[cut..end], &presets, true, true);
                     assert!(longest(&out) <= 4, "{cut}..{end} -> {out:?}");
-                    assert!(cut > key || end < code + 3 || !out.contains('9'), "{cut}..{end} -> {out:?}");
+                    assert!(cut > key || end < code + 3 || !out.contains('7'), "{cut}..{end} -> {out:?}");
                 }
             }
         }
+    }
+
+    /// `itm_01MB56HTDW56PJ6DV6909YK58J` R1, m1: a security code's key right
+    /// before a card's number never takes the number's first digits for the
+    /// code and leaves the rest.
+    #[test]
+    fn a_code_key_right_before_a_card_number_never_leaves_part_of_it() {
+        let card = |text: &str| redact_payment_cards(text);
+        for (text, want) in [
+            ("cvc:\n4242 4242 4242 4242", "cvc:\n\"[redacted]\""),
+            ("cvc: 4242-4242-4242-4242", "cvc: \"[redacted]\""),
+            ("| cvc | 4242 4242 4242 4242 |", "| cvc | [redacted] |"),
+            ("Number  Exp  CVC\n4242 4242 4242 4242  12/28  123", "Number  Exp  CVC\n[redacted]  12/28  123"),
+            // A code, then a number: both go.
+            ("cvc: 123 4242 4242 4242 4242", "cvc: [redacted] [redacted]"),
+            ("cvc: 1234 4242424242424242", "cvc: [redacted] [redacted]"),
+            // A code, then other digits that are no card's: the code alone.
+            ("cvc: 123 12/2028", "cvc: [redacted] 12/2028"),
+            ("cvc: 123 2028", "cvc: [redacted] 2028"),
+        ] {
+            assert_eq!(card(text), want, "{text:?}");
+        }
+        // Cut at the front, the digits left there gone before the key is read.
+        let out = redact_output("a, 12345cvc: 4000-0566-5566-5556 tail", &[RedactionPreset::PaymentCard], true, false);
+        assert_eq!(out, " [redacted]cvc: [redacted] tail");
+    }
+
+    /// `itm_01MB56HTDW56PJ6DV6909YK58J` R2: a front cut inside a colour code
+    /// leaves no `[` or `;` of it as the place to cut, nor a key after it
+    /// read as a word's end.
+    #[test]
+    fn a_colour_code_split_by_a_cut_is_no_place_to_cut() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        for cut in [
+            "[1m", "[1;32m", "[38;5;196m", "[m", "1;32m", ";32m", ";5;196m", "32m", "m", // raw, or past the JSON-escaped ESC
+            "b[1m", "1b[1;32m", "01B[1m", "001b[m", "u001b[1;32m", r"\u001b[1;32m", r"\\u001b[1;32m", // inside the JSON-escaped ESC
+            "\x1b[1;32m", "ok \x1b[1;32m", r"ok \u001b[1;32m", // whole
+        ] {
+            for number in ["4242 4242 4242 4242", "4242424242424242", "4000-0566-5566-5556", "cvc: 787", "pan: 4242 4242 4242 4241"] {
+                assert_eq!(front(&format!("{cut}{number}\nnext")), "next", "{cut:?} before {number:?}");
+                assert_eq!(front(&format!("{cut}{number}\x1b[0m, next")), " next", "{cut:?} before {number:?}");
+            }
+            // The key goes with the edge, its value past it is still scrubbed.
+            assert_eq!(front(&format!("{cut}cvc:\n787 next")), "[redacted] next", "{cut:?}");
+            assert_eq!(front(&format!("{cut}pan:\n4242 4242 4242 4241 next")), "[redacted] next", "{cut:?}");
+        }
+        // A key whole at the edge is one, its first letter no colour code's.
+        assert_eq!(front("cvc:\n787 next"), "[redacted] next");
+        // JSON's own brackets are places to cut, as before.
+        for (text, want) in [
+            (r#"[{"cvc": 123}]"#, r#"{"cvc": "[redacted]"}]"#),
+            ("[[1, 2]]", "[1, 2]]"),
+            ("[1, 2]", "1, 2]"),
+            (r#"["a", 1]"#, r#""a", 1]"#),
+            ("[ 1]", " 1]"),
+            ("1;[2]", "[2]"),
+            (r#"4242, "cvc": "123", "ok": true}"#, r#" "cvc": "[redacted]", "ok": true}"#),
+            // A literal backslash is no ESC.
+            (r"ok \\u001b[1;32m", r"1;32m"),
+        ] {
+            assert_eq!(front(text), want, "{text:?}");
+        }
+        // The back edge still cuts at a colour code's own bracket.
+        assert_eq!(trim_cut_edges("a, \x1b[1;32m4242", false, true), "a, \x1b[1;");
+        assert_eq!(trim_cut_edges("a, \x1b[1m4242", false, true), "a, \x1b[");
+    }
+
+    /// `itm_01MB56HTDW56PJ6DV6909YK58J` M1: a string the front cut split
+    /// never turns the strings after it inside out.
+    #[test]
+    fn a_string_split_by_a_front_cut_keeps_the_json_after_it() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        let out = front("partial\"}\n{\"note\": \"card: 4242424242424242, thanks\"}\n{\"card\": {\"cvc\": 123}}\n");
+        assert_eq!(out, "\n{\"note\": \"card: [redacted], thanks\"}\n{\"card\": {\"cvc\": \"[redacted]\"}}\n");
+        for line in out.lines().filter(|line| !line.is_empty()) {
+            assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
+        }
+        assert_eq!(front(r#"4242", "cvc": 123, "ok": true}"#), r#" "cvc": "[redacted]", "ok": true}"#);
+        // A match in the piece dropped does not move what is read after it.
+        assert_eq!(front(r#"4242424242424242", "number": 4242424242424242}"#), r#" "number": "[redacted]"}"#);
+        // Not cut at the front: read from the start, as before.
+        let whole = r#"{"note": "card: 4242424242424242, thanks", "cvc": 123}"#;
+        let want = r#"{"note": "card: [redacted], thanks", "cvc": "[redacted]"}"#;
+        assert_eq!(redact_payment_cards(whole), want);
+        assert_eq!(redact_output(whole, &[RedactionPreset::PaymentCard], false, true), want);
     }
 
     /// #20157 m4b: `npm_package` is on the wire only when named; an older
