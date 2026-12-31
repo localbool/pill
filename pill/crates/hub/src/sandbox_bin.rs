@@ -122,7 +122,8 @@ pub const STAGE_MORE: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; base64 -d
 /// Defines `older`, which lets go of what sends before `$1` (its name,
 /// [`send_name`]) left in `$d/bin`: told by the time each is named for, so
 /// one begun since is never touched, whoever runs last. What an older hub
-/// left, named for no send, goes too. Nothing for a send with no name.
+/// left, named for no send, goes too. Nothing for a send with no name. One
+/// that cannot be removed (another user's, or written to still) is left there.
 macro_rules! older {
     () => {
         r#"older() {
@@ -130,7 +131,7 @@ macro_rules! older {
   for f in "$d"/bin/.pill-node.parts* "$d"/bin/.pill-node.tar.*; do
     at="${f##*/.pill-node.}"; at="${at#*.}"; at="${at%%-*}"
     case "$at" in ''|*[!0-9]*) ;; *) if [ "$at" -ge "${1%%-*}" ]; then continue; fi ;; esac
-    rm -rf "$f"
+    rm -rf "$f" || true
   done
 }
 "#
@@ -193,8 +194,10 @@ const STAGE_CLEAN: &str = r#"d="${PILL_SANDBOX_HOME:-$HOME/.pill}"; p="$d/bin/.p
 /// `$7` is the name of the send ([`send_name`]) whose parts they are. Where
 /// `$2` is `tar`, the program was sent whole instead, and unpacked in a folder
 /// of that send's (`.pill-node.tar.<send>/pill-node`): checked by `$1` and
-/// `$3`, its own SHA-256 and size, and put in place with no copy made of it.
-/// What sends before this one left is let go once it is in place.
+/// `$3`, its own SHA-256 and size, and put in place through a copy, never as
+/// another name of the file unpacked, which a run again could not put in its
+/// own place. What sends before this one left is let go once it is in place;
+/// nothing left there that cannot be removed ever fails it.
 ///
 /// Whatever else ends it with a failure (`set -e`: a full disk, a `chmod`
 /// or `mv` refused) lets go of what it left half-made; a signal that ends
@@ -226,7 +229,7 @@ cleanup() {
   rc=$?
   if [ "$rc" -ne 0 ]; then
     mv -f "$p" "$p.gone.$$" 2>/dev/null || true
-    rm -rf "$s" "$o" "$t" "$p" "$p".gone.*
+    rm -rf "$s" "$o" "$t" "$p" "$p".gone.* || true
   fi
 }
 trap cleanup EXIT
@@ -255,7 +258,7 @@ in_place() {
 }
 unless_in_place() {
   if in_place; then
-    rm -rf "$t" "$p"
+    rm -rf "$t" "$p" || true
     exit 0
   fi
 }
@@ -265,6 +268,7 @@ not_whole() {
   exit 3
 }
 stream_parts() {
+  if [ "$kind" = tar ]; then cat "$p/pill-node"; return; fi
   j=0
   while [ "$j" -lt "$count" ]; do
     cat "$p/$j" || return 1
@@ -318,12 +322,7 @@ stream_parts() {
       exit 4
     fi
   else
-    if [ "$kind" = tar ]; then
-      if ! ln "$p/pill-node" "$t" 2>/dev/null && ! cp "$p/pill-node" "$t"; then
-        unless_in_place
-        exit 1
-      fi
-    elif ! stream_parts > "$t"; then
+    if ! stream_parts > "$t"; then
       unless_in_place
       exit 1
     fi
@@ -372,7 +371,7 @@ fi
 mv -f "$t" "$d/bin/pill-node"
 sent_mark > "$k" || rm -f "$k" || true
 mv -f "$p" "$p.gone.$$" 2>/dev/null || true
-rm -rf "$p" "$p".gone.*
+rm -rf "$p" "$p".gone.* || true
 older "$send"
 if [ -z "${PILL_SANDBOX_NO_LINK:-}" ] && [ -d /usr/local/bin ] && [ -w /usr/local/bin ] && [ ! -e /usr/local/bin/pill-node ] && [ ! -L /usr/local/bin/pill-node ]; then
   ln -sf "$d/bin/pill-node" /usr/local/bin/pill-node 2>/dev/null || true
@@ -2079,8 +2078,8 @@ async fn send_parts(exec: &impl Exec, payload: &Payload, mut file: tokio::fs::Fi
 /// unpacks archives (v1.7 `upload_tar`), and puts it in place ([`FINISH`]):
 /// unpacked under Pill's own folder there (`home`), in a folder of this
 /// send's. The bytes sent; none where it is to be sent in parts instead
-/// ([`upload_from`]), whatever kept it from being done so: `exec` says for
-/// itself what is wrong with a sandbox. Never tried again that way, but for
+/// ([`upload_from`]), whatever kept it from being done so, but where parts
+/// would fail as it did ([`PluginError::ends_it`]). Never tried again that way, but for
 /// putting it in place, nor sent in parts once it was put there and did not
 /// run (5), or the way there failed as it was put in place.
 async fn send_tar(exec: &impl Exec, data: &Path, bin: &Path, home: &str, slots: PartSlots<'_>, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<Option<usize>, EnsureError> {
@@ -2113,6 +2112,7 @@ async fn send_tar(exec: &impl Exec, data: &Path, bin: &Path, home: &str, slots: 
             let_go().await;
             return in_parts(&format!("{} of its {} bytes arrived", done.bytes, made.len));
         }
+        Err(error) if error.ends_it() => return Err(EnsureError::transport(error.code, false, format!("it could not be sent whole: {}", said(&error.message)))),
         Err(error) => {
             if !error.nothing_unpacked() {
                 let_go().await;
@@ -2143,7 +2143,8 @@ async fn send_tar(exec: &impl Exec, data: &Path, bin: &Path, home: &str, slots: 
 /// as many of its parts at once as `slots` lets.
 #[allow(clippy::too_many_arguments)]
 async fn send(exec: &impl Exec, data: &Path, bin: &Path, guest: Guest, home: Option<&str>, slots: PartSlots<'_>, backoff: &[Duration], may_replace: Option<MayReplace<'_>>) -> Result<usize, EnsureError> {
-    if let Some(home) = home.filter(|_| guest.gzip) {
+    // Its plugin unpacks it: whether the sandbox has `gzip` is no matter.
+    if let Some(home) = home {
         if exec.takes_tar().await {
             if let Some(sent) = send_tar(exec, data, bin, home, slots, backoff, may_replace).await? {
                 return Ok(sent);
@@ -5004,6 +5005,8 @@ mod tests {
         Nothing,
         /// Unpacked, and spoilt.
         Spoilt,
+        /// An answer dropped, as it held the provider's secret.
+        Leaked,
     }
 
     #[cfg(target_os = "linux")]
@@ -5045,6 +5048,9 @@ mod tests {
             let says = self.says.lock().unwrap().pop();
             if let Some(Says::Error(code)) = says {
                 return Err(PluginError { code: Some(code.into()), message: format!("{code}: not this one"), transport: false, leaked: false });
+            }
+            if let Some(Says::Leaked) = says {
+                return Err(PluginError { code: None, message: "its answer was dropped".into(), transport: false, leaked: true });
             }
             let bytes = std::fs::metadata(tar.archive).unwrap().len();
             if !matches!(says, Some(Says::Nothing)) {
@@ -5234,6 +5240,111 @@ mod tests {
             std::fs::create_dir_all(&parts).unwrap();
             assert_eq!(local.run(FINISH, &args, None, STEP_WITHIN).await.unwrap().0, Some(3));
             assert_eq!(std::fs::read_to_string(home.join("bin/pill-node")).unwrap(), "another");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What parts would meet as well ends a send there: neither what was sent
+    /// is cleaned up, nor is any part, nor is it tried again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_program_refused_for_good_is_never_sent_in_parts() {
+        let dir = scratch("whole-ends");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        fake_node(&bin, true, 10_000);
+        for (says, code) in [
+            (Says::Error("not_found"), Some("not_found")),
+            (Says::Error("unauthorized"), Some("unauthorized")),
+            (Says::Error("forbidden"), Some("forbidden")),
+            (Says::Error("no_credential"), Some("no_credential")),
+            (Says::Leaked, None),
+        ] {
+            let whole = Whole::new(&dir.join("sandbox"), &[says]);
+            let why = push_whole(&whole, &data, &bin, None).await.unwrap_err();
+            assert_eq!((why.kind, why.code.as_deref(), why.transient), (EnsureErrorKind::Transport, code, false), "{says:?}: {why}");
+            assert_eq!((whole.runs(), whole.tars.lock().unwrap().len()), (vec!["probe"], 1), "{says:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Its plugin unpacks an archive: a sandbox with no `gzip` is sent the
+    /// program whole too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_program_goes_whole_into_a_sandbox_with_no_gzip() {
+        let dir = scratch("whole-no-gzip");
+        let (data, bin, home) = (dir.join("hub"), dir.join("pill-node-src"), dir.join("sandbox"));
+        let body = fake_node(&bin, true, 10_000);
+        let mut whole = Whole::new(&home, &[]);
+        whole.local.path = Some(tools_only(&dir, &["sh", "uname", "base64", "sha256sum", "wc", "mkdir", "rm", "mv", "chmod", "cat", "printf"]));
+        push_whole(&whole, &data, &bin, None).await.unwrap();
+        assert_eq!(whole.runs(), ["probe", "finish"]);
+        assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// In `tools`, `name` as `script` has it, `$real` this machine's own.
+    #[cfg(target_os = "linux")]
+    fn stand_in(tools: &Path, name: &str, script: &str) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()).unwrap();
+        let at = tools.join(name);
+        // Never through a link to the machine's own.
+        assert!(std::fs::symlink_metadata(&at).is_err(), "{name} is there");
+        std::fs::write(&at, format!("#!/bin/sh\nreal='{}'\n{script}", real.display())).unwrap();
+        set_mode(&at, 0o755).unwrap();
+    }
+
+    /// Nothing an earlier send left there, nor this one's own parts, fails a
+    /// program put in place for not being removable.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_program_put_in_place_is_never_failed_by_what_cannot_be_removed() {
+        let dir = scratch("unremovable");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        let body = fake_node(&bin, true, 20_000);
+        for (n, (stays, whole)) in [(".pill-node.tar.1-a", true), (".pill-node.tar.1-a", false), (".gone.", true), (".gone.", false)].into_iter().enumerate() {
+            let case = dir.join(n.to_string());
+            let home = case.join("sandbox");
+            let left = home.join("bin/.pill-node.tar.1-a");
+            std::fs::create_dir_all(&left).unwrap();
+            let tools = tools_only(&case, &["sh", "uname", "base64", "gzip", "sha256sum", "wc", "mkdir", "mv", "chmod", "cat", "printf"]);
+            stand_in(&tools, "rm", &format!("case \"$*\" in *'{stays}'*) echo 'rm: cannot remove it' >&2; exit 1 ;; esac\nexec \"$real\" \"$@\"\n"));
+            let mut sandbox = Whole::new(&home, if whole { &[] } else { &[Says::Error("unsupported")] });
+            sandbox.local.path = Some(tools);
+            push_whole(&sandbox, &data, &bin, None).await.unwrap_or_else(|why| panic!("{stays}, {whole}: {why}"));
+            let runs = sandbox.runs();
+            assert_eq!(runs, if whole { vec!["probe", "finish"] } else { vec!["probe", "part", "finish"] }, "{stays}: sent once");
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+            assert_eq!(left.exists(), stays != ".gone.", "{stays}, {whole}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `FINISH` cut off once it put a program sent whole in place, before it
+    /// noted so or before it let go of what was sent, is run again and ends
+    /// well, from that same archive.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_finish_cut_off_once_a_program_sent_whole_is_in_place_is_run_again() {
+        let dir = scratch("whole-cut");
+        let (data, bin) = (dir.join("hub"), dir.join("pill-node-src"));
+        let body = fake_node(&bin, true, 20_000);
+        for (noted, cut) in [(false, "*/bin/pill-node) \"$real\" \"$@\"; kill -KILL \"$PPID\"; exit 1 ;;"), (true, "*.gone.*) kill -KILL \"$PPID\"; exit 1 ;;")] {
+            let case = dir.join(format!("noted-{noted}"));
+            let home = case.join("sandbox");
+            let tools = tools_only(&case, &["sh", "uname", "base64", "gzip", "sha256sum", "wc", "mkdir", "rm", "chmod", "cat", "printf", "kill"]);
+            // Once: the file it names is gone after.
+            let once = case.join("once");
+            std::fs::write(&once, "").unwrap();
+            stand_in(&tools, "mv", &format!("for last; do :; done\nif [ -e '{0}' ]; then case \"$last\" in {1} esac; fi\nexec \"$real\" \"$@\"\n", once.display(), cut.replacen("kill", &format!("rm -f '{}'; kill", once.display()), 1)));
+            let mut sandbox = Whole::new(&home, &[]);
+            sandbox.local.path = Some(tools);
+            push_whole(&sandbox, &data, &bin, None).await.unwrap_or_else(|why| panic!("noted {noted}: {why}"));
+            assert!(!once.exists(), "noted {noted}: the premise: it was cut off");
+            assert_eq!(sandbox.runs(), ["probe", "finish", "finish"], "noted {noted}");
+            assert_eq!(std::fs::read(home.join("bin/pill-node")).unwrap(), body);
+            assert_eq!(left_in_bin(&home, ".pill-node"), [".pill-node.sent"], "noted {noted}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -504,7 +504,7 @@ ok=0; made=0
 if [ "$dir" = "." ]; then dest="$w"; mine="$w/.git"; else dest="$w/$dir"; mine="$dest"; fi
 if [ "$again" = 1 ]; then mine="$dest/.git"; fi
 finish() {
-  rm -rf "$b" "$b".p*
+  rm -rf "$b" "$b".p* || true
   if [ "$ok" -ne 1 ] && [ "$made" -eq 1 ]; then
     # Not moved, it stays, marked: never deleted in place.
     if [ -e "$mine" ] && mv -f "$mine" "$mine.pill-gone.$name"; then rm -rf "$mine.pill-gone.$name" || true; fi
@@ -638,7 +638,7 @@ b="${PILL_SANDBOX_HOME:-$HOME/.pill}/seed/$name"
 if [ "$dir" = "." ]; then dest="$w"; else dest="$w/$dir"; fi
 mark="$dest/.git/.pill-seeding"; made=0
 finish() {
-  if [ -n "$name" ]; then rm -rf "$b" "$b".p*; fi
+  if [ -n "$name" ]; then rm -rf "$b" "$b".p* || true; fi
   if [ "$made" -eq 1 ]; then rm -f "$mark"; fi
 }
 trap finish EXIT
@@ -712,9 +712,10 @@ fi
 /// kept with line ends they say to change), and is said (`pill-differs`, its
 /// folder): it is kept, and sent whole to each sandbox ([`SeedInto::RepoBase`]).
 ///
-/// One that must not be there and is not, or has no commit yet, is said too
+/// One that need not be there, and has no commit yet, is said too
 /// (`pill-empty`, its folder): there is nothing of it to hold whole, but it is
-/// held to all the rest.
+/// held to all the rest. One that is not there at all is passed over, and not
+/// said: why it was left out may be over soon.
 const SEAL: &str = r#"set -eu
 w="$1"; shift
 rm -rf "${PILL_SANDBOX_HOME:-$HOME/.pill}/seed"
@@ -723,7 +724,6 @@ while [ "$#" -ge 3 ]; do
   g() { git -c safe.directory="$d" -C "$d" "$@"; }
   if [ ! -e "$d/.git" ]; then
     if [ "$3" = 1 ]; then echo "$1 is not there" >&2; exit 1; fi
-    echo "pill-empty $1"
     shift 3
     continue
   fi
@@ -2211,7 +2211,7 @@ fn prune_cache(dir: &Path, most: u64, keep: Option<&str>, all: bool) {
 }
 
 /// [`prune_cache`]; `meanwhile` is called once what is there is known, before
-/// any goes for its size (a test has one begun then).
+/// any goes for its age or its size (a test has one begun then).
 fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanwhile: impl Fn()) {
     use std::collections::HashMap;
     #[derive(Default)]
@@ -2248,6 +2248,7 @@ fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanw
             None => {}
         }
     }
+    meanwhile();
     let entry = |key: &str| CacheEntry { dir: dir.to_path_buf(), key: key.to_owned() };
     let mut whole: Vec<(String, u64, std::time::SystemTime)> = Vec::new();
     for (key, is) in found {
@@ -2260,7 +2261,7 @@ fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanw
             }
             continue;
         };
-        if at.elapsed().is_ok_and(|age| age > CACHE_MAX_AGE) && !kept(&key) {
+        if at.elapsed().is_ok_and(|age| age > CACHE_MAX_AGE) && !kept(&key) && !live_keys(dir).contains(&key) {
             entry(&key).evict();
             continue;
         }
@@ -2272,7 +2273,6 @@ fn prune_cache_while(dir: &Path, most: u64, keep: Option<&str>, all: bool, meanw
         let bytes = size_of(&entry(&key).mirror()) + tar;
         whole.push((key, bytes, at));
     }
-    meanwhile();
     let mut total: u64 = whole.iter().map(|(_, bytes, _)| *bytes).sum();
     whole.sort_by_key(|(_, _, at)| *at);
     for (key, bytes, _) in whole {
@@ -3201,14 +3201,27 @@ const STAGED: &str = "clone";
 /// find it. In one call where the sandbox is given archives (`home`,
 /// [`Guest::home`]), and in pieces ([`send_in_pieces`]) where that could not
 /// be, whatever kept it from it, under another name: nothing of the one that
-/// failed is ever read. A clone the hub cannot read is the hub's failure;
-/// anything else the sandbox's. Nothing half received is left.
+/// failed is ever read; but not where pieces would fail as it did
+/// ([`PluginError::ends_it`]), nor once `until` has passed. A clone the hub
+/// cannot read is the hub's failure; anything else the sandbox's. Nothing half
+/// received is left where it goes on. [`Attempt::Final`] where no other try
+/// would do better.
 #[allow(clippy::too_many_arguments)]
-async fn send(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, seed: &Seed, packed: &Path, n: usize, ending: &str, home: Option<&str>, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<String, SeedError> {
-    let named = || crate::keys::random_hex(6).map(|random| format!("repo-{n}-{random}{ending}")).map_err(SeedError::hub);
+async fn send(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, seed: &Seed, packed: &Path, n: usize, ending: &str, home: Option<&str>, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<String, Attempt> {
+    let named = || crate::keys::random_hex(6).map(|random| format!("repo-{n}-{random}{ending}")).map_err(|why| Attempt::Final(SeedError::hub(why)));
+    let out_of_time = || until.saturating_duration_since(tokio::time::Instant::now()).is_zero().then(|| Attempt::Final(SeedError::sandbox(SEEDING_TIMED_OUT.into())));
     if let Some(home) = home {
+        if let Some(late) = out_of_time() {
+            return Err(late);
+        }
         let name = named()?;
         let Err(fail) = send_whole(sandboxes, provider, sandbox, packed, &format!("{home}/seed/{name}"), until).await else { return Ok(name) };
+        if let Some(late) = out_of_time() {
+            return Err(late);
+        }
+        if fail.ends_it() {
+            return Err(Attempt::Final(SeedError::sandbox(format!("its clone could not be sent: {}", fail.message))));
+        }
         let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
         eprintln!("pill-hub: {} could not be sent whole into a thread's sandbox, so it is sent in pieces: {}", seed.url, redact_secret(&fail.message, &hidden));
         if !fail.nothing_unpacked() {
@@ -3220,7 +3233,10 @@ async fn send(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, 
         Ok(()) => Ok(name),
         Err(fail) => {
             discard(sandboxes, provider, sandbox, &name).await;
-            Err(fail)
+            Err(match fail.kind {
+                SeedFailKind::Sandbox if fail.why != SEEDING_TIMED_OUT => Attempt::Again(fail),
+                _ => Attempt::Final(fail),
+            })
         }
     }
 }
@@ -3242,6 +3258,8 @@ async fn send_whole(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: 
     let (from, to) = (packed.to_path_buf(), archive.clone());
     let made = tokio::task::spawn_blocking(move || pack_alone(&from, &to)).await.unwrap_or_else(|e| Err(std::io::Error::other(e)));
     let sent = match made {
+        // Packed too late to be sent.
+        Ok(_) if until <= tokio::time::Instant::now() => Err(PluginError::transport(SEEDING_TIMED_OUT.into())),
         Ok(len) => {
             let within = (until.saturating_duration_since(tokio::time::Instant::now()) / 2).min(crate::sandboxes::upload_budget(len));
             let tar = TarUpload { archive: &archive, dest, compression: TarCompression::None, sha256: None };
@@ -3530,7 +3548,7 @@ pub async fn seed_warm_base(sandboxes: &Sandboxes, provider: &SandboxProvider, s
 }
 
 /// Runs [`SEAL`] for `seeds` in the workspace `at`. Err([`NOTHING_SPARED`])
-/// where each of them would be sent whole all the same.
+/// where each of them is there and would be sent whole all the same.
 async fn seal(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seeds: &[Seed]) -> Result<(), String> {
     let mut command = vec!["sh", "-c", SEAL, "pill", at];
     command.extend(seeds.iter().flat_map(|seed| [seed.dir.as_str(), seed.url.as_str(), if seed.required { "1" } else { "0" }]));
@@ -3815,7 +3833,9 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
                 cut_off = Some(fail.clone());
                 fail
             }
-            Err(Attempt::Again(fail) | Attempt::InTheWay(fail) | Attempt::Final(fail) | Attempt::Refused(fail)) => fail,
+            // Nor would all of it be taken there.
+            Err(Attempt::Final(fail)) => return Err(fail.into()),
+            Err(Attempt::Again(fail) | Attempt::InTheWay(fail) | Attempt::Refused(fail)) => fail,
         };
         let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
         eprintln!("pill-hub: {} in a thread's sandbox could not be brought forward from {}, so all of it is sent: {}", seed.url, have.oid, redact_secret(&fail.why, &hidden));
@@ -3892,7 +3912,8 @@ async fn packed_whole(seed: &Seed, limits: &SeedLimits, times: &SeedTimes, clone
 /// nothing is sent where it is there already, else only what changed since
 /// ([`delta_on_hub`]). Err: why not, with nothing half received left;
 /// [`Attempt::CutOff`] where its [`UPDATE`] was cut off, which may have left
-/// part of itself or still run, for what comes after to say so.
+/// part of itself or still run, for what comes after to say so;
+/// [`Attempt::Final`] where all of it could not be sent there either.
 #[allow(clippy::too_many_arguments)]
 async fn bring_forward(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, guest: &Guest<'_>, have: &Have, seed: &Seed, n: usize, limits: &SeedLimits, cloned: &Cloned, until: tokio::time::Instant, piece_backoffs: &[Duration]) -> Result<(), Attempt> {
     let not = |why: String| Attempt::Again(SeedError::sandbox(why));
@@ -3909,7 +3930,11 @@ async fn bring_forward(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbo
         let _timed = guest.times.send.begin();
         // One piece is one call either way.
         let home = guest.home.as_deref().filter(|_| bytes > PIECE as u64);
-        name = send(sandboxes, provider, sandbox, seed, &delta.packed, n, ".bundle", home, until, piece_backoffs).await.map_err(Attempt::Again)?;
+        name = send(sandboxes, provider, sandbox, seed, &delta.packed, n, ".bundle", home, until, piece_backoffs).await.map_err(|fail| match fail {
+            // What changed alone could not be read here: all of it may be.
+            Attempt::Final(fail) if fail.kind == SeedFailKind::Hub => Attempt::Again(fail),
+            fail => fail,
+        })?;
     } else if have.named || gname.is_empty() {
         return Ok(());
     }
@@ -3984,10 +4009,7 @@ async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, s
     let home = guest.home.as_deref().filter(|_| first);
     let sent = send(sandboxes, provider, sandbox, seed, packed, n, ending, home, until, piece_backoffs).await;
     drop(sending);
-    let name = sent.map_err(|fail| match fail.kind {
-        SeedFailKind::Sandbox if fail.why != SEEDING_TIMED_OUT => Attempt::Again(fail),
-        _ => Attempt::Final(fail),
-    })?;
+    let name = sent?;
     let left = until.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(5));
     let earlier = std::mem::replace(reached_checkout, true);
     let again = if again { "1" } else { "0" };
@@ -8327,7 +8349,9 @@ PATH="$CUT_PATH" exec rm "$@"
         };
         assert_eq!(sealed(vec![site.clone(), empty.clone()]).await, Ok(()));
         assert!(sealed(vec![site.clone(), Seed { required: true, ..empty.clone() }]).await.unwrap_err().contains("empty is not whole"));
-        assert_eq!(sealed(vec![empty.clone(), Seed { dir: "none".into(), ..empty.clone() }]).await, Err(NOTHING_SPARED.into()));
+        assert_eq!(sealed(vec![empty.clone()]).await, Err(NOTHING_SPARED.into()));
+        // One left out may be had again soon: no word that a base is of no use.
+        assert_eq!(sealed(vec![empty.clone(), Seed { dir: "none".into(), ..empty.clone() }]).await, Ok(()));
         ok(git(&s.workspace().join("empty"), &["config", "http.extraheader", "Authorization: Basic x"]));
         assert!(sealed(vec![site.clone(), empty.clone()]).await.unwrap_err().contains("of a person's or a key's"));
         ok(git(&s.workspace().join("empty"), &["config", "--unset", "http.extraheader"]));
@@ -8360,6 +8384,84 @@ PATH="$CUT_PATH" exec rm "$@"
         held.take();
         prune_cache(&cache, 15, None, false);
         assert_eq!([left('a', "git"), left('d', "tar")], [true, false]);
+
+        // Nor for its age: another as old, not begun, goes.
+        for c in ['e', 'f'] {
+            let mirror = cache.join(format!("{}.git", key(c)));
+            std::fs::create_dir_all(&mirror).unwrap();
+            std::fs::write(mirror.join(MIRROR_HEAD), "x").unwrap();
+            set_age(&mirror.join(MIRROR_HEAD), CACHE_MAX_AGE + Duration::from_secs(60));
+        }
+        prune_cache_while(&cache, u64::MAX, None, false, || begun.borrow_mut().push(cache_slot(&cache, &key('e'))));
+        assert_eq!([left('e', "git"), left('f', "git")], [true, false]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Where pieces would fail as the one call did, none is sent, and nothing
+    /// tried again: not of what changed, nor of all of it after.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clone_refused_for_good_is_never_sent_in_pieces() {
+        for says in ["not_found", "unauthorized", "forbidden", "no_credential"] {
+            let s = Seeding::new("seed-whole-ends");
+            s.large();
+            std::fs::write(s.here.join("tar.takes"), "").unwrap();
+            let seed = required(URL, "site", Some("ghp_tokenAlpha123"));
+            let tried = || std::fs::read_to_string(s.here.join("tars")).unwrap_or_default().lines().count();
+            let refused = || async {
+                std::fs::write(s.here.join("tar.says"), says).unwrap();
+                let before = (tried(), ["receive", "checkout", "update", "other"].map(|kind| s.execs(kind)));
+                let fail = s.seed(std::slice::from_ref(&seed)).await.unwrap_err();
+                assert_eq!(fail.kind, SeedFailKind::Sandbox, "{fail:?}");
+                assert!(fail.why.contains("its clone could not be sent") && fail.why.contains("not this one"), "{says}: {}", fail.why);
+                assert_eq!((tried(), ["receive", "checkout", "update", "other"].map(|kind| s.execs(kind))), (before.0 + 1, before.1), "{says}: asked once, and nothing after");
+            };
+            refused().await;
+            s.seed(std::slice::from_ref(&seed)).await.unwrap();
+            std::fs::write(s.forge.src.join("more"), noise(PIECE + 5)).unwrap();
+            ok(git(&s.forge.src, &["add", "more"]));
+            s.forge.commit("more\n");
+            refused().await;
+        }
+    }
+
+    /// A seeding out of time packs nothing to send, and asks nothing of the
+    /// sandbox: the clone named here is not even there.
+    #[tokio::test]
+    async fn nothing_is_packed_to_be_sent_once_a_seeding_is_out_of_time() {
+        let s = Seeding::new("seed-whole-late");
+        std::fs::write(s.here.join("tar.takes"), "").unwrap();
+        let packed = s.forge.root.join("not-there");
+        let send_by = |until| {
+            let (s, packed) = (&s, &packed);
+            async move { send(&s.sandboxes, &s.provider, "sb-1", &seed_of(None), packed, 0, ".tar", Some("/nowhere"), until, &[]).await }
+        };
+        let Err(Attempt::Final(fail)) = send_by(tokio::time::Instant::now()).await else { panic!("it was sent") };
+        assert_eq!(fail, SeedError::sandbox(SEEDING_TIMED_OUT.into()));
+        assert!(!s.here.join("tars").exists() && !s.here.join("execs").exists());
+        // In time, that is what fails it.
+        let Err(Attempt::Final(fail)) = send_by(tokio::time::Instant::now() + Duration::from_secs(30)).await else { panic!("it was sent") };
+        assert_eq!(fail.kind, SeedFailKind::Hub, "{fail:?}");
+        // Packed too late: not sent either.
+        std::fs::write(&packed, "x").unwrap();
+        let why = send_whole(&s.sandboxes, &s.provider, "sb-1", &packed, "/nowhere", tokio::time::Instant::now()).await.unwrap_err();
+        assert_eq!(why.message, SEEDING_TIMED_OUT);
+        assert!(!s.here.join("tars").exists());
+        assert!(files_in(&s.forge.root).iter().all(|path| !path.file_name().unwrap().to_string_lossy().starts_with("whole-")), "its archive removed");
+    }
+
+    /// A checkout made, or brought forward, is not failed by what it was sent
+    /// not being removable: neither is done again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_checkout_made_is_never_failed_by_what_cannot_be_removed() {
+        let s = Seeding::new("seed-unremovable");
+        let path = std::env::var_os("PATH").unwrap();
+        let rm = std::env::split_paths(&path).map(|dir| dir.join("rm")).find(|rm| rm.is_file()).unwrap();
+        // Removed all the same, so nothing is left for the next.
+        s.tool("rm", &format!("#!/bin/sh\n'{}' \"$@\" || exit\ncase \"$*\" in *'/seed/repo-'*) echo 'rm: cannot remove it' >&2; exit 1 ;; esac\n", rm.display()));
+        let seed = required(URL, "site", None);
+        assert_eq!(s.again(&seed).await, (false, [1, 1, 0]));
+        s.forge.commit("two\n");
+        assert_eq!(s.again(&seed).await, (true, [1, 0, 1]));
+        s.current("site");
     }
 }

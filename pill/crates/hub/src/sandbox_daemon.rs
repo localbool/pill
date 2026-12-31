@@ -555,18 +555,33 @@ async fn next_line<R: AsyncBufRead + Unpin>(from: &mut R, most: usize) -> Line {
     }
 }
 
-/// Writes `line` whole. Why not, as [`Asked::end`] says it: nobody reads it
-/// any more, or `most` passed with nothing more of it read.
-async fn write_line(to: &mut (impl AsyncWrite + Unpin), line: &[u8], most: Duration) -> Result<(), &'static str> {
+/// Why a line could not be written ([`write_line`]).
+#[derive(Debug, PartialEq, Eq)]
+struct Unwritten {
+    /// As [`Asked::end`] says it.
+    why: &'static str,
+    /// Whether all of it was taken all the same, so it may be read.
+    whole: bool,
+}
+
+/// Writes `line` whole. Why not: nobody reads it any more, or `most` passed
+/// with nothing more of it read, what was taken to be written included.
+async fn write_line(to: &mut (impl AsyncWrite + Unpin), line: &[u8], most: Duration) -> Result<(), Unwritten> {
+    const CLOSED: &str = "closed its stdin";
+    const UNREAD: &str = "reads nothing any more";
     let mut rest = line;
     while !rest.is_empty() {
         match tokio::time::timeout(most, to.write(rest)).await {
             Ok(Ok(wrote)) if wrote > 0 => rest = &rest[wrote..],
-            Ok(_) => return Err("closed its stdin"),
-            Err(_) => return Err("reads nothing any more"),
+            Ok(_) => return Err(Unwritten { why: CLOSED, whole: false }),
+            Err(_) => return Err(Unwritten { why: UNREAD, whole: false }),
         }
     }
-    to.flush().await.map_err(|_| "closed its stdin")
+    match tokio::time::timeout(most, to.flush()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(Unwritten { why: CLOSED, whole: true }),
+        Err(_) => Err(Unwritten { why: UNREAD, whole: true }),
+    }
 }
 
 /// Has `say` log what a daemon says on its stderr, no secret in it, and keeps
@@ -690,8 +705,8 @@ impl Daemon {
                         continue;
                     }
                     let wrote = write_line(&mut stdin, &out.line, times.unread).await;
-                    asked.wrote(&out, wrote.is_ok());
-                    if let Err(why) = wrote {
+                    asked.wrote(&out, wrote.as_ref().map_or_else(|cut| cut.whole, |()| true));
+                    if let Err(Unwritten { why, .. }) = wrote {
                         // It can be asked nothing any more, whether it runs on
                         // or something it started holds its stdout open.
                         held(&group).kill();
@@ -2110,8 +2125,9 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
     /// run as a command, in the time its caller has left.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_daemon_that_reads_nothing_more_is_ended_and_what_waits_is_run() {
-        let lab = Lab::new("unread", Times { unread: Duration::from_millis(500), ..Times::default() });
+        let lab = Lab::new("unread", Times { unread: Duration::from_secs(2), ..Times::default() });
         let long = SOON * 3;
+        let waits = || held(&lab.pool.each).values().any(|keeper| keeper.now.try_lock().is_ok_and(|now| now.daemon.as_ref().is_some_and(|daemon| held(&daemon.asked.now).queued > 1 << 20)));
         let (stuck, fed, made) = tokio::join!(
             lab.call(&["exec", "--", "sb-1", "stuck"], long, None),
             async {
@@ -2119,8 +2135,8 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
                 lab.call(&["exec", "--", "sb-1", "wc", "-c"], long, Some(vec![b'x'; 1 << 20])).await
             },
             async {
-                until("stuck", || lab.lines("turned").len() == 1).await;
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                // Behind the long one, which no pipe holds whole.
+                until("the long one is being written", waits).await;
                 lab.create(long).await
             }
         );
@@ -2151,9 +2167,45 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Ok(()));
         let (got, from) = read.await.unwrap();
         assert_eq!(got, [7u8; 20]);
-        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Err("reads nothing any more"));
+        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Err(Unwritten { why: "reads nothing any more", whole: false }));
         drop(from);
-        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Err("closed its stdin"));
+        assert_eq!(write_line(&mut to, &[7u8; 20], most).await, Err(Unwritten { why: "closed its stdin", whole: false }));
+    }
+
+    /// A pipe that takes all it is given, and then fails to pass it on, or
+    /// never does.
+    struct Unpassed {
+        fails: bool,
+    }
+
+    impl AsyncWrite for Unpassed {
+        fn poll_write(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, bytes: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            if self.fails { std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into())) } else { std::task::Poll::Pending }
+        }
+
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A line taken whole may be read, whatever came after: it is said so, and
+    /// never waited on for good. What asked it is not told it was never sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_line_taken_whole_and_not_passed_on_may_have_been_read() {
+        for (fails, why) in [(true, "closed its stdin"), (false, "reads nothing any more")] {
+            assert_eq!(write_line(&mut Unpassed { fails }, b"{}\n", Duration::from_secs(10)).await, Err(Unwritten { why, whole: true }));
+        }
+        let asked = Asked::default();
+        let (tell, mut answer) = oneshot::channel();
+        held(&asked.now).each.insert(1, Waiting { method: "exec", sent: false, tell });
+        assert!(asked.sending(Some(1)));
+        asked.wrote(&Outgoing { id: Some(1), line: b"{}\n".to_vec() }, true);
+        asked.end("closed its stdin");
+        assert_eq!(answer.try_recv().unwrap().err(), Some(Missed::Lost));
     }
 
     /// A provider removed has its daemon ended at once, and no other is

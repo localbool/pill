@@ -1084,6 +1084,15 @@ impl PluginError {
     pub(crate) fn nothing_unpacked(&self) -> bool {
         self.code.as_deref().is_some_and(|code| TAR_PASSED_OVER.contains(&code))
     }
+
+    /// Whether an `upload_tar` that failed so says that `exec` would fail as
+    /// well: the sandbox is gone, the provider's key is missing or refused, or
+    /// an answer held that key. What was to be sent is then not sent another
+    /// way.
+    pub(crate) fn ends_it(&self) -> bool {
+        const ENDS: [&str; 4] = ["not_found", "unauthorized", "forbidden", "no_credential"];
+        self.leaked || self.code.as_deref().is_some_and(|code| ENDS.iter().any(|end| code.trim().eq_ignore_ascii_case(end)))
+    }
 }
 
 /// Error codes that say what was asked is wrong, not the provider: the

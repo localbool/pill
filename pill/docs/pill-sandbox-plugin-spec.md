@@ -1134,9 +1134,11 @@ each repository's clone, or what changed in it where that is more than 2 MiB,
 not compressed (`<home>/seed/<name>`). A script run by `exec` right after checks
 the file, uses it and removes the folder, so the file must be whole, and the
 folder and the file `exec`'s user's to remove, once the call succeeds. Each is
-sent so once. Whatever fails it (any code, no answer in time, or
+sent so once. Whatever else fails it (any other code, no answer in time, or
 `bytes_uploaded` that is not the archive's size), pill sends the same in pieces
-over `exec`, as in v1.
+over `exec`, as in v1. `not_found`, `unauthorized`, `forbidden` and
+`no_credential`, and an answer that holds the provider's secret, end it there:
+`exec` would fail as well. Give those for nothing else.
 
 ### `daemon`
 
