@@ -120,7 +120,7 @@ test("splits and new paragraphs: never inside a surrogate pair; plain text after
 
 test("the view stages typed operations only and keeps RTL text's direction", () => {
   const src = code("DocumentEditor.tsx");
-  for (const used of ["paragraphTextOps(", "runFormatOps(", "paragraphStyleOps(", "alignmentOps(", "insertParagraphOps(", "deleteParagraphOps(", "tableCellOps(", "anchorFromText(", "alignBlocks("]) assert.ok(src.includes(used), used);
+  for (const used of ["paragraphTextOps(", "runFormatOps(", "paragraphStyleOps(", "alignmentOps(", "insertParagraphOps(", "deleteParagraphOps(", "cellEditOps(", "anchorFromText(", "alignBlocks("]) assert.ok(src.includes(used), used);
   assert.match(src, /props\.api\.stage\(/);
   assert.match(src, /dir="auto"/);
   assert.match(src, /class="dlv-paper dlv-doc dlv-office-doc"/);
@@ -531,15 +531,19 @@ test("the real engines: words typed in a cell that holds a symbol are written ro
   for (const [r, c, first, then, want] of [[0, 1, "Pas", "Passed", "*Passed"], [0, 2, "It is Done", "It is all Done", "*It is all Done"], [1, 0, "One twothree  fours", "One and twothree  fours", "One and */two|three * fours"], [1, 2, "aXc", "aXYc", "a*XY*c"]])
     assert.equal(reads(type(type(file, r, c, first), r, c, then), r, c), want, `${r}:${c} typed on`);
 
-  // While changes are tracked: struck and put in round the symbol, which stays.
+  // While changes are tracked a cell of one line is written whole (docs-redline-ui.test.mjs types on in one); one of more
+  // lines is written in place there too, the engine tracking no whole cell of them.
+  assert.deepEqual(M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Maybe", true), O.tableCellOps(0, 0, 0, "Yes  No", "Maybe"));
+  assert.deepEqual(M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Maybe", false), O.cellSpanOps(0, 0, 0, M.cellSpans(table, 0, 0, 3, "Yes  No"), "Maybe"));
+  assert.deepEqual([true, false].map((t) => M.cellEditOps({ block: 0, row: 0, col: 0 }, table, 3, "Yes  No", "Yes  No", t)), [[], []]);
   const who = { author: "Me", date: "2026-12-30T00:00:00Z" };
   const doc = { ...glue.inspect_document(file).document, tables: [tableOf(file)], tracked_changes: { track_revisions_enabled: true, revisions: [] } };
-  const tracked = RL.redlineOps(O.cellSpanOps(0, 0, 0, M.cellSpans(table, 0, 0, 3, "Yes  No"), "Maybe"), doc, who);
+  const tracked = RL.redlineOps(M.cellEditOps({ block: 0, row: 1, col: 0 }, table, 3, lines, "Ones two!three  4", true), doc, who);
   assert.ok(tracked.length > 1 && tracked.every((o) => o.track_changes));
   const redlined = glue.apply_operations(file, JSON.stringify(tracked));
-  assert.equal(cellsOf(redlined)[0][0], "Maybe");
+  assert.equal(cellsOf(redlined)[1][0].replaceAll("\n", ""), "Ones two!three  4");
   assert.equal(xml(redlined).split("<w:sym ").length, xml(file).split("<w:sym ").length);
-  assert.match(xml(redlined).split("<w:tc>")[1], /<w:del /);
+  assert.match(xml(redlined), /<w:del /);
 });
 
 test("a cell's box: its commit, its pause, its draft flag and Undo all go by what would be written over the cell", () => {
@@ -548,7 +552,9 @@ test("a cell's box: its commit, its pause, its draft flag and Undo all go by wha
   assert.match(src, /return before === null \? \[\] : writeCell\(e, before, words\);/);
   assert.match(src, /before !== null && writeCell\(c, before, cellDraftNow\)\.length > 0/);
   assert.match(src, /held === null \|\| !writeCell\(c, held, cellDraftNow\)\.length/);
-  assert.match(src, /return spans \? cellSpanOps\(at\.block, at\.row, at\.col, spans, after\) : tableCellOps\(at\.block, at\.row, at\.col, before, after\);/);
+  // Written as `OfficeView` stages it: tracked only where the hub offers the review and the file tracks.
+  assert.match(src, /const tracking = untrack\(\(\) => props\.api\.redline\?\.\(\) === true\) && liveDoc\(\)\?\.tracked_changes\?\.track_revisions_enabled === true;\s*return cellEditOps\(at, [^\n]+, before, after, tracking\);/);
+  assert.match(code("OfficeView.tsx"), /const who = untrack\(redline\) \? stamp\(\) : null;/);
 });
 
 test("a symbol as drawn: its font on the glyph alone, an unknown one said to be so, and symbols alone still seen in the open box", () => {

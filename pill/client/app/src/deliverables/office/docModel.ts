@@ -6,7 +6,7 @@
 
 import type { OutlineItem } from "../adapterContract";
 import { decodeText } from "../adapters/textEdit";
-import { boxLine, codePointOffset, isRtlText, restretch, tableCellRangeOps, type CellSpan } from "./officeOps";
+import { boxLine, cellSpanOps, codePointOffset, isRtlText, restretch, tableCellOps, tableCellRangeOps, type CellSpan } from "./officeOps";
 import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
 import { symbolChar } from "./symbolFonts";
@@ -327,6 +327,18 @@ export function cellSpans(table: EngineDocBlock | null | undefined, row: number,
     start = s.end === "\n\n" ? 0 : start + [...span.text].length + s.end.length;
     return span;
   });
+}
+
+/**
+ * What writes `after` over a table cell that reads `before`: its whole text, or in place where it holds a symbol, which
+ * the engine never writes over (`cellSpans`, `cellSpanOps`). While changes are tracked a cell of one line is written
+ * whole all the same: struck and put in, the words go round a symbol by themselves, and only as one edit of the cell are
+ * your own words not accepted yet put right in their place (`planRedline`). Nothing where the cell already says it.
+ */
+export function cellEditOps(at: { block: number; row: number; col: number }, drawn: EngineDocBlock | null | undefined, cells: number, before: string, after: string, tracking: boolean): OfficePatch[] {
+  if (before === after) return [];
+  const spans = tracking && !before.includes("\n") ? null : cellSpans(drawn, at.row, at.col, cells, before);
+  return spans ? cellSpanOps(at.block, at.row, at.col, spans, after) : tableCellOps(at.block, at.row, at.col, before, after);
 }
 
 export interface SelectionFormat {

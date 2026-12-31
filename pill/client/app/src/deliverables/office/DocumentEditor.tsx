@@ -53,7 +53,7 @@ import {
   bodyFontCss,
   bodySizePt,
   cellBidi,
-  cellSpans,
+  cellEditOps,
   cellSymbols,
   columnsRtl,
   countWord,
@@ -185,7 +185,6 @@ import {
   removeLinkOps,
   safeLinkUrl,
   setLinkOps,
-  cellSpanOps,
   indentOps,
   insertParagraphOps,
   insertTableOps,
@@ -194,7 +193,6 @@ import {
   paragraphStyleOps,
   paragraphTextOps,
   runFormatOps,
-  tableCellOps,
   tableColOps,
   tableRowOps,
 } from "./officeOps";
@@ -1217,14 +1215,10 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     return !!cellNow && cellNow.block === index && cellNow.row === row && cellNow.col === col;
   }
 
-  /**
-   * What writes `after` over a cell that reads `before`: its whole text, or in place where it holds a symbol, which the
-   * engine never writes over. Nothing where the cell already says it (its box holds no line breaks: `cellSpanOps`).
-   */
+  /** What writes `after` over a cell that reads `before` (`cellEditOps`), tracked where `OfficeView` stages it so. */
   const writeCell = (at: { block: number; row: number; col: number }, before: string, after: string) => {
-    if (before === after) return [];
-    const spans = cellSpans(untrack(shownOf).get(at.block), at.row, at.col, tableCells(liveTable(at.block))[at.row]?.length ?? 0, before);
-    return spans ? cellSpanOps(at.block, at.row, at.col, spans, after) : tableCellOps(at.block, at.row, at.col, before, after);
+    const tracking = untrack(() => props.api.redline?.() === true) && liveDoc()?.tracked_changes?.track_revisions_enabled === true;
+    return cellEditOps(at, untrack(shownOf).get(at.block), tableCells(liveTable(at.block))[at.row]?.length ?? 0, before, after, tracking);
   };
   function commitCell(): void {
     const e = cellNow;
