@@ -269,10 +269,14 @@ export function FileFrame(props: {
   const width = () => panelWidth(fileWidth(), props.host());
   const m = () => (props.expanded ? "expanded" : fileMode(props.host(), props.phone));
   // A pane not measured yet (0) says "over" for a moment: on a desktop nothing is taken from the thread for it.
-  const covering = createMemo(() => m() !== "beside" && (props.phone || !!props.expanded || props.host() > 0));
-  createEffect(covering, (on) => {
+  const covers = createMemo(() => (m() === "beside" ? false : props.phone || !!props.expanded || props.host() > 0 ? true : null));
+  const covering = () => covers() === true;
+  // Whether it has stood beside the pane: from there on, covering it is a turn (a window narrowed, Expanded), no opening.
+  let stood = false;
+  createEffect(covers, (on) => {
+    if (on === false) stood = true;
     if (!on || !box) return;
-    focusInto(box);
+    focusInto(box, stood);
     return coverPane(box);
   });
   onSettled(() => {

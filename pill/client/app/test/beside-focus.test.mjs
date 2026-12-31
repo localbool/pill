@@ -130,6 +130,19 @@ describe("over the pane", () => {
     F.focusInto(box);
     assert.equal(page.activeElement, at);
   });
+  test("turned from beside the pane: a focus lost or in the pane comes along, one the reader has elsewhere stays there", () => {
+    const side = new El("sp-div");
+    page.body.append(side);
+    pane.append((box = new El("dlp")));
+    for (const [at, to] of [[side, side], [words, box], [page.body, box]]) {
+      page.activeElement = at;
+      F.focusInto(box, true);
+      assert.equal(page.activeElement, to, at.classes[0]);
+    }
+    side.focus();
+    F.focusInto(box);
+    assert.equal(page.activeElement, box, "opened over the pane, it is the reader's place wherever they were");
+  });
   test("what another panel holds inert, or was inert before, stays so", () => {
     chip.setAttribute("inert", "");
     foot.setAttribute("inert", "");

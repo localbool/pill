@@ -55,9 +55,15 @@ export function besideGone(pane: Element): void {
   if (usable(words)) giveFocusBack({ el: words, caret: null, byKey: from.spot.byKey });
 }
 
-/** The focus into `box` (a file over the pane), unless something in it has it already (a step's button, the file's name). */
-export function focusInto(box: HTMLElement): void {
-  if (!box.contains(document.activeElement)) box.focus({ preventScroll: true });
+/**
+ * The focus into `box` (a file over the pane), unless something in it has it already (a step's button, the file's name).
+ * `stood`: it stood beside the pane until now (a window narrowed, Expanded): then only a focus that is lost or in the
+ * pane it covers comes along, never one the reader has elsewhere (the other pane's words, the divider, the sidebar).
+ */
+export function focusInto(box: HTMLElement, stood = false): void {
+  const at = document.activeElement;
+  if (box.contains(at) || (stood && !focusLost() && !box.parentElement?.contains(at))) return;
+  box.focus({ preventScroll: true });
 }
 
 // How many panels hold each part of a pane inert: one that steps aside as another comes up never frees what that one holds.

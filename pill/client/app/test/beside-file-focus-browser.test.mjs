@@ -6,6 +6,8 @@
 // - A second file in the first's place closes onto what opened the first; so does one opened over the lineage, which
 //   steps aside for it and comes back.
 //
+// - Ctrl+F finds in the file over the pane as it opens and once its words are pressed; beside it, in the one the focus is in.
+//
 // From a queued message on a phone: composer-short-room-browser.test.mjs. The rules with no page: beside-focus.test.mjs.
 
 import assert from "node:assert/strict";
@@ -133,6 +135,54 @@ test("a window that narrows takes the focus into the file, and gives the thread 
   assert.equal((await seen()).inert, "none");
   await pressX();
   assert.deepEqual(await seen(), { mode: null, at: "lineage", inert: "none" });
+});
+
+test("a window that narrows never takes the focus from outside the pane", async () => {
+  await on(DESKTOP);
+  await file("aside.txt");
+  assert.equal((await seen()).mode, "beside");
+  const ROW = `document.querySelector('.app.r27 .col .row')`;
+  assert.ok(await app.run(`(${ROW}.focus(), document.activeElement === ${ROW})`), "the sidebar has it");
+  await narrow({ width: 1100, height: 900 });
+  assert.deepEqual([(await seen()).mode, (await seen()).inert], ["over", "all"]);
+  assert.ok(await app.run(`document.activeElement === ${ROW}`), "and keeps it");
+  await app.run(`__pill.split.unbeside(${J(T)}).then(() => true)`);
+  await gone();
+  assert.ok(await app.run(`document.activeElement === ${ROW}`), "closed too");
+});
+
+test("Ctrl+F: over the pane it finds in the file, as it opens and once its words are pressed; beside it, where the focus is", async () => {
+  const finds = () => app.run(`({ file: !!${DLP}?.querySelector('.dlv-find'), thread: !!document.querySelector('.tf-bar') })`);
+  const find = async (want, why) => {
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 });
+    await app.until(`!!document.querySelector('.dlv-find, .tf-bar')`, 5_000).catch(() => {});
+    await sleep(200);
+    assert.deepEqual(await finds(), want, why);
+    await escape();
+    await app.until(`!document.querySelector('.dlv-find, .tf-bar')`, 5_000);
+  };
+  const pressWords = async () => {
+    const at = await app.run(`(() => { const w = document.createTreeWalker(${DLP}.querySelector('.dlv'), NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes('Words of')) { const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); return { x: b.left + 8, y: b.top + b.height / 2 }; } return null; })()`);
+    assert.ok(at, "the file's words are drawn");
+    for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+  };
+  await on({ ...PORTRAIT, touch: false });
+  await focus(".lnc");
+  await file("search.txt");
+  assert.deepEqual(await seen(), { mode: "over", at: "in", inert: "all" });
+  await find({ file: true, thread: false }, "just opened");
+  assert.equal((await seen()).at, "in", "Find put away, the focus is in the file still");
+  await pressWords();
+  await find({ file: true, thread: false }, "its words pressed");
+  await pressX();
+  await on(DESKTOP);
+  await file("search.txt");
+  assert.equal((await seen()).mode, "beside");
+  await focus("#msg");
+  await find({ file: false, thread: true }, "beside it, from the thread");
+  await app.run(`(${DLP}.querySelector('.dlv-close').focus(), true)`);
+  await find({ file: true, thread: false }, "beside it, from the file");
+  await pressX();
 });
 
 test("the thread opened again with its file still beside it: a desktop's message box and page keep the focus", async () => {
