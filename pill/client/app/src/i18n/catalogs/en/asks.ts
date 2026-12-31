@@ -957,6 +957,8 @@ export const asks = english("asks", {
   "no.nameLocked": "{name} is locked by the Vault password, so an ask cannot replace it. Change it in Settings, Vault, then pick it here.",
   "no.nameUnread": "Your hub could not read the secret saved as {name}, so it was left as it is. {who} has to ask for another name.",
   "no.nameFull": "{name} already has {n} websites, the most a login can hold. Leave the website blank, or remove one in Settings, Vault.",
+  "no.nameFields": "With what {name} already holds, this is over {n} fields. {who} has to ask for another name.",
+  "no.nameBig": "With what {name} already holds, this is over 64 KB. Use a shorter value.",
   "secret.tooBig": "That is more than a secret holds here (64 KB). Check what was pasted.",
   "no.chatApp": "A secret is never asked for in a chat app. {who} has to ask in a Pill thread.",
   "always.outside": "outside action",

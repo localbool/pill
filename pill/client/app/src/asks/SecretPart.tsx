@@ -342,6 +342,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
   };
   let words: HTMLTextAreaElement | undefined;
   let primary: HTMLButtonElement | undefined;
+  let bar: HTMLDivElement | undefined;
   let lastWords = "";
   /** Words to put back in the words' field when it is next drawn (Undo after an answer in words). */
   let wordsBack = "";
@@ -401,6 +402,18 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
       if (pickedNow && !untrack(names).includes(pickedNow)) setPicked("");
     },
   );
+  // What the bar says went wrong is brought into view: on the phone, and beside a second secret, the bar stands in the
+  // flow, and its words push the button just pressed below the screen's foot. The words last, should the bar be the
+  // taller. In a card they come under that button: the words alone, clear of the composer (`scroll-margin-block`), so the
+  // thread moves no more than that.
+  createEffect(err, (said) => {
+    if (!said) return;
+    requestAnimationFrame(() => {
+      if (gone || !bar?.isConnected) return;
+      const line = bar.querySelector(".um-secret-err:not([hidden])");
+      for (const el of props.inline ? [line] : [bar, line]) el?.scrollIntoView({ block: "nearest" });
+    });
+  });
   // One picked and offered no more (deleted, out of reach, refused): let go, so what is sent is always what is drawn.
   createEffect(names, (now) => {
     if (pickedNow && !now.includes(pickedNow)) setPicked("");
@@ -1056,7 +1069,7 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
         </Show>
       </section>
       <Show when={sealed() || props.live}>
-        <div class="um-secret-bar" role="group" aria-label={SAY.yourAnswer}>
+        <div ref={(el) => (bar = el)} class="um-secret-bar" role="group" aria-label={SAY.yourAnswer}>
           <Show when={!sealed()} fallback={sealedBar()}>
             <Show when={mode() === "words"} fallback={blocked() ? blockedBar() : openBar()}>
               {wordsBar()}
