@@ -7,9 +7,11 @@
 # the two hours it had.
 #
 # One build has a price: with an example in it, cargo turns on the features of
-# the named crates' dev-dependencies for all of it (pill-release's
-# test-fixtures among them). The pill-hub it leaves in target/release is for
-# tests and demos; one that ships is built on its own.
+# the named crates' dev-dependencies for all of it: pill-release's
+# test-fixtures, pill-git-confine's testing, tokio's test-util, and what
+# pill-workspace-hack lists (.config/hakari.toml). The pill-hub it leaves in
+# target/release is for tests, demos and client/sync's `measure` and `scale`;
+# one that ships is built without them.
 #
 #   bash pill/scripts/tests/stand-in-script.sh
 set -uo pipefail

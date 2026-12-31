@@ -66,7 +66,9 @@ domain, URLs and email addresses, and use `pill` for the command.
 
 `client/sync` builds and tests on its own: `npm ci && npm test` (Node 22.4 or later, and cargo for
 the stand-in hub it dials). `npm run scale` runs a scale and latency simulation against a release
-build of the real hub, with this client's own engine as its clients (`bench/scale.ts`).
+build of the real hub, with this client's own engine as its clients (`bench/scale.ts`). That hub
+comes from `npm run stand-in`, so it also has test features that a shipped one does not
+(`.config/hakari.toml`).
 
 ## Rules of the project
 
