@@ -15,8 +15,9 @@
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
 #   - check-dictation-workers: sherpa-onnx's library is loaded in a job that has
-#     no environment and no secret and hands on no artifact, in no job that
-#     signs, and nothing is released unless every worker passes;
+#     no environment and no secret and hands on no artifact, as nobody, in no
+#     job that signs, and nothing is released unless every worker passes; and
+#     desktop audits Pill.app's signatures before it is sent to Apple;
 #   - brand-icons: the brand icon gate runs whole on the commit being released,
 #     is given no secret, is never skipped by a condition, and nothing is
 #     released unless it passes;
@@ -413,7 +414,7 @@ for dry in ("true", "false"):
 PY
 
 exits "release.yml: the dictation workers are run apart from what signs, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
-import sys
+import re, sys
 from graph import before, read, run
 jobs, text = read(sys.argv[1])
 name = "check-dictation-workers"
@@ -423,6 +424,14 @@ assert {n for n, j in jobs.items() if "bash pill/scripts/check-dictation-worker.
 for word in ("secrets.", "permissions:", "environment:", "actions/cache", "GITHUB_TOKEN", "github.token", "APPLE_", "PILL_MACOS_SIGN", "continue-on-error"):
     assert word not in gate.text, word
 assert not gate.up and gate.text.count("persist-credentials: false") == gate.text.count("actions/checkout@") == 1
+# Nor as the runner's user, who has sudo and the run's tokens, which could
+# replace what sums takes: as nobody, once Rosetta is there. (What --as and an
+# empty environment come to: check-dictation-worker.sh.)
+call = gate.text.index('          bash pill/scripts/check-dictation-worker.sh --as nobody "${workers[@]}"\n')
+assert gate.text.count("check-dictation-worker.sh ") == 1 and gate.text.index("sudo -n softwareupdate") < call
+assert gate.text.count("sudo ") == 1
+# Each file with the archs it must hold.
+assert re.findall(r"workers\+=\((.*)\)$", gate.text, re.M) == ['--arch "$arch" "$dir/$worker"', '--arch universal "$dir/$worker"']
 # GitHub's own runner, never the fleet's that signs.
 assert "    runs-on: macos-15\n" in gate.text
 # What sums takes, of the same jobs: a tag's signed, a dry run's as built.
@@ -441,6 +450,14 @@ for dry in ("true", "false"):
     for how in ("failure", "cancelled", "skipped"):
         got = run(jobs, {name: how}, dry)
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+# What a signing job does check of them: Pill.app's signatures, the dictation
+# worker's exact entitlement with them, before it is sent to Apple.
+sign = [s for s in re.split(r"^      - ", jobs["desktop"].text, flags=re.M) if s.startswith("name: Sign, notarize and make the disk image (macOS)\n")]
+assert len(sign) == 1
+order = ['codesign --verify --strict --deep --verbose=2 "$app"\n', 'bash pill/scripts/check-macos-signatures.sh --app "$app"\n', 'notarize "$RUNNER_TEMP/Pill.zip"\n']
+at = [sign[0].find("\n          " + line) for line in order]
+assert -1 < at[0] < at[1] < at[2], at
+assert sign[0].count("check-macos-signatures.sh") == 1
 PY
 
 exits "release.yml: the brand icon gate is on the released commit, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'

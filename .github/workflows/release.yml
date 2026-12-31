@@ -123,9 +123,12 @@
 # private, is the live-state gate, upgrade-rollback.yml.
 #
 # check-dictation-workers runs every pill-dictation-worker of the release, as
-# signed and packed, against sherpa-onnx's own library, which is not Pill's code:
-# on a runner of its own once both signing jobs are done, with no environment, no
-# secret and no artifact to hand on. No job that signs loads it.
+# signed and packed, against sherpa-onnx's own library (pinned by SHA-256), which
+# is not Pill's code: on a runner of its own once both signing jobs are done, with
+# no environment, no secret and no artifact to hand on. No job that signs loads
+# it. sums is still to come, so it runs there as nobody, who has no sudo, with an
+# empty environment: as with connect-matrix, below, it cannot read the runner's
+# tokens, which could replace what sums takes.
 #
 # connect-matrix runs the Connect-Matrix gate, when what changed since the live
 # stable release touches the integrations, on the Linux x86_64 tarball's own
@@ -1812,6 +1815,11 @@ jobs:
   # never on a runner that has the apple-signing environment or that packs or
   # uploads what is released. No environment, no secret, and it hands on no
   # artifact. `sums` needs it, so `attest` and `draft-release` do too.
+  # The runner still holds this run's tokens, with which an artifact could be
+  # replaced before sums takes it, and its user has sudo with no password. So the
+  # workers run as nobody, with an empty environment: closed to them are the
+  # runner's processes (their memory and variables), its files that are not open
+  # to all, and root. Not closed: the network, and files anyone may read.
   # A dry run's are the build's, ad hoc signed, so that it finds what only the
   # signed ones' check would; its skipped sign-macos-tarballs would skip this
   # job too without a condition of its own.
@@ -1869,13 +1877,13 @@ jobs:
             dir="$RUNNER_TEMP/worker/$arch"
             mkdir -p "$dir"
             tar -xzf "$dist/pill-v$VERSION-macos-$arch.tar.gz" -C "$dir" --strip-components 1 "pill-v$VERSION-macos-$arch/$worker"
-            workers+=("$dir/$worker")
+            workers+=(--arch "$arch" "$dir/$worker")
           done
           dir="$RUNNER_TEMP/worker/app"
           mkdir -p "$dir"
           tar -xzf "$dist/pill-desktop-v$VERSION-macos-universal.tar.gz" -C "$dir" --strip-components 3 "Pill.app/Contents/MacOS/$worker"
-          workers+=("$dir/$worker")
-          bash pill/scripts/check-dictation-worker.sh "${workers[@]}"
+          workers+=(--arch universal "$dir/$worker")
+          bash pill/scripts/check-dictation-worker.sh --as nobody "${workers[@]}"
 
   vm-image:
     name: Guest images

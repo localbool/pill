@@ -297,7 +297,7 @@ is "  ... each as its build left it" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-w
 exits "with a Developer ID in PILL_MACOS_SIGN_IDENTITY alone" 0 br whole "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-devid"
 cp "$tmp/out" "$tmp/devid.out"
 worked() { grep '^check-dictation-worker' "$CALLS"; }
-is "  ... each dictation worker run, both archs asked for" "$(worked)" "check-dictation-worker $tmp/o-devid/bin/aarch64/pill-dictation-worker $tmp/o-devid/bin/x86_64/pill-dictation-worker $tmp/o-devid/bin/universal/pill-dictation-worker"
+is "  ... each dictation worker run, held to its own archs" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-devid/bin/aarch64/pill-dictation-worker --arch x86_64 $tmp/o-devid/bin/x86_64/pill-dictation-worker --arch universal $tmp/o-devid/bin/universal/pill-dictation-worker"
 for a in aarch64 x86_64 universal; do
   t="pill-v$version-macos-$a"
   has "  ... $a: read back from its tarball" "$tmp/devid.out" "check-macos-signatures.sh: $t: "
@@ -536,6 +536,10 @@ unpart x86_64; rm "$tmp/edit/bin/x86_64/pill-gateway"
 retar "$tmp/less" x86_64 bin/x86_64
 refused "a part that lacks a program" "$tmp/less" "not built: pill-gateway"
 exits "  ... but in a dry run, which packs what built" 0 join PILL_PACKAGE_ALLOW_MISSING=1 -- --parts "$tmp/less" "$version" macos "$tmp/app" "$tmp/o-dry"
+unpart x86_64; rm "$tmp/edit/bin/x86_64/pill-dictation-worker"
+retar "$tmp/less" x86_64 bin/x86_64
+exits "a signed dry run with one arch's dictation worker alone" 0 join "${signed[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- --parts "$tmp/less" "$version" macos "$tmp/app" "$tmp/o-dry-worker"
+is "  ... runs that one, for its arch" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-dry-worker/bin/aarch64/pill-dictation-worker"
 
 # -------------------------------------------- what a part is refused for
 exits "a part of a release with no secret" 1 br arm PILL_MACOS_PART=aarch64 -- "$version" macos "$tmp/o-x"

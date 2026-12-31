@@ -1184,16 +1184,12 @@ for a in "${arches[@]}"; do
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
     bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
     # The very file packed. One a dry run could not build is not there to run.
-    if [ -f "$out/bin/$a/pill-dictation-worker" ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" != 1 ]; then workers+=("$out/bin/$a/pill-dictation-worker"); fi
+    if [ -f "$out/bin/$a/pill-dictation-worker" ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" != 1 ]; then workers+=(--arch "$a" "$out/bin/$a/pill-dictation-worker"); fi
   fi
 done
-# And that its signature lets the dictation worker do its work, and no more: a
-# build of one arch is held to that one, any other to both.
-if [ "${#workers[@]}" -gt 0 ]; then
-  only=()
-  [ "$mac_arches" = all ] || only=(--arch "$mac_arches")
-  bash "$here/check-dictation-worker.sh" ${only[@]+"${only[@]}"} "${workers[@]}"
-fi
+# And that its signature lets each dictation worker do its work, and no more:
+# each in the very archs its tarball is named for.
+[ "${#workers[@]}" -eq 0 ] || bash "$here/check-dictation-worker.sh" "${workers[@]}"
 
 # The desktop app's installer, around the same programs.
 if [ "$os" = windows ]; then

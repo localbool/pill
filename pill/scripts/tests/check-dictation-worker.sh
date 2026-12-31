@@ -10,12 +10,14 @@
 #     reason and not its own, fails, in either arch;
 #   - an archive that is not the catalog's, or cannot be had, one arch untried,
 #     and an arch this Mac cannot run, all fail;
-#   - with --arch, a worker of that arch alone passes, and one of another, or of
-#     both, does not;
+#   - each file is held to the archs its --arch names, no less and no more,
+#     whatever the others hold and before any is started; a link is refused;
+#   - a worker is started with no variable of the caller's; with --as, as that
+#     user, who can read what it needs and may not become root;
 #   - the real catalog names both of macOS's archives;
 #   - release.yml's check-dictation-workers, its step run here, gives it every
-#     worker of a release, the tarballs' and Pill.app's (that no job which signs
-#     runs it: release-workflows.sh).
+#     worker of a release, the tarballs' and Pill.app's, each with its own archs,
+#     as nobody (that no job which signs runs it: release-workflows.sh).
 #
 #   bash pill/scripts/tests/check-dictation-worker.sh
 set -uo pipefail
@@ -44,13 +46,22 @@ sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' '
 fake="$tmp/fake"
 mkdir -p "$fake"
 export CALLS="$tmp/calls" FAKE_WEB="$tmp/web"
-cat >"$fake/arch" <<'FAKE'
+# What starts a worker clears its environment, so arch and the worker know this
+# test's folder by its path, and how to go wrong by a file in it.
+cat >"$fake/arch" <<FAKE
 #!/bin/bash
-echo "arch $*" >>"$CALLS"
+tmp="$tmp"
+FAKE
+cat >>"$fake/arch" <<'FAKE'
+echo "arch $*" >>"$tmp/calls"
 [ "${FAKE_NO_ARCH:-}" != "$1" ] || { echo "arch: posix_spawnp: Bad CPU type in executable" >&2; exit 1; }
+# What a program is started with, but for what bash itself sets.
+[ "$2" = /usr/bin/true ] || /usr/bin/env | sed 's/=.*//' | grep -vx 'PWD\|OLDPWD\|SHLVL\|_' >>"$tmp/variables"
 export FAKE_SLICE="${1#-}"; shift
 exec "$@"
 FAKE
+wrong() { printf 'FAKE_HOW=%s FAKE_IN=%s\n' "${1:-}" "${2:-}" >"$tmp/how"; } # [how] [the arch it is so in]
+wrong
 printf '#!/bin/bash\n[ "$1 $#" = "-archs 2" ] || exit 1\nsed -n "s/^# archs //p" "$2"\n' >"$fake/lipo"
 cat >"$fake/curl" <<'FAKE'
 #!/bin/bash
@@ -64,6 +75,7 @@ worker() { # <file> <archs>
   cat >"$1" <<FAKE
 #!/bin/bash
 # archs $2
+. "$tmp/how"
 FAKE
   cat >>"$1" <<'FAKE'
 [ "$1 $2 $#" = "dictation-worker --check-lib 3" ] || exit 2
@@ -118,67 +130,121 @@ check() { : >"$CALLS"; mkdir -p "$tmp/work"; env PATH="$fake:$PATH" TMPDIR="$tmp
 
 # ------------------------------------------------------------------ tests
 exits "bash -n" 0 "$BASH" -n "$here/check-dictation-worker.sh"
-exits "a worker that takes the pinned library alone" 0 check "$tmp/universal"
+started() { grep -c '^arch .* dictation-worker --check-lib ' "$CALLS"; }
+rm -f "$tmp/variables"
+export R2_SECRET_ACCESS_KEY=canary ACTIONS_RUNTIME_TOKEN=canary
+exits "a universal worker that takes the pinned library alone" 0 check --arch universal "$tmp/universal"
+unset R2_SECRET_ACCESS_KEY ACTIONS_RUNTIME_TOKEN
 for slice in x86_64 arm64; do
-  has "  ... $slice" "$tmp/out" "($slice) loads the pinned library, and no altered or linked one"
-  is "  ... started as the hub starts it, on each library" "$(grep -c "^arch -$slice $tmp/universal dictation-worker --check-lib /.*/$slice/[a-z-]*/libsherpa-onnx-c-api.dylib\$" "$CALLS")" 4
+  has "  ... $slice" "$tmp/out" "$tmp/universal ($slice) loads the pinned library, and no altered or linked one"
+  is "  ... started as the hub starts it, on each library" "$(grep -c "^arch -$slice /.*/pill-dictation-worker dictation-worker --check-lib /.*/$slice/[a-z-]*/libsherpa-onnx-c-api.dylib\$" "$CALLS")" 4
 done
-is "  ... each archive downloaded once" "$(grep '^curl' "$CALLS" | grep -o 'https://github[^ ]*' | tr '\n' ' ')" \
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-x64-lib.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-arm64-lib.tar.bz2 "
+is "  ... with no variable of the caller's, a secret or any other" "$([ -e "$tmp/variables" ] && cat "$tmp/variables")" ""
+is "  ... each archive downloaded once" "$(grep '^curl' "$CALLS" | grep -o '[^/ ]*[.]tar[.]bz2$' | sort | tr '\n' ' ')" "sherpa-onnx-v2.0.3-osx-arm64-lib.tar.bz2 sherpa-onnx-v2.0.3-osx-x64-lib.tar.bz2 "
 is "  ... nothing left behind" "$(ls -A "$tmp/work")" ""
-exits "one of each arch" 0 check "$tmp/intel" "$tmp/apple"
+all=(--arch aarch64 "$tmp/apple" --arch x86_64 "$tmp/intel" --arch universal "$tmp/universal" "$tmp/universal")
+exits "one of each, and another universal one" 0 check "${all[@]}"
+is "  ... each tried in every arch it holds" "$(started)" 24
+is "  ... each archive downloaded once for them all" "$(grep -c '^curl' "$CALLS")" 2
 for slice in x86_64 arm64; do
   for c in "anything|did not refuse other-c-api's library" "follows|did not refuse linked's library" "c-api-alone|did not refuse other-ort's library" \
     "unentitled|does not load the pinned library: exit 1" "crashes|does not load the pinned library" "loader|refused other-c-api's library, but not for its own check"; do
-    exits "a worker that fails in $slice alone: ${c%%|*}" 1 env FAKE_HOW="${c%%|*}" FAKE_IN="$slice" CALLS="$CALLS" PATH="$fake:$PATH" "$BASH" "$tmp/pill/scripts/check-dictation-worker.sh" "$tmp/universal"
+    wrong "${c%%|*}" "$slice"
+    exits "a worker that fails in $slice alone: ${c%%|*}" 1 check --arch universal "$tmp/universal"
     has "  ... saying so" "$tmp/err" "$tmp/universal ($slice) ${c#*|}"
   done
 done
-exits "one arch alone" 1 check "$tmp/apple"
-has "  ... names the other" "$tmp/err" "none of the programs given holds x86_64"
-for c in "x86_64 intel x86_64 osx-x64-lib" "aarch64 apple arm64 osx-arm64-lib" "arm64 apple arm64 osx-arm64-lib"; do
+wrong
+for c in "x86_64 intel x86_64 osx-x64-lib" "aarch64 apple arm64 osx-arm64-lib"; do
   read -r a w slice flavor <<<"$c"
   exits "--arch $a: one of that arch alone" 0 check --arch "$a" "$tmp/$w"
   has "  ... tried" "$tmp/out" "$tmp/$w ($slice) loads the pinned library, and no altered or linked one"
   is "  ... that arch's archive alone downloaded" "$(grep '^curl' "$CALLS" | grep -o '[^/ ]*[.]tar[.]bz2$')" "sherpa-onnx-v2.0.3-$flavor.tar.bz2"
-  exits "  ... and one that loads any library is refused" 1 env FAKE_HOW=anything CALLS="$CALLS" PATH="$fake:$PATH" "$BASH" "$tmp/pill/scripts/check-dictation-worker.sh" --arch "$a" "$tmp/$w"
-  has "  ... saying so" "$tmp/err" "did not refuse other-c-api's library"
 done
-exits "--arch aarch64: one of the other arch" 1 check --arch aarch64 "$tmp/intel"
-has "  ... says so" "$tmp/err" "$tmp/intel holds x86_64, and --arch is for programs of arm64 alone"
-exits "--arch aarch64: a universal one" 1 check --arch aarch64 "$tmp/universal"
-has "  ... says so" "$tmp/err" "$tmp/universal holds x86_64, and --arch is for programs of arm64 alone"
-exits "--arch x86_64: one of each" 1 check --arch x86_64 "$tmp/intel" "$tmp/apple"
+# Each file is held to its own archs, whatever the others hold, before any starts.
+for c in "aarch64|intel|x86_64|arm64" "x86_64|apple|arm64|x86_64" "aarch64|universal|arm64 x86_64|arm64" "x86_64|universal|arm64 x86_64|x86_64" \
+  "universal|apple|arm64|arm64 x86_64" "universal|intel|x86_64|arm64 x86_64" "universal|other|arm64 ppc x86_64|arm64 x86_64"; do
+  IFS='|' read -r a w held must <<<"$c"
+  exits "--arch $a: one that holds $held, beside others that are right" 1 check "${all[@]}" --arch "$a" "$tmp/$w"
+  has "  ... named" "$tmp/err" "$tmp/$w holds $held, and must hold $must, no less and no more"
+  is "  ... and no worker started, in any arch" "$(started)" 0
+done
+ln -s universal "$tmp/link"
+exits "a link to a worker" 1 check --arch universal "$tmp/link"
+has "  ... says so" "$tmp/err" "$tmp/link is a link, not the program itself"
+exits "a worker with no --arch before it" 2 check "$tmp/universal"
 exits "--arch with no arch" 2 check --arch
-exits "--arch with one it does not know" 2 check --arch universal "$tmp/universal"
+exits "--arch with one it does not know" 2 check --arch ppc "$tmp/universal"
 exits "--arch with no worker" 2 check --arch x86_64
-exits "an arch nothing is pinned for" 1 check "$tmp/other"
-has "  ... names it" "$tmp/err" "holds ppc"
+
+# --as: through sudo, as a user who may not become root.
+cat >"$fake/sudo" <<'FAKE'
+#!/bin/bash
+echo "sudo $*" >>"$CALLS"
+[ "$1" = -n ] || exit 1
+[ "$2" = -H ] || exit 0 # softwareupdate
+[ "$3" = -u ] || exit 1
+who="$4"; shift 4
+[ "$who" != missing ] || { echo "sudo: unknown user missing" >&2; exit 1; }
+if [ "$1" = sudo ]; then [ "$who" = admin ]; exit; fi
+# What it is pointed at must be open to it: every folder and file, but for the
+# caller's own notes, and no folder to write in.
+for last; do :; done
+case "$last" in
+  /*.dylib)
+    box="$(dirname "$(dirname "$(dirname "$last")")")"
+    find "$box" ! -type l \( ! -perm -o=r -o -type d ! -perm -o=x -o -perm -o=w \) ! -name err ! -name archive.tar.bz2 >>"$CALLS.closed" ;;
+esac
+exec "$@"
+FAKE
+chmod 755 "$fake/sudo"
+apart() { # <calls>: every worker started was started as nobody, with no variable
+  is "  ... every worker as nobody, with an empty environment" \
+    "$(sed -n 's|^sudo -n -H -u nobody /usr/bin/env -i [^ ]*/arch \(-.* dictation-worker --check-lib .*\)|\1|p' "$CALLS")" "$(sed -n 's|^arch \(-.* dictation-worker --check-lib .*\)|\1|p' "$CALLS")"
+  is "  ... each start of them" "$(started)" "$1"
+  is "  ... all it needs open to nobody, and none of it nobody's to change" "$(cat "$CALLS.closed" 2>/dev/null)" ""
+}
+closed_umask() { (umask 077; check "$@"); }
+exits "--as nobody, whatever the umask" 0 closed_umask --as nobody "${all[@]}"
+apart 24
+# (Its own folder alone: another run may have one there.)
+box="$(sed -n 's|^arch .* --check-lib \(/tmp/check-dictation-worker[.][^/]*\)/.*|\1|p' "$CALLS" | sort -u)"
+is "  ... from one folder of its own" "$(grep -c . <<<"$box")" 1
+[ -n "$box" ] && [ ! -e "$box" ] && ok "  ... nothing left behind" || bad "  ... nothing left behind: $box"
+exits "--as a user who may become root" 1 check --as admin "${all[@]}"
+has "  ... says so" "$tmp/err" "admin may become root: nothing is run as it"
+is "  ... and none is started" "$(started)" 0
+exits "--as a user there is not" 2 check --as missing "${all[@]}"
+is "  ... and none is started" "$(started)" 0
+exits "--as root" 2 check --as root "${all[@]}"
+exits "--as with no user" 2 check --as
 export FAKE_NO_ARCH=-x86_64
-exits "a Mac without Rosetta" 1 check "$tmp/universal"
+exits "a Mac without Rosetta" 1 check --arch universal "$tmp/universal"
 unset FAKE_NO_ARCH
 has "  ... says what it needs" "$tmp/err" "softwareupdate --install-rosetta"
-exits "no worker" 1 check "$tmp/none"
+exits "no worker" 1 check --arch universal "$tmp/none"
 exits "no argument" 2 check
 
 # release.yml's own step, on a release's files.
 awk -v s="      - name: Each takes the pinned library alone" '$0 == s { f = 1; next } f && /^      - |^  [^ ]/ { exit } f && /^        run: \|$/ { r = 1; next } r { sub(/^          /, ""); print }' "$workflow" >"$tmp/step.sh"
 [ -s "$tmp/step.sh" ] && ok "release.yml: its step is found" || bad "release.yml: no step runs it"
-printf '#!/bin/bash\necho "sudo $*" >>"$CALLS"\n' >"$fake/sudo"
-chmod 755 "$fake/sudo"
-release() { # [worker]: a release's macOS files, each of its workers its own
-  local a t
+release() { # [unbuilt | <aarch64 | x86_64 | universal | app> <archs>]: a release's macOS files, one worker of other archs than it should
+  local a t held
   rm -rf "$tmp/runner" "$tmp/pack"
   mkdir -p "$tmp/runner/dist" "$tmp/pack/Pill.app/Contents/MacOS"
   for a in aarch64:arm64 x86_64:x86_64 "universal:x86_64 arm64"; do
     t="pill-v1.2.3-macos-${a%%:*}"
     mkdir -p "$tmp/pack/$t"
     echo hub >"$tmp/pack/$t/pill-hub"
-    [ "${1:-}" = unbuilt ] || worker "$tmp/pack/$t/pill-dictation-worker" "${a#*:}"
+    held="${a#*:}"; [ "${1:-}" != "${a%%:*}" ] || held="$2"
+    [ "${1:-}" = unbuilt ] || worker "$tmp/pack/$t/pill-dictation-worker" "$held"
     tar -C "$tmp/pack" -czf "$tmp/runner/dist/$t.tar.gz" "$t"
   done
   if [ "${1:-}" = unbuilt ]; then printf '#!/bin/sh\nexit 1\n' >"$tmp/pack/Pill.app/Contents/MacOS/pill-dictation-worker"
-  else worker "$tmp/pack/Pill.app/Contents/MacOS/pill-dictation-worker" "x86_64 arm64"; fi
+  else
+    held="x86_64 arm64"; [ "${1:-}" != app ] || held="$2"
+    worker "$tmp/pack/Pill.app/Contents/MacOS/pill-dictation-worker" "$held"
+  fi
   tar -C "$tmp/pack" -czf "$tmp/runner/dist/pill-desktop-v1.2.3-macos-universal.tar.gz" Pill.app
 }
 step() { # <dry run> [VAR=value...]
@@ -190,9 +256,19 @@ for dry in false true; do
   release
   exits "release.yml: every worker of a release (dry run: $dry)" 0 step "$dry"
   is "  ... the tarballs' and Pill.app's, each arch it holds" "$(sed -n "s|^check-dictation-worker.sh: $tmp/runner/worker/\(.*\)/pill-dictation-worker (\(.*\)) loads .*|\1 \2|p" "$tmp/out" | tr '\n' ',')" \
-    "aarch64 arm64,x86_64 x86_64,universal x86_64,universal arm64,app x86_64,app arm64,"
-  if grep '^sudo' "$CALLS" | grep -qv '^sudo -n softwareupdate --install-rosetta --agree-to-license$'; then bad "  ... sudo never asks for a password"; else ok "  ... sudo never asks for a password"; fi
-  exits "release.yml: one that loads any library (dry run: $dry)" 1 step "$dry" FAKE_HOW=anything
+    "aarch64 arm64,x86_64 x86_64,universal arm64,universal x86_64,app arm64,app x86_64,"
+  apart 24
+  if grep '^sudo' "$CALLS" | grep -qv '^sudo -n '; then bad "  ... sudo never asks for a password"; else ok "  ... sudo never asks for a password"; fi
+  wrong anything
+  exits "release.yml: one that loads any library (dry run: $dry)" 1 step "$dry"
+  wrong
+  # Thin where it should not be, or another arch's: no other file makes up for it.
+  for c in "app|arm64" "app|x86_64" "universal|arm64" "universal|x86_64" "aarch64|x86_64" "x86_64|arm64" "aarch64|x86_64 arm64"; do
+    release "${c%%|*}" "${c#*|}"
+    exits "release.yml: $([ "${c%%|*}" = app ] && echo Pill.app || echo "the ${c%%|*} tarball")'s worker holds ${c#*|} (dry run: $dry)" 1 step "$dry"
+    has "  ... named" "$tmp/err" "/worker/${c%%|*}/pill-dictation-worker holds "
+    is "  ... and none is started" "$(started)" 0
+  done
 done
 release unbuilt
 # (GNU tar's code for it is 2, macOS's 1.)
@@ -203,19 +279,19 @@ exits "  ... a dry run that built none" 0 step true
 has "  ... says so" "$tmp/out" "::warning::pill-dictation-worker is not built; it is not checked"
 
 mv "$FAKE_WEB" "$FAKE_WEB.held"
-exits "an archive that cannot be had" 1 check "$tmp/universal"
-has "  ... names it" "$tmp/err" "sherpa-onnx-v2.0.3-osx-x64-lib.tar.bz2 could not be downloaded"
+exits "an archive that cannot be had" 1 check --arch universal "$tmp/universal"
+has "  ... names it" "$tmp/err" "sherpa-onnx-v2.0.3-osx-arm64-lib.tar.bz2 could not be downloaded"
 mv "$FAKE_WEB.held" "$FAKE_WEB"
 printf 'x' >>"$FAKE_WEB/sherpa-onnx-v2.0.3-osx-arm64-lib.tar.bz2"
-exits "an archive that is not the catalog's" 1 check "$tmp/universal"
+exits "an archive that is not the catalog's" 1 check --arch universal "$tmp/universal"
 has "  ... names it" "$tmp/err" "sherpa-onnx-v2.0.3-osx-arm64-lib.tar.bz2 is not the catalog's"
 : >"$catalog"
-exits "a catalog it cannot read" 1 check "$tmp/universal"
+exits "a catalog it cannot read" 1 check --arch universal "$tmp/universal"
 
 # The real catalog, read by the real script; nothing is downloaded.
 : >"$CALLS"
 rm -rf "$FAKE_WEB"
-for w in intel apple; do exits "the real catalog: $w" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-dictation-worker.sh" "$tmp/$w"; done
+for w in x86_64:intel aarch64:apple; do exits "the real catalog: ${w#*:}" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-dictation-worker.sh" --arch "${w%%:*}" "$tmp/${w#*:}"; done
 is "  ... both of macOS's archives" "$(grep -o 'https://github[^ ]*' "$CALLS" | sed 's/v[0-9.]*[0-9]/V/g' | tr '\n' ' ')" \
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/V/sherpa-onnx-V-osx-x64-shared-no-tts-lib.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/V/sherpa-onnx-V-osx-arm64-shared-no-tts-lib.tar.bz2 "
 
