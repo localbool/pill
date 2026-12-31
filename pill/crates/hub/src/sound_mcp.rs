@@ -32,6 +32,11 @@
 //!   named by its `pill-att://` link everywhere the answer named its
 //!   address ([`with_kept_file`]). Once for each task, one call at a time
 //!   ([`KeptOnce`]): asked for again, it is the same file.
+//! - **A task outlives the hub's restart.** Whose it is, the file it was
+//!   kept as and the answer that named it are in `keys.db` too
+//!   ([`Keys::sound_task_bind`]), read again as the hub starts. A finished
+//!   one pill-router no longer keeps is answered from there, while its file
+//!   is still its thread's ([`SoundBridge::recall_kept_result`]).
 //! - **No address or key goes on.** An answer carries no `_meta`, no web
 //!   address and never the key ([`Upstream::hide`]); a failure's words are
 //!   the hub's own. The key goes to the address it was given for alone
@@ -83,6 +88,12 @@ const ANSWER_MARGIN: Duration = Duration::from_secs(2);
 const LIST_ATTEMPT_WITHIN: Duration = Duration::from_secs(10);
 /// The most tasks whose thread is remembered; past it the oldest go.
 pub const TASKS_MOST: usize = 4096;
+/// The longest answer kept with its task's file: past it the file alone is,
+/// and the answer is made again from it ([`kept_result`]).
+const SOUND_RESULT_JSON_MOST: usize = 64 * 1024;
+/// How long a call waits to note its task in `keys.db`, where a move or a
+/// change of the master key holds it: a render is never lost to that.
+const NOTE_WITHIN: Duration = Duration::from_secs(1);
 /// The longest id of a task that is remembered.
 const TASK_ID_MOST: usize = 256;
 /// Where pill-router serves a finished sound: one plain segment after it.
@@ -101,7 +112,9 @@ const NO_METHOD: &str = "the Sound server has no such method";
 const MCP_NO_METHOD: i64 = -32601;
 const AWAY: &str = "Sound is not available just now: try again shortly";
 const LOST: &str = "the render's outcome is not known: it may have happened, so it was not sent again. Ask the user before rendering it again";
-const NOT_FOUND: &str = "sound task not found";
+/// The same for a task never made, one forgotten and another thread's: it
+/// never says which.
+const NOT_FOUND: &str = "sound task not found (only tasks started in this thread can be looked up here, or this task is no longer retained)";
 const ANOTHER_TASK: &str = "pill-router answered of another sound: ask for this one again with get_audio_result";
 const NOT_KEPT: &str = "the sound was made, but its file could not be kept. Ask for it again with get_audio_result";
 const TOO_LARGE: &str = "it is too large";
@@ -110,6 +123,8 @@ const _: () = assert!(SOUND_FILE_MOST == 64 << 20, "OVER_MOST says how large");
 /// What each render's description ends with, for a model whose harness gave
 /// up on the call and so never read [`LOST`].
 const RENDER_NOTE: &str = "If a call is lost or times out, the sound may have been rendered all the same: confirm with the user before rendering it again.";
+/// What [`GET_RESULT`]'s description ends with.
+const GET_RESULT_NOTE: &str = "Only tasks started in this thread can be looked up here; share a finished clip with other threads using its pill-att:// attachment ID.";
 const NO_STORE: &str = "the hub cannot keep a sound's file just now, so nothing was rendered: try again shortly";
 
 /// The Sound server's id: worked out, the same on every start, under a
@@ -190,8 +205,8 @@ fn plan(store: &SqliteStore, audience: &Audience, sound: fn(&pill_proto::PillRou
 type KeptOnce = tokio::sync::Mutex<Option<AttachmentId>>;
 
 /// Whose each render's task is: the thread its answer went to, and the
-/// file it was kept as. The newest [`TASKS_MOST`], in memory alone
-/// (pill-router's own go as it restarts).
+/// file it was kept as. The newest [`TASKS_MOST`], as `keys.db` has them
+/// too ([`SoundBridge::new`]).
 #[derive(Debug, Default)]
 pub struct TaskOwners {
     of: HashMap<String, (ThreadId, Arc<KeptOnce>)>,
@@ -199,11 +214,21 @@ pub struct TaskOwners {
 }
 
 impl TaskOwners {
-    /// Notes `task` as `thread`'s, the newest. One that is another
-    /// thread's stays theirs.
-    pub fn bind(&mut self, task: &str, thread: &ThreadId) {
+    /// As `keys.db` kept them ([`Keys::sound_tasks_load`]), oldest first.
+    fn kept(tasks: Vec<(String, ThreadId, Option<AttachmentId>)>) -> TaskOwners {
+        let mut owners = TaskOwners::default();
+        for (task, thread, file) in tasks {
+            owners.order.push_back(task.clone());
+            owners.of.insert(task, (thread, Arc::new(KeptOnce::new(file))));
+        }
+        owners
+    }
+
+    /// Notes `task` as `thread`'s, the newest: whether it is. One that is
+    /// another thread's stays theirs.
+    pub fn bind(&mut self, task: &str, thread: &ThreadId) -> bool {
         match self.of.get(task) {
-            Some((owner, _)) if owner != thread => return,
+            Some((owner, _)) if owner != thread => return false,
             Some(_) => self.order.retain(|held| held != task),
             None => drop(self.of.insert(task.to_owned(), (thread.clone(), Arc::default()))),
         }
@@ -212,6 +237,15 @@ impl TaskOwners {
             if let Some(oldest) = self.order.pop_front() {
                 self.of.remove(&oldest);
             }
+        }
+        true
+    }
+
+    /// Lets `task` go, where it is `thread`'s.
+    fn let_go(&mut self, task: &str, thread: &ThreadId) {
+        if self.owns(task, thread) {
+            self.of.remove(task);
+            self.order.retain(|held| held != task);
         }
     }
 
@@ -437,6 +471,22 @@ pub fn with_kept_file(result: &Value, mut said: Map<String, Value>, attachment: 
     json!({ "content": content, "structuredContent": said, "isError": false })
 }
 
+/// The answer a finished `task` is given from its file alone.
+fn kept_result(task: &str, file: &AttachmentMeta) -> Value {
+    let mut said = Map::new();
+    said.insert("task_id".into(), json!(task));
+    said.insert("status".into(), json!("completed"));
+    said.insert("file".into(), json!({ "name": file.name, "mime_type": file.mime, "size": file.size }));
+    with_kept_file(&json!({}), said, file.id.as_str())
+}
+
+/// An answer kept as JSON, where it is a finished one that names `file`.
+fn kept_answer(raw: &str, file: &AttachmentId) -> Option<Value> {
+    let said: Value = serde_json::from_str(raw).ok()?;
+    let names = said.pointer("/structuredContent/file/attachment_id").and_then(Value::as_str) == Some(file.as_str());
+    (names && said.get("isError").and_then(Value::as_bool) == Some(false)).then_some(said)
+}
+
 /// A tool's own error, as pill-router says one: its code and words, and the
 /// task it is of where there is one to ask for again.
 fn tool_error(code: &str, message: &str, task: Option<&str>) -> Value {
@@ -644,6 +694,13 @@ impl Drop for JustKept {
     }
 }
 
+/// A file kept before, while it is there and still `row`'s thread's to send.
+async fn still_kept(stores: &Stores, id: AttachmentId, row: &Thread) -> Option<AttachmentMeta> {
+    let (uploads, sender) = (stores.uploads.clone(), Sender::Work(row.project.clone()));
+    let there = tokio::task::spawn_blocking(move || crate::attachments::recall(&uploads, &id).filter(|_| crate::attachments::may_send(&uploads, &id, &sender))).await;
+    there.ok().flatten()
+}
+
 /// The hub's side of the Sound server: what [`crate::mcp_proxy::McpHub`]
 /// hands each admitted message to.
 pub struct SoundBridge {
@@ -657,12 +714,18 @@ pub struct SoundBridge {
 }
 
 impl SoundBridge {
+    /// With the tasks `keys` kept from before the hub started; none of them
+    /// where they cannot be read, which stops nothing else.
     pub fn new(record: Record, keys: Arc<Keys>) -> SoundBridge {
+        let tasks = keys.sound_tasks_load(TASKS_MOST).unwrap_or_else(|why| {
+            eprintln!("pill-hub: whose each Sound task is could not be read: {why}");
+            Vec::new()
+        });
         SoundBridge {
             record,
             keys,
             stores: OnceLock::new(),
-            owners: Mutex::default(),
+            owners: Mutex::new(TaskOwners::kept(tasks)),
             #[cfg(test)]
             slow_store: Duration::ZERO,
         }
@@ -676,6 +739,13 @@ impl SoundBridge {
 
     fn owners(&self) -> std::sync::MutexGuard<'_, TaskOwners> {
         self.owners.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Writes what a call notes of its task to `keys.db`. The call goes on
+    /// without it where it cannot be written now: none.
+    async fn note<T>(&self, work: impl FnOnce(&Keys) -> Result<T, String>) -> Option<T> {
+        let noted = tokio::time::timeout(NOTE_WITHIN, self.keys.write(work)).await.unwrap_or_else(|_| Err("it took too long".to_owned()));
+        noted.inspect_err(|why| eprintln!("pill-hub: a Sound task was not noted: {why}")).ok()
     }
 
     /// pill-router as `plan` says; none where its key is no longer held or
@@ -728,7 +798,7 @@ impl SoundBridge {
 
     /// pill-router's tools, held to [`TOOLS`], with no `_meta` or web
     /// address at any depth, each render's description ending with
-    /// [`RENDER_NOTE`]. A list
+    /// [`RENDER_NOTE`] and [`GET_RESULT`]'s with [`GET_RESULT_NOTE`]. A list
     /// changes nothing, so it alone is asked for once more where the first
     /// got no answer.
     async fn list(&self, plan: &SoundPlan, message: &Value, id: &Value) -> Option<Value> {
@@ -746,9 +816,14 @@ impl SoundBridge {
         let mut listed = crate::remote_mcp::tools_for_model(answer.get("result")?, &ToolPolicy::standard()).ok()?;
         let tools = listed["tools"].as_array_mut()?;
         tools.retain(|tool| tool.get("name").and_then(Value::as_str).is_some_and(|name| TOOLS.contains(&name)));
-        for tool in tools.iter_mut().filter(|tool| tool.get("name").and_then(Value::as_str).is_some_and(|name| RENDERS.contains(&name))) {
+        for tool in tools.iter_mut() {
+            let note = match tool.get("name").and_then(Value::as_str) {
+                Some(GET_RESULT) => GET_RESULT_NOTE,
+                Some(name) if RENDERS.contains(&name) => RENDER_NOTE,
+                _ => continue,
+            };
             let said = tool.get("description").and_then(Value::as_str).unwrap_or_default().trim_end();
-            tool["description"] = json!(format!("{said} {RENDER_NOTE}").trim_start());
+            tool["description"] = json!(format!("{said} {note}").trim_start());
         }
         without_dialect(&mut listed);
         plain_result(&mut listed);
@@ -794,6 +869,7 @@ impl SoundBridge {
         };
         let failed = said.get("isError").and_then(Value::as_bool) == Some(true);
         let mut out = said.clone();
+        let mut finished = None;
         if let Some(structured) = structured_of(said) {
             let named = structured.get("task_id").filter(|task| !task.is_null());
             if let Some(asked) = asked.as_deref().filter(|asked| named.is_some_and(|named| named != asked)) {
@@ -806,12 +882,28 @@ impl SoundBridge {
                 // Whatever became of it: pill-router names the task of a
                 // render it lost track of, which may yet be finished. And
                 // before its file is fetched: one that could not be kept
-                // can be asked for again.
-                self.owners().bind(task, thread);
+                // can be asked for again, after a restart too.
+                let its = self.owners().bind(task, thread);
+                if its && self.note(|keys| keys.sound_task_bind(task, thread, TASKS_MOST, now)).await == Some(false) {
+                    // Another thread's from before what is in memory.
+                    self.owners().let_go(task, thread);
+                }
+            }
+            if let Some(task) = task.as_deref().filter(|_| failed && tool == GET_RESULT) {
+                // pill-router keeps a sound for a day, and none as it
+                // restarts: what the hub kept of it is given still.
+                if structured.get("error").and_then(|error| error.get("code")).and_then(Value::as_str) == Some("not_found") {
+                    if let Some(kept) = self.recall_kept_result(thread, task, &upstream).await {
+                        return result(kept);
+                    }
+                }
             }
             if !failed && (render || tool == GET_RESULT) && structured.get("status").and_then(Value::as_str) == Some("completed") {
                 match self.keep(&upstream, thread, task.as_deref(), &structured, until, now).await {
-                    Ok(kept) => out = with_kept_file(said, structured, kept.id.as_str()),
+                    Ok(kept) => {
+                        out = with_kept_file(said, structured, kept.id.as_str());
+                        finished = task.map(|task| (task, kept.id));
+                    }
                     Err(why) => {
                         eprintln!("pill-hub: a sound made for thread {thread} was not kept: {why}");
                         if why == TOO_LARGE {
@@ -824,7 +916,34 @@ impl SoundBridge {
         }
         plain_result(&mut out);
         upstream.hide(&mut out);
+        if let Some((task, file)) = finished.filter(|(task, _)| self.owners().owns(task, thread)) {
+            // As it is given, with no address or key in it.
+            let said = Some(out.to_string()).filter(|said| said.len() <= SOUND_RESULT_JSON_MOST);
+            self.note(|keys| keys.sound_task_mark_kept(&task, thread, &file, said.as_deref(), now)).await;
+        }
         result(out)
+    }
+
+    /// The answer a finished `task` of `thread`'s was given, for one
+    /// pill-router no longer has: none where it never finished, or its file
+    /// is gone or no longer its thread's to send.
+    async fn recall_kept_result(&self, thread: &ThreadId, task: &str, upstream: &Upstream) -> Option<Value> {
+        let kept = self.keys.sound_task_kept(task, thread).inspect_err(|why| eprintln!("pill-hub: a finished Sound task could not be read: {why}"));
+        let (id, said) = kept.ok()??;
+        let row = self.keeps_files(thread).await?;
+        let file = still_kept(self.stores.get()?, id, &row).await?;
+        let mut out = said.and_then(|said| kept_answer(&said, &file.id)).unwrap_or_else(|| kept_result(task, &file));
+        plain_result(&mut out);
+        upstream.hide(&mut out);
+        Some(out)
+    }
+
+    /// `thread` as the record has it now, while it may keep files: none for
+    /// one gone, archived or a contact's.
+    async fn keeps_files(&self, thread: &ThreadId) -> Option<Thread> {
+        let of = thread.clone();
+        let row = self.record.read(move |store| store.find::<Thread>(of.as_str())).await.ok().flatten();
+        row.filter(|row| row.state != ThreadState::Archived && !row.contact_conversation())
     }
 
     /// The file a finished call names, fetched and kept for `thread`, or
@@ -842,15 +961,9 @@ impl SoundBridge {
             Some(once) => Some(tokio::time::timeout(left_until(until.kept), once.lock_owned()).await.map_err(|_| "it is still being stored")?),
             None => None,
         };
-        // Whose it is, as the record says now: none for a thread gone,
-        // archived or a contact's.
-        let of = thread.clone();
-        let row = self.record.read(move |store| store.find::<Thread>(of.as_str())).await.ok().flatten();
-        let row = row.filter(|row| row.state != ThreadState::Archived && !row.contact_conversation()).ok_or("its thread keeps no files")?;
+        let row = self.keeps_files(thread).await.ok_or("its thread keeps no files")?;
         if let Some(id) = once.as_ref().and_then(|once| (**once).clone()) {
-            let (uploads, sender) = (stores.uploads.clone(), Sender::Work(row.project.clone()));
-            let there = tokio::task::spawn_blocking(move || crate::attachments::recall(&uploads, &id).filter(|_| crate::attachments::may_send(&uploads, &id, &sender))).await;
-            if let Some(kept) = there.ok().flatten() {
+            if let Some(kept) = still_kept(&stores, id, &row).await {
                 return Ok(kept);
             }
         }
@@ -1066,6 +1179,24 @@ mod tests {
         assert_eq!((owners.of.len(), owners.order.len()), (TASKS_MOST, TASKS_MOST));
     }
 
+    /// Tasks kept from before are their threads' in the same order, each
+    /// with its file; one let go is let go by its own thread alone.
+    #[test]
+    fn tasks_kept_from_before_are_as_they_were() {
+        let (a, b): (ThreadId, ThreadId) = ("thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), "thr_01ARZ3NDEKTSV4RRFFQ69G5F02".parse().unwrap());
+        let file: AttachmentId = "att_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let mut owners = TaskOwners::kept(vec![("t-0".into(), a.clone(), Some(file.clone())), ("t-1".into(), b.clone(), None)]);
+        assert_eq!(*owners.kept_once("t-0", &a).unwrap().try_lock().unwrap(), Some(file));
+        assert_eq!(*owners.kept_once("t-1", &b).unwrap().try_lock().unwrap(), None);
+        assert_eq!((owners.bind("t-1", &a), owners.bind("t-0", &a)), (false, true));
+        assert_eq!(owners.order, ["t-1", "t-0"]);
+        owners.let_go("t-0", &b);
+        assert!(owners.owns("t-0", &a));
+        owners.let_go("t-0", &a);
+        assert!(!owners.owns("t-0", &a) && owners.owns("t-1", &b));
+        assert_eq!((owners.of.len(), owners.order.len()), (1, 1));
+    }
+
     #[test]
     fn an_answer_is_the_one_to_its_request() {
         let id = json!(7);
@@ -1221,6 +1352,60 @@ mod tests {
         assert_ne!(anew, a);
         assert_eq!(one.file(GET_RESULT).await, anew);
         assert_eq!((one.fetched(), one.kept()), (2, 1));
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// A finished task is answered from what the hub kept: the answer as it
+    /// was given, or one made from its file where that was too long to keep
+    /// or names another; never to another thread, nor once its file is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finished_task_is_answered_from_what_was_kept() {
+        let one = one_sound("sound-recalled").await;
+        let upstream = one.bridge.upstream(&one.plan).await.unwrap();
+        let recalled = |thread: &ThreadId| {
+            let (thread, bridge, upstream) = (thread.clone(), &one.bridge, &upstream);
+            async move { bridge.recall_kept_result(&thread, "snd_1", upstream).await }
+        };
+        assert_eq!(recalled(&one.thread).await, None, "never made");
+        let file = one.file("generate_audio").await;
+        let given = recalled(&one.thread).await.expect("kept");
+        assert_eq!((given["isError"].as_bool(), given["structuredContent"]["file"]["name"].as_str()), (Some(false), Some("a.wav")));
+        let stranger: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F09".parse().unwrap();
+        assert_eq!(recalled(&stranger).await, None);
+
+        let other = json!({ "isError": false, "structuredContent": { "file": { "attachment_id": "att_01ARZ3NDEKTSV4RRFFQ69G5F09" } } }).to_string();
+        let failed = json!({ "isError": true, "structuredContent": { "file": { "attachment_id": file } } }).to_string();
+        for said in [None, Some("no JSON"), Some(other.as_str()), Some(failed.as_str())] {
+            one.bridge.keys.sound_task_mark_kept("snd_1", &one.thread, &file, said, 2).unwrap();
+            let made = recalled(&one.thread).await.unwrap_or_else(|| panic!("{said:?}"));
+            let uri = format!("pill-att://{file}");
+            let structured = &made["structuredContent"];
+            assert_eq!((structured["task_id"].as_str(), structured["status"].as_str(), made["isError"].as_bool()), (Some("snd_1"), Some("completed"), Some(false)), "{said:?}");
+            assert_eq!(structured["file"], json!({ "url": uri, "attachment_id": file, "name": "a.wav", "mime_type": "audio/wav", "size": 100 }), "{said:?}");
+            assert!(structured["save_hint"].as_str().unwrap().contains(&uri));
+            assert_eq!(made["content"][1], json!({ "type": "resource_link", "uri": uri, "name": "a.wav", "mimeType": "audio/wav" }));
+        }
+        crate::attachments::forget(&one.stores.uploads, &file);
+        assert_eq!(recalled(&one.thread).await, None, "its file is gone");
+        let _ = std::fs::remove_dir_all(&one.dir);
+    }
+
+    /// A finished render is answered though its task cannot be noted, and
+    /// one `keys.db` holds as another thread's is taken from no one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_render_is_answered_whatever_keys_db_says_of_its_task() {
+        let one = one_sound("sound-unnoted").await;
+        let held = one.bridge.keys.vault_rekey.write().await;
+        one.file("generate_audio").await;
+        drop(held);
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(Vec::new()), "not noted");
+        assert!(one.bridge.owners().owns("snd_1", &one.thread), "its thread's all the same");
+
+        let stranger: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5F09".parse().unwrap();
+        one.bridge.keys.sound_task_bind("snd_1", &stranger, 9, 1).unwrap();
+        one.file("generate_audio").await;
+        assert_eq!(one.bridge.keys.sound_tasks_load(9), Ok(vec![("snd_1".to_owned(), stranger, None)]));
+        assert_eq!(one.call(GET_RESULT, Duration::from_secs(30)).await["error"]["code"], "not_found");
         let _ = std::fs::remove_dir_all(&one.dir);
     }
 

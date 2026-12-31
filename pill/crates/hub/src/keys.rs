@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use pill_proto::api::PILL_ROUTER_SECRET_NAME;
 use pill_proto::vault::VaultProvider;
-use pill_proto::{DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, Rejected, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
+use pill_proto::{AttachmentId, DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, Rejected, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
@@ -615,7 +615,11 @@ impl Keys {
              CREATE TABLE IF NOT EXISTS vault_approved_use (\
                 kind TEXT NOT NULL, ask TEXT NOT NULL, part TEXT NOT NULL, first_at INTEGER NOT NULL, count INTEGER NOT NULL,\
                 node TEXT, target TEXT, retain_until INTEGER NOT NULL, refusals INTEGER NOT NULL DEFAULT 0,\
-                PRIMARY KEY (kind, ask, part));",
+                PRIMARY KEY (kind, ask, part));\
+             CREATE TABLE IF NOT EXISTS sound_task (\
+                task_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, attachment_id TEXT, result_json TEXT,\
+                seq INTEGER NOT NULL, updated_at INTEGER NOT NULL);\
+             CREATE INDEX IF NOT EXISTS sound_task_seq ON sound_task (seq);",
         )?;
         // A store made before refused fills were given back.
         let has_refusals: bool = conn.prepare("SELECT 1 FROM pragma_table_info('vault_approved_use') WHERE name = 'refusals'").and_then(|mut stmt| stmt.exists([]))?;
@@ -1463,6 +1467,79 @@ impl Keys {
                 params![pill_proto::vault::SecretIntakeMode::CARD_APPROVE, ask.as_str()],
             )
             .map_err(|err| format!("keys.db: {err}"))
+    }
+
+    // --------------------------------------------------------- Sound's tasks
+
+    /// Whose each Sound task is ([`crate::sound_mcp`]), and the file it was
+    /// kept as: the newest `limit`, the oldest of them first. A row that
+    /// names no thread is passed over; a file's id that does not read is
+    /// none.
+    pub(crate) fn sound_tasks_load(&self, limit: usize) -> Result<Vec<(String, ThreadId, Option<AttachmentId>)>, String> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT task_id, thread_id, attachment_id FROM (SELECT task_id, thread_id, attachment_id, seq FROM sound_task ORDER BY seq DESC LIMIT ?1) ORDER BY seq ASC")
+            .map_err(|err| format!("keys.db: {err}"))?;
+        let rows = stmt
+            .query_map([limit as i64], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?)))
+            .map_err(|err| format!("keys.db: {err}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (task, thread, file) = row.map_err(|err| format!("keys.db: {err}"))?;
+            let Ok(thread) = ThreadId::parse(&thread) else { continue };
+            out.push((task, thread, file.and_then(|file| AttachmentId::parse(&file).ok())));
+        }
+        Ok(out)
+    }
+
+    /// Notes a Sound task as `thread`'s, the newest, and lets go of the
+    /// oldest past `limit`. Whether it is `thread`'s: one that is another
+    /// thread's stays theirs, its row untouched. Ordered by a count of its
+    /// own, never by the clock.
+    pub(crate) fn sound_task_bind(&self, task_id: &str, thread: &ThreadId, limit: usize, now: Millis) -> Result<bool, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let mut conn = self.conn_to_write()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(failed)?;
+        let owner: Option<String> = tx.query_row("SELECT thread_id FROM sound_task WHERE task_id = ?1", [task_id], |row| row.get(0)).optional().map_err(failed)?;
+        if owner.as_deref().is_some_and(|owner| owner != thread.as_str()) {
+            return Ok(false);
+        }
+        let seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM sound_task", [], |row| row.get(0)).map_err(failed)?;
+        if owner.is_some() {
+            tx.execute("UPDATE sound_task SET seq = ?1, updated_at = ?2 WHERE task_id = ?3 AND thread_id = ?4", params![seq, now, task_id, thread.as_str()]).map_err(failed)?;
+        } else {
+            tx.execute("INSERT INTO sound_task (task_id, thread_id, seq, updated_at) VALUES (?1, ?2, ?3, ?4)", params![task_id, thread.as_str(), seq, now]).map_err(failed)?;
+            tx.execute("DELETE FROM sound_task WHERE task_id NOT IN (SELECT task_id FROM sound_task ORDER BY seq DESC LIMIT ?1)", [limit as i64]).map_err(failed)?;
+        }
+        tx.commit().map_err(failed)?;
+        Ok(true)
+    }
+
+    /// Notes the file a Sound task of `thread`'s was kept as, and the answer
+    /// that named it (`result_json`, none where it is too long to keep).
+    /// Never makes a task, nor gives one to another thread.
+    pub(crate) fn sound_task_mark_kept(&self, task_id: &str, thread: &ThreadId, attachment: &AttachmentId, result_json: Option<&str>, now: Millis) -> Result<(), String> {
+        self.conn_to_write()?
+            .execute(
+                "UPDATE sound_task SET attachment_id = ?1, result_json = ?2, updated_at = ?3 WHERE task_id = ?4 AND thread_id = ?5",
+                params![attachment.as_str(), result_json, now, task_id, thread.as_str()],
+            )
+            .map(|_| ())
+            .map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// The file a Sound task of `thread`'s was kept as, and the answer that
+    /// named it where that was kept too. None for one never finished, and
+    /// for another thread's.
+    pub(crate) fn sound_task_kept(&self, task_id: &str, thread: &ThreadId) -> Result<Option<(AttachmentId, Option<String>)>, String> {
+        let kept: Option<(String, Option<String>)> = self
+            .conn()
+            .query_row("SELECT attachment_id, result_json FROM sound_task WHERE task_id = ?1 AND thread_id = ?2 AND attachment_id IS NOT NULL", [task_id, thread.as_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()
+            .map_err(|err| format!("keys.db: {err}"))?;
+        Ok(kept.and_then(|(file, result)| Some((AttachmentId::parse(&file).ok()?, result))))
     }
 
     /// Remembers whether the value kept under `name` holds a sign-in, read
@@ -2936,6 +3013,7 @@ mod tests {
         let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
         let member: MemberId = "mem_01JD0000000000000000000001".parse().unwrap();
         let bundle: PageAuthBundle = serde_json::from_value(serde_json::json!({ "kind": "bearer", "secret": "at-one" })).unwrap();
+        let file: AttachmentId = "att_01JD0000000000000000000001".parse().unwrap();
         let version = keys.put_secret("kept", "one", 1).unwrap();
         keys.put_intake_token("lapsed", "{}", "me", 1, 5).unwrap();
         keys.put_intake_token("good", "{}", "me", 1, 1_000).unwrap();
@@ -2956,6 +3034,8 @@ mod tests {
             ("the relay's key", Box::new(|| keys.relay_identity_seed().map(drop))),
             ("the person key", Box::new(|| keys.person_key_secret().map(drop))),
             ("a View's sign-in", Box::new(|| keys.page_auth_put(&member, "workspace", "github", &bundle, 2).map(drop))),
+            ("a sound's task", Box::new(|| keys.sound_task_bind("snd_1", &thread, 8, 2).map(drop))),
+            ("a sound's file", Box::new(|| keys.sound_task_mark_kept("snd_1", &thread, &file, None, 2))),
             ("a secret let go", Box::new(|| keys.drop_secret("kept").map(drop))),
         ];
         keys.closed_for_copy().await;
@@ -3598,11 +3678,11 @@ mod tests {
             names(&conn, "table"),
             [
                 "appdrop_drop", "device", "device_key", "device_push", "device_session", "hub_secret", "meta", "node", "page_auth", "page_auth_version",
-                "reset_claim", "reset_spend", "secret", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "token",
+                "reset_claim", "reset_spend", "secret", "secret_history", "secret_intake_token", "secret_meta", "secret_version", "sound_task", "token",
                 "vault_approved_use", "vault_lock", "vault_notice_owed", "vault_sync_queue", "vault_tries",
             ]
         );
-        assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "device_session_of", "reset_claim_of", "secret_history_name", "secret_meta_source"]);
+        assert_eq!(names(&conn, "index"), ["appdrop_drop_active", "device_session_of", "reset_claim_of", "secret_history_name", "secret_meta_source", "sound_task_seq"]);
         let has_expect = |conn: &Connection| -> bool {
             conn.query_row("SELECT count(*) FROM pragma_table_info('reset_claim') WHERE name = 'expect_left'", [], |row| row.get::<_, i64>(0)).unwrap() == 1
         };
@@ -3656,9 +3736,9 @@ mod tests {
         // Every table of a new file, VC-1's `secret_intake_token` and VS-1's
         // `vault_sync_queue`, VP-1's `vault_lock`, `vault_notice_owed` and
         // `vault_tries`, VA-4H's `vault_approved_use`, AVW-1's
-        // `secret_history` and SEC-5C's `device_key` and `device_session`
-        // with them.
-        assert_eq!(names(&conn, "table").len(), 23);
+        // `secret_history`, SEC-5C's `device_key` and `device_session` and
+        // Sound's `sound_task` with them.
+        assert_eq!(names(&conn, "table").len(), 24);
         drop(conn);
         // Opened again: nothing more to do, nothing lost.
         let conn = Keys::connect(&path).unwrap();
@@ -3861,6 +3941,75 @@ mod tests {
         }
         let refused = Keys::open_with_key(&db, &local, Kek::random().unwrap()).err().unwrap();
         assert!(refused.contains("unsealed"), "{refused}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whose a Sound task is outlives the file being closed, and is never
+    /// changed by another thread's call; past the most, the oldest named go,
+    /// whatever the clock says.
+    #[test]
+    fn a_sound_task_stays_its_threads_and_the_oldest_go() {
+        let dir = scratch("sound-tasks");
+        let (db, local) = (dir.join("keys.db"), dir.join("local.key"));
+        let (a, b) = (thread(0), thread(1));
+        let keys = Keys::open(&db, &local).unwrap();
+        for task in ["t-0", "t-1", "t-2"] {
+            assert_eq!(keys.sound_task_bind(task, &a, 3, 7), Ok(true));
+        }
+        let was = every_row(&keys);
+        assert_eq!(keys.sound_task_bind("t-0", &b, 3, 8), Ok(false));
+        assert_eq!(every_row(&keys), was, "another's is not touched, nor made the newest");
+        // Named again, it is the newest.
+        assert_eq!(keys.sound_task_bind("t-0", &a, 3, 7), Ok(true));
+        let order = |keys: &Keys, most: usize| keys.sound_tasks_load(most).unwrap().into_iter().map(|(task, thread, _)| (task, thread)).collect::<Vec<_>>();
+        let own = |task: &str, thread: &ThreadId| (task.to_owned(), thread.clone());
+        drop(keys);
+        let keys = Keys::open(&db, &local).unwrap();
+        assert_eq!(order(&keys, 3), [own("t-1", &a), own("t-2", &a), own("t-0", &a)]);
+        assert_eq!(order(&keys, 2), [own("t-2", &a), own("t-0", &a)], "the newest of them");
+        assert_eq!(keys.sound_task_bind("t-3", &b, 3, 1), Ok(true));
+        assert_eq!(order(&keys, 9), [own("t-2", &a), own("t-0", &a), own("t-3", &b)], "the oldest let go");
+        // One let go is no one's: the next to name it has it.
+        assert_eq!(keys.sound_task_bind("t-1", &b, 3, 9), Ok(true));
+        assert_eq!(order(&keys, 9), [own("t-0", &a), own("t-3", &b), own("t-1", &b)]);
+        drop(keys);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file a Sound task was kept as, and its answer, are its own
+    /// thread's to note and to read; a row that does not read stops nothing.
+    #[test]
+    fn a_sound_tasks_file_is_noted_and_read_by_its_thread_alone() {
+        let dir = scratch("sound-kept");
+        let (db, local) = (dir.join("keys.db"), dir.join("local.key"));
+        let (a, b): (ThreadId, ThreadId) = (thread(0), thread(1));
+        let (one, two): (AttachmentId, AttachmentId) = (IdGen::new().id(1), IdGen::new().id(2));
+        let keys = Keys::open(&db, &local).unwrap();
+        keys.sound_task_bind("t-0", &a, 9, 1).unwrap();
+        assert_eq!(keys.sound_task_kept("t-0", &a), Ok(None), "not finished");
+        // Another thread's, or no task at all: nothing is noted.
+        let was = every_row(&keys);
+        keys.sound_task_mark_kept("t-0", &b, &one, Some("{}"), 2).unwrap();
+        keys.sound_task_mark_kept("t-9", &a, &one, Some("{}"), 2).unwrap();
+        assert_eq!(every_row(&keys), was);
+        keys.sound_task_mark_kept("t-0", &a, &one, Some("{\"n\":1}"), 3).unwrap();
+        // Named again, it still has its file.
+        keys.sound_task_bind("t-0", &a, 9, 4).unwrap();
+        drop(keys);
+        let keys = Keys::open(&db, &local).unwrap();
+        assert_eq!(keys.sound_task_kept("t-0", &a), Ok(Some((one.clone(), Some("{\"n\":1}".to_owned())))));
+        assert_eq!((keys.sound_task_kept("t-0", &b), keys.sound_task_kept("t-9", &a)), (Ok(None), Ok(None)));
+        assert_eq!(keys.sound_tasks_load(9), Ok(vec![("t-0".to_owned(), a.clone(), Some(one))]));
+        // Kept anew with an answer too long to keep: the file alone, never
+        // the answer that named the one before.
+        keys.sound_task_mark_kept("t-0", &a, &two, None, 5).unwrap();
+        assert_eq!(keys.sound_task_kept("t-0", &a), Ok(Some((two, None))));
+
+        keys.sound_task_bind("t-1", &a, 9, 6).unwrap();
+        keys.file().execute_batch("UPDATE sound_task SET attachment_id = 'nonsense' WHERE task_id = 't-0'; UPDATE sound_task SET thread_id = 'nonsense' WHERE task_id = 't-1';").unwrap();
+        assert_eq!(keys.sound_task_kept("t-0", &a), Ok(None));
+        assert_eq!(keys.sound_tasks_load(9), Ok(vec![("t-0".to_owned(), a, None)]));
+        drop(keys);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
