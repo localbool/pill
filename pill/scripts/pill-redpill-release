@@ -134,7 +134,9 @@
 #                         (a secure timestamp, as notarization needs), and
 #                         signs the Isolated VM's helpers and libkrun with it
 #                         too, and checks that no program it packed is left
-#                         ad hoc (check-macos-signatures.sh), so the
+#                         ad hoc (check-macos-signatures.sh) and that the
+#                         dictation worker loads the pinned library alone
+#                         (check-dictation-worker.sh), so the
 #                         node's app keeps its permissions from one Redpill
 #                         release to the next (a node signed by a team takes
 #                         only a release its signature requirement accepts).

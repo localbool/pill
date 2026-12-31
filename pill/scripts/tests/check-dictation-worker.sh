@@ -10,9 +10,12 @@
 #     reason and not its own, fails, in either arch;
 #   - an archive that is not the catalog's, or cannot be had, one arch untried,
 #     and an arch this Mac cannot run, all fail;
+#   - with --arch, a worker of that arch alone passes, and one of another, or of
+#     both, does not;
 #   - the real catalog names both of macOS's archives;
-#   - release.yml runs it on the built worker, and on each signed one before
-#     anything takes them.
+#   - release.yml's check-dictation-workers, its step run here, gives it every
+#     worker of a release, the tarballs' and Pill.app's (that no job which signs
+#     runs it: release-workflows.sh).
 #
 #   bash pill/scripts/tests/check-dictation-worker.sh
 set -uo pipefail
@@ -133,6 +136,22 @@ for slice in x86_64 arm64; do
 done
 exits "one arch alone" 1 check "$tmp/apple"
 has "  ... names the other" "$tmp/err" "none of the programs given holds x86_64"
+for c in "x86_64 intel x86_64 osx-x64-lib" "aarch64 apple arm64 osx-arm64-lib" "arm64 apple arm64 osx-arm64-lib"; do
+  read -r a w slice flavor <<<"$c"
+  exits "--arch $a: one of that arch alone" 0 check --arch "$a" "$tmp/$w"
+  has "  ... tried" "$tmp/out" "$tmp/$w ($slice) loads the pinned library, and no altered or linked one"
+  is "  ... that arch's archive alone downloaded" "$(grep '^curl' "$CALLS" | grep -o '[^/ ]*[.]tar[.]bz2$')" "sherpa-onnx-v2.0.3-$flavor.tar.bz2"
+  exits "  ... and one that loads any library is refused" 1 env FAKE_HOW=anything CALLS="$CALLS" PATH="$fake:$PATH" "$BASH" "$tmp/pill/scripts/check-dictation-worker.sh" --arch "$a" "$tmp/$w"
+  has "  ... saying so" "$tmp/err" "did not refuse other-c-api's library"
+done
+exits "--arch aarch64: one of the other arch" 1 check --arch aarch64 "$tmp/intel"
+has "  ... says so" "$tmp/err" "$tmp/intel holds x86_64, and --arch is for programs of arm64 alone"
+exits "--arch aarch64: a universal one" 1 check --arch aarch64 "$tmp/universal"
+has "  ... says so" "$tmp/err" "$tmp/universal holds x86_64, and --arch is for programs of arm64 alone"
+exits "--arch x86_64: one of each" 1 check --arch x86_64 "$tmp/intel" "$tmp/apple"
+exits "--arch with no arch" 2 check --arch
+exits "--arch with one it does not know" 2 check --arch universal "$tmp/universal"
+exits "--arch with no worker" 2 check --arch x86_64
 exits "an arch nothing is pinned for" 1 check "$tmp/other"
 has "  ... names it" "$tmp/err" "holds ppc"
 export FAKE_NO_ARCH=-x86_64
@@ -141,6 +160,48 @@ unset FAKE_NO_ARCH
 has "  ... says what it needs" "$tmp/err" "softwareupdate --install-rosetta"
 exits "no worker" 1 check "$tmp/none"
 exits "no argument" 2 check
+
+# release.yml's own step, on a release's files.
+awk -v s="      - name: Each takes the pinned library alone" '$0 == s { f = 1; next } f && /^      - |^  [^ ]/ { exit } f && /^        run: \|$/ { r = 1; next } r { sub(/^          /, ""); print }' "$workflow" >"$tmp/step.sh"
+[ -s "$tmp/step.sh" ] && ok "release.yml: its step is found" || bad "release.yml: no step runs it"
+printf '#!/bin/bash\necho "sudo $*" >>"$CALLS"\n' >"$fake/sudo"
+chmod 755 "$fake/sudo"
+release() { # [worker]: a release's macOS files, each of its workers its own
+  local a t
+  rm -rf "$tmp/runner" "$tmp/pack"
+  mkdir -p "$tmp/runner/dist" "$tmp/pack/Pill.app/Contents/MacOS"
+  for a in aarch64:arm64 x86_64:x86_64 "universal:x86_64 arm64"; do
+    t="pill-v1.2.3-macos-${a%%:*}"
+    mkdir -p "$tmp/pack/$t"
+    echo hub >"$tmp/pack/$t/pill-hub"
+    [ "${1:-}" = unbuilt ] || worker "$tmp/pack/$t/pill-dictation-worker" "${a#*:}"
+    tar -C "$tmp/pack" -czf "$tmp/runner/dist/$t.tar.gz" "$t"
+  done
+  if [ "${1:-}" = unbuilt ]; then printf '#!/bin/sh\nexit 1\n' >"$tmp/pack/Pill.app/Contents/MacOS/pill-dictation-worker"
+  else worker "$tmp/pack/Pill.app/Contents/MacOS/pill-dictation-worker" "x86_64 arm64"; fi
+  tar -C "$tmp/pack" -czf "$tmp/runner/dist/pill-desktop-v1.2.3-macos-universal.tar.gz" Pill.app
+}
+step() { # <dry run> [VAR=value...]
+  local dry="$1"; shift
+  : >"$CALLS"
+  (cd "$tmp" && env PATH="$fake:$PATH" RUNNER_TEMP="$tmp/runner" VERSION=1.2.3 DRY_RUN="$dry" "$@" "$BASH" -e "$tmp/step.sh")
+}
+for dry in false true; do
+  release
+  exits "release.yml: every worker of a release (dry run: $dry)" 0 step "$dry"
+  is "  ... the tarballs' and Pill.app's, each arch it holds" "$(sed -n "s|^check-dictation-worker.sh: $tmp/runner/worker/\(.*\)/pill-dictation-worker (\(.*\)) loads .*|\1 \2|p" "$tmp/out" | tr '\n' ',')" \
+    "aarch64 arm64,x86_64 x86_64,universal x86_64,universal arm64,app x86_64,app arm64,"
+  if grep '^sudo' "$CALLS" | grep -qv '^sudo -n softwareupdate --install-rosetta --agree-to-license$'; then bad "  ... sudo never asks for a password"; else ok "  ... sudo never asks for a password"; fi
+  exits "release.yml: one that loads any library (dry run: $dry)" 1 step "$dry" FAKE_HOW=anything
+done
+release unbuilt
+# (GNU tar's code for it is 2, macOS's 1.)
+no_worker() { step false || return 1; }
+exits "release.yml: a release with no worker" 1 no_worker
+has "  ... names it" "$tmp/err" "pill-dictation-worker: Not found in archive"
+exits "  ... a dry run that built none" 0 step true
+has "  ... says so" "$tmp/out" "::warning::pill-dictation-worker is not built; it is not checked"
+
 mv "$FAKE_WEB" "$FAKE_WEB.held"
 exits "an archive that cannot be had" 1 check "$tmp/universal"
 has "  ... names it" "$tmp/err" "sherpa-onnx-v2.0.3-osx-x64-lib.tar.bz2 could not be downloaded"
@@ -158,35 +219,6 @@ for w in intel apple; do exits "the real catalog: $w" 1 env PATH="$fake:$PATH" "
 is "  ... both of macOS's archives" "$(grep -o 'https://github[^ ]*' "$CALLS" | sed 's/v[0-9.]*[0-9]/V/g' | tr '\n' ' ')" \
   "https://github.com/k2-fsa/sherpa-onnx/releases/download/V/sherpa-onnx-V-osx-x64-shared-no-tts-lib.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/V/sherpa-onnx-V-osx-arm64-shared-no-tts-lib.tar.bz2 "
 
-# release.yml: where it runs, and on what.
-exits "release.yml: on the built worker, and on every signed one before it is taken" 0 python3 -I - "$workflow" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-def steps(job):
-    body = re.search(rf"^  {job}:\n(.*?)(?=^  [a-z]|\Z)", text, re.M | re.S).group(1)
-    return re.split(r"^      - ", body, flags=re.M)[1:]
-def at(found, what):
-    where = [i for i, step in enumerate(found) if what in "\n".join(l for l in step.splitlines() if not l.lstrip().startswith("#"))]
-    assert len(where) == 1, (what, where)
-    return where[0]
-run = "bash pill/scripts/check-dictation-worker.sh "
-tarballs = steps("sign-macos-tarballs")
-i = at(tarballs, run)
-assert at(tarballs, "bash pill/scripts/sign-macos-tarballs.sh") < i < at(tarballs, "name: signed-macos-tarballs")
-assert "for arch in aarch64 x86_64 universal; do" in tarballs[i] and "/signed/pill-v$VERSION-macos-$arch.tar.gz" in tarballs[i]
-assert "secrets." not in tarballs[i] and "\n        if:" not in tarballs[i]
-desktop = steps("desktop")
-built, signed = at(desktop, run + '"$worker"'), at(desktop, run + '"pill/desktop/')
-sign = at(desktop, "- name: Sign, notarize"[2:])
-assert built < sign < signed < at(desktop, "name: desktop-${{ matrix.key }}")
-assert "\n        if: runner.os == 'macOS'\n" in desktop[built], "a dry run's too"
-assert "\n        if: runner.os == 'macOS' && needs.prepare.outputs.dry_run != 'true'\n" in desktop[signed]
-assert "/bundle/macos/Pill.app/Contents/MacOS/pill-dictation-worker" in desktop[signed]
-assert "secrets." not in desktop[built] + desktop[signed]
-# The signed app's own audit, before it is sent to Apple.
-step = desktop[sign]
-assert 0 < step.index('bash pill/scripts/check-macos-signatures.sh --app "$app"') < step.index('notarize "$RUNNER_TEMP/Pill.zip"')
-PY
 [ "$failed" = 0 ] || cat "$tmp/err" >&2
 
 echo "check-dictation-worker: $passed passed, $failed failed"

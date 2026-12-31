@@ -119,7 +119,10 @@ case "$mode" in
         echo "TeamIdentifier=$(sed -n 's/.*(\([A-Z0-9]*\))$/\1/p' <<<"$who")"
       fi
     } >&2 ;;
-  ents) LC_ALL=C sed -n 's/^@sig .* ents=\(.*\) identity=.*/\1/p' "$p" ;;
+  # A plist, as the real one's, and nothing at all for none.
+  ents)
+    LC_ALL=C sed -n 's/^@sig .* ents=\(.*\) identity=.*/\1/p' "$p" \
+      | sed -e '/^$/d' -e 's:</key>:</key><true/>:g' -e 's:.*:<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>&</dict></plist>:' ;;
 esac
 FAKE
 # The two halves, in the order given, without their signatures (lipo drops them).
@@ -153,6 +156,8 @@ done
 FAKE
 printf '#!/bin/bash\necho "rustc $*" >>"$CALLS"\necho "rustc 0.0.0"\n' >"$fake/rustc"
 printf '#!/bin/bash\nexit 0\n' >"$fake/rustup"
+# This Mac's archs; FAKE_NO_ARCH names one it cannot run.
+printf '#!/bin/bash\n[ "${FAKE_NO_ARCH:-}" != "$1" ] || exit 1\nshift; exec "$@"\n' >"$fake/arch"
 chmod 755 "$fake"/*
 FAKE_BINS="$(sed -n 's/^bins=(\(.*\))$/\1/p' "$here/build-release.sh")"
 export FAKE_BINS
@@ -167,6 +172,11 @@ checkout() { # <dir>: a stand-in checkout; its fixed link is this test's own
   mkdir -p "$p/crates/dictation-worker"
   cp "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" "$p/crates/dictation-worker/"
   sed "s#/tmp/pill-release-src#$tmp/link#" "$here/build-release.sh" >"$p/scripts/build-release.sh"
+  # The dictation worker's own check, which has its own tests.
+  cat >"$p/scripts/check-dictation-worker.sh" <<'FAKE'
+echo "check-dictation-worker $*" >>"$CALLS"
+[ -z "${FAKE_WORKER_BAD:-}" ] || { echo "check-dictation-worker.sh: did not refuse" >&2; exit 1; }
+FAKE
   cat >"$p/scripts/sync-cua-driver.sh" <<'FAKE'
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --out-dir) o="$2"; shift ;; esac; shift; done
 macho "$o/cua-driver" "cua-driver for $t"; codesign --sign x --identifier cua.cua-driver "$o/cua-driver"
@@ -286,6 +296,8 @@ exits "ad hoc, --vm-helpers signs nothing again" 0 env -u PILL_MACOS_SIGN_IDENTI
 is "  ... each as its build left it" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-whole/bin/aarch64/$f"; done | sed 's/^id=[^ ]* //' | sort -u)" "runtime=0 stamp=0 ents= identity=-"
 exits "with a Developer ID in PILL_MACOS_SIGN_IDENTITY alone" 0 br whole "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-devid"
 cp "$tmp/out" "$tmp/devid.out"
+worked() { grep '^check-dictation-worker' "$CALLS"; }
+is "  ... each dictation worker run, both archs asked for" "$(worked)" "check-dictation-worker $tmp/o-devid/bin/aarch64/pill-dictation-worker $tmp/o-devid/bin/x86_64/pill-dictation-worker $tmp/o-devid/bin/universal/pill-dictation-worker"
 for a in aarch64 x86_64 universal; do
   t="pill-v$version-macos-$a"
   has "  ... $a: read back from its tarball" "$tmp/devid.out" "check-macos-signatures.sh: $t: "
@@ -302,6 +314,16 @@ for a in aarch64 x86_64 universal; do
     is "  ... $a: $f, loose" "$(sig_of "$tmp/un-devid/$t/$f")" "$want identity=$devid"
   done
 done
+# One arch's Redpill build: its dictation worker is held to that arch alone.
+for a in aarch64 x86_64; do
+  fast=(PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=$a)
+  exits "a fast Redpill build of $a alone, with a Developer ID" 0 br whole "${secrets[@]}" "${signed[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-$a"
+  has "  ... its signatures read back" "$tmp/out" "check-macos-signatures.sh: pill-v$version-redpill.1-macos-$a: "
+  is "  ... its dictation worker run, for its arch" "$(worked)" "check-dictation-worker --arch $a $tmp/o-one-$a/bin/$a/pill-dictation-worker"
+  exits "  ... and one that loads any library stops it" 1 br whole "${secrets[@]}" "${signed[@]}" "${fast[@]}" FAKE_WORKER_BAD=1 -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-$a"
+done
+exits "  ... ad hoc, it is not run" 0 br whole "${secrets[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-adhoc"
+is "  ... as no signature is read back" "$(worked)" ""
 # --vm-helpers alone, given these variables and no other of its own.
 other="Developer ID Application: Other (OTHERTEAM9)"
 vm_sign() { env -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP PATH="$fake:$PATH" "$@" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/aarch64"; }
@@ -338,6 +360,8 @@ early "another identity for the VM's helpers" "PILL_VM_SIGN_IDENTITY ($other) is
 early "the VM's helpers ad hoc beside a Developer ID" "PILL_VM_SIGN_IDENTITY (-) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY=-
 early "a Developer ID for the VM's helpers alone" "PILL_VM_SIGN_IDENTITY ($devid) is not PILL_MACOS_SIGN_IDENTITY (-;" PILL_VM_SIGN_IDENTITY="$devid"
 early "no timestamp for the VM's helpers alone" "PILL_VM_SIGN_TIMESTAMP=none leaves" "${signed[@]}" PILL_VM_SIGN_TIMESTAMP=none
+early "a Mac that cannot run an arch it signs" "this Mac runs no x86_64 program" "${signed[@]}" FAKE_NO_ARCH=-x86_64
+exits "  ... builds the other alone" 0 br whole "${secrets[@]}" "${signed[@]}" FAKE_NO_ARCH=-x86_64 PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=aarch64 -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-early"
 exits "PILL_VM_SIGN_IDENTITY is not read for another os" 0 br whole PILL_RELEASE_PLAN_ONLY=1 PILL_VM_SIGN_IDENTITY="$other" -- "$version-redpill.1" windows "$tmp/app" "$tmp/o-early"
 exits "the same identity in both, and no timestamp (offline)" 0 br whole "${secrets[@]}" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_IDENTITY="$devid" -- "$version" macos "$tmp/app" "$tmp/o-offline"
 is "  ... none asked for, of any helper, nor by its own build" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-offline/bin/aarch64/$f"; done | sed 's/^id=[^ ]* //;s/ents=[^ ]* //' | sort -u); $(sort -u "$tmp/o-offline/bin/aarch64/built-with")" "runtime=1 stamp=0 identity=$devid; PILL_VM_SIGN_IDENTITY unset"
@@ -368,6 +392,14 @@ checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" cod
 checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
 checked "the dictation worker without its entitlement" universal "pill-dictation-worker (arm64) is missing the entitlement com.apple.security.cs.disable-library-validation" codesign --options runtime --timestamp --sign "$devid" pill-dictation-worker
+# With no entitlement but that one, whatever else is in the plist it is signed with.
+plist_of() { local f="$1"; shift; { printf '<plist version="1.0"><dict>'; printf '<key>%s</key><true/>' "$@"; printf '</dict></plist>\n'; } >"$f"; }
+dyld=com.apple.security.cs.allow-dyld-environment-variables
+plist_of "$tmp/more.plist" com.apple.security.cs.disable-library-validation "$dyld"
+checked "the dictation worker with one entitlement more" aarch64 "pill-dictation-worker holds an entitlement that is not its own ($dyld)" codesign --options runtime --timestamp --entitlements "$tmp/more.plist" --sign "$devid" pill-dictation-worker
+checked "  ... in a universal one, each arch" universal "pill-dictation-worker (x86_64) holds an entitlement that is not its own ($dyld)" codesign --options runtime --timestamp --entitlements "$tmp/more.plist" --sign "$devid" pill-dictation-worker
+plist_of "$tmp/more.plist" "$dyld"
+checked "the dictation worker with another in its entitlement's place" aarch64 "pill-dictation-worker is missing the entitlement com.apple.security.cs.disable-library-validation; holds an entitlement that is not its own ($dyld)" codesign --options runtime --timestamp --entitlements "$tmp/more.plist" --sign "$devid" pill-dictation-worker
 checked "the dictation worker's entitlement on the hub" aarch64 "pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" pill-hub
 # The one at the top alone, whatever else has its name.
 stray_worker() { cp pill-dictation-worker "$1" && codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" "$1"; }

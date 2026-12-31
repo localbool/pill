@@ -12,20 +12,30 @@
 #     but for its own check (pill/crates/dictation-worker/src/pins.rs), and
 #     only a Mac runs that check.
 #
-#   pill/scripts/check-dictation-worker.sh <pill-dictation-worker>...
+#   pill/scripts/check-dictation-worker.sh [--arch <x86_64|aarch64>] <pill-dictation-worker>...
 #
 # The archives are the hub's catalog's (resident_runner_catalog in
 # pill/crates/proto/src/dictation.rs, to which pill-hub's tests hold the
 # worker's pins), downloaded from GitHub and held to its SHA-256s. Between them
 # the programs given must hold both of macOS's archs, so nothing here passes
-# for having tried one. On Apple silicon x86_64 runs under Rosetta.
+# for having tried one. On Apple silicon x86_64 runs under Rosetta. With --arch,
+# for a build of one arch alone, each must hold that one and no other: a
+# universal one is refused, never tried by half.
 #
-# release.yml runs it on the built worker, a dry run's too, and on the signed
-# ones. tests/check-dictation-worker.sh runs it on stand-ins, off macOS too.
+# release.yml's check-dictation-workers runs it on every worker of a release, a
+# dry run's too, and build-release.sh on what it signs with a Developer ID.
+# tests/check-dictation-worker.sh runs it on stand-ins, off macOS too.
 # Needs macOS (arch, lipo) and curl. Runs under /bin/bash 3.2.
 set -euo pipefail
 
-[ "$#" -ge 1 ] || { echo "usage: check-dictation-worker.sh <pill-dictation-worker>..." >&2; exit 2; }
+usage() { echo "usage: check-dictation-worker.sh [--arch <x86_64|aarch64>] <pill-dictation-worker>..." >&2; exit 2; }
+only=""
+if [ "${1:-}" = --arch ]; then
+  # lipo and arch call aarch64 arm64.
+  case "${2:-}" in x86_64) only=x86_64 ;; aarch64 | arm64) only=arm64 ;; *) usage ;; esac
+  shift 2
+fi
+[ "$#" -ge 1 ] || usage
 fail() { echo "check-dictation-worker.sh: $*" >&2; exit 1; }
 for tool in arch lipo curl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check-dictation-worker.sh: $tool is needed" >&2; exit 2; }
@@ -92,6 +102,7 @@ for worker in "$@"; do
   archs="$(lipo -archs "$worker")" && [ -n "${archs// /}" ] || fail "$worker's archs cannot be read"
   for slice in $archs; do
     case "$slice" in x86_64 | arm64) ;; *) fail "$worker holds $slice, which nothing is pinned for" ;; esac
+    [ "${only:-$slice}" = "$slice" ] || fail "$worker holds $slice, and --arch is for programs of $only alone"
     libraries "$slice"
     arch "-$slice" /usr/bin/true 2>/dev/null || fail "this Mac runs no $slice program (Apple silicon needs Rosetta for x86_64: softwareupdate --install-rosetta)"
     answers "$worker" "$slice" pinned
@@ -103,6 +114,6 @@ for worker in "$@"; do
     echo "check-dictation-worker.sh: $worker ($slice) loads the pinned library, and no altered or linked one"
   done
 done
-for slice in x86_64 arm64; do
+for slice in ${only:-x86_64 arm64}; do
   case "$tried" in *" $slice "*) ;; *) fail "none of the programs given holds $slice: it was not tried" ;; esac
 done

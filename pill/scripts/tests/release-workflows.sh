@@ -14,6 +14,9 @@
 #     reproduce matched it, is given no secret, hands on no artifact, is never
 #     skipped by a condition, and nothing is released unless it passes; its
 #     scope step fails safe (every built-in) with no live release to read;
+#   - check-dictation-workers: sherpa-onnx's library is loaded in a job that has
+#     no environment and no secret and hands on no artifact, in no job that
+#     signs, and nothing is released unless every worker passes;
 #   - brand-icons: the brand icon gate runs whole on the commit being released,
 #     is given no secret, is never skipped by a condition, and nothing is
 #     released unless it passes;
@@ -171,7 +174,7 @@ for name in built | rebuilt | {"prepare", "app"}:
     assert jobs[name].cond is None, name
 
 # Every job after it is known, and every one that could release anything is.
-assert after == {"sign-macos-tarballs", "desktop", "connect-matrix", "sums", "attest", "draft-release"}, after
+assert after == {"sign-macos-tarballs", "desktop", "check-dictation-workers", "connect-matrix", "sums", "attest", "draft-release"}, after
 for name in after:
     assert gate in before(jobs, name), f"{name} does not wait for {gate}"
     # One that runs whatever failed before it asks for the gate itself.
@@ -406,6 +409,37 @@ for name in ("build", "build-macos", "package-macos-universal", "rebuild", "rebu
 for dry in ("true", "false"):
     for how in ("failure", "cancelled", "skipped"):
         got = run(jobs, {"connect-matrix": how}, dry)
+        assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
+PY
+
+exits "release.yml: the dictation workers are run apart from what signs, and nothing is released without it" 0 env PYTHONPATH="$tmp" PYTHONDONTWRITEBYTECODE=1 python3 - "$workflow" <<'PY'
+import sys
+from graph import before, read, run
+jobs, text = read(sys.argv[1])
+name = "check-dictation-workers"
+gate = jobs[name]
+# The one job that loads it: neither signing job does, before it signs or after.
+assert {n for n, j in jobs.items() if "bash pill/scripts/check-dictation-worker.sh " in j.text} == {name}
+for word in ("secrets.", "permissions:", "environment:", "actions/cache", "GITHUB_TOKEN", "github.token", "APPLE_", "PILL_MACOS_SIGN", "continue-on-error"):
+    assert word not in gate.text, word
+assert not gate.up and gate.text.count("persist-credentials: false") == gate.text.count("actions/checkout@") == 1
+# GitHub's own runner, never the fleet's that signs.
+assert "    runs-on: macos-15\n" in gate.text
+# What sums takes, of the same jobs: a tag's signed, a dry run's as built.
+dry, tag = "needs.prepare.outputs.dry_run == 'true'", "needs.prepare.outputs.dry_run != 'true'"
+assert gate.down == [("dist-macos", dry), ("signed-macos-tarballs", tag), ("desktop-macos", None)], gate.down
+assert {("dist-macos", dry), ("signed-macos-tarballs", tag), ("desktop-*", None)} <= set(jobs["sums"].down)
+assert name not in before(jobs, "sign-macos-tarballs") | before(jobs, "desktop")
+# Never one that waits for a password.
+assert "sudo softwareupdate" not in text and "sudo -n softwareupdate" in gate.text
+for dry in ("true", "false"):
+    assert run(jobs, {}, dry)[name] == "success", dry
+    # A dry run's sign-macos-tarballs is skipped as it is.
+    for needed in ("desktop",) if dry == "true" else ("desktop", "sign-macos-tarballs"):
+        for how in ("failure", "cancelled", "skipped"):
+            assert run(jobs, {needed: how}, dry)[name] == "skipped", (needed, how, dry)
+    for how in ("failure", "cancelled", "skipped"):
+        got = run(jobs, {name: how}, dry)
         assert {got[n] for n in ("sums", "attest", "draft-release")} == {"skipped"}, (how, dry, got)
 PY
 

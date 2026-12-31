@@ -73,10 +73,13 @@
 # outside it are signed with that Developer ID too
 # (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
 # Developer ID, every program and library in it, inside PillNode.app and out,
-# must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
+# must carry PillNode.app's (check-macos-signatures.sh), and each
+# pill-dictation-worker is run, to load the pinned library and no other
+# (check-dictation-worker.sh; it downloads that library). So one identity signs
 # it all: a PILL_VM_SIGN_IDENTITY that is not PILL_MACOS_SIGN_IDENTITY, word
-# for word, is refused before anything is built, and so is
-# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1.
+# for word, is refused before anything is built, and so are
+# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1 and an arch
+# this Mac cannot run.
 #
 # Determinism: the toolchain is RUSTUP_TOOLCHAIN (pinned by the workflow),
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
@@ -590,6 +593,16 @@ fi
 if [ "$os" = windows ]; then
   stamped="${PILL_BUILD_VERSION:-$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' "$pill/Cargo.toml")}"
   [ "$stamped" = "$version" ] || { echo "build-release.sh: the Windows programs would say they are $stamped, not $version: set PILL_BUILD_VERSION=$version; nothing was built" >&2; exit 2; }
+fi
+
+# Each pill-dictation-worker signed with a Developer ID is run once it is
+# packed (check-dictation-worker.sh, below): an arch this Mac cannot run is said
+# now, not after the build.
+if [ "$os" = macos ] && [ "$mac_identity" != - ] && { [ -z "$mac_part" ] || [ "$mac_part" = join ]; }; then
+  for a in "${arches[@]}"; do
+    case "$a" in aarch64) slice=arm64 ;; x86_64) slice=x86_64 ;; *) continue ;; esac
+    arch "-$slice" /usr/bin/true 2>/dev/null || { echo "build-release.sh: this Mac runs no $slice program, and the signed pill-dictation-worker is run before it is released (Apple silicon needs Rosetta for x86_64: softwareupdate --install-rosetta); nothing was built" >&2; exit 2; }
+  done
 fi
 
 # Proc macros and build scripts are built for the host, and with --target
@@ -1160,6 +1173,7 @@ packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why 
   return "$rc"
 }
 
+workers=()
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
   if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
@@ -1169,8 +1183,17 @@ for a in "${arches[@]}"; do
   # library left ad hoc or another's, beside PillNode.app or inside it.
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
     bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
+    # The very file packed. One a dry run could not build is not there to run.
+    if [ -f "$out/bin/$a/pill-dictation-worker" ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" != 1 ]; then workers+=("$out/bin/$a/pill-dictation-worker"); fi
   fi
 done
+# And that its signature lets the dictation worker do its work, and no more: a
+# build of one arch is held to that one, any other to both.
+if [ "${#workers[@]}" -gt 0 ]; then
+  only=()
+  [ "$mac_arches" = all ] || only=(--arch "$mac_arches")
+  bash "$here/check-dictation-worker.sh" ${only[@]+"${only[@]}"} "${workers[@]}"
+fi
 
 # The desktop app's installer, around the same programs.
 if [ "$os" = windows ]; then
