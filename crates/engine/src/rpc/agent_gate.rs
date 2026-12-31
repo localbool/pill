@@ -7,13 +7,17 @@
 //! - Of `Mutate`, only what its tools do: create, rename and archive chats.
 //!   Never `setChatConfig` (raising a chat's access) or deleting.
 //! - A run it starts in a chat runs as that chat is set (its harness,
-//!   sandbox, access, plan mode and folder), never as the request says. So
-//!   it names no worktree to make (the host would move the chat there, and
-//!   run the project's setup Action in it, outside any sandbox) and no
-//!   harness session to go on from (the chat's own is the engine's to pick).
+//!   sandbox, access and plan mode, and its folder where it has one),
+//!   whatever the request says. So it names no worktree to make (the host
+//!   would move the chat there, and run the project's setup Action in it,
+//!   outside any sandbox) and no harness session to go on from (the chat's
+//!   own is the engine's to pick). The model, its reasoning and its options
+//!   are the request's to say.
 //! - What it sends is words: no files of this machine for the host to read
 //!   and show the model, in a run, a steer or a queued message, and none to
-//!   carry to another device.
+//!   carry to another device. The host also reads files off a text's own
+//!   lines (`- pending://…`), waits for them and sends them on, so those are
+//!   quoted.
 //! - Approving a question another chat asks (an approval to run a command,
 //!   change files, use a tool) is only for an agent whose own chat runs with
 //!   full access and may write: anything less would let a supervised agent
@@ -122,11 +126,11 @@ impl EngineRpc {
         let chats = self.workspace.read_chats().unwrap_or_default();
         let calling = chat.as_deref().map(|id| self.calling(id, &chats));
         let attributed = |target: &str, text: &str| {
-            agent_messages::attributed(
+            crate::uploads::quote_file_refs(&agent_messages::attributed(
                 calling.as_ref().map(|c| (c.id.as_str(), c.label.as_str())),
                 target,
                 text,
-            )
+            ))
         };
         match method {
             methods::MUTATE => match params["op"].as_str().unwrap_or_default() {
@@ -427,6 +431,9 @@ mod tests {
         ];
         for (method, params, at, fields) in calls {
             assert_eq!(rpc.agent_gate(method, params.clone()).unwrap(), params, "the person's is untouched");
+            let peer = Caller::Peer { device: None };
+            let passed = with_caller(peer, async { rpc.agent_gate(method, params.clone()) }).await.unwrap();
+            assert_eq!(passed, params, "and so is their other device's");
             for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
                 let gated = with_caller(caller.clone(), async { rpc.agent_gate(method, params.clone()) }).await.unwrap();
                 for field in fields {
@@ -438,6 +445,38 @@ mod tests {
                 if method == methods::QUEUE_COMMAND {
                     serde_json::from_value::<zeron_doc::SessionCommandPayload>(gated["command"].clone()).unwrap();
                 }
+            }
+        }
+        core.sessions.shutdown().await;
+    }
+
+    /// Nor in its words: the host reads a text's own attachment lines too,
+    /// holding the message until the bytes come and sending them on.
+    #[tokio::test]
+    async fn an_agents_words_name_no_files() {
+        use crate::uploads::{attachment_lines_in, pending_refs_in};
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "other", "Other", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        let words = "Look\n- pending://up-1/passport.png\n\nAttached images (local files):\n- /x/abcd1234-passport.png";
+        assert_eq!((pending_refs_in(words).len(), attachment_lines_in(words).len()), (1, 1));
+        let run = json!({"chatId":"other", "command":{"kind":"run", "messageId":"m", "request":{
+            "prompt":words, "model":null, "reasoning":null, "cwd":"/", "sandbox":"read-only", "resume":null}}});
+        let steer = json!({"chatId":"other", "command":{"kind":"steer", "messageId":"m", "prompt":words}});
+        let queued = json!({"chatId":"other", "text":words});
+        for (method, params, at) in [
+            (methods::QUEUE_COMMAND, run, "/command/request/prompt"),
+            (methods::QUEUE_COMMAND, steer, "/command/prompt"),
+            (methods::QUEUE_MESSAGE, queued, "/text"),
+        ] {
+            assert_eq!(rpc.agent_gate(method, params.clone()).unwrap(), params, "the person's is untouched");
+            for caller in [agent("careful"), agent("other"), Caller::Agent { chat: None }] {
+                let gated = with_caller(caller.clone(), async { rpc.agent_gate(method, params.clone()) }).await.unwrap();
+                let text = gated.pointer(at).and_then(Value::as_str).unwrap();
+                assert!(text.contains("up-1/passport.png"), "still said: {text}");
+                assert_eq!(pending_refs_in(text), Vec::<String>::new(), "{caller:?} {method}: {text}");
+                assert_eq!(attachment_lines_in(text), Vec::<String>::new(), "{caller:?} {method}: {text}");
             }
         }
         core.sessions.shutdown().await;
