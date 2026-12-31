@@ -229,19 +229,6 @@ button.u-row { border: 0; background: none; text-align: start; cursor: pointer; 
    an important rule here is over a View's. So it takes a taller one's down to that too: a View that wants more there asks
    with padding, or with `!important` on a stronger selector. */
 :where(html[data-pointer="coarse"], html[data-frame="phone"]) .u-btn { min-height: var(--u-tap) !important; }
-/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
-   every rule above through the button's own tokens, on the edge it always has. */
-@media (forced-colors: active) {
-  .u-btn {
-    forced-color-adjust: none; border-color: ButtonBorder;
-    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
-  }
-  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
-  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
-  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
-  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
-  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
-}
 
 /* Segmented control. One too wide for the page scrolls inside its track, with no bar drawn in it: an end fades while there
    is more past it, as the app's own strips, and a choice pressed comes to the middle (switches.ts marks the ends and
@@ -676,8 +663,19 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
 .u-btn.u-btn.u-btn:is(.quiet, .soft, .line, .danger, [data-kind="quiet"], [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
 :is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
 .u-btn.u-btn.u-btn:is(.danger, [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { color: color-mix(in srgb, var(--u-fault) 50%, var(--u-text)); }
-/* In High Contrast the ground, the panel and the step are one colour, so on the page too a button takes a panel's steps. */
+/* Windows' High Contrast (forced colors), as the app's own button (design/unified.css): the system's colours, read by
+   every rule above through the button's own tokens, on the edge it always has. */
 @media (forced-colors: active) {
+  .u-btn {
+    forced-color-adjust: none; border-color: ButtonBorder;
+    --u-step: ButtonFace; --u-panel: ButtonFace; --u-ground: ButtonFace; --u-text: ButtonText; --u-text-2: ButtonText; --u-fault: ButtonText; --_fault-hov: ButtonText;
+  }
+  .u-btn.pri, .u-btn[data-kind="pri"], .u-btn[data-kind="primary"] { --u-text: Highlight; --u-ground: HighlightText; border-color: transparent; }
+  .u-btn.quiet:not(:hover, :focus-visible), .u-btn[data-kind="quiet"]:not(:hover, :focus-visible) { border-color: transparent; }
+  .u-btn.u-btn:is(:disabled, [aria-disabled="true"]) { --u-text: GrayText; --u-text-2: GrayText; --u-fault: GrayText; --_fault-hov: GrayText; opacity: 1; border-color: GrayText; }
+  .u-btn:is(.pri, [data-kind="pri"], [data-kind="primary"]):is(:disabled, [aria-disabled="true"]) { --u-text: ButtonFace; --u-ground: GrayText; }
+  .u-btn.u-btn:is(.quiet, [data-kind="quiet"]):is(:disabled, [aria-disabled="true"]) { border-color: transparent; }
+  /* In High Contrast the ground, the panel and the step are one colour, so on the page too a button takes a panel's steps. */
   .u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):is(:hover, :focus-visible):where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
   .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
 }
