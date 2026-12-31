@@ -10,6 +10,7 @@ export const asks = english("asks", {
   "view.signIn": "Sign in to {account}",
   "view.of": "{i} of {n}",
   "view.updatedBy": "{who} updated this ask",
+  "view.updatedNotSent": "{who} updated this ask, so your answer was not sent. Check it, then answer again.",
   "bundle.left": "{n} left",
   "bundle.yes": "{n} approve",
   "bundle.no": "{n} not now",

@@ -11,6 +11,7 @@ export const asks: Translated<typeof en> = {
   "view.signIn": "登录{account}",
   "view.of": "{i}/{n}",
   "view.updatedBy": "{who}更新了此请求",
+  "view.updatedNotSent": "{who}更新了此请求，你的回答未发送。请查看后再回答。",
   "bundle.left": "剩余{n}项",
   "bundle.yes": "{n}项批准",
   "bundle.no": "{n}项以后再说",

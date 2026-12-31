@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
-import { API_HASH, API_ID, COMMENT, J, WHEN, askRow, barSend, cmd, errOf, field, fillSecret, fromList, keep, open, part, partOf, pick, press, raise, rows, save, secretPart, sent, sleep, typeIn, values, view, waitFor, writeComment } from "./conditional-own-world.mjs";
+import { API_HASH, API_ID, COMMENT, J, WHEN, askRow, barSend, cmd, errOf, field, fillSecret, fromList, hang, keep, lag, open, part, partOf, pick, press, raise, rows, save, secretPart, sent, sleep, typeIn, values, view, waitFor, writeComment } from "./conditional-own-world.mjs";
 
 const step = (what) => console.log(`step: ${what}`);
 const W = await load("asks/when");
@@ -88,17 +88,12 @@ test("lateOwnPart: on an answered ask, only a part with its own controls, asked 
 
 // ---- The page ----
 
-/** Each command sent, and `record.rows` answered `window.__slow` ms late: the moment between an answer and its record. */
-const spy = `(() => { const t = __pill.the(); if (t.__own) return true; t.__own = true; window.__sent = []; const s = t.send.bind(t); t.send = (n, a, o) => { window.__sent.push([n, a?.part ?? null]); return s(n, a, o); }; const r = t.read.bind(t); t.read = (n, a) => n === 'record.rows' && window.__slow ? new Promise((d) => setTimeout(d, window.__slow)).then(() => r(n, a)) : r(n, a); return true; })()`;
-const sentParts = (app) => app.run(`window.__sent.filter(([n]) => n.startsWith('ask.answer'))`);
 /**
- * Makes the page's copy of an ask lag behind the hub, as when an answer given on another device is a moment away: while
- * `window.__behind`, `p1` reads as not answered in every row the copy gives; and an ask in `window.__held` stays the row kept
- * there. `__hear()` ends it, as the news coming in does. What the hub's record says is never touched.
+ * Each command sent (`__sent`) and what the hub said of each answer to a part (`__settled`), and `record.rows` answered
+ * `window.__slow` ms late: the moment between an answer and its record.
  */
-const lag = `(() => { const t = __pill.the(); if (t.__lag) return true; t.__lag = true; const was = new WeakMap(); const seen = new Set(); const old = (k, r) => { if (k !== 'ask' || !r) return r; if (window.__held?.id === r.id) return window.__held; if (!window.__behind) return r; if (!was.has(r)) was.set(r, { ...r, parts: r.parts.map((p) => (p.id === 'p1' ? { ...p, answer: null } : p)) }); return was.get(r); }; const row = t.row.bind(t); t.row = (k, id) => old(k, row(k, id)); const watch = t.watchRow.bind(t); t.watchRow = (k, id, fn) => { const w = {}; seen.add(w); const stop = watch(k, id, (r, pending) => { w.tell = () => fn(old(k, r), pending); w.tell(); }); return () => { seen.delete(w); stop(); }; }; window.__hear = () => { window.__behind = false; window.__held = null; for (const w of [...seen]) w.tell?.(); return true; }; return true; })()`;
-/** The next read of `id`'s record never comes back (`window.__hung` once it is asked for): a line that is up and slow. */
-const hang = (id) => `(() => { const t = __pill.the(); const r = t.read; window.__hung = false; t.read = (n, a) => { if (n !== 'record.rows' || a?.id !== ${J(id)}) return r(n, a); t.read = r; window.__hung = true; return new Promise(() => {}); }; return true; })()`;
+const spy = `(() => { const t = __pill.the(); if (t.__own) return true; t.__own = true; window.__sent = []; window.__settled = []; const s = t.send.bind(t); t.send = (n, a, o) => { window.__sent.push([n, a?.part ?? null]); const going = s(n, a, o); if (n === 'ask.answer') going.answer.then((r) => window.__settled.push({ ask: a.ask, part: a.part, ok: r.ok })); return going; }; const r = t.read.bind(t); t.read = (n, a) => n === 'record.rows' && window.__slow ? new Promise((d) => setTimeout(d, window.__slow)).then(() => r(n, a)) : r(n, a); return true; })()`;
+const sentParts = (app) => app.run(`window.__sent.filter(([n]) => n.startsWith('ask.answer'))`);
 /** How `ask` stands on the page: the words in `field`, where the caret is, and the answers its copy has. */
 const pageSays = (app, id, field) =>
   app.run(`(() => { const a = document.activeElement; const r = __pill.the().row('ask', ${J(id)}); return { typed: ${field}?.value ?? null, caret: a ? a.tagName + '.' + a.className : null, copy: r ? { state: r.state, rev: r.rev, answered: r.parts.filter((p) => p.answer).map((p) => p.id) } : null }; })()`);
@@ -979,7 +974,7 @@ test("the ask changed, closed or cut by its asker while a press beside typed wor
     const other = await typedThen("Telegram sign-in (another rewritten)", [needed("tg-w-other"), EXTRA], (id) =>
       does("ask.update", { ask: id, replace_parts: [{ ...EXTRA, question: "Anything the team should know?" }], reason: "Asked more plainly." }));
     await heardMeanwhile(other.id);
-    await refusedThenTaken(other.id, "tg-w-other", "The assistant updated this ask", other.before);
+    await refusedThenTaken(other.id, "tg-w-other", "The assistant updated this ask, so your answer was not sent. Check it, then answer again.", other.before);
 
     step("this very part rewritten: said of it");
     const own = await typedThen("Telegram sign-in (this one rewritten)", [needed("tg-w-own"), EXTRA], (id) =>
@@ -1009,8 +1004,9 @@ test("the ask changed, closed or cut by its asker while a press beside typed wor
     step("the ask closed: nothing goes before the secret, and the hub refuses it");
     const shut = await typedThen("Telegram sign-in (closed)", [needed("tg-w-shut"), EXTRA], (id) => does("ask.withdraw", { ask: id, note: "Not needed any more." }));
     await heardMeanwhile(shut.id);
-    await app.until(`window.__sent.some(([n]) => n.startsWith('ask.answer'))`, 10_000);
-    await sleep(500);
+    const settled = `window.__settled.filter((s) => s.ask === ${J(shut.id)})`;
+    await app.until(`${settled}.length > 0`, 20_000);
+    assert.deepEqual(await app.run(settled), [{ ask: shut.id, part: "p2", ok: false }], "the hub refused the secret");
     await sentAre(app, shut.id, [["ask.answer", "p2"]], shut.before);
     const left = askRow(app.hub, shut.id);
     assert.deepEqual([left.state, ...left.parts.filter((p) => p.answer).map((p) => p.id)], ["withdrawn", "p1"], "the hub kept neither");

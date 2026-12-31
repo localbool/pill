@@ -1620,7 +1620,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       // Its asker's update came in meanwhile: shown, and nothing sent, as for a press made after it (`ownSend`).
       if (waiting()) {
         // Read before the changes are shown: from then on the page has the ask as its asker does.
-        const why = rewroteUnseen(pid) ? REWRITTEN() : t("asks.view.updatedBy", { who: updater() });
+        const why = rewroteUnseen(pid) ? REWRITTEN() : t("asks.view.updatedNotSent", { who: updater() });
         showChanges();
         return refuse(why);
       }
