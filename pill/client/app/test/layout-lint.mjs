@@ -39,6 +39,7 @@ import { liveNode, missing as noLiveNode, withHubEnv } from "./integrations-live
 import { keptAway, liveSandbox, withSandboxHub } from "./live-sandbox.mjs";
 import { reload as onMac, setRow as setMacRow, standIn as standInMac } from "./mac-layer.mjs";
 import { CLAUDE, CODEX, NODE as FOUND_ON, OPENCODE, folder, machine, reload as withSessions, sessionsIn } from "./memory-layer.mjs";
+import { TEAM } from "./np-team.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -3686,12 +3687,19 @@ async function newProjectViews(app, vp, findings, shot) {
     // The phone's rail is in the drawer: New project is opened as the + at the end of Home's project strip opens it.
     await app.run(`window.__pillNewProject?.open()`);
   } else await app.run(`document.querySelector('.rail button.npr').click()`);
-  if (!(await app.until(`${SHEET}?.querySelectorAll('.np-role').length === 2`, 10_000).then(() => true, () => false))) {
+  if (!(await app.until(`!!${SHEET}?.querySelector('.np-fold > .u-fold-t')`, 10_000).then(() => true, () => false))) {
     missing("just opened", "the sheet did not open");
     return n;
   }
   await sleep(500);
   await audit("just opened", "fresh");
+  // Its team, folded until asked for, stays open from here on.
+  if (!(await app.until(`${TEAM} && ${SHEET}?.querySelectorAll('.np-role').length === 2`, 10_000).then(() => true, () => false))) {
+    missing("its team open", "Team & models did not open");
+    return n;
+  }
+  await sleep(500);
+  await audit("its team open", "team");
   await app.run(`(() => { const i = ${SHEET}.querySelector('.np-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'Spring catalogue'); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await sleep(250);
   await audit("named", "named");
