@@ -165,18 +165,23 @@ account is on, as every pill plugin does:
 
 ### Still booting is `starting`
 
-`status` must never answer `stopped` for a sandbox that is still booting: being
-made, pulling its image, repairing its disk, or waking. That is `starting`.
+`status` must never answer `stopped` for a new sandbox that is still booting:
+being made, pulling its image, or repairing its disk. That is `starting`.
 `stopped` says that it will not run unless it is resumed or made again, and
 pill acts on it: a job's new sandbox said `stopped` is given up at once, a
 thread's after 6 looks in a row (about 3 s), where one said `starting` is waited
 for, up to 300 s for a thread's.
 
+One being woken by `resume` should be `starting` too, where the provider tells
+it from one still asleep. Where it does not, `stopped` is allowed: pill waits
+for a sandbox it woke until its time to run is up, whichever of the two
+`status` says.
+
 If the provider's own API has no state for booting, tell it by what else it
 says. Sprites' reads `cold` for a stopped Sprite and names no other state for
 one on its first boot, so `pill-sandbox-sprites` says `starting` for a `cold`
 one made in the last 10 minutes that was never seen running and gives no reason
-it stopped.
+it stopped and no error.
 
 ## Optional commands, by field
 

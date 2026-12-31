@@ -41,6 +41,8 @@ struct State {
     /// Deletes, and a Sprite's reads, are refused with this status.
     delete_refused: Option<u16>,
     read_refused: Option<u16>,
+    /// Stops and suspends get no answer, and do nothing.
+    stop_unanswered: bool,
     /// Starts answer with an error event.
     start_fails: bool,
     /// `/home/sprite/.pill-stdin` is not made yet: a write into it with no
@@ -139,6 +141,7 @@ fn handle(state: &Mutex<State>, req: &Seen) -> Reply {
             s.deleting.entry((*name).to_owned()).or_insert(lingers);
             Reply::json(204, Value::Null)
         }
+        ("POST", ["v1", "sprites", _, "suspend" | "stop"]) if s.stop_unanswered => Reply::fault(Fault::Close),
         ("POST", ["v1", "sprites", name, action @ ("suspend" | "stop" | "start")]) => {
             let fails = s.start_fails;
             let Some(sp) = s.sprites.get_mut(*name) else { return Reply::error(404, "not_found", "no such sprite") };
@@ -787,6 +790,26 @@ fn a_sprite_still_booting_is_starting_never_stopped() {
     state.lock().unwrap().sprites.get_mut(&id).unwrap()["last_running_at"] = json!("2026-12-16T00:00:01Z");
     assert_eq!(plugin.run(&["status", "--", &id]).json["state"], "stopped");
     assert_eq!(plugin.run(&["count"]).json["active"], 0);
+}
+
+#[test]
+fn a_stop_with_no_answer_is_never_stopped_for_a_sprite_still_booting() {
+    let (mock, state) = sprites();
+    let plugin = plugin(&mock).env("PILL_SANDBOX_SPRITES_CREATE_WAIT_MS", "1500");
+    {
+        let mut s = state.lock().unwrap();
+        (s.made_as, s.stop_unanswered) = (Some("cold"), true);
+    }
+    let id = plugin.run(&["create", "--image", "default", "--thread", "t"]).json["id"].as_str().unwrap().to_owned();
+    for command in ["stop", "kill"] {
+        let out = plugin.run(&[command, "--", &id]);
+        assert_eq!((out.code, out.error_code()), (1, Some("network")), "{command}: {}", out.stdout);
+    }
+    // One that ran and reads `cold` did stop, whatever became of the answer.
+    state.lock().unwrap().sprites.get_mut(&id).unwrap()["last_running_at"] = json!("2026-12-16T00:00:01Z");
+    for command in ["stop", "kill"] {
+        assert_eq!(plugin.run(&[command, "--", &id]).json, json!({ "id": id, "state": "stopped" }), "{command}");
+    }
 }
 
 #[test]

@@ -217,16 +217,23 @@ pub fn spec_state(status: &str) -> &'static str {
 /// booting for the first time is `starting`, never `stopped`, which pill
 /// would give up on in seconds: pill makes each with `start: true`, so one
 /// that is `cold`, was never seen running (`last_running_at`), names no
-/// `stop_reason` and was made within [`FIRST_BOOT_MOST_S`] has yet to come up.
+/// `stop_reason` or `last_error` (its boot failed) and was made within
+/// [`FIRST_BOOT_MOST_S`] has yet to come up.
 pub fn state_of(sprite: &Value, now: i64) -> &'static str {
     let status = status_of(sprite);
-    let said = |key: &str| sprite.get(key).is_some_and(|v| !v.is_null());
-    let young = || sprite.get("created_at_ms").or_else(|| sprite.get("created_at")).and_then(epoch_s).is_some_and(|made| now.saturating_sub(made) < FIRST_BOOT_MOST_S);
-    if status == "cold" && !said("last_running_at") && !said("stop_reason") && young() {
+    let said = |key: &str| sprite.get(key).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+    let young = || made_at(sprite).is_some_and(|made| now.saturating_sub(made) < FIRST_BOOT_MOST_S);
+    if status == "cold" && !["last_running_at", "stop_reason", "last_error", "last_error_message"].into_iter().any(said) && young() {
         "starting"
     } else {
         spec_state(&status)
     }
+}
+
+/// When a Sprite was made (seconds since 1970), by whichever of its two
+/// times can be read.
+fn made_at(sprite: &Value) -> Option<i64> {
+    ["created_at_ms", "created_at"].into_iter().find_map(|key| sprite.get(key).and_then(epoch_s))
 }
 
 fn status_of(sprite: &Value) -> String {
@@ -308,7 +315,7 @@ pub fn list_item(sprite: &Value, now: i64) -> Option<Value> {
             item.insert(key.into(), json!(v));
         }
     }
-    if let Some(created) = sprite.get("created_at_ms").and_then(epoch_s).or_else(|| sprite.get("created_at").and_then(epoch_s)) {
+    if let Some(created) = made_at(sprite) {
         item.insert("up_s".into(), json!((now - created).max(0)));
     }
     let config = sprite.get("config");
@@ -1134,7 +1141,8 @@ mod tests {
         assert_eq!((state_of(&cold, made + 5), state_of(&cold, made + FIRST_BOOT_MOST_S)), ("starting", "stopped"));
         // By its ISO time alone, too.
         assert_eq!(state_of(&json!({ "status": "cold", "created_at": "2001-09-09T01:46:40Z" }), made + 5), "starting");
-        // It ran, says why it stopped, or its age is not known: stopped.
+        assert_eq!(state_of(&json!({ "status": "cold", "created_at_ms": null, "created_at": "2001-09-09T01:46:40Z" }), made + 5), "starting");
+        // It ran, says why it stopped or did not boot, or its age is not known: stopped.
         let with = |key: &str, v: Value| {
             let mut s = cold.clone();
             s[key] = v;
@@ -1142,6 +1150,10 @@ mod tests {
         };
         assert_eq!(with("last_running_at", json!("2001-09-09T01:46:42Z")), "stopped");
         assert_eq!(with("stop_reason", json!({ "reason": "requested" })), "stopped");
+        assert_eq!(with("last_error", json!("no machine")), "stopped");
+        assert_eq!(with("last_error", json!({ "code": "boot_failed" })), "stopped");
+        assert_eq!(with("last_error_message", json!("no machine")), "stopped");
+        assert_eq!((with("last_error", Value::Null), with("last_error", json!(""))), ("starting", "starting"));
         assert_eq!(state_of(&json!({ "status": "cold" }), made), "stopped");
         for (status, want) in [("running", "running"), ("warm", "stopped"), ("suspended", "stopped"), ("error", "stopped")] {
             assert_eq!(with("status", json!(status)), want, "{status}");

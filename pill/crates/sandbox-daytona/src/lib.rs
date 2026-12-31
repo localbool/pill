@@ -950,8 +950,8 @@ pub fn destroy(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
     destroy_by(api, env, id, &env.deadline(env.overall, "destroy"))
 }
 
-/// `destroy` with a budget of its own, from now: a failed `create`'s
-/// cleanup, which must reach Daytona whatever time the create used.
+/// `destroy` within `within`, not `destroy`'s own time: a failed `create`'s
+/// cleanup, in what is left of the create's ([`Deadline::cleanup`]).
 pub fn destroy_within(api: &Api, env: &Env, id: &str, within: Duration) -> Result<Value, Fail> {
     destroy_by(api, env, id, &Deadline::within(within, "destroy"))
 }
