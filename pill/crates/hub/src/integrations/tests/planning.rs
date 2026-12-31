@@ -2256,12 +2256,12 @@ fn nextcloud_talk_and_telegram_probe_with_one_read_and_install_as_pinned() {
     assert_eq!(expect_json, &BTreeMap::from([("type".to_owned(), json!("user"))]));
     let order = plan_install_in(&telegram, &catalog).unwrap();
     // Its folder keyed by the commit, its constraints and what is installed beside it too; the version uv's list is held to, the version alone.
-    assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.telegram", Some("telegram-mcp"), Some("3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312")));
+    assert_eq!((order.plugin_id.as_str(), order.program.as_deref(), order.version.as_deref()), ("dev.pill.telegram", Some("telegram-mcp"), Some("3.5.93+5d1c740ce810.c-0fc4c169fb4d.w-c6260076c4b5.py312")));
     let InstallStep::Command { argv, expected_version, uv_package, bin_dir, files, .. } = &order.step else { panic!("{:?}", order.step) };
     let constraints = format!("{INSTALL_DIR}/constraints.txt");
-    assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--constraints", constraints.as_str(), "--with", "python-socks==3.2.2", "telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@36a598f5abd11036e186bf04ba63a2981d9874d1"]));
+    assert_eq!(argv, &v(&["uv", "tool", "install", "--no-cache", "--python", "3.12", "--constraints", constraints.as_str(), "--with", "python-socks==3.2.2", "telegram-mcp @ git+https://github.com/chigwell/telegram-mcp.git@5d1c740ce810a4e4d43d2302c43b9af63c542f2c"]));
     assert!(!argv.iter().any(|word| word == "--no-build"), "a git checkout is built: never claimed wheels-only");
-    assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("3.5.33", Some("telegram-mcp"), Some("bin")));
+    assert_eq!((expected_version.as_str(), uv_package.as_deref(), bin_dir.as_deref()), ("3.5.93", Some("telegram-mcp"), Some("bin")));
     assert_eq!(files.get("constraints.txt").map(String::as_str), Some("telethon>=1.45,<2\nmcp>=1.30,<2\npython-dotenv>=1.2.2,<2\ncryptography>=50\n"), "{files:?}");
     // It travels as JSON, and reads back the same.
     let wire = serde_json::to_value(IntegrationOp::Install { install: order.clone() }).unwrap();
