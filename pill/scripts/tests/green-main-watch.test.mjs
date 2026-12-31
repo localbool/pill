@@ -1768,7 +1768,10 @@ test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a t
   assert.deepEqual(steps.map((s) => s.name), [workspace, hub, "rust: pill workspace doc tests"]);
   assert.ok(steps.every((s) => s.suite === "rust-pill" && s.cwd === "pill" && !s.needs), "one suite, each judged on its own");
   assert.match(steps[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast --workspace --exclude pill-hub$/);
+  const siblings = "cargo build --locked --profile test -p pill-gateway -p pill-watchdog";
+  const examples = "cargo build --locked --profile test -p pill-hub --examples";
   assert.match(steps[1].cmd, /^bash scripts\/boat-rust-tools\.sh .* && sh scripts\/boat-hub-tests\.sh$/);
+  assert.ok(steps[1].cmd.endsWith(` && ${siblings} && ${examples} && sh scripts/boat-hub-tests.sh`), "the programs its tests run, and its examples, built first");
   assert.deepEqual(stepsFor(steps, hub).map((s) => s.name), [hub], "a bisect probe runs it alone");
   assert.equal(slugOf(hub), "rust-pill-hub-nextest", "built-in: plain slug");
   assert.deepEqual(fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]), { suite: ["rust-node"] }), [], "--suite picks");
@@ -1777,7 +1780,7 @@ test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a t
   assert.deepEqual(whole.map((s) => s.name), [workspace, "rust: pill workspace doc tests"]);
   assert.match(whole[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast$/, "no script: pill-hub is not left out");
 
-  // The hub step as sh runs it, its Rust setup and runner faked: the runner gets no preset debug info and the setup's own
+  // The hub step as sh runs it, its Rust setup, cargo and runner faked: the runner gets no preset debug info and the setup's own
   // reaches it, the workspace's JUnit is kept beside the batches', and the step's exit is the runner's.
   const dir = mkdtempSync(join(tmpdir(), "green-main-hub-step-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1785,6 +1788,9 @@ test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a t
   writeFileSync(join(dir, "scripts/boat-rust-tools.sh"), "");
   writeFileSync(join(dir, "scripts/boat-rust-env.sh"), 'if [ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ]; then export CARGO_PROFILE_TEST_DEBUG=0; fi\n');
   writeFileSync(join(dir, "scripts/boat-hub-tests.sh"), 'echo "debug=$CARGO_PROFILE_TEST_DEBUG"\nexit "$FAKE_EXIT"\n');
+  mkdirSync(join(dir, ".local/bin"), { recursive: true });
+  writeFileSync(join(dir, ".local/bin/cargo"), '#!/bin/sh\necho "cargo $*" >> "$HOME/cargo.log"\n[ "$*" != "$FAKE_BROKEN" ] || { echo "error: could not compile" >&2; exit 101; }\n');
+  chmodSync(join(dir, ".local/bin/cargo"), 0o755);
   const { CARGO_PROFILE_TEST_DEBUG: _debug, ...clean } = process.env;
   const step = (extra) => spawnSync("sh", ["-c", steps[1].cmd], { cwd: dir, env: { ...suiteEnv(clean), HOME: dir, ...extra }, encoding: "utf8" });
   for (const target of ["target", "elsewhere"]) {
@@ -1801,6 +1807,57 @@ test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a t
     assert.deepEqual(readdirSync(reports), ["junit-workspace.xml"]);
     assert.equal(readFileSync(join(reports, "junit-workspace.xml"), "utf8"), "<workspace/>");
   }
+  assert.deepEqual(readFileSync(join(dir, "cargo.log"), "utf8").trim().split("\n").slice(-2), [siblings, examples]);
+  for (const broken of [siblings, examples]) {
+    const red = step({ FAKE_EXIT: "0", FAKE_BROKEN: broken.slice("cargo ".length) });
+    assert.notEqual(red.status, 0, `red: ${broken}`);
+    assert.equal(red.stdout, "", "no batch ran");
+  }
+});
+
+test("rust-pill: a gateway broken in a merge is that merge's, though each probe finds the red head's build in the worktree", (t) => {
+  // cargo, for the watcher: whatever builds pill-gateway puts this commit's beside the hub's program.
+  const home = mkdtempSync(join(tmpdir(), "green-main-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, ".local/bin"), { recursive: true });
+  writeFileSync(join(home, ".local/bin/cargo"), '#!/bin/sh\ncase "$*" in *"-p pill-gateway"* | *--workspace*) mkdir -p target/debug && cp gateway.txt target/debug/pill-gateway ;; esac\n');
+  chmodSync(join(home, ".local/bin/cargo"), 0o755);
+  const { fx, board, git, tick } = setup(t);
+  const lastGreen = fx.land({
+    ".gitignore": "target\n",
+    "pill/Cargo.toml": "",
+    "pill/gateway.txt": "good\n",
+    "pill/scripts/boat-rust-tools.sh": "",
+    "pill/scripts/boat-rust-env.sh": "",
+    "pill/scripts/boat-hub-tests.sh": 'grep -q good target/debug/pill-gateway || { echo "the gateway beside the hub is broken"; exit 1; }\n',
+  });
+  const logDir = mkdtempSync(join(fx.root, "suite-"));
+  const worktree = makeWorktree(git, logDir);
+  t.after(() => worktree.dispose());
+  const limits = {};
+  const runStep = (step, { cwd, env, timeoutMs }) => {
+    limits[step.name] = timeoutMs;
+    return run("sh", ["-c", step.cmd], { cwd, env: { ...env, HOME: home }, replaceEnv: true });
+  };
+  const { stepTimeoutMs, breakStaleLockMin } = parseArgs(["--dry-run"], {});
+  const verify = makeSuiteVerifier({ git, worktree, opts: { logDir, stepTimeoutMs }, fsOf: (dir) => ({ exists: (p) => existsSync(join(dir, p)) }), runStep });
+  tick(verify, { lastGreen });
+  assert.equal(board.labels(board.state).last_green, lastGreen);
+  fx.merge("wip/fine", { "a.txt": "a\n" });
+  const bad = fx.merge("wip/breaks-gateway", { "pill/gateway.txt": "bad\n" });
+  fx.merge("wip/after", { "b.txt": "b\n" });
+  tick(verify);
+  const [incident, ...others] = board.posts("ops/deploys", "incident");
+  assert.deepEqual(others, []);
+  assert.equal(incident.labels.severity, "p0", "a regression, not base-red");
+  assert.equal(incident.labels.step, "rust: pill-hub nextest");
+  assert.ok(bad.sha.startsWith(incident.labels.culprit), `${incident.labels.culprit} is the merge that broke the gateway`);
+  assert.match(incident.body, /the gateway beside the hub is broken/);
+
+  // The hub step alone gets a longer limit, and one the watcher's lock outlives: it is refreshed only around a step.
+  assert.equal(limits["rust: pill workspace nextest"], stepTimeoutMs);
+  assert.equal(limits["rust: pill-hub nextest"], stepTimeoutMs * 1.5);
+  assert.ok(limits["rust: pill-hub nextest"] < breakStaleLockMin * 60_000);
 });
 
 test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {
