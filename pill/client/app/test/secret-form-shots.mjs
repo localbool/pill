@@ -4,16 +4,16 @@
 // the real end-to-end handshake (sync/src/pill_link/tunnel.ts, version 2) by a hub made up in the page, behind the one
 // socket the form dials. Filled and sent by its own fields and button. Desktop (1440x900, mouse), Tablet (834x1194,
 // finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `low` (1440x800, mouse), `narrow` (360x740,
-// finger), `slim` (320x568, finger) and `short` (740x300, finger, the page at its foot) when asked for, but for the shots
-// where an answer must stand still as it fails, which are drawn at them always. Each frame is measured: no sideways
-// scroll, no control under 44px on a finger, nothing said by the page, whom it goes to the largest words on it (the
-// assistant its hub names, with its picture where it has one and no mark where it has none; the hub, where it names
-// none), the hub's id always shown, no corner open under its band, the Vault's forms where the page connected and their
-// fields as tall as their answers, no focus ring and a tone on each button the keyboard reaches; the findings go to
-// `audit.json`, any is a failure (exit 1).
+// finger), `slim` (320x568, finger), `short` (740x300, finger, the page at its foot) and `zoomed` (320x256, mouse, at
+// its foot too) when asked for, but for the shots where an answer must stand still as it fails, which are drawn at them
+// always. Each frame is measured: no sideways scroll, no control under 44px on a finger, nothing said by the page, whom
+// it goes to the largest words on it (the assistant its hub names, with its picture where it has one and no mark where
+// it has none; the hub, where it names none), the hub's id always shown, no corner open under its band, the Vault's
+// forms where the page connected and their fields as tall as their answers, no focus ring and a tone on each button the
+// keyboard reaches; the findings go to `audit.json`, any is a failure (exit 1).
 //
 //   npx vite build -c vite.secrets.config.ts && CHROME=/path/to/chrome node test/secret-form-shots.mjs --out /tmp/shots
-//     [--frames desk,low,tablet,phone,narrow,slim,short] [--modes ink,paper] [--only card,card-filled,card-done]
+//     [--frames desk,low,tablet,phone,narrow,slim,short,zoomed] [--modes ink,paper] [--only card,card-filled,card-done]
 //     [--each-focus]: every control drawn with the keyboard on it, not the primary alone
 
 import { spawn } from "node:child_process";
@@ -46,8 +46,10 @@ const FRAMES = [
   { name: "narrow", key: "narrow", width: 360, height: 740, finger: true, asked: true },
   { name: "slim", key: "slim", width: 320, height: 568, finger: true, asked: true },
   // A small phone held sideways: pressed with the page at its foot, where the line over the answers is out of view.
-  { name: "short", key: "short", width: 740, height: 300, finger: true, asked: true, foot: true },
-].filter((f) => list("frames", "desk,low,tablet,phone,narrow,slim,short").includes(f.key));
+  { name: "short", key: "short", width: 740, height: 300, finger: true, asked: true, foot: true, back: true },
+  // A desktop window at 400%, at its foot too: the keyboard goes back up to answers out of view, over which the line is.
+  { name: "zoomed", key: "zoomed", width: 320, height: 256, finger: false, asked: true, foot: true, back: true },
+].filter((f) => list("frames", "desk,low,tablet,phone,narrow,slim,short,zoomed").includes(f.key));
 /** Whether a shot is drawn at a frame: at one drawn only when asked for, those that must stand still there. */
 const drawnAt = (f, shot) => !f.asked || shot.still || argv.includes("--frames");
 const MODES = list("modes", "ink,paper");
@@ -168,6 +170,9 @@ const SHOTS = [
   { name: "setup-key", spec: SETUP, steps: NEW, kept: KEY },
   { name: "setup-done", spec: SETUP, steps: [...NEW, { press: ".vpf-ck" }, { see: ".vf-send .pri:not([aria-disabled])" }, SENT, { state: "done" }], kept: KEY },
   { name: "share", spec: SHARE },
+  // The form the answers below fail on, as it opens and with a password typed.
+  { name: "share-always", spec: ALWAYS },
+  { name: "share-always-typed", spec: ALWAYS, steps: [CARD_PASSWORD] },
   { name: "share-short", spec: SHARE, steps: [{ type: "abc", in: "#cs-password" }, SENT, { see: ".vpf-why:not([hidden])" }] },
   { name: "share-done", spec: SHARE, steps: [SENT, { state: "done" }], kept: { name: "CARD_SHARE", kind: "generic", label: "Lisbon offsite costs", meta: { choice: "allow_once", password_set: false } } },
   { name: "share-declined", spec: SHARE, steps: [{ press: '[data-choice="decline"]' }, { state: "done" }], kept: DECLINED },
@@ -335,6 +340,14 @@ const MEASURE = `(() => {
   // Both read in one layout: a mark put in a long name wraps it again, and the page may move as it grows.
   const apart = (...els) => { const marks = els.map((el) => { const s = document.createElement("span"); s.style.cssText = "display:inline-block;width:0;height:0"; el.prepend(s); return s; }); const [a, b] = marks.map((s) => s.getBoundingClientRect().bottom); for (const s of marks) s.remove(); return Math.abs(a - b); };
   for (const r of document.querySelectorAll(".vf-r")) { const v = r.querySelector("dd > :first-child:not(.u-chip)"); if (v && apart(r.querySelector("dt"), v) > 1) out.push("off its label's line: " + r.textContent); }
+  // A term is as tall as its own words: room kept in its row reads as a value that is missing.
+  for (const d of document.querySelectorAll(".cs-kv:not([aria-hidden]) dd")) {
+    // Of the text itself: an element in the row may be stretched to it.
+    const text = document.createTreeWalker(d, NodeFilter.SHOW_TEXT), at = document.createRange(), lines = [];
+    while (text.nextNode()) { at.selectNodeContents(text.currentNode); lines.push(...at.getClientRects()); }
+    const over = d.getBoundingClientRect().height - (Math.max(...lines.map((b) => b.bottom)) - Math.min(...lines.map((b) => b.top)));
+    if (over > 8) out.push("a term " + Math.round(over) + "px taller than its words: " + d.textContent);
+  }
   const mid = (el) => { const b = el.getBoundingClientRect(); return (b.top + b.bottom) / 2; };
   for (const c of document.querySelectorAll(".vf-r > dd > .u-chip")) { const r = c.closest(".vf-r"); if (r.getBoundingClientRect().height < 48 && Math.abs(mid(c) - mid(r.querySelector("dt"))) > 1) out.push("a chip off its row's line: " + r.textContent); }
   const brand = document.querySelector(".vf-brand");
@@ -347,6 +360,8 @@ const MEASURE = `(() => {
 /** Each control's looks, by its place among them; and which has the focus, with the ring the browser would draw round it. */
 const LOOKS = `[...document.querySelectorAll(".vf-page :is(button, input, textarea)")].map((c) => { const s = getComputedStyle(c); return s.backgroundColor + " " + s.color; })`;
 const FOCUSED = `(() => { const c = document.activeElement, s = getComputedStyle(c); const at = [...document.querySelectorAll(".vf-page :is(button, input, textarea)")].indexOf(c); return { at, button: c.matches("button"), pri: c.matches(".u-btn.pri"), name: c.getAttribute("aria-label") || c.textContent.trim() || c.id, ring: s.outlineStyle === "none" || !parseFloat(s.outlineWidth) ? "" : s.outline, seen: c.matches(":focus-visible") }; })()`;
+/** The answer that has the focus, and whether its name is all in the view with nothing drawn over it; none, null. */
+const ANSWER_ON = `(() => { const c = document.activeElement.closest("[data-choice]"); if (!c) return null; const w = c.querySelector("span"), b = w.getBoundingClientRect(); return { id: c.dataset.choice, name: w.textContent, seen: b.top >= 0 && b.bottom <= innerHeight && [b.top + 2, b.bottom - 2].every((y) => [b.left + 4, b.right - 4].every((x) => c.contains(document.elementFromPoint(x, y)))) }; })()`;
 
 const audit = [];
 for (const finger of [false, true]) {
@@ -488,6 +503,19 @@ for (const finger of [false, true]) {
     // A relay other than pill.link: nothing is dialled, and nothing asked, before it is confirmed.
     if (shot.relay ? seen.dialled.length : !seen.dialled.length || seen.dialled.some((u) => !u.startsWith("wss://pill.link/"))) findings.push(`dialled: ${seen.dialled}`);
     if (J(seen.ops) !== J(shot.ops ?? (shot.relay ? [] : shot.replies ? ["get_spec", ...shot.replies.map(() => "submit"), ...(shot.kept ? ["submit"] : [])] : shot.send || shot.steps?.some((s) => s.state) ? ["get_spec", "submit"] : ["get_spec"]))) findings.push(`asked: ${seen.ops}`);
+    // Back up through the answers by keyboard, at the window's own height: each one's name is seen as it is come to.
+    if (f.back && shot.still) {
+      const past = [];
+      for (let on = await run(ANSWER_ON); on && !past.includes(on.id); on = await run(ANSWER_ON)) {
+        past.push(on.id);
+        if (!on.seen) findings.push(`the keyboard is on an answer out of sight: ${on.name}`);
+        for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+        await sleep(200);
+      }
+      if (past.at(-1) !== "allow_once") findings.push(`the keyboard went back through ${past.join(", ") || "no answer"}, not to the first`);
+      // Off what it came to: the walk below tells each control's looks from its own at rest.
+      await run("document.activeElement.blur()");
+    }
     // The page scrolls inside itself (`.vf-page`): drawn at its whole height, so nothing under the fold is left out.
     const fold = await run(`document.querySelector(".vf-page").scrollHeight`);
     if (fold > f.height) await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: fold, deviceScaleFactor: 2, mobile: f.finger });

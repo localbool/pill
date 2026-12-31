@@ -26,17 +26,17 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
-/* As tall as the longer of its two words, with a password typed or without: the answers under it stay where they are. */
-.cs-kv dd[data-or] {
+/* The terms, and under them unseen what they would be with a password typed or without: room for the longer is kept below
+   them, never in a row, so the field and the answers stay where they are as one takes the other's place. */
+.cs-terms {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
 }
-.cs-kv dd[data-or] > span,
-.cs-kv dd[data-or]::after {
+.cs-terms > .cs-kv {
   grid-area: 1 / 1;
-  min-width: 0;
 }
-.cs-kv dd[data-or]::after {
-  content: attr(data-or);
+.cs-terms > .cs-kv[aria-hidden] {
   visibility: hidden;
 }
 .cs > .vf-t > span {
@@ -105,6 +105,10 @@
 .cs .cs-acts > .u-btn.wide {
   height: 44px;
 }
+/* The keyboard on an answer brings it clear of the line kept over them: the line's height, and the answers' gap. */
+.cs-acts > .u-btn {
+  scroll-margin-top: 40px;
+}
 .cs .cs-acts > .u-btn.cs-act {
   justify-content: space-between;
   gap: 12px;
@@ -155,6 +159,9 @@
 @media (max-width: 359px) {
   .cs-form > .vpf-why {
     min-height: 32px;
+  }
+  .cs-acts > .u-btn {
+    scroll-margin-top: 56px;
   }
   .vf-page.phn .cs .cs-acts > .cs-act {
     flex-direction: column;

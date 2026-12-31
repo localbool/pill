@@ -62,9 +62,29 @@ export function CardApproveForm(props: {
   // again first.
   let lost = false;
   const options = () => shareOptions(card());
-  /** A row's other words, with a password typed or without: room is kept for the longer (card-share.css), as they change
-   *  while an answer is pressed. */
-  const orElse = (row: string) => shareRows(card(), !typed()).find((r) => r[0] === row)?.[1];
+  /** The link's terms, with a password typed or without. Drawn as both, one unseen (card-share.css). */
+  const Terms = (p: { typed: boolean; unseen?: boolean }): JSX.Element => (
+    <dl class="cs-kv" aria-label={p.unseen ? undefined : say("share.theLink")} aria-hidden={p.unseen ? "true" : undefined}>
+      <For each={shareRows(card(), p.typed)} keyed={(r) => r[0]}>
+        {(r) => (
+          <div>
+            <dt>{r()[0]}</dt>
+            <dd>{r()[1]}</dd>
+          </div>
+        )}
+      </For>
+      <Show when={assistantNameOf(props.spec.requester)}>
+        <div>
+          <dt>{say("row.askedBy")}</dt>
+          <dd>{assistantNameOf(props.spec.requester)}</dd>
+        </div>
+      </Show>
+      <div>
+        <dt>{say("share.thisPage")}</dt>
+        <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
+      </div>
+    </dl>
+  );
   const first = () => options().find((o) => o.id === "allow_once");
   const rest = () => options().filter((o) => o.id !== "allow_once");
 
@@ -134,28 +154,10 @@ export function CardApproveForm(props: {
       <h1 class="vf-t" id="vf-h">
         <span>{say(card().already_public ? "share.changeTitle" : "share.title", { title: titleOf(card()) })}</span>
       </h1>
-      <dl class="cs-kv" aria-label={say("share.theLink")}>
-        <For each={shareRows(card(), typed())} keyed={(r) => r[0]}>
-          {(r) => (
-            <div>
-              <dt>{r()[0]}</dt>
-              <dd data-or={orElse(r()[0])}>
-                <span>{r()[1]}</span>
-              </dd>
-            </div>
-          )}
-        </For>
-        <Show when={assistantNameOf(props.spec.requester)}>
-          <div>
-            <dt>{say("row.askedBy")}</dt>
-            <dd>{assistantNameOf(props.spec.requester)}</dd>
-          </div>
-        </Show>
-        <div>
-          <dt>{say("share.thisPage")}</dt>
-          <dd class="vf-num">{expiresWords(props.spec.expires_at, props.now)}</dd>
-        </div>
-      </dl>
+      <div class="cs-terms">
+        <Terms typed={!typed()} unseen />
+        <Terms typed={typed()} />
+      </div>
       <form
         class="vf-form cs-form"
         novalidate
