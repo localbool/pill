@@ -13,7 +13,7 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   CREDENTIAL_FIELDS, HEALTH_WORDS, PROVIDER_INFO, SCOPE_FIELDS, buildCredential, credentialFixes, directionLocked, entryFacts, entryLine, entryTitle, isMachine, keepItemsAllowed, lastSyncWords, machineTakes,
-  errorBesideUnread, massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, unreadBySource, unreadMayBeOf, wayHasCredential, wayOfSource, websiteFilterWords,
+  faultBesideUnread, massHeld, misplacedTo, moveSource, nextSyncWords, pruneNodeSettings, scheduleWith, scopeNameProblem, sourceErrorWords, sourceHealth, sourceNeed, sourceWritesBack, syncErrorQuiet, syncedWords, unreadBySource, unreadMayBeOf, wayHasCredential, wayOfSource, websiteFilterWords,
 } from "@pill/sync";
 import type { ConnectWay, Row, SourceHealth, SyncDirectionKind, SyncEvery, SyncModeKind, VaultEntry, VaultSource } from "@pill/sync";
 import { useHealth, useRows } from "../sync";
@@ -702,8 +702,8 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
   const unreadOf = useUnreadBySource(() => ((s) => (s ? [s] : []))(source()), away);
   const unread = () => ((all) => (all ? all.get(props.id) : null))(unreadOf());
   const words = () => syncSaid((health() === "conflicts" || !bad() ? "" : sourceErrorWords(source()!, undefined, unread())) || sourceNeed(source()!, now(), unread())?.words || HEALTH_WORDS[health()]);
-  // A login not read says nothing of what else went wrong, a change its manager refused: said beside it.
-  const beside = () => ((code) => (code && !stale() ? syncSaid(sourceErrorWords(source()!, code)) : ""))(errorBesideUnread(source()!));
+  // Beside a login not read, what else is wrong (a change its manager would not take) is said on its own, under the head.
+  const beside = () => (stale() ? null : faultBesideUnread(source()!));
   // A misplaced one is only set to its place: `MacBook Pro`, `Only syncs in the cloud` would read as said of the Mac.
   const place = () => (misplacedTo(source()!) ? keptWords("set", source()!, nameOf) : whereWords(source()!, nameOf));
   // The one thing to press: a sign-in refused is fixed by its credential, a paused source by Resume, one kept where it cannot sync moved, any other synced.
@@ -743,11 +743,6 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                     <span class={bad() ? "vt-health fault" : "vt-health"} data-health={health()}>
                       {words()}
                     </span>
-                    <Show when={beside()}>
-                      <span class="vt-health fault" data-vault="source-beside">
-                        {beside()}
-                      </span>
-                    </Show>
                   </p>
                 </div>
                 <div class="vt-head-a">
@@ -787,6 +782,16 @@ export function VaultSourcePage(props: { id: string; go: GoTo }): JSX.Element {
                     {t("settings.vaultSources.review")}
                   </Btn>
                 </section>
+              </Show>
+              <Show when={beside()}>
+                {(f) => (
+                  <section class="vt-strip" data-vault="source-beside" aria-label={t("settings.vaultList.needsAttention")}>
+                    <span class="vt-strip-t">
+                      <span class="vt-strip-n">{syncSaid(f().words)}</span>
+                      <span class="vt-strip-s fault">{syncSaid(f().why)}</span>
+                    </span>
+                  </section>
+                )}
               </Show>
 
               <dl class="vt-stats" data-vault="source-status" aria-label={t("settingsInline.updates.status")}>

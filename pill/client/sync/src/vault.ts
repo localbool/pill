@@ -909,8 +909,6 @@ export function sourceHealth(s: VaultSource): SourceHealth {
   if (s.status.pending_writebacks > 0) return "pending";
   return "synced";
 }
-/** What else went wrong with a source said to have something unread (`sourceHealth`): its error's code, if it is another's. */
-export const errorBesideUnread = (s: VaultSource): string | undefined => (sourceHealth(s) === "unread" && s.status.last_error_code !== "store_failed" ? s.status.last_error_code : undefined);
 export const HEALTH_WORDS: Readonly<Record<SourceHealth, string>> = {
   conflicts: "Conflicts",
   pending: "Sending changes",
@@ -1024,6 +1022,19 @@ export const SYNC_ERROR_WORDS: Readonly<Record<string, string>> = {
 export function syncErrorWords(code: string | undefined): string {
   if (!code) return "";
   return Object.hasOwn(SYNC_ERROR_WORDS, code) ? SYNC_ERROR_WORDS[code]! : "Sync error";
+}
+/**
+ * What else is wrong with a source that has something unread: how it would stand without that, and why. Null where it would be
+ * at no fault: a change refused and still tried again is among those that wait (`pending_writebacks`).
+ */
+export function faultBesideUnread(s: VaultSource): { words: string; why: string } | null {
+  const why = syncErrorWords(s.status.last_error_code);
+  if (sourceHealth(s) !== "unread" || !why || s.status.last_error_code === "store_failed") return null;
+  const health = sourceHealth({ ...s, status: { ...s.status, unread: false } });
+  if (health !== "behind" && health !== "failing") return null;
+  const n = s.status.failed_writebacks;
+  const ofChange = health === "failing" && n > 0 && s.status.consecutive_failures === 0;
+  return { words: ofChange ? `${n} ${n === 1 ? "change" : "changes"} not sent` : HEALTH_WORDS[health], why };
 }
 /** Where a manager syncs, when it is not where `s` is kept: the hub, or the owner's machines; null when it is, or for one that runs on both. */
 const placeWanted = (s: Pick<VaultSource, "provider" | "locality">): SyncLocalityKind | null => {
