@@ -2,8 +2,8 @@
 // (appearance-settings-browser.test.mjs) and Playwright's WebKit and Chromium (appearance-settings-engines.mjs) drive the
 // same ones over the demo's hub.
 //
-// `app`: { run(expr), until(expr, ms), size(width, height), reload(), hub: its folder, touch: a finger's screen,
-// name, shot(name)?: a picture kept }.
+// `app`: { run(expr), until(expr, ms), size(width, height), tab(back): a real Tab, or Shift+Tab, skips?: a selector of
+// what its Tab passes over, reload(), hub: its folder, touch: a finger's screen, name, shot(name)?: a picture kept }.
 
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -130,6 +130,32 @@ async function pinnedPreview(app, frames) {
   }
 }
 
+/** The builder's controls in Tab's order, and where one starts: with its row's name and chips, folded over it or beside it. */
+const walkOf = (app) => `(() => {
+  const r = (e) => e.getBoundingClientRect();
+  window.__walk = { r, m: document.querySelector('.us-main'), drawn: () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))),
+    all: [...document.querySelectorAll('.ap-build-c :is(button, input, select)')].filter((e) => !e.disabled && e.tabIndex >= 0 && r(e).height > 0 && e.checkVisibility({ visibilityProperty: true }) && !e.matches(${J(app.skips ?? ":not(*)")})),
+    top: (e) => Math.min(...[e, ...(e.closest('.ap-color')?.querySelectorAll('.us-row-t, .ap-color-c') ?? [])].map((x) => r(x).top)),
+    name: (e) => e?.getAttribute('aria-label') ?? (e?.textContent.trim().slice(0, 40) || e?.getAttribute('aria-labelledby')) };
+  return window.__walk.all.length;
+})()`;
+
+/** Shift+Tab to each control from the page's end, so that it comes in from above: how near its row's top is to the foot of
+ *  what fades under the preview. Real keys: engines bring in what `focus()` and what a key moves to by rules of their own. */
+async function tabBack(app) {
+  const controls = await app.run(walkOf(app));
+  const got = { controls, came: 0, near: Infinity, who: "" };
+  for (let i = controls - 2; i >= 0; i--) {
+    await app.run(`(async () => { const { all, m, drawn } = window.__walk; all[${i + 1}].focus({ preventScroll: true }); m.scrollTo(0, m.scrollHeight); await drawn(); window.__walk.y = m.scrollTop; return true; })()`);
+    await app.tab(true);
+    const one = await app.run(`(async () => { const { all, r, m, y, top, name, drawn } = window.__walk; await drawn(); const e = all[${i}], pv = document.querySelector('.ap-build-pv'); return { on: document.activeElement === e, who: name(e), went: name(document.activeElement), up: m.scrollTop < y, room: top(e) - r(pv).bottom - parseFloat(getComputedStyle(pv, '::after').height) }; })()`);
+    assert.equal(one.on, true, `Shift+Tab went to ${one.went}, not ${one.who}`);
+    if (one.up) got.came++;
+    if (one.room < got.near) [got.near, got.who] = [one.room, one.who];
+  }
+  return { ...got, ...(await app.run(`(() => { const { r } = window.__walk; const rows = [...document.querySelectorAll('.ap-color')]; return { fade: parseFloat(getComputedStyle(document.querySelector('.ap-build-pv'), '::after').height), colors: rows.length, folded: rows.filter((e) => r(e.querySelector('.ap-color-e')).top >= r(e.querySelector('.us-row-t')).bottom).length }; })()`)) };
+}
+
 export const CHECKS = [
   {
     name: "the builder is laid out by its own column: names whole, every row in one form, nothing past the column, at each size and text",
@@ -180,48 +206,53 @@ export const CHECKS = [
     },
   },
   {
-    name: "stacked, a control the keyboard goes back up to stops clear of the pinned preview and its fade, and the preview covers a row's hover fill: at the largest text too",
+    name: "stacked, a control Tab goes back up to stops clear of the pinned preview and its fade with its row's name, no other focus moves the page, and the preview covers a row's hover fill: at the largest text too",
     async run(app) {
+      const LARGER = [{ fontScale: 125 }, { fontScale: 125, readingScale: 130, codeScale: 135 }];
+      const ALL = [{ fontScale: 100 }, ...LARGER];
       await set(app, { theme: "nord" });
       await builder(app);
       await app.run(typeHex("on_button", "#7F93AE"));
       try {
-        for (const [w, h, top] of app.touch ? [[834, 1194, 24], [1194, 834, 24], [390, 844, 59]] : [[1100, 900, 0]]) {
+        for (const [w, h, top, devices] of app.touch ? [[834, 1194, 24, ALL], [768, 1024, 24, LARGER], [744, 1133, 24, LARGER], [1194, 834, 24, ALL], [390, 844, 59, ALL]] : [[1100, 900, 0, ALL], [800, 900, 0, LARGER]]) {
           await app.size(w, h);
           await app.until(`innerWidth === ${w}`, 5_000);
           await notched(app, top);
-          for (const device of [{ fontScale: 100 }, { fontScale: 125 }, { fontScale: 125, readingScale: 130, codeScale: 135 }]) {
+          for (const device of devices) {
             await app.run(`(__pillAppearance.changeDevice(${J({ ...DEVICE, ...device })}), true)`);
             await wait(400);
             const at = `${w}x${h}, ${J(device)}`;
-            // Each from the page's end, so that it comes in from above: how near its top is to the foot of what fades.
+            const walk = await tabBack(app);
             const got = await app.run(`(async () => {
-              const r = (e) => e.getBoundingClientRect(); const m = document.querySelector('.us-main'), pv = document.querySelector('.ap-build-pv');
-              const fade = parseFloat(getComputedStyle(pv, '::after').height); const drawn = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
-              const all = [...document.querySelectorAll('.ap-build-c :is(button, input, select)')].filter((e) => !e.disabled && e.tabIndex >= 0 && r(e).height > 0 && e.checkVisibility({ visibilityProperty: true }));
-              let near = Infinity, who = '', came = 0;
-              for (const e of all) {
-                document.activeElement?.blur(); m.scrollTo(0, m.scrollHeight); await drawn();
-                const y = m.scrollTop; e.focus(); await drawn();
-                if (document.activeElement !== e) return { lost: e.outerHTML.slice(0, 160) };
-                if (m.scrollTop < y) came++;
-                const room = r(e).top - r(pv).bottom - fade;
-                if (room < near) [near, who] = [room, e.getAttribute('aria-label') ?? e.textContent.trim()];
+              const { r, m, drawn } = window.__walk; const pv = document.querySelector('.ap-build-pv');
+              // A field partly under the fade, where a scroll would show. Only a Tab's focus is one.
+              const field = document.querySelector('.ap-color[data-token=text] .ap-hex');
+              const key = (k) => dispatchEvent(new KeyboardEvent('keydown', { key: k })), again = () => field.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+              const moved = {};
+              for (const [name, act] of Object.entries({
+                press: () => { key('Tab'); field.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); field.focus({ preventScroll: true }); },
+                handedBack: () => { key('a'); field.focus({ preventScroll: true }); },
+                windowBack: () => { field.focus({ preventScroll: true }); again(); again(); },
+                windowBackAfterTab: () => { field.focus({ preventScroll: true }); key('Tab'); dispatchEvent(new Event('blur')); again(); },
+                tab: () => { key('Tab'); field.focus({ preventScroll: true }); },
+              })) {
+                document.activeElement?.blur(); key('Shift'); m.scrollTo(0, 0); m.scrollBy(0, r(field).top - r(pv).bottom - 4); await drawn();
+                const y = m.scrollTop; act(); await drawn(); moved[name] = Math.abs(m.scrollTop - y);
               }
-              // A press on a field moves nothing, even one partly under the fade: the browser's own way in is kept out of it.
-              const field = document.querySelector('.ap-color[data-token=text] .ap-hex'); document.activeElement?.blur();
-              m.scrollBy(0, r(field).top - r(pv).bottom - 4); await drawn();
-              const before = m.scrollTop; field.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); field.focus({ preventScroll: true }); await drawn();
-              const moved = m.scrollTop - before; dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }));
               document.activeElement?.blur(); m.scrollTo(0, 0); await drawn();
               const fills = [...document.querySelectorAll('.ap-build-c .us-row')].map((e) => [e, getComputedStyle(e, '::before')]).filter(([, s]) => s.content !== 'none').map(([e, s]) => [r(e).left + parseFloat(s.left), r(e).right - parseFloat(s.right)]);
-              return { stacked: !document.querySelector('.us-page[data-ap-wide]'), pinned: getComputedStyle(pv).position, card: r(pv).height, fade, controls: all.length, came, near, who, moved,
+              return { stacked: !document.querySelector('.us-page[data-ap-wide]'), pinned: getComputedStyle(pv).position, card: r(pv).height, moved,
                 fills: fills.length, past: Math.max(0, ...fills.map(([a, b]) => Math.max(r(pv).left - a, b - r(pv).right))), sideways: m.scrollWidth > m.clientWidth };
             })()`);
-            console.log(`     ${app.name} ${at}: preview ${got.card}, nearest ${got.near} (${got.who}), ${got.came} of ${got.controls} came in from above`);
+            console.log(`     ${app.name} ${at}: preview ${got.card}, nearest ${walk.near} (${walk.who}), ${walk.came} of ${walk.controls} came in from above, ${walk.folded} of ${walk.colors} rows folded`);
             assert.deepEqual([got.stacked, got.pinned, got.sideways], [true, "sticky", false], `${at}: ${J(got)}`);
-            assert.ok(got.fade > 0 && got.came > 20 && got.near >= -FLUSH, `clear of the fade, ${at}: ${J(got)}`);
-            assert.equal(got.moved, 0, `a press moves nothing, ${at}: ${J(got)}`);
+            // A good part of them from above, whichever this engine's Tab stops at.
+            assert.ok(walk.fade > 0 && walk.came > walk.controls / 3 && walk.near >= -FLUSH, `clear of the fade, ${at}: ${J(walk)}`);
+            // Where a name's line is over its field, it is what has to be clear: these are the frames that hold it to that.
+            if (app.touch && w <= 834 && device.fontScale === 125) assert.equal(walk.folded, walk.colors, `every row folded, ${at}: ${J(walk)}`);
+            const { tab, ...others } = got.moved;
+            assert.deepEqual(others, { press: 0, handedBack: 0, windowBack: 0, windowBackAfterTab: 0 }, `only Tab moves the page, ${at}: ${J(got)}`);
+            assert.ok(tab > 4, `and Tab does, from there, ${at}: ${J(got)}`);
             // A finger's row has no hover fill.
             assert.ok(app.touch ? got.fills === 0 : got.fills > 10, `${at}: ${J(got)}`);
             assert.ok(got.past <= FLUSH, `the fill beside it, ${at}: ${J(got)}`);
@@ -232,6 +263,38 @@ export const CHECKS = [
         await app.run(`(localStorage.removeItem('pill.appearance.drafts'), true)`);
         await app.reload();
       }
+      await app.size(...SIZES[app.touch ? "finger" : "mouse"][app.touch ? 1 : 0]);
+      await clean(app);
+    },
+  },
+  {
+    name: "beside the preview, Tab to a control in sight moves nothing, nor does a window come back to",
+    async run(app) {
+      const [w, h] = app.touch ? [1366, 1024] : [1440, 900];
+      await app.size(w, h);
+      await app.until(`innerWidth === ${w}`, 5_000);
+      await set(app, { theme: "nord" });
+      await builder(app);
+      await app.until("!!document.querySelector('.us-page[data-ap-wide]')", 5_000);
+      await app.run(walkOf(app));
+      for (const down of [0, 500]) {
+        // Or as far as the page goes.
+        const y = await app.run(`(async () => { const { m, drawn } = window.__walk; m.scrollTo(0, ${down}); await drawn(); return m.scrollTop; })()`);
+        assert.ok(down ? y > 100 : y === 0, `${down}px down: ${y}`);
+        // In sight: whole, off the bar and what fades under it, and off the pane's foot.
+        const seen = await app.run(`(async () => { const { all, r, m, top, drawn } = window.__walk; document.activeElement?.blur(); m.scrollTo(0, ${y}); await drawn(); const head = r(document.querySelector('.us-page > .u-bar')).bottom + ${y ? 24 : 0}, foot = r(m).top + m.clientHeight - 24; return all.map((e, i) => i).filter((i) => i > 0 && top(all[i]) >= head && r(all[i]).bottom <= foot); })()`);
+        assert.ok(seen.length > 8, `controls in sight ${y}px down: ${J(seen)}`);
+        for (const i of seen) {
+          await app.run(`(async () => { const { all, m, drawn } = window.__walk; all[${i - 1}].focus({ preventScroll: true }); m.scrollTo(0, ${y}); await drawn(); return true; })()`);
+          await app.tab();
+          const got = await app.run(`(async () => { const { all, m, drawn, name } = window.__walk; await drawn(); return { on: document.activeElement === all[${i}], who: name(all[${i}]), went: name(document.activeElement), y: m.scrollTop }; })()`);
+          assert.deepEqual([got.on, got.y], [true, y], `Tab from ${y}px down: ${J(got)}`);
+        }
+      }
+      // Focused without a scroll: WebKit brings a field in a frame after a plain focus, over the scroll that follows it.
+      const back = await app.run(`(async () => { const { m, drawn } = window.__walk; const f = document.querySelector('.ap-name input'); f.focus({ preventScroll: true }); await drawn(); m.scrollTo(0, 500); await drawn(); const y = m.scrollTop; f.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); await drawn(); return { y, now: m.scrollTop, away: f.getBoundingClientRect().bottom < m.getBoundingClientRect().top }; })()`);
+      assert.deepEqual(back, { y: back.y, now: back.y, away: true }, "a window come back to, its field scrolled away");
+      await app.run("(document.activeElement?.blur(), true)");
       await app.size(...SIZES[app.touch ? "finger" : "mouse"][app.touch ? 1 : 0]);
       await clean(app);
     },

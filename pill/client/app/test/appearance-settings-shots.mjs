@@ -17,9 +17,9 @@ const VSCODE = J({ name: "Harbor Night", type: "dark", colors: { "editor.backgro
 const missed = [];
 const FRAMES = { desk: [1440, 900, false], tablet: [834, 1194, true], phone: [390, 844, true] };
 /** The builder alone, at its top and on its longest row, a phone and an iPad with their status bar's inset; stacked, also
- *  a row half under the preview with the pointer on it (a mouse) or a control the keyboard came back up to (an iPad):
+ *  a row half under the preview with the pointer on it (a mouse) or a field Shift+Tab came back up to (an iPad):
  *  `APPEARANCE_SHOTS=builder`. */
-const BUILDER = [[1440, 900, false], [1100, 900, false], [1194, 834, true, 24], [1280, 800, false], [834, 1194, true, 24], [390, 844, true, 59]];
+const BUILDER = [[1440, 900, false], [1100, 900, false], [1194, 834, true, 24], [1280, 800, false], [834, 1194, true, 24], [744, 1133, true, 24], [390, 844, true, 59]];
 
 /** A color typed into the builder's field. */
 const typed = (token, v) => `(() => { const i = document.querySelector('.ap-color[data-token="${token}"] .ap-hex'); i.value = ${J(v)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`;
@@ -48,8 +48,11 @@ if (only.includes("builder"))
           }
           if (width > 600 && (await app.run("!document.querySelector('.us-page[data-ap-wide]')"))) {
             const part = touch ? "focus" : "hover";
-            if (touch) await app.run(`(async () => { const m = document.querySelector('.us-main'); m.scrollTo(0, m.scrollHeight); await new Promise((r) => setTimeout(r, 100)); document.querySelector('.ap-color[data-token=on_button] .ap-hex').focus(); return true; })()`);
-            else {
+            if (touch) {
+              await app.run("(async () => { const m = document.querySelector('.us-main'); document.querySelector('.ap-color[data-token=on_button] input[type=color]').focus({ preventScroll: true }); m.scrollTo(0, m.scrollHeight); await new Promise((r) => setTimeout(r, 100)); return true; })()");
+              for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+              if (!(await app.run("document.activeElement === document.querySelector('.ap-color[data-token=on_button] .ap-hex')"))) missed.push(`builder ${width}x${height} ${theme} ${fontScale}: Shift+Tab did not go to Button text`);
+            } else {
               const [x, y] = await app.run(`(async () => { const r = (e) => e.getBoundingClientRect(); const m = document.querySelector('.us-main'), e = document.querySelector('.ap-color[data-token=text]'); m.scrollTo(0, 0); const foot = r(document.querySelector('.ap-build-pv')).bottom; m.scrollBy(0, r(e).top + r(e).height / 2 - foot); await new Promise((ok) => setTimeout(ok, 100)); return [r(e).left + 4, r(e).bottom - 6]; })()`);
               await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
               if (!(await app.run("(() => { const e = document.querySelector('.ap-color[data-token=text]'), r = e.getBoundingClientRect(), foot = document.querySelector('.ap-build-pv').getBoundingClientRect().bottom; return e.matches(':hover') && r.top < foot && r.bottom > foot; })()"))) missed.push(`builder ${width}x${height} ${theme} ${fontScale}: no row under the pointer`);

@@ -3,8 +3,8 @@
 //
 //   PLAYWRIGHT=playwright node test/appearance-settings-engines.mjs [webkit|chromium …] [--frame desktop|iPad|phone] [--shots <folder>]
 //
-// Each with a mouse in Dark, as an iPad and a phone (a finger) in Light, and on an Android phone's 2.625x screen in Dark. Exits 1 when a check fails, 2 when it could
-// not run.
+// Each with a mouse in Dark, as an iPad and a phone (a finger) in Light, and on an Android phone's 2.625x screen in Dark.
+// Exits 1 when a check fails, 2 when it could not run.
 
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -22,6 +22,9 @@ const only = args.indexOf("--frame");
 const frame1 = only >= 0 ? args.splice(only, 2)[1] : "";
 const engines = args.length ? args : ["webkit", "chromium"];
 const playwright = await import(process.env.PLAYWRIGHT || "playwright");
+/** What WebKit's console says of a request a reload cut off, which Playwright hands on as an error of the page, less its
+ *  start. Nothing was thrown, and nothing in the page can keep it from being said. This file alone, so any other counts. */
+const CUT_OFF = /^\/127\.0\.0\.1:\d+\/whats-new\.json due to access control checks\.?$/;
 const tmp = ephemeralTmpdir();
 let code = 0;
 const FRAMES = [
@@ -49,7 +52,11 @@ for (const engine of engines) {
       await ctx.addInitScript(`globalThis.__PILL_TEST__ = true; try { localStorage.setItem('pill.theme', '${theme}') } catch {}`);
       const page = await ctx.newPage();
       const thrown = [];
-      page.on("pageerror", (e) => thrown.push(String(e.message ?? e)));
+      page.on("pageerror", (e) => {
+        const said = String(e.message ?? e);
+        if (engine === "webkit" && CUT_OFF.test(said)) console.log(`     (a reload cut a request off: ${said})`);
+        else thrown.push(said);
+      });
       const ready = () => page.waitForFunction("typeof __pillAppearance !== 'undefined' && __pillAppearance.offered() === true", null, { timeout: 40_000, polling: 100 });
       await page.goto(`http://127.0.0.1:${port}/`);
       await ready();
@@ -61,6 +68,9 @@ for (const engine of engines) {
         run: (e) => page.evaluate(e),
         until: (e, ms) => page.waitForFunction(e, null, { timeout: ms, polling: 50 }).then((h) => h.jsonValue()),
         size: (w, h) => page.setViewportSize({ width: w, height: h }),
+        tab: (back) => page.keyboard.press(back ? "Shift+Tab" : "Tab"),
+        // WebKit's Tab stops at no color well but on iOS.
+        skips: engine === "webkit" ? "input[type=color]" : undefined,
         reload: async (whole = true) => {
           await page.reload();
           if (whole) await ready();

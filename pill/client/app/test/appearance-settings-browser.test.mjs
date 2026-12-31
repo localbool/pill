@@ -290,9 +290,12 @@ for (const { as, touch, width, height, scale, checks } of [
       await ready();
       await reload();
       const size = (w, h) => app.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: false });
+      const tab = async (back) => {
+        for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: back ? 8 : 0 });
+      };
       for (const c of checks)
         await t.test(c.name, async () => {
-          await c.run({ name: "chrome", touch, hub: app.hub, run: (e) => app.run(e), until: (e, ms) => app.until(e, ms), size, reload });
+          await c.run({ name: "chrome", touch, hub: app.hub, run: (e) => app.run(e), until: (e, ms) => app.until(e, ms), size, tab, reload });
           assert.equal(await app.run(threw), null, "the page threw");
         });
     } finally {
