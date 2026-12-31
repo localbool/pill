@@ -296,7 +296,10 @@ export function watchHarden(w: HardenWith, after = HARDEN_AFTER_MS): (s: Status)
     }, Math.max(due.plain ? after : 0, due.at - Date.now()));
   };
   return (s) => {
-    up = s.line === "open" && !s.signedOut && !!s.device && !!s.features?.includes(WEB_TOKEN_HARDENING);
+    // Open as its hello goes, a line dialled again still shows the last one's features: the engine gives no hub the token
+    // before its welcome, and a try refused then would only put the next one off.
+    const greeting = s.sync?.phase === "connecting" || s.sync?.phase === "reconnecting";
+    up = s.line === "open" && !greeting && !s.signedOut && !!s.device && !!s.features?.includes(WEB_TOKEN_HARDENING);
     if (up) return arm(false);
     if (timer) clearTimeout(timer);
     timer = null;

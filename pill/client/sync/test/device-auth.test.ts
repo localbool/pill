@@ -28,10 +28,15 @@ interface HubDoes {
   /** Tokens it takes, each once where it begins `pat_`. */
   tokens?: Set<string>;
   revoked?: boolean;
+  /** The hub's key its welcomes say, and what else it offers. */
+  hubKey?: string;
+  features?: string[];
+  /** Its welcomes wait for `hub.welcome()`. */
+  hold?: boolean;
 }
 
 function fakeHub(does: HubDoes) {
-  const hub = { said: [] as Said[], dials: 0, welcomes: 0, open: null as null | { push(body: object): void; close(code: number, reason: string): void } };
+  const hub = { said: [] as Said[], dials: 0, welcomes: 0, welcome: null as null | (() => void), open: null as null | { push(body: object): void; close(code: number, reason: string): void } };
   const frame = (body: object) => {
     const json = new TextEncoder().encode(JSON.stringify(body));
     const out = new Uint8Array(json.length + 2);
@@ -83,8 +88,12 @@ function fakeHub(does: HubDoes) {
         if (said.token.startsWith("pat_")) does.tokens.delete(said.token);
       }
       if (!good || does.revoked) return this.bye("token", 4001);
-      hub.welcomes++;
-      this.say({ t: "welcome", member: "m", rev: 0, batch_ms: 10, screenful: 10, warm_most: 1, version: VERSION, features: ["feat:web_token_hardening"], device: DEVICE });
+      const welcome = () => {
+        hub.welcomes++;
+        this.say({ t: "welcome", member: "m", rev: 0, batch_ms: 10, screenful: 10, warm_most: 1, version: VERSION, features: ["feat:web_token_hardening", ...(does.features ?? [])], device: DEVICE, ...(does.hubKey ? { hub_key: does.hubKey } : {}) });
+      };
+      if (does.hold) hub.welcome = welcome;
+      else welcome();
     }
     close(code = 1000, reason = "") {
       if (this.readyState === 3) return;
@@ -289,6 +298,87 @@ test("a key goes to the hub with the device's own token", async () => {
     await until(() => hub.said.some((f) => f.t === "device_key_add"), 5_000, "said");
     const { t: _t, ...said } = hub.said.find((f) => f.t === "device_key_add")!;
     assert.deepEqual(said, { public_key: "a-public-key", token: TOKEN });
+    hub.open!.push({ t: "device_key_kept", key: "k2", hub_key: HUB });
+    assert.deepEqual(await kept, { name: "k2", hub: HUB });
+  } finally {
+    await close();
+  }
+});
+
+const PUSH = { provider: "apns" as const, device_token: "the-push-token", push_public_key: "the-push-key" };
+/** What only the paired hub is to be told. */
+const secrets = (hub: { said: Said[] }) => hub.said.filter((f) => f.t === "device_key_add" || f.t === "register_push");
+
+/** A browser welcomed by its hub, dialled again after a drop: its second hello is said, and the welcome held back. */
+async function dialledAgain(does: HubDoes = {}) {
+  const { auth, publicKey } = await browser();
+  const made = fakeHub({ publicKey, hubKey: HUB, features: ["notifications_v1"], ...does });
+  const { hub } = made;
+  const local = await start(made.socket, auth);
+  await until(() => local.pill.hasFeature(WEB_TOKEN_HARDENING), 5_000, "welcomed");
+  made.does.hold = true;
+  hub.open!.close(1006, "dropped");
+  await until(() => hub.welcome !== null && local.engine.line.open, 5_000, "the second hello said");
+  assert.ok(local.engine.features?.includes(WEB_TOKEN_HARDENING), "the last line's features are still there");
+  return { ...made, ...local };
+}
+
+test("on a line dialled again the token and the push registration wait for the welcome of the same hub", async () => {
+  const { hub, pill, close } = await dialledAgain();
+  try {
+    pill.registerPush(PUSH);
+    assert.equal(await pill.addDeviceKey("a-public-key", TOKEN), null, "refused at once, to be tried again");
+    assert.deepEqual(secrets(hub), []);
+    hub.welcome!();
+    await until(() => hub.said.some((f) => f.t === "register_push"), 5_000, "the push registration said once it is welcomed");
+    const kept = pill.addDeviceKey("a-public-key", TOKEN);
+    await until(() => hub.said.some((f) => f.t === "device_key_add"), 5_000, "said");
+    hub.open!.push({ t: "device_key_kept", key: "k2", hub_key: HUB });
+    assert.deepEqual(await kept, { name: "k2", hub: HUB });
+    assert.deepEqual(secrets(hub).map((f) => f.t), ["register_push", "device_key_add"], "once each");
+  } finally {
+    await close();
+  }
+});
+
+test("another hub answering a line dialled again is told neither the token nor the push registration", async () => {
+  const { hub, does, pill, close } = await dialledAgain();
+  try {
+    does.hubKey = "hpk_ffffffffffffffffffff";
+    pill.registerPush(PUSH);
+    assert.equal(await pill.addDeviceKey("a-public-key", TOKEN), null);
+    hub.welcome!();
+    await until(() => !!pill.status.hubKeyChanged, 5_000, "told that it is another hub");
+    assert.equal(pill.status.line, "stopped");
+    assert.equal(await pill.addDeviceKey("a-public-key", TOKEN), null);
+    assert.deepEqual(secrets(hub), []);
+    assert.ok(!JSON.stringify(hub.said).includes(TOKEN));
+  } finally {
+    await close();
+  }
+});
+
+test("a line moved to another way without a drop holds them back again until that way's welcome", async () => {
+  const { auth, publicKey } = await browser();
+  const { hub, does, socket } = fakeHub({ publicKey, hubKey: HUB, features: ["notifications_v1"] });
+  const { pill, engine, close } = await start(socket, auth);
+  try {
+    await until(() => pill.hasFeature(WEB_TOKEN_HARDENING), 5_000, "welcomed");
+    // Another way to it, open, its device settled as `MultiLine` does before a line is moved.
+    const ws = new socket("ws://127.0.0.1:10/");
+    await until(() => ws.readyState === 1, 5_000, "the other way open");
+    await new Credentials(auth).authorise(ws, ws.url);
+    does.hold = true;
+    assert.equal(engine.line.swap(ws), true);
+    assert.equal(engine.line.state, "open", "open all along");
+    pill.registerPush(PUSH);
+    assert.equal(await pill.addDeviceKey("a-public-key", TOKEN), null);
+    await until(() => hub.welcome !== null, 5_000, "the hello said on it");
+    assert.deepEqual(secrets(hub), []);
+    hub.welcome!();
+    await until(() => hub.said.some((f) => f.t === "register_push"), 5_000, "said once it is welcomed");
+    const kept = pill.addDeviceKey("a-public-key", TOKEN);
+    await until(() => hub.said.some((f) => f.t === "device_key_add"), 5_000, "and the key goes");
     hub.open!.push({ t: "device_key_kept", key: "k2", hub_key: HUB });
     assert.deepEqual(await kept, { name: "k2", hub: HUB });
   } finally {
