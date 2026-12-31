@@ -182,11 +182,11 @@ pub fn thread_candidates_for<'a>(target: &ExecTarget, providers: &'a [SandboxPro
 }
 
 /// What a turn set to run at `target` is weighed by, as who is told why it
-/// ended, where no row says which provider it ran in: for `sandbox:auto` every
-/// provider it may have been tried at ([`thread_candidates_for`]), each by
-/// itself, since a sandbox that never started says nothing of whose it was;
-/// `sandbox:auto` still where there is none, which no one can be told of. Any
-/// other target as it is.
+/// ended: for `sandbox:auto` every provider it may have been tried at
+/// ([`thread_candidates_for`]), each by itself, since a sandbox that never
+/// started says nothing of whose it was, and the provider on its thread's row
+/// may be an earlier turn's; `sandbox:auto` still where there is none, which
+/// no one can be told of. Any other target as it is.
 pub fn weighed_as(target: ExecTarget, providers: &[SandboxProvider], reaching: &Reaching) -> Vec<ExecTarget> {
     if target != ExecTarget::SandboxAuto {
         return vec![target];

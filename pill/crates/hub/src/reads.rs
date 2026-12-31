@@ -4358,8 +4358,9 @@ impl Machines {
     /// Where a thread's turns run, as the record has it (`targets::runs_at`):
     /// what it runs at, whoever set it (a contact's conversation by its pin
     /// alone), the machine it lives on, and the provider of the cloud sandbox
-    /// it is or lives in; set to run in any sandbox, by that provider alone,
-    /// or with none on its row by every one its work may use.
+    /// it is or lives in; set to run in any sandbox, every one its work may
+    /// use now beside that provider, which may be an earlier turn's. Each
+    /// once.
     fn runs_at(&self, store: &SqliteStore, thread: &Thread) -> Result<Vec<ExecTarget>, StoreError> {
         let project = match &thread.project {
             Some(project) => store.find::<Project>(project.as_str())?.and_then(|project| project.target),
@@ -4370,18 +4371,21 @@ impl Machines {
             None => crate::targets::effective_of(store, thread, project.as_ref(), self.default.as_ref())?,
         };
         let mut at = match placed {
-            Some(ExecTarget::SandboxAuto) if thread.sandbox_providers().next().is_some() => Vec::new(),
             Some(target) => self.any_sandbox(target, || crate::reach::reaching(store, thread))?,
             None => Vec::new(),
         };
         // A provider's sandbox it lives in is told of by its provider: that
         // node is no other thread's to be told of.
         let sandbox = |node: &pill_proto::NodeId| self.nodes.iter().find(|row| &row.id == node)?.sandbox.clone();
-        at.extend(thread.node.as_ref().map(|node| match sandbox(node) {
+        let lives_on = thread.node.as_ref().map(|node| match sandbox(node) {
             Some(provider) => ExecTarget::Sandbox { provider },
             None => ExecTarget::Node { node: node.clone() },
-        }));
-        at.extend(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() }));
+        });
+        for target in lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })) {
+            if !at.contains(&target) {
+                at.push(target);
+            }
+        }
         Ok(at)
     }
 
@@ -15107,6 +15111,50 @@ pub(crate) mod turn_reasons {
         assert_eq!(told(&two), [true, true], "its work may use the other alone");
         kept_for(&mut two, 1, &launch);
         assert_eq!(told(&two), [false, false], "nothing says whose words they are");
+    }
+
+    /// The provider a thread lives in is kept as a turn ends, and says
+    /// nothing of a later one that never started: set to run in any sandbox,
+    /// that one is weighed by every provider its work may use now as well,
+    /// and told to no other thread where there is none.
+    #[test]
+    fn a_later_turn_in_no_sandbox_yet_is_weighed_by_more_than_the_provider_an_earlier_one_ran_in() {
+        let mut two = Two::new();
+        let office = two.office.clone();
+        let launch = two.row(&two.outside).project.expect("its project").to_string();
+        for (plugin, name) in [("/opt/lab", "SECRET Lab"), ("/opt/open", "Everyone's")] {
+            two.run("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } }));
+        }
+        let ids: Vec<_> = two.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect();
+        let [lab, open] = [0, 1].map(|n| ExecTarget::Sandbox { provider: ids[n].clone() });
+        let kept_for = |two: &mut Two, provider: usize, project: &str| {
+            two.run("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": ids[provider] }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } }, "force": true }));
+        };
+        two.run("project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
+        let worker = two.thread(&office, "Worker");
+        let failed = two.failed(&worker, "its disk is full");
+        // It ran in everyone's before; so too where the turn's own is kept
+        // while work it started goes on.
+        let rows = [(true, false), (true, true)].map(|(lives_in, turn_in)| {
+            let ran_in = |is: bool| is.then(|| ids[1].clone());
+            Thread { sandbox_provider: ran_in(lives_in), turn_sandbox_provider: ran_in(turn_in), ..failed.clone() }
+        });
+        let check = |two: &Two, at: &[ExecTarget], told: [bool; 2], why: &str| {
+            let mut machines = Machines::default();
+            machines.load(&two.store).unwrap();
+            for row in &rows {
+                assert_eq!(machines.runs_at(&two.store, row).unwrap(), at, "{why}");
+                let said = [&two.outside, &two.inside].map(|reader| last_turn_told(&two.store, reader, row).expect("a reason, or that it is not told"));
+                assert_eq!(said, told.map(|told| if told { "its disk is full" } else { UNTOLD_TURN }), "{why}");
+            }
+        };
+        check(&two, &[lab.clone(), open.clone()], [true, true], "both serve everyone");
+        kept_for(&mut two, 0, &office);
+        check(&two, &[lab, open.clone()], [false, true], "it may have been the one kept for its project");
+        kept_for(&mut two, 0, &launch);
+        check(&two, std::slice::from_ref(&open), [true, true], "its work may use everyone's alone");
+        kept_for(&mut two, 1, &launch);
+        check(&two, &[ExecTarget::SandboxAuto, open], [false, false], "its work may use none now, whoever is told of the one it ran in");
     }
 
     /// `row` as a contact's own conversation.

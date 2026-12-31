@@ -194,21 +194,26 @@ pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>>
 /// by its provider, which is all of it that is not its own to be told of; and
 /// the provider it runs in a cloud sandbox of, or lives in one of, which a
 /// list of them does not say. Set to run in any sandbox (`sandbox:auto`), by
-/// that provider alone; with none on its row, by every one its work may use
-/// ([`any_sandbox`]).
+/// every one its work may use now ([`any_sandbox`]) beside that provider,
+/// which is kept as a turn ends: a later turn that never started may have
+/// been tried at another. Each once.
 pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
     let mut at = match placed_target(ctx, thread)? {
-        Some(ExecTarget::SandboxAuto) if thread.sandbox_providers().next().is_some() => Vec::new(),
         Some(target) => any_sandbox(ctx, target, || reach::reaching(ctx, thread))?,
         None => Vec::new(),
     };
-    if let Some(node) = &thread.node {
-        at.push(match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
+    let lives_on = match &thread.node {
+        Some(node) => Some(match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
             Some(provider) => ExecTarget::Sandbox { provider },
             None => ExecTarget::Node { node: node.clone() },
-        });
+        }),
+        None => None,
+    };
+    for target in lives_on.into_iter().chain(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() })) {
+        if !at.contains(&target) {
+            at.push(target);
+        }
     }
-    at.extend(thread.sandbox_providers().map(|provider| ExecTarget::Sandbox { provider: provider.clone() }));
     Ok(at)
 }
 
@@ -1559,5 +1564,45 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// A routine set to run in any sandbox that has had no thread yet: by
+    /// every provider its project's work may use, never one kept from it; by
+    /// `sandbox:auto` still where there is none, which its Hive is not told
+    /// of.
+    #[test]
+    fn a_routine_with_no_thread_yet_runs_at_every_provider_its_work_may_use() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = Actor::Member { member: store.init("A workspace", "The owner", 1_000).unwrap() };
+        let mut n = 0;
+        let mut send = |store: &mut SqliteStore, name: &str, args: serde_json::Value| -> Option<String> {
+            n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+            match store.apply(&Envelope::new(format!("t{n}"), member.clone(), command), 1_000).unwrap_or_else(|why| panic!("{name}: {why:?}")).output {
+                Output::Created { row } => Some(row.id),
+                _ => None,
+            }
+        };
+        let [office, launch] = ["Office", "Launch"].map(|name| send(&mut store, "project.create", json!({ "name": name })).unwrap());
+        for (plugin, name) in [("/opt/lab", "Lab"), ("/opt/open", "Open")] {
+            send(&mut store, "sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {}, "capabilities": { "endpoint": true, "resume": true, "isolated": true } }));
+        }
+        send(&mut store, "project.set_target", json!({ "project": office, "target": "sandbox:auto" }));
+        let id = send(&mut store, "routine.create", json!({ "scope": { "kind": "project", "project": office }, "name": "Digest", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Look." } })).unwrap();
+        let ids: Vec<SandboxProviderId> = store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect();
+        let [lab, open] = [0, 1].map(|n| ExecTarget::Sandbox { provider: ids[n].clone() });
+        for (kept_from, expected) in [(None, vec![lab, open.clone()]), (Some(0), vec![open]), (Some(1), vec![ExecTarget::SandboxAuto])] {
+            if let Some(provider) = kept_from {
+                send(&mut store, "reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": ids[provider] }, "reach": { "projects": { "kind": "only", "projects": [launch] }, "threads": { "kind": "none" } }, "force": true }));
+            }
+            store
+                .with_ctx(Actor::Hub, 2_000, |ctx| {
+                    let routine: Routine = ctx.need(&id)?;
+                    assert!(routine.last_thread.is_none() && routine.does.named_thread().is_none(), "the premise: no thread");
+                    assert_eq!(routine_runs_at(ctx, &routine)?, expected, "kept from its project: {kept_from:?}");
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 }
