@@ -597,12 +597,11 @@ test("while changes are tracked, a cell that holds a symbol keeps what is typed 
   const box = `${cell} :is(input, textarea)`;
   const reads = (d) => d.tables[0].cells[0][0];
   const refused = () => run(`document.body.innerText.includes("This part can't be edited here")`);
-  const symbols = () => run(`document.querySelectorAll(${J(`${cell} .dlv-doc-sym`)}).length`);
   try {
     const inner = `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${para(said("Yes ") + symbol("Wingdings", "F0FC") + said(" No"))}</w:tc>`;
     const plain = docxOf(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${inner}</w:tr></w:tbl>${Array.from({ length: 12 }, (_, k) => para(said(`Line ${k + 1}`))).join("")}${section(11906, 16838)}`, Buffer.alloc(0));
     const { apply_operations } = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
-    const id = w.file("Checks.docx", apply_operations(plain, J([{ op: "docx_set_track_revisions", enabled: true }])));
+    const id = w.file("Checks.docx", Buffer.from(apply_operations(plain, J([{ op: "docx_set_track_revisions", enabled: true }]))));
     await w.open(id);
     await until(`!!document.querySelector(${J(`${cell} .dlv-doc-sym`)})`);
     for (const [first, then] of [["Maybee", "Maybe"], ["Maybe not", "Later"]]) {
@@ -617,8 +616,8 @@ test("while changes are tracked, a cell that holds a symbol keeps what is typed 
       await type(then);
       await key("Escape", "Escape", 27);
       await w.kept(id, (d) => reads(d) === then);
-      await w.frames();
-      assert.deepEqual([await refused(), await symbols()], [false, 1], then);
+      await until(`!document.querySelector(${J(box)}) && document.querySelectorAll(${J(`${cell} .dlv-doc-sym`)}).length === 1`);
+      assert.equal(await refused(), false, then);
     }
   } finally {
     await w.app.close();
