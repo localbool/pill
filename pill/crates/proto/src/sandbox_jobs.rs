@@ -244,10 +244,14 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Default: heavy-job provider.
+    /// Its id (`sbx_…`) or name (`boat.dev`). Default: heavy-job provider.
     ///
     /// The workspace's own, in its order of preference.
+    // A name too (`hub::tools::sandbox_provider_named` makes it the id
+    // before the record reads it): the schema says a string, never the
+    // id's pattern, as `JobStart::node`'s does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<SandboxProviderId>,
     /// Only these ids, in order; not with `provider`/`sandbox`.
     ///
@@ -255,8 +259,8 @@ pub struct JobSandbox {
     /// own: failing over and overflow stay within them. Not a pin: each
     /// one's caps, budget and overflow policy hold as for any heavy job
     /// ([`JobSandbox::allows_provider`], [`job_providers_for`]).
-    // Strings in the schema, the id's pattern said once, by `provider`: it
-    // is in every tier's core list, held to its bytes.
+    // Strings in the schema, the id's form said once, by `provider`: it is
+    // in every tier's core list, held to its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<Vec<String>>")]
     pub providers: Option<Vec<SandboxProviderId>>,

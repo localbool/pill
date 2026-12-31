@@ -844,8 +844,10 @@ pub struct SandboxPreview {
     /// own jobs', or as its project's Hive one of the project's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
-    /// That sandbox's provider. Left out: the one its job ran on.
+    /// That sandbox's provider id (`sbx_…`) or name. Left out: the one its job ran on.
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
@@ -932,8 +934,10 @@ impl DownloadLinkArgs {
 pub struct SandboxDestroy {
     /// Its id: as its job said (`kept <id>`), or as `sandboxes.list` shows one a job left.
     pub sandbox: String,
-    /// Its provider. Left out: the one its job ran on; for one a job left, the default (name any other).
+    /// Its provider id (`sbx_…`) or name. Left out: the one its job ran on; for one a job left, the default (name any other).
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
 }
 
@@ -943,10 +947,12 @@ pub struct SandboxDestroy {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxesList {
-    /// Its `sbx_` id (`places_targets` shows `sandbox:<id>`). Left out:
-    /// `live` asks every one; `warm` the default (the only one, else heavy
+    /// Its `sbx_` id or name (`places_targets` shows `sandbox:<id>`). Left
+    /// out: `live` asks all; `warm` the default (the only, else heavy
     /// jobs', else the target's).
+    // A name too, made the id by `hub::tools::sandbox_provider_named`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
     pub provider: Option<crate::ids::SandboxProviderId>,
     #[serde(default)]
     pub list: SandboxList,

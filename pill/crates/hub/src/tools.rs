@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex};
 
 use pill_proto::wire::{Applied, CancelToolCall, HubFrame, ToolCallFrame, ToolResult, ToolResultImage, ToolSpec, ToolsOrder, TOOL_RESULT_IMAGES_FEATURE};
 use pill_proto::command::{AskWithdraw, IntegrationChoose};
-use pill_proto::{registry, Actor, Ask, AskState, Command, CommandSpec, ConnectionId, GitAccountId, NodeId, Rejected, ThreadId};
+use pill_proto::{registry, Actor, Ask, AskState, Command, CommandSpec, ConnectionId, GitAccountId, NodeId, Rejected, SandboxProviderId, ThreadId};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -1966,6 +1966,96 @@ pub(crate) async fn job_node_named(record: &crate::record::Record, thread: &Thre
             })
         }
         many => Err(format!("Several machines are named `{asked}`: pass its id, one of {}", listed(many))),
+    }
+}
+
+/// The sandbox provider `tool` names in its arguments, and how a refusal
+/// says the field: a `job_start`'s in its `sandbox`, a sandbox read's own.
+fn sandbox_provider_field<'a>(tool: &str, arguments: &'a mut Value) -> Option<(&'static str, &'a mut Value)> {
+    match tool {
+        "job_start" => Some(("sandbox.provider", arguments.get_mut("sandbox")?.get_mut("provider")?)),
+        "sandboxes_list" | "sandbox_preview" | "sandbox_destroy" => Some(("provider", arguments.get_mut("provider")?)),
+        _ => None,
+    }
+}
+
+/// The providers of `providers` that `asked` names, in any case: those
+/// whose name, or integrated provider's own id (`boat.dev`), it is; only
+/// where there is none, those it shortens (that id's or name's part before
+/// its first dot) or whose name it is but for how its words are parted
+/// (`home-sandbox`).
+fn sandbox_providers_like<'a>(providers: &'a [pill_proto::SandboxProvider], asked: &str) -> Vec<&'a pill_proto::SandboxProvider> {
+    fn folded(text: &str) -> String {
+        text.trim().to_lowercase()
+    }
+    fn stem(text: &str) -> Option<&str> {
+        text.split_once('.').map(|(stem, _)| stem.trim())
+    }
+    fn slug(text: &str) -> String {
+        text.split(|c: char| c == '-' || c == '_' || c.is_whitespace()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-")
+    }
+    let asked = folded(asked);
+    // A custom one's `plugin` is a path on the hub: never a name of it.
+    let known = |p: &pill_proto::SandboxProvider| (folded(&p.name), (p.kind == pill_proto::SandboxKind::Integrated).then(|| folded(&p.plugin)));
+    let exact: Vec<_> = providers
+        .iter()
+        .filter(|p| {
+            let (name, plugin) = known(p);
+            name == asked || plugin.as_deref() == Some(asked.as_str())
+        })
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    let words = slug(&asked);
+    providers
+        .iter()
+        .filter(|p| {
+            let (name, plugin) = known(p);
+            stem(&name) == Some(asked.as_str()) || plugin.as_deref().and_then(stem) == Some(asked.as_str()) || (!words.is_empty() && slug(&name) == words)
+        })
+        .collect()
+}
+
+/// The sandbox provider a `job_start` (`sandbox.provider`) or a sandbox
+/// read (`provider`) names, when it does by a name
+/// ([`sandbox_providers_like`]) or as a target says it (`sandbox:<id>`):
+/// made that provider's id, of those the calling thread's work reaches. An
+/// id is left for the record, or the read, to weigh. A name no reachable
+/// provider has, or several have, is refused, naming only providers it
+/// reaches: never one across a sealed wall.
+pub(crate) async fn sandbox_provider_named(record: &crate::record::Record, thread: &ThreadId, tool: &str, arguments: &mut Value) -> Result<(), String> {
+    const TARGET: &str = "sandbox:";
+    let Some((field, given)) = sandbox_provider_field(tool, arguments) else { return Ok(()) };
+    let Some(asked) = given.as_str().map(str::trim).map(str::to_owned) else { return Ok(()) };
+    if asked.is_empty() {
+        return Err(format!("`{field}` names no provider: give a provider's `sbx_` id or name, or leave it out"));
+    }
+    let of_target = asked.get(..TARGET.len()).filter(|start| start.eq_ignore_ascii_case(TARGET)).map(|_| asked[TARGET.len()..].trim());
+    if let Ok(id) = SandboxProviderId::parse(of_target.unwrap_or(&asked)) {
+        *given = json!(id);
+        return Ok(());
+    }
+    let of = thread.clone();
+    let reached = record
+        .read(move |store| {
+            let Some(row) = store.find::<pill_proto::Thread>(of.as_str())? else { return Ok(Vec::new()) };
+            let reaching = crate::reach::reaching(store, &row)?;
+            let mut providers = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|w| w.sandbox_providers).unwrap_or_default();
+            providers.retain(|p| pill_proto::targets::provider_covers(Some(&reaching), p));
+            Ok(providers)
+        })
+        .await
+        .map_err(|err| format!("the hub could not look up sandbox providers just now: {err}"))?;
+    let listed = |of: &[&pill_proto::SandboxProvider]| of.iter().map(|p| format!("{} ({})", p.name, p.id)).collect::<Vec<_>>().join(", ");
+    match sandbox_providers_like(&reached, &asked).as_slice() {
+        [one] => {
+            *given = json!(one.id);
+            Ok(())
+        }
+        [] if reached.is_empty() => Err(format!("No sandbox provider is named `{asked}`, and this thread reaches none")),
+        [] => Err(format!("No sandbox provider is named `{asked}`: pass an `sbx_` id or one of {}, or leave it out for the default", listed(&reached.iter().collect::<Vec<_>>()))),
+        many => Err(format!("Several sandbox providers match `{asked}`: pass an `sbx_` id, one of {}", listed(many))),
     }
 }
 
@@ -9308,6 +9398,10 @@ impl Tools {
             if let Err(why) = job_node_named(&self.way.record, &frame.thread, &mut arguments).await {
                 return (String::new(), Some(why), ArgsWrong::Shape);
             }
+        }
+        // So too the sandbox provider a job or a sandbox read names.
+        if let Err(why) = sandbox_provider_named(&self.way.record, &frame.thread, &frame.tool, &mut arguments).await {
+            return (String::new(), Some(why), ArgsWrong::Shape);
         }
         // A `job_start`'s approved Inbox secret leases (NI-W4): the hub's,
         // never the record's (no field of `job.start`). A lease's own name
@@ -18608,5 +18702,224 @@ pub(crate) mod tests {
         assert_eq!(job_wait_error(&Err("the record has stopped".into())), JOB_NOT_CHECKED);
         assert_eq!(job_wait_error(&Ok(false)), JOB_NOT_WAITED);
         assert_ne!(JOB_NOT_CHECKED, JOB_NOT_WAITED);
+    }
+
+    /// A hub with a project's thread, and one of a project behind a sealed
+    /// wall.
+    struct Named {
+        dir: std::path::PathBuf,
+        hub: crate::Hub,
+        me: Actor,
+        open: ThreadId,
+        sealed: ThreadId,
+        vault: pill_proto::ProjectId,
+        n: usize,
+    }
+
+    impl Named {
+        async fn new(name: &str) -> Named {
+            let dir = std::env::temp_dir().join(format!("pill-hub-tools-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let none: ThreadId = "thr_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap();
+            let mut w = Named { dir, hub, me: Actor::Member { member: owner }, open: none.clone(), sealed: none, vault: "prj_01M97EWDP5QCEZDEZM20FGYDE9".parse().unwrap(), n: 0 };
+            let open = w.made("project.create", json!({ "name": "Shop" })).await;
+            let wall = w.made("compartment.create", json!({ "name": "Clients", "sealed": true })).await;
+            let vault = w.made("project.create", json!({ "name": "Client A" })).await;
+            w.sent("project.set_compartment", json!({ "project": vault, "compartment": wall })).await;
+            w.open = w.made("thread.create", json!({ "project": open, "title": "Open" })).await.parse().unwrap();
+            w.sealed = w.made("thread.create", json!({ "project": vault, "title": "Sealed" })).await.parse().unwrap();
+            w.vault = vault.parse().unwrap();
+            w
+        }
+
+        async fn sent(&mut self, name: &str, args: Value) -> pill_proto::Output {
+            self.n += 1;
+            let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|why| panic!("{name}: {why}"));
+            self.hub.record.apply(pill_proto::Envelope::new(format!("named-{}", self.n), self.me.clone(), command)).await.unwrap_or_else(|why| panic!("{name}: {why:?}")).output
+        }
+
+        async fn made(&mut self, name: &str, args: Value) -> String {
+            match self.sent(name, args).await {
+                pill_proto::Output::Created { row } => row.id,
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+
+        /// A provider added, by its name; its id.
+        async fn provider(&mut self, kind: &str, plugin: &str, name: &str) -> String {
+            self.sent("sandbox_provider.add", json!({ "kind": kind, "plugin": plugin, "name": name, "fields": { "live_sandboxes": true } })).await;
+            let named = name.to_owned();
+            let found = self.hub.record.read(move |store| Ok(store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|w| w.sandbox_providers.into_iter().find(|p| p.name == named)))).await.unwrap();
+            found.expect("the provider added").id.to_string()
+        }
+
+        /// What `asked` is made for `thread`, in the field `tool` names a
+        /// provider in.
+        async fn named(&self, thread: &ThreadId, tool: &str, asked: Value) -> Result<Value, String> {
+            let mut args = match tool {
+                "job_start" => json!({ "command": "ls", "sandbox": { "provider": asked } }),
+                _ => json!({ "provider": asked }),
+            };
+            sandbox_provider_named(&self.hub.record, thread, tool, &mut args).await?;
+            Ok(if tool == "job_start" { args["sandbox"]["provider"].take() } else { args["provider"].take() })
+        }
+    }
+
+    impl Drop for Named {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    const NAME_A_PROVIDER: [&str; 4] = ["job_start", "sandboxes_list", "sandbox_preview", "sandbox_destroy"];
+
+    /// A job's or a sandbox read's provider by its name, its integrated
+    /// provider's id, that id's or name's first part, its name's words
+    /// parted another way, or as a target says it: made its id. A name none
+    /// or several have is refused, saying which there are; an id is left to
+    /// the record.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sandbox_provider_named_makes_a_name_its_id() {
+        let mut w = Named::new("provider-named").await;
+        let thread = w.open.clone();
+        assert_eq!(w.named(&thread, "job_start", json!("boat")).await.unwrap_err(), "No sandbox provider is named `boat`, and this thread reaches none");
+        let boat = w.provider("integrated", "boat.dev", "Build box").await;
+        let home = w.provider("custom", "/opt/home", "Home Sandbox").await;
+        let one = w.provider("custom", "/opt/lab.one", "lab.one").await;
+        let two = w.provider("custom", "/opt/lab.two", "Lab.two").await;
+        // Its name is another's first part: the whole name goes first.
+        let gpu = w.provider("custom", "/opt/gpu", "gpu").await;
+        let gpu_dev = w.provider("custom", "/opt/gpu.dev", "gpu.dev").await;
+        for tool in NAME_A_PROVIDER {
+            for (asked, id) in [
+                ("Build box", &boat),
+                (" build BOX ", &boat),
+                ("boat.dev", &boat),
+                ("Boat.Dev", &boat),
+                ("boat", &boat),
+                ("BOAT", &boat),
+                ("build_box", &boat),
+                ("home sandbox", &home),
+                ("home-sandbox", &home),
+                ("Home__Sandbox", &home),
+                ("lab.one", &one),
+                ("LAB.TWO", &two),
+                ("gpu", &gpu),
+                ("gpu.dev", &gpu_dev),
+            ] {
+                assert_eq!(w.named(&thread, tool, json!(asked)).await, Ok(json!(id)), "{tool}: {asked}");
+            }
+            for asked in [format!("sandbox:{home}"), format!("SandBox: {home}"), home.clone(), format!("  {home} ")] {
+                assert_eq!(w.named(&thread, tool, json!(asked)).await, Ok(json!(home)), "{tool}: {asked}");
+            }
+            // An id no provider has is the record's to weigh.
+            let gone = "sbx_01JD00000000000000000000ZZ";
+            assert_eq!(w.named(&thread, tool, json!(gone)).await, Ok(json!(gone)), "{tool}");
+            // What is no string is read as it was sent.
+            for other in [Value::Null, json!(7), json!({ "id": home })] {
+                assert_eq!(w.named(&thread, tool, other.clone()).await, Ok(other), "{tool}");
+            }
+            let field = if tool == "job_start" { "`sandbox.provider`" } else { "`provider`" };
+            for empty in ["", "  "] {
+                assert_eq!(w.named(&thread, tool, json!(empty)).await.unwrap_err(), format!("{field} names no provider: give a provider's `sbx_` id or name, or leave it out"));
+            }
+            // Part of a name, a plugin's path, a target of no provider, and
+            // separators alone name none.
+            for none in ["buil", "/opt/home", "sandbox:auto", "sandbox:", "-", "é"] {
+                let why = w.named(&thread, tool, json!(none)).await.unwrap_err();
+                assert_eq!(
+                    why,
+                    format!("No sandbox provider is named `{none}`: pass an `sbx_` id or one of Build box ({boat}), Home Sandbox ({home}), lab.one ({one}), Lab.two ({two}), gpu ({gpu}), gpu.dev ({gpu_dev}), or leave it out for the default")
+                );
+            }
+            let why = w.named(&thread, tool, json!("lab")).await.unwrap_err();
+            assert_eq!(why, format!("Several sandbox providers match `lab`: pass an `sbx_` id, one of lab.one ({one}), Lab.two ({two})"));
+        }
+        // No provider named, no sandbox, and any other tool: as sent.
+        for (tool, sent) in [("job_start", json!({ "command": "ls" })), ("job_start", json!({ "command": "ls", "sandbox": null })), ("job_start", json!({ "command": "ls", "sandbox": {} })), ("sandboxes_list", json!({})), ("job_start", json!({ "provider": "boat" })), ("sandbox_stop", json!({ "provider": "boat" }))] {
+            let mut args = sent.clone();
+            sandbox_provider_named(&w.hub.record, &thread, tool, &mut args).await.unwrap();
+            assert_eq!(args, sent, "{tool}");
+        }
+    }
+
+    /// A provider a thread's work does not reach is neither found by a name
+    /// nor told of: to it, there is none by that name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sandbox_provider_named_never_crosses_a_sealed_wall() {
+        use pill_proto::{ProjectReach, Reach, ThreadReach};
+        let mut w = Named::new("provider-named-sealed").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let vault = w.provider("custom", "/opt/vault", "vault.runner").await;
+        let (open_side, sealed_side) = (w.open.clone(), w.sealed.clone());
+        let only = Reach { projects: ProjectReach::Only { projects: vec![w.vault.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": vault }, "reach": only })).await;
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": boat }, "reach": Reach::everywhere() })).await;
+        for tool in NAME_A_PROVIDER {
+            for (thread, own, id, other, hidden) in [(&open_side, "boat", &boat, ["vault.runner", "vault"], &vault), (&sealed_side, "vault", &vault, ["boat.dev", "boat"], &boat)] {
+                assert_eq!(w.named(thread, tool, json!(own)).await, Ok(json!(id)), "{tool}");
+                for asked in other {
+                    let why = w.named(thread, tool, json!(asked)).await.unwrap_err();
+                    assert!(why.starts_with(&format!("No sandbox provider is named `{asked}`: ")) && why.contains(id.as_str()), "{tool}: {why}");
+                    assert!(!why.contains(hidden.as_str()) && why.matches(other[0]).count() == usize::from(asked == other[0]), "{tool}: {why}");
+                }
+            }
+        }
+        // One of the same first part behind the wall makes nothing ambiguous.
+        let twin = w.provider("custom", "/opt/boat.lab", "boat.lab").await;
+        let only = Reach { projects: ProjectReach::Only { projects: vec![w.vault.clone()] }, threads: ThreadReach::None, lines: Vec::new(), except: Vec::new() };
+        w.sent("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": twin }, "reach": only })).await;
+        assert_eq!(w.named(&open_side, "job_start", json!("boat")).await, Ok(json!(boat)));
+        assert_eq!(w.named(&sealed_side, "job_start", json!("boat")).await, Ok(json!(twin)));
+    }
+
+    /// Each of those tools, called: a provider's name is answered as its id
+    /// is, and one none has is refused before the tool does anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sandbox_provider_named_in_a_call_is_answered_as_its_id() {
+        let mut w = Named::new("provider-named-called").await;
+        let boat = w.provider("integrated", "boat.dev", "boat.dev").await;
+        let thread = w.open.clone();
+        // Each refused for what is no provider's name: macOS not allowed
+        // there, a list a thread is not given, a sandbox no job kept.
+        type Naming = fn(&str, &ThreadId) -> Value;
+        let calls: [(bool, &str, Naming); 4] = [
+            (false, "job.start", |p, t| json!({ "thread": t, "command": "ls", "sandbox": { "provider": p, "os": "macos" } })),
+            (true, "sandboxes.list", |p, _| json!({ "provider": p, "list": "warm" })),
+            (true, "sandbox.preview", |p, _| json!({ "provider": p, "sandbox": "sb-none", "port": 3000 })),
+            (true, "sandbox.destroy", |p, _| json!({ "provider": p, "sandbox": "sb-none" })),
+        ];
+        for (n, (read, name, args)) in calls.into_iter().enumerate() {
+            let by_id = w.hub.tools.run_for_socket(&thread, read, name, args(&boat, &thread), format!("id-{n}")).await;
+            let why = by_id.1.clone().unwrap_or_else(|| panic!("{name}: refused by its id: {}", by_id.0));
+            assert!(!why.contains("sandbox provider is named") && !why.contains("expected an id"), "{name}: {why}");
+            for (at, asked) in ["boat", "BOAT.dev", &format!("sandbox:{boat}")].into_iter().enumerate() {
+                let by_name = w.hub.tools.run_for_socket(&thread, read, name, args(asked, &thread), format!("name-{n}-{at}")).await;
+                assert_eq!(by_name, by_id, "{name}: {asked}");
+            }
+            let (_, why) = w.hub.tools.run_for_socket(&thread, read, name, args("nothing", &thread), format!("none-{n}")).await;
+            assert!(why.as_deref().is_some_and(|why| why.contains(&format!("No sandbox provider is named `nothing`: pass an `sbx_` id or one of boat.dev ({boat})"))), "{name}: {why:?}");
+        }
+    }
+
+    /// What a harness checks its input by takes a provider's name: a
+    /// string, said to be an id or a name, with no id's pattern.
+    #[test]
+    fn a_sandbox_providers_schema_takes_a_name() {
+        // Two of them are offered beside a tier's list (`sandbox_read_tools`).
+        let offered: HashMap<String, Value> = offered(None).into_iter().chain(read_tools(None)).chain(sandbox_read_tools()).map(|(tool, _)| (tool.name, tool.input)).collect();
+        for tool in NAME_A_PROVIDER {
+            let input = &offered[tool];
+            let field = if tool == "job_start" { &input["properties"]["sandbox"]["anyOf"][0]["properties"]["provider"] } else { &input["properties"]["provider"] };
+            assert_eq!(field["type"], json!(["string", "null"]), "{tool}: {field}");
+            assert!(field.get("pattern").is_none(), "{tool}: {field}");
+            let words = field["description"].as_str().unwrap_or_default();
+            assert!(words.contains("`sbx_") && words.contains("name"), "{tool}: {words}");
+        }
     }
 }
