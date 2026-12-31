@@ -88,7 +88,8 @@ fn a_pinned_wiki_change_shows_its_page_as_a_diff() {
     assert_eq!(fact(&rows, "Doc").1, "Decisions");
     assert_eq!(fact(&rows, "Slug").1, "decisions");
     assert_eq!(fact(&rows, "Change").1, "Update v1 → v2");
-    assert_eq!((fact(&rows, "Watch paths").1.as_str(), fact(&rows, "Watch paths").2.as_str()), ("db/", "Added: db/"));
+    // As a yes stores them, not as they were typed (`db/`).
+    assert_eq!((fact(&rows, "Watch paths").1.as_str(), fact(&rows, "Watch paths").2.as_str()), ("db", "Added: db"));
     assert_eq!(fact(&rows, "Why").1, "Settle the database");
     let diff = blocks.iter().find_map(|b| match b {
         ReviewBlock::Diff(d) => Some(d.clone()),

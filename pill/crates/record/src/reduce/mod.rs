@@ -773,6 +773,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::WikiReviewStart(a) => wiki::review_start(ctx, a),
         C::WikiReviewScheduleSet(a) => wiki::review_schedule_set(ctx, a),
         C::WikiCheckWatchPaths(a) => wiki::check_watch_paths(ctx, a),
+        C::WikiClearReview(a) => wiki::clear_review(ctx, a),
         C::WikiMove(a) => wiki::move_pages(ctx, a),
         C::WikiSplit(a) => wiki::split(ctx, a),
         C::WikiAssetUpload(a) => wiki::asset_upload(ctx, a),

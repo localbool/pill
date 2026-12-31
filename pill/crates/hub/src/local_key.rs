@@ -199,7 +199,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "vault.lock_status", "vault.settings_lock",
     "wait.add",
     "wake.cancel", "wake.set",
-    "wiki.archive", "wiki.asset_upload", "wiki.check_watch_paths", "wiki.flag_stale", "wiki.move", "wiki.pin", "wiki.review_schedule_set", "wiki.review_start", "wiki.split", "wiki.unarchive", "wiki.verify", "wiki.write",
+    "wiki.archive", "wiki.asset_upload", "wiki.check_watch_paths", "wiki.clear_review", "wiki.flag_stale", "wiki.move", "wiki.pin", "wiki.review_schedule_set", "wiki.review_start", "wiki.split", "wiki.unarchive", "wiki.verify", "wiki.write",
     "workspace.name_assistant", "workspace.pause_hub", "workspace.rename", "workspace.resume_hub", "workspace.set_assistant_model", "workspace.set_assistant_picture", "workspace.set_auto_settle", "workspace.set_auto_update", "workspace.set_connection", "workspace.set_decision_model", "workspace.set_default_model", "workspace.set_drafts_window", "workspace.set_hub_node", "workspace.set_idle_compact", "workspace.set_read_aloud", "workspace.set_release_channel", "workspace.set_rules_budget", "workspace.set_session_rotation", "workspace.set_target", "workspace.set_timezone", "workspace.turn_off_hub",
 ];
 

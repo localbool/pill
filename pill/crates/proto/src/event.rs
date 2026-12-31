@@ -125,8 +125,11 @@ event_kinds! {
     WikiPinned => "wiki.pinned",
     /// `{project, slug, archived}`.
     WikiArchived => "wiki.archived",
-    /// A path a page watches was touched: `{project, slug, paths, commit}`.
+    /// A path a page watches was touched: `{project, slug, paths, commit, repo?}`.
     WikiNeedsReview => "wiki.needs_review",
+    /// Mistaken review marks were withdrawn, the page not verified:
+    /// `{project, slug, cleared_paths, remaining_paths, needs_review, commit, reason, by}`.
+    WikiReviewCleared => "wiki.review_cleared",
     /// `{project, thread, scheduled, opened}`.
     WikiReviewStarted => "wiki.review_started",
     /// `{project, cadence, next_run_at}`.

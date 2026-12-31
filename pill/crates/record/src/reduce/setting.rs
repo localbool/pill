@@ -1150,6 +1150,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::WikiReviewStart(_)
         | Command::WikiReviewScheduleSet(_)
         | Command::WikiCheckWatchPaths(_)
+        | Command::WikiClearReview(_)
         | Command::WikiMove(_)
         | Command::WikiSplit(_)
         | Command::WikiAssetUpload(_)

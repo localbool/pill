@@ -820,25 +820,10 @@ impl From<StoreError> for PlanFail {
     }
 }
 
-/// A repository as one names it, to tell it among others: its path on its
-/// forge (an address's scheme, any user or key, and its host dropped; an
-/// SCP-like `git@host:` too), in lowercase, with no `/` around it and no
-/// `.git` after it. Never holds a key: what was before an `@` is dropped.
+/// A repository as one names it, to tell it among others
+/// ([`pill_proto::repo_key`]).
 pub(crate) fn repo_key(repo: &str) -> String {
-    let repo = repo.trim().to_ascii_lowercase();
-    let path = match repo.split_once("://") {
-        Some((_, rest)) => rest.split_once('/').map_or("", |(_, path)| path).to_owned(),
-        None => {
-            let rest = repo.rsplit_once('@').map_or(repo.as_str(), |(_, rest)| rest);
-            match rest.split_once(':') {
-                // `host:owner/name`, as `git@host:owner/name` leaves it.
-                Some((host, path)) if !host.contains('/') => path.to_owned(),
-                _ => rest.to_owned(),
-            }
-        }
-    };
-    let path = path.trim_matches('/');
-    path.strip_suffix(".git").unwrap_or(path).trim_matches('/').to_owned()
+    pill_proto::repo_key(repo)
 }
 
 /// A repository as it may be said (in a reason, a log): with any user or

@@ -352,6 +352,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "wiki.archive",
     "wiki.asset_upload",
     "wiki.check_watch_paths",
+    "wiki.clear_review",
     "wiki.move",
     "wiki.pin",
     "wiki.review_schedule_set",

@@ -79,6 +79,7 @@ import {
   treeFs,
   crateOf,
   makeGit,
+  mergedRepo,
   mergeTree,
   messagesOf,
   packageName,
@@ -319,8 +320,8 @@ class MockBoard {
     this.closed.push({ item, note });
     return { ok: true };
   }
-  checkWatchPaths(paths, commit) {
-    this.watched.push({ paths, commit });
+  checkWatchPaths(paths, commit, repo) {
+    this.watched.push({ paths, commit, ...(repo ? { repo } : {}) });
     return { ok: true };
   }
   labels(seq) {
@@ -1272,6 +1273,12 @@ test("locks: compare-and-set acquire, contention, holder-checked release", () =>
 // ---------------------------------------------------------------------------
 // Batches
 
+test("the repository of a batch is the one every candidate names, or none", () => {
+  const of = (...repos) => mergedRepo(repos.map((repo) => ({ cand: { labels: { repo } } })));
+  assert.equal(of("pill-tech/pill", "Pill-Tech/Pill "), "pill-tech/pill");
+  for (const none of [of(), of(undefined), of("pill-tech/pill", undefined), of("pill-tech/pill", "acme/web"), of("pill"), of("https://KEY@github.com/acme/web")]) assert.equal(none, undefined);
+});
+
 test("happy path: stacks clean branches, pushes main fast-forward, labels merged, closes items, frees locks", (t) => {
   const fx = fixture(t);
   const a = fx.branch("fix/a", { "a.txt": "a\n" });
@@ -1280,7 +1287,8 @@ test("happy path: stacks clean branches, pushes main fast-forward, labels merged
   // The runner shares objects with dev for the local-only branch, as the shared checkout does.
   sh(fx.runner, "fetch", "--quiet", fx.dev, "+refs/heads/fix/c:refs/heads/fix/c");
   const before = fx.originMain();
-  const board = new MockBoard([post(101, "fix/a", a), post(103, "fix/c", c, { priority: "p1" }), post(102, "fix/b", b)]);
+  const repo = "pill-tech/pill";
+  const board = new MockBoard([post(101, "fix/a", a, { repo }), post(103, "fix/c", c, { priority: "p1", repo }), post(102, "fix/b", b, { repo })]);
   const d = deps(fx, board);
   const s = runBatch(opts(fx), d);
 
@@ -1302,6 +1310,7 @@ test("happy path: stacks clean branches, pushes main fast-forward, labels merged
   assert.equal(board.replies.length, 3);
   assert.deepEqual(board.watched[0].paths, ["a.txt", "b.txt", "c.txt"]);
   assert.equal(board.watched[0].commit, head);
+  assert.equal(board.watched[0].repo, repo);
   assert.deepEqual(board.labels(LOCKS.A), { kind: "merge-lock", lock: "free", head });
   assert.deepEqual(board.labels(LOCKS["main-push"]), { kind: "merge-lock", lock: "free", head });
   assert.equal(d.verify.calls.length, 1, "one green verification, no bisect");
@@ -2688,6 +2697,8 @@ test("P2-3 / M7 CliBoard: --fields seq,labels, every page to the oldest, --as-th
   assert.deepEqual(JSON.parse(close[2]), { item: "itm_1", proof: { kind: "manual", note: "merged" } });
   board.checkWatchPaths(["a.txt"], "abc");
   assert.deepEqual(JSON.parse(hub.calls().pop()[2]), { paths: ["a.txt"], commit: "abc", project: "prj_X" });
+  board.checkWatchPaths(["a.txt"], "abc", "pill-tech/pill");
+  assert.deepEqual(JSON.parse(hub.calls().pop()[2]), { paths: ["a.txt"], commit: "abc", repo: "pill-tech/pill", project: "prj_X" });
 });
 
 test("P2-4 node_modules: stamped with the lockfile hash; another lockfile (a bisect prefix) installs again", (t) => {

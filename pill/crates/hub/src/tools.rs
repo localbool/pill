@@ -1467,6 +1467,7 @@ const CURATED: &[(&str, &str)] = &[
     ("wiki_review_start", "Start a wiki review"),
     ("wiki_review_schedule_set", "Schedule wiki reviews"),
     ("wiki_check_watch_paths", "Check Wiki docs for changed files"),
+    ("wiki_clear_review", "Withdraw a Wiki doc's review mark"),
     ("wiki_move", "Move a Wiki doc"),
     ("wiki_split", "Split a Wiki doc"),
     ("wiki_asset_upload", "Upload a wiki picture"),
@@ -2741,6 +2742,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "wiki_flag_stale",
     "wiki_verify",
     "wiki_check_watch_paths",
+    "wiki_clear_review",
     "wiki_asset_upload",
     "wiki_asset_list",
     // A wiki picture seen, one of a wiki it may read alone (a reader's and
@@ -4403,6 +4405,7 @@ pub const OWN_PROJECT_ONLY: &[&str] = &[
     "wiki_asset_save",
     "wiki_asset_upload",
     "wiki_check_watch_paths",
+    "wiki_clear_review",
     "wiki_flag_stale",
     "wiki_history",
     "wiki_index",
@@ -11291,7 +11294,7 @@ pub(crate) mod tests {
     #[test]
     fn a_contacts_wiki_tools_follow_its_mode_and_whether_it_is_a_group() {
         use pill_proto::ContactWikiMode as M;
-        let never = ["wiki_pin", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths"];
+        let never = ["wiki_pin", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths", "wiki_clear_review"];
         for (mode, is_group, reads, writes) in [
             (M::Off, false, false, false),
             (M::Own, false, true, true),
@@ -12815,7 +12818,7 @@ pub(crate) mod tests {
             let (listed_now, unlisted) = split_as(held.clone(), &hive, &listing);
             let unreached = held.iter().filter(|tool| WIKI_REVIEW_UNREACHED.contains(&tool.name.as_str())).count();
             assert_eq!((unreached, listed_now.len() + unlisted.len()), (WIKI_REVIEW_UNSPOKEN.len(), held.len() - unreached));
-            for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths"] {
+            for name in ["job_start", "item_claim", "board_post", "thread_send", "thread_answer_peer", "wiki_check_watch_paths", "wiki_clear_review"] {
                 assert!(unlisted.iter().any(|tool| tool.name == name), "{name} is found");
                 let found = find(&unlisted, &listed_now, name, None);
                 assert_eq!(found["matches"][0]["name"], json!(name), "{found}");
@@ -12923,7 +12926,7 @@ pub(crate) mod tests {
         for name in ["wiki_move", "wiki_archive"] {
             assert!(!allowed(name, &WORKER), "{name} is not a worker's");
         }
-        let writes = ["wiki_write", "wiki_move", "wiki_archive", "wiki_verify", "wiki_flag_stale", "wiki_check_watch_paths"];
+        let writes = ["wiki_write", "wiki_move", "wiki_archive", "wiki_verify", "wiki_flag_stale", "wiki_check_watch_paths", "wiki_clear_review"];
         let hive = AssistantCaller::Hive;
         let mut reads_only = held_to(every(), &hive);
         reads_only.retain(|tool| !writes.contains(&tool.name.as_str()));
@@ -13483,7 +13486,7 @@ pub(crate) mod tests {
     #[test]
     fn every_wiki_command_and_read_is_a_tool_of_every_thread() {
         let commands: Vec<String> = offered(None).into_iter().map(|(tool, _)| tool.name).collect();
-        for wanted in ["wiki_write", "wiki_flag_stale", "wiki_verify", "wiki_pin", "wiki_archive", "wiki_unarchive", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths", "wiki_move", "wiki_asset_upload", "wiki_split"] {
+        for wanted in ["wiki_write", "wiki_flag_stale", "wiki_verify", "wiki_pin", "wiki_archive", "wiki_unarchive", "wiki_review_start", "wiki_review_schedule_set", "wiki_check_watch_paths", "wiki_clear_review", "wiki_move", "wiki_asset_upload", "wiki_split"] {
             assert!(commands.iter().any(|name| name == wanted), "{wanted} is not offered");
         }
         let reads: Vec<(ToolSpec, &str)> = read_tools(None);
@@ -13493,9 +13496,9 @@ pub(crate) mod tests {
         // A kept picture's bytes: a lazy read since TP-2, held to the wikis
         // the thread may read.
         assert!(reads.iter().any(|(tool, _)| tool.name == "wiki_asset_read" && tool.reads));
-        // Held to the wiki: its twelve commands and six reads, none taking a secret.
+        // Held to the wiki: its thirteen commands and six reads, none taking a secret.
         let only = ["wiki.*".to_owned()];
-        assert_eq!(offered(Some(&only)).len(), 12);
+        assert_eq!(offered(Some(&only)).len(), 13);
         assert_eq!(read_tools(Some(&only)).len(), 6);
         // A worker uploads, lists and sees its project's pictures, as its
         // Hive does.
@@ -15536,7 +15539,7 @@ pub(crate) mod tests {
             "board_task_fail" => json!({ "seq": 1, "text": "It broke" }),
             "board_delete" | "board_task_assign" | "board_task_cancel" | "board_task_claim" | "board_task_complete" | "board_task_release" | "board_task_renew" | "board_task_reopen" | "board_task_unblock" => json!({ "seq": 1 }),
             "board_leases" | "board_list_channels" | "board_read" | "board_schedules" | "board_stats" | "board_tasks" | "board_watches" | "wiki_asset_list" | "wiki_index" | "wiki_review_start" => json!({}),
-            "wiki_read" | "wiki_history" | "wiki_verify" | "wiki_archive" | "wiki_unarchive" => json!({ "slug": "ops/guide" }),
+            "wiki_read" | "wiki_history" | "wiki_verify" | "wiki_clear_review" | "wiki_archive" | "wiki_unarchive" => json!({ "slug": "ops/guide" }),
             "wiki_write" => json!({ "slug": "ops/new", "title": "New", "summary": "What is new", "body": "New." }),
             "wiki_flag_stale" => json!({ "slug": "ops/guide", "reason": "It moved" }),
             "wiki_check_watch_paths" => json!({ "paths": ["src/lib.rs"] }),

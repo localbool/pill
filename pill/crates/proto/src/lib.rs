@@ -117,6 +117,7 @@ pub mod places;
 pub mod plain_markdown;
 pub mod rank;
 pub mod reads;
+pub mod repo;
 pub mod remote_cua;
 pub mod registry;
 pub mod release_version;
@@ -171,6 +172,7 @@ pub use mention::{dedupe_mentions, TurnMention, MAX_MENTIONS, MAX_MENTION_LABEL}
 pub use places::*;
 pub use rank::Rank;
 pub use reads::{read_names, reads, ReadSpec};
+pub use repo::repo_key;
 pub use registry::*;
 pub use rows::*;
 pub use rotation::{EffectiveRotation, PendingSessionRotation, RotationBy, RotationKind, SessionRotation, SessionRotationPolicy, SessionRotationSettings};

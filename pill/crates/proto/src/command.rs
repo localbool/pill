@@ -8799,7 +8799,8 @@ commands! {
     "wiki.unarchive" => WikiUnarchive(WikiOnPage), Anyone, None, "Bring an archived wiki page back into the index.";
     "wiki.review_start" => WikiReviewStart(WikiReviewStart), Anyone, None, "Start a Hive Review of a project's wiki now: the project's Hive goes through stale and flagged pages and what closed recently, cross-checks against Memory and the work under way, merges duplicates, rewrites or removes what is wrong, verifies what is right and archives dead pages. A review already under way is not started twice; the answer names its thread.";
     "wiki.review_schedule_set" => WikiReviewScheduleSet(WikiReviewScheduleSet), Anyone, None, "Set how often a project's wiki Hive Review runs by itself (every project starts `off`); `skip_when_inactive` (default on) skips an inactive project. One now: `wiki_review_start`.";
-    "wiki.check_watch_paths" => WikiCheckWatchPaths(WikiCheckWatchPaths), Anyone, None, "Say which paths a change touched, with its commit: every wiki page of the project that watches one of them is marked for review.";
+    "wiki.check_watch_paths" => WikiCheckWatchPaths(WikiCheckWatchPaths), Anyone, None, "Say which paths a change touched, with its commit: every wiki page of the project that watches one of them is marked for review. In a project of several repositories, say `repo`.";
+    "wiki.clear_review" => WikiClearReview(WikiClearReview), Anyone, None, "Withdraw review marks a mistaken `wiki_check_watch_paths` made (another repository's paths, an unmerged commit), by `slug`, `paths` or `repo`: the page is not verified, nor its stale flag cleared. A page with 32 marks (older ones are dropped) stays marked until cleared by `slug` alone. Checked it and it is true: `wiki_verify`.";
     "wiki.move" => WikiMove(WikiMove), Anyone, None, "Move a wiki page to a new slug, or with `recursive` a whole folder, in one step: history and freshness kept, links in live pages rewritten. Regroups a flat or mixed root into subwikis as disciplines join. Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.\n\nMove a wiki page to a new slug, or with `recursive` a whole folder (archived pages too), in one step: ids, history, sources and freshness kept, a revision saying it moved, and links to it in live pages rewritten (never inside code). Refused for a project's `rules`, onto any page's slug (archived too) and into its own folder. A thread's move of a pinned page, or one rewriting a pinned page's links, asks the member first.";
     "wiki.asset_upload" => WikiAssetUpload(WikiAssetUpload), Anyone, None, "Upload a picture to your wiki (your project's, or with `contact` a contact's) from a `path` on your machine, `data_base64` with a `filename`, or a kept `attachment` id: PNG, JPEG, GIF, WebP, AVIF (8 MiB) or SVG named `.svg` (2 MiB). The same bytes give the same asset. Answers its `uri` (an ask's `src` takes it, never its hash) and `markdown` for `wiki_write`: diagrams, mockups, logos.";
     "wiki.split" => WikiSplit(WikiSplit), Anyone, None, "Split an oversized wiki page into subpages, one per section copied word for word, then make it their overview at `overview_slug` (left out: archive it). All or none.\n\nSplit one oversized wiki page into focused subpages in one step: each part a section of it (named as `wiki_read`'s `section` names one) copied word for word to its own new slug, its headings raised so the section's own heading is the new page's first; then the page moved to `overview_slug` (its id and history kept; links to it rewritten) and rewritten as their overview, or archived when `overview_slug` is left out, naming the live pages still linking to it. All of it or none, checked first: refused for a project's `rules`, a pinned page, a page an open ask is about, a stale `expected_version`, a section the page lacks, or a slug that is taken.";
@@ -10690,6 +10691,7 @@ mod tests {
                     "review_start",
                     "review_schedule_set",
                     "check_watch_paths",
+                    "clear_review",
                     "move",
                     "asset_upload",
                     "split",
@@ -10940,7 +10942,8 @@ mod tests {
         // `vault.replace_secret_for_ask` (+1, a locked login written over from
         // its ask with the Vault password).
         // `sidebar_page.allow_paths` (+1, folders a View may read).
-        assert_eq!(wanted.len(), 487);
+        // `wiki.clear_review` (+1, a mistaken review mark withdrawn).
+        assert_eq!(wanted.len(), 488);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

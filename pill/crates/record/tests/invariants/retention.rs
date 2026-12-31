@@ -169,6 +169,28 @@ fn a_disconnect_purges_every_tagged_row_and_leaves_the_rest() {
     assert!(skipped(&w.hub(purge(None, None)).unwrap()));
 }
 
+/// Why a page was said to be stale, or its review mark withdrawn, may quote
+/// what it held: neither line keeps it past the page's purge.
+#[test]
+fn a_purge_scrubs_why_a_page_was_flagged_and_its_mark_withdrawn() {
+    let mut w = World::new();
+    let p = w.project("Launch");
+    let agent = World::agent(&w.thread(Some(&p), "Read the docs"));
+    let t0 = w.now;
+    let Command::WikiWrite(write) = page(&p, "figures", "Zephyrine figures.", None, vec![source(t0)]) else { unreachable!() };
+    w.ok(agent.clone(), Command::WikiWrite(WikiWrite { watch_paths: Some(vec!["src/".into()]), ..write }));
+    w.ok(agent.clone(), Command::WikiFlagStale(WikiFlagStale { project: Some(p.clone()), slug: "figures".into(), reason: "Zephyrine moved".into(), ..Default::default() }));
+    w.ok(agent.clone(), Command::WikiCheckWatchPaths(WikiCheckWatchPaths { paths: vec!["src/a.rs".into()], ..Default::default() }));
+    w.ok(agent, Command::WikiClearReview(WikiClearReview { slug: Some("figures".into()), reason: Some("Zephyrine is elsewhere".into()), ..Default::default() }));
+    w.hub(purge(None, None)).unwrap();
+    let events = w.store.events_since(Revision::ZERO).unwrap();
+    assert!(events.iter().all(|event| !event.detail.to_string().contains("ephyrine")), "no event says its words");
+    for kind in [EventKind::WikiFlaggedStale, EventKind::WikiReviewCleared] {
+        let said = events.iter().find(|event| event.kind == kind).expect("its line stays");
+        assert_eq!(said.detail["reason"], RETENTION_REMOVED_LINE);
+    }
+}
+
 /// The hourly sweep takes only what was taken in at or before its cut-off,
 /// and a rewrite never moves a page's clock: its sources keep the earliest
 /// time per integration and profile.

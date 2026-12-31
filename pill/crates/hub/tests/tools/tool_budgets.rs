@@ -656,7 +656,9 @@ mod budget {
         // wiki instead of a project's (its id's pattern alone, no words).
         // Hill-Climb 16B+17 (2026-12-26): `expected_version` said once and
         // shorter. Was 2176 (2121).
-        ("wiki_write", 2112), // 2111
+        // `watch_paths` in one repository (itm_01MB4AD0D5S2DNQMTS67RQ08F6),
+        // paid for by `body`, which said again what the description says.
+        ("wiki_write", 2112), // 2102
         ("node_vm_configure", 2176), // 2174
         ("git_account_add", 2112), // 2088
         ("place_update", 2112), // 2112
@@ -949,7 +951,10 @@ fn a_worker_is_offered_its_tier_within_its_budget() {
     // 233 since a cloud sandbox's screen (`sandbox_screen_start`, `_action`,
     // `_stop`; +3; deferred, never core, held from a reader, listed by a hub
     // that offers `sandbox_screens` alone).
-    assert!(worker.len() <= 233, "{} worker tools", worker.len());
+    // 234 since `wiki_clear_review` (a review mark made by mistake withdrawn,
+    // beside `wiki_check_watch_paths`; deferred, never core, held from a
+    // reader).
+    assert!(worker.len() <= 234, "{} worker tools", worker.len());
     assert!(WORKER_TOOLS.contains(&"project_check_in_state") && worker_names_of(&worker).contains("project_check_in_state"));
     for caller in [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }] {
         assert!(allowed("project_check_in_state", &caller) && !listed("project_check_in_state", &caller), "deferred for {caller:?}");
@@ -1547,9 +1552,17 @@ mod ceilings {
     // those it was reviewed with, its words cut to fit beside
     // `files_send_to_node`: 235_000 -> 236_500, 241_500 -> 243_000,
     // 554_000 -> 556_500, 547_000 -> 549_000, 622_500 -> 624_500.
-    pub const WORKER_BYTES: usize = 236_500;
-    pub const WRITER_TOOLS: usize = 240;
-    pub const WRITER_BYTES: usize = 243_000;
+    // `wiki_clear_review` and `repo` on `wiki_check_watch_paths`
+    // (itm_01MB4AD0D5S2DNQMTS67RQ08F6): +1 to every tier through
+    // `WORKER_TOOLS`, deferred, never core: worker 234, writer 241, Hive 537,
+    // home 534, owner 615. Measured as sent over main `1a3dddab`
+    // (`job_01MB4WYQW9XAK89H48TYCZZ2SP`): worker 237_259 B, writer 244_108 B,
+    // Hive 556_467 B, home 549_396 B, owner 624_662 B, each ceiling to the
+    // next 500 B: 236_500 -> 237_500, 243_000 -> 244_500, Hive unchanged at
+    // 556_500, 549_000 -> 549_500, 624_500 -> 625_000.
+    pub const WORKER_BYTES: usize = 237_500;
+    pub const WRITER_TOOLS: usize = 241;
+    pub const WRITER_BYTES: usize = 244_500;
     // `thread_set_auto_settle` (+1 through the Hive's `thread_` prefix; never
     // a worker's or a writer's; deferred, never core, under 1 KB as sent).
     // WB-3F `wiki_split` (`wiki_` prefix, never a worker's, never core):
@@ -1624,7 +1637,8 @@ mod ceilings {
     // itm_01MAESRC2W0KKSCG05QFDC3GS5): that tool is 3_871 B as sent, and the
     // Hive's, home's and owner's lists stay within their ceilings.
     // A cloud sandbox's screen (+3, see the worker's note): Hive 536.
-    pub const HIVE_TOOLS: usize = 536;
+    // `wiki_clear_review` (+1, see the worker's note): Hive 537.
+    pub const HIVE_TOOLS: usize = 537;
     pub const HIVE_BYTES: usize = 556_500;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
@@ -1811,10 +1825,11 @@ mod ceilings {
     // `sidebar_page_allow_paths` (+1, see the worker's note): home 529,
     // owner 610. `files_send_to_node` (+1, too): home 530, owner 611.
     // A cloud sandbox's screen (+3, see the worker's note): home 533, owner 614.
-    pub const HOME_TOOLS: usize = 533;
-    pub const HOME_BYTES: usize = 549_000;
-    pub const OWNER_TOOLS: usize = 614;
-    pub const OWNER_BYTES: usize = 624_500;
+    // `wiki_clear_review` (+1, too): home 534, owner 615.
+    pub const HOME_TOOLS: usize = 534;
+    pub const HOME_BYTES: usize = 549_500;
+    pub const OWNER_TOOLS: usize = 615;
+    pub const OWNER_BYTES: usize = 625_000;
 }
 
 /// The hub's own deliverable tools (DL-3A): each within 2 KB as sent, its

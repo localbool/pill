@@ -3703,8 +3703,10 @@ export class CliBoard {
     const answer = this.#call(["cmd", "item.close", JSON.stringify({ item, proof: { kind: "manual", note } })]);
     return answer.ok === true ? { ok: true } : { ok: false, error: errorText(answer) };
   }
-  checkWatchPaths(paths, commit) {
+  /** `repo` (`owner/name`): the one they are in, so another repository's pages of the same path are left alone. */
+  checkWatchPaths(paths, commit, repo) {
     const args = { paths, commit };
+    if (repo) args.repo = repo;
     if (this.project) args.project = this.project;
     const answer = this.#call(["cmd", "wiki.check_watch_paths", JSON.stringify(args)]);
     return answer.ok === true ? { ok: true } : { ok: false, error: errorText(answer) };
@@ -4449,7 +4451,7 @@ export function runBatch(opts, deps) {
     }
     for (const f of stack.generated || []) paths.add(f);
     if (paths.size > 0) {
-      const res = board.checkWatchPaths([...paths].sort(), head);
+      const res = board.checkWatchPaths([...paths].sort(), head, mergedRepo(stack.merged));
       if (!res.ok) log(`wiki watch paths: ${res.error}`);
     }
     return summary;
@@ -4574,6 +4576,13 @@ export function verifyAndBisect({ git, base, live, stack: given = null, build, v
     current = stack.merged.map((m) => m.cand);
   }
   return { live: [], stack: emptyStack(base), ejected, deferred };
+}
+
+/** The repository every merged candidate's `repo` label names (`owner/name`); none when one names none, or another. */
+export function mergedRepo(merged) {
+  const repos = new Set(merged.map((m) => String(m.cand.labels.repo ?? "").trim().toLowerCase()));
+  const [repo] = repos;
+  return repos.size === 1 && /^[\w.-]+(\/[\w.-]+)+$/.test(repo) ? repo : undefined;
 }
 
 function mergedEntry(m, head) {
