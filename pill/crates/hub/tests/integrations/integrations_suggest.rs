@@ -1316,6 +1316,17 @@ fn a_server_task_offers_its_cloud_with_how_to_attach_the_node() {
     }
 }
 
+/// A tie goes to an integration the task names as written: "hosted" is no
+/// Hostinger, though both have the stem "host".
+#[test]
+fn a_form_of_a_names_stem_never_wins_a_tie() {
+    let catalog = bundled();
+    let ranked = ids(&catalog, "query the parquet files hosted on S3 with SQL");
+    let at = |want: &str| ranked.iter().position(|id| id == want);
+    assert!(at("better-stack").is_some(), "{ranked:?}");
+    assert!(at("hostinger").is_none() || at("better-stack") < at("hostinger"), "{ranked:?}");
+}
+
 /// The Legal & Compliance core (Word Redlining, GovInfo): their own tasks
 /// offer them first, and everyday tasks that only share one common word
 /// ("word", "review", "billing") never offer them. Their tags are whole
@@ -1392,6 +1403,83 @@ fn legal_core_offers_its_own_tasks_and_never_everyday_ones() {
         let ranked = ids(&catalog, task);
         assert!(ranked.iter().any(|id| id == want), "{task:?} offers no {want}: {ranked:?}");
     }
+    // A household bill's notice, code, court fee or rule is no law's to look
+    // up, whatever the member asks of it.
+    for task in [
+        "research why my gas bill went up",
+        "the late notice on my hospital bill",
+        "the late notice on the hospital bill",
+        "cable bill",
+        "overdue water bill",
+        "the notice about the overdue water bill",
+        "research the court fee on my parking bill",
+        "look up the code on my hospital bill",
+        "find the rule for splitting the water bill with roommates",
+        "the final notice on my credit card bill",
+        "research the bill from my dentist",
+        "research our last energy bill",
+        "the late notice on my American Express bill",
+        "in case my phone bill is late",
+    ] {
+        let ranked = ids(&catalog, task);
+        let laws: Vec<&String> = ranked.iter().filter(|id| catalog.words(id).is_some_and(|words| !words.places.is_empty())).collect();
+        assert!(laws.is_empty(), "{task:?} offers {laws:?}: {ranked:?}");
+    }
+    // Law about such a bill, a legal matter over one, and a legislature's
+    // bill are still the US law tools'.
+    for (task, want) in [
+        ("find court opinions on hospital bill collection", "courtlistener"),
+        ("find case law on medical bill disputes", "courtlistener"),
+        ("my court case over an unpaid water bill", "courtlistener"),
+        ("federal rules on my gas bill", "govinfo"),
+        ("research the infrastructure bill", "govinfo"),
+        ("research the right to repair bill", "govinfo"),
+        ("research my senator's bill on crypto", "govinfo"),
+        ("track the bill in Congress on student loans", "govinfo"),
+    ] {
+        let ranked = ids(&catalog, task);
+        assert!(ranked.iter().any(|id| id == want), "{task:?} offers no {want}: {ranked:?}");
+    }
+    // A court, a case, a filing or a citation over a debt is a legal matter,
+    // whoever's bill it is, and a lawyer called Bill is no bill.
+    for (task, first) in [
+        ("look up court records about my unpaid medical bill", "courtlistener"),
+        ("research court records on medical bill debt", "courtlistener"),
+        ("search court records for unpaid hospital bill suits", "courtlistener"),
+        ("court filings over unpaid water bills", "courtlistener"),
+        ("search PACER for suits over unpaid medical bills", "courtlistener"),
+        ("verify the citations in my brief about unpaid medical bills", "courtlistener"),
+        ("ask my lawyer Bill to research court records on Acme", "courtlistener"),
+        ("look up the US Code section on medical bills", "govinfo"),
+        // A legislature's bill, and a government's rules on bills.
+        ("how did my senator vote on the childcare bill, research it", "govinfo"),
+        ("research H.R. 1234, the broadband bill", "govinfo"),
+        ("research the bipartisan childcare bill", "govinfo"),
+        ("research the nuclear power bill", "govinfo"),
+        ("research the US childcare bill", "govinfo"),
+        ("research the Canadian dental bill", "canada-laws"),
+        ("research government rules on medical bills", "govinfo"),
+        ("research the CFPB rule on medical bills in credit reports", "govinfo"),
+        ("FCC rules on phone bills", "govinfo"),
+        // Compliance over a bill, and a citation of the US Code.
+        ("regulatory compliance for hospital bills", "govinfo"),
+        ("research regulatory compliance for our medical bills", "govinfo"),
+        ("research compliance rules for our medical bills", "govinfo"),
+        ("research 42 USC 1395 on my hospital bill", "govinfo"),
+        ("research 42 U.S.C. 1395 on my hospital bill", "govinfo"),
+    ] {
+        let ranked = ids(&catalog, task);
+        assert_eq!(ranked.first().map(String::as_str), Some(first), "{task:?}: {ranked:?}");
+    }
+    for task in ["my landlord is taking me to court over an unpaid water bill", "research cases on unpaid medical bills"] {
+        let ranked = ids(&catalog, task);
+        for want in ["courtlistener", "govinfo"] {
+            assert!(ranked.iter().any(|id| id == want), "{task:?} offers no {want}: {ranked:?}");
+        }
+    }
+    // Writing to a representative is email's before a bill's.
+    let representative = ids(&catalog, "email my congressional representative about a bill");
+    assert_eq!(representative.first().map(String::as_str), Some("emails"), "{representative:?}");
     // "Congressional" is the United States: the Congressional Record is
     // GovInfo's first, never EU law's nor a call recorder's ("record").
     let record = ids(&catalog, "search the Congressional Record for the floor debate on the CHIPS Act");
