@@ -352,6 +352,7 @@ test("a data file with no extension is read by its MIME type (a hub's sealed sec
   assert.deepEqual(R.capabilitiesFor("data", "application/sarif+json", "").selectors, ["record", "whole"]);
   assert.equal(FT.heldType("application/sarif+json"), "application/sarif+json");
   assert.equal(FT.mimeOfName("results.sarif"), "application/sarif+json");
+  for (const name of ["foo.constructor", "foo.__proto__"]) assert.equal(FT.mimeOfName(name), "application/octet-stream", name);
 });
 
 test("a SARIF log's results are one flat row each, every run's; a findings key is preferred over earlier arrays", () => {
