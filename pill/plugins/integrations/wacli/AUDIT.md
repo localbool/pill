@@ -55,6 +55,8 @@ Read as a source diff between the two tags (`cmd/wacli`, `internal`, `go.mod`), 
 - **`auth logout` of a revoked session** now clears it on this machine without connecting.
 - **Scheduled messages.** One somebody else scheduled is stored when WhatsApp releases it, at the time it was set for, so `messages.new` passes it on then.
 - **The background sync** is started again from the new program when an install turns to it, which upstream asks for after this update.
+- **Back up the archive first.** Upstream says to, before this upgrade (`CHANGELOG.md`, v0.30.1): a full replay an older version had already queued can still run after the upgrade, and can discard saved app state if its verification fails. The copy is of the profile's whole store folder, with the sync stopped, and is as secret as the store: `session.db` is the linked device's sign-in.
+- **Going back is untested.** v0.31.0 moves the store's schema on (migrations 47 to 52, `internal/store/migrations.go`), and v0.28.0 has not been run on a store it has opened.
 - **Hosts.** No new one in the source.
 - **Not checked:** a linked account. The recovery of a "Keep chats archived" setting (v0.30.1) and the look of a private reply are untested upstream against live WhatsApp too.
 

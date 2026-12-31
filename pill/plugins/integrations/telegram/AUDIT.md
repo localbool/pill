@@ -163,19 +163,20 @@ Twelve tools are new, and none is gone:
 |---|---|---|
 | `get_post_comments`, `get_read_status`, `get_sticker_pack`, `get_sticker_sheet` | reads | |
 | `preview_sticker` | read | May keep a copy (`save_path`), inside the client's Roots alone |
-| `wait_for_chat_message` | read | Waits for the next message of one group, in the call; nothing listens after it |
+| `wait_for_chat_message` | read | Waits for the next message of one group, in the call. The server gathers them all along, not only then (below) |
 | `get_media_download` | read | How a background download stands; asks for the client's Roots first |
 | `start_media_download` | writes files | Saves one attachment in the first of the client's Roots, and goes on after the call. Its state is in `.telegram-mcp-media-jobs` there. Two at once; ends with the server |
 | `open_mini_app` | acts | Returns a `web_app_url` that signs a browser in as the member (below) |
 | `set_chat_username`, `set_discussion_group`, `set_forum_layout` | change a chat | Seen by others: the notes say to confirm |
 
+- **What the server keeps in memory.** From the moment it connects, tool call or not, it holds incoming group messages for `wait_for_chat_message`: the newest 200 of each chat, text cut at 500 characters, without bots' (`telegram_mcp/tools/events.py:250,279`). It now listens for read receipts too, and keeps the chat and the last message read, never text. With the feed off, neither is written to disk, and both are gone when the server stops.
 - **New arguments** on tools from before: `clear_draft` (`topic_id`), `create_poll` (`correct_option`), `enable_forum_topics` (`sidebar`), `get_history` (`since`), `send_sticker` (`pack`, `index`, `document_id`). None names a path, an address, a host or a proxy. No tool changed between reading and writing.
 - **A signed Mini App address.** `open_mini_app` opens a bot's Mini App and hands back an address that is a sign-in as the member to that app. `press_inline_button` did so at 3.5.33 already. An app new to the account is opened only with `confirm_first_use`, and may write to the member only with `allow_write_access`. The notes tell agents to treat the address as a password and to open one only when the member asks.
 - **Larger downloads.** `download_media` takes up to 500 MB (200 MB before), in four parts at once, through the same Telethon client, so through the node's proxy where there is one. A download may now run for as long as bytes arrive.
 - **One new variable**, `TELEGRAM_MCP_LOG_LEVEL`: how much is said on stderr. It is unset, which is errors alone, as before.
 - **The trigger's tool is the same**: `list_messages` keeps its words for an empty page and an error, and the fields the trigger passes on. `grouped_id` is a string now; the trigger does not name it. A `limit` of 0 or less is refused; Pill asks for 50.
 - **The setup check is the same**: `get_me` says `"type": "user"`. (A supergroup is now `"group"`, where it was `"channel"`.)
-- **The same**: `install_guard.py`, `singleton.py`, `audit.py`, `video.py`, the requirements and the build. No new process, listener or host.
+- **The same**: `install_guard.py`, `singleton.py`, `audit.py`, `video.py`, the requirements and the build. No new process, listening socket or host.
 - **Run again at 3.5.93**: `initialize`, `tools/list` (184, 85 read-only), `get_me` signed in and revoked, the five ways a sign-in fails closed, no listening socket, the feed off, `send_file` with no Root, outside one, through `..`, through a link and inside one, and both background download tools with no Root.
 
 ## Telemetry, updates and local files
@@ -283,7 +284,7 @@ Read from the source (`tools/messages.py`, `sanitize.py`, `runtime.py`), 2026-12
 - **Words, not JSON.** An empty page is a sentence (`No messages found matching the criteria.`), and so is an error (`An error occurred (code: …)`), with `isError: false`. `empty_text_match` and `error_text_match` tell them apart; any other words fail the poll. A flood wait says `Rate limit exceeded`, and is waited out.
 - **No cursor.** `from_date` is a whole day, so each poll of `messages.new` reads the 50 newest and an id is passed on once. More than 50 in 20 seconds are missed. An edit keeps its id, so it is no new message.
 - **One session at a time.** Upstream locks an account's session on a machine. A poll goes on a thread's live session where there is one. The triggers' own gives way as soon as a thread opens one.
-- **The feed stays off** (`TELEGRAM_EVENT_FEED=0`): the trigger asks, nothing listens.
+- **The feed stays off** (`TELEGRAM_EVENT_FEED=0`): the trigger asks, and uses nothing the server gathers in memory.
 - **Not reachable from a hosted session yet.** See "No host list" below: a session the hub hosts is held to named hosts, and Telegram's data centres have none. The trigger runs exactly as those sessions do, so it connects only once those can.
 
 ## Known gaps
