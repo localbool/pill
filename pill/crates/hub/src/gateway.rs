@@ -6285,10 +6285,15 @@ mod tests {
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL), "{status:?}");
         let why = kept.view().last_recycle.unwrap_or_default();
         assert!(why.contains("did not drain within 1 s") && why.contains("was killed"), "{why}");
+        // The replacement has its process id before its shell has said it ran.
+        let by = Instant::now() + Duration::from_secs(10);
+        while ran(&program).last().map(String::as_str) != Some("v2") && Instant::now() < by {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
         let builds = ran(&program);
-        assert_eq!(builds.first().map(String::as_str), Some("v1"));
+        assert_eq!(builds.first().map(String::as_str), Some("v1"), "{builds:?}");
         assert!(builds.contains(&"asked".to_owned()) && builds.contains(&"told".to_owned()), "{builds:?}");
-        assert_eq!(builds.last().map(String::as_str), Some("v2"));
+        assert_eq!(builds.last().map(String::as_str), Some("v2"), "{builds:?}");
         kept.stop().await;
         kill(kept.view().pid.unwrap());
 
