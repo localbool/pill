@@ -73,6 +73,9 @@ test("the link's page: one shape under the band for every vault form, and no foc
 /** What a hub with too many forms open says as it closes one more's line, as its source has it. */
 const tooManyForms = () => /intake_lines[\s\S]{0,200}?refuse\(inner, &mut say, ByeWhy::\w+, "([^"]+)"\)/.exec(readFileSync(resolve(HERE, "../../../crates/sync/src/feed.rs"), "utf8"))[1];
 
+/** What it says as it closes a line whose first frame did not come in time, a form's too: its link not looked at. */
+const tooLate = () => /Err\(_\) => return refuse\(&inner, &mut say, ByeWhy::Hello, "([^"]+)"\)/.exec(readFileSync(resolve(HERE, "../../../crates/sync/src/feed.rs"), "utf8"))[1];
+
 test("a refusal is read from the hub's own words, as its source has them", () => {
   const rs = (p) => readFileSync(resolve(HERE, "../../../crates/hub/src", p), "utf8");
   const said = (text, name) => new RegExp(`${name}: &str = "([^"]+)"`).exec(text)?.[1];
@@ -96,6 +99,8 @@ test("a refusal is read from the hub's own words, as its source has them", () =>
   assert.deepEqual(W.vaultRefusal(said(rs("secret_intake.rs"), "UNREAD")), { why: "unread", words: "" });
   // Nor was anything tried where the hub had too many forms open: never "too many tries".
   assert.deepEqual(W.vaultRefusal(tooManyForms()), { why: "unread", words: "" });
+  // Nor where the form's first frame did not come in time.
+  assert.deepEqual(W.vaultRefusal(tooLate()), { why: "unread", words: "" });
   assert.deepEqual(W.vaultRefusal("anything else"), { why: "other", words: "" });
   assert.deepEqual(W.vaultRefusal(undefined), { why: "other", words: "" });
   // What `vaultLock.ts` reads as this screen's unlock having ended.

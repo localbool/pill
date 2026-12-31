@@ -216,9 +216,10 @@ export type VaultUnlockWith = { password: string } | { recovery_key: string } | 
  * Answers a `vault_unlock` link: resolves once it is unlocked for its one use, or said no to. A wrong password rejects
  * with a {@link SecretIntakeError} whose `spec` says how many tries are left: the hub closed that line, and the next call
  * opens another with the same token. A refusal with no `spec` is not always a link that is spent; its words say which
- * (`vaultRefusal`, the app's `early.ts`). Not read just then, or the hub had too many forms open at once (`unread`):
- * nothing was tried, and the link is as good as it was. Too many tries with links that are good no more (`wait`): that
- * says nothing of this one, which may be tried again. After any other, it can't be used.
+ * (`vaultRefusal`, the app's `early.ts`). Not read just then, too many forms open at once, or the frame not there in the
+ * time the hub gives a line's first (`unread`): nothing was tried, and the link is as good as it was. Too many tries with
+ * links that are good no more (`wait`): that says nothing of this one, which may be tried again. Any other is taken as the
+ * link's end.
  */
 export async function submitVaultUnlock(link: SecretLink, how: VaultUnlockWith, opts: SecretIntakeOptions = {}): Promise<SecretIntakeKept> {
   const ask: Ask = "deny" in how ? { op: "submit", payload: "", deny: true } : "recovery_key" in how ? { op: "submit", payload: how.recovery_key, use_recovery_key: true } : { op: "submit", payload: how.password };
@@ -243,9 +244,9 @@ export type CardShareAnswer = { choice: CardShareChoice; password?: string };
 /**
  * Answers a `card_approve` link: resolves once the hub has the answer (`kept.meta`: the choice, and whether a password
  * was set). One the hub does not take rejects with a {@link SecretIntakeError} whose `spec` says the link is still good.
- * A refusal with none leaves it as it was where the hub could not read the share just then or had too many forms open at
- * once (`unread`), or tells of too many tries (`wait`), as for {@link submitVaultUnlock}; after any other the link is over:
- * the share was answered or withdrawn elsewhere, or the link expired.
+ * A refusal with none leaves it as it was where the hub could not read the share just then, had too many forms open at
+ * once or did not have the frame in time (`unread`), or tells of too many tries (`wait`), as for {@link submitVaultUnlock}.
+ * Any other is taken as the link's end: most often the share was answered or withdrawn elsewhere, or the link expired.
  */
 export async function submitCardShare(link: SecretLink, answer: CardShareAnswer, opts: SecretIntakeOptions = {}): Promise<SecretIntakeKept> {
   const r = await secretIntake(link, { op: "submit", payload: { choice: answer.choice, ...(answer.password ? { password: answer.password } : {}) } }, opts);
