@@ -130,6 +130,9 @@ pub struct Meta {
     /// ([`layer`]): a saved state holds that share, or lacks it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub booted_harnesses: bool,
+    /// Likewise with Muse Code's policy ([`layer::POLICY_GUEST_ROOT`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub booted_muse_policy: bool,
     /// The guest image it was booted with last. A saved state is of that
     /// image's kernel and root, and is never restored over another's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1084,6 +1087,12 @@ fn skills_share(folder: &Path, data: &Path, key: &str, tag: String) -> Option<Sh
 fn read_only_arg(shares: &[Share]) -> String {
     let tags: Vec<&str> = shares.iter().filter(|s| s.read_only).map(|s| s.tag.as_str()).collect();
     if tags.is_empty() { String::new() } else { format!(" pill.shares.ro={}", tags.join(",")) }
+}
+
+/// A share and where the guest mounts it, as its init reads them. One share may
+/// be mounted at more than one place.
+fn mount(tag: &str, at: &str) -> String {
+    format!("{tag}:{}", hex(at))
 }
 
 fn hex(text: &str) -> String {
@@ -3285,7 +3294,7 @@ impl VmManager {
             Counters::add(&self.metrics.overlay_pool_hits);
             self.replenish();
         }
-        let meta = Meta { id: id.clone(), key: isolation.key.clone(), compartment: isolation.compartment.clone(), label: isolation.label.clone(), folder: folder.to_owned(), resolved, started_at: self.clock.now(), driver: None, network: isolation.network, booted_network: None, booted_harnesses: false, booted_image: None };
+        let meta = Meta { id: id.clone(), key: isolation.key.clone(), compartment: isolation.compartment.clone(), label: isolation.label.clone(), folder: folder.to_owned(), resolved, started_at: self.clock.now(), driver: None, network: isolation.network, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };
         let kept = self.write_meta(&meta).map_err(|err| format!("what the VM is could not be kept: {err}"));
         if let Err(why) = kept.and_then(|()| self.write_shim(&isolation.key, &id).map_err(|err| format!("the thread's shell in its VM: {err}"))) {
             // Never left half made, to be taken for the thread's as the node next starts.
@@ -3439,19 +3448,21 @@ impl VmManager {
         {
             shares.push(skills);
         }
-        // The harnesses fetched beside the image, when any is whole.
-        if self.layers_beside().is_some_and(|pins| !self.layers.ready(&pins).is_empty())
-            && let Some(path) = layer::shared(&self.data)
-        {
-            shares.push(Share { tag: layer::TAG.into(), path, read_only: true });
-        }
         // Where the guest mounts each: at the machine's own path, or where a
         // Windows path is in the guest (`paths`); the harnesses at their own.
-        let mounts = shares
+        let mut mounts = shares
             .iter()
-            .map(|s| if s.tag == layer::TAG { Ok(layer::GUEST_ROOT.to_owned()) } else { paths::host_to_guest_path(&s.path) }.map(|at| format!("{}:{}", s.tag, hex(&at))))
+            .map(|s| paths::host_to_guest_path(&s.path).map(|at| mount(&s.tag, &at)))
             .collect::<Result<Vec<String>, String>>()
             .map_err(anyhow::Error::msg)?;
+        // The harnesses fetched beside the image, when any is whole, and Muse
+        // Code's policy among them.
+        if self.layers_beside().is_some_and(|pins| !self.layers.ready(&pins).is_empty())
+            && let Some((share, places)) = layer::share(&self.data)
+        {
+            mounts.extend(places.iter().map(|at| mount(&share.tag, at)));
+            shares.push(share);
+        }
         let network = self.network_of(&meta);
         let net = if network.on { self.driver.net_program() } else { None };
         // Who stops it may have no more to wait for, and take its folders away now: none is
@@ -3623,8 +3634,13 @@ impl VmManager {
         // there no longer is: restored so, the guest would lack its harness for as
         // long as it is only ever put to sleep.
         let harnesses = spec.shares.iter().any(|share| share.tag == layer::TAG);
-        if spec.has_state() && vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).booted_harnesses != harnesses {
-            tracing::info!(vm = %spec.id, harnesses, "a VM's saved state is of other shares than it has now: it boots cold");
+        let muse_policy = spec.cmdline.contains(&mount(layer::TAG, layer::POLICY_GUEST_ROOT));
+        let saved_with = {
+            let meta = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (meta.booted_harnesses, meta.booted_muse_policy)
+        };
+        if spec.has_state() && saved_with != (harnesses, muse_policy) {
+            tracing::info!(vm = %spec.id, harnesses, muse_policy, "a VM's saved state is of other shares than it has now: it boots cold");
             let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
         }
         // Nor one of another guest image than it boots with now: its kernel and
@@ -3674,11 +3690,12 @@ impl VmManager {
                 let changed = {
                     let mut meta = vm.meta.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let booted = if spec.network.is_some() { self.network_of(&meta) } else { VmNetwork::OFF };
-                    let changed = meta.driver != Some(kind) || meta.booted_network != Some(booted) || meta.booted_harnesses != harnesses || meta.booted_image != image;
+                    let changed = meta.driver != Some(kind) || meta.booted_network != Some(booted) || (meta.booted_harnesses, meta.booted_muse_policy) != (harnesses, muse_policy) || meta.booted_image != image;
                     if changed {
                         meta.driver = Some(kind);
                         meta.booted_network = Some(booted);
                         meta.booted_harnesses = harnesses;
+                        meta.booted_muse_policy = muse_policy;
                         meta.booted_image = image;
                     }
                     changed
@@ -4992,7 +5009,7 @@ mod share_tests {
     fn vm_of(w: &World, folder: &Path, resolved: Option<PathBuf>) -> Vm {
         let dir = w.data.join("vm").join("instances").join("vm-1");
         std::fs::create_dir_all(&dir).unwrap();
-        let meta = Meta { id: "vm-1".into(), key: "thr_a".into(), compartment: None, label: String::new(), folder: folder.to_owned(), resolved, started_at: 0, driver: None, network: None, booted_network: None, booted_harnesses: false, booted_image: None };
+        let meta = Meta { id: "vm-1".into(), key: "thr_a".into(), compartment: None, label: String::new(), folder: folder.to_owned(), resolved, started_at: 0, driver: None, network: None, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };
         VmManager::vm(meta, dir, 0)
     }
 
@@ -5272,6 +5289,7 @@ mod share_tests {
             network: Some(VmNetwork::OFF),
             booted_network: Some(VmNetwork::OFF),
             booted_harnesses: false,
+            booted_muse_policy: false,
             booted_image: None,
         };
         std::fs::create_dir_all(image::instances_dir(&w.data).join(id).join("tmp")).unwrap();
@@ -8208,7 +8226,7 @@ mod tests {
                 network: None,
             };
             let running = driver.boot(&spec).await.unwrap();
-            let meta = Meta { id: id.into(), key: format!("thr-{id}"), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_image: None };
+            let meta = Meta { id: id.into(), key: format!("thr-{id}"), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };
             let vm = VmManager::vm(meta, dir, 0);
             vm.set(VmState::Running);
             *vm.slot.lock().await = Some(running);
@@ -8264,7 +8282,7 @@ mod tests {
         let w = world(MockDriver::new(), None);
         let (dir, running) = (image::instances_dir(w.vm.data()).join(UP), StopsWhenLet::default());
         std::fs::create_dir_all(&dir).unwrap();
-        let meta = Meta { id: UP.into(), key: "thr_up".into(), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_image: None };
+        let meta = Meta { id: UP.into(), key: "thr_up".into(), compartment: None, label: String::new(), folder: dir.clone(), resolved: None, started_at: 0, driver: Some(VmDriverKind::Mock), network: None, booted_network: None, booted_harnesses: false, booted_muse_policy: false, booted_image: None };
         image::write_meta(w.vm.data(), UP, &serde_json::to_vec(&meta).unwrap()).unwrap();
         let vm = VmManager::vm(meta, dir, 0);
         vm.set(VmState::Running);

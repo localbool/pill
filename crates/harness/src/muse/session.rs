@@ -3134,7 +3134,7 @@ mod default_tier_tests {
         let host = Host::spawn(
             &silent_host(),
             dir.path(),
-            Mode::Session { sandbox: true },
+            Mode::Session { sandbox: true, trusted: true },
             &Default::default(),
         )
         .unwrap();
@@ -3194,7 +3194,7 @@ mod drain_tests {
         let host = Host::spawn(
             &silent_host(),
             dir,
-            Mode::Session { sandbox: true },
+            Mode::Session { sandbox: true, trusted: true },
             &Default::default(),
         )
         .unwrap();
