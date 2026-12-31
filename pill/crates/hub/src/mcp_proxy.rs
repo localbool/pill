@@ -11732,7 +11732,7 @@ mod tests {
         assert_eq!(server.started("tools/list").len(), HYDRATE_PAGES_MOST);
         let _ = std::fs::remove_dir_all(&dir);
 
-        let at = AwayHost::new("own-list-pages").await;
+        let at = AwayHost::new("own-list-pages-away").await;
         let mut at_host = at.raise_host(2).await;
         let key: SessionKey = (at.thread.clone(), at.server.clone(), Some("s".into()));
         at.hub.state().sessions.insert(key.clone(), bound(&at.caller, &at.host, Instant::now()));
