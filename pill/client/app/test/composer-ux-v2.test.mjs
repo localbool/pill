@@ -1589,7 +1589,8 @@ test("the pickers over a composer: Where it runs opens on the place chosen, its 
 
 /**
  * An open list of names (Where it runs, a task's holders) as it is laid out: for each row its name and the word beside it,
- * how many lines each is on, whether any word of them is broken over two, and what is past the list's end or over the other.
+ * how many lines each is on, whether any word of them is broken over two, and what is past the list's end, over the other or
+ * outside its row's round corners.
  */
 const NAMES = `(() => {
   const p = document.querySelector('.pkp.plp[data-open]');
@@ -1609,9 +1610,12 @@ const NAMES = `(() => {
   };
   const rows = [...list.querySelectorAll('[role=option]:not(.pkfr)')].map((o) => {
     const b = o.getBoundingClientRect(), name = read(o.querySelector('.pkn')), word = read(o.querySelector('.pka')), parts = [name, word].filter(Boolean);
-    return { name: name.says, lines: name.lines, word: word?.says ?? null, wordLines: word?.lines ?? 0, on: o.getAttribute('aria-selected') === 'true', h: Math.round(b.height * 10) / 10, broken: parts.flatMap((x) => x.broken), over: !!word && name.r > word.l, past: parts.some((x) => x.r > L.right - 8), spilt: parts.some((x) => x.t < b.top || x.b > b.bottom), pill: parseFloat(getComputedStyle(o).borderTopLeftRadius) >= b.height / 2 };
+    // How far in the row's painted edge is, at the height of the first and the last line.
+    const round = parseFloat(getComputedStyle(o).borderTopLeftRadius), c = Math.min(round, b.height / 2);
+    const edge = (y) => (y >= c ? 0 : c - Math.sqrt(c * c - (c - Math.max(0, y)) ** 2));
+    return { name: name.says, lines: name.lines, word: word?.says ?? null, wordLines: word?.lines ?? 0, on: o.getAttribute('aria-selected') === 'true', h: Math.round(b.height * 10) / 10, broken: parts.flatMap((x) => x.broken), over: !!word && name.r > word.l, past: parts.some((x) => x.r > L.right - 8), spilt: parts.some((x) => x.t < b.top || x.b > b.bottom), pill: round >= Math.min(24, b.height / 2), cut: parts.some((x) => Math.min(x.l - b.left, b.right - x.r) < Math.max(edge(x.t - b.top), edge(b.bottom - x.b))) };
   });
-  return { rows, wrong: rows.filter((r) => r.broken.length || r.over || r.past || r.spilt || !r.pill), least: Math.min(...rows.map((r) => r.h)), sideways: [list.scrollWidth - list.clientWidth, p.scrollWidth - p.clientWidth, document.documentElement.scrollWidth - innerWidth] };
+  return { rows, wrong: rows.filter((r) => r.broken.length || r.over || r.past || r.spilt || r.cut || !r.pill), least: Math.min(...rows.map((r) => r.h)), sideways: [list.scrollWidth - list.clientWidth, p.scrollWidth - p.clientWidth, document.documentElement.scrollWidth - innerWidth] };
 })()`;
 
 test("names longer than their list: a task's holder who is not in it stands first, chosen and whole; a machine's wraps beside its word, neither broken inside a word nor past the list", { timeout: 300_000 }, async (t) => {
@@ -1662,6 +1666,10 @@ test("names longer than their list: a task's holder who is not in it stands firs
         made(app, "item.hold", { item: task.id, holder });
         const m = await open(says);
         whole(m, where, touch);
+        if (width === 1440) {
+          const line = await app.run(`(() => { const e = [...document.querySelectorAll('.s10e .ar.ot > .l2 > .ho')].find((e) => e.textContent === ${J(says)}); return e && { cut: e.scrollWidth > e.clientWidth, as: [getComputedStyle(e).display, getComputedStyle(e).textOverflow], past: e.getBoundingClientRect().right > e.parentElement.getBoundingClientRect().right + 0.5 }; })()`);
+          assert.deepEqual(line, { cut: true, as: ["block", "ellipsis"], past: false }, `${where}: its line in the outcome's list ends in an ellipsis`);
+        }
         assert.deepEqual([m.rows[0].name, m.rows.map((r) => r.on).indexOf(true), m.rows.filter((r) => r.on).length], [says, 0, 1], `${where}: first, and the one chosen: ${J(m)}`);
         assert.equal(await app.run(`document.querySelectorAll('.hdp [title], .itm .chip[title]').length`), 0, `${where}: said by its row, never by a tooltip`);
         // Its own row picked: it is the holder already, so nothing is asked for, and the list stays, as on any row chosen.
@@ -1810,6 +1818,19 @@ test("a picker the composer opened, closed: the words have the focus again, but 
         await sleep(400);
         assert.deepEqual(await app.run(`[${inWords}, window.__given[0] ?? null]`), [true, "press"], `${what}: ${await app.run(has)}`);
       }
+    }
+
+    step("a phone: Add models pressed, which goes to Settings: the words are not given the focus on the way out");
+    for (const [from, as, open] of [["/model", astra, slash], ["a send", gones, send]]) {
+      const what = `the model picker, opened by ${from}, left by Add models`;
+      await show(HOME[1], null, as);
+      await open(what);
+      await app.run(`(window.__given = [], true)`);
+      await tap(app, ".u-mp-add");
+      await gone(what);
+      await app.until(`!location.hash.includes(${J(HOME[1])})`, 10_000).catch(say(app, "location.hash"));
+      await sleep(400);
+      assert.deepEqual(await app.run("window.__given"), [], `${what}: ${await app.run(has)}`);
     }
 
     step("a phone: asked for by a send, then the address changed: the words are not given the focus, nor the keyboard with it");

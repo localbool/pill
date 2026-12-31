@@ -575,7 +575,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
             sources={sources()}
             favs={favs}
             add={props.add ?? ADD_MODELS}
-            close={() => shut(false)}
+            close={(left) => shut(false, undefined, left)}
             iconOf={props.iconOf}
             onView={(id) => {
               at = id;
@@ -618,7 +618,8 @@ interface PanelProps {
   sources?: boolean;
   favs: Favs;
   add: string;
-  close: () => void;
+  /** `left`: it goes with the page, to another address (`onClose`'s own `left`). */
+  close: (left?: boolean) => void;
   iconOf?: IconOf;
   /** The strip chose a view: the box takes that view's height. */
   onView?: (view: string) => void;
@@ -1101,9 +1102,10 @@ export function PickPanel(props: PanelProps): JSX.Element {
           aria-label={W.add}
           title={W.add}
           onClick={(e) => {
-            // A modified press is the browser's: a tab of its own. A plain one closes the picker and goes.
+            // A modified press is the browser's: a tab of its own. A plain one closes the picker and goes: said as the address
+            // changing is, so no words behind it are given the focus, nor a phone's keyboard brought up, on the way out.
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button) return;
-            props.close();
+            props.close(true);
           }}
         >
           <Ic i="i-plus" class="u-ic" />
