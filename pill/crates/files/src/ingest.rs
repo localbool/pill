@@ -520,11 +520,23 @@ fn found(target: &Path, size: u64, e: io::Error) -> Result<(), Unplaced> {
     }
 }
 
+/// A new name for a copy being written beside where it goes.
+fn copy_name() -> String {
+    format!(".{}.part", unique("copy"))
+}
+
+/// Whether a file by this `name` in an uploads folder is a copy still being
+/// written there, or one a crash left, not a file kept: no kept name starts
+/// with a dot ([`safe_name`]).
+pub fn is_copy_part(name: &str) -> bool {
+    name.starts_with(".copy-") && name.ends_with(".part")
+}
+
 /// Copies the file at `from` to `to`, never over anything: written and
 /// synced under a name of its own beside it first, so nobody finds `to`
 /// empty or cut short.
 fn copy_new(from: &Path, to: &Path, size: u64, link: Link<'_>) -> Result<(), Unplaced> {
-    let part = to.with_file_name(format!(".{}.part", unique("copy")));
+    let part = to.with_file_name(copy_name());
     let mut out = create_new(&part).map_err(|e| Unplaced::of("could not store", to, e))?;
     let mut temp = Temp { path: part, armed: true };
     let copied = (|| -> io::Result<u64> {
@@ -1516,7 +1528,18 @@ mod tests {
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pill-ingest-{name}-{}", unique("t")));
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        // The temp folder may be behind a link (macOS's `/var`), which
+        // `rename_new` does not follow.
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    /// A copy's own name is told from every name a file is kept under.
+    #[test]
+    fn a_copy_being_written_is_told_by_its_name() {
+        assert!(is_copy_part(&copy_name()));
+        for kept in ["clip.mp4.part", "copy-1-2-3.part", ".copy-1-2-3.part", ".copy-.part"] {
+            assert!(!is_copy_part(&safe_name(Some(kept), "text/plain")), "{kept}");
+        }
     }
 
     /// A file system with no hard links, as a drive says it.
@@ -1565,9 +1588,10 @@ mod tests {
             let dir = root.join("ab").join(&sha);
             let target = dir.join("a.txt");
             let storing = AtomicU64::new(STORES as u64);
+            let stored = AtomicU64::new(0);
             std::thread::scope(|scope| {
                 for _ in 0..STORES {
-                    let (root, bytes, sha, target, storing) = (&root, &bytes, &sha, &target, &storing);
+                    let (root, bytes, sha, target, storing, stored) = (&root, &bytes, &sha, &target, &storing, &stored);
                     scope.spawn(move || {
                         /// Counted out even by a panic, so the others end.
                         struct Done<'a>(&'a AtomicU64);
@@ -1582,7 +1606,10 @@ mod tests {
                             // One whose folder went every time of its tries is
                             // `keep_stored`'s to try again, with none let go.
                             match place_with(root, sha, "a.txt", &temp, bytes.len() as u64, &link) {
-                                Ok(at) => assert_eq!(&at, target),
+                                Ok(at) => {
+                                    assert_eq!(&at, target);
+                                    stored.fetch_add(1, Ordering::SeqCst);
+                                }
                                 Err(IngestError::Io(why)) => assert!(why.contains("could not"), "{way} round {round}: {why}"),
                                 Err(why) => panic!("{way} round {round}: {why}"),
                             }
@@ -1605,6 +1632,7 @@ mod tests {
                     }
                 });
             });
+            assert!(stored.load(Ordering::SeqCst) > 0, "{way}: none was stored");
             let left: Vec<String> = if dir.exists() { names_in(&dir) } else { vec![] };
             assert!(left.iter().all(|name| name == "a.txt"), "{way}: no copy is left behind: {left:?}");
             let _ = std::fs::remove_dir_all(&root);
