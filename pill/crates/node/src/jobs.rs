@@ -953,8 +953,10 @@ async fn run_spawned<S: Sink + Clone>(sink: S, job: JobId, command: String, fold
     };
     let group = child.id().map(|p| p as i32).unwrap_or(0);
     // Before it is waited for, so even one that has ended already still has
-    // its session and its start time to be told by.
-    let sid = child.id().and_then(crate::process::sid_of);
+    // its session and its start time to be told by. On macOS `getsid` says
+    // ESRCH of a child that exited and is not waited for yet, so then the
+    // node's own: the shell begins none, and always inherits it.
+    let sid = child.id().and_then(crate::process::sid_of).or_else(|| crate::process::sid_of(std::process::id()));
     record_job(&job, group, sid);
     // A stop that came while it started ends it now.
     let stopped = {
@@ -1956,7 +1958,8 @@ mod tests {
 
     /// Runs the test `name` again in a process of its own, where no other
     /// test's jobs are in the ledger, and in a session of its own, as a
-    /// service runs the node; false there, where the test is to run.
+    /// service runs the node; false there, where the test is to run. Without
+    /// the marks of a node's job this run may itself be in.
     #[cfg(unix)]
     fn ran_on_its_own(name: &str) -> bool {
         const AGAIN: &str = "PILL_TEST_JOB_LEDGER";
@@ -1964,7 +1967,7 @@ mod tests {
             return false;
         }
         let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-        again.args([&format!("jobs::tests::{name}"), "--exact", "--nocapture"]).env(AGAIN, "1");
+        again.args([&format!("jobs::tests::{name}"), "--exact", "--nocapture"]).env(AGAIN, "1").env_remove(crate::process::MARK).env_remove(crate::process::JOB);
         // SAFETY: `setsid` is async-signal-safe, and touches no memory.
         unsafe {
             use std::os::unix::process::CommandExt;

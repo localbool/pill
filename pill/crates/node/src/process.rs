@@ -225,7 +225,15 @@ fn job_in(environ: &[std::ffi::OsString], inherited: Option<&str>) -> Option<Str
 /// (`setsid`). By the job's mark, and this node's where it has one.
 #[cfg(unix)]
 pub(crate) fn job_session_survivors(job: &str, sid: i32) -> Vec<i32> {
-    let ours = std::env::var(MARK).ok().map(|mark| format!("{MARK}={mark}"));
+    let ours = std::env::var(MARK).ok();
+    job_session_survivors_with_mark(job, sid, ours.as_deref())
+}
+
+/// [`job_session_survivors`] of the node whose mark is `mark`; any node's
+/// without one.
+#[cfg(unix)]
+fn job_session_survivors_with_mark(job: &str, sid: i32, mark: Option<&str>) -> Vec<i32> {
+    let ours = mark.map(|mark| format!("{MARK}={mark}"));
     let inherited = std::env::var(JOB).ok();
     let system = all_processes();
     let spared = spared(&system);
@@ -1590,8 +1598,11 @@ mod tests {
         assert!(find_orphans(&mark, None, Some(data.path())).is_empty(), "another job's there is not that job's");
         let recorded = crate::jobs::RecordedJobs { sessions: vec![("job_cut".into(), cut), ("job_cut".into(), other)], ..Default::default() };
         assert_eq!(pids(&select_orphans(&mark, &Default::default(), &recorded, &[])), [cut]);
-        assert_eq!(job_session_survivors("job_cut", cut), [cut]);
-        assert_eq!(job_session_survivors("job_cut", other), Vec::<i32>::new());
+        // By this test's own mark: the run itself may be in a node's job,
+        // and carry that node's.
+        assert_eq!(job_session_survivors_with_mark("job_cut", cut, Some(&mark)), [cut]);
+        assert_eq!(job_session_survivors_with_mark("job_cut", other, Some(&mark)), Vec::<i32>::new());
+        assert!(job_session_survivors_with_mark("job_cut", cut, Some("other-mark")).is_empty(), "another node's job is not this one's");
         for child in &mut children {
             let _ = child.kill();
             let _ = child.wait();
