@@ -714,8 +714,8 @@ fi
 ///
 /// One that need not be there, and has no commit yet, is said too
 /// (`pill-empty`, its folder): there is nothing of it to hold whole, but it is
-/// held to all the rest. One that is not there at all is passed over, and not
-/// said: why it was left out may be over soon.
+/// held to all the rest. One that is not there at all is said apart
+/// (`pill-absent`, its folder): why it was left out may be over soon.
 const SEAL: &str = r#"set -eu
 w="$1"; shift
 rm -rf "${PILL_SANDBOX_HOME:-$HOME/.pill}/seed"
@@ -724,6 +724,7 @@ while [ "$#" -ge 3 ]; do
   g() { git -c safe.directory="$d" -C "$d" "$@"; }
   if [ ! -e "$d/.git" ]; then
     if [ "$3" = 1 ]; then echo "$1 is not there" >&2; exit 1; fi
+    echo "pill-absent $1"
     shift 3
     continue
   fi
@@ -3548,15 +3549,17 @@ pub async fn seed_warm_base(sandboxes: &Sandboxes, provider: &SandboxProvider, s
 }
 
 /// Runs [`SEAL`] for `seeds` in the workspace `at`. Err([`NOTHING_SPARED`])
-/// where each of them is there and would be sent whole all the same.
+/// where each of them is there and would be sent whole all the same; another
+/// error where that is so but for those left out, which may be had again soon.
 async fn seal(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seeds: &[Seed]) -> Result<(), String> {
     let mut command = vec!["sh", "-c", SEAL, "pill", at];
     command.extend(seeds.iter().flat_map(|seed| [seed.dir.as_str(), seed.url.as_str(), if seed.required { "1" } else { "0" }]));
     match sandboxes.exec_in(provider, sandbox, &command, None, SEAL_WITHIN).await? {
         (Some(0), out, _) => {
             let said = |what: &str, seed: &Seed| out.lines().any(|line| line.strip_prefix(what) == Some(seed.dir.as_str()));
-            if seeds.iter().all(|seed| said("pill-differs ", seed) || said("pill-empty ", seed)) {
-                return Err(NOTHING_SPARED.into());
+            let absent = |seed: &Seed| said("pill-absent ", seed);
+            if seeds.iter().all(|seed| said("pill-differs ", seed) || said("pill-empty ", seed) || absent(seed)) {
+                return Err(if seeds.iter().any(absent) { "none of its repositories that could be had would be spared a sandbox made from it".into() } else { NOTHING_SPARED.into() });
             }
             for seed in seeds.iter().filter(|seed| said("pill-differs ", seed)) {
                 eprintln!("pill-hub: {} never reads as unchanged once checked out (its attributes change files its commit holds), so all of it is sent to each sandbox made from its warm base", seed.url);
@@ -8350,8 +8353,14 @@ PATH="$CUT_PATH" exec rm "$@"
         assert_eq!(sealed(vec![site.clone(), empty.clone()]).await, Ok(()));
         assert!(sealed(vec![site.clone(), Seed { required: true, ..empty.clone() }]).await.unwrap_err().contains("empty is not whole"));
         assert_eq!(sealed(vec![empty.clone()]).await, Err(NOTHING_SPARED.into()));
-        // One left out may be had again soon: no word that a base is of no use.
-        assert_eq!(sealed(vec![empty.clone(), Seed { dir: "none".into(), ..empty.clone() }]).await, Ok(()));
+        // One left out may be had again soon: none is saved without it, but
+        // that is no word that a base is of no use.
+        let none = Seed { dir: "none".into(), ..empty.clone() };
+        for seeds in [vec![empty.clone(), none.clone()], vec![none.clone()]] {
+            let why = sealed(seeds).await.unwrap_err();
+            assert!(why != NOTHING_SPARED && why.contains("that could be had"), "{why}");
+        }
+        assert_eq!(sealed(vec![site.clone(), none]).await, Ok(()), "beside one that is spared");
         ok(git(&s.workspace().join("empty"), &["config", "http.extraheader", "Authorization: Basic x"]));
         assert!(sealed(vec![site.clone(), empty.clone()]).await.unwrap_err().contains("of a person's or a key's"));
         ok(git(&s.workspace().join("empty"), &["config", "--unset", "http.extraheader"]));
