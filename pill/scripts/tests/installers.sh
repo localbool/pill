@@ -2191,23 +2191,48 @@ check "install.sh: drop-ins in systemd's order, whatever the locale" env LC_ALL=
 # ------------------- install.sh: a signal that comes as a $(...) is read
 # Sent from one $(...) of a word, so that it waits as bash comes to the next:
 # bash 5.2 reads the trap as part of that one (and by chance on any Ctrl-C).
-# The traps are install.sh's own, cut from it. INT waits so only while bash
+# The traps are each script's own, cut from it. INT waits so only while bash
 # reads what the first says, hence the sleep.
-{
-  echo 'trap "echo cleaned" EXIT'
-  sed -n -e '/^interrupted() {/p' -e '/^interrupts() {/,/^}$/p' "$inst"
-  echo interrupts
-  echo 'if [ "$2" = within ]; then x="$(kill -"$1" $$; sleep 0.3)$(echo x)"; else kill -"$1" $$; fi'
-  echo 'echo "went on"'
-} >"$tmp/signals.sh"
-if command -v python3 >/dev/null 2>&1; then
-  for c in "HUP 129" "INT 130" "TERM 143"; do
-    for at in within between; do
-      # As pty.py: a run in the background (CI) has Ctrl-C ignored.
-      exits "install.sh: SIG${c% *} $at \$(...)s" "${c#* }" python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$bash_bin" "$tmp/signals.sh" "${c% *}" "$at"
-      [ "$(cat "$tmp/out")" = cleaned ] && [ ! -s "$tmp/err" ] && ok "  ... cleaned up once, nothing else said" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
-    done
+signals_sh() { # <file>: a script with the traps on stdin, that sends itself $1, `within` a word or `between` two ($2)
+  {
+    echo 'trap "echo cleaned" EXIT'
+    cat
+    echo 'if [ "$2" = within ]; then x="$(kill -"$1" $$; sleep 0.3)$(echo x)"; else kill -"$1" $$; fi'
+    echo 'echo "went on"'
+  } >"$1"
+}
+signalled() { # <name> <script> <signal> <code> [<all it says>]
+  local at
+  for at in within between; do
+    # As pty.py, and for every signal sent: bash can never trap one that was
+    # ignored as it started, as Ctrl-C is in the background (CI) and HUP is
+    # under nohup.
+    exits "$1: SIG$3 $at \$(...)s" "$4" python3 -I -c 'import os, signal, sys
+for s in signal.SIGHUP, signal.SIGINT, signal.SIGTERM: signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' "$bash_bin" "$2" "$3" "$at"
+    [ "$(cat "$tmp/out")" = "${5:-cleaned}" ] && [ ! -s "$tmp/err" ] && ok "  ... cleaned up once, nothing else said" || bad "  ... $(cat "$tmp/out" "$tmp/err")"
   done
+}
+if command -v python3 >/dev/null 2>&1; then
+  { sed -n -e '/^interrupted() {/p' -e '/^interrupts() {/,/^}$/p' "$inst"; echo interrupts; } | signals_sh "$tmp/signals.sh"
+  for c in "HUP 129" "INT 130" "TERM 143"; do signalled "install.sh" "$tmp/signals.sh" "${c% *}" "${c#* }"; done
+  # The menu's own, said here to stdout: there may be no terminal.
+  sed -n "/^  trap 'printf .*Nothing was installed/{p;n;/^)/p;}" "$inst" | sed 's|>/dev/tty||' | signals_sh "$tmp/menu-signals.sh"
+  grep -q 'Nothing was installed' "$tmp/menu-signals.sh" && ok "install.sh: the menu's trap is there" || bad "install.sh: no menu trap"
+  signalled "install.sh, at the menu" "$tmp/menu-signals.sh" INT 130 "$(printf '\n  Nothing was installed.\ncleaned')"
+  # The other scripts' that end on a signal. One left without its ) would not
+  # be cut out, and bash ends on most signals by itself: looked for first.
+  while read -r s sigs; do
+    ! grep -Eq "exit [0-9]+' .*(HUP|INT|TERM)" "$pill/$s" && ok "$s: each trap has its )" || bad "$s: $(grep -En "exit [0-9]+' .*(HUP|INT|TERM)" "$pill/$s")"
+    sed -n "/^ *trap 'exit [0-9]*$/,/^)' [A-Z ]*$/p" "$pill/$s" | signals_sh "$tmp/other-signals.sh"
+    for c in $sigs; do signalled "$s" "$tmp/other-signals.sh" "${c%:*}" "${c#*:}"; done
+  done <<'SCRIPTS'
+e2e/scripts/release-connect-matrix-gate.sh INT:130 TERM:143 HUP:143
+scripts/release-connect-gate.sh INT:130 TERM:143 HUP:143
+scripts/boat-hub-tests.sh INT:130 TERM:143
+scripts/sync-cua-driver.sh INT:130 TERM:143
+client/app/test/webkit-qa/sheet-cell-edit-perf-boat.sh INT:130 TERM:130 HUP:130
+SCRIPTS
 fi
 # A child bash forked can come to run cleanup too: it is left to the script.
 {
