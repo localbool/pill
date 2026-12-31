@@ -336,6 +336,21 @@ fn whisper_cpp_is_never_offered_to_make_a_voiceover_or_dub() {
     }
 }
 
+/// Bruno's guidance once said where `bru run` works in a clause of its own
+/// ("needs a collection's root folder ... in the member's terminal for now"),
+/// whose everyday words offered it for any task with two of them (Review 2,
+/// #44680 R-2). Such a caveat belongs in its safety notes, or in a clause
+/// starting "Not" or "Never".
+#[test]
+fn bruno_is_never_offered_for_the_words_of_a_caveat() {
+    let catalog = bundled();
+    for task in ["zip this folder now", "what can Pill do now", "open the root folder in a terminal", "run this in my terminal now"] {
+        assert!(!ids(&catalog, task).iter().any(|id| id == "bruno"), "{task}: {:?}", ids(&catalog, task));
+    }
+    let task = "run API collection tests against REST endpoints";
+    assert_eq!(ids(&catalog, task).first().map(String::as_str), Some("bruno"), "{task}");
+}
+
 /// Owner ruling (2026-12-15): Baku (Blender) is 3D modelling, scenes,
 /// lighting and 3D renders only, never video. No video task offers it,
 /// however it says "3D" or "render" (#15382) or "BA" (its program, #15643);

@@ -451,7 +451,7 @@ fn base_specs() -> Vec<ToolSpec> {
                     "output_kb": { "type": "integer", "description": "Per stream: 1 to 1024, default 64; stdout: up to and by default 65536 with output_file." },
                     "stdin": text("UTF-8 stdin, up to 512 KiB (`--body-file -`)."),
                     "output_file": text("Write raw stdout (up to 64 MiB) to this file in the thread's folder; its parent must exist."),
-                    "folder": text("Start in this folder of the thread's, for tools that work there (Bruno, Pandoc); others start empty: use full paths."),
+                    "folder": text("Start in this folder of the thread's, for tools that work there (Bruno, Pandoc); others get an empty one, deleted after: use full paths."),
                     // Its entries are checked as they are read ([`exec_input_files`]).
                     "input_files": { "type": "array", "items": { "type": ["string", "object"] }, "description": "Thread files or folders put in its cwd: `dist` or `{from, to?}`." },
                     // As short as `job_start`'s: every thread is sent it. Its

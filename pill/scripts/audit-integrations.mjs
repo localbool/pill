@@ -2009,19 +2009,23 @@ function checkAgentGuidance(m, err) {
 // included); starts `~` (nothing expands it: it is a folder named `~`); ends
 // in `/`; or is the folder or file base a path flag (EXAMPLE_OUTPUT_FLAGS:
 // outputs, -chdir, --root and the like) takes. A trailing `:` or `,` (prose
-// after the path) is not part of it, and an apostrophe inside a word
-// (`member's`) is a letter, not a quote. Absolute paths, `<placeholders>`,
-// `$VARS`, URLs, `integration_*` hub tools, output formats and sort orders
-// after a path flag (`-o none`, `--dir desc`), domain names (a host after
-// DOMAIN_FLAGS or `domain(s)`, or one of three or more labels such as
-// `get.helm.sh`) and the words a manifest lists in NOT_PATHS (an API path
-// such as `secret/`) are not.
+// after the path) is not part of it, and an apostrophe inside a word that
+// starts with a letter (`member's`) is a letter, not a quote. Absolute paths,
+// `<placeholders>`, `$VARS`, URLs, `integration_*` hub tools, output formats
+// and sort orders after a path flag (`-o none`, `--dir desc`), domain names
+// after a word that says so (DOMAIN_FLAGS, DOMAIN_WORDS, or DOMAIN_WORDS then
+// a DOMAIN_VERBS verb; never after a path flag) and the words a manifest lists
+// in NOT_PATHS (an API path such as `secret/`) are not. Dots alone never make a domain: `reads.fq.gz` is
+// a file, so an example says a bare host as a URL (`https://get.helm.sh`).
 const EXAMPLE_PATH_EXTENSIONS = new Set(('json jsonl ndjson yaml yml toml md markdown txt csv tsv xml html htm pdf doc docx xls xlsx ppt pptx odt epub ipynb py qmd rmd typ tex bib lean rego sql sh tape otio ' +
   'mp3 mp4 m4a wav flac mov mkv webm avi png jpg jpeg gif webp svg tif tiff heic step stp stl glb gltf 3mf obj dxf scad kicad_pcb kicad_sch kicad_pro zip tar gz tgz ' +
   'fa fasta fq fastq bam sam cram vcf bed sarif spdx journal ledger beancount excalidraw mmd tf tfplan yar yara bin gguf ics db sqlite log ts js mjs tsx jsx rs go sol mdx srt vtt ocio exr usd usda usdz pub bundle exe dll apk ipa dmg whl jar iso img parquet duckdb wasm so dylib').split(' '));
 const EXAMPLE_OUTPUT_FLAGS = new Set(['-o', '-of', '--out', '--output', '--out-dir', '--outdir', '--output-dir', '--output-path', '--output-file', '--outfile', '--filename', '--dest', '--dst-path', '--output-diff', '--sidecar', '-chdir', '--chdir', '--cwd', '--dir', '--root', '--workdir', '--config']);
 const DOMAIN_FLAGS = new Set(['--domain', '--domains', '--host', '--hostname', '--site', '--zone', '--alias']);
 const DOMAIN_WORDS = new Set(['domain', 'domains', 'dns', 'zone', 'zones', 'alias', 'aliases']);
+// What follows a domain word and takes a domain itself. `import` and `export`
+// take a zone file.
+const DOMAIN_VERBS = new Set(['add', 'buy', 'check', 'create', 'delete', 'get', 'info', 'inspect', 'list', 'ls', 'records', 'remove', 'rm', 'search', 'set', 'show', 'transfer', 'update', 'verify']);
 const NOT_A_PATH_AFTER_FLAG = /^(json|jsonl|yaml|yml|wide|table|text|tsv|csv|ndjson|sarif|html|xml|name|tree|raw|none|md|markdown|plain|pretty|junit|github|asc|desc|-)$/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,24}$/;
 const NOT_PATHS = {
@@ -2037,7 +2041,7 @@ function exampleWords(example) {
     if (quote) {
       if (ch === quote) quote = null;
       else word += ch;
-    } else if (ch === "'" && word && /[\p{L}\p{N}]$/u.test(word) && /\p{L}/u.test(chars[i + 1] ?? '')) {
+    } else if (ch === "'" && word && /^\p{L}/u.test(word) && /[\p{L}\p{N}]$/u.test(word) && /\p{L}/u.test(chars[i + 1] ?? '')) {
       word += ch;
     } else if (ch === "'" || ch === '"') {
       quote = ch;
@@ -2059,7 +2063,7 @@ function relativeExamplePaths(example, notPaths = []) {
     if (value === '~' || value.startsWith('~/')) return true;
     if (value === '.' || value === '..' || /^\.{1,2}\//.test(value) || /^\.\w[\w.-]*\//.test(value)) return true;
     if (/^[\w.-]+(\/[\w.-]*)*\/$/.test(value)) return true;
-    if (DOMAIN.test(value) && (afterDomainWord || value.split('.').length >= 3)) return false;
+    if (afterDomainWord && !afterOutputFlag && DOMAIN.test(value)) return false;
     const file = value.match(/^[\w{*][\w.{}*-]*(?:\/[\w*.{}-]+)*\.([A-Za-z][\w]*)$/);
     if (file && EXAMPLE_PATH_EXTENSIONS.has(file[1].toLowerCase())) return true;
     return afterOutputFlag && /^[\w][\w.-]*(\/[\w.-]+)*$/.test(value) && !NOT_A_PATH_AFTER_FLAG.test(value);
@@ -2069,7 +2073,7 @@ function relativeExamplePaths(example, notPaths = []) {
     const eq = word.match(/^(-{1,2}[\w-]+)=(.*)$/);
     const values = eq
       ? [[eq[2], EXAMPLE_OUTPUT_FLAGS.has(eq[1]), DOMAIN_FLAGS.has(eq[1])]]
-      : [[word, EXAMPLE_OUTPUT_FLAGS.has(prev), DOMAIN_FLAGS.has(prev) || DOMAIN_WORDS.has(prev) || (i > 1 && DOMAIN_WORDS.has(words[i - 2]) && /^[a-z]+$/.test(prev))]];
+      : [[word, EXAMPLE_OUTPUT_FLAGS.has(prev), DOMAIN_FLAGS.has(prev) || DOMAIN_WORDS.has(prev) || (i > 1 && DOMAIN_WORDS.has(words[i - 2]) && DOMAIN_VERBS.has(prev))]];
     for (const [value, afterOutputFlag, afterDomainWord] of values) {
       for (const raw of value.split(';')) {
         const part = raw.replace(/[:,]+$/, '');
@@ -5762,17 +5766,24 @@ async function selfTest() {
   for (const [relative, word] of [['magick mogrify -path /absolute/path/thumbs ~/photos/a.jpg', '~/photos/a.jpg'], ['bw export --output ~/vault.json', '~/vault.json'], ['tar -C ~ -xf /absolute/path/a.tar', '~'],
     ['magick mogrify -thumbnail 256x256 *.jpg', '*.jpg'], ["magick mogrify -thumbnail 256x256 '*.jpg'", '*.jpg'], ['squawk src/**/*.sql', 'src/**/*.sql'],
     ['comfyui run --workflow wan_video_api.json: submit without --wait', 'wan_video_api.json'], ['pandoc a.md, b.md -o /absolute/path/out.docx', 'a.md'],
-    ["the member's notes.md -o /absolute/path/out.docx", 'notes.md'], ['install.sh --domain example.sh', 'install.sh'], ['bash setup.py', 'setup.py'], ['sh scripts/deploy.sh', 'scripts/deploy.sh'], ['-o out', 'out']]) {
+    ["the member's notes.md -o /absolute/path/out.docx", 'notes.md'], ['install.sh --domain example.sh', 'install.sh'], ['bash setup.py', 'setup.py'], ['sh scripts/deploy.sh', 'scripts/deploy.sh'], ['-o out', 'out'],
+    // A file name of many dots is not a domain, nor is one an import reads.
+    ['cosign verify-blob --bundle file.sigstore.json /absolute/path/a', 'file.sigstore.json'], ['samtools index sample.sorted.bam', 'sample.sorted.bam'], ['samtools sort -o sample.sorted.bam /absolute/path/a.bam', 'sample.sorted.bam'],
+    ['seqkit stats reads.fq.gz', 'reads.fq.gz'], ['syft /absolute/path/app -o sbom.spdx.json', 'sbom.spdx.json'], ['tool scan -o results.sarif.json', 'results.sarif.json'], ['tool scan --output=results.sarif.json', 'results.sarif.json'],
+    ['tar -czf backup.tar.gz /absolute/path/a', 'backup.tar.gz'], ['pg_restore -d app dump.sql.gz', 'dump.sql.gz'], ['playwright test -c playwright.config.ts', 'playwright.config.ts'], ['docker compose -f docker-compose.prod.yml up', 'docker-compose.prod.yml'],
+    ['hostinger dns import zone.txt', 'zone.txt'], ['tool dns export zone.example.json', 'zone.example.json'], ['tool domains -o example.sh', 'example.sh'],
+    // An apostrophe glued to a flag opens a quote.
+    ["grep -e'foo bar' notes.txt", 'notes.txt']]) {
     const said = pathsSaid([relative]);
     ok(said.some((w) => w.includes(`relative path ${JSON.stringify(word)}`)), `a relative path in a CLI's quick example is refused: ${relative} (${word})`);
   }
   for (const fine of ["comfyui download <prompt_id> --out-dir /absolute/path/renders: save a finished job's images", "rg 'TODO' /absolute/path/to/repo: the member's open notes", "pandoc /absolute/path/a.md -o /absolute/path/b.docx: it's quick",
-    '/absolute/path/a.md, /absolute/path/b.md', "magick mogrify -path /absolute/path/thumbs '/absolute/path/photos/*.jpg'", 'trivy image -o none alpine:3.20', 'tool report -o md', 'gh issue list --dir desc', 'tool ls --dir asc', 'tool ls --output=none',
-    'hostinger domains add example.sh', 'hostinger domains check example.so', 'netlify sites:create --domain example.md', 'tool --host=api.example.rs', 'tool dns records example.py', 'curl get.helm.sh', 'fetch docs.example.rs/x', 'open www.example.so']) {
+    '/absolute/path/a.md, /absolute/path/b.md', "magick mogrify -path /absolute/path/thumbs '/absolute/path/photos/*.jpg'", 'az group delete --name old -o none', 'tool report -o md', 'gh issue list --dir desc', 'tool ls --dir asc', 'tool ls --output=none',
+    'hostinger domains add example.sh', 'hostinger domains check example.so', 'netlify sites:create --domain example.md', 'tool --host=api.example.rs', 'tool dns records example.py', 'curl https://get.helm.sh', 'fetch docs.example.rs/x', 'open https://www.example.so']) {
     const said = pathsSaid([fine]);
     ok(said.length === 0, `an absolute, non-path or placeholder word passes: ${fine}${said.length ? ` (${said.join('; ')})` : ''}`);
   }
-  ok(exampleWords("the member's 'a b'").join('|') === "the|member's|a b", "an apostrophe inside a word is a letter; a quote at a word's start opens a string");
+  ok(exampleWords("the member's 'a b' -e'c d'").join('|') === "the|member's|a b|-ec d", "an apostrophe inside a word that starts with a letter is a letter; one at a word's start, or glued to a flag, opens a string");
   ok(pathsSaid(['pandoc notes.md -o notes.docx'], 'dev.pill.x', { mode: 'remote_mcp' }).length === 0, 'an MCP integration\'s examples (tool calls, not a command line) are not held to it');
   for (const run_folder of ['thread', 'thread_or_profile']) {
     ok(pathsSaid(['pandoc notes.md -o notes.docx'], 'dev.pill.x', { mode: 'cli', run_folder }).length === 0, `a CLI started in the thread's own folder (run_folder ${run_folder}) may name a file relative to it`);
