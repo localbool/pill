@@ -18,8 +18,15 @@ const words = (body: string): Section[] => (body.trim() ? [{ kind: "words", body
 
 // -------------------------------------------------------------------------------------- calendar, reminders, notes
 
-/** A day with no time of day: what the clock says of its midnight, less that. */
-const dayOf = (ms: number | undefined): string => dayClock(ms === undefined ? undefined : new Date(ms).setHours(0, 0, 0, 0), 0).replace(/,? 00:00$/, "");
+/** A day with no time of day: what the clock says of its midnight, less that, and its year only where it is not this one. */
+function dayOf(ms: number | undefined): string {
+  if (ms === undefined) return "";
+  const day = new Date(ms).setHours(0, 0, 0, 0);
+  // Said from another day of this year: from its own, the clock says the time alone.
+  const now = new Date();
+  const from = new Date(now.getFullYear(), new Date(day).getMonth() ? 0 : 1, 1).getTime();
+  return dayClock(day, from).replace(/,? 00:00$/, "");
+}
 /** When an event is: its day and its hours, its other day where it ends on one, or its days alone where it is all of them. */
 function eventWhen(r: Bag): string {
   const from = msAt(r, "start_date", "start.dateTime");

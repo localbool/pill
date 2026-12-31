@@ -189,6 +189,7 @@ test("chats and what was said in one, by the names people have; a number is in n
   const list = exec("wacli", "--json chats list", { success: true, data: [{ jid: "14155550132@s.whatsapp.net", kind: "dm", name: "Maya", last_message_ts: "2026-12-30T10:00:00Z", archived: false, pinned: true, muted_until: 0, unread: true, unread_count: 2 }, { jid: "1203@g.us", kind: "group", name: "Release crew", last_message_ts: "2026-12-29T10:00:00Z", archived: false, pinned: false, muted_until: 0, unread: false, unread_count: 0 }], error: null });
   assert.deepEqual([list.tally, cols(list.sections[0]), list.sections[0].rows.map((r) => r.slice(0, 3))], [["2 chats", "2 unread"], ["Name", "Type", "Unread", "When"], [["Maya", "Direct", "2"], ["Release crew", "Group", ""]]]);
   const said = exec("wacli", "--json messages list --chat 14155550132", { success: true, data: { messages: [WA({}), WA({ FromMe: true, SenderName: "Sam", Text: "", DisplayText: "Sent image", MediaType: "image" })], fts: true, page: { has_more: true }, source: { scope: "local_archive" } }, error: null });
+  assert.deepEqual(said.facts, [], "the chat is named, so its number is Raw's");
   assert.deepEqual([said.subject, said.chip, said.tally, said.sections[0].rows.map((r) => r.slice(0, 2))], [{ text: "Maya" }, null, ["2 messages"], [["Maya", "On my way"], ["You", "Sent image"]]]);
   // imsg writes a record a line: of one line, one record.
   const line = { id: 9, chat_id: 42, chat_identifier: "+14155550132", chat_name: "", is_group: false, sender: "+14155550132", sender_name: "Maya Lindqvist", is_from_me: false, text: "", created_at: "2026-12-30T10:00:00.000Z", attachments: [{ transfer_name: "IMG_1.heic", mime_type: "image/heic" }] };
@@ -277,6 +278,8 @@ test("a day's events are said by the clock, in the order they come; reminders sa
   const todo = (o) => ({ id: "4A83", title: "Call the bank", isCompleted: false, priority: "high", dueDate: local(2031, 0, 9), dueDateIsAllDay: true, listID: "x", listName: "Personal", ...o });
   const r = exec("apple-reminders", "show open --json", [todo({}), todo({ title: "Pay it", isCompleted: true, priority: "none", dueDate: local(2031, 0, 9, 9, 5), dueDateIsAllDay: false, listName: "Work" })]);
   assert.deepEqual([r.tally, r.sections[0].rows], [["2 reminders", "1 done"], [["Call the bank", "no", "9 Jan 2031", "High", "Personal"], ["Pay it", "yes", "9 Jan 2031, 09:05", "", "Work"]]]);
+  const soon = (month, day) => exec("apple-reminders", "show open --json", [todo({ dueDate: local(new Date().getFullYear(), month, day) })]).sections[0].rows[0][1];
+  assert.deepEqual([soon(0, 1), soon(0, 2), soon(1, 1), soon(11, 31)], ["1 Jan", "2 Jan", "1 Feb", "31 Dec"], "a day of this year, today too, says no year");
   assert.deepEqual(exec("apple-reminders", "complete 4A83 --json", todo({ isCompleted: true })).sections[0].rows[0].slice(0, 2), ["Call the bank", "yes"]);
 });
 

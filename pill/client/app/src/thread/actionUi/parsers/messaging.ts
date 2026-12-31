@@ -6,7 +6,7 @@ import type { ActionPresentation, Status } from "../types";
 import { say } from "../words";
 import { at, bagsAt, clockAt, col, factRows, factsSection, gridView, isWhole, isoAt, numAt, oneLine, rowsOrOne, textAt, wholeJson } from "./records";
 import type { Column, View } from "./records";
-import { bag, flagOf, isSayable, jsonOf, trimOf, word } from "./universal";
+import { bag, flagFacts, flagOf, isSayable, jsonOf, trimOf, word } from "./universal";
 import type { Bag, Call, Kept, ToolCall } from "./universal";
 
 type Shown = Omit<ActionPresentation, "raw">;
@@ -304,7 +304,12 @@ function chat(call: Call, output: string, state: string, how: Kept): View | null
   }
   if (!output.trim()) return null;
   const rows = rowsOrOne(output, how, ["data.messages", "messages", "data", "results", "chats"], (r) => isSaid(r) || isChat(r));
-  if (rows) return rows.length ? (saidIn(rows) ?? chats(rows)) : null;
+  if (rows?.length) {
+    const said = saidIn(rows);
+    // Named over them, the chat's own id is not said beside its name.
+    return said ? { ...said, ...(said.subject && call.kind === "cli" ? { facts: flagFacts(call, ["chat", "chat-id"]) } : {}) } : chats(rows);
+  }
+  if (rows) return null;
   // Slack's own server writes what it read as words inside one record.
   const one = bag(wholeJson(output, how));
   const words = one && textAt(one, "messages", "results");
