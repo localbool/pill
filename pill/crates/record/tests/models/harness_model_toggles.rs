@@ -885,8 +885,12 @@ fn muse_code_on_its_own_sign_in_refuses_another_makers_model_with_no_row() {
             key: None,
         }),
     );
+    // Each turned off there, then its row removed: the catalog lists it still.
     for model in ["muse-spark-1.3", "gpt-6-sol", "claude-opus-5-5"] {
+        w.ok(w.member(), account_set("Muse", model, false));
+        w.ok(w.member(), Command::ModelRemove(OnModel { model: model.into() }));
         assert!(w.store.find::<Model>(model).unwrap().is_none(), "{model}: no row");
+        assert!(account(&w, "Muse").catalog.models.contains_key(model), "{model}: listed");
     }
     for model in ["gpt-6-sol", "claude-opus-5-5"] {
         assert!(invalid(w.refused(w.member(), set_model("muse", Some("account"), model, true))).contains("cannot run"), "{model}");
