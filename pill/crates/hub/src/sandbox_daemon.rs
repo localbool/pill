@@ -60,6 +60,12 @@ const DESTROY_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_sec
 const EXIT_WITHIN: Duration = Duration::from_millis(500);
 /// The longest a daemon that keeps failing is passed over for.
 const PASSED_OVER_MOST: Duration = Duration::from_secs(300);
+/// The longest a provider's `upload_tar` that keeps hanging is passed over for.
+const TAR_PASSED_OVER_MOST: Duration = Duration::from_secs(60 * 60);
+/// How much longer than [`Times::tar_least`] an `upload_tar` is given for
+/// each MiB before running out of time says that it hangs, not that its
+/// archive is large.
+const TAR_PER_MIB: Duration = Duration::from_secs(1);
 /// The most of one line of a daemon's stderr read, of it logged, and how many
 /// lines are logged a minute.
 const STDERR_LINE_MOST: usize = 16 * 1024;
@@ -89,11 +95,17 @@ pub(crate) struct Times {
     pub settle: Duration,
     /// How long one may read nothing at all of a line written to it.
     pub unread: Duration,
+    /// The least an `upload_tar` is given for its running out of time to say
+    /// that it hangs.
+    pub tar_least: Duration,
+    /// How long a provider whose `upload_tar` hung is sent no archive at
+    /// first, doubled each time.
+    pub tar_pass_over: Duration,
 }
 
 impl Default for Times {
     fn default() -> Times {
-        Times { ready: Duration::from_secs(5), grace: Duration::from_secs(3), ping: Duration::from_secs(10), pass_over: Duration::from_secs(5), steady: Duration::from_secs(60), idle: Duration::from_secs(10 * 60), settle: Duration::from_secs(60), unread: Duration::from_secs(10) }
+        Times { ready: Duration::from_secs(5), grace: Duration::from_secs(3), ping: Duration::from_secs(10), pass_over: Duration::from_secs(5), steady: Duration::from_secs(60), idle: Duration::from_secs(10 * 60), settle: Duration::from_secs(60), unread: Duration::from_secs(10), tar_least: Duration::from_secs(30), tar_pass_over: Duration::from_secs(5 * 60) }
     }
 }
 
@@ -164,7 +176,23 @@ pub(crate) struct DaemonPool {
     /// The providers removed ([`DaemonPool::leave`]), read and written under
     /// [`ROUTES`]' lock.
     left: Mutex<HashSet<String>>,
+    /// The providers whose `upload_tar` hung, and none came whole since.
+    hung: Mutex<HashMap<Key, Hung>>,
     times: Times,
+}
+
+/// A provider's `upload_tar` that ran out of its time: what would be sent so
+/// is sent over `exec` meanwhile, never waiting that long again in each new
+/// sandbox.
+struct Hung {
+    /// How often in a row.
+    times: u32,
+    /// When that was last counted: calls under way together count once.
+    counted: Instant,
+    /// None is asked before then.
+    again_at: Instant,
+    /// The program that hung: another in its place is asked at once.
+    of: Stamp,
 }
 
 impl DaemonPool {
@@ -192,6 +220,7 @@ impl DaemonPool {
             let old: Vec<Key> = each.keys().filter(|k| k.provider == provider && (**k != key || !takes.daemon)).cloned().collect();
             old.iter().filter_map(|k| each.remove(k)).collect()
         };
+        held(&self.hung).retain(|k, _| k.provider != provider || *k == key);
     }
 
     /// Lets go of a provider's daemon, and of the secret it was given: that is
@@ -221,6 +250,12 @@ impl DaemonPool {
             let old: Vec<Key> = each.keys().filter(|k| k.provider == provider).cloned().collect();
             old.iter().filter_map(|k| each.remove(k)).collect()
         };
+        held(&self.hung).retain(|k, _| k.provider != provider);
+    }
+
+    /// Whether a provider's `upload_tar` is passed over now, having hung.
+    fn tar_passed_over(&self, key: &Key) -> bool {
+        held(&self.hung).get(key).is_some_and(|hung| Instant::now() < hung.again_at && hung.of == Stamp::of(&key.program))
     }
 
     fn keeper(&self, key: Key) -> Arc<Keeper> {
@@ -229,10 +264,71 @@ impl DaemonPool {
 }
 
 /// What a provider's plugin takes, as last noted ([`DaemonPool::note`]):
-/// nothing of v1.7 where nothing was.
+/// nothing of v1.7 where nothing was. No archive while its `upload_tar` is
+/// passed over, having hung ([`TarCall`]).
 pub(crate) fn takes(provider: &str, program: &Path, secrets: &[(String, String)]) -> Takes {
     let key = Key::of(provider, program, secrets);
-    held(&ROUTES).get(&key).filter(|route| route.pool.strong_count() > 0).map(|route| route.takes).unwrap_or_default()
+    let Some((pool, mut takes)) = route_of(&key) else { return Takes::default() };
+    takes.upload_tar &= !pool.tar_passed_over(&key);
+    takes
+}
+
+/// Whose daemons a provider's are, and what its plugin takes, as last noted.
+fn route_of(key: &Key) -> Option<(Arc<DaemonPool>, Takes)> {
+    held(&ROUTES).get(key).and_then(|route| Some((route.pool.upgrade()?, route.takes)))
+}
+
+/// One `upload_tar` under way: whether it hung is noted for its provider's
+/// next ([`DaemonPool::hung`]), as it ends or is let go of.
+struct TarCall {
+    of: Option<(Weak<DaemonPool>, Key)>,
+    began: Instant,
+    within: Duration,
+    /// The least it had to be given for its running out of time to count.
+    least: Duration,
+    /// Whether it unpacked its archive.
+    done: bool,
+}
+
+impl TarCall {
+    fn begin(provider: &str, program: &Path, secrets: &[(String, String)], archive: &Path, within: Duration) -> TarCall {
+        let (key, began) = (Key::of(provider, program, secrets), Instant::now());
+        let pool = route_of(&key).map(|(pool, _)| pool);
+        let mib = std::fs::metadata(archive).map_or(0, |meta| u32::try_from(meta.len().div_ceil(1024 * 1024)).unwrap_or(u32::MAX));
+        let least = pool.as_ref().map_or(Duration::MAX, |pool| pool.times.tar_least.saturating_add(TAR_PER_MIB.saturating_mul(mib)));
+        if let Some(hung) = pool.as_ref().map(|pool| held(&pool.hung)).as_mut().and_then(|hung| hung.get_mut(&key)) {
+            // The one that asks whether it works again: no other waits on it.
+            hung.again_at = hung.again_at.max(began + within);
+        }
+        TarCall { of: pool.map(|pool| (Arc::downgrade(&pool), key)), began, within, least, done: false }
+    }
+}
+
+impl Drop for TarCall {
+    fn drop(&mut self) {
+        let Some((pool, key)) = self.of.take() else { return };
+        let Some(pool) = pool.upgrade() else { return };
+        let mut hung = held(&pool.hung);
+        if self.done {
+            hung.remove(&key);
+            return;
+        }
+        // A plugin told its time answers a little before it is up: nearly all
+        // of it spent is all of it.
+        let now = Instant::now();
+        if self.within < self.least || now.duration_since(self.began) < self.within.mul_f64(0.9) {
+            return;
+        }
+        let of = Stamp::of(&key.program);
+        let times = match hung.get(&key).filter(|hung| hung.of == of) {
+            Some(before) if before.counted > self.began => before.times,
+            Some(before) => before.times.saturating_add(1),
+            None => 1,
+        };
+        let wait = pool.times.tar_pass_over.saturating_mul(1u32 << (times - 1).min(16)).min(TAR_PASSED_OVER_MOST);
+        eprintln!("pill-hub: {} upload-tar spent all {} s it had: what would be sent so is sent over exec for {} s", key.program.display(), self.within.as_secs(), wait.as_secs());
+        hung.insert(key, Hung { times, counted: now, again_at: now + wait, of });
+    }
 }
 
 /// The keeper of a provider's daemon, where its plugin takes one.
@@ -1206,8 +1302,10 @@ async fn call_holding(provider: &str, program: &Path, args: &[&str], secrets: &[
 
 /// Runs a plugin's `upload-tar` (v1.7) of an archive, by its daemon where
 /// the provider keeps one. The daemon reads a file of its own ([`Staged`]),
-/// there until it answers whatever becomes of the caller, or of `tar`'s.
+/// there until it answers whatever becomes of the caller, or of `tar`'s. One
+/// that hangs has the provider's next passed over for a while ([`takes`]).
 pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(String, String)], sandbox: &str, tar: &TarUpload<'_>, within: Duration) -> Result<Called, String> {
+    let mut call = TarCall::begin(provider, program, secrets, tar.archive, within);
     let keep = match takes(provider, program, secrets).daemon {
         true => Some(Arc::new(Staged::of(tar.archive).await.map_err(|err| format!("the archive could not be read: {err}"))?)),
         false => None,
@@ -1219,7 +1317,9 @@ pub(crate) async fn upload_tar(provider: &str, program: &Path, secrets: &[(Strin
         args.extend(["--sha256", sha256]);
     }
     let plain = [(TIMEOUT_VAR, within.as_secs().max(1).to_string())];
-    call_holding(provider, program, &args, secrets, &plain, within, None, keep.clone()).await
+    let called = call_holding(provider, program, &args, secrets, &plain, within, None, keep.clone()).await;
+    call.done = called.as_ref().is_ok_and(|called| called.code == Some(0));
+    called
 }
 
 /// Whether a plugin's daemon starts and answers a `ping` (`pill-hub plugin
@@ -2041,6 +2141,75 @@ except Fail as f: print(json.dumps({"error": {"code": f.code, "message": f.messa
         lab.note(Takes { daemon: false, upload_tar: true });
         let _ = send().await.unwrap();
         assert_eq!(lab.lines("cli"), [format!("upload-tar -- sb-1 --dest {dest} --compression gzip --file {}", archive.display())]);
+    }
+
+    /// A provider whose `upload_tar` hung is sent no archive for a while,
+    /// longer each time it hangs again, asked by one alone in between, until
+    /// one is unpacked there or its plugin is another. Calls that hang
+    /// together, and one let go of as its time is up, count once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_that_hangs_is_not_asked_again_for_a_while() {
+        const GIVEN: Duration = Duration::from_secs(1);
+        for daemon in [true, false] {
+            let lab = Lab::new("tar-hangs", Times { tar_least: Duration::ZERO, grace: Duration::from_millis(100), ..Times::default() });
+            let plain = Takes { daemon, upload_tar: true };
+            lab.note(plain);
+            let (archive, dest) = (lab.dir.join("a.tar"), lab.dir.join("boxes/sb-1/w").to_string_lossy().into_owned());
+            assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(&lab.dir).arg("pill-sandbox-lab").status().unwrap().success());
+            let tar = TarUpload { archive: &archive, dest: &dest, compression: TarCompression::None, sha256: None };
+            let send = |within| upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, within);
+            let now = || takes(&lab.provider, &lab.plugin, &lab.secrets);
+            let times = || held(&lab.pool.hung).values().map(|hung| hung.times).collect::<Vec<_>>();
+            let waits = || held(&lab.pool.hung).values().map(|hung| hung.again_at.duration_since(hung.counted)).next().unwrap();
+            let over = || held(&lab.pool.hung).values_mut().for_each(|hung| hung.again_at = Instant::now());
+            assert_eq!(now(), plain);
+
+            lab.put("tar-slow", "");
+            let (one, two) = tokio::join!(send(GIVEN * 2), send(GIVEN * 2));
+            assert!(one.is_err() && two.is_err(), "{one:?} {two:?}");
+            assert_eq!((now(), times()), (Takes { daemon, upload_tar: false }, vec![1]), "daemon {daemon}");
+            assert_eq!(waits(), Times::default().tar_pass_over);
+            // What it says of itself is read again meanwhile.
+            lab.note(plain);
+            assert!(!now().upload_tar);
+
+            // Asked again after that, by one alone.
+            over();
+            assert_eq!(now(), plain);
+            tokio::select! {
+                came = send(SOON) => panic!("{came:?}"),
+                () = until("no other asks", || !now().upload_tar) => {}
+            }
+            assert_eq!(times(), [1], "let go of early: says nothing");
+            over();
+            assert!(tokio::time::timeout(GIVEN * 2 - Duration::from_millis(100), send(GIVEN * 2)).await.is_err());
+            assert_eq!((now().upload_tar, times()), (false, vec![2]), "let go of as its time was up");
+            assert_eq!(waits(), Times::default().tar_pass_over * 2);
+
+            // Another plugin in its place is asked at once.
+            lab.put("pill-sandbox-lab", &format!("{PLUGIN}\n"));
+            assert_eq!(now(), plain);
+            lab.lift("tar-slow");
+            assert_eq!(send(SOON).await.unwrap().code, Some(0));
+            assert_eq!((now(), times()), (plain, Vec::new()), "unpacked: forgotten");
+        }
+    }
+
+    /// Too little time for its archive says nothing of a provider, nor does
+    /// a refusal: the next is sent whole there as well.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_upload_given_too_little_time_or_refused_is_asked_again() {
+        let lab = Lab::new("tar-short", Times { grace: Duration::from_millis(100), ..Times::default() });
+        let archive = lab.dir.join("a.tar");
+        lab.put("a.tar", "a");
+        let tar = TarUpload { archive: &archive, dest: "/w", compression: TarCompression::None, sha256: None };
+        let send = |within| upload_tar(&lab.provider, &lab.plugin, &lab.secrets, "sb-1", &tar, within);
+        lab.put("tar-slow", "");
+        assert!(send(Duration::from_secs(1)).await.is_err());
+        lab.lift("tar-slow");
+        lab.put("tar-says", "network");
+        assert_eq!(send(SOON * 3).await.unwrap().code, Some(1));
+        assert!(held(&lab.pool.hung).is_empty() && takes(&lab.provider, &lab.plugin, &lab.secrets).upload_tar);
     }
 
     /// Where an archive can have no other name it is copied, for the hub

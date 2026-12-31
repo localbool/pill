@@ -2112,7 +2112,10 @@ async fn send_tar(exec: &impl Exec, data: &Path, bin: &Path, home: &str, slots: 
             let_go().await;
             return in_parts(&format!("{} of its {} bytes arrived", done.bytes, made.len));
         }
-        Err(error) if error.ends_it() => return Err(EnsureError::transport(error.code, false, format!("it could not be sent whole: {}", said(&error.message)))),
+        Err(error) if error.ends_it() => {
+            let why = format!("it could not be sent whole: {}", said(&error.said()));
+            return Err(EnsureError::transport(error.code, false, why));
+        }
         Err(error) => {
             if !error.nothing_unpacked() {
                 let_go().await;
@@ -5047,7 +5050,7 @@ mod tests {
             assert_eq!(tar.compression, TarCompression::Gzip);
             let says = self.says.lock().unwrap().pop();
             if let Some(Says::Error(code)) = says {
-                return Err(PluginError { code: Some(code.into()), message: format!("{code}: not this one"), transport: false, leaked: false });
+                return Err(PluginError { code: Some(code.into()), message: "not this one".into(), transport: false, leaked: false });
             }
             if let Some(Says::Leaked) = says {
                 return Err(PluginError { code: None, message: "its answer was dropped".into(), transport: false, leaked: true });
@@ -5262,6 +5265,7 @@ mod tests {
             let whole = Whole::new(&dir.join("sandbox"), &[says]);
             let why = push_whole(&whole, &data, &bin, None).await.unwrap_err();
             assert_eq!((why.kind, why.code.as_deref(), why.transient), (EnsureErrorKind::Transport, code, false), "{says:?}: {why}");
+            assert!(code.is_none_or(|code| why.message.ends_with(&format!("it could not be sent whole: {code}: not this one"))), "{says:?}: {why}");
             assert_eq!((whole.runs(), whole.tars.lock().unwrap().len()), (vec!["probe"], 1), "{says:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);

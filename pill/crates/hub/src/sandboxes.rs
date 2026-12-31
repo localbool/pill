@@ -2517,7 +2517,7 @@ impl Sandboxes {
 
     /// Whether a provider's plugin unpacks an archive into a sandbox in one
     /// call (v1.7 `capabilities.upload_tar`), as its `describe` said last
-    /// (asked now if it never was).
+    /// (asked now if it never was). Not for a while after one hung there.
     pub async fn takes_tar(&self, provider: &SandboxProvider) -> bool {
         self.thread_env(provider).await.is_ok_and(|(program, env, _)| crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar)
     }
@@ -2531,7 +2531,7 @@ impl Sandboxes {
         let sandbox = sandbox_id(sandbox).map_err(|why| refused("invalid_input", why))?;
         let (program, env, _) = self.thread_env(provider).await.map_err(|why| PluginError::transport(redact_token(&why)))?;
         if !crate::sandbox_daemon::takes(provider.id.as_str(), &program, &env).upload_tar {
-            return Err(refused("unsupported", format!("{} takes no archive whole (`upload-tar`)", provider.name)));
+            return Err(refused("unsupported", format!("{} takes no archive whole now (`upload-tar`)", provider.name)));
         }
         if !tar_dest_ok(tar.dest) {
             return Err(refused("invalid_input", "an archive is unpacked under a full path in the sandbox, with no `..`".into()));

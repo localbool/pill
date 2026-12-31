@@ -3221,7 +3221,7 @@ async fn send(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, 
             return Err(late);
         }
         if fail.ends_it() {
-            return Err(Attempt::Final(SeedError::sandbox(format!("its clone could not be sent: {}", fail.message))));
+            return Err(Attempt::Final(SeedError::sandbox(format!("its clone could not be sent: {}", fail.said()))));
         }
         let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
         eprintln!("pill-hub: {} could not be sent whole into a thread's sandbox, so it is sent in pieces: {}", seed.url, redact_secret(&fail.message, &hidden));
@@ -8432,7 +8432,7 @@ PATH="$CUT_PATH" exec rm "$@"
                 let before = (tried(), ["receive", "checkout", "update", "other"].map(|kind| s.execs(kind)));
                 let fail = s.seed(std::slice::from_ref(&seed)).await.unwrap_err();
                 assert_eq!(fail.kind, SeedFailKind::Sandbox, "{fail:?}");
-                assert!(fail.why.contains("its clone could not be sent") && fail.why.contains("not this one"), "{says}: {}", fail.why);
+                assert!(fail.why.contains(&format!("its clone could not be sent: {says}: ")) && fail.why.contains("not this one"), "{says}: said with its code: {}", fail.why);
                 assert_eq!((tried(), ["receive", "checkout", "update", "other"].map(|kind| s.execs(kind))), (before.0 + 1, before.1), "{says}: asked once, and nothing after");
             };
             refused().await;
