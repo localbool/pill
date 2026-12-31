@@ -1198,6 +1198,40 @@ runs `cntb --config <file> get instances -o json`, the file reading:
   that says `integration_secret_config_file`; an older one is never sent
   the run.
 
+`pinned_config_file` is for a tool that reads the config of the folder it
+runs in unless it is given another. A repository's own `conftest.toml` can
+make a plain `conftest test` fetch and run a remote policy, so Conftest is
+always given an empty one. It is only for an audited built-in Pill ships
+(`built_in`, not `custom`), as a tool's config can steer it and approving a
+plugin of your own does not show this text:
+
+```jsonc
+"profiles": {
+  "multi_profile": false,
+  "isolation": "xdg_env",
+  "pinned_config_file": { "flag": "--config-file", "extension": "toml" }
+},
+"runtime": { "blocked_flags": [{ "flag": "--config-file" }, { "flag": "-c" }] }
+```
+
+Every run is then `conftest --config-file <file> test deploy.yaml`.
+
+- `content` is the file's whole text (at most 64 KiB), written as it is:
+  nothing in it is filled in, so it needs no secret and must hold none.
+  Left out, the file is empty.
+- `extension` is 1 to 16 lower-case letters and digits. Many tools choose
+  their reader by it, and some refuse a file without one (`/dev/null`).
+- `flag` is held as `secret_config_file`'s is, by the validator, the hub
+  and the node. A short spelling of it (`-c`) is another flag: block it too.
+- The file is `config.<extension>`, made, kept private and removed as a
+  secret config file is.
+- What the tool would have read from the folder's own config is not read:
+  say so in `safety_notes` where callers must pass it as flags, and what
+  goes wrong unseen where they do not (a check that then passes).
+- Only for a `cli`, and never beside `secret_config_file`. It needs a node
+  that says `integration_pinned_config_file`; an older one is never sent
+  the run.
+
 ### `agent_hints`
 
 ```jsonc

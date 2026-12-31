@@ -100,7 +100,7 @@ use pill_proto::integrations_exec::{
     PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING, INSTALL_COMPONENT_MAX_LEN,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
-    render_secret_config, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_flag_override_argparse, secret_config_spec_check, SecretConfigValue,
+    render_secret_config, config_flag_override, config_flag_override_normalized, config_flag_override_argparse, config_flag_words, SecretConfigValue,
     SecretString, GIT_TOKEN_SECRETS, owner_step_code_check, owner_step_code_slot,
 };
 use pill_proto::wire::NodeFrame;
@@ -3328,19 +3328,20 @@ impl Runner {
                 return Err(dotted_flag_reason("This integration"));
             }
         }
-        // A run's secret config file (`profiles.secret_config_file`),
-        // checked again whoever sent it before a byte of it is written: its
-        // own shape, and on an agent's call its flag, which no caller
-        // passes however it spells it (the manifest's blocked flags or not).
-        if let Some(config) = &run.secret_config_file {
-            secret_config_spec_check(config, &run.secret_envs, &run.file_secret_envs)?;
-            if !owner_step && let Some(rule) = secret_config_flag_override(config, &prefix, &run.fixed_args, argv) {
+        // A run's own config file (`profiles.secret_config_file` or
+        // `profiles.pinned_config_file`), checked again whoever sent it
+        // before a byte of it is written: its own shape, and on an agent's
+        // call its flag, which no caller passes however it spells it (the
+        // manifest's blocked flags or not).
+        run.config_file_check()?;
+        if let Some(flag) = run.config_file_flag() {
+            if !owner_step && let Some(rule) = config_flag_override(flag, &prefix, &run.fixed_args, argv) {
                 return Err(blocked_flag_reason(&rule, "this integration"));
             }
-            if !owner_step && run.normalize_blocked_flags && let Some(rule) = secret_config_flag_override_normalized(config, &prefix, &run.fixed_args, argv) {
+            if !owner_step && run.normalize_blocked_flags && let Some(rule) = config_flag_override_normalized(flag, &prefix, &run.fixed_args, argv) {
                 return Err(blocked_flag_reason(&rule, "this integration"));
             }
-            if !owner_step && run.argparse_clusters && let Some(rule) = secret_config_flag_override_argparse(config, &prefix, &run.fixed_args, argv) {
+            if !owner_step && run.argparse_clusters && let Some(rule) = config_flag_override_argparse(flag, &prefix, &run.fixed_args, argv) {
                 return Err(argparse_blocked_flag_reason(&rule, "this integration"));
             }
             // Nor the words the hub sent with it, whoever sent them: the
@@ -3353,13 +3354,13 @@ impl Runner {
             // Each by another spelling too, where the run folds its flags,
             // and after `=` where it reads older `argparse` clusters.
             let passes = |fixed: &[String], manifest: &[String], words: &[String]| {
-                secret_config_flag_override(config, fixed, manifest, words).is_some()
-                    || (run.normalize_blocked_flags && secret_config_flag_override_normalized(config, fixed, manifest, words).is_some())
-                    || (run.argparse_clusters && secret_config_flag_override_argparse(config, fixed, manifest, words).is_some())
+                config_flag_override(flag, fixed, manifest, words).is_some()
+                    || (run.normalize_blocked_flags && config_flag_override_normalized(flag, fixed, manifest, words).is_some())
+                    || (run.argparse_clusters && config_flag_override_argparse(flag, fixed, manifest, words).is_some())
             };
             let sent: Vec<String> = prefix.iter().chain(&run.fixed_args).chain(run.arg_bindings.iter().map(|binding| &binding.flag)).cloned().collect();
             if passes(&[], &[], &sent) || (owner_step && passes(&prefix, &run.fixed_args, argv)) {
-                return Err(format!("this integration's own arguments pass `{}`, the flag its config file is given with", config.flag.trim_end_matches('=')));
+                return Err(format!("this integration's own arguments pass `{}`, the flag its config file is given with", flag.trim_end_matches('=')));
             }
         }
         // A browser is held for a call from elsewhere alone: on this
@@ -3671,9 +3672,10 @@ impl Runner {
         // The run's secret config file is always written where the
         // manifest names one, every secret still unset left out (`{}` for
         // none yet): the tool is always pointed at it, never left to find
-        // its owner's own config (`~/.cntb.yaml`).
-        let config_text = match &run.secret_config_file {
-            Some(config) => {
+        // its owner's own config (`~/.cntb.yaml`). A pinned one is the
+        // manifest's own text, written as it is.
+        let config_text = match (&run.secret_config_file, &run.pinned_config_file) {
+            (Some(config), _) => {
                 let mut values = BTreeMap::new();
                 for (key, value) in &config.entries {
                     match value {
@@ -3687,9 +3689,10 @@ impl Runner {
                         }
                     }
                 }
-                Some((config, render_secret_config(config.format, &values)?))
+                Some((config.flag.as_str(), config.file_name(), render_secret_config(config.format, &values)?))
             }
-            None => None,
+            (None, Some(config)) => Some((config.flag.as_str(), config.file_name(), config.content.clone())),
+            (None, None) => None,
         };
         let mut config_words = Vec::new();
         let secret_files = if as_files.is_empty() && config_text.is_none() {
@@ -3700,9 +3703,9 @@ impl Runner {
             for (name, path) in paths {
                 env.insert(name, path.to_string_lossy().into_owned());
             }
-            if let Some((config, text)) = &config_text {
-                let path = files.write(&config.file_name(), text.as_bytes())?;
-                config_words = config.flag_words(path.to_str().ok_or("the run's config file's path is not UTF-8")?);
+            if let Some((flag, name, text)) = &config_text {
+                let path = files.write(name, text.as_bytes())?;
+                config_words = config_flag_words(flag, path.to_str().ok_or("the run's config file's path is not UTF-8")?);
             }
             Some(files)
         };
@@ -13501,6 +13504,133 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Conftest's `conftest --config-file <file>` as the hub plans it.
+    fn conftest_run(argv: &[&str], content: &str) -> IntegrationRunSpec {
+        let mut run = spec("conftest", argv);
+        run.integration_id = "conftest".into();
+        run.pinned_config_file = Some(pill_proto::integrations_exec::PinnedConfigFileSpec { flag: "--config-file".into(), extension: "toml".into(), content: content.into() });
+        run
+    }
+
+    /// Prints its words, the file `--config-file` names (its mode, its
+    /// folder's, its size) and its text.
+    const PINNED_SCRIPT: &str = "#!/bin/sh\necho \"args=$*\"\nF=\"$2\"\necho \"path=$F\"\necho \"file=$(ls -l \"$F\" | cut -c1-10)\"\necho \"dir=$(ls -ld \"$(dirname \"$F\")\" | cut -c1-10)\"\necho \"size=$(wc -c < \"$F\" | tr -d ' ')\"\ncat \"$F\"\n";
+
+    /// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: a pinned config file is a private
+    /// file of the manifest's own text, made for the run alone with no
+    /// secret kept, pointed at on an owner's step too, and gone after it.
+    #[tokio::test]
+    async fn a_pinned_config_file_is_the_manifests_text_made_for_the_run_and_gone_after_it() {
+        let dir = scratch("pinned-config");
+        let runner = runner(&dir, "conftest", PINNED_SCRIPT);
+        let mut paths = std::collections::BTreeSet::new();
+        for content in ["", "[a]\nb = \"{profile_dir} {{field.x}} é\"\n"] {
+            let out = ran(&runner, conftest_run(&["test", "deploy.yaml"], content)).await;
+            let said: BTreeMap<&str, &str> = out.stdout.lines().filter_map(|line| line.split_once('=')).collect();
+            let path = PathBuf::from(said["path"]);
+            assert!(path.starts_with(runner.data.join(DIR).join(RUNS)) && !path.starts_with(runner.profile_dir("conftest", "work").unwrap()), "a folder of the run's own: {}", out.stdout);
+            assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("config.toml"));
+            assert_eq!(said["args"], format!("--config-file {} test deploy.yaml", path.display()), "the flag and its file before the caller's words");
+            assert_eq!((said["file"], said["dir"], said["size"]), ("-rw-------", "drwx------", content.len().to_string().as_str()));
+            assert!(out.stdout.ends_with(content), "written as it is, nothing filled in: {}", out.stdout);
+            assert!(!path.exists() && !path.parent().unwrap().exists(), "gone with its folder once the run ended");
+            assert!(paths.insert(path), "a file of its own each run");
+        }
+        match runner.answer(IntegrationOp::OwnerStep { run: conftest_run(&["--version"], ""), step: OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+            IntegrationResult::Ran(out) => assert!(out.stdout.starts_with("args=--config-file ") && out.stdout.contains("config.toml --version"), "{}", out.stdout),
+            other => panic!("{other:?}"),
+        }
+        // A flag that joins its value.
+        let mut joined = conftest_run(&["test"], "");
+        joined.pinned_config_file.as_mut().unwrap().flag = "--config-file=".into();
+        let out = ran(&runner, joined).await;
+        assert!(out.stdout.starts_with("args=--config-file=/") && out.stdout.lines().next().unwrap().ends_with("/config.toml test"), "{}", out.stdout);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// No caller points the tool at another file, whatever the manifest's
+    /// blocked flags say (none here); nor do the run's own words; and one
+    /// the node would refuse leaves nothing behind.
+    #[tokio::test]
+    async fn a_pinned_config_file_is_never_overridden_nor_written_when_refused() {
+        use pill_proto::integrations_exec::{ArgBinding, SecretConfigFormat};
+        let dir = scratch("pinned-config-refused");
+        let runner = runner(&dir, "conftest", PINNED_SCRIPT);
+        let mut cases: Vec<(IntegrationRunSpec, &str)> = Vec::new();
+        for argv in [&["test", "--config-file", "/tmp/mine.toml"][..], &["test", "--config-file=/tmp/mine.toml"], &["--CONFIG-FILE=x", "test"], &["test", "--", "--config-file", "x"]] {
+            cases.push((conftest_run(argv, ""), "the flag `--config-file` is blocked"));
+        }
+        let mut folded = conftest_run(&["test", "--configFile", "x"], "");
+        folded.normalize_blocked_flags = true;
+        cases.push((folded.clone(), "the flag `--config-file` is blocked"));
+        folded.proxied = true;
+        cases.push((folded, "the flag `--config-file` is blocked"));
+        // A one-letter one after `=`, where the run reads older `argparse`
+        // clusters: the caller's, then the run's own words.
+        let mut tail = conftest_run(&["test", "-o=c", "mine.toml"], "");
+        tail.pinned_config_file.as_mut().unwrap().flag = "-c".into();
+        tail.argparse_clusters = true;
+        cases.push((tail.clone(), "the flag `-c` is blocked"));
+        tail.argv = vec!["test".into()];
+        tail.fixed_args = vec!["-o=c".into()];
+        cases.push((tail, "pass `-c`, the flag its config file is given with"));
+        let own = "pass `--config-file`, the flag its config file is given with";
+        let mut fixed = conftest_run(&["test"], "");
+        fixed.fixed_args = vec!["--config-file=/tmp/other.toml".into()];
+        cases.push((fixed, own));
+        let mut prefixed = conftest_run(&["test"], "");
+        prefixed.prefix_args = vec!["--config-file".into(), "/tmp/other.toml".into()];
+        cases.push((prefixed, own));
+        let mut bound = conftest_run(&["test"], "");
+        bound.arg_bindings = vec![ArgBinding { subcommand: vec!["test".into()], flag: "--config-file".into(), value: "x".into(), unless_flag: None }];
+        cases.push((bound, own));
+        let mut climbing = conftest_run(&["test"], "");
+        climbing.pinned_config_file.as_mut().unwrap().extension = "/../../x".into();
+        cases.push((climbing, "not a config file extension"));
+        cases.push((conftest_run(&["test"], "a\0b"), "control character"));
+        let mut both = conftest_run(&["test"], "");
+        both.secret_config_file = Some(contabo_config(SecretConfigFormat::Yaml));
+        cases.push((both, "never both"));
+        for (run, why) in cases {
+            let said = refusal(&runner, run).await;
+            assert!(said.contains(why), "{why}: {said}");
+            assert_eq!(std::fs::read_dir(runner.data.join(DIR).join(RUNS)).map(|dir| dir.count()).unwrap_or(0), 0, "{why}: no file made");
+        }
+        // An owner's step whose own words pass it is refused too.
+        match runner.answer(IntegrationOp::OwnerStep { run: conftest_run(&["test", "--config-file", "x"], ""), step: OwnerStep::Probe, timeout_ms: 10_000, code: None }).await {
+            IntegrationResult::Refused { reason } => assert!(reason.contains(own), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run's file is made new, never through a link or over a file that
+    /// is there: what a link names is left as it was, when the run's files
+    /// are wiped too.
+    #[cfg(unix)]
+    #[test]
+    fn a_runs_config_file_is_never_written_through_a_link() {
+        let dir = scratch("pinned-config-link");
+        let (mut files, _) = SecretFiles::make(&dir, &[]).unwrap();
+        let theirs = dir.join("theirs.toml");
+        std::fs::write(&theirs, "theirs").unwrap();
+        std::os::unix::fs::symlink(&theirs, files.dir.join("config.toml")).unwrap();
+        std::os::unix::fs::symlink(dir.join("not-there"), files.dir.join("config.json")).unwrap();
+        std::fs::write(files.dir.join("config.yaml"), "there").unwrap();
+        for name in ["config.toml", "config.json", "config.yaml"] {
+            assert!(files.write(name, b"pinned").unwrap_err().contains("could not be made"), "{name}");
+        }
+        let kept = files.write("config.ini", b"pinned").unwrap();
+        // One swapped for a link after it was written is not wiped through.
+        std::fs::remove_file(&kept).unwrap();
+        std::os::unix::fs::symlink(&theirs, &kept).unwrap();
+        let folder = files.dir.clone();
+        drop(files);
+        assert!(!folder.exists() && !dir.join("not-there").exists());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// `#51068` (Review 1 N1): a call from elsewhere to ImageMagick reads
     /// the node's own strict `policy.xml`: `MAGICK_CONFIGURE_PATH` names its
     /// folder alone, which the run's sandbox reads (never the runtime folder
@@ -13853,6 +13983,30 @@ esac
         assert!(prepared.secrets.iter().any(|secret| secret == PASSWORD) && prepared.secrets.iter().any(|secret| secret.contains("pw\\\"with")));
         drop(prepared);
         assert!(!config.exists() && !folder.exists(), "wiped when dropped");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// So is its pinned config file, and nothing of it is a secret.
+    #[test]
+    fn a_proxied_run_reads_its_pinned_config_file_and_never_writes_it() {
+        let dir = scratch("pinned-config-confine");
+        let runner = runner(&dir, "conftest", PINNED_SCRIPT);
+        if !confinable() {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let mut run = conftest_run(&["test"], "a = 1\n");
+        run.proxied = true;
+        let argv = run.argv.clone();
+        let prepared = runner.prepare(&run, &argv, false, true).unwrap();
+        assert_eq!(prepared.args[0], "--config-file");
+        let folder = Path::new(&prepared.args[1]).parent().unwrap().to_path_buf();
+        let confine = prepared.confine.as_ref().expect("held in the OS's sandbox");
+        assert!(confine.read.contains(&folder), "{:?}", confine.read);
+        assert!(!confine.write.iter().any(|kept| folder.starts_with(kept)), "{:?}", confine.write);
+        assert!(prepared.secrets.is_empty(), "nothing to scrub");
+        drop(prepared);
+        assert!(!folder.exists(), "gone when dropped");
         let _ = std::fs::remove_dir_all(dir);
     }
 

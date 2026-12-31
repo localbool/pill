@@ -334,20 +334,20 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
             return Err(argparse_tail_reason(&flag_refused(rule)));
         }
     }
-    // A run's secret config file is pill's to name: no call points the tool
-    // at another, whatever the manifest's blocked flags say.
-    if let Some(config) = spec.secret_config_file.as_ref() {
-        let flag_only = SecretConfigFileSpec { flag: config.flag.clone(), ..SecretConfigFileSpec::default() };
-        if let Some(rule) = secret_config_flag_override(&flag_only, &prefix_args, &manifest.runtime.args, argv) {
+    // A run's own config file, secret or pinned, is pill's to name: no call
+    // points the tool at another, whatever the manifest's blocked flags say.
+    let config_flags = spec.secret_config_file.iter().map(|config| &config.flag).chain(spec.pinned_config_file.iter().map(|config| &config.flag));
+    for config_flag in config_flags {
+        if let Some(rule) = config_flag_override(config_flag, &prefix_args, &manifest.runtime.args, argv) {
             return Err(blocked_flag_reason(&rule, entry.name()));
         }
         if normalize {
-            if let Some(rule) = secret_config_flag_override_normalized(&flag_only, &prefix_args, &manifest.runtime.args, argv) {
+            if let Some(rule) = config_flag_override_normalized(config_flag, &prefix_args, &manifest.runtime.args, argv) {
                 return Err(blocked_flag_reason(&rule, entry.name()));
             }
         }
         if argparse {
-            if let Some(rule) = secret_config_flag_override_argparse(&flag_only, &prefix_args, &manifest.runtime.args, argv) {
+            if let Some(rule) = config_flag_override_argparse(config_flag, &prefix_args, &manifest.runtime.args, argv) {
                 return Err(argparse_blocked_flag_reason(&rule, entry.name()));
             }
         }
@@ -792,9 +792,10 @@ pub fn plan_profile_with_provider(entry: &Entry, row: Option<&IntegrationProfile
     // field by the profile's own value. Checked here as the node checks it
     // again, so a manifest it would refuse fails when the run is planned.
     run.secret_config_file = manifest.render_secret_config_file(if unchosen { None } else { provider }, if unchosen { &empty } else { fields }).map_err(|why| format!("{name}'s manifest: {why}"))?;
-    if let Some(config) = &run.secret_config_file {
-        secret_config_spec_check(config, &run.secret_envs, &run.file_secret_envs).map_err(|why| format!("{name}'s manifest: {why}"))?;
-    }
+    // Or one of the manifest's own fixed text
+    // (`profiles.pinned_config_file`), the same for every profile.
+    run.pinned_config_file = manifest.pinned_config_file();
+    run.config_file_check().map_err(|why| format!("{name}'s manifest: {why}"))?;
     // Arguments the profile's own values fill (`profiles.arg_bindings`),
     // each a plain id; one it keeps no value for goes as none, so an
     // agent's call that would be bound is refused, never run unbound.

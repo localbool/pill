@@ -1339,6 +1339,16 @@ pub fn owner_step_idle_limit_ms(idle_ms: u64, parsed: &OwnerStepParsed) -> u64 {
 /// in its place. The hub says to update that machine.
 pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_config_file";
 
+/// The feature that says a node writes a run's pinned config file
+/// ([`IntegrationRunSpec::pinned_config_file`]): the manifest's own fixed
+/// text, in a `0600` file in a folder made for that run alone, its path put
+/// after the manifest's flag (`conftest --config-file <file>`). A node
+/// without it is never sent one: an older node would drop the file without
+/// a word, and the tool would read the config of whatever folder it runs in
+/// (a `conftest.toml` that fetches and runs a remote policy). The hub says
+/// to update that machine.
+pub const INTEGRATION_PINNED_CONFIG_FILE_FEATURE: &str = "integration_pinned_config_file";
+
 /// The feature that says a node points `HOME` at the profile's own folder
 /// on macOS too where a run asks for it
 /// ([`IntegrationRunSpec::isolate_home`]). A node without it is never sent
@@ -1414,6 +1424,11 @@ pub const SECRET_CONFIG_ENTRIES_MOST: usize = 32;
 pub const SECRET_CONFIG_KEY_MOST: usize = 64;
 /// The most a rendered secret config file may hold.
 pub const SECRET_CONFIG_FILE_BYTES_MOST: usize = 64 * 1024;
+
+/// The most a pinned config file may hold.
+pub const PINNED_CONFIG_FILE_BYTES_MOST: usize = 64 * 1024;
+/// The longest extension one may have.
+pub const PINNED_CONFIG_EXTENSION_MOST: usize = 16;
 
 /// The most dot paths a probe's JSON check (`auth.test_json_match`) holds.
 pub const EXPECT_JSON_MOST: usize = 8;
@@ -1683,7 +1698,7 @@ pub struct IntegrationRunSpec {
     /// reads `--allowNet` and `--allow_net` as `--allow-net`), checked
     /// again on the node on the caller's own words
     /// ([`normalized_blocked_flag`]), and on the run's secret config file
-    /// flag ([`secret_config_flag_override_normalized`]). Left out
+    /// flag ([`config_flag_override_normalized`]). Left out
     /// (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub normalize_blocked_flags: bool,
@@ -1693,7 +1708,7 @@ pub struct IntegrationRunSpec {
     /// to 3.12.2 `argparse` reads `-m=b` as `-m -b`), checked again on the
     /// node on the caller's own words ([`argparse_blocked_flag`]), and on
     /// the run's secret config file flag
-    /// ([`secret_config_flag_override_argparse`]). Left out (`false`) by
+    /// ([`config_flag_override_argparse`]). Left out (`false`) by
     /// an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub argparse_clusters: bool,
@@ -1835,6 +1850,14 @@ pub struct IntegrationRunSpec {
     /// Only to a node with [`INTEGRATION_SECRET_CONFIG_FILE_FEATURE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_config_file: Option<SecretConfigFileSpec>,
+    /// A config file of the manifest's own fixed text the node writes for
+    /// this run alone (`profiles.pinned_config_file`: Conftest's
+    /// `--config-file`), so the tool never reads the config of the folder it
+    /// runs in. Nothing of the profile's, and no secret, is in it. Never
+    /// beside [`Self::secret_config_file`]. Only to a node with
+    /// [`INTEGRATION_PINNED_CONFIG_FILE_FEATURE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_config_file: Option<PinnedConfigFileSpec>,
     /// `HOME` is the profile's own folder ([`ISOLATED_HOME`]) on macOS too
     /// (`profiles.isolate_home`: Contabo's `cntb` keeps its token cache
     /// under `~/.cache` whatever `XDG_CACHE_HOME` says, and Telegram's
@@ -2039,7 +2062,7 @@ pub enum SecretConfigValue {
 pub struct SecretConfigFileSpec {
     /// The flag its path follows (`--config`, or `--config=` for an
     /// attached value): one callers may never pass
-    /// ([`secret_config_flag_override`]).
+    /// ([`config_flag_override`]).
     pub flag: String,
     #[serde(default)]
     pub format: SecretConfigFormat,
@@ -2060,14 +2083,37 @@ impl SecretConfigFileSpec {
     pub fn file_name(&self) -> String {
         format!("config.{}", self.format.extension())
     }
+}
 
-    /// The words that point the tool at `path`: `--config <path>`, or
-    /// `--config=<path>` for a flag that ends in `=`.
-    pub fn flag_words(&self, path: &str) -> Vec<String> {
-        match self.flag.strip_suffix('=') {
-            Some(_) => vec![format!("{}{path}", self.flag)],
-            None => vec![self.flag.clone(), path.to_owned()],
-        }
+/// The words that point a tool at its config file: `--config <path>`, or
+/// `--config=<path>` for a flag that ends in `=`.
+pub fn config_flag_words(flag: &str, path: &str) -> Vec<String> {
+    match flag.strip_suffix('=') {
+        Some(_) => vec![format!("{flag}{path}")],
+        None => vec![flag.to_owned(), path.to_owned()],
+    }
+}
+
+/// A run's pinned config file, as the hub planned it from the manifest's
+/// own words: none of it secret, and none of it a profile's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedConfigFileSpec {
+    /// The flag its path follows (`--config-file`, or `--config-file=` for
+    /// an attached value): one callers may never pass
+    /// ([`config_flag_override`]).
+    pub flag: String,
+    /// The file's extension, which many tools choose their reader by
+    /// (`toml`): [`pinned_config_extension_check`].
+    pub extension: String,
+    /// The file's whole text, written as it is. Left out, an empty file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
+}
+
+impl PinnedConfigFileSpec {
+    /// The file's name in the run's own folder (`config.toml`).
+    pub fn file_name(&self) -> String {
+        format!("config.{}", self.extension)
     }
 }
 
@@ -2489,6 +2535,30 @@ impl IntegrationRunSpec {
     /// may run it: a run with a secret config file.
     pub fn needs_secret_config_file_feature(&self) -> bool {
         self.secret_config_file.is_some()
+    }
+
+    /// Whether only a node with [`INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]
+    /// may run it: a run with a pinned config file.
+    pub fn needs_pinned_config_file_feature(&self) -> bool {
+        self.pinned_config_file.is_some()
+    }
+
+    /// The flag the run's own config file follows, whichever kind it has.
+    pub fn config_file_flag(&self) -> Option<&str> {
+        self.secret_config_file.as_ref().map(|config| config.flag.as_str()).or_else(|| self.pinned_config_file.as_ref().map(|config| config.flag.as_str()))
+    }
+
+    /// The run's own config file as the hub plans it and the node checks it
+    /// again before it writes a byte: a secret one
+    /// ([`secret_config_spec_check`]) or a pinned one
+    /// ([`pinned_config_spec_check`]), never both.
+    pub fn config_file_check(&self) -> Result<(), String> {
+        match (&self.secret_config_file, &self.pinned_config_file) {
+            (Some(_), Some(_)) => Err("a run has a secret config file or a pinned one, never both".into()),
+            (Some(config), None) => secret_config_spec_check(config, &self.secret_envs, &self.file_secret_envs),
+            (None, Some(config)) => pinned_config_spec_check(config),
+            (None, None) => Ok(()),
+        }
     }
 
     /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may run
@@ -3745,6 +3815,14 @@ impl IntegrationOp {
     /// know one.
     pub fn needs_secret_config_file_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_secret_config_file_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]
+    /// may be sent it: any run (an agent's call, a probe, an owner's step)
+    /// with a pinned config file, never dropped by a node that does not know
+    /// one.
+    pub fn needs_pinned_config_file_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_pinned_config_file_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may be
@@ -7784,7 +7862,7 @@ fn short_letter(flag: &str) -> Option<char> {
 
 /// Whether the caller's flag word `token` passes the blocked `flag`: the
 /// one exact-name rule the plugin runner (`pill_plugin::runner` delegates
-/// here), the hub, the node and [`secret_config_flag_override`] share.
+/// here), the hub, the node and [`config_flag_override`] share.
 ///
 /// A one-letter short flag (`-L`) is found, case-sensitively, in any
 /// single-dash word's part before `=` (`-L`, `-L=x`, `-Lx`, `-sL`, and
@@ -8120,7 +8198,7 @@ pub fn allowed_above_reason(why: &str, held: CapabilityTier, allowed_at: Capabil
 }
 
 /// What a flag refused after `=` in a single-dash word
-/// ([`argparse_blocked_flag`], [`secret_config_flag_override_argparse`])
+/// ([`argparse_blocked_flag`], [`config_flag_override_argparse`])
 /// is said as: [`blocked_flag_reason`], then how to pass a value the fail
 /// safe refused (`-p=build` holds `b`). Never the caller's word.
 pub fn argparse_blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String {
@@ -8134,7 +8212,7 @@ pub fn argparse_tail_reason(why: &str) -> String {
     format!("{why}; older Python `argparse` reads letters after `=` in a single-dash word as more flags (`-m=x` is `-m -x`): pass a short flag's value as its own word (`-c value`) or as `--long=value`")
 }
 
-// ------------------------------------------------- secret config files
+// ------------------------------------------------- a run's config file
 
 /// Whether `key` may be one of a secret config file's keys: 1 to
 /// [`SECRET_CONFIG_KEY_MOST`] ASCII letters, digits, `_` and `-`, starting
@@ -8232,38 +8310,72 @@ pub fn secret_config_spec_check(spec: &SecretConfigFileSpec, secret_envs: &[Stri
     Ok(())
 }
 
-/// The rule that refuses a caller's own pass of a secret config file's
-/// flag, wherever it is and however it is spelt (`--config x`,
-/// `--config=x`, `--CONFIG`, a short flag in a cluster, after `--`):
-/// a call never points the tool at a file of its own choosing. `Some` when
+/// Whether `extension` may be a pinned config file's: 1 to
+/// [`PINNED_CONFIG_EXTENSION_MOST`] lower-case letters and digits (`toml`),
+/// so the file's name is never a path, a second extension or hidden.
+pub fn pinned_config_extension_check(extension: &str) -> Result<(), String> {
+    if (1..=PINNED_CONFIG_EXTENSION_MOST).contains(&extension.len()) && extension.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(format!("{extension:?} is not a config file extension (1 to {PINNED_CONFIG_EXTENSION_MOST} of a-z and 0-9)"))
+    }
+}
+
+/// Whether `content` may be a pinned config file's text: at most
+/// [`PINNED_CONFIG_FILE_BYTES_MOST`] bytes, with no control character but a
+/// tab and a line's end.
+pub fn pinned_config_content_check(content: &str) -> Result<(), String> {
+    if content.len() > PINNED_CONFIG_FILE_BYTES_MOST {
+        return Err(format!("the config file is {} bytes: at most {PINNED_CONFIG_FILE_BYTES_MOST}", content.len()));
+    }
+    if content.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return Err("the config file holds a control character".into());
+    }
+    Ok(())
+}
+
+/// A pinned config file's own shape, as the hub plans it and the node
+/// checks it again before it writes a byte: a flag
+/// ([`secret_config_flag_token`]), an extension
+/// ([`pinned_config_extension_check`]) and a text
+/// ([`pinned_config_content_check`]).
+pub fn pinned_config_spec_check(spec: &PinnedConfigFileSpec) -> Result<(), String> {
+    secret_config_flag_token(&spec.flag)?;
+    pinned_config_extension_check(&spec.extension)?;
+    pinned_config_content_check(&spec.content)
+}
+
+/// The rule that refuses a caller's own pass of the flag a run's config
+/// file follows, secret or pinned ([`IntegrationRunSpec::config_file_flag`]),
+/// wherever it is and however it is spelt (`--config x`, `--config=x`,
+/// `--CONFIG`, a short flag in a cluster, after `--`): a call never points
+/// the tool at a file of its own choosing. `Some` when
 /// `fixed ++ manifest ++ caller` passes it ([`blocked_flag`]), whatever the
 /// manifest's `runtime.blocked_flags` say.
-pub fn secret_config_flag_override(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
-    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
-    let rules = [BlockedFlagRule { subcommand: None, flag }];
-    blocked_flag(&rules, fixed, manifest, caller).cloned()
+pub fn config_flag_override(flag: &str, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    blocked_flag(&[config_flag_rule(flag)], fixed, manifest, caller).cloned()
 }
 
-/// [`secret_config_flag_override`] by another spelling, where a run
-/// normalizes its blocked flags (`runtime.normalize_blocked_flags`): `Some`
-/// when a caller's word passes the config file's flag by
-/// [`passes_normalized_flag`] (`--configFile`, `--config_file`, `--C` for
-/// `-C`).
-pub fn secret_config_flag_override_normalized(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
-    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
-    let rules = [BlockedFlagRule { subcommand: None, flag }];
-    normalized_blocked_flag(&rules, fixed, manifest, caller).cloned()
+/// [`config_flag_override`] by another spelling, where a run normalizes its
+/// blocked flags (`runtime.normalize_blocked_flags`): `Some` when a caller's
+/// word passes the config file's flag by [`passes_normalized_flag`]
+/// (`--configFile`, `--config_file`, `--C` for `-C`).
+pub fn config_flag_override_normalized(flag: &str, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    normalized_blocked_flag(&[config_flag_rule(flag)], fixed, manifest, caller).cloned()
 }
 
-/// [`secret_config_flag_override`] in a single-dash word's tail after
+/// A config file's flag as a rule that holds on every subcommand.
+fn config_flag_rule(flag: &str) -> BlockedFlagRule {
+    BlockedFlagRule { subcommand: None, flag: secret_config_flag_token(flag).unwrap_or_else(|_| flag.trim_end_matches('=').to_owned()) }
+}
+
+/// [`config_flag_override`] in a single-dash word's tail after
 /// `=`, where a run reads its clusters as older `argparse` does
 /// (`runtime.argparse_clusters`): `Some` when a caller's word passes a
 /// one-letter config file flag by [`passes_argparse_cluster_flag`]
 /// (`-v=c` for `-c`).
-pub fn secret_config_flag_override_argparse(spec: &SecretConfigFileSpec, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
-    let flag = secret_config_flag_token(&spec.flag).unwrap_or_else(|_| spec.flag.trim_end_matches('=').to_owned());
-    let rules = [BlockedFlagRule { subcommand: None, flag }];
-    argparse_blocked_flag(&rules, fixed, manifest, caller).cloned()
+pub fn config_flag_override_argparse(flag: &str, fixed: &[String], manifest: &[String], caller: &[String]) -> Option<BlockedFlagRule> {
+    argparse_blocked_flag(&[config_flag_rule(flag)], fixed, manifest, caller).cloned()
 }
 
 /// `value` as a double-quoted YAML scalar's inside: `\` and `"` escaped,
@@ -13761,9 +13873,9 @@ mod tests {
         assert_eq!(argparse_blocked_flag(&rules, &[], &v(&["process"]), &v(&["-m=o"])).map(|r| r.flag.as_str()), Some("-o"));
         // A secret config file's one-letter flag, after `=`.
         let spec = SecretConfigFileSpec { flag: "-c".into(), ..SecretConfigFileSpec::default() };
-        assert_eq!(secret_config_flag_override_argparse(&spec, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).map(|r| r.flag), Some("-c".to_owned()));
-        assert!(secret_config_flag_override(&spec, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).is_none(), "the exact rule reads before `=` alone");
-        assert!(secret_config_flag_override_argparse(&spec, &[], &[], &v(&["get", "--v=c"])).is_none());
+        assert_eq!(config_flag_override_argparse(&spec.flag, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).map(|r| r.flag), Some("-c".to_owned()));
+        assert!(config_flag_override(&spec.flag, &[], &[], &v(&["get", "-v=c", "mine.yaml"])).is_none(), "the exact rule reads before `=` alone");
+        assert!(config_flag_override_argparse(&spec.flag, &[], &[], &v(&["get", "--v=c"])).is_none());
     }
 
     /// Step 3 P2-2 (`itm_01MAC4HQ3Y1Z4RXS34BRRC0BND`): a refusal after `=`
@@ -13887,7 +13999,7 @@ mod tests {
         // A run's own config file flag is held by the same rule.
         let config = SecretConfigFileSpec { flag: "--config=".into(), ..SecretConfigFileSpec::default() };
         for spelt in padded("--config=/tmp/x") {
-            assert!(secret_config_flag_override(&config, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
+            assert!(config_flag_override(&config.flag, &none, &none, std::slice::from_ref(&spelt)).is_some(), "{spelt:?}");
         }
     }
 
@@ -14296,14 +14408,14 @@ mod tests {
         // The config file's flag by another spelling.
         let spec = SecretConfigFileSpec { flag: "--config=".into(), ..SecretConfigFileSpec::default() };
         for argv in [v(&["get", "--con_fig", "x"]), v(&["--Con.Fig=x"]), v(&["get", "--con-\nfig=x"])] {
-            assert_eq!(secret_config_flag_override_normalized(&spec, &[], &[], &argv).map(|r| r.flag), Some("--config".to_owned()), "{argv:?}");
-            assert!(secret_config_flag_override(&spec, &[], &[], &argv).is_none(), "{argv:?}: the exact rule alone lets it by");
+            assert_eq!(config_flag_override_normalized(&spec.flag, &[], &[], &argv).map(|r| r.flag), Some("--config".to_owned()), "{argv:?}");
+            assert!(config_flag_override(&spec.flag, &[], &[], &argv).is_none(), "{argv:?}: the exact rule alone lets it by");
         }
-        assert!(secret_config_flag_override(&spec, &[], &[], &v(&["--config\u{2028}x"])).is_some(), "the exact rule cuts at a line terminator");
-        assert!(secret_config_flag_override_normalized(&spec, &[], &[], &v(&["--config-dir", "x"])).is_none());
+        assert!(config_flag_override(&spec.flag, &[], &[], &v(&["--config\u{2028}x"])).is_some(), "the exact rule cuts at a line terminator");
+        assert!(config_flag_override_normalized(&spec.flag, &[], &[], &v(&["--config-dir", "x"])).is_none());
         let short = SecretConfigFileSpec { flag: "-c".into(), ..SecretConfigFileSpec::default() };
-        assert!(secret_config_flag_override_normalized(&short, &[], &[], &v(&["--c", "x"])).is_some());
-        assert!(secret_config_flag_override_normalized(&short, &[], &[], &v(&["--C", "x"])).is_none(), "case-sensitive, as the cluster match");
+        assert!(config_flag_override_normalized(&short.flag, &[], &[], &v(&["--c", "x"])).is_some());
+        assert!(config_flag_override_normalized(&short.flag, &[], &[], &v(&["--C", "x"])).is_none(), "case-sensitive, as the cluster match");
     }
 
     #[test]
@@ -17983,9 +18095,68 @@ mod tests {
         assert_eq!(bare.format, SecretConfigFormat::Yaml, "yaml when left out");
         assert_eq!([SecretConfigFormat::Yaml, SecretConfigFormat::Json, SecretConfigFormat::Toml].map(SecretConfigFormat::extension), ["yaml", "json", "toml"]);
         assert_eq!(filed.secret_config_file.as_ref().unwrap().file_name(), "config.yaml");
-        assert_eq!(contabo().flag_words("/r/config.yaml"), v(&["--config", "/r/config.yaml"]));
-        assert_eq!(SecretConfigFileSpec { flag: "--config=".into(), ..contabo() }.flag_words("/r/config.yaml"), v(&["--config=/r/config.yaml"]));
+        assert_eq!(config_flag_words(&contabo().flag, "/r/config.yaml"), v(&["--config", "/r/config.yaml"]));
+        assert_eq!(config_flag_words("--config=", "/r/config.yaml"), v(&["--config=/r/config.yaml"]));
         assert_eq!(contabo().secret_envs().collect::<Vec<_>>(), vec!["CNTB_OAUTH2_CLIENT_SECRET", "CNTB_OAUTH2_PASSWORD"]);
+    }
+
+    fn conftest() -> PinnedConfigFileSpec {
+        PinnedConfigFileSpec { flag: "--config-file".into(), extension: "toml".into(), content: String::new() }
+    }
+
+    /// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: a run with a pinned config file goes
+    /// only to a node that says `integration_pinned_config_file`, an agent's
+    /// call, a probe and an owner's step alike; a node that writes secret
+    /// ones alone is never sent it.
+    #[test]
+    fn a_pinned_config_file_needs_its_own_feature() {
+        assert!(crate::wire::WIRE_FEATURES.contains(&INTEGRATION_PINNED_CONFIG_FILE_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "conftest".into(), profile: "default".into(), program: "conftest".into(), ..IntegrationRunSpec::default() };
+        let pinned = IntegrationRunSpec { pinned_config_file: Some(conftest()), ..plain.clone() };
+        assert!(!plain.needs_pinned_config_file_feature() && pinned.needs_pinned_config_file_feature());
+        assert!(!pinned.needs_secret_config_file_feature() && !pinned.needs_runtime_v3_feature() && !pinned.needs_profiles_v2_feature(), "its own feature, never another's");
+        for op in [
+            IntegrationOp::Exec { run: pinned.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
+            IntegrationOp::OwnerStep { run: pinned.clone(), step: OwnerStep::Login, timeout_ms: 1, code: None },
+            IntegrationOp::Probe { run: pinned.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
+        ] {
+            assert!(op.needs_pinned_config_file_feature() && !op.needs_secret_config_file_feature(), "{op:?}");
+        }
+        let wire = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(wire["pinned_config_file"], json!({ "flag": "--config-file", "extension": "toml" }), "an empty text is left out");
+        assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), pinned);
+        assert!(serde_json::to_value(&plain).unwrap().get("pinned_config_file").is_none(), "left out when there is none");
+        assert_eq!(conftest().file_name(), "config.toml");
+        assert_eq!((plain.config_file_flag(), pinned.config_file_flag()), (None, Some("--config-file")));
+        assert_eq!(IntegrationRunSpec { secret_config_file: Some(contabo()), ..plain }.config_file_flag(), Some("--config"));
+    }
+
+    #[test]
+    fn a_pinned_config_files_flag_extension_and_text_are_held() {
+        assert_eq!(pinned_config_spec_check(&conftest()), Ok(()));
+        for good in ["toml", "yaml", "json", "ini", "rc", "json5", &"a".repeat(PINNED_CONFIG_EXTENSION_MOST)] {
+            assert!(pinned_config_extension_check(good).is_ok(), "{good:?}");
+        }
+        for bad in ["", ".toml", "TOML", "to ml", "to/ml", "to\\ml", "tar.gz", "..", "toml\n", "t\0", "é", &"a".repeat(PINNED_CONFIG_EXTENSION_MOST + 1)] {
+            assert!(pinned_config_extension_check(bad).is_err(), "{bad:?}");
+        }
+        for good in ["", "a = 1\n", "[a]\r\n\tb = \"é\"\n", &"x".repeat(PINNED_CONFIG_FILE_BYTES_MOST)] {
+            assert!(pinned_config_content_check(good).is_ok());
+        }
+        assert!(pinned_config_content_check(&"x".repeat(PINNED_CONFIG_FILE_BYTES_MOST + 1)).unwrap_err().contains("at most"));
+        for bad in ["a\0b", "a\u{1b}[31m", "a\u{85}b"] {
+            assert!(pinned_config_content_check(bad).unwrap_err().contains("control character"), "{bad:?}");
+        }
+        assert!(pinned_config_spec_check(&PinnedConfigFileSpec { flag: "--config-file /etc".into(), ..conftest() }).unwrap_err().contains("not a config file flag"));
+        assert!(pinned_config_spec_check(&PinnedConfigFileSpec { extension: "../x".into(), ..conftest() }).is_err());
+        assert!(pinned_config_spec_check(&PinnedConfigFileSpec { content: "\0".into(), ..conftest() }).is_err());
+        // A run is held to whichever it has, and never has both.
+        let run = IntegrationRunSpec { pinned_config_file: Some(conftest()), ..IntegrationRunSpec::default() };
+        assert_eq!((run.config_file_check(), IntegrationRunSpec::default().config_file_check()), (Ok(()), Ok(())));
+        let both = IntegrationRunSpec { secret_envs: v(&["CNTB_OAUTH2_CLIENT_SECRET", "CNTB_OAUTH2_PASSWORD"]), secret_config_file: Some(contabo()), ..run };
+        assert!(both.config_file_check().unwrap_err().contains("never both"));
+        assert!(IntegrationRunSpec { pinned_config_file: None, ..both.clone() }.config_file_check().is_ok());
+        assert!(IntegrationRunSpec { pinned_config_file: None, secret_envs: Vec::new(), ..both }.config_file_check().unwrap_err().contains("none of this profile's secrets"));
     }
 
     #[test]
@@ -18057,7 +18228,7 @@ mod tests {
     #[test]
     fn a_caller_never_passes_a_secret_config_files_flag() {
         let spec = contabo();
-        let refused = |caller: &[&str]| secret_config_flag_override(&spec, &[], &[], &v(caller)).is_some();
+        let refused = |caller: &[&str]| config_flag_override(&spec.flag, &[], &[], &v(caller)).is_some();
         for caller in [&["--config", "x"][..], &["--config=x"], &["--CONFIG=x"], &["--Config", "x"], &["get", "instances", "--config", "/tmp/x"], &["--", "--config", "x"], &["get", "--", "--config=x"]] {
             assert!(refused(caller), "{caller:?}");
         }
@@ -18065,15 +18236,15 @@ mod tests {
             assert!(!refused(caller), "{caller:?}");
         }
         // The profile's own words and the manifest's are never the caller's.
-        assert!(secret_config_flag_override(&spec, &v(&["--config", "/p"]), &v(&["--config=/m"]), &v(&["get"])).is_none());
-        let rule = secret_config_flag_override(&spec, &[], &[], &v(&["--config=x"])).unwrap();
+        assert!(config_flag_override(&spec.flag, &v(&["--config", "/p"]), &v(&["--config=/m"]), &v(&["get"])).is_none());
+        let rule = config_flag_override(&spec.flag, &[], &[], &v(&["--config=x"])).unwrap();
         assert_eq!(blocked_flag_reason(&rule, "Contabo"), "the flag `--config` is blocked for Contabo");
         let short = SecretConfigFileSpec { flag: "-c".into(), ..contabo() };
         for caller in [&["-c", "x"][..], &["-xc"], &["-cx"], &["-c=x"], &["--", "-c"]] {
-            assert!(secret_config_flag_override(&short, &[], &[], &v(caller)).is_some(), "{caller:?}");
+            assert!(config_flag_override(&short.flag, &[], &[], &v(caller)).is_some(), "{caller:?}");
         }
-        assert!(secret_config_flag_override(&short, &[], &[], &v(&["-C", "--config"])).is_none(), "a short flag's case is its own");
-        assert!(secret_config_flag_override(&SecretConfigFileSpec { flag: "--config=".into(), ..contabo() }, &[], &[], &v(&["--config", "x"])).is_some());
+        assert!(config_flag_override(&short.flag, &[], &[], &v(&["-C", "--config"])).is_none(), "a short flag's case is its own");
+        assert!(config_flag_override("--config=", &[], &[], &v(&["--config", "x"])).is_some());
     }
 
     /// Tricky values each format must write so a reader reads them back as

@@ -207,6 +207,11 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// it ([`crate::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE`]).
 /// A node without it is never sent one: an older node would drop the file
 /// and the tool would read its owner's own config instead.
+/// `integration_pinned_config_file`: the node writes a run's own config file
+/// from the manifest's fixed text and points the manifest's flag at it
+/// ([`crate::integrations_exec::INTEGRATION_PINNED_CONFIG_FILE_FEATURE`]).
+/// A node without it is never sent one: an older node would drop the file
+/// and the tool would read the config of the folder it runs in instead.
 /// `integration_isolate_home`: the node points `HOME` at the profile's own
 /// folder on macOS too where a run asks for it
 /// ([`crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]). A node
@@ -371,6 +376,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     FILES_AGENT_WRITES_FEATURE,
     FILES_FOLDER_POLICY_FEATURE,
     crate::integrations_exec::INTEGRATION_SECRET_CONFIG_FILE_FEATURE,
+    crate::integrations_exec::INTEGRATION_PINNED_CONFIG_FILE_FEATURE,
     OS_PERMISSION_ALERT_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_STDIN_FEATURE,
     crate::integrations_exec::INTEGRATION_EXEC_OUTPUT_FILE_FEATURE,

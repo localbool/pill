@@ -2733,6 +2733,46 @@ fn contabos_secret_config_file_is_planned_by_names_on_every_run() {
     assert_eq!(config.entries.len(), 2, "no field yet: the secrets alone, {config:?}");
 }
 
+/// `itm_01MA5TKEHPPHYTZ38Y4XRV0RAG`: Conftest as the hub plans it. Every
+/// run carries its pinned, empty `.toml`, with or without a profile,
+/// goes only to a node that writes one, and no call names another.
+#[test]
+fn conftests_pinned_config_file_is_planned_on_every_run() {
+    use pill_proto::integrations_exec::PinnedConfigFileSpec;
+    let catalog = bundled();
+    let conftest = catalog.get("conftest").expect("conftest is bundled");
+    for argv in [v(&["test", "--config-file", "conftest.toml", "x.yaml"]), v(&["--config-file=conftest.toml", "test", "x.yaml"]), v(&["test", "x.yaml", "-c", "conftest.toml"]), v(&["test", "x.yaml", "-cconftest.toml"]), v(&["--CONFIG-FILE", "x", "test"]), v(&["test", "--", "--config-file", "x"])] {
+        assert!(plan_run(conftest, DEFAULT_PROFILE, &argv).is_err(), "{argv:?}");
+    }
+    // Whatever the manifest's blocked flags say.
+    let mut unblocked = conftest.clone();
+    unblocked.manifest.runtime.blocked_flags.clear();
+    let why = plan_run(&unblocked, DEFAULT_PROFILE, &v(&["test", "x.yaml", "--config-file=conftest.toml"])).unwrap_err();
+    assert!(why.contains("the flag `--config-file` is blocked"), "{why}");
+    // A one-letter one after `=` too, where it reads older `argparse` clusters.
+    unblocked.manifest.profiles.as_mut().unwrap().pinned_config_file.as_mut().unwrap().flag = "-c".into();
+    let argv = v(&["test", "-o=c", "mine.toml"]);
+    assert!(plan_run(&unblocked, DEFAULT_PROFILE, &argv).is_ok(), "exact names alone");
+    unblocked.manifest.runtime.argparse_clusters = Some(true);
+    let why = plan_run(&unblocked, DEFAULT_PROFILE, &argv).unwrap_err();
+    assert!(why.contains("the flag `-c` is blocked") && why.contains("as its own word"), "{why}");
+
+    let want = Some(PinnedConfigFileSpec { flag: "--config-file".into(), extension: "toml".into(), content: String::new() });
+    let row = with_values(1, "conftest", None, &[]);
+    for row in [None, Some(&row)] {
+        let run = plan_profile(conftest, row, plan_run(conftest, DEFAULT_PROFILE, &v(&["test", "x.yaml"])).unwrap()).unwrap();
+        assert_eq!(run.pinned_config_file, want);
+        assert!(run.secret_envs.is_empty() && run.required_secret_envs.is_empty(), "it asks for no secret");
+        let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        assert!(crate::files::pinned_config_file_gate(&op, false, "Studio").is_err());
+    }
+    // One whose manifest names both is refused when it is planned.
+    let mut both = catalog.get("contabo").expect("contabo is bundled").clone();
+    both.manifest.profiles.as_mut().unwrap().pinned_config_file = conftest.manifest.profiles.as_ref().unwrap().pinned_config_file.clone();
+    let why = plan_profile(&both, None, plan_run(&both, "work", &v(&["get", "instances"])).unwrap()).unwrap_err();
+    assert!(why.contains("never both"), "{why}");
+}
+
 /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home` reaches
 /// every run the hub plans of it (an agent's call, its probe, an
 /// owner's step before a profile is kept), and no run of a manifest
