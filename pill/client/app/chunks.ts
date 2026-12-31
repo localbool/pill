@@ -182,6 +182,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "base", sheets: "BASE" },
+  // An outcome's and a task's page; what the first screen has of it is the last of `BASE`.
+  { name: "ledger", sheets: ["design/outcome-ledger.css"] },
   // Settings' snooze times and the Assistant's own screens.
   { name: "assistant", sheets: ["design/r5a-settings.css", "design/r5a-assistant.css"] },
   { name: "core", sheets: { from: ["design/r5a-core.css", "design/slot-wait.css"] } },

@@ -33,7 +33,7 @@ import "./shell/health.css";
 import "./design/first-under-settings.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
-import "./design/outcome-ledger.css";
+import "./design/first-under-ledger.css";
 import "./design/r5a-core.css";
 import "./design/first-over-settings.css";
 import "./design/r5c-polish.css";
