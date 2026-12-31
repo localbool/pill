@@ -834,6 +834,81 @@ tar -czf "$tmp/macdist/pill-v0.1.1-redpill.2-macos-aarch64.tar.gz" -C "$tmp/mx" 
 rm -rf "$tmp/mx"
 exits "a macOS tarball packing an unlisted Helpers/ program 0644 is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
 says "  ... naming it" "$tmp/err" "packs PillNode.app's Helpers/pill-new-helper (-rw-r--r--) without +x"
+# So is a link, which `tar -tv` ends with its target, not its name.
+relink() { # <file in Contents> <ln's arguments>: a macOS tarball with that link
+  local t=pill-v0.1.1-redpill.2-macos-aarch64 at="$1"; shift
+  rm -rf "$tmp/macdist" "$tmp/mx"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2
+  mkdir -p "$tmp/mx"; tar -xzf "$tmp/macdist/$t.tar.gz" -C "$tmp/mx"
+  (cd "$tmp/mx/$t/PillNode.app/Contents" && rm -rf "$at" && ln "$@" "$at")
+  tar -czf "$tmp/macdist/$t.tar.gz" -C "$tmp/mx" "$t"
+  rm -rf "$tmp/mx"
+}
+for f in MacOS/pill-printenv Helpers/alias Frameworks/libkrun.1.dylib; do
+  relink "$f" -s ../Resources/LICENSE-cua-driver
+  : >"$log"
+  exits "a macOS tarball with PillNode.app's $f a symbolic link is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
+  says "  ... naming it, not its target" "$tmp/err" "packs PillNode.app's $f (lrwx"
+  says "  ... as a link" "$tmp/err" ") as a symbolic link"
+  says_not "  ... before sums" "$log" "pill-release sums"
+done
+relink MacOS/pill-printenv MacOS/pill-node
+exits "a macOS tarball with two names for one program is refused" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/macdist" --key "$key" --dry-run
+says "  ... as a hard link" "$tmp/err" ") as a hard link"
+# node_app_not_programs on listings as each tar writes them: bsdtar's (a
+# Mac's, which cuts the releases) and GNU tar's (CI's).
+nt=pill-v1.2.3-macos-aarch64 nc=pill-v1.2.3-macos-aarch64/PillNode.app/Contents
+programs_in() { # <listing>: what it says of it, in $tmp/said
+  printf '%s\n' "$1" | bash -c '. "$1"; node_app_not_programs "$2"' _ "$script" "$nt" >"$tmp/said" 2>&1
+}
+listed() { # <name> <what it should say> <listing>
+  programs_in "$3"
+  if [ "$(cat "$tmp/said")" = "$2" ]; then ok "$1"; else bad "$1: '$(cat "$tmp/said")', not '$2'"; fi
+}
+for how in bsdtar gnu; do
+  # One entry: its mode, and its path with what follows.
+  if [ "$how" = bsdtar ]; then e() { printf '%s  0 0      0        1234 Dec 31 10:59 %s\n' "$1" "$2"; }
+  else e() { printf '%s 0/0            1234 2026-12-31 10:59 %s\n' "$1" "$2"; }; fi
+  good="$(e drwxr-xr-x "$nc/MacOS/"; e -rwxr-xr-x "$nc/MacOS/pill-node"; e -rwxr-xr-x "$nc/Helpers/cua-driver"; e -rwxr-xr-x "$nc/Frameworks/libkrun.1.dylib")"
+  rest="$(e -rw-r--r-- "$nc/Info.plist"; e drwxr-xr-x "$nc/Helpers/Nested.app/"; e -rw-r--r-- "$nc/Helpers/Nested.app/Contents/Info.plist"; e -rw-r--r-- "$nc/Frameworks/README"; e lrwxr-xr-x "$nc/Frameworks/Extra.framework/Versions/Current -> A"; e -rw-r--r-- "$nt/LICENSE")"
+  listed "$how's listing: every program 0755" "" "$good
+$rest"
+  listed "$how's: a program 0644" "MacOS/pill-shim (-rw-r--r--) without +x" "$good
+$(e -rw-r--r-- "$nc/MacOS/pill-shim")"
+  listed "$how's: one without x for all" "MacOS/pill-shim (-rwxr--r--) without +x" "$good
+$(e -rwxr--r-- "$nc/MacOS/pill-shim")"
+  listed "$how's: a dylib 0644 and a program 0600, each named" "Frameworks/libextra.dylib (-rw-r--r--) without +x, Helpers/tool (-rw-------) without +x" "$good
+$(e -rw-r--r-- "$nc/Frameworks/libextra.dylib"; e -rw------- "$nc/Helpers/tool")"
+  listed "$how's: a name with spaces, whole" "MacOS/pill new  helper (-rw-r--r--) without +x" "$good
+$(e -rw-r--r-- "$nc/MacOS/pill new  helper")"
+  listed "$how's: a name with spaces, 0755" "" "$good
+$(e -rwxr-xr-x "$nc/MacOS/pill new  helper")"
+  listed "$how's: paths that begin with ./" "MacOS/pill-shim (-rw-r--r--) without +x" "$(e -rwxr-xr-x "./$nc/MacOS/pill-node"; e -rw-r--r-- "./$nc/MacOS/pill-shim")"
+  listed "$how's: a symbolic link, by its own name" "MacOS/alias (lrwxr-xr-x) as a symbolic link, Frameworks/libkrun.dylib (lrwxr-xr-x) as a symbolic link" "$good
+$(e lrwxr-xr-x "$nc/MacOS/alias -> pill-node"; e lrwxr-xr-x "$nc/Frameworks/libkrun.dylib -> ../Frameworks/libkrun.1.dylib")"
+  listed "$how's: Frameworks itself a link" "Frameworks (lrwxr-xr-x) as a symbolic link" "$good
+$(e lrwxr-xr-x "$nc/Frameworks -> Resources/fw")"
+  listed "$how's: a hard link, by its own name" "MacOS/pill-shim (hrwxr-xr-x) as a hard link" "$good
+$(e hrwxr-xr-x "$nc/MacOS/pill-shim link to $nc/MacOS/pill-node")"
+  listed "$how's: links to a program from outside the app are not the app's" "" "$good
+$(e lrwxr-xr-x "$nt/node -> $nc/MacOS/pill-node"; e hrwxr-xr-x "$nt/node2 link to $nc/MacOS/pill-node")"
+  listed "$how's: another release's app is not this one's" "programs (tar -tv lists none in Contents/MacOS) unreadably" "$(e -rwxr-xr-x "pill-v9.9.9-macos-aarch64/PillNode.app/Contents/MacOS/pill-node")"
+done
+listed "a listing that cannot be read is no pass" "programs (tar -tv lists none in Contents/MacOS) unreadably" "$nc/MacOS/pill-node"
+# The tars that are here, on one tree: bsdtar is macOS's own tar, and may be
+# on Linux too.
+mkdir -p "$tmp/tars/$nc/MacOS" "$tmp/tars/$nc/Helpers"
+printf 'x' >"$tmp/tars/$nc/MacOS/pill-node"; printf 'x' >"$tmp/tars/$nc/MacOS/pill shim"; printf 'x' >"$tmp/tars/$nc/Helpers/cua-driver"
+chmod 0755 "$tmp/tars/$nc/MacOS/pill-node" "$tmp/tars/$nc/Helpers/cua-driver"; chmod 0644 "$tmp/tars/$nc/MacOS/pill shim"
+ln -s pill-node "$tmp/tars/$nc/MacOS/alias"; ln "$tmp/tars/$nc/Helpers/cua-driver" "$tmp/tars/$nc/Helpers/hard"
+tar -czf "$tmp/tars.tar.gz" -C "$tmp/tars" "$nt"
+for t in tar gtar bsdtar; do
+  command -v "$t" >/dev/null 2>&1 || continue
+  programs_in "$("$t" -tvzf "$tmp/tars.tar.gz")"
+  says "$t's own listing: a program 0644, spaces and all" "$tmp/said" "MacOS/pill shim (-rw-r--r--) without +x"
+  says "  ... a symbolic link" "$tmp/said" "MacOS/alias (lrwx"
+  says "  ... a hard link" "$tmp/said" ") as a hard link"
+  says_not "  ... and not the program that is right" "$tmp/said" "MacOS/pill-node"
+done
 # What is no program stays 0644 and is taken so: its Info.plist, a licence,
 # a non-dylib file in Frameworks (all 0644 in every tarball above).
 rm -rf "$tmp/macdist"; mkdist "$tmp/macdist" 0.1.1-redpill.2 macos-aarch64 0.1.1-redpill.2

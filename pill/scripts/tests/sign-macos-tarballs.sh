@@ -567,6 +567,34 @@ refused "Gatekeeper takes it only for being off" 1 "does not take PillNode.app f
 has "  ... its status shown" "$tmp/out" "assessments disabled"
 refused "Gatekeeper, off, says it is not notarized" 1 "does not take PillNode.app for notarized" FAKE_SPCTL=off-unnotarized -- "${common[@]}"
 exits "Gatekeeper, off, still finds it notarized" 0 run FAKE_SPCTL=off -- "${common[@]}" --out "$tmp/off"
+# package.sh's modes, not every file in Helpers or every .dylib executable: a
+# nested app's Info.plist, a framework's data. And a program that came 0644 is
+# packed 0755.
+nested() {
+  local c="$1/PillNode.app/Contents"
+  mkdir -p "$c/Helpers/Nested.app/Contents" "$c/Frameworks/Extra.framework/Resources"
+  printf '<plist/>' >"$c/Helpers/Nested.app/Contents/Info.plist"
+  printf 'not code' >"$c/Frameworks/Extra.framework/Resources/data.dylib"
+  chmod 755 "$c/Helpers/Nested.app/Contents/Info.plist" "$c/Frameworks/Extra.framework/Resources/data.dylib"
+  chmod 644 "$c/MacOS/pill-shim"
+}
+smalltar "$tmp/changed" nested
+exits "a nested app and a framework in PillNode.app" 0 run -- "${common[@]}" --in "$tmp/changed" --out "$tmp/nested"
+"$gtar" -tvzf "$tmp/nested/$top.tar.gz" >"$tmp/list"
+for f in "-rw-r--r-- Helpers/Nested.app/Contents/Info.plist" "-rw-r--r-- Frameworks/Extra.framework/Resources/data.dylib" "-rwxr-xr-x MacOS/pill-shim" "-rwxr-xr-x Helpers/cua-driver" "-rwxr-xr-x Frameworks/libkrun.1.dylib"; do
+  is "  ... ${f#* } packed ${f%% *}" "$(awk -v p="$top/PillNode.app/Contents/${f#* }" '$NF == p { print $1 }' "$tmp/list")" "${f%% *}"
+done
+# The tarball itself is checked, not the folder it was packed from: a tar that
+# loses each file's x bits as it packs.
+mkdir -p "$tmp/badtar"
+cat >"$tmp/badtar/tar" <<FAKE
+#!/bin/bash
+for a; do [ "\$a" != -cf ] || exec "$(command -v "$gtar")" --mode=a-x,a+X "\$@"; done
+exec "$(command -v "$gtar")" "\$@"
+FAKE
+chmod 755 "$tmp/badtar/tar"
+refused "a tarball packed without its programs' +x" 1 "$top.tar.gz packs PillNode.app wrong" PATH="$tmp/badtar:$fake:$PATH" -- "${common[@]}"
+has "  ... naming one" "$tmp/err" "Contents/MacOS/pill-node is missing or not an executable file"
 unreadable() { chmod 600 "$1/LICENSE"; }
 smalltar "$tmp/changed" unreadable
 refused "a file others cannot read" 1 "not world-readable: " -- "${common[@]}" --in "$tmp/changed"

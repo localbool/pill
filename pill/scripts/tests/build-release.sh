@@ -982,7 +982,7 @@ ps_not "  ... nor its hash" "$tmp/out" "$tg_hash"
 sed -n '/^packed_node_app() {/,/^}/p' "$script" >"$tmp/packed-node-app.sh"
 exits "packed_node_app, taken out of build-release.sh, is a shell script" 0 bash -n "$tmp/packed-node-app.sh"
 check "  ... not empty" test -s "$tmp/packed-node-app.sh"
-check "build-release.sh runs it on each macOS tarball, after package.sh" grep -qF 'packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || exit 1' "$script"
+check "build-release.sh runs it on each macOS tarball, after package.sh" grep -qF 'packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || { rm -f "$out/dist/pill-v$version-$os-$a.tar.gz"; exit 1; }' "$script"
 pack_at="$(grep -nF 'bash "$here/package.sh" "$version" "$os" "$a"' "$script" | cut -d: -f1)"
 check_at="$(grep -nF 'packed_node_app "$out/dist/' "$script" | cut -d: -f1)"
 check "  ... right after it, in the loop that packs" test -n "$pack_at" -a -n "$check_at" -a "$((${check_at:-0} - ${pack_at:-0}))" -gt 0 -a "$((${check_at:-0} - ${pack_at:-0}))" -le 3
@@ -1030,6 +1030,12 @@ pnpack cua Helpers/cua-driver
 exits "a packed app with Helpers/cua-driver 0644 fails" 1 pnrun cua
 says_text "  ... naming it" "$tmp/err" "Contents/Helpers/cua-driver is missing or not an executable file"
 pnclean "  ... its folder gone after"
+# Those check-macos-app.sh has no line for, and libkrun.
+for f in MacOS/pill-shim MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net Frameworks/libkrun.1.dylib; do
+  pnpack unlisted "$f"
+  exits "a packed app with $f 0644 fails" 1 pnrun unlisted
+  says_text "  ... naming it" "$tmp/err" "${f##*/} ("
+done
 for b in pill-dropbox-sign pill-quickbooks pill-printenv; do
   pnpack "$b" "MacOS/$b"
   exits "a packed app with MacOS/$b 0644 fails" 1 pnrun "$b"
@@ -1037,9 +1043,23 @@ for b in pill-dropbox-sign pill-quickbooks pill-printenv; do
 done
 pnpack noapp none-app
 exits "a macOS tarball with no PillNode.app fails" 1 pnrun noapp
-says_text "  ... saying so" "$tmp/err" "$pnt.tar.gz has no PillNode.app to check"
+says_text "  ... saying so" "$tmp/err" "no PillNode.app could be unpacked from $pnt.tar.gz to check"
+says_text "  ... in tar's words" "$tmp/err" "Not found in archive"
 pnclean "  ... its folder gone after"
+# A tarball cut short is not one without the app: tar says which.
+mkdir -p "$pn/t/cut"; head -c 200 "$pn/t/good/$pnt.tar.gz" >"$pn/t/cut/$pnt.tar.gz"
+exits "a tarball cut short fails" 1 pnrun cut
+check "  ... in tar's or gzip's words" grep -Eiq "^build-release.sh: $pnt.tar.gz: .*(unexpected end|unexpected eof|truncated)" "$tmp/err"
+pnclean "  ... its folder gone after"
+# What the check says beside its FAIL lines, whatever stopped it, and none of
+# what passed.
+mkdir -p "$pn/stop"
+printf '#!/bin/sh\necho "ok   one thing"\necho "check-macos-app: stopped for a reason" >&2\nexit 2\n' >"$pn/stop/check-macos-app.sh"
+exits "a check that cannot run fails" 1 env TMPDIR="$pn/scratch" here="$pn/stop" bash -c '. "$1"; packed_node_app "$2"' _ "$tmp/packed-node-app.sh" "$pn/t/good/$pnt.tar.gz"
+says_text "  ... saying why" "$tmp/err" "$pnt.tar.gz: check-macos-app: stopped for a reason"
+ps_not "  ... without what passed" "$tmp/err" "ok   one thing"
 exits "a tarball that is not there fails" 1 env TMPDIR="$pn/scratch" here="$here" bash -c '. "$1"; packed_node_app "$2"' _ "$tmp/packed-node-app.sh" "$pn/t/none/$pnt.tar.gz"
+says_text "  ... in tar's words" "$tmp/err" "No such file"
 pnclean "  ... its folder gone after"
 # package.sh's own tarball (GNU tar, gtar on macOS), its app's modes lost on
 # the way in: packed 0755 again, and passed as packed.

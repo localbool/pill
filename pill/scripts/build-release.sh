@@ -1127,20 +1127,24 @@ fi
 # says nothing of what a Mac unpacks (0.1.1-redpill.35's pill-zoho-cliq
 # passed it and shipped 0644). The packed tarball's app is unpacked into a
 # folder of its own, removed whether it passes or not, and checked whole by
-# check-macos-app.sh: pill-node, the integration helpers beside it and Cua
-# Driver executable, Contents/MacOS Mach-O alone, its Info.plist.
+# check-macos-app.sh: every program and dylib in it executable, Contents/MacOS
+# Mach-O alone, its Info.plist. A failure says what tar or the check said
+# (never kept in a file: the disk may be what is full), and the tarball is
+# removed, so no later `pill-redpill-release --dist` takes it.
 packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why and fail
-  local tarball="$1" top dir rc=0
+  local tarball="$1" top dir said rc=0
   top="$(basename "$tarball" .tar.gz)"
   # No folder, no check: never a removal of an empty or unknown path.
   dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-packed-node-app.XXXXXX")" || return 1
   [ -n "$dir" ] && [ -d "$dir" ] || return 1
   mkdir -p "$dir/x"
-  if ! tar -xzf "$tarball" -C "$dir/x" "$top/PillNode.app" >"$dir/tar.err" 2>&1 || [ ! -d "$dir/x/$top/PillNode.app" ]; then
-    echo "build-release.sh: ${tarball##*/} has no PillNode.app to check" >&2
+  if ! said="$(tar -xzf "$tarball" -C "$dir/x" "$top/PillNode.app" 2>&1)" || [ ! -d "$dir/x/$top/PillNode.app" ]; then
+    printf '%s\n' "${said:-tar said nothing}" | tail -n 20 | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2
+    echo "build-release.sh: no PillNode.app could be unpacked from ${tarball##*/} to check (above)" >&2
     rc=1
-  elif ! bash "$here/check-macos-app.sh" "$dir/x/$top/PillNode.app" >"$dir/check.out" 2>&1; then
-    grep '^FAIL' "$dir/check.out" | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2 || true
+  elif ! said="$(bash "$here/check-macos-app.sh" "$dir/x/$top/PillNode.app" 2>&1)"; then
+    # All but what passed: its FAIL lines, wherever they came, and any other.
+    printf '%s\n' "$said" | { grep -v '^ok   ' || true; } | sed "s#^#build-release.sh: ${tarball##*/}: #" >&2
     echo "build-release.sh: ${tarball##*/} packs PillNode.app wrong: as unpacked it fails check-macos-app.sh" >&2
     rc=1
   fi
@@ -1151,7 +1155,7 @@ packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why 
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
   if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
-    packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || exit 1
+    packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || { rm -f "$out/dist/pill-v$version-$os-$a.tar.gz"; exit 1; }
   fi
   # What is shipped, not what was signed: with a Developer ID, no program or
   # library left ad hoc or another's, beside PillNode.app or inside it.

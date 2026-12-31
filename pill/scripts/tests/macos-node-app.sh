@@ -10,10 +10,11 @@
 # swaps and moves a LaunchAgent into it (on macOS, against a stand-in
 # launchctl); package.sh packs it with every program in Contents/MacOS,
 # Helpers and Frameworks 0755, found rather than listed (the top of each
-# folder, and Mach-O code below it), and the rest 0644. The bin folder is laid out as
-# a real release's (the VM's programs, libkrun and their licences and
-# notices). Stand-in programs: copies of /usr/bin/true on macOS (real
-# Mach-O, Apple-signed); elsewhere small files that begin as Mach-O does.
+# folder, and Mach-O code below it), and the rest 0644. The bin folder is
+# laid out as a real release's (the VM's programs, libkrun and their
+# licences and notices). Stand-in programs: copies of /usr/bin/true on macOS
+# (real Mach-O, Apple-signed); elsewhere small files that begin as Mach-O
+# does.
 # Runs under macOS's /bin/bash 3.2 too.
 #
 #   bash pill/scripts/tests/macos-node-app.sh
@@ -197,6 +198,43 @@ exits "check: a licence in MacOS fails" 1 bash "$here/check-macos-app.sh" "$brok
 has "  ... naming it" "$tmp/err" "LICENSES-pill-vm-net.txt"
 mkapp; mkdir "$broken/Contents/MacOS/lib"
 exits "check: a folder in MacOS fails" 1 bash "$here/check-macos-app.sh" "$broken"
+# Every program executable, found rather than listed: those the app has with
+# no line of their own in the check, and one it may gain.
+for f in MacOS/pill-shim MacOS/pill-vm-krun MacOS/pill-vm-darwin MacOS/pill-vm-net MacOS/pill-new-helper Helpers/pill-new-helper; do
+  mkapp; program "$broken/Contents/$f"
+  exits "check: $f 0755 passes" 0 bash "$here/check-macos-app.sh" "$broken"
+  chmod 0644 "$broken/Contents/$f"
+  exits "  ... 0644 fails" 1 bash "$here/check-macos-app.sh" "$broken"
+  has "  ... naming it" "$tmp/err" "not executable files in Contents: $f ("
+  [ "$(grep -c '^FAIL ' "$tmp/err")" = 1 ] && ok "  ... for that alone" || bad "  ... for that alone: $(cat "$tmp/err")"
+done
+for f in libkrun.1.dylib libextra.1.dylib; do
+  mkapp; program "$broken/Contents/Frameworks/$f"; chmod 0644 "$broken/Contents/Frameworks/$f"
+  exits "check: Frameworks/$f 0644 fails" 1 bash "$here/check-macos-app.sh" "$broken"
+  has "  ... naming it" "$tmp/err" "not executable files in Contents/Frameworks: $f ("
+done
+# What is no program there may stay 0644, a nested app's Info.plist too.
+mkapp; printf 'readme' >"$broken/Contents/Frameworks/README"
+mkdir -p "$broken/Contents/Helpers/Nested.app/Contents"; printf '<plist/>' >"$broken/Contents/Helpers/Nested.app/Contents/Info.plist"
+chmod 0644 "$broken/Contents/Frameworks/README" "$broken/Contents/Helpers/Nested.app/Contents/Info.plist"
+exits "check: a README in Frameworks and a nested app's Info.plist, 0644, pass" 0 bash "$here/check-macos-app.sh" "$broken"
+mkapp; ln -s cua-driver "$broken/Contents/Helpers/alias"
+exits "check: a link in Helpers fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "not executable files in Contents: Helpers/alias ("
+mkapp; ln -s libkrun.1.dylib "$broken/Contents/Frameworks/libkrun.dylib"
+exits "check: a linked dylib in Frameworks fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... naming it" "$tmp/err" "not executable files in Contents/Frameworks: libkrun.dylib ("
+mkapp; mv "$broken/Contents/Frameworks" "$broken/Contents/Resources/fw"; ln -s Resources/fw "$broken/Contents/Frameworks"
+exits "check: Frameworks as a link fails" 1 bash "$here/check-macos-app.sh" "$broken"
+has "  ... saying so" "$tmp/err" "Contents/Frameworks is a symbolic link"
+# Pill.app's programs are held to it; its libkrun is not (a CI artifact's
+# 0644, which macOS loads).
+cp "$pill/desktop/Info.plist" "$pillapp/Contents/Info.plist"
+chmod 0644 "$pillapp/Contents/Frameworks/libkrun.1.dylib"
+exits "check: Pill.app with libkrun 0644 passes" 0 bash "$here/check-macos-app.sh" "$pillapp"
+chmod 0644 "$pillapp/Contents/MacOS/pill-shim"
+exits "check: Pill.app with a program 0644 fails" 1 bash "$here/check-macos-app.sh" "$pillapp"
+has "  ... naming it" "$tmp/err" "not executable files in Contents: MacOS/pill-shim ("
 
 # ------------------------------------------------------------ signing it
 if [ "$mac" = 1 ]; then
