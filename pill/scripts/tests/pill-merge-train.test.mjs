@@ -80,6 +80,7 @@ import {
   runtimeReadTarget,
   cargoTargetTables,
   treeFs,
+  unwrappedSrcTests,
   crateOf,
   makeGit,
   mergedRepo,
@@ -556,6 +557,62 @@ test("planVerification: a changed client script that says iframe plans the frame
   const added = `${app}/src/NewFrame.tsx`;
   const steps = planVerification([added], { ...tree, readText: (p) => (p === added ? "<iframe />" : tree.readText(p)) });
   assert.ok(steps.some((s) => s.cmd.includes(FRAME_TEST.test)), steps.map((s) => s.name).join(", "));
+});
+
+test("planVerification: a client test kept in src/ that no file in test/ imports is planned as one in test/ is", async () => {
+  const { pkg, test: older } = MOBILE_OLD_APP;
+  const files = {
+    [`${pkg}/package.json`]: JSON.stringify({ scripts: { build: "vite build" } }),
+    [`${pkg}/src/shell/updater.test.mjs`]: 'const U = await load("shell/updater");\nconst read = source("App.tsx");',
+    [`${pkg}/src/files/deep/save.test.mjs`]: 'readFileSync(new URL("./save.ts", import.meta.url)); readFileSync(new URL("../../theme.ts", import.meta.url));',
+    [`${pkg}/src/shell/keys.test.mjs`]: 'await load("shell/keys");',
+    [`${pkg}/test/keys.test.mjs`]: '// Its own tests.\nimport "../src/shell/keys.test.mjs";',
+    [`${pkg}/test/lists.test.mjs`]: "const tree = {\n  \"test/c.test.mjs\": \"import '../src/shell/updater.test.mjs';\",\n};",
+    [`${pkg}/${older}`]: 'await loadMany(["platform/native"]);',
+  };
+  const planned = (rels, tree = files) => {
+    const step = planVerification(rels.map((r) => `${pkg}/${r}`), fakeFs(tree)).find((s) => s.name.includes("node tests"));
+    return step ? step.cmd.split(" ").filter((w) => w.endsWith(".test.mjs")) : [];
+  };
+  assert.deepEqual(unwrappedSrcTests(pkg, fakeFs(files)), ["src/files/deep/save.test.mjs", "src/shell/updater.test.mjs"], "but the one with a wrapper, and the one with its own step");
+  // Itself changed. (`lists` names it in full, so is planned for it as for any source.)
+  assert.deepEqual(planned(["src/files/deep/save.test.mjs"]), ["src/files/deep/save.test.mjs"]);
+  assert.deepEqual(planned(["src/shell/updater.test.mjs"]), ["src/shell/updater.test.mjs", "test/lists.test.mjs"]);
+  assert.deepEqual(planned(["src/shell/keys.test.mjs"]), ["test/keys.test.mjs"], "through its wrapper alone, so once");
+  assert.deepEqual(planned(["src/shell/gone.test.mjs"]), [], "a deleted one");
+  assert.deepEqual(planned([older, "src/platform/native.ts"]), [], "its own step runs it");
+  // A source it names, from src/ or from itself.
+  assert.deepEqual(planned(["src/App.tsx"]), ["src/shell/updater.test.mjs"]);
+  assert.deepEqual(planned(["src/files/deep/save.ts"]), ["src/files/deep/save.test.mjs"]);
+  assert.deepEqual(planned(["src/theme.ts"]), ["src/files/deep/save.test.mjs"]);
+  assert.deepEqual(planned(["src/shell/theme.ts", "src/shell/update.ts", "src/other/updater.ts", "src/theme.css"]), [], "names like those it names");
+  // The limit on related tests does not drop them.
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${pkg}/test/a${i}.test.mjs`, 'import "../src/theme.ts";']));
+  const all = planned(["src/theme.ts"], { ...files, ...many });
+  assert.equal(all.length, 24);
+  assert.ok(all.includes("src/files/deep/save.test.mjs"), all.join(" "));
+
+  // The tree's own: the same as the app's test runner has, read as code there and by its imports' lines here.
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, pkg, "package.json"))) return; // not run from a pill checkout
+  const { importSpecifiers, lex } = await import(pathToFileURL(join(root, pkg, "tools/list-unit-tests.mjs")).href);
+  const inSrc = readdirSync(join(root, pkg, "src"), { recursive: true }).filter((f) => f.endsWith(".test.mjs")).map((f) => `src/${f}`);
+  const imported = new Set();
+  for (const name of readdirSync(join(root, pkg, "test")).filter((n) => n.endsWith(".test.mjs"))) {
+    const text = readFileSync(join(root, pkg, "test", name), "utf8");
+    if (!text.includes("/src/") || !text.includes(".test.mjs")) continue; // names none of them: not worth the reading
+    const { code, literals } = lex(text);
+    for (const spec of importSpecifiers(code, literals)) imported.add(join("test", spec));
+  }
+  const own = unwrappedSrcTests(pkg, treeFs(root));
+  assert.deepEqual(own, inSrc.filter((f) => !imported.has(f) && f !== older).sort());
+  for (const t of own) {
+    const source = [".ts", ".tsx"].map((ext) => t.replace(/\.test\.mjs$/, ext)).filter((f) => existsSync(join(root, pkg, f)));
+    for (const changed of [t, ...source]) {
+      const steps = planVerification([`${pkg}/${changed}`], treeFs(root));
+      assert.ok(steps.some((s) => s.name.includes("node tests") && s.cmd.split(" ").includes(t)), `${changed}: ${steps.map((s) => s.name).join(", ")}`);
+    }
+  }
 });
 
 test("planVerification: a change to what the prebuilt Office WASM is built from runs client-wasm-sources.sh --check (no build)", () => {

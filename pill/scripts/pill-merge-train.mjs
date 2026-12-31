@@ -168,7 +168,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants, hostname, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { drawingsIn } from "../../assets/brand/icon-system/tools/drawings.mjs";
@@ -1389,7 +1389,7 @@ export const NATIVE_I18N = Object.freeze({
 /** What holds the web app to the native bridge of the oldest mobile app it is offered to (planVerification). */
 export const MOBILE_OTA_COMPAT = "pill/scripts/check-mobile-ota-compat.mjs";
 
-/** The same web app run in an app older than it, over the bridge's registries. In src/, where no other step looks (planVerification). */
+/** The same web app run in an app older than it, over the bridge's registries. A step of its own, so not among its package's node tests (planVerification). */
 export const MOBILE_OLD_APP = Object.freeze({
   pkg: "pill/client/app",
   test: "src/platform/otaCompat.test.mjs",
@@ -1438,6 +1438,9 @@ export const CLIENT_VECTORS = Object.freeze({ files: /^pill\/(vendor\/pill-link\
  * plans that table's drift guard (MOBILE_READS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
+ * A client package's tests are those in `test/` and those kept in `src/` that
+ * no file in `test/` imports (unwrappedSrcTests): one that changed, and one
+ * that names a changed source.
  * One of pill-link's vectors files (CLIENT_VECTORS) plans the client packages'
  * tests that name it, beside the crypto crate's.
  * A file another crate's tests read at run time (RUNTIME_READS: a
@@ -1503,12 +1506,25 @@ export function planVerification(files, fs, plan = {}) {
     const js = { cwd: pkg, pkg, forceCi, prepPkgs, keys: [`js:${pkg}`] };
     const build = scripts.build ? "npm run build" : scripts.typecheck ? "npm run typecheck" : null;
     if (build) add({ name: `${pkg}: build`, cmd: build, ...js });
-    const tests = new Set(rels.filter((r) => /^test\/.+\.test\.mjs$/.test(r) && fs.exists(`${pkg}/${r}`)));
     const sources = rels.filter((r) => /^src\/.+\.(ts|tsx|js|mjs|jsx)$/.test(r)).map((r) => r.replace(/\.(ts|tsx|js|mjs|jsx)$/, ""));
+    // Each test's text is read once, for the wrappers and for what it names: over a commit a read is a git process.
+    const texts = new Map();
+    const readText = (path) => {
+      if (!texts.has(path)) texts.set(path, fs.readText(path));
+      return texts.get(path);
+    };
+    const srcTests = sources.length > 0 ? unwrappedSrcTests(pkg, { ...fs, readText }) : [];
+    const tests = new Set(rels.filter((r) => (/^test\/.+\.test\.mjs$/.test(r) && fs.exists(`${pkg}/${r}`)) || srcTests.includes(r)));
     if (sources.length > 0) {
+      // First, being few: the limit below is not to drop them.
+      for (const t of srcTests) {
+        if (tests.size >= 24) break;
+        const text = readText(`${pkg}/${t}`) || "";
+        if (sources.some((s) => srcTestNames(t, s).some((n) => text.includes(`"${n}"`) || text.includes(`"${n}.`)))) tests.add(t);
+      }
       for (const t of fs.listDir(`${pkg}/test`).filter((n) => n.endsWith(".test.mjs"))) {
         if (tests.size >= 24) break;
-        const text = fs.readText(`${pkg}/test/${t}`) || "";
+        const text = readText(`${pkg}/test/${t}`) || "";
         if (sources.some((s) => text.includes(`${s}"`) || text.includes(`${s}.`) || text.includes(`${s}'`))) tests.add(`test/${t}`);
       }
     }
@@ -2607,6 +2623,36 @@ export function workspacesUnder(root, fs) {
     if (!out.includes(manifest) && fs.exists(manifest) && /^\[workspace\]/m.test(fs.readText(manifest) || "")) out.push(manifest);
   }
   return out.sort();
+}
+
+/**
+ * A client package's tests kept beside the code they test (`src/`, at any
+ * depth) that no file in its `test/` imports, sorted, as the app's
+ * tools/list-unit-tests.mjs has them: an imported one runs there. Not
+ * MOBILE_OLD_APP's, which has a step of its own.
+ */
+export function unwrappedSrcTests(pkg, fs) {
+  const found = [];
+  const visit = (dir) => {
+    for (const name of fs.listDir(`${pkg}/${dir}`)) {
+      if (name.endsWith(".test.mjs")) found.push(`${dir}/${name}`);
+      // Only a folder's name has no dot: a listing for each file would be a git process each (gitTreeFs).
+      else if (!name.includes(".")) visit(`${dir}/${name}`);
+    }
+  };
+  visit("src");
+  if (found.length === 0) return found;
+  const wrapped = new Set();
+  for (const t of fs.listDir(`${pkg}/test`).filter((n) => n.endsWith(".test.mjs"))) {
+    for (const [, path] of (fs.readText(`${pkg}/test/${t}`) || "").matchAll(/^import\s[^"';]*["']\.\.\/(src\/[^"']+\.test\.mjs)["']/gm)) wrapped.add(path);
+  }
+  return found.filter((t) => !wrapped.has(t) && !(pkg === MOBILE_OLD_APP.pkg && t === MOBILE_OLD_APP.test)).sort();
+}
+
+/** How a test in `src/` names a source (both from the package, the source without its extension): from `src/`, as test/ts.mjs's load() takes it, or from itself. */
+function srcTestNames(test, source) {
+  const own = relative(dirname(test), source);
+  return [source.slice("src/".length), own.startsWith(".") ? own : `./${own}`];
 }
 
 /**
