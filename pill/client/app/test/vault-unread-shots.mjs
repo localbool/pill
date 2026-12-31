@@ -229,6 +229,9 @@ for (const finger of [false, true]) {
       await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
       await openVault(app);
       await app.until("!!document.querySelector('[data-vault=attention]')", 20_000);
+      // How many is known once the list is in: until then its place is held, with nothing said.
+      await is("the strip says nothing else first", `["\\u00a0", ${J(SAYS)}].includes(document.querySelector('[data-vault=attention] .vt-strip-s.fault')?.textContent)`);
+      await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
       await is("the strip still says how many", `document.querySelector('[data-vault=attention] .vt-strip-s.fault')?.textContent === ${J(SAYS)}`);
       await snap("refused-strip");
       await app.run(`(document.querySelector('.vt-tab[data-tab="sources"]').click(), true)`);
