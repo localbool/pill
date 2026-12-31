@@ -155,7 +155,7 @@ pub struct TarUploaded {
 /// Whether an archive may be unpacked under `dest` (v1.7 `upload_tar`): a
 /// full path, with no `..`, nothing a shell opens up (`~`) and no control
 /// character.
-fn tar_dest_ok(dest: &str) -> bool {
+pub(crate) fn tar_dest_ok(dest: &str) -> bool {
     dest.starts_with('/') && !dest.chars().any(char::is_control) && !dest.split('/').any(|part| part == "..")
 }
 
@@ -1076,6 +1076,14 @@ pub struct PluginError {
     pub transport: bool,
     /// Its answer was dropped because it printed its secret back.
     pub leaked: bool,
+}
+
+impl PluginError {
+    /// Whether an `upload_tar` that failed so left nothing in the sandbox:
+    /// its plugin would not take the archive ([`TAR_PASSED_OVER`]).
+    pub(crate) fn nothing_unpacked(&self) -> bool {
+        self.code.as_deref().is_some_and(|code| TAR_PASSED_OVER.contains(&code))
+    }
 }
 
 /// Error codes that say what was asked is wrong, not the provider: the
@@ -2057,6 +2065,14 @@ impl Sandboxes {
     fn note_daemon(&self, provider: &SandboxProvider, program: &Path, env: &[(String, String)]) {
         let takes = self.described.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(program).map(crate::sandbox_daemon::Takes::of).unwrap_or_default();
         self.daemons.note(provider.id.as_str(), program, env, takes);
+    }
+
+    /// A provider is removed: its daemon is let go now, with the secret it
+    /// holds, once what it was asked is answered, and none is started again.
+    /// What is still asked of the provider (to destroy what is left there) is
+    /// run as commands.
+    pub(crate) fn provider_left(&self, provider: &SandboxProviderId) {
+        self.daemons.leave(provider.as_str());
     }
 
     /// Runs one command of a provider's plugin, given `env`
@@ -4142,7 +4158,7 @@ const UPLOAD_PROGRESS_EVERY: Duration = Duration::from_secs(10);
 /// How long a whole upload of `archive_bytes` has before its sandbox is
 /// said stalled: [`UPLOAD_BASE_WITHIN`] and [`UPLOAD_PER_MIB`] for each
 /// MiB begun, at most [`UPLOAD_MOST_WITHIN`] (55 MiB: 400 s).
-fn upload_budget(archive_bytes: u64) -> Duration {
+pub(crate) fn upload_budget(archive_bytes: u64) -> Duration {
     let mib = u32::try_from(archive_bytes.div_ceil(1024 * 1024)).unwrap_or(u32::MAX);
     UPLOAD_BASE_WITHIN.saturating_add(UPLOAD_PER_MIB.saturating_mul(mib)).clamp(UPLOAD_BASE_WITHIN, UPLOAD_MOST_WITHIN)
 }
@@ -10286,18 +10302,34 @@ pub async fn destroy_leftovers_skipping(sandboxes: &Sandboxes, providers: &[Sand
             ledger.remove(&leased.provider, &leased.sandbox);
             continue;
         };
-        match sandboxes.destroy_gone_ok_fast(provider, &leased.sandbox).await {
-            Ok(_) => {
-                ledger.remove(&leased.provider, &leased.sandbox);
-                destroyed.push(leased);
-            }
-            Err(why) => {
-                ledger.doom(&leased.provider, &leased.sandbox);
-                eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
-            }
+        if destroy_leased(sandboxes, provider, ledger, &leased).await {
+            destroyed.push(leased);
         }
     }
     destroyed
+}
+
+/// As [`destroy_leftovers`], of those whose destroy failed at `provider`
+/// alone: nothing noted at any other is touched.
+pub(crate) async fn destroy_doomed_at(sandboxes: &Sandboxes, provider: &SandboxProvider, ledger: &Ledger) {
+    for leased in ledger.all().into_iter().filter(|l| l.doomed && l.provider == provider.id.as_str()) {
+        destroy_leased(sandboxes, provider, ledger, &leased).await;
+    }
+}
+
+/// Destroys one a ledger notes: whether it did. Noted as doomed where not.
+async fn destroy_leased(sandboxes: &Sandboxes, provider: &SandboxProvider, ledger: &Ledger, leased: &Leased) -> bool {
+    match sandboxes.destroy_gone_ok_fast(provider, &leased.sandbox).await {
+        Ok(_) => {
+            ledger.remove(&leased.provider, &leased.sandbox);
+            true
+        }
+        Err(why) => {
+            ledger.doom(&leased.provider, &leased.sandbox);
+            eprintln!("pill-hub: {}'s sandbox {} a job left could not be destroyed yet: {why}", provider.name, pill_proto::places::escape_unseen(&leased.sandbox));
+            false
+        }
+    }
 }
 
 /// One finding of `pill-hub plugin test`.

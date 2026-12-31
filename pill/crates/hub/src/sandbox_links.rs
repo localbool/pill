@@ -918,6 +918,9 @@ pub struct SandboxLinks {
     /// Providers removed while sandboxes of theirs were still to destroy:
     /// kept, as they were, until those are gone.
     gone_providers: Mutex<HashMap<SandboxProviderId, SandboxProvider>>,
+    /// Providers a sweep left something to do at, off its way, that is not
+    /// done yet ([`SandboxLinks::clear_aside`]).
+    clearing: Mutex<HashSet<SandboxProviderId>>,
     /// Providers being removed: no sandbox is made at one any more.
     leaving: Mutex<HashSet<SandboxProviderId>>,
     /// Each provider's warm base ([`crate::sandbox_warm`]).
@@ -2206,6 +2209,7 @@ impl SandboxLinks {
             updating: Mutex::default(),
             generation: AtomicU64::new(1),
             gone_providers: Mutex::default(),
+            clearing: Mutex::default(),
             leaving: Mutex::default(),
             warm,
             warm_swept: AtomicBool::new(false),
@@ -5521,6 +5525,10 @@ impl SandboxLinks {
         };
         let (started, runs) = match answered {
             Ok(made) => {
+                // Asked for again as it is dialled ([`SandboxLinks::connect`]).
+                if let Some(why) = &made.endpoint_error {
+                    eprintln!("pill-hub: thread {thread}'s sandbox {} was made at {} with no address of its server, which is asked for next: {why}", made.id, provider.name);
+                }
                 b.sandbox_id = made.id;
                 *making.endpoint.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = made.endpoint;
                 (made.image, made.running)
@@ -6711,7 +6719,8 @@ impl SandboxLinks {
     /// destroyed now, with the provider as it is, and any turn open in one
     /// ended. So are the warm bases there with projects' repositories in them.
     /// One that cannot be destroyed yet is tried again by the reaper,
-    /// the provider kept for it.
+    /// the provider kept for it. Then its plugin's daemon is let go
+    /// ([`Sandboxes::provider_left`]).
     pub async fn provider_removed(&self, provider: &SandboxProvider) {
         // No sandbox is made there any more, by a turn racing this one; and
         // one being made already is in what is looked at next, or lets itself
@@ -6720,6 +6729,7 @@ impl SandboxLinks {
         let bound: Vec<Binding> = self.store.all().into_iter().filter(|b| b.provider == provider.id).collect();
         let bases = self.warm.provider_leaves(&provider.id);
         if bound.is_empty() && !bases {
+            self.sandboxes().provider_left(&provider.id);
             return;
         }
         self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone(), provider.clone());
@@ -6732,6 +6742,7 @@ impl SandboxLinks {
             self.warm.delete_repos_leaving(self.sandboxes(), provider).await;
             self.forget_gone_providers();
         }
+        self.sandboxes().provider_left(&provider.id);
     }
 
     /// The thread whose sandbox this is, if it is one's.
@@ -7377,7 +7388,9 @@ impl SandboxLinks {
     /// as any idle one is, work held in the background or not.
     ///
     /// Those that run on have their checkpoints refreshed where due
-    /// ([`SandboxLinks::refresh_due_checkpoints`]), never waited for.
+    /// ([`SandboxLinks::refresh_due_checkpoints`]), never waited for. Nor is
+    /// what is left at a provider removed, nor the deletion of projects' warm
+    /// bases anywhere ([`SandboxLinks::clear_aside`]).
     ///
     /// How long they may be idle is `idle_after`, shortened at a provider
     /// whose live threads' sandboxes come near the most jobs the member set
@@ -7403,18 +7416,33 @@ impl SandboxLinks {
         let (now, live) = (self.clock.now(), self.live_thread_counts());
         let in_use: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running && !quiet(b, now, idle_ms_at(live.get(&b.provider).copied().unwrap_or(0), set_most(&b.provider)))).collect();
         self.refresh_due_checkpoints(&in_use);
-        // Their providers as they are, or as they were when removed with
-        // something of theirs still to destroy.
-        let mut at = providers.clone();
-        at.extend(self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned());
+        // Those removed with something of theirs still to destroy, as they
+        // were then: seen to off this sweep's way, as they may not answer.
+        let gone: Vec<SandboxProvider> = self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned().collect();
         // Not where the workspace could not be read: each would seem gone.
         if workspace.is_some() {
-            self.warm.forget_repos_out_of_reach(&at);
+            let known: Vec<SandboxProvider> = providers.iter().chain(&gone).cloned().collect();
+            self.warm.forget_repos_out_of_reach(&known);
+            self.warm.forget_staging_out_of_reach(&known);
+            for left in self.doomed.all().into_iter().filter(|l| l.doomed && !known.iter().any(|p| p.id.as_str() == l.provider)) {
+                self.doomed.remove(&left.provider, &left.sandbox);
+            }
         }
-        self.warm.reap_leftovers(self.sandboxes(), &at, !first).await;
+        self.warm.retire_unused_repos();
+        for provider in &providers {
+            if self.warm.repos_to_delete_at(&provider.id) {
+                self.clear_aside(provider, None);
+            }
+        }
+        for provider in &gone {
+            self.clear_aside(provider, Some(first));
+        }
+        self.warm.reap_leftovers(self.sandboxes(), &providers, !first).await;
         // Threads' sandboxes let go whose destroy failed.
         let counted = self.store.ledger.get().map(|scheduler| (scheduler, scheduler.undestroyed()));
-        crate::sandboxes::destroy_leftovers(self.sandboxes(), &at, &self.doomed, true).await;
+        for provider in &providers {
+            crate::sandboxes::destroy_doomed_at(self.sandboxes(), provider, &self.doomed).await;
+        }
         self.forget_gone_providers();
         // Noted before they are counted: one counted and noted no more is
         // gone.
@@ -7432,22 +7460,8 @@ impl SandboxLinks {
         let up: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running).collect();
         futures_util::future::join_all(up.iter().map(|b| self.link_has_open_shell(b))).await;
         let (destroying, mut running): (Vec<Binding>, Vec<Binding>) = self.store.all().into_iter().filter(|b| matches!(b.state, BindingState::Destroying | BindingState::Expired | BindingState::Running)).partition(|b| b.state != BindingState::Running);
-        for b in destroying {
-            // Never one being torn down now (its checkpoint taken under
-            // its lock): looked at again, held.
-            let Some(_held) = self.try_hold(&b.thread) else { continue };
-            let Some(b) = self.binding(&b.thread).filter(|cur| cur.link == b.link) else { continue };
-            match b.state {
-                BindingState::Destroying => {
-                    // The hub may have stopped before its helpers' turns
-                    // were ended ([`SandboxLinks::teardown`]).
-                    self.forget_helpers(&b.link, "the thread's sandbox is destroyed").await;
-                    self.destroy_now(&b).await
-                }
-                // The hub stopped as it was let go.
-                BindingState::Expired => self.expire(&b, None).await,
-                _ => {}
-            }
+        for b in destroying.iter().filter(|b| !gone.iter().any(|p| p.id == b.provider)) {
+            self.go_on_destroying(b).await;
         }
         // Idle longest first: under pressure, those go to sleep first.
         running.sort_by_cached_key(|b| self.link_last_active(b));
@@ -7520,6 +7534,67 @@ impl SandboxLinks {
         tokio::spawn(async move { me.renew_used(&at).await });
         self.warm_ahead(&providers);
         slept
+    }
+
+    /// Goes on with letting go of the sandbox of `b`, left part way.
+    async fn go_on_destroying(&self, b: &Binding) {
+        // Never one being torn down now (its checkpoint taken under
+        // its lock): looked at again, held.
+        let Some(_held) = self.try_hold(&b.thread) else { return };
+        let Some(b) = self.binding(&b.thread).filter(|cur| cur.link == b.link) else { return };
+        match b.state {
+            BindingState::Destroying => {
+                // The hub may have stopped before its helpers' turns
+                // were ended ([`SandboxLinks::teardown`]).
+                self.forget_helpers(&b.link, "the thread's sandbox is destroyed").await;
+                self.destroy_now(&b).await
+            }
+            // The hub stopped as it was let go.
+            BindingState::Expired => self.expire(&b, None).await,
+            _ => {}
+        }
+    }
+
+    /// Deletes at `provider`, off a sweep's way, the warm bases of projects'
+    /// repositories no thread boots from any more. Of one removed (`gone`:
+    /// whether this is the hub's first sweep), destroys all else left there
+    /// too, and lets go of it once nothing is. One that does not answer so
+    /// keeps no idle sandbox awake, and is not begun with again meanwhile.
+    fn clear_aside(self: &Arc<Self>, provider: &SandboxProvider, gone: Option<bool>) {
+        struct Clearing(Arc<SandboxLinks>, SandboxProviderId);
+        impl Drop for Clearing {
+            fn drop(&mut self) {
+                self.0.clearing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.1);
+            }
+        }
+        if !self.clearing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone()) {
+            return;
+        }
+        let (clearing, provider) = (Clearing(self.clone(), provider.id.clone()), provider.clone());
+        tokio::spawn(async move {
+            let me = &clearing.0;
+            if let Some(first) = gone {
+                // What runs there, and is billed, before what is only kept.
+                for b in me.store.all().into_iter().filter(|b| b.provider == provider.id && matches!(b.state, BindingState::Destroying | BindingState::Expired)) {
+                    me.go_on_destroying(&b).await;
+                }
+                crate::sandboxes::destroy_doomed_at(me.sandboxes(), &provider, &me.doomed).await;
+                me.warm.reap_leftovers(me.sandboxes(), std::slice::from_ref(&provider), !first).await;
+            }
+            me.warm.delete_retired_repos(me.sandboxes(), &provider).await;
+            if gone.is_some() {
+                me.forget_gone_providers();
+            }
+        });
+    }
+
+    /// Waits until nothing a sweep left to be done off its way
+    /// ([`SandboxLinks::clear_aside`]) is under way: tests alone.
+    #[doc(hidden)]
+    pub async fn cleared_for_tests(&self) {
+        while !self.clearing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Has a warm base of the release sandboxes are given now ready, or
@@ -10007,7 +10082,7 @@ endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone; echo "$id" >> "$here/endpo
 exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs"; cat > /dev/null
   case "$4" in
   *'uname -s'*) printf 'os=Linux\narch=x86_64\ngzip=0\nbase64=1\n'; exit 0 ;;
-  *'.pill-node.parts"; if'*) echo "$id" >> "$here/parts"; while [ -f "$here/parts-held" ]; do sleep 0.02; done; exit 0 ;;
+  *'came after the others were let go'*) echo "$id" >> "$here/parts"; while [ -f "$here/parts-held" ]; do sleep 0.02; done; exit 0 ;;
   *'bin/pill-node" --version'*) [ -f "$here/in-place" ] || exit 127; echo "pill-node $(cat "$here/in-place")"; exit 0 ;;
   *'WantedBy=multi-user.target'*) if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi; exit 0 ;;
   *'.pill-node.sent'*) echo "$id" >> "$here/pushes"; rm -f "$here/version" "$here/wire" "$here/no-bases" "$here/node-missing"; exit 0 ;;
@@ -11007,10 +11082,12 @@ esac
                     // The reaper destroys the thread's own, not yet the one left.
                     std::fs::write(first.at.join("destroy-fails"), &made[1]).unwrap();
                     w.links().reap_now().await;
+                    w.links().cleared_for_tests().await;
                     assert!(w.links().binding(&bound).is_none() && first.runs(&made[1]));
                     assert!(kept(), "one is doomed there");
                     first.unset("destroy-fails");
                     w.links().reap_now().await;
+                    w.links().cleared_for_tests().await;
                 } else {
                     w.past_settling();
                     w.links().reconcile_creates().await;

@@ -302,6 +302,10 @@ const REPO_BASE_UNUSED: Duration = Duration::from_secs(7 * 24 * 3600);
 /// the same: one that is so each time never has a base made after each thread.
 const REPO_WHOLE_AGAIN: Duration = Duration::from_secs(15 * 60);
 
+/// How long none is made anew of repositories a base spares nothing of
+/// ([`crate::sandbox_git::NOTHING_SPARED`]): they may be others by then.
+const REPO_NO_USE: Duration = Duration::from_secs(7 * 24 * 3600);
+
 /// How long after one was begun its save may still show at its provider, though
 /// it was said to fail or never answered: past the longest a make and its save
 /// take. Until then it is looked for, to be deleted.
@@ -1632,13 +1636,21 @@ impl Warm {
     /// How the make of `base` ended, for `key` ([`State::repos_cooling`]):
     /// booted from now, in place of any other of its project's there, and
     /// of the one longest unused past [`REPO_BASES_MOST`]; or not, and
-    /// waited out. Why not. One of a release's base no longer booted from by
+    /// waited out (for long, where none is of any use: [`REPO_NO_USE`]). Why
+    /// not. One of a release's base no longer booted from by
     /// now takes no one's place, and is left to be deleted.
     fn settle_repos(&self, key: &(SandboxProviderId, String), base: &RepoBase, made: Result<(), String>) -> Result<(), String> {
         let mut state = self.state();
         state.repos_making.remove(&base.name);
         if let Err(why) = made {
-            let wait = self.repos_failed_in(&mut state, key.clone());
+            let wait = if why == crate::sandbox_git::NOTHING_SPARED {
+                // Nor is the one there of any use.
+                self.retire_repos_in(&mut state, |r| r.provider == base.provider && r.scope == base.scope);
+                state.repos_cooling.insert(key.clone(), Cooling { until: Instant::now() + REPO_NO_USE, wait: self.config.backoff_first });
+                REPO_NO_USE
+            } else {
+                self.repos_failed_in(&mut state, key.clone())
+            };
             return Err(format!("{why} (tried again in {} s at the soonest)", wait.as_secs()));
         }
         state.repos_cooling.remove(key);
@@ -1676,7 +1688,7 @@ impl Warm {
     /// Deletes at `provider` the bases of projects' repositories no thread
     /// boots from any more. One not deleted is kept noted, for the next time;
     /// so is one not there whose save may show yet ([`REPO_SAVE_SHOWS`]).
-    async fn delete_retired_repos(&self, sandboxes: &Sandboxes, provider: &SandboxProvider) {
+    pub(crate) async fn delete_retired_repos(&self, sandboxes: &Sandboxes, provider: &SandboxProvider) {
         let retired: Vec<(String, bool)> = {
             let (state, now) = (self.state(), crate::now_ms());
             let may_show = |r: &RepoBase| r.saving && u128::try_from(now - r.made_at).is_ok_and(|age| age <= REPO_SAVE_SHOWS.as_millis());
@@ -1718,6 +1730,12 @@ impl Warm {
         state.repos.iter().any(|r| r.provider == provider.as_str())
     }
 
+    /// Whether one is to be deleted at `provider`.
+    pub(crate) fn repos_to_delete_at(&self, provider: &SandboxProviderId) -> bool {
+        let state = self.state();
+        state.repos.iter().any(|r| r.provider == provider.as_str() && r.retired && !state.repos_making.contains(&r.name))
+    }
+
     /// Whether a base of a project's repositories is noted at `provider`.
     pub fn repos_noted_at(&self, provider: &SandboxProviderId) -> bool {
         self.state().repos.iter().any(|r| r.provider == provider.as_str())
@@ -1725,7 +1743,8 @@ impl Warm {
 
     /// Deletes those of a provider being removed ([`Warm::provider_leaves`])
     /// while it can be reached still, tried a few times and for so long: its
-    /// key may go with it. Any left are the sweeps' ([`Warm::reap_leftovers`]).
+    /// key may go with it. Any left are deleted as a sweep has them
+    /// ([`Warm::delete_retired_repos`]).
     pub async fn delete_repos_leaving(&self, sandboxes: &Sandboxes, provider: &SandboxProvider) {
         let tries = async {
             for tried in 0..REPO_LEAVE_TRIES {
@@ -1744,11 +1763,12 @@ impl Warm {
     /// Forgets the bases of projects' repositories at providers that can be
     /// asked nothing any more: those not `known` (in the workspace, or removed
     /// with something left there), and one removed a day ago. Each is said, as
-    /// it may be there still.
+    /// it may be there still. One being made now is not: how that ends says
+    /// what becomes of it.
     pub fn forget_repos_out_of_reach(&self, known: &[SandboxProvider]) {
         let mut state = self.state();
         let gave_up: Vec<String> = state.left.iter().filter(|(_, at)| at.elapsed() > REPO_LEFT_TRIED).map(|(id, _)| id.to_string()).collect();
-        let (kept, out): (Vec<RepoBase>, Vec<RepoBase>) = std::mem::take(&mut state.repos).into_iter().partition(|r| known.iter().any(|p| p.id.as_str() == r.provider) && !gave_up.contains(&r.provider));
+        let (kept, out): (Vec<RepoBase>, Vec<RepoBase>) = std::mem::take(&mut state.repos).into_iter().partition(|r| state.repos_making.contains(&r.name) || known.iter().any(|p| p.id.as_str() == r.provider) && !gave_up.contains(&r.provider));
         state.repos = kept;
         if out.is_empty() {
             return;
@@ -1770,20 +1790,28 @@ impl Warm {
         }
     }
 
-    /// Destroys staging sandboxes left: at the hub's start every one noted
-    /// but those a base is being made in now (a make may start before the
-    /// first sweep), else those whose destroy failed. One whose provider is
-    /// gone is let go.
-    ///
-    /// Bases of projects' repositories to be deleted, and not yet, are
-    /// deleted too, with those unused for [`REPO_BASE_UNUSED`].
-    pub async fn reap_leftovers(&self, sandboxes: &Sandboxes, providers: &[SandboxProvider], only_doomed: bool) {
+    /// Has no thread boot any more from the bases of projects' repositories
+    /// none did for [`REPO_BASE_UNUSED`].
+    pub fn retire_unused_repos(&self) {
         let unused = Millis::try_from(REPO_BASE_UNUSED.as_millis()).unwrap_or(Millis::MAX);
         let since = crate::now_ms().saturating_sub(unused);
         self.retire_repos_in(&mut self.state(), |r| r.used_at < since);
-        for provider in providers {
-            self.delete_retired_repos(sandboxes, provider).await;
+    }
+
+    /// Forgets the staging sandboxes noted at providers not `known`: they can
+    /// be asked nothing any more.
+    pub fn forget_staging_out_of_reach(&self, known: &[SandboxProvider]) {
+        let Some(ledger) = &self.ledger else { return };
+        for leased in ledger.all().into_iter().filter(|l| !known.iter().any(|p| p.id.as_str() == l.provider)) {
+            ledger.remove(&leased.provider, &leased.sandbox);
         }
+    }
+
+    /// Destroys the staging sandboxes left at `providers`: at the hub's start every one noted
+    /// but those a base is being made in now (a make may start before the
+    /// first sweep), else those whose destroy failed. Any at another provider
+    /// is left as it is.
+    pub async fn reap_leftovers(&self, sandboxes: &Sandboxes, providers: &[SandboxProvider], only_doomed: bool) {
         let Some(ledger) = &self.ledger else { return };
         // Read in the hold [`Warm::make_in`] notes its staging sandbox in,
         // so none noted on disk is taken for a leftover while in use.
@@ -1792,10 +1820,7 @@ impl Warm {
             ledger.all().into_iter().filter(|l| !only_doomed || l.doomed).filter(|l| l.doomed || !state.staging_in_use.contains(&(l.provider.clone(), l.sandbox.clone()))).collect()
         };
         for leased in leftovers {
-            let Some(provider) = providers.iter().find(|p| p.id.as_str() == leased.provider) else {
-                ledger.remove(&leased.provider, &leased.sandbox);
-                continue;
-            };
+            let Some(provider) = providers.iter().find(|p| p.id.as_str() == leased.provider) else { continue };
             match sandboxes.destroy_gone_ok_fast(provider, &leased.sandbox).await {
                 Ok(_) => ledger.remove(&leased.provider, &leased.sandbox),
                 Err(why) => {
@@ -2956,10 +2981,12 @@ esac
         let unused = of('c');
         warm.state().repos.iter_mut().filter(|r| r.name == unused).for_each(|r| r.used_at = ago(8 * 24 * 3_600_000));
         std::fs::write(dir.join("delete-fails"), "").unwrap();
-        warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+        warm.retire_unused_repos();
+        warm.delete_retired_repos(&places.sandboxes, &provider).await;
         assert!(warm.repo_base(&provider.id, &release, &scope_of('c', '1')).is_none() && saved().contains(&unused));
         std::fs::remove_file(dir.join("delete-fails")).unwrap();
-        warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+        assert!(warm.repos_to_delete_at(&provider.id));
+        warm.delete_retired_repos(&places.sandboxes, &provider).await;
         assert!(!saved().contains(&unused) && saved().len() == 3);
 
         // The release moves on, and its base is ready: those of the last go.
@@ -3037,7 +3064,7 @@ esac
         let names = || warm.state().repos.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
         let sweep = || async {
             places.sandboxes.forget_lists(&provider);
-            warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+            warm.delete_retired_repos(&places.sandboxes, &provider).await;
         };
         sweep().await;
         assert_eq!(names(), std::slice::from_ref(&name), "it may show yet");
@@ -3133,7 +3160,7 @@ esac
         warm.forget_repos_out_of_reach(&[provider.clone(), SandboxProvider { id: elsewhere.clone(), ..provider.clone() }]);
         assert_eq!(warm.state().repos.len(), 2, "both may be asked still");
         std::fs::remove_file(dir.join("delete-fails")).unwrap();
-        warm.reap_leftovers(&places.sandboxes, std::slice::from_ref(&provider), true).await;
+        warm.delete_retired_repos(&places.sandboxes, &provider).await;
         assert!(!warm.repos_noted_at(&provider.id) && !dir.join("bases").join(&base.name).exists());
 
         // Tried for a day; and one no one knows the provider of.
@@ -3163,6 +3190,63 @@ esac
         assert!(left.len() == 1 && left[0].file_name().unwrap().to_string_lossy().starts_with("sandbox-repo-bases.json.unreadable-"), "{left:?}");
         assert_eq!(std::fs::read_to_string(&left[0]).unwrap(), "[{ cut");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Repositories a base would spare a sandbox nothing of have none saved,
+    /// nor made anew for long, and the one there goes: a make that failed is
+    /// tried again far sooner.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_projects_base_of_no_use_is_not_saved_nor_made_again_for_long() {
+        use crate::sandbox_git::{
+            tests::{mock_provider, scratch},
+            NOTHING_SPARED,
+        };
+        let dir = scratch("warm-no-use");
+        let (places, _held) = places_at(&dir);
+        let warm = Warm::new(WarmConfig { ledger: Some(dir.join("staging.json")), ..follow_config() });
+        let mut provider = mock_provider(&keeps_bases(&dir));
+        provider.fields.warm_bases = true;
+        let release = warm.base().to_owned();
+        warm.state().now_ready(&provider.id, release.clone());
+        let scope = scope_of('a', '1');
+        let (had, others) = (noted(&provider.id, &release, &scope, ago(7 * 3_600_000)), noted(&provider.id, &release, &scope_of('b', '1'), ago(1000)));
+        for base in [&had, &others] {
+            std::fs::write(dir.join("bases").join(&base.name), "").unwrap();
+            warm.state().repos.push(base.clone());
+        }
+        let useless = |_: String| -> BoxFuture<'static, Result<(), String>> { Box::pin(async { Err(NOTHING_SPARED.to_owned()) }) };
+        let made = || std::fs::read_to_string(dir.join("made")).unwrap_or_default().lines().count();
+        let ask = || warm.ensure_repos_in_background(&places, work(&provider, &release, scope.clone(), Some(had.name.clone()), useless));
+        ask();
+        until("given up", || !warm.repos_pending_at(&provider.id)).await;
+        assert_eq!((made(), warm.staging_noted().len()), (1, 0));
+        let left: Vec<String> = std::fs::read_dir(dir.join("bases")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, std::slice::from_ref(&others.name), "none saved, and the one there of no more use than it");
+        assert_eq!((warm.repo_base(&provider.id, &release, &scope), warm.state().repos.len()), (None, 1));
+        ask();
+        assert!(!warm.repos_pending_at(&provider.id), "not made again");
+        let until = warm.state().repos_cooling[&(provider.id.clone(), scope.all.clone())].until;
+        assert!(until > Instant::now() + 2 * REPO_BASE_OLD);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A base being made now is not forgotten with its provider: how its make
+    /// ends has it deleted, or forgotten after.
+    #[test]
+    fn a_projects_base_being_made_is_not_forgotten() {
+        let warm = Warm::new(follow_config());
+        let provider = SandboxProviderId::parse("sbx_01JD0000000000000000000009").unwrap();
+        let base = RepoBase::new(&provider, "r", &scope_of('a', '1'), ago(0));
+        warm.state().repos.push(base.clone());
+        warm.state().repos_making.insert(base.name.clone());
+        assert!(!warm.repos_to_delete_at(&provider));
+        warm.forget_repos_out_of_reach(&[]);
+        assert!(warm.repos_noted_at(&provider));
+        warm.state().repos_making.clear();
+        assert!(warm.repos_to_delete_at(&provider));
+        warm.forget_repos_out_of_reach(&[]);
+        assert!(!warm.repos_noted_at(&provider));
     }
 
     /// Before a release's new base is made, those of projects no thread boots

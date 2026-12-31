@@ -301,7 +301,13 @@ A hub leaves out any option it does not know:
 - `--from <base>` (v1.1): boot from a warm base, by its `name` or `id` as
   `warm list` gives them, instead of from `--image`. `--image` is still
   given; the plugin may use it for the machine's size. A base that is not
-  there fails with `not_found`.
+  there fails with `not_found`. One that is there, and that no sandbox can be
+  made from any more (its image was replaced or removed under it, a `409` at
+  the provider), fails with `conflict`, though `warm list` may still say it is
+  `ready`. pill then boots from no such base again: it makes the sandbox from
+  another base or from `--image`, deletes that one (`warm delete`) and saves it
+  anew. Give `conflict` for nothing else, and only when no sandbox was made: a
+  provider that is busy, or out of room, has its own codes.
 - `--inbound <mode>` (v1.1): who may connect to the sandbox from outside,
   in the provider's own modes. For a sandbox that runs for someone who is
   not the owner, pill passes the mode the plugin names as its most closed
@@ -1121,6 +1127,17 @@ job's command starts. A failure that may pass (`network`, `timeout`,
 `rate_limited`, ...) is asked again, three times in all: unpacking the same
 archive again must be harmless.
 
+pill sends what a thread's sandbox needs so too, each as an archive of one
+regular file, in a new folder of its own under `$PILL_SANDBOX_HOME` (else
+`~/.pill`) there: `pill-node`, gzipped (`<home>/bin/.pill-node.tar.<send>`), and
+each repository's clone, or what changed in it where that is more than 2 MiB,
+not compressed (`<home>/seed/<name>`). A script run by `exec` right after checks
+the file, uses it and removes the folder, so the file must be whole, and the
+folder and the file `exec`'s user's to remove, once the call succeeds. Each is
+sent so once. Whatever fails it (any code, no answer in time, or
+`bytes_uploaded` that is not the archive's size), pill sends the same in pieces
+over `exec`, as in v1.
+
 ### `daemon`
 
 `pill-sandbox-<name> daemon` stays running and takes commands on its stdin.
@@ -1134,7 +1151,10 @@ start, and a hub before v1.7 always does.
 `\n`. A line is 16 MiB (16,777,216 bytes) at most without its `\n`,
 either way. pill runs what would be longer as a command, and ends a daemon that
 writes a longer one. Nothing else goes to stdout. Notes go to stderr, with no
-secret in them: pill logs them, a few a minute.
+secret in them: pill logs them, a few a minute. A note names no request, so
+name the sandbox it is about. pill adds the sandboxes the daemon is asked to
+`resume` just then, or was up to 2 seconds before: write a renewal's warning
+(v1.5) before its answer.
 
 **Start.** Once it can take requests, and within 5 seconds, the daemon writes
 
@@ -1204,7 +1224,8 @@ own, and so no answer:
 
 The request cancelled is still answered, once and soon: with the error code
 `cancelled`, or with its result if it was done by then. A `cancel` of one
-answered already, or never asked, does nothing.
+answered already, or never asked, does nothing. One pill lets go of before it
+was written is never sent, and its `id` is left out.
 
 pill cancels a request whose time ran out, or that nobody waits for any more.
 **A `create` whose sandbox has its id** is then answered with it, never
@@ -1218,13 +1239,15 @@ before any `cancel`, is kept, `starting` or `running`.
 unanswered for 3 seconds is sent a `ping`, and has 10 seconds to answer it. **It
 must be answered while the daemon is busy**, with requests under way or a large
 upload: read stdin and answer `ping` apart from the work. One that does not is
-ended, and every request under way with it.
+ended, and every request under way with it. So is one that reads nothing at all
+from its stdin for 10 seconds while a request waits to be read.
 
 **Ending.** Exit when stdin ends. A daemon that closes its stdin or its stdout,
 or exits while a process it started holds its stdout open, has ended for pill:
 what is left of its process group is killed. pill kills the daemon's whole
 process group as it lets it go too: when the hub stops, the secret or program
-changes, the secret is deleted, or nothing was asked of it for 10 minutes. When
+changes, the secret is deleted, the provider is removed, or nothing was asked
+of it for 10 minutes. When
 a daemon ends with requests unanswered, pill runs by themselves those that are
 the same done twice (reads, `endpoint`, `resume`, `stop`, `kill`, `destroy`,
 `upload_tar`), and those it never got; it fails the others.
