@@ -8,7 +8,8 @@
 // - NI-W5 (one press): Send with edits sends exactly one `ask.edit` (at the revision the edit began on), then the yes at
 //   that edit's revision; Reset edits draws the hub's draft again and sends nothing;
 // - NI-W5 (no `field-sizing`, WebKit before 26): the title and the message are fitted to their words as the card opens, as
-//   they change, at any width, and again once a web font that came in late is drawn;
+//   they change, at any width, and again once a web font that came in late is drawn, with a reader at the page's end
+//   left there;
 // - NI-W5 (a card gone mid-press): its row waits for no press after it;
 // - Minor 1: `data-verifier` is said only where the part is answerable: a lease read alone (settled) leaves it out, so
 //   no selector reads a stale "checking" there; a live one says how this device proves its owner.
@@ -205,11 +206,12 @@ test("NI-W5: a long subject, recipient, file name and message are read whole bef
 
 /**
  * From the next page on, an engine without `field-sizing` (WebKit before 26): it says so, and draws a field at its rows
- * alone. `css`: rules of the test's own beside it. Answers what puts the browser's own back.
+ * alone. `css`: rules of the test's own beside it; `script`: what else the engine lacks. Answers what puts the browser's
+ * own back.
  */
-async function unsized(css = "") {
+async function unsized(css = "", script = "") {
   const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `{ const yes = CSS.supports.bind(CSS); CSS.supports = (...a) => (/field-sizing/.test(a.join(" ")) ? false : yes(...a)); addEventListener("DOMContentLoaded", () => document.head.append(Object.assign(document.createElement("style"), { textContent: ${J(`* { field-sizing: fixed !important; } ${css}`)} }))); }`,
+    source: `{ const yes = CSS.supports.bind(CSS); CSS.supports = (...a) => (/field-sizing/.test(a.join(" ")) ? false : yes(...a)); addEventListener("DOMContentLoaded", () => document.head.append(Object.assign(document.createElement("style"), { textContent: ${J(`* { field-sizing: fixed !important; } ${css}`)} }))); ${script} }`,
   });
   return () => b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
 }
@@ -277,36 +279,91 @@ test("NI-W5: where the engine does not size a field itself, both are fitted, and
   }
 });
 
+/** The face a field waits in: a wide one, so that on any machine the same words take fewer lines once the font is in. */
+const WIDE = `.nip-od .od-title, .nip-od .od-body { font-family: "Instrument Sans", monospace !important; }`;
+/** WebKit, where the page has preloaded nothing: `ready` settles before the font is asked for, and no event tells of it. */
+const UNTOLD = `Object.defineProperty(document.fonts, "ready", { value: Promise.resolve(document.fonts) }); { const add = document.fonts.addEventListener; document.fonts.addEventListener = function (type, ...a) { if (type !== "loadingdone") add.call(this, type, ...a); }; }`;
+const FACE = `[...document.fonts].find((f) => f.family.includes("Instrument Sans") && f.status !== "unloaded")?.status`;
+const settled = () => b.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+/** The height each field has, and the height its words need: measured on a copy laid over the page, so nothing of the page is touched. */
+const heights = () => b.run(`Object.fromEntries([".od-title", ".od-body"].map((sel) => { const f = document.querySelector(".nip-od " + sel); const c = f.cloneNode(); c.value = f.value; Object.assign(c.style, { height: "auto", position: "absolute", top: "0", left: "0" }); f.after(c); const need = c.scrollHeight; c.remove(); return [sel, { has: f.clientHeight, need }]; }))`);
+/** The font asked for and held back. The page and the browser each say so in their own time. */
+async function waiting(fonts, what) {
+  await until(`${FACE} === "loading"`);
+  for (const t0 = Date.now(); !fonts.held(); await sleep(20)) assert.ok(Date.now() - t0 < 10_000, `${what}: the font is held`);
+  await settled();
+}
+
 test("NI-W5: where the engine does not size a field itself, a web font that comes in late has both fitted to it", async () => {
-  // The face it waits in is a wide one, so that on any machine the same words take fewer lines once the font is in.
-  const sized = await unsized(`.nip-od .od-title, .nip-od .od-body { font-family: "Instrument Sans", monospace !important; }`);
-  const fonts = await heldFonts();
-  try {
-    for (const width of [390, 1440]) {
-      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      // The height each has, and the height its words need: measured on a copy, so the field itself is not touched.
-      const read = () => b.run(`Object.fromEntries([".od-title", ".od-body"].map((sel) => { const f = document.querySelector(".nip-od " + sel); const c = f.cloneNode(); c.value = f.value; c.style.height = "auto"; f.after(c); const need = c.scrollHeight; c.remove(); return [sel, { has: f.clientHeight, need }]; }))`);
-      const settled = () => b.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
-      const face = `[...document.fonts].find((f) => f.family.includes("Instrument Sans") && f.status !== "unloaded")?.status`;
-      await open({ surface: "inbox", state: "od-long" });
-      await until(`${face} === "loading"`);
-      assert.ok(fonts.held() > 0, `${width}: the font is held`);
-      await settled();
-      const was = await read();
-      for (const [sel, { has, need }] of Object.entries(was)) assert.equal(has, need, `${width} ${sel}: fitted as it opens`);
-      await fonts.letIn();
-      await until(`${face} === "loaded"`);
-      await settled();
-      const now = await read();
-      assert.ok(now[".od-title"].need < was[".od-title"].need, `${width}: the title takes fewer lines in the font: ${J({ was, now })}`);
-      for (const [sel, { has, need }] of Object.entries(now)) assert.equal(has, need, `${width} ${sel}: as tall as its words once the font is in`);
-      assert.deepEqual(b.said, []);
-      fonts.hold();
+  for (const [engine, script] of [["told", ""], ["untold", UNTOLD]]) {
+    const sized = await unsized(WIDE, script);
+    const fonts = await heldFonts();
+    try {
+      for (const width of [390, 1440]) {
+        const what = `${engine} ${width}`;
+        await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await open({ surface: "inbox", state: "od-long" });
+        await waiting(fonts, what);
+        const was = await heights();
+        for (const [sel, { has, need }] of Object.entries(was)) assert.equal(has, need, `${what} ${sel}: fitted as it opens`);
+        await fonts.letIn();
+        await until(`${FACE} === "loaded"`);
+        await settled();
+        const now = await heights();
+        assert.ok(now[".od-title"].need < was[".od-title"].need, `${what}: the title takes fewer lines in the font: ${J({ was, now })}`);
+        for (const [sel, { has, need }] of Object.entries(now)) assert.equal(has, need, `${what} ${sel}: as tall as its words once the font is in`);
+        assert.deepEqual(b.said, []);
+        fonts.hold();
+      }
+    } finally {
+      await fonts.end();
+      await sized();
+      await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     }
-  } finally {
-    await fonts.end();
-    await sized();
-    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+});
+
+test("NI-W5: where the engine does not size a field itself, neither a late font nor a word typed moves a reader at the page's end", async () => {
+  // The page itself scrolls, or a pane of it does, as in the app. No scroll anchoring, as in WebKit.
+  const PANE = `html, body { height: 100% !important; overflow: hidden !important; } #root { height: 100% !important; overflow: auto !important; }`;
+  for (const [scroller, css, el] of [["page", "", "document.scrollingElement"], ["pane", PANE, `document.querySelector("#root")`]]) {
+    const sized = await unsized(`${WIDE} * { overflow-anchor: none !important; } ${css}`);
+    const fonts = await heldFonts();
+    const at = () => b.run(`(() => { const e = ${el}; return { y: e.scrollTop, end: e.scrollHeight - e.clientHeight }; })()`);
+    const toEnd = async () => {
+      await b.run(`(() => { const e = ${el}; e.scrollTop = e.scrollHeight; return true; })()`);
+      await settled();
+      return at();
+    };
+    // Where they were, or at the end if the page is now shorter than that.
+    const stays = (was, now, what) => assert.ok(Math.abs(now.y - Math.min(was.y, now.end)) <= 1, `${what}: ${J({ was, now })}`);
+    try {
+      for (const width of [390, 834]) {
+        const what = `${scroller} ${width}`;
+        await b.send("Emulation.setDeviceMetricsOverride", { width, height: 500, deviceScaleFactor: 1, mobile: false });
+        await open({ surface: "inbox", state: "od-long" });
+        await waiting(fonts, what);
+        let was = await toEnd();
+        assert.ok(was.y > 200, `${what}: there is a way to scroll: ${J(was)}`);
+        await fonts.letIn();
+        await until(`${FACE} === "loaded"`);
+        await settled();
+        stays(was, await at(), `${what}: the font came in`);
+        await b.run(`(() => { const f = document.querySelector(".nip-od .od-body"); f.focus({ preventScroll: true }); f.setSelectionRange(f.value.length, f.value.length); return true; })()`);
+        was = await toEnd();
+        await b.send("Input.insertText", { text: "x" });
+        await until(`document.querySelector(".nip-od").hasAttribute("data-dirty")`);
+        await settled();
+        stays(was, await at(), `${what}: a letter typed`);
+        assert.deepEqual(await b.run(`[...document.querySelectorAll(".nip-od .od-f")].map((x) => x.style.minHeight).filter(Boolean)`), [], `${what}: no height left on a block`);
+        assert.deepEqual(b.said, []);
+        fonts.hold();
+      }
+    } finally {
+      await fonts.end();
+      await sized();
+      await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
   }
 });
 

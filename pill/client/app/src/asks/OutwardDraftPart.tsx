@@ -87,15 +87,21 @@ const HALF_ROW = 34;
  * A field as tall as its words, where the engine does not size it itself (`field-sizing`, new to WebKit): what is
  * approved is never cut, nor scrolled inside a box of its own. Measured again when its words change from anywhere (typed,
  * Reset edits, another device's edit: `words`), when its width does (a pane resized, a tablet turned), and once a web
- * font is in (`afterFonts`): its words may then take fewer lines in a box no wider.
+ * font is in (`afterFonts`): its words may then take fewer lines in a box no wider. The page never moves for the
+ * measuring alone: the block the field stands in keeps its height meanwhile.
  */
 function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
   if (globalThis.CSS?.supports?.("field-sizing", "content")) return () => {};
   let el: HTMLTextAreaElement | undefined;
   const fit = () => {
     if (!el?.isConnected) return;
+    // At `auto` the field is a few rows tall. Were the page that much shorter for a moment, a reader near its end would
+    // be moved up by the difference, and left there.
+    const block = el.parentElement;
+    if (block) block.style.minHeight = `${block.offsetHeight}px`;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
+    if (block) block.style.minHeight = "";
   };
   let width = 0;
   const seen =
@@ -110,6 +116,7 @@ function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
   onCleanup(() => {
     seen?.disconnect();
     fonts?.();
+    el = undefined;
   });
   createEffect(words, () => void requestAnimationFrame(fit));
   return (at) => {
@@ -117,8 +124,15 @@ function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
     fonts?.();
     el = at;
     seen?.observe(at);
-    fonts = afterFonts(at, () => fit());
-    requestAnimationFrame(fit);
+    requestAnimationFrame(() => {
+      if (el !== at) return;
+      fit();
+      // Once it is in the page, so that its own typeface can be read and asked for by name, with its words: in WebKit
+      // nothing else may tell of a font the page did not preload.
+      const { fontWeight, fontFamily } = getComputedStyle(at);
+      fonts?.();
+      fonts = afterFonts(at, () => fit(), undefined, `${fontWeight} 1em ${fontFamily}`, at.value || undefined);
+    });
   };
 }
 
