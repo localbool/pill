@@ -683,14 +683,14 @@ test("a check's Last error drops a conditional lead-in to a docs link, never kee
 });
 
 /**
- * What `words` reads `raw` as, its quickest of up to five reads under 100 ms: a busy machine holds up a read or two, a
- * slow (quadratic) reading takes seconds every time, so it is not read again once two have gone.
+ * What `words` reads `raw` as, its quickest read under 100 ms: read again until one is, or until two seconds have gone
+ * in reading. A busy machine holds up a few reads, however many land in one stall; a slow (quadratic) one is slow every time.
  */
 function readFast(words, raw, fallback) {
   let said;
   let quickest = Infinity;
   let spent = 0;
-  for (let i = 0; i < 5 && quickest >= 100 && spent < 2_000; i++) {
+  while (quickest >= 100 && spent < 2_000) {
     const started = performance.now();
     said = words(raw, fallback);
     const took = performance.now() - started;
