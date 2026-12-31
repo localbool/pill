@@ -118,6 +118,7 @@ const UNREAD = "the hub could not read this request: try again";
 const PRESS = (choice) => ({ click: `[data-choice="${choice}"]` });
 const TOLD = { see: '.vf-err:not([hidden]), .vpf-why:not([hidden]), [data-state="fault"]' };
 const CARD_PASSWORD = { type: "not a real one", in: "#cs-password" };
+const NOW_A_CARD = { secret_kind: "card", card_label: "Visa 4242", action: "card_fill", attempts_remaining: 2 };
 const LAST_TRY = { ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 1 } };
 const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
 // A key's shape alone: `PRK1` and thirteen groups of four.
@@ -146,6 +147,11 @@ const SHOTS = [
   { name: "unlock", rows: { "Asked by": "Trip planner" }, spec: UNLOCK },
   { name: "unlock-typed", spec: UNLOCK, steps: [TYPED] },
   { name: "unlock-wrong", spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2 } }] },
+  // Its item changed while the link was open: said as it is by then, whole, beside the tries left; one with no label, by its card.
+  { name: "unlock-refreshed", rows: { Card: "Airline cardFill card" }, spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { ...NOW_A_CARD, label: "Airline card" } }] },
+  { name: "unlock-refreshed-unnamed", rows: { Card: "Visa 4242Fill card" }, spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { ...NOW_A_CARD, label: null } }] },
+  // Kept as last told by an answer that says nothing of it.
+  { name: "unlock-refreshed-untold", rows: { Card: "Airline cardFill card" }, spec: UNLOCK, steps: [TYPED, SENT, REFUSED, TYPED, SENT, REFUSED], why: "Not unlocked. Try again2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { ...NOW_A_CARD, label: "Airline card" } }, { ok: false, error: UNREAD }] },
   // Opened with two tries left, one used, then the count not read (`secret_intake.rs`, `spec`): no number is said, not the
   // two it came with nor the one of before; and the hub's next count is said again.
   { name: "unlock-unread", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [TYPED, SENT, REFUSED, TYPED, SENT, REFUSED], why: "Not unlocked. Try again", replies: [LAST_TRY, { ok: false, error: UNREAD, spec: { attempts_remaining: null } }] },
