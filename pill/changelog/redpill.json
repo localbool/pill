@@ -3,6 +3,84 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.4",
+      "released_at": "2026-12-31",
+      "title": "Source-Aware Muse Code Models, Unlimited Pinned Views, and Streamlined Setup",
+      "summary": "Muse Code now adapts its available models to each source — Meta models on its own account, subscription and API models on pill-router, and any maker on API providers — while OpenCode and Pi speak native Chat Completions directly to chat-only pill-router upstreams. Pinned Views now appear in the sidebar without a cap across desktop, iPad, and phone alongside upgraded Incident Room, Bills & Invoices, and Coverage built-in Views, and onboarding plus New project setup are cleaner with immediate remote sign-in link pasting. Also keeps command sheet status and Copy in sight, attributes multi-agent queued messages clearly per sender, speeds up Boat and InstaBox sandboxes with persistent helpers, tightens media render quotes and per-kind approval gates, and improves Document Viewer toolbars, Memory pagination, sandbox routing, and check-ins.",
+      "highlights": [
+        {
+          "id": "muse-code-source-scoped-models-and-chat-format",
+          "title": "Source-aware Muse Code models and direct Chat format on pill-router",
+          "description": "Muse Code is no longer limited to Meta models outside its own sign-in. On a Muse account it continues running Meta models, on pill-router it runs any maker's models exposed over the Responses API — enabling subscription-backed and Meta models by default while keeping other API-key-only models off until you turn them on, with clear billing labels when models differ — and on direct API providers it runs any model the provider serves, including the OpenAI preset, catalog search, and custom model IDs. When a pill-router sync restores a lapsed subscription or updates model routing, held turns resume automatically; Add models appears only when there are models to add; and OpenCode and Pi now send native Chat Completions directly to chat-only pill-router upstreams without extra translation."
+        },
+        {
+          "id": "unlimited-pinned-views-and-upgraded-stock-views",
+          "title": "Unlimited pinned Views in the sidebar and upgraded built-in Views",
+          "description": "Every View you pin now shows in the sidebar across desktop, iPad, and phone with no cap. Reordering pinned Views with Alt + Arrow keys scrolls the sidebar just enough to keep the focused row in sight without jumping, and Move to top in a View's menu gets its own icon. Built-in Incident Room, Bills & Invoices, and Coverage Views now use the refreshed workbench layout with unified metadata formatting, smoother Back, Tab, and keyboard navigation, balanced multi-column aging totals on landscape iPads and narrow panes, whole-fact summary lines that never clip mid-item, and automatic cleanup when a bill or item disappears at its source. Across Views, pressed buttons tint cleanly inside their edge, disabled menu rows dim clearly, and High Contrast marks hovered and pressed buttons distinctly."
+        },
+        {
+          "id": "plainer-connect-flow-remote-oauth-paste-and-new-project",
+          "title": "Plainer Connect choices, immediate remote sign-in paste, and streamlined New project",
+          "description": "First-time setup and Connect screens now use clearer language throughout — pairing Connect your AI and a direct Bring an API key option (opening straight to API key providers) with a single-line privacy note explaining that files stay on your computer and go only to your chosen AI, plus clear Installs on first use status. When signing in from a remote browser outside localhost, Paste the link instead appears right away with calm reassurance that a localhost page failing to load is expected. New project folds Team & models directly beneath the project name without extra intent pills, fitting comfortably on phones without scrolling."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-threads-and-viewer",
+          "title": "Interface, Threads & Document Viewer",
+          "items": [
+            {
+              "id": "command-sheet-footer-and-show-all",
+              "title": "Command sheets keep status, failure reason, and Copy visible above the fold",
+              "description": "Long command outputs now scroll inside the remaining height of the command sheet so exit status, failure reason, and Copy always stay in sight on desktop, tablet, and phone. Long commands scroll inside their own block — cutting cleanly on a half-line so hidden continuation is obvious even when scrollbars auto-hide — while Show all and Show less now expand and collapse commands past 24 lines properly, small phones preserve readable output height, and High Contrast keeps scrollbar corners intact."
+            },
+            {
+              "id": "queued-multi-agent-message-attribution",
+              "title": "Clear per-agent attribution for queued multi-agent messages",
+              "description": "When messages from multiple agents return to a thread's queue together, the Queued row now shows Agent messages with the total count and senders instead of attributing everything to one agent. Expanding the row lists each message under its own clickable sender chip and local timestamp, stops duplicate pending rows from lingering across devices, clarifies that Remove clears the whole batch, and adds subtle scroll-edge fades to queued and background lists."
+            },
+            {
+              "id": "document-viewer-touch-bars-rounded-controls-and-thread-polish",
+              "title": "Touch-friendly Document Viewer bars, true pill web controls, and thread polish",
+              "description": "Document Viewer toolbars across 600–1099px touch and narrow widths no longer overlap Read-only, Edit Rev, Compare, or Review proposal; Previous and Next file steppers stay visible alongside uploads and failed saves, Edit Rev keeps its label wherever room allows (with overflow actions in Version history), and Tracked changes tabs keep clean pill corners under touch and High Contrast. Web page Note, Done, Full screen, and switch controls now render with true rounded pill ends at both standard and Compact densities and in High Contrast. Helper names no longer clip descenders at larger text sizes, Vault login-replacement refusals after turning off the Vault password now report clearly with a crisp High Contrast focus ring, and thread hover tracking updates inline during rendering to avoid redundant restyling."
+            }
+          ]
+        },
+        {
+          "id": "sandboxes-and-media-renders",
+          "title": "Cloud Sandboxes & Media Renders",
+          "items": [
+            {
+              "id": "persistent-boat-and-instabox-sandbox-helpers",
+              "title": "Faster, more resilient Boat and InstaBox cloud sandboxes",
+              "description": "Boat and InstaBox cloud sandbox helpers now run as persistent supervised processes that handle concurrent requests over a single connection and return sandbox endpoints right during creation. If creation fails or a response drops mid-flight, Pill keeps the created sandbox ID so it is never leaked or orphaned (retrying idempotently on InstaBox), and command output scrubs secrets before measuring or truncating."
+            },
+            {
+              "id": "media-render-provider-quotes-and-kind-gates",
+              "title": "Exact provider pricing and stricter per-kind approval gates for media renders",
+              "description": "Hosted ElevenLabs and Runway renders are now priced strictly from provider quotes or catalog rates instead of fallback guesses — pausing for approval whenever a rate is unlisted and displaying Runway credit estimates in dollars. Each approved render unlocks only matching tools of its own kind (separating video generation, lipsync, video upscale, sound effects, audio effects, composition, reframe, flows, apps, and sandbox runs), expires after 30 minutes without a progress update until reported on again, restricts pre-approved renders strictly to owner-started threads, and blocks Views from invoking credit-spending tools."
+            }
+          ]
+        },
+        {
+          "id": "reliability-memory-and-security",
+          "title": "Reliability, Memory & Security",
+          "items": [
+            {
+              "id": "automatic-sandbox-routing-and-check-in-deduplication",
+              "title": "Accurate multi-provider sandbox routing and duplicate-free check-ins",
+              "description": "Threads and routines configured for automatic sandbox selection now evaluate every sandbox provider their work is allowed to use — on both first and follow-up turns rather than sticking to an earlier turn's provider — and wiki review logs no longer carry unrelated reasons from older cut turns. Project check-ins also skip outside items while a wake-triggered worker is already handling them, and background check-in workers no longer falsely mark quiet projects as active."
+            },
+            {
+              "id": "fuller-memory-pagination-and-delimiter-hardening",
+              "title": "Fuller Memory pagination past filtered entries and forged-delimiter hardening",
+              "description": "Memory search, catalogues, and turn-time ask recall now paginate past entries hidden by compartment walls or damaged index rows so queries return the full requested count, while dropping stale replacement pointers when no replacement is visible to the reader. Combined multi-agent messages also harden separator quoting against lookalike Unicode dashes, invisible tag characters, case variations, and inline formatting so one agent's content can never masquerade as a Pill separator line."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.3",
       "released_at": "2026-12-31",
       "title": "Live Cloud Sandbox Screens & Takeover, Project Warm Bases, and Faster Settings Lists",
