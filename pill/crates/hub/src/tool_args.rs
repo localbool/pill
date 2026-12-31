@@ -2942,7 +2942,6 @@ mod tests {
         ("collision.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("custom_plugins.rs", "<StoredCustomPlugin>(raw.clone())", "the hub's own kept file"),
         ("dictation.rs", "serde_json::from_value).map_err", "an account the hub wrote out itself"),
-        ("dictation_worker.rs", "from_value(first)", "the hub's own line to its worker"),
         ("file_stream.rs", r#"read.get("deliverable")"#, "the record's own answer"),
         ("integrations/appdrop.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),
         ("integrations/git_forge/tests.rs", r#"json!({ "name": name, "args": args })"#, "a test's own command"),

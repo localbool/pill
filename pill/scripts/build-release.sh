@@ -14,10 +14,10 @@
 #               folder)
 #
 #   linux    this runner's arch (x86_64 or aarch64). The hub's side
-#            (pill/Cargo.toml: pill-hub, pill-gateway, pill, pill-watchdog,
-#            the channel and sandbox plugins) is glibc, <arch>-unknown-linux-gnu:
-#            pill-hub dlopen()s glibc libraries (its resident dictation
-#            worker). The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
+#            (pill/Cargo.toml: pill-hub, pill-dictation-worker, pill-gateway,
+#            pill, pill-watchdog, the channel and sandbox plugins) is glibc,
+#            <arch>-unknown-linux-gnu: pill-dictation-worker, and pill-hub in
+#            its place, dlopen()s glibc libraries. The node's (pill/crates/node: pill-node, pill-shim, pill-printenv) is
 #            static musl, <arch>-unknown-linux-musl (node_targets), so it runs
 #            on any Linux, a cloud sandbox's or a VPS's: both are checked to
 #            be static ELFs (no program interpreter, no NEEDED library),
@@ -470,10 +470,10 @@ vm_parts() { # arch
 
 exe=""
 [ "$os" = windows ] && exe=".exe"
-bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+bins=(pill pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 cua_bins=("cua/cua-driver$exe")
 # The hub workspace's packages that build those of bins that are Windows'.
-windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
+windows_pkgs=(pill-plugin pill-hub pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph)
 
 # The node's Linux programs (static_bins) each a static ELF: no program
 # interpreter (PT_INTERP) and no shared library it needs (NEEDED), so they

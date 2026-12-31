@@ -383,6 +383,7 @@ on each machine you connect does the work.
 | **Record** (`pill-record`) | [`pill/crates/record`](pill/crates/record) | A SQLite state machine with deterministic reducers, actor permissions, sealed compartments and an event history. |
 | **Protocol** (`pill-proto`) | [`pill/crates/proto`](pill/crates/proto) | The types every part shares: ids, rows, commands and events. |
 | **Gateway** (`pill-gateway`) | [`pill/crates/gateway`](pill/crates/gateway) | A separate process for API-provider model requests: swaps a thread's token for the provider key and counts usage. Its streams survive a hub restart. |
+| **Dictation worker** (`pill-dictation-worker`) | [`pill/crates/dictation-worker`](pill/crates/dictation-worker) | Keeps a local Parakeet model loaded between recordings, in a small process apart from the hub that holds no keys or data. |
 | **Node** (`pill-node`) | [`pill/crates/node`](pill/crates/node) | Runs on every machine you connect and dials out to the hub. Drives Claude Code, Codex, Codex Security, Antigravity, OpenCode, Pi and Muse Code in their own worktrees, in an isolated microVM, or in a cloud Sandbox. |
 | **Sync** (`pill-sync`, `@pill/sync`) | [`pill/crates/sync`](pill/crates/sync), [`pill/client/sync`](pill/client/sync) | One typed WebSocket feed that keeps each screen's local copy current. Moving between screens doesn't wait on the network. |
 | **Client** | [`pill/client/app`](pill/client/app) | The SolidJS app for desktop and mobile browsers, in dark mode and light mode. |

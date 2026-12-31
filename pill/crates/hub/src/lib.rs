@@ -80,7 +80,7 @@ pub mod dictation;
 pub mod dictation_resident;
 pub mod dictation_runners;
 pub mod dictation_segments;
-pub mod dictation_worker;
+pub use pill_dictation_worker as dictation_worker;
 pub mod discussion_refresh;
 pub mod derived_assets;
 pub mod file_downloads;

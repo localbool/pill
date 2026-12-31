@@ -977,7 +977,7 @@ macos_developer_ids() {
 # so anything else, a path new since, counts as the machines' (fail safe).
 hub_only_path() { # path
   case "$1" in
-    pill/crates/hub/* | pill/crates/record/* | pill/crates/plugin/* | pill/crates/sync/*) return 0 ;;
+    pill/crates/hub/* | pill/crates/dictation-worker/* | pill/crates/record/* | pill/crates/plugin/* | pill/crates/sync/*) return 0 ;;
     pill/crates/sandbox-sdk/* | pill/crates/sandbox-boat/* | pill/crates/sandbox-instabox/* | pill/crates/sandbox-daytona/* | pill/crates/sandbox-e2b/* | pill/crates/sandbox-boxd/* | pill/crates/sandbox-sprites/* | pill/crates/sandbox-modal/* | pill/crates/sandbox-blaxel/* | pill/crates/sandbox-morph/*) return 0 ;;
     pill/client/* | pill/plugins/* | pill/providers/* | pill/forges/* | pill/changelog/* | pill/docs/* | pill/e2e/*) return 0 ;;
     pill/README.md | README.md | CONTRIBUTING.md | SECURITY.md | LICENSE | NOTICE | THIRD_PARTY_NOTICES.md | assets/*) return 0 ;;

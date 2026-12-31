@@ -22,7 +22,7 @@
 //! C library and the ONNX Runtime it loads, pinned in
 //! [`pill_proto::dictation::resident_runner_catalog`]) in
 //! `<hub_data>/dictation/runners/parakeet_onnx_resident/`, checked by
-//! loading it in `pill-hub dictation-worker --check-lib` before it is kept
+//! loading it in the worker (`--check-lib`) before it is kept
 //! ([`crate::dictation_worker`]). Whisper's pins carry `whisper-server`
 //! beside `whisper-cli` ([`installed_extra_binary`]).
 //!
@@ -744,8 +744,8 @@ pub async fn starts(binary: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether Parakeet's resident library at `lib` loads in the worker of
-/// `worker` (the hub's own program): `dictation-worker --check-lib`, given
+/// Whether Parakeet's resident library at `lib` loads in `worker`
+/// ([`crate::dictation::own_worker`]): `dictation-worker --check-lib`, given
 /// [`CHECK_LIB_WITHIN`], answers that it is sherpa-onnx's pinned version
 /// with every symbol the worker calls.
 pub async fn check_lib(worker: &Path, lib: &Path) -> Result<(), String> {
@@ -793,24 +793,24 @@ pub fn library_path_of(dir: &Path, was: Option<std::ffi::OsString>) -> std::ffi:
 const SIGNING_REFUSALS: &[&str] = &["different team id", "library validation", "not valid for use in process", "disallowed by system policy", "code signature invalid", "code signing blocked"];
 
 /// Whether a resident library was refused for how it is signed (macOS
-/// library validation): never loadable by this build of the hub.
+/// library validation): never loadable by this build of the worker.
 pub fn signing_refused(why: &str) -> bool {
     let why = why.to_ascii_lowercase();
     SIGNING_REFUSALS.iter().any(|said| why.contains(said))
 }
 
-/// The marker kept when this hub's program may never load Parakeet's
+/// The marker kept when this hub's worker may never load Parakeet's
 /// resident library (macOS library validation): beside the runners.
 pub fn unsupported_marker(data: &Path) -> PathBuf {
     runners_dir(data).join(format!("{RESIDENT_KEY}.unsupported.json"))
 }
 
-/// What the marker is kept for: this program (its size and when it was
-/// written) and this pin. Another of either is tried again.
+/// What the marker is kept for: this worker (its program's size and when it
+/// was written) and this pin. Another of either is tried again.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unsupported {
-    pub hub_exe_len: u64,
-    pub hub_exe_mtime_ms: u64,
+    pub worker_len: u64,
+    pub worker_mtime_ms: u64,
     pub pin_version: String,
     pub pin_sha256: String,
     /// Why, as the loader said it.
@@ -819,13 +819,13 @@ pub struct Unsupported {
 }
 
 impl Unsupported {
-    /// The marker for `worker` (the hub's program) and `pin`, if it can be read.
+    /// The marker for `worker` and `pin`, if it can be read.
     pub fn of(worker: &Path, pin: &RunnerArchive, why: &str) -> Option<Unsupported> {
         let meta = std::fs::metadata(worker).ok()?;
         let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some(Unsupported {
-            hub_exe_len: meta.len(),
-            hub_exe_mtime_ms: u64::try_from(mtime.as_millis()).unwrap_or(u64::MAX),
+            worker_len: meta.len(),
+            worker_mtime_ms: u64::try_from(mtime.as_millis()).unwrap_or(u64::MAX),
             pin_version: pin.version.clone(),
             pin_sha256: pin.sha256.clone(),
             why: why.chars().take(400).collect(),
@@ -833,7 +833,7 @@ impl Unsupported {
     }
 
     fn same(&self, other: &Unsupported) -> bool {
-        (self.hub_exe_len, self.hub_exe_mtime_ms, &self.pin_version, &self.pin_sha256) == (other.hub_exe_len, other.hub_exe_mtime_ms, &other.pin_version, &other.pin_sha256)
+        (self.worker_len, self.worker_mtime_ms, &self.pin_version, &self.pin_sha256) == (other.worker_len, other.worker_mtime_ms, &other.pin_version, &other.pin_sha256)
     }
 }
 
@@ -849,9 +849,15 @@ pub fn mark_unsupported(data: &Path, worker: &Path, pin: &RunnerArchive, why: &s
     }
 }
 
-/// Whether the marker says this program may not load this pin's library:
-/// kept for this very program and pin. A marker for another (the hub
-/// updated, the pin moved) is passed over, and the library tried again.
+/// Takes the marker away: the library was loaded after all.
+pub fn clear_unsupported(data: &Path) {
+    let _ = std::fs::remove_file(unsupported_marker(data));
+}
+
+/// Whether the marker says this worker may not load this pin's library:
+/// kept for this very program and pin. A marker for another (the worker
+/// updated, or `pill-dictation-worker` there now where the hub ran it
+/// itself; the pin moved) is passed over, and the library tried again.
 pub fn resident_unsupported(data: &Path, worker: &Path, pin: &RunnerArchive) -> bool {
     let Some(kept) = std::fs::read(unsupported_marker(data)).ok().and_then(|text| serde_json::from_slice::<Unsupported>(&text).ok()) else { return false };
     Unsupported::of(worker, pin, "").is_some_and(|now| kept.same(&now))
@@ -1583,10 +1589,18 @@ mod tests {
         assert!(unsupported_marker(&data).exists());
         assert!(resident_unsupported(&data, &worker, &pin), "the same program and pin");
         let kept: Unsupported = serde_json::from_slice(&std::fs::read(unsupported_marker(&data)).unwrap()).unwrap();
-        assert_eq!((kept.hub_exe_len, kept.pin_sha256.as_str()), (5, pin.sha256.as_str()));
+        assert_eq!((kept.worker_len, kept.pin_sha256.as_str()), (5, pin.sha256.as_str()));
         // The hub rebuilt (written again, another size and time).
         std::fs::write(&worker, b"a newer hub").unwrap();
         assert!(!resident_unsupported(&data, &worker, &pin), "another build of the hub tries again");
+        // Refused in the hub's own program, then a release with
+        // `pill-dictation-worker` beside it: tried again there.
+        mark_unsupported(&data, &worker, &pin, "not valid for use in process");
+        let beside = data.join("pill-dictation-worker");
+        std::fs::write(&beside, b"a worker").unwrap();
+        assert!(resident_unsupported(&data, &worker, &pin) && !resident_unsupported(&data, &beside, &pin), "another worker tries again");
+        clear_unsupported(&data);
+        assert!(!unsupported_marker(&data).exists());
         mark_unsupported(&data, &worker, &pin, "not valid for use in process");
         let file = std::fs::File::options().write(true).open(&worker).unwrap();
         file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
@@ -1595,6 +1609,23 @@ mod tests {
         pin.sha256 = "1".repeat(64);
         assert!(!resident_unsupported(&data, &worker, &pin), "another pin tries again");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// `pill-dictation-worker` takes on a Mac the files of the very archives
+    /// the hub installs: a pin moved here is moved there too.
+    #[test]
+    fn the_worker_is_pinned_to_the_macs_archives_the_hub_installs() {
+        let pins = resident_runner_catalog();
+        let macs: Vec<_> = pins.iter().filter(|pin| pin.os == "macos").collect();
+        assert_eq!(macs.len(), crate::dictation_worker::pins::MACOS.len());
+        for theirs in &crate::dictation_worker::pins::MACOS {
+            let ours = macs.iter().find(|pin| pin.arch == theirs.arch).unwrap();
+            assert_eq!(ours.sha256, theirs.archive_sha256, "{}: read each file's SHA-256 out of the new archive", theirs.arch);
+            let mut kept: Vec<&str> = Pin::of_runner(ours).files.iter().map(|&(_, to)| to.rsplit('/').next().unwrap()).collect();
+            kept.sort_unstable();
+            assert_eq!(kept, theirs.files.map(|(name, _)| name), "{}", theirs.arch);
+            assert_eq!(ours.version, format!("v{}", crate::dictation_worker::ABI_VERSION));
+        }
     }
 
     /// The pinned resident libraries, unless a test stands in for the

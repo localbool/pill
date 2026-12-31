@@ -12,7 +12,9 @@
 # the app's own too, in every arch a universal one holds, must verify, be
 # signed by the same authority and team, have the hardened runtime, and a
 # secure timestamp when PillNode.app has one. pill-vm-krun and pill-vm-darwin
-# must also hold their own entitlements, without which macOS starts them no VM.
+# must also hold their own entitlements, without which macOS starts them no VM,
+# and pill-dictation-worker the one that lets it load sherpa-onnx's library,
+# which no other file may hold: with it a program loads anyone's.
 # Every file that fails is named; one is enough to fail the check.
 #
 # build-release.sh runs it on what it packs with a Developer ID. A stable
@@ -59,6 +61,7 @@ PY
 # Who signed it: codesign's first Authority (the certificate) and the team.
 signer() { sed -n -e '/^Authority=/{p;q;}' <<<"$1"; sed -n 's/^TeamIdentifier=/team /p' <<<"$1"; }
 
+any_library=com.apple.security.cs.disable-library-validation
 check_signature() { # name entitlement codesign's-arguments...
   local name="$1" ent="$2" info ents
   shift 2
@@ -67,9 +70,9 @@ check_signature() { # name entitlement codesign's-arguments...
   [ "$(signer "$info")" = "$want" ] || bad "$name is not signed as PillNode.app is ($(signer "$info" | tr '\n' ' ')and not $(tr '\n' ' ' <<<"$want"))"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<<"$info" || bad "$name has no hardened runtime"
   [ "$stamped" = 0 ] || grep -q '^Timestamp=' <<<"$info" || bad "$name has no secure timestamp, and PillNode.app has one"
-  [ -n "$ent" ] || return 0
-  ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null || true)"
-  grep -qF "<key>$ent</key>" <<<"$ents" || bad "$name is missing the entitlement $ent"
+  ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null)" || { bad "$name's entitlements cannot be read"; return 0; }
+  [ -z "$ent" ] || grep -qF "<key>$ent</key>" <<<"$ents" || bad "$name is missing the entitlement $ent"
+  if [ "$ent" != "$any_library" ] && grep -qF "$any_library" <<<"$ents"; then bad "$name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi
 }
 
 check_tarball() { # tarball
@@ -92,6 +95,7 @@ check_tarball() { # tarball
     case "/$rel" in
       */pill-vm-krun) ent=com.apple.security.hypervisor ;;
       */pill-vm-darwin) ent=com.apple.security.virtualization ;;
+      */pill-dictation-worker) ent="$any_library" ;;
       *) ent="" ;;
     esac
     codesign --verify --strict "$root/$rel" || { bad "$rel does not verify"; continue; }

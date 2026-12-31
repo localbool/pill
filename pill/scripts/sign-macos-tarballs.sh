@@ -268,8 +268,9 @@ audit() { # file
     *) audit_signature "$name" "$f" ;;
   esac
 }
+any_library=com.apple.security.cs.disable-library-validation
 audit_signature() { # name codesign's-arguments...
-  local name="$1" info
+  local name="$1" info ents
   shift
   info="$(codesign -dvv "$@" 2>&1)" || fail "$top: $name's signature cannot be read"
   if grep -q '^Signature=adhoc' <<<"$info"; then fail "$top: $name is ad hoc signed"; fi
@@ -278,6 +279,13 @@ audit_signature() { # name codesign's-arguments...
   grep -q "^TeamIdentifier=$team\$" <<<"$info" || fail "$top: $name is signed by another team than $team ($(sed -n 's/^TeamIdentifier=//p' <<<"$info"))"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-fA-F]+\([^)]*runtime[^)]*\)' <<<"$info" || fail "$top: $name has no hardened runtime"
   grep -q '^Timestamp=' <<<"$info" || fail "$top: $name has no secure timestamp"
+  # Any library, whoever signed it: pill-dictation-worker's to load, and no
+  # other's, pill-hub's least of all.
+  ents="$(codesign -d --entitlements - --xml "$@" 2>/dev/null)" || fail "$top: $name's entitlements cannot be read"
+  case "$name" in
+    pill-dictation-worker | "pill-dictation-worker ("*) grep -qF "<key>$any_library</key>" <<<"$ents" || fail "$top: $name is missing the entitlement $any_library" ;;
+    *) if grep -qF "$any_library" <<<"$ents"; then fail "$top: $name holds the entitlement $any_library, which is pill-dictation-worker's alone"; fi ;;
+  esac
 }
 
 verify_app() {

@@ -161,6 +161,8 @@ checkout() { # <dir>: a stand-in checkout; its fixed link is this test's own
   (cd "$repo" && "$gtar" -cf - LICENSE NOTICE THIRD_PARTY_NOTICES.md pill/README.md pill/packaging pill/plugins pill/desktop/icons) | "$gtar" -xf - -C "$1"
   for f in package.sh make-macos-node-app.sh macos-sign.sh check-macos-app.sh check-macos-signatures.sh; do cp "$here/$f" "$p/scripts/"; done
   for f in pill-node.entitlements vm/krun/pill-vm-krun.entitlements vm/darwin/pill-vm-darwin.entitlements; do cp "$here/../crates/node/$f" "$p/crates/node/$f"; done
+  mkdir -p "$p/crates/dictation-worker"
+  cp "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" "$p/crates/dictation-worker/"
   sed "s#/tmp/pill-release-src#$tmp/link#" "$here/build-release.sh" >"$p/scripts/build-release.sh"
   cat >"$p/scripts/sync-cua-driver.sh" <<'FAKE'
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --out-dir) o="$2"; shift ;; esac; shift; done
@@ -352,6 +354,8 @@ checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.
 checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" codesign --timestamp --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
+checked "the dictation worker without its entitlement" universal "pill-dictation-worker (arm64) is missing the entitlement com.apple.security.cs.disable-library-validation" codesign --options runtime --timestamp --sign "$devid" pill-dictation-worker
+checked "the dictation worker's entitlement on the hub" aarch64 "pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" codesign --options runtime --timestamp --entitlements "$here/../crates/dictation-worker/pill-dictation-worker.entitlements" --sign "$devid" pill-hub
 checked "changed since it was signed" aarch64 "pill-vm-net does not verify" sh -c 'printf "x\n" >>pill-vm-net'
 checked "a program of no name it knows" aarch64 "plugins/new-helper does not verify" macho plugins/new-helper "a new helper"
 # Inside PillNode.app: the app itself still verifies.

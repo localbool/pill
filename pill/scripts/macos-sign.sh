@@ -24,7 +24,12 @@
 # the microphone), and the signature is read back to check every key in it
 # was embedded. The Isolated VM's pill-vm-krun and pill-vm-darwin are signed
 # with theirs (hypervisor, virtualization: beside their sources in
-# pill/crates/node/vm/) the same way. PILL_MACOS_SIGN_ENTITLEMENTS names another plist for every
+# pill/crates/node/vm/) the same way. pill-dictation-worker is signed with
+# pill/crates/dictation-worker/pill-dictation-worker.entitlements: it alone
+# may load a library another team signed, or nobody
+# (com.apple.security.cs.disable-library-validation), and any other program
+# signed with a plist that has that key is refused, pill-hub above all, which
+# holds the member's keys. PILL_MACOS_SIGN_ENTITLEMENTS names another plist for every
 # program signed, or `none` for no entitlements at all. Ad hoc, no program
 # gets entitlements (and no hardened runtime), so its bytes stay the same.
 #
@@ -214,6 +219,12 @@ entitlements_of() {
         || { echo "macos-sign.sh: no entitlements at $script_dir/../packaging/cua-driver.entitlements for $1" >&2; return 1; }
       printf '%s' "$script_dir/../packaging/cua-driver.entitlements"
       ;;
+    pill-dictation-worker)
+      # Without it the hardened runtime refuses it sherpa-onnx's library.
+      [ -f "$script_dir/../crates/dictation-worker/pill-dictation-worker.entitlements" ] \
+        || { echo "macos-sign.sh: no entitlements at $script_dir/../crates/dictation-worker/pill-dictation-worker.entitlements for $1" >&2; return 1; }
+      printf '%s' "$script_dir/../crates/dictation-worker/pill-dictation-worker.entitlements"
+      ;;
     pill-vm-krun)
       # Without com.apple.security.hypervisor, macOS starts it no VM.
       [ -f "$script_dir/../crates/node/vm/krun/pill-vm-krun.entitlements" ] \
@@ -283,6 +294,12 @@ for program in "$@"; do
   fi
   id="$(identifier_of "$program")"
   ents="$(entitlements_of "$program")" || exit 1
+  # Library validation is given up by the one program that holds nothing.
+  if [ -n "$ents" ] && [ "$(basename "${program%.exe}")" != pill-dictation-worker ] \
+    && grep -qF com.apple.security.cs.disable-library-validation "$ents"; then
+    echo "macos-sign.sh: $program is not signed with $ents: only pill-dictation-worker may do without library validation" >&2
+    exit 1
+  fi
   pflags=("${flags[@]}")
   [ -z "$ents" ] || pflags+=(--entitlements "$ents")
   codesign "${pflags[@]}" --identifier "$id" "$program"

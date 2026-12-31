@@ -533,8 +533,13 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   Whisper), redirected to GitHub's release file hosts (`release-assets.githubusercontent.com`,
   `objects.githubusercontent.com`). The hub fetches it when you download or install a local model,
   when you choose an installed local model, and as it starts when the local model in use has
-  none. Each release file is pinned in the hub by its SHA-256 and size, checked before anything is
-  taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
+  none. For Parakeet it also fetches sherpa-onnx's library from the same release, to keep the model
+  loaded between recordings. That library runs in a program of its own, `pill-dictation-worker`,
+  which the hub starts and talks to over pipes, and which has none of the hub's keys or data. On
+  macOS it is the only Pill program allowed to load a library that Pill's own team did not sign, so
+  it loads only the two files whose SHA-256 is built into it; `pill-hub` keeps macOS's library
+  validation. Each release file is pinned in the hub by its SHA-256 and size, checked before
+  anything is taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
   turns voice notes that are not WAV (CAF, Ogg, M4A) into WAV for a local model or chat audio, is
   the machine's own when it is on the `PATH`; when it is not, the hub downloads a pinned static
   build (`ffmpeg` and `ffprobe` alone) from `github.com` (`motrixapp/ffmpeg-static`, the same

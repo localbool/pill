@@ -171,7 +171,10 @@ case "$mode" in
       fi
     } >&2
     ;;
-  ents) sig | sed -n 's/^ent=//p' ;;
+  ents)
+    sig | sed -n 's/^ent=//p'
+    if [ "${FAKE_HOW:-}" = any-library ] && [ "$(basename "$f")" = "$FAKE_BAD" ]; then echo "<key>com.apple.security.cs.disable-library-validation</key>"; fi
+    ;;
 esac
 exit 0
 FAKE
@@ -242,7 +245,7 @@ FAKE
 chmod 755 "$fake/codesign" "$fake/xcrun" "$fake/spctl" "$fake/ditto" "$fake/lipo" "$fake/sleep"
 
 # -------------------------------------------------- the unsigned tarballs
-programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver"
+programs="pill pill-hub pill-node pill-gateway pill-watchdog pill-dictation-worker pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph pill-vm-darwin pill-vm-net cua/cua-driver"
 macho() { # <arch> <path> <name>: a stand-in Mach-O file, thin or universal
   mkdir -p "$(dirname "$2")"
   if [ "$1" = universal ]; then printf '\312\376\272\276\000\000\000\002\n' >"$2"; else printf '\317\372\355\376\014\000\000\001\n' >"$2"; fi
@@ -472,7 +475,7 @@ for arch in aarch64 x86_64 universal; do
   "$gtar" -xpzf "$signed/$t.tar.gz" -C "$tmp/x"
   r="$tmp/x/$t"
   show() { "$fake/codesign" -dvv "$1" 2>&1; "$fake/codesign" -d --entitlements - --xml "$1"; }
-  for want in "pill cli" "pill-hub hub" "pill-node node com.apple.security.automation.apple-events" "pill-vm-darwin vm-darwin com.apple.security.virtualization" \
+  for want in "pill cli" "pill-hub hub" "pill-dictation-worker dictation-worker com.apple.security.cs.disable-library-validation" "pill-node node com.apple.security.automation.apple-events" "pill-vm-darwin vm-darwin com.apple.security.virtualization" \
     "pill-vm-net vm-net" "cua/cua-driver cua-driver com.apple.security.device.screen-capture" "PillNode.app node com.apple.security.automation.apple-events" \
     "PillNode.app/Contents/MacOS/pill-vm-darwin vm-darwin com.apple.security.virtualization" "PillNode.app/Contents/Helpers/cua-driver cua-driver com.apple.security.device.screen-capture" \
     "pill-vm-krun vm-krun com.apple.security.hypervisor" "PillNode.app/Contents/MacOS/pill-vm-krun vm-krun com.apple.security.hypervisor"; do
@@ -522,6 +525,7 @@ is "  ... and the same record of the unsigned ones" "$(sha "$tmp/again/pill-v$ve
 # --------------------------------------------------------- ways to fail
 for c in "adhoc|pill-hub|pill-hub is ad hoc signed" "team|pill-hub|pill-hub is signed by another team than $team (OTHERTEAM9)" "personal|pill-hub|(HVG39427R3)" \
   "development|pill-hub|pill-hub is not signed with a Developer ID Application" "no-runtime|pill-hub|pill-hub has no hardened runtime" "no-timestamp|pill-hub|pill-hub has no secure timestamp" \
+  "any-library|pill-hub|pill-hub holds the entitlement com.apple.security.cs.disable-library-validation, which is pill-dictation-worker's alone" \
   "broken|pill-hub|pill-hub does not verify" "adhoc|pill-shim|PillNode.app/Contents/MacOS/pill-shim is ad hoc signed" "no-timestamp|libkrun.1.dylib|libkrun.1.dylib has no secure timestamp"; do
   IFS='|' read -r how f text <<<"$c"
   refused "the audit: $how ($f)" 1 "$text" FAKE_BAD="$f" FAKE_HOW="$how" -- "${common[@]}"
@@ -606,6 +610,25 @@ for h in krun:hypervisor darwin:virtualization; do
   has "  ... naming it" "$tmp/err" "no entitlements at $tmp/lone/scripts/../crates/node/vm/${h%%:*}/$n.entitlements"
   unsigned_yet
 done
+# pill-dictation-worker alone may load a library another team signed.
+worker=pill-dictation-worker anylib=com.apple.security.cs.disable-library-validation
+plist="$here/../crates/dictation-worker/$worker.entitlements"
+is "$worker's plist holds that one key, and nothing else" "$(grep -o '<key>[^<]*</key>' "$plist" | tr '\n' ' ')" "<key>$anylib</key> "
+macho aarch64 "$tmp/m/$worker" "$worker"
+exits "macos-sign.sh: $worker with an identity" 0 sign "$identity" "$here/macos-sign.sh" "$tmp/m/$worker"
+has "  ... with its entitlement" "$tmp/out" "as dev.pill.dictation-worker ($identity, 1 entitlements from $worker.entitlements)"
+has "  ... and the hardened runtime" "$log" "--options runtime"
+macho aarch64 "$tmp/m/$worker" "$worker"
+: >"$log"
+exits "macos-sign.sh: $worker ad hoc" 0 sign - "$here/macos-sign.sh" "$tmp/m/$worker"
+is "  ... with none" "$(grep -- '--sign' "$log")" "codesign --force --sign - --identifier dev.pill.dictation-worker $tmp/m/$worker"
+exits "macos-sign.sh: $worker without its plist is refused" 1 sign "$identity" "$tmp/lone/scripts/macos-sign.sh" "$tmp/m/$worker"
+has "  ... naming it" "$tmp/err" "no entitlements at $tmp/lone/scripts/../crates/dictation-worker/$worker.entitlements"
+macho aarch64 "$tmp/m/pill-hub" pill-hub
+: >"$log"
+exits "macos-sign.sh: pill-hub with $worker's plist is refused" 1 env PILL_MACOS_SIGN_ENTITLEMENTS="$plist" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"
+has "  ... saying why" "$tmp/err" "only $worker may do without library validation"
+lacks "  ... and is not signed" "$log" "--sign"
 
 # ------------------------------------------------------------ release.yml
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [^ #]/ { exit } f { print }' "$workflow"; }

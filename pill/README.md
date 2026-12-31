@@ -20,6 +20,7 @@ domain, URLs and email addresses, and use `pill` for the command.
 | `crates/record` | The SQLite state machine the hub owns: deterministic reducers, actor permissions, sealed compartments, the event history. |
 | `crates/proto` | The types every part shares: ids, rows, commands and events. |
 | `crates/platform` | `pill-platform`: the OS contracts Pill runs on (private files, process trees, sealed folders, local transport, terminals, execution, confinement, desktop, VMs, lifecycle) and what each can do on this machine. |
+| `crates/dictation-worker` | `pill-dictation-worker`: keeps a local Parakeet model loaded between recordings, apart from the hub and with none of its keys or data. |
 | `crates/gateway` | `pill-gateway`: every API-provider model request, with the provider key swapped in and usage counted. |
 | `crates/node` | `pill-node`, a Cargo workspace of its own because it links the engine: runs threads on a machine in worktrees, microVMs or cloud Sandboxes. |
 | `crates/sync`, `client/sync` | The typed WebSocket feed that keeps a screen's own copy current, hub side and client side. |

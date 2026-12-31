@@ -1825,7 +1825,7 @@ export function planVerification(files, fs, plan = {}) {
 
 /** The crates of the programs Pill ships for Windows: their build scripts share pill/crates/win_versioninfo.rs. */
 const WINDOWS_PROGRAM_CRATES = Object.freeze([
-  "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
+  "pill/crates/dictation-worker", "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
   "pill/crates/sandbox-blaxel", "pill/crates/sandbox-boat", "pill/crates/sandbox-boxd",
   "pill/crates/sandbox-daytona", "pill/crates/sandbox-e2b", "pill/crates/sandbox-instabox",
   "pill/crates/sandbox-modal", "pill/crates/sandbox-morph", "pill/crates/sandbox-sprites", "pill/crates/shim",
