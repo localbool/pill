@@ -841,7 +841,14 @@ async fn remote_check_within(way: &WayIn, entry: &Entry, row: &IntegrationProfil
     if !background {
         mcp.ask_sign_in_anew(&plan.token_key);
     }
-    match mcp.probe_remote(&plan, within).await {
+    // A key its service's own check proves is held to it here too, so one
+    // revoked since is found out. One that cannot be made says nothing.
+    let site = match plan.auth.api_key.as_deref().map(|key| crate::remote_mcp_key::site_of(entry, row, key)) {
+        Some(Ok(site)) => site,
+        Some(Err(why)) => return Found::Unknown(why),
+        None => None,
+    };
+    match mcp.probe_remote(&plan, site.as_ref(), within).await {
         crate::mcp_proxy::RemoteHealth::Ok(_) => Found::Ok,
         crate::mcp_proxy::RemoteHealth::SignedOut(reason) => {
             let reason = if keyed { key_signed_out_words(entry.name(), row.auth_state, row.auth_reason.as_deref(), &reason) } else { reason };
@@ -1711,7 +1718,8 @@ mod tests {
                 assert_eq!(interval(&entry(id), provider, state), expected, "{id} {provider:?} {state:?}");
             }
         };
-        for probe in super::super::SITE_CHECKS {
+        // RentCast's plugin ships after its check (`tests/planning.rs`).
+        for probe in super::super::SITE_CHECKS.iter().filter(|probe| probe.id != "rentcast" || super::super::catalog().get(probe.id).is_some()) {
             every(probe.id, probe.provider, SERVER_EVERY);
         }
         for id in ["resend", "figma-code-connect"] {

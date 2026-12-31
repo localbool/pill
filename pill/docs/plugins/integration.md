@@ -2616,6 +2616,7 @@ may be left out: the way's one secret, sent as `Authorization: Bearer
 | `read_only_enforcement` | What holds a Read-only grant, never advisory: `tool_annotations` (left out: only tools with `readOnlyHint: true` and never `destructiveHint: true`) or `tool_allowlist` (only the tools `read_only_tools` names, and never one with `destructiveHint: true`, for a server that annotates nothing). |
 | `read_only_tools` | The tools a Read-only grant may list and call: 1 to 64 tool names, each named once. Needed with `tool_allowlist`, refused otherwise; the way's `test_mcp_tool` must be one of them. Never beside `runtime.tier_tools.read_only` (with `tool_annotations`, that list holds a Read-only grant instead), and every one is named by `runtime.tier_tools.standard` and `admin` where they are listed. |
 | `allow_custom_host` | `true`: the server is the member's own, named in `runtime.remote_mcp_url` by a `url` or `host` field (see **Its address** above). Left out (`false`): the address is the manifest's. |
+| `test_reaches_only` | `true`: the way's `test_mcp_tool` never reads the key (the server answers it for anyone, and its only call that reads one is billed or changes something). A test that passes then says the server was reached, never that it took the key. Left out (`false`): `test_mcp_tool` proves the key. |
 
 ```json
 {

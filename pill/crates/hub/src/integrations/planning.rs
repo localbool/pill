@@ -899,7 +899,9 @@ enum SiteAt {
 /// service's own read of who the secret signs in as. The site's check
 /// takes the place of `auth.test_args` where a way gives both (Resend's
 /// `whoami` never leaves the machine; Figma's, Zotero's and vdirsyncer's
-/// prove only the install).
+/// prove only the install). A hosted MCP server's API key is checked by the
+/// hub, beside its `auth.test_mcp_tool` ([`crate::remote_mcp_key::site_check`]):
+/// its secret goes in a header, by `GET`.
 pub(super) struct SiteProbe {
     /// The catalog id.
     pub(super) id: &'static str,
@@ -946,6 +948,13 @@ pub(super) const SITE_CHECKS: &[SiteProbe] = &[
     SiteProbe { also_ok: &[(403, "scope")], ..SiteProbe::keyed("figma", "https://api.figma.com/v1/me", "api_key", "X-Figma-Token", false) },
     SiteProbe { also_ok: &[(403, "scope")], ..SiteProbe::keyed("figma-code-connect", "https://api.figma.com/v1/me", "access_token", "X-Figma-Token", false) },
     SiteProbe::keyed("zotero", "https://api.zotero.org/keys/current", "api_key", "Zotero-API-Key", false),
+    // A hosted server's key, checked by the hub itself
+    // ([`crate::remote_mcp_key`]): its tools that read no key are free, and
+    // the one that does is billed. This read names no address, so a live key
+    // gets 400 `resource/bad-request`, or 403 `auth/api-key-access-denied`
+    // where it is kept to other endpoints; a dead one gets 401. None of them
+    // is billed. Never a read that could answer 2xx: RentCast bills those.
+    SiteProbe { also_ok: &[(400, "bad-request"), (403, "api-key-access-denied")], ..SiteProbe::keyed("rentcast", "https://api.rentcast.io/v1/avm/value", "api_key", "X-Api-Key", false) },
     SiteProbe::dav("icloud", "caldav_url", "/", "email"),
     // Fastmail's root answers 404; its calendars answer 401 or 207.
     SiteProbe::dav("fastmail", "caldav_url", "/dav/calendars", "email"),
