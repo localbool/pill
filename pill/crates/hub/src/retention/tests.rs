@@ -1371,6 +1371,28 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
     }
 }
 
+/// A run whose arguments are in a string of a script that can be read is told
+/// by what the string says: a profile that is `null` there is none named.
+#[test]
+fn a_profiles_matcher_reads_a_null_profile_in_a_string_as_none_named() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    for (value, of_work, of_bare) in [("null", false, true), (r#""default""#, false, true), (r#""work""#, true, false), (r#""home""#, false, false)] {
+        let parsed = format!(r#"integration_exec(JSON.parse('{{"integration":"acme","profile":{value}}}'))"#);
+        let call = format!(r#"{{"tool":"integration_exec","integration":"acme","profile":{value}}}"#);
+        let handed = format!(r#"run("{}")"#, call.replace('"', r#"\""#));
+        for code in [parsed, handed] {
+            assert!(script::Script::read(&code).is_some(), "{code}");
+            assert_eq!(takes_script([&work, &bare], &code), [of_work, of_bare], "{code}");
+        }
+    }
+    // One of them `null` is not all: a sibling's run stays.
+    let code = r#"integration_exec(JSON.parse('{"integration":"acme","profile":"home"}')); log({ profile: null })"#;
+    assert_eq!(takes_script([&work, &bare], code), [false, false], "{code}");
+}
+
 /// A script is read in time that grows with its length alone, whatever it
 /// holds: one whose brackets go deeper than any person's is left to its
 /// words, and never missed for it.
