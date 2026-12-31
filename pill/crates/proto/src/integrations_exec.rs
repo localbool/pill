@@ -7073,10 +7073,12 @@ fn csi_ends_at(bytes: &[u8], last: usize) -> bool {
 /// the start of `bytes`, ends, past its final letter (0: none): what may be
 /// left of its ESC (raw, nothing; JSON-escaped, any end of `u001b`, or all
 /// of it after backslashes, the cut having taken whether they were an even
-/// run) and its `[`, then at most [`CSI_BODY_MOST`] parameters and a letter
-/// (`[1;32m`, `1b[1m`, `;32m`, `m`). A word's own first letter reads as one
-/// too (`cvc`): so this only ever says where a word may begin besides the
-/// start, and which brackets and `;` are no place to cut.
+/// run) and its `[`, then at most [`CSI_BODY_MOST`] parameters and
+/// intermediates and a letter (`[1;32m`, `1b[1m`, `;32m`, `[0 q`, `!p`, `m`).
+/// Never through a `,`, nor a quote with no parameter before it: those are a
+/// list's (`[1, a]`, `["a", 1]`). A word's own first letter reads as one too
+/// (`cvc`): so this only ever says where a word may begin besides the start,
+/// and which brackets and `;` are no place to cut.
 fn cut_csi_end(bytes: &[u8]) -> usize {
     const ESC: &[u8] = b"u001b";
     let slashes = bytes.iter().take_while(|b| **b == b'\\').count();
@@ -7088,8 +7090,11 @@ fn cut_csi_end(bytes: &[u8]) -> usize {
         None if slashes == 0 => 0,
         None => return 0,
     };
-    let params = bytes[body..].iter().take(CSI_BODY_MOST).take_while(|b| (0x30..=0x3f).contains(*b)).count();
-    if bytes.get(body + params).is_some_and(u8::is_ascii_alphabetic) { body + params + 1 } else { 0 }
+    let said = &bytes[body..bytes.len().min(body + CSI_BODY_MOST)];
+    let params = said.iter().take_while(|b| (0x30..=0x3f).contains(*b)).count();
+    let between = |b: &u8| (0x20..=0x2f).contains(b) && *b != b',' && (params > 0 || !matches!(b, b'"' | b'\''));
+    let last = body + params + said[params..].iter().take_while(|b| between(b)).count();
+    if bytes.get(last).is_some_and(u8::is_ascii_alphabetic) { last + 1 } else { 0 }
 }
 
 /// Whether a word runs on into the byte at `i` from before it: a word byte
@@ -7117,7 +7122,8 @@ fn word_before(bytes: &[u8], i: usize) -> bool {
 /// matches of one pass come in order, so each is answered from where the
 /// last left off. Read from where the text is kept: a front cut may split a
 /// string, and its lone closing `"` in the piece dropped would turn every
-/// string after it inside out.
+/// string after it inside out. No string holds a raw line end, so each line
+/// starts outside one, whatever the cut left of the line before.
 struct JsonStrings<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -7135,7 +7141,9 @@ impl<'a> JsonStrings<'a> {
     fn inside_at(&mut self, to: usize) -> bool {
         while self.at < to.min(self.bytes.len()) {
             let byte = self.bytes[self.at];
-            if self.escaped {
+            if byte == b'\n' {
+                (self.inside, self.escaped) = (false, false);
+            } else if self.escaped {
                 self.escaped = false;
             } else if byte == b'\\' {
                 self.escaped = self.inside;
@@ -7438,7 +7446,7 @@ fn redact_cards_keeping(text: &str, kept: Range<usize>, front: bool) -> (String,
 /// number or code the cut split (`"cvc": "1`) never comes back in part. At
 /// the front, a `[` or `;` of an ANSI CSI sequence (`\x1b[1;32m`, whole, or
 /// split by the cut) is no such place: `32m4242...` left after it would read
-/// as a word.
+/// as a word. Nor is the last of those bytes, inside one: it goes whole.
 pub fn trim_cut_edges(text: &str, front: bool, back: bool) -> &str {
     &text[within_cut_edges(text, front, back)]
 }
@@ -7461,7 +7469,6 @@ fn within_cut_edges(text: &str, front: bool, back: bool) -> Range<usize> {
     let mut start = 0;
     if front {
         let ceiling = REDACTION_EDGE.min(end);
-        start = ceiling;
         let mut i = cut_csi_end(bytes);
         while i < ceiling {
             // `\\u001b` is a literal backslash, then words: no sequence.
@@ -7471,10 +7478,10 @@ fn within_cut_edges(text: &str, front: bool, back: bool) -> Range<usize> {
             }
             i += 1;
             if EDGES.contains(&bytes[i - 1]) {
-                start = i;
                 break;
             }
         }
+        start = i.min(end);
         while start < end && !text.is_char_boundary(start) {
             start += 1;
         }
@@ -17983,7 +17990,7 @@ mod tests {
         ];
         // The same in colour, its codes raw and JSON-escaped, the code on the
         // key's line and on the next (no `7` in any colour).
-        for on in ["\x1b[1m", "\x1b[1;32m", "\x1b[38;5;196m", "\x1b[m", r"\u001b[1m", r"\u001b[1;32m", r"\u001B[38;5;196m", r"\u001b[m", r"\\\u001b[1;32m"] {
+        for on in ["\x1b[1m", "\x1b[1;32m", "\x1b[38;5;196m", "\x1b[m", r"\u001b[1m", r"\u001b[1;32m", r"\u001B[38;5;196m", r"\u001b[m", r"\\\u001b[1;32m", "\x1b[0 q", "\x1b[!p", r"\u001b[0 q"] {
             let off = if on.starts_with('\x1b') { "\x1b[0m" } else { r"\u001b[0m" };
             streams.push((format!("some words {on}4242 4242 4242 4242{off} {on}cvc: 787{off} {words}"), 23));
             streams.push((format!("some words {on}4000-0566-5566-5556{off}, {on}cvc{off}: 787{off}, {words}"), 23));
@@ -18070,6 +18077,81 @@ mod tests {
         // The back edge still cuts at a colour code's own bracket.
         assert_eq!(trim_cut_edges("a, \x1b[1;32m4242", false, true), "a, \x1b[1;");
         assert_eq!(trim_cut_edges("a, \x1b[1m4242", false, true), "a, \x1b[");
+    }
+
+    /// `itm_01MB5CZCGM4D8874P1HBQ4E4GY` m2: nor does a front cut inside a
+    /// sequence with an intermediate byte (a cursor's style, a soft reset).
+    #[test]
+    fn a_sequence_with_an_intermediate_split_by_a_cut_is_no_place_to_cut() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        for cut in ["[0 q", "[!p", "[0\"q", "[ q", "[?1$p", "0 q", "!p", " q", "1b[0 q", r"\u001b[!p"] {
+            for number in ["4242 4242 4242 4242", "4242424242424242", "4000-0566-5566-5556", "cvc: 787", "pan: 4242 4242 4242 4241"] {
+                assert_eq!(front(&format!("{cut}{number} tail\nnext")), "next", "{cut:?} before {number:?}");
+                assert_eq!(front(&format!("{cut}{number} tail, next")), " next", "{cut:?} before {number:?}");
+            }
+            assert_eq!(front(&format!("{cut}cvc:\n787 next")), "[redacted] next", "{cut:?}");
+            assert_eq!(front(&format!("{cut}pan:\n4242 4242 4242 4241 next")), "[redacted] next", "{cut:?}");
+        }
+        // A list's own bracket, quotes and `,` are no sequence's.
+        for (text, want) in [
+            (r#"["a", 1]"#, r#""a", 1]"#),
+            ("['a', 1]", "'a', 1]"),
+            (r#"[ "a", 1]"#, r#" "a", 1]"#),
+            ("[1, a]", "1, a]"),
+            ("[1 ,a]", "1 ,a]"),
+            ("[-1, 2]", "-1, 2]"),
+            ("4, a, b", " a, b"),
+            (r#"["cvc: 787", 1]"#, r#""cvc: [redacted]", 1]"#),
+        ] {
+            assert_eq!(front(text), want, "{text:?}");
+        }
+        // Parameters and intermediates are bounded together.
+        let ones = "1".repeat(CSI_BODY_MOST - 1);
+        assert_eq!(trim_cut_edges(&format!("[{ones} q42\nnext"), true, false), "next");
+        assert_eq!(trim_cut_edges(&format!("[{ones}1 q42\nnext"), true, false), format!("{ones}1 q42\nnext"));
+    }
+
+    /// `itm_01MB5CZCGM4D8874P1HBQ4E4GY` M1: with no place to cut, a sequence
+    /// that runs past the edge goes whole, none of its end left.
+    #[test]
+    fn a_colour_code_across_the_edge_goes_whole() {
+        let presets = [RedactionPreset::PaymentCard];
+        for on in ["\x1b[1;32m", r"\u001b[1;32m", "\x1b[0 q"] {
+            // From ending right at the edge to starting on its last byte.
+            for pad in REDACTION_EDGE - on.len()..REDACTION_EDGE {
+                let cut = format!("{}{on}", "x".repeat(pad));
+                assert_eq!(trim_cut_edges(&format!("{cut}plain tail"), true, false), "plain tail", "{on:?} after {pad}");
+                for (said, want) in [
+                    ("plain, tail", "plain, tail"),
+                    ("4242 4242 4242 4242 cvc: 787 tail", "[redacted] cvc: [redacted] tail"),
+                    ("cvc: 787 or 4000-0566-5566-5556", "cvc: [redacted] or [redacted]"),
+                ] {
+                    assert_eq!(redact_output(&format!("{cut}{said}"), &presets, true, false), want, "{on:?} after {pad}");
+                }
+            }
+        }
+        // One the front cut split, past the edge by its backslashes alone.
+        let split = format!(r"{}u001b[1;32m", r"\".repeat(REDACTION_EDGE - 3));
+        assert_eq!(redact_output(&format!("{split}cvc: 787 tail"), &presets, true, false), "cvc: [redacted] tail");
+        // Cut at the back inside it too: nothing is left.
+        assert_eq!(trim_cut_edges(&format!("{}\x1b[1;32m", "x".repeat(REDACTION_EDGE - 2)), true, true), "");
+    }
+
+    /// `itm_01MB5CZCGM4D8874P1HBQ4E4GY` m1: a front cut whose first `,` is
+    /// inside a string turns no line after it inside out.
+    #[test]
+    fn a_cut_inside_a_string_ends_with_its_line() {
+        let front = |text: &str| redact_output(text, &[RedactionPreset::PaymentCard], true, false);
+        let line = r#"{"note": "card: 4242424242424242, thanks", "cvc": 123}"#;
+        let want = r#"{"note": "card: [redacted], thanks", "cvc": "[redacted]"}"#;
+        assert!(serde_json::from_str::<Value>(want).is_ok());
+        // The second leaves a backslash last on its line.
+        for first in [r#""note": "a, b", "cvc": 123}"#, r#""note": "a, b" \"#] {
+            let out = front(&format!("{first}\n{line}\n{line}\n"));
+            assert_eq!(out.split_once('\n').unwrap().1, format!("{want}\n{want}\n"), "{first:?}");
+        }
+        // Not cut: a line's stray `"` is that line's alone.
+        assert_eq!(redact_payment_cards(&format!("a 5\" pipe\n{line}")), format!("a 5\" pipe\n{want}"));
     }
 
     /// `itm_01MB56HTDW56PJ6DV6909YK58J` M1: a string the front cut split
