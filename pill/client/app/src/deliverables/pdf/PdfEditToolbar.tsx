@@ -235,10 +235,11 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
     else if (t.left - clear < r.left) row.scrollLeft -= r.left + clear - t.left;
     shownAt = row.scrollLeft;
   };
-  // One word for the three, the same after an edit or a save as before it: neither is a tool chosen. A memo,
-  // as an effect alone runs again whenever what it reads does, its word the same or not.
+  // The tool itself, not its group (Highlight to Underline shows the group's button too), and not whether a row is open
+  // beside it: a mark chosen or let go opens and closes one with no tool chosen (`line`, below, sees to that). A memo, as
+  // an effect alone runs again whenever what it reads does, its word the same or not.
   createEffect(
-    createMemo(() => (c.active() ? `${c.group()} ${showSub()}` : "")),
+    createMemo(() => (c.active() ? c.tool() : "")),
     (on) => {
       if (!on) return;
       const frame = requestAnimationFrame(reveal);
@@ -247,9 +248,9 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
   );
   /**
    * And as the tools' line changes width under a tool already chosen. The surface itself another width (the phone turned
-   * on its side, the window resized) or the row drawn anew, always. The line alone (its settings growing, styles
-   * arriving, a save widening the revision beside it), only while the strip stands where the tool was last shown: pulled
-   * along since, it is a person's, and what is under their finger stays there.
+   * on its side, the window resized) or the row drawn anew, always. The line alone (its settings growing, a chosen
+   * mark's opening or closing beside it, styles arriving, a save widening the revision), only while the strip stands
+   * where the tool was last shown: pulled along since, it is a person's, and what is under their finger stays there.
    */
   let lineWidth = -1, surfaceWidth = -1;
   /** Moved since the tool was last shown, by more than a wider line's shorter run takes back by itself. */

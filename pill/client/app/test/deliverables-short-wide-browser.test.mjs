@@ -29,7 +29,8 @@
 //     strip of slides runs nowhere sideways right to left, and the ring round the slide in view is clear of its scrollbar.
 //   - A phone turned with a text's, code's or PDF's Find open keeps the field, the keys in it and Escape.
 //   - A PDF's chosen tool stays in sight as it is chosen and as the surface changes size; a strip pulled along since is
-//     left where it is by an edit and its save, however wide the revision beside it grows.
+//     left where it is by an edit and its save, however wide the revision beside it grows, and by a mark chosen, let go
+//     or deleted. Another tool of the same group brings it back to the group's button.
 //   - 390×844 is as it was: the tools at the foot, Find over the Replace row. 1194×834 is no short surface.
 //   - 1280×380 with a mouse (Expanded): Find is the bar too, and Escape gives the keys back.
 //
@@ -291,14 +292,83 @@ test("short and wide in the live app: one bar, any Find in it, the file's height
             await settled();
             const now = await read(), hit = await under(was);
             console.log(`# turned ${at}, turn ${n}: ${J({ was: was.at, now: now.at, w: [was.w, now.w], on: now.on, hit })}`);
-            if (Math.abs(now.at - was.at) <= 1) continue;
-            // Slid away, the button is out of reach for another turn: said, and on to the next size.
+            if (Math.abs(now.at - was.at) <= 1 && hit === TURN) continue;
+            // Slid away, or another button where it was: said, and on to the next size.
             moved.push(`${at}, turn ${n}: from ${was.at} to ${now.at}, ${hit} under the finger`);
             break;
           }
         }
       }
       assert.deepEqual(moved, [], "held at every size");
+      await s.device(DEVICES.side);
+    });
+
+    await t.test("a PDF's strip pulled along: another tool of the group brings it back, a mark chosen, let go or deleted does not", async () => {
+      const row = `document.querySelector(".dlv-bar .pdfe-groups")`;
+      const tool = (name) => `[...document.querySelectorAll(".dlv-bar .pdfe-groups .pdfe-tool")].find((b) => b.getAttribute("aria-label") === ${J(name)} && !b.disabled)`;
+      const settled = async () => { await new Promise((r) => setTimeout(r, 600)); await s.drawn(); };
+      const read = () => s.app.run(`(() => { const row = ${row}, r = row.getBoundingClientRect(), on = row.querySelector('[data-cluster="tools"] [aria-pressed="true"]'), b = on.getBoundingClientRect(); return { on: on.getAttribute("aria-label"), l: b.left - r.left, r: r.right - b.right, w: row.clientWidth, at: row.scrollLeft, run: row.scrollWidth - row.clientWidth, sub: !!document.querySelector(".dlv-bar .pdfe-sub"), marks: document.querySelectorAll(".pdfe-obj").length, chosen: document.querySelectorAll(".pdfe-obj[data-selected]").length }; })()`);
+      const inSight = (m) => m.l >= -0.6 && m.r >= -0.6;
+      /** A point of the page for a finger (`s.press`): so far across, so far down what is seen of it between the bar and the tray under the file. Not drawn when something else is there. */
+      const onPage = (x, y) => `(() => { const page = document.querySelector(".dla-pdf-page"), p = page.getBoundingClientRect(), top = Math.max(p.top, document.querySelector(".dlv-bar").getBoundingClientRect().bottom), end = Math.min(p.bottom, page.closest(".dlv-body").getBoundingClientRect().bottom), left = p.left + p.width * ${x} - 1, at = top + (end - top) * ${y} - 1; return page.contains(document.elementFromPoint(left + 1, at + 1)) && { getBoundingClientRect: () => ({ left, top: at, width: 2, height: 2 }) }; })()`;
+      const jumped = [];
+      for (const d of [on844, DEVICES.side, DEVICES.low]) {
+        await s.device(d);
+        await s.fresh("pdf");
+        await s.open("pdf", "own");
+        await s.press(`document.querySelector(${J(`${MAIN} .pdfe-toggle`)})`);
+        await s.app.until(`!!(${tool("Mark text")})`, 40_000);
+
+        // Pulled to its end, then another tool of the group already chosen: its button is shown again.
+        for (const [group, other] of [["Mark text", "Underline"], ["Draw", "Box"]]) {
+          const at = `${d.name}, ${group} to ${other}`;
+          await s.app.run(`(${tool(group)}.click(), true)`);
+          await settled();
+          await s.app.run(`(${row}.scrollLeft = 9999, true)`);
+          await settled();
+          const far = await read();
+          assert.ok(far.on === group && !inSight(far), `${at}: pulled out of sight (${J(far)})`);
+          await s.app.run(`(document.querySelector(${J(`.dlv-bar .pdfe-sub .pdfe-chip[aria-label="${other}"]`)}).click(), true)`);
+          await settled();
+          const m = await read();
+          console.log(`# within ${at}: ${J({ was: far.at, now: m.at, l: m.l, r: m.r })}`);
+          if (!(m.on === group && inSight(m))) jumped.push(`${at}: left out of sight (${J(m)})`);
+        }
+
+        // A stamp put down is chosen, in Select; let go, its settings close.
+        await s.app.run(`(${tool("Stamp")}.click(), true)`);
+        await settled();
+        await s.press(onPage(0.5, 0.5));
+        await s.app.until(`!!document.querySelector(".pdfe-obj[data-selected]") && !!document.querySelector(".dlv-bar .pdfe-sub")`, 20_000);
+        // Saved, its tray is under the file: only then does the page stay where it is for the next tap.
+        await s.app.until(`!!document.querySelector(".dlv-tray-foot")`, 20_000);
+        await settled();
+        await s.press(onPage(0.06, 0.9));
+        await s.app.until(`!document.querySelector(".pdfe-obj[data-selected]") && !document.querySelector(".dlv-bar .pdfe-sub")`, 10_000);
+        await settled();
+        // The strip pulled along by hand with nothing chosen: each of these opens or closes the settings beside it.
+        await s.app.run(`(${row}.scrollLeft = 9999, true)`);
+        await settled();
+        const was = await read();
+        assert.ok(was.on === "Select" && !was.sub && was.at > 100 && !inSight(was), `${d.name}: pulled along (${J(was)})`);
+        for (const [what, act, want] of [
+          ["chosen", () => s.press(`document.querySelector(".pdfe-obj")`), { sub: true, marks: 1, chosen: 1 }],
+          ["let go", () => s.press(onPage(0.06, 0.9)), { sub: false, marks: 1, chosen: 0 }],
+          ["chosen again", () => s.press(`document.querySelector(".pdfe-obj")`), { sub: true, marks: 1, chosen: 1 }],
+          ["deleted", () => s.app.run(`(${tool("Delete selected")}.click(), true)`), { sub: false, marks: 0, chosen: 0 }],
+        ]) {
+          await act();
+          await settled();
+          const m = await read();
+          console.log(`# a mark ${what}, ${d.name}: ${J({ was: was.at, now: m.at, w: [was.w, m.w], on: m.on })}`);
+          assert.deepEqual({ on: m.on, sub: m.sub, marks: m.marks, chosen: m.chosen }, { on: "Select", ...want }, `${d.name}: the mark ${what} (${J(m)})`);
+          if (Math.abs(m.at - was.at) <= 1) continue;
+          jumped.push(`${d.name}, a mark ${what}: from ${was.at} to ${m.at}`);
+          await s.app.run(`(${row}.scrollLeft = ${was.at}, true)`);
+          await settled();
+        }
+      }
+      assert.deepEqual(jumped, [], "at every size");
       await s.device(DEVICES.side);
     });
 
