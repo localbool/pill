@@ -979,11 +979,10 @@ fn line_prints_a_secret(line: &str) -> bool {
     let flat: String = line.chars().map(|c| if matches!(c, '\'' | '"' | '{' | '}' | '$') { ' ' } else { c }).collect();
     flat.split(['|', ';', '&', '\n', '(', ')', '`']).any(|part| {
         let words: Vec<&str> = part.split_whitespace().collect();
-        let program = |word: &str| word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase();
-        let runs = |of: &[&str]| words.iter().any(|word| of.contains(&program(word).as_str()));
+        let runs = |of: &[&str]| words.iter().any(|word| of.contains(&program_of(word).as_str()));
         let secret = |word: &&str| word.split([',', '/', '.']).any(|word| matches!(word.to_ascii_lowercase().as_str(), "secret" | "secrets"));
         let plain = |word: &&str| {
-            let word = program(word);
+            let word = program_of(word);
             LINE_WORDS.contains(&word.as_str()) || PLAIN_VAULTS.contains(&word.trim_end_matches("-cli"))
         };
         words.iter().any(|word| is_secret_file(word) || is_showing_flag(word))
@@ -993,10 +992,15 @@ fn line_prints_a_secret(line: &str) -> bool {
             || ((runs(CLUSTERS) || runs(&["ssh"])) && words.len() > 1 && words.last() == Some(&"env"))
             || words.iter().enumerate().any(|(at, word)| {
                 let first = at == 0 || RUNS.contains(&words[at - 1]) || words[at - 1].split_once('=').is_some_and(|(name, _)| !name.starts_with('-'));
-                let name = program(word);
+                let name = program_of(word);
                 first && (VAULTS.contains(&name.as_str()) || (matches!(name.as_str(), "env" | "export" | "declare" | "set") && crate::redact::command_prints_secrets(&words[at..words.len().min(at + 32)].join(" "))))
             })
     })
+}
+
+/// The program a word of a line runs: its file's name, in lower case.
+fn program_of(word: &str) -> String {
+    word.rsplit('/').next().unwrap_or(word).to_ascii_lowercase()
 }
 
 fn is_showing_flag(word: &str) -> bool {
@@ -1068,7 +1072,7 @@ fn runs_a_secret(input: &Value) -> bool {
     command.extend(args.iter().filter(|arg| !arg.contains(char::is_whitespace)));
     said.into_iter().any(|(at, line)| if at >= shell { line_prints_a_secret(line) } else { crate::redact::command_prints_secrets(line) })
         || command[1..].iter().any(|arg| !arg.starts_with('-') && is_one_of(&words_of(arg), COMMAND_WORDS))
-        || (ssh && args.iter().skip(1).any(|arg| VAULTS.contains(arg)))
+        || (ssh && args.iter().skip(1).any(|arg| VAULTS.contains(&program_of(arg).as_str())))
         || line_prints_a_secret(&command.join(" "))
 }
 
@@ -1766,9 +1770,10 @@ fn named_on_a_line(text: &str, at: usize, (line, line_end): (usize, usize), uncl
     if row.starts_with(['[', '{']) {
         let end = past_brackets(bytes, from).unwrap_or_else(|| {
             *unclosed += 1;
-            // Cut short after its first line, or a word of a title
-            // (`token: [wip x`), which its column or its line ends.
-            if row[1..].trim().is_empty() || *unclosed > UNCLOSED { text.len() } else { from + row.find('\t').unwrap_or(row.len()) }
+            // Cut short after its first line, which says more follows, or a word
+            // of a title (`token: [wip x`), which its column or its line ends.
+            let first = row[1..].trim();
+            if first.is_empty() || first.ends_with(',') || *unclosed > UNCLOSED { text.len() } else { from + row.find('\t').unwrap_or(row.len()) }
         });
         return Some((from, end));
     }
@@ -1785,10 +1790,11 @@ fn named_on_a_line(text: &str, at: usize, (line, line_end): (usize, usize), uncl
         ',' | '}' | ']' if quoted => true,
         c => c.is_whitespace() && !whole,
     };
-    // A line in a text written in JSON or code ends where that says so.
+    // A line in a text written in JSON or code ends where that says so, past
+    // the tabs before what it is given.
     let row = if whole && escaped {
-        let word = row.find(|c| ends(c, false)).unwrap_or(row.len());
-        &row[..word.max(escaped_line_end(row))]
+        let tabs = row.len() - row.trim_start_matches("\\t").len();
+        &row[..tabs + escaped_line_end(&row[tabs..])]
     } else {
         row
     };
@@ -4225,6 +4231,8 @@ mod tests {
         for (given, want) in [
             (format!("12\tfix token: [wip x\tOPEN\n{rows}"), format!("12\tfix token: [REDACTED]\tOPEN\n{rows}")),
             (format!("fix token: {{wip x\n{rows}"), format!("fix token: [REDACTED]\n{rows}")),
+            // A list cut short, which its line says goes on, is all the rest.
+            ("found \"tokens\": [\"x1\",\n  \"x2\"".to_owned(), "found \"tokens\": [REDACTED]".to_owned()),
             ("tokens: [a,\n b]\nid: 7".to_owned(), "tokens: [REDACTED]\nid: 7".to_owned()),
             ("found \"tokens\": [\n  \"a\",\n  \"b".to_owned(), "found \"tokens\": [REDACTED]".to_owned()),
         ] {
@@ -4336,6 +4344,9 @@ mod tests {
             ("a\t^[[36;1mDB_PASSWORD=x1^[[0m\tb", "a\t^[[36;1mDB_PASSWORD=[REDACTED]\tb"),
             (r#"data: {"t":"one\npassword: a b\ntwo","id":7}"#, r#"data: {"t":"one\npassword: [REDACTED]\ntwo","id":7}"#),
             (r#"data: {"t":"one\nCookie: a=1; b=2","id":7}"#, r#"data: {"t":"one\nCookie: [REDACTED]","id":7}"#),
+            (r#"data: {"t":"one\nCookie: sid=abc","id":7}"#, r#"data: {"t":"one\nCookie: [REDACTED]","id":7}"#),
+            (r#"data: {"t":"one\nDB_PASSWORD=x1\ntwo","id":7}"#, r#"data: {"t":"one\nDB_PASSWORD=[REDACTED]\ntwo","id":7}"#),
+            (r"one\r\npassword:\tx1 x2\r\ntwo three", r"one\r\npassword:[REDACTED]\r\ntwo three"),
             (r"C:\token: x1", r"C:\token: [REDACTED]"),
         ] {
             assert_eq!(without_credentials(given), want);
@@ -4485,6 +4496,8 @@ mod tests {
             (EXEC, exec("kubectl", &["exec", "web", "--", "op", "read", "op://a/b"])),
             (EXEC, exec("ssh", &["prod", "op read op://a/b"])),
             (EXEC, exec("ssh", &["prod", "op", "read", "op://a/b"])),
+            (EXEC, exec("ssh", &["prod", "/usr/local/bin/op", "read", "x"])),
+            (EXEC, exec("ssh", &["prod", "/opt/Vault", "read", "x"])),
             (EXEC, exec("ssh", &["prod", "cat .env"])),
             (EXEC, exec("ssh", &["prod", "cat", "/run/secrets/db"])),
             (EXEC, exec("docker", &["exec", "web", "cat", "/run/secrets/db"])),
@@ -4559,7 +4572,7 @@ mod tests {
     fn a_hostile_answer_is_read_in_step_with_its_length() {
         for unit in [
             "\"", "\\", "\\\"", "\"token\":\"", "\":\\\\\\\"", "\" ", "sk-", "\"password\": \\\"", "[", "{\"a\":", "[\n", "[\"", "{\"tokens\":[", "\"tokens\":[\n", "token: [\n", "eyJ-", "eyJa.", "Bearer ", "basic YWxh", "://", "a://b@", "a-", "password=", "'token':'\n", "[1]", "[{\"name\":\"token\",\"value\":\"x\",\"b\":",
-            "https://discord.com/api/", "https://hooks.slack.com/[REDACTED]", "https://hooks.slack.com/a", "token: [x\n", "token: {x\t", "\\ntoken: ", "\\ntoken: true ", "\\nCookie: ", "\u{1b}[", "^[[1m", "\\u001b[1mtoken: ", "%3D", "\\n\\t",
+            "https://discord.com/api/", "https://hooks.slack.com/[REDACTED]", "https://hooks.slack.com/a", "token: [x\n", "token: {x\t", "\\ntoken: ", "\\ntoken: true ", "\\nCookie: ", r"\n#PWD=/", "\u{1b}[", "^[[1m", "\\u001b[1mtoken: ", "%3D", "\\n\\t",
         ] {
             let text = unit.repeat(200_000 / unit.len());
             for text in [ran(0, &text), text] {
