@@ -437,7 +437,8 @@ jobs:
       - name: Web app unit tests (no browser)
         run: npm --prefix pill/client/app run test:unit
       # The web app in an iOS or Android app older than it, over
-      # pill/mobile/bridge-contract.json. In src/, where test:unit does not look.
+      # pill/mobile/bridge-contract.json. test:unit runs both too;
+      # here by name, so one that is moved or gone fails.
       - name: Web app in an older mobile app
         working-directory: pill/client/app
         run: |
