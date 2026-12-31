@@ -3610,8 +3610,10 @@ mod tests {
     #[test]
     fn a_model_whose_upstreams_speak_chat_alone_is_sent_chat_completions() {
         use PillRouterWire::*;
+        /// A model's upstreams: each one's kind and dialect.
+        type Tiers<'a> = &'a [(&'a str, Option<&'a str>)];
         let all = [Anthropic, OpenaiResponses, OpenaiChat];
-        let with = |wires: &[PillRouterWire], tiers: Option<&[(&str, Option<&str>)]>| PillRouterModel {
+        let with = |wires: &[PillRouterWire], tiers: Option<Tiers<'_>>| PillRouterModel {
             input: tiers.map(|tiers| PillRouterInput {
                 tiers: tiers.iter().map(|(kind, dialect)| PillRouterInputTier { kind: (*kind).into(), dialect: dialect.map(str::to_owned), ..Default::default() }).collect(),
                 ..Default::default()
@@ -3628,7 +3630,7 @@ mod tests {
         // Not served in chat completions: as its wires go.
         assert_eq!(with(&[Anthropic, OpenaiResponses], Some(&[("api", Some("openai_chat"))])).format(), Some("messages"));
         // Any upstream of another dialect or a subscription, or none said.
-        let others: [Option<&[(&str, Option<&str>)]>; 8] = [
+        let others: [Option<Tiers<'_>>; 8] = [
             Some(&[("api", Some("openai_responses"))]),
             Some(&[("api", Some("anthropic_messages"))]),
             Some(&[("api", Some("gemini_native"))]),

@@ -67,8 +67,8 @@ use pill_proto::integrations_exec::{
 pub use pill_proto::integrations_exec::OwnerStep;
 use pill_proto::wire::ToolSpec;
 use pill_proto::{
-    clamp_to_offered, format_offered_tiers, highest_offered_tier, offered_tiers_normalize, tier_offered, Actor, CapabilityTier, Command, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessRequestRow,
-    IntegrationConnectionRow, IntegrationProfileRow, IntegrationRequestAccess, IntegrationRequestState, Member, MemberRole, NodeId, Rejected, Thread, ThreadId,
+    clamp_to_offered, format_offered_tiers, highest_offered_tier, offered_tiers_normalize, tier_offered, Actor, CapabilityTier, Command, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessOutcome, IntegrationAccessRequestRow,
+    IntegrationConnectionRow, IntegrationProfileRow, IntegrationRequestAccess, IntegrationRequestState, IntegrationUnavailableReason, Member, MemberRole, NodeId, Rejected, Thread, ThreadId,
 };
 use pill_record::SqliteStore;
 use serde_json::{json, Value};

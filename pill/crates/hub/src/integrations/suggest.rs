@@ -1089,6 +1089,10 @@ pub(super) fn blocked_by(states: &[pill_proto::ProfileAuthState]) -> &'static st
     }
 }
 
+/// What a suggestion says to do next of one the thread is given whose every
+/// use cannot run now (signed out, the vault locked).
+pub(super) const UNAVAILABLE_NEXT: &str = "it is given to this thread but cannot run now: suggest the owner put right what `unavailable` says, in plain words; no access request is needed";
+
 /// What a suggestion says to do next: an MCP server it may use, through
 /// its MCP tools; any other, through `integration_exec`. A thread in an
 /// Isolated VM (`in_vm`) is named no test: it is refused one
@@ -1096,6 +1100,8 @@ pub(super) fn blocked_by(states: &[pill_proto::ProfileAuthState]) -> &'static st
 pub(super) fn next_step(entry: &Entry, one: &Value, in_vm: bool) -> &'static str {
     if one["usable"].as_array().is_some_and(|u| !u.is_empty()) {
         if is_mcp(entry) { "use it through its MCP tools" } else { "use it: `integration_exec`" }
+    } else if one["unavailable"].as_array().is_some_and(|u| !u.is_empty()) {
+        UNAVAILABLE_NEXT
     } else if one["state"] == "not_checked" && in_vm {
         "it is connected but not checked yet: suggest the owner run Test connection in Settings, in plain words"
     } else if one["state"] == "not_checked" {
@@ -1113,6 +1119,17 @@ pub(super) fn next_step(entry: &Entry, one: &Value, in_vm: bool) -> &'static str
         "ask for it: `integration_request_access`"
     } else {
         "suggest connecting it to the owner, in plain words"
+    }
+}
+
+/// What a suggestion says to do next ([`next_step`]), where a thread on the
+/// machine that keeps it (`on_host`), given nothing of it, may still ask for
+/// it; one it is given that cannot run now is never sent to ask.
+pub(super) fn suggest_next(entry: &Entry, one: &Value, on_host: bool, in_vm: bool) -> &'static str {
+    if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) && one.get("unavailable").is_none() {
+        "ask for it: `integration_request_access`"
+    } else {
+        next_step(entry, one, in_vm)
     }
 }
 
@@ -1176,10 +1193,8 @@ pub(super) async fn suggested_for(way: &WayIn, thread: &ThreadId, args: &Value) 
                 let on_host = matches!(runtime.as_ref(), Some(EffectiveRuntime::Node { node }) if hosts_of(connection.as_slice(), &profiles, &entry.id, None).contains(node));
                 let next = if access_unread {
                     ACCESS_UNREAD_NEXT
-                } else if on_host && one["connected"] == true && one["usable"].as_array().is_some_and(Vec::is_empty) {
-                    "ask for it: `integration_request_access`"
                 } else {
-                    next_step(entry, &one, in_vm)
+                    suggest_next(entry, &one, on_host, in_vm)
                 };
                 one["next"] = json!(next);
                 if let Some(fields) = one.as_object_mut() {

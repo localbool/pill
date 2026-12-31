@@ -1165,6 +1165,72 @@ async fn the_owners_answer_to_a_reach_ask_is_honoured_and_asked_once() {
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// A profile a thread is given whose check on its machine answered `gh`'s
+/// 401 is said as such by `integration_exec` (its state, its machine and the
+/// check's reason), never as access to ask the owner for, and nothing is
+/// sent the machine. Reached from here, the owner's fix is all it waits on;
+/// once its owner turns off Other machines and sandboxes, it says why this
+/// thread could not reach it even then, and promises no "try again".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_given_profile_signed_out_on_its_machine_is_said_as_such_never_as_access_to_ask_for() {
+    let mut w = World::open("integrations-proxy-signed-out", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let github = w.client.created("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
+    let mut add = |name: &str, slug: &str| {
+        let made = w.client.created("integration.profile_add", json!({ "integration_id": "github", "name": name, "slug": slug, "account_label": slug, "capability_tier": "admin" }));
+        w.hub.signed_in(&made);
+        made
+    };
+    // Orbix, signed in, is never this place's: Personal alone is.
+    let (personal, _orbix) = (add("Personal", "personal"), add("Orbix", "orbix"));
+    w.client.done("integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "github", "profiles": [{ "profile": personal, "max_capability_tier": "standard" }] }));
+    // The owner's check of its sign-in: `gh` on the studio answers 401.
+    let tested = {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd("integration.profile_test", json!({ "integration_id": "github", "profile_id": "personal" })))
+    };
+    w.studio_answers(IntegrationResult::Probed { found: true, ok: false, reason: Some("HTTP 401: Bad credentials (https://api.github.com/user)".into()) }).await;
+    let _ = tested.await.unwrap();
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": personal }))["row"].clone();
+    assert_eq!(row["auth_state"], "expired", "{row}");
+
+    // Reached from here: the outage, the owner's fix, and a "try again".
+    for named in [json!(null), json!("personal")] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "profile": named, "args": ["pr", "list"] })).await;
+        for part in ["github is given to this thread but cannot run now", "profile `personal`: its sign-in expired", "the studio", studio.as_str(), "401", "signs it in again in Settings, Integrations", "no access request needed", "try again once the owner has fixed it"] {
+            assert!(why.contains(part), "{named}: {part:?} in {why}");
+        }
+        assert!(!why.contains("integration_request_access") && !why.contains("orbix"), "{named}: {why}");
+    }
+    let listed = w.answered("integration_catalog", json!({ "query": "github" })).await;
+    let entry = listed["integrations"].as_array().unwrap().iter().find(|i| i["id"] == "github").cloned().unwrap();
+    assert_eq!((&entry["connected"], &entry["usable"]), (&json!(true), &json!([])), "{entry}");
+    assert_eq!((entry["unavailable"][0]["profile"].as_str(), entry["unavailable"][0]["auth_state"].as_str(), entry["unavailable"][0]["node_id"].as_str()), (Some("personal"), Some("expired"), Some(studio.as_str())), "{entry}");
+    let suggested = w.answered("integration_suggest", json!({ "task": "open a github pull request" })).await;
+    let next = suggested["suggestions"].as_array().unwrap().iter().find(|s| s["id"] == "github").map(|s| s["next"].to_string()).unwrap();
+    assert!(next.contains("cannot run now") && !next.contains("integration_request_access"), "{next}");
+
+    // Its owner turns off Other machines and sandboxes: why this thread
+    // could not reach it even once fixed, and no "try again".
+    w.client.done("integration.update", json!({ "connection": github, "proxy_allowed": false }));
+    for named in [json!(null), json!("personal")] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "github", "profile": named, "args": ["pr", "list"] })).await;
+        for part in ["profile `personal`: its sign-in expired", "even then, from where this thread runs", "runs only on the machine that keeps it", "no access request needed"] {
+            assert!(why.contains(part), "{named}: {part:?} in {why}");
+        }
+        assert!(!why.contains("try again") && !why.contains("integration_request_access"), "{named}: {why}");
+    }
+    let listed = w.answered("integration_catalog", json!({ "query": "github" })).await;
+    let entry = listed["integrations"].as_array().unwrap().iter().find(|i| i["id"] == "github").cloned().unwrap();
+    assert!(entry.get("unavailable").is_none(), "not reachable from here: never listed as merely signed out: {entry}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent the studio");
+
+    // A profile this place was not given: the same words as one not there.
+    let hidden = w.refused(EXEC_TOOL, json!({ "integration": "github", "profile": "orbix", "args": ["pr", "list"] })).await;
+    assert_eq!(hidden, "github has no profile \"orbix\" this thread may use (not found, or not given to its place): `integration_catalog` lists those it may");
+    let _ = (&w.laptop_id, &w.calls);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_thread_in_an_isolated_vm_is_held_as_a_caller_from_elsewhere() {
     let mut w = World::open("integrations-proxy-vm", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::VmOnLaptop).await;
