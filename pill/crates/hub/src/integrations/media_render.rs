@@ -115,14 +115,18 @@ pub type ExecFn = Arc<dyn Fn(ThreadId, Value, bool) -> std::pin::Pin<Box<dyn std
 pub struct MediaRenderRegistry {
     conn: Mutex<Connection>,
     cancels: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
-    /// Hub-run renders a restart cut short, marked `failed` when the file
-    /// was opened: their threads are told once the hub is up ([`recover`]).
+    /// Hub-run renders a restart cut short, marked when the file was opened
+    /// (`failed`, or `succeeded` with its output not registered): their
+    /// threads are told once the hub is up ([`recover`]).
     interrupted: Mutex<Vec<MediaRenderJob>>,
     exec: Mutex<Option<ExecFn>>,
 }
 
 /// What an interrupted hub-run render says: it is never run again.
 pub const INTERRUPTED: &str = "Interrupted · not retried";
+/// Why the output of a hub-run render that succeeded was not registered,
+/// where a restart came first: its thread registers it.
+pub const INTERRUPTED_REGISTER: &str = "hub restarted before output was registered · retry with media_render_update";
 /// What a canceled hub-run render says: its program was not stopped.
 pub const TRACKING_STOPPED: &str = "Tracking stopped · provider run may finish";
 
@@ -184,23 +188,30 @@ impl MediaRenderRegistry {
     /// Every hub-run render left `running` by the hub before this one: its
     /// task and its call-off went with that hub, so it is marked `failed`
     /// (never run again: a second run could be billed twice) and kept to
-    /// be told to its thread.
+    /// be told to its thread. One that had `succeeded`, its output file still
+    /// waiting to be registered (up to [`crate::deliverables::COMMIT_HUB_WAIT`]),
+    /// stays so, says why it was not, and is told too: once, for one that
+    /// says why is passed over by the next restart.
     fn interrupt_runs(&self, now: pill_proto::Millis) {
-        let ids: Vec<String> = {
+        let rows: Vec<(String, String)> = {
             let conn = self.conn();
-            let Ok(mut stmt) = conn.prepare("SELECT id FROM renders WHERE state IN ('running', 'queued') AND run IS NOT NULL") else { return };
-            let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) else { return };
+            let Ok(mut stmt) = conn.prepare("SELECT id, run FROM renders WHERE state IN ('running', 'queued', 'succeeded') AND run IS NOT NULL") else { return };
+            let Ok(rows) = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))) else { return };
             rows.filter_map(Result::ok).collect()
         };
-        for id in ids {
+        for (id, run) in rows {
+            let names_output = || serde_json::from_str::<RunPlan>(&run).is_ok_and(|plan| plan.output_file_path.is_some_and(|path| !path.trim().is_empty()));
             let changed = self.change(&id, |job| {
-                if job.state.is_terminal() || job.state == MediaRenderState::AwaitingApproval {
-                    return Err("not running".into());
+                match job.state {
+                    MediaRenderState::Running | MediaRenderState::Queued => {
+                        job.state = MediaRenderState::Failed;
+                        job.error = Some(INTERRUPTED.to_owned());
+                        job.finished_at = Some(now);
+                        job.updated_at = now;
+                    }
+                    MediaRenderState::Succeeded if job.deliverable_id.is_none() && job.error.is_none() && names_output() => not_registered(job, INTERRUPTED_REGISTER, now),
+                    _ => return Err("not cut short".into()),
                 }
-                job.state = MediaRenderState::Failed;
-                job.error = Some(INTERRUPTED.to_owned());
-                job.finished_at = Some(now);
-                job.updated_at = now;
                 Ok(())
             });
             if let Ok(job) = changed {
@@ -1070,10 +1081,12 @@ fn default_media_type(provider: MediaProvider, operation: &str) -> &'static str 
             // Whatever its command wrote, or its Flow or app made, unless it is
             // named for a node that says.
             ElevenlabsWork::Sandbox => "application/octet-stream",
+            // A composition is a video where one is connected to it, else audio:
+            // its thread says which (`media_type`).
             ElevenlabsWork::Unlisted => match flow_node_work(&normalized_operation(operation).replace('_', "-")) {
                 Some(ElevenlabsWork::Video) => "video/mp4",
-                Some(_) => "audio/mpeg",
-                None => "application/octet-stream",
+                Some(ElevenlabsWork::SoundEffects) => "audio/mpeg",
+                _ => "application/octet-stream",
             },
             // A dub of a video is one: its thread says so (`media_type`).
             _ => "audio/mpeg",
@@ -1472,15 +1485,21 @@ fn flow_node_work(node_type: &str) -> Option<ElevenlabsWork> {
     })
 }
 
+/// Whether the `model_id` that `arguments` give holds `part`, in any case:
+/// ElevenLabs makes its lipsyncs and upscales with the tools and nodes that
+/// make a video, so the model alone tells them.
+fn model_id_contains(arguments: Option<&Value>, part: &str) -> bool {
+    arguments.and_then(|given| given.get("model_id")).and_then(Value::as_str).is_some_and(|id| id.to_ascii_lowercase().contains(part))
+}
+
 /// Whether a render of `op` (normalized), which is `work`, opens a Flow's node
 /// of the kind `arguments` say: one that makes that work, or one it is named
 /// for where no price is listed for it. ElevenLabs runs lipsync and upscale
 /// models as `video-generation`, so there the `model_id` tells them.
 fn opens_flow_node(arguments: Option<&Value>, op: &str, work: ElevenlabsWork) -> bool {
-    let said = |name: &str| arguments.and_then(|given| given.get(name)).and_then(Value::as_str);
-    let Some(node_type) = said("node_type") else { return false };
+    let Some(node_type) = arguments.and_then(|given| given.get("node_type")).and_then(Value::as_str) else { return false };
     let Some(makes) = flow_node_work(node_type) else { return false };
-    let runs = |model: &str| node_type == "video-generation" && said("model_id").is_some_and(|id| id.to_ascii_lowercase().contains(model));
+    let runs = |model: &str| node_type == "video-generation" && model_id_contains(arguments, model);
     match work {
         ElevenlabsWork::Unlisted => op == normalized_operation(node_type),
         ElevenlabsWork::Lipsync => runs("lipsync"),
@@ -1491,7 +1510,8 @@ fn opens_flow_node(arguments: Option<&Value>, op: &str, work: ElevenlabsWork) ->
 
 /// Whether a render of `operation`, under way, opens the hosted `tool` called
 /// with `arguments`: one named for that very tool, or of its kind, so what a
-/// cheap render costs never opens dearer work. A Flow's node is of the kind its
+/// cheap render costs never opens dearer work. A lipsync opens the video tool
+/// for a lipsync model alone ([`model_id_contains`]). A Flow's node is of the kind its
 /// `node_type` says ([`opens_flow_node`]); what does not say its kind (several
 /// nodes, an app), and what of Runway's the catalog has no price for, only its
 /// own name opens. An ElevenLabs tool known by its `estimate_only` alone, any of its renders do.
@@ -1505,7 +1525,7 @@ fn opens_tool(provider: MediaProvider, tool: &str, arguments: Option<&Value>, op
             let work = ElevenlabsWork::of(operation);
             match tool {
                 "creative_generate_image" | "creative_edit_image" => work == ElevenlabsWork::Image,
-                "creative_generate_video" => matches!(work, ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale),
+                "creative_generate_video" => matches!(work, ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale) || (work == ElevenlabsWork::Lipsync && model_id_contains(arguments, "lipsync")),
                 "creative_generate_speech" | "creative_design_voice" => work == ElevenlabsWork::Speech,
                 "creative_transcribe_audio" => work == ElevenlabsWork::Transcript,
                 "creative_execute_sandbox" => work == ElevenlabsWork::Sandbox,
@@ -2050,6 +2070,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// One that succeeded while its output file still waited to be registered
+    /// stays so and says it was not, once: not again at the next restart, and
+    /// no more once its thread registers it. The rest are left as they were.
+    #[test]
+    fn media_render_a_restart_tells_of_an_output_it_left_unregistered_once() {
+        let dir = std::env::temp_dir().join(format!("pill-media-render-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = |path: Option<&str>| RunPlan { argv: vec!["run".into()], profile: None, timeout_s: 60, output_file_path: path.map(str::to_owned) };
+        let id: DeliverableId = "del_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+        let done = |name: &str| MediaRenderJob { finished_at: Some(2), ..job(name, T1, Some(P1), MediaRenderState::Succeeded, 2) };
+        let left = [
+            (done("rnd_NOFILE"), Some(plan(None))),
+            (done("rnd_BLANK"), Some(plan(Some(" ")))),
+            (MediaRenderJob { deliverable_id: Some(id.clone()), ..done("rnd_KEPT") }, Some(plan(Some("/w/a.png")))),
+            (MediaRenderJob { error: Some("Output not registered · no such file".into()), ..done("rnd_SAID") }, Some(plan(Some("/w/a.png")))),
+            (done("rnd_AGENT"), None),
+            (MediaRenderJob { state: MediaRenderState::Canceled, ..done("rnd_CANCELED") }, Some(plan(Some("/w/a.png")))),
+        ];
+        {
+            let r = MediaRenderRegistry::open(&dir, 1);
+            for (job, run) in &left {
+                r.put(job, run.as_ref()).unwrap();
+            }
+            r.put(&done("rnd_CUT"), Some(&plan(Some("/w/a.png")))).unwrap();
+            r.put(&job("rnd_RUN", T1, Some(P1), MediaRenderState::Running, 1), Some(&plan(Some("/w/b.png")))).unwrap();
+        }
+        let told = |r: &MediaRenderRegistry| {
+            let mut told = r.take_interrupted();
+            told.sort_by(|a, b| a.id.cmp(&b.id));
+            told
+        };
+        let said = format!("{NOT_REGISTERED}{INTERRUPTED_REGISTER}");
+        let r = MediaRenderRegistry::open(&dir, 5_000);
+        let cut = r.get("rnd_CUT").unwrap().unwrap().0;
+        assert_eq!((cut.state, cut.error.as_deref(), cut.finished_at, cut.updated_at), (MediaRenderState::Succeeded, Some(said.as_str()), Some(2), 5_000), "it ended when it did");
+        let first = told(&r);
+        assert_eq!(first.iter().map(|job| job.id.as_str()).collect::<Vec<_>>(), ["rnd_CUT", "rnd_RUN"]);
+        assert_eq!(ended_text(&first[0]), format!("[Render succeeded] Turntable (rnd_CUT) blender · {said}"));
+        assert_eq!((first[1].state, first[1].error.as_deref()), (MediaRenderState::Failed, Some(INTERRUPTED)), "one cut as it ran fails, output file or none");
+        for (job, run) in &left {
+            assert_eq!(r.get(&job.id).unwrap().unwrap(), (job.clone(), run.clone()), "{}: as it was", job.id);
+        }
+
+        drop(r);
+        let r = MediaRenderRegistry::open(&dir, 9_000);
+        assert_eq!(told(&r), vec![], "told once, however often the hub restarts");
+        assert_eq!(r.get("rnd_CUT").unwrap().unwrap().0, cut);
+        let kept = r
+            .change("rnd_CUT", |job| {
+                registered(job, Some(id.clone()), None, 9_500);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((kept.error, kept.deliverable_id), (None, Some(id)), "its thread's try takes the words away");
+        drop(r);
+        assert_eq!(told(&MediaRenderRegistry::open(&dir, 9_900)), vec![], "and registered, it is done");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn media_render_node_timeouts_are_read_by_their_shape() {
         assert!(node_timed_out("ba timed out after 300s"));
@@ -2502,6 +2582,37 @@ mod tests {
         }
     }
 
+    /// The video tool takes lipsync models too: a lipsync render opens it for
+    /// one of those alone, and no other kind of render does.
+    #[test]
+    fn media_render_opens_the_video_tool_for_a_lipsync_by_its_model() {
+        let tool = "creative_generate_video";
+        let opens = |args: &Value, operation: &str| opens_tool(MediaProvider::Elevenlabs, tool, Some(args), operation);
+        let lipsyncs = ["eleven_lipsync_v1", "sync-lipsync-v3", "veed-lipsync", "minimax-h3-max-lipsync", "Sync-LipSync-v3", "ELEVEN_LIPSYNC_V1"].map(|model| json!({ "prompt": "x", "model_id": model }));
+        let others = [json!({ "prompt": "x", "model_id": "bytedance-seedance-v2.5" }), json!({ "model_id": "topaz-video-upscale-v2" }), json!({ "model_id": "" }), json!({ "prompt": "lipsync" }), json!({ "model_id": null }), json!({ "model_id": 3 }), json!({ "model_id": ["eleven_lipsync_v1"] })];
+        for operation in ["lipsync", "lip_sync_video", "Lip-sync"] {
+            for args in &lipsyncs {
+                assert!(opens(args, operation), "{operation} {args}");
+            }
+            for args in &others {
+                assert!(!opens(args, operation), "{operation} {args}");
+            }
+            assert!(!opens_tool(MediaProvider::Elevenlabs, tool, None, operation), "{operation}");
+            // That tool alone: no other is told by its model.
+            for other in METERED_ELEVENLABS.iter().chain(METERED_ELEVENLABS_ALWAYS).filter(|other| **other != tool) {
+                assert!(!opens_tool(MediaProvider::Elevenlabs, other, Some(&lipsyncs[0]), operation), "{operation} {other}");
+            }
+        }
+        for args in lipsyncs.iter().chain(&others) {
+            for operation in ["text_to_video", "video_upscale"] {
+                assert!(opens(args, operation), "{operation} {args}: as before");
+            }
+            for operation in ["sound_effects", "music", "dubbing", "text_to_image", "text_to_speech", "voice_changer"] {
+                assert!(!opens(args, operation), "{operation} {args}");
+            }
+        }
+    }
+
     /// Runway's signed-in `tools/list` (`plugins/integrations/runway/AUDIT.md`):
     /// what only reads, and what an app's own views alone call.
     const RUNWAY_READS: [&str; 23] = [
@@ -2659,7 +2770,7 @@ mod tests {
             ("text_to_image", "image/png", "Turntable.png"),
             ("image_to_video", "video/mp4", "Turntable.mp4"),
             ("creative_run_app", "application/octet-stream", "Turntable.bin"),
-            ("composition", "audio/mpeg", "Turntable.mp3"),
+            ("composition", "application/octet-stream", "Turntable.bin"),
             ("audio_effects", "audio/mpeg", "Turntable.mp3"),
             ("reframe", "video/mp4", "Turntable.mp4"),
         ] {

@@ -985,27 +985,36 @@ fn piece_of(order: &ReadFile, size: Option<u64>) -> NodeFrame {
 /// (each a path and its size, [`rendered`]), a piece at a time as a node
 /// does, and has no other.
 async fn on_a_machine_with(w: &mut World, files: &'static [(&'static str, u64)]) -> ThreadId {
-    on_a_machine(w, |mut suite| async move {
-        while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
-            let HubFrame::ReadFile(order) = frame else { continue };
-            let size = files.iter().find(|(path, _)| *path == order.path).map(|(_, size)| *size);
-            suite.send(&piece_of(&order, size)).await;
-        }
-    })
-    .await
+    on_a_machine(w, |suite| reads_out(suite, files)).await
+}
+
+/// Answers for `suite` as a node that has `files` does.
+async fn reads_out(mut suite: StandIn, files: &'static [(&'static str, u64)]) {
+    while let Ok(frame) = suite.next(Duration::from_secs(600)).await {
+        let HubFrame::ReadFile(order) = frame else { continue };
+        let size = files.iter().find(|(path, _)| *path == order.path).map(|(_, size)| *size);
+        suite.send(&piece_of(&order, size)).await;
+    }
+}
+
+const SUITE_KEY: &str = "the-key-of-the-suite";
+
+/// The machine `id`, paired before, connected; `serve` answers for it.
+async fn connects<F: std::future::Future<Output = ()> + Send + 'static>(w: &World, id: &pill_proto::NodeId, serve: impl FnOnce(StandIn) -> F) {
+    let suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), SUITE_KEY, None, false, &["durable_steer"]).await {
+        Greeted::Welcomed(stand, _) => stand,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    said_connected(&w.hub, id).await;
+    tokio::spawn(serve(suite));
 }
 
 /// A thread that works in `/w` on a machine which `serve` answers for.
 async fn on_a_machine<F: std::future::Future<Output = ()> + Send + 'static>(w: &mut World, serve: impl FnOnce(StandIn) -> F) -> ThreadId {
     let member = w.member.clone();
-    let (id, key): (pill_proto::NodeId, _) = (IdGen::new().id(9), "the-key-of-the-suite");
-    w.done(&member, "node.pair", json!({ "id": id, "name": "the suite", "public_key": pill_hub::keys::digest(key) })).await;
-    let suite = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), id.as_str(), key, None, false, &["durable_steer"]).await {
-        Greeted::Welcomed(stand, _) => stand,
-        Greeted::Refused(why) => panic!("not welcomed: {why}"),
-    };
-    said_connected(&w.hub, &id).await;
-    tokio::spawn(serve(suite));
+    let id: pill_proto::NodeId = IdGen::new().id(9);
+    w.done(&member, "node.pair", json!({ "id": id, "name": "the suite", "public_key": pill_hub::keys::digest(SUITE_KEY) })).await;
+    connects(w, &id, serve).await;
     let places: Vec<pill_proto::Place> = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
     let place = places.into_iter().find(|place| place.node.as_ref() == Some(&id)).expect("the suite's place").id;
     let project = w.studio.clone();
@@ -1106,6 +1115,49 @@ async fn media_render_an_output_registered_on_a_later_try_clears_why_it_was_not(
     let card = render_read(&w, &id).await;
     for render in [&done["render"], &card] {
         assert!(render["deliverable_id"].is_string() && render["error"] == "clip 3 failed", "{render}");
+    }
+}
+
+/// A hub that stops while a render it ran waits for its output to be
+/// registered tells its thread so once it is up again, once however often it
+/// restarts; the thread then registers that file, and the render says no more
+/// that it was not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn media_render_an_output_a_restart_left_unregistered_is_told_and_registered_by_its_thread() {
+    use pill_hub::integrations::media_render::{MediaRenderRegistry, RunPlan, INTERRUPTED_REGISTER};
+    use pill_proto::media_render::MediaRenderState;
+    const FILES: &[(&str, u64)] = &[("/w/clips.zip", MIB + 7)];
+    let mut w = world("niw7-output-restart").await;
+    let thread = on_a_machine_with(&mut w, FILES).await;
+    let id = batch_of_clips(&mut w, &thread).await;
+    let suite = w.hub.record.read(|store| store.all::<pill_proto::Node>()).await.unwrap().into_iter().find(|node| node.name == "the suite").expect("the suite").id;
+
+    let said = format!("[Render succeeded] Four clips ({id}) runway · Output not registered · {INTERRUPTED_REGISTER}");
+    let mut cards = Vec::new();
+    for restart in 0..2 {
+        let config = (*w.hub.config).clone();
+        w.hub.stop().await;
+        if restart == 0 {
+            // Left as the hub keeps one of its own whose program has ended
+            // and whose file still waits for room.
+            let renders = MediaRenderRegistry::open(&config.data, 1_900_000_000_000);
+            let mut job = renders.get(&id).unwrap().expect("the render").0;
+            (job.state, job.finished_at) = (MediaRenderState::Succeeded, Some(1_900_000_000_000));
+            let plan = RunPlan { argv: vec!["run".into()], timeout_s: 300, output_file_path: Some("/w/clips.zip".into()), ..RunPlan::default() };
+            renders.put(&job, Some(&plan)).unwrap();
+        }
+        w.hub = Hub::start(config, w.clock.clone()).await.unwrap();
+        assert_eq!(w.told(&thread, "[Render succeeded]").await, [said.as_str()]);
+        cards.push(render_read(&w, &id).await);
+    }
+    assert_eq!((cards[0]["state"].as_str(), cards[0]["finished_at"].as_i64()), (Some("succeeded"), Some(1_900_000_000_000)), "{}", cards[0]);
+    assert_eq!(cards[0], cards[1], "the next restart changes nothing");
+
+    connects(&w, &suite, |suite| reads_out(suite, FILES)).await;
+    let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/clips.zip" })).await.unwrap();
+    let card = render_read(&w, &id).await;
+    for render in [&done["render"], &card] {
+        assert!(render["deliverable_id"].is_string() && render.get("error").is_none(), "{render}");
     }
 }
 

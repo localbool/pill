@@ -181,8 +181,8 @@ const COMMIT_UNIT: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
 /// `tools::UPLOAD_FROM_FOLDER_WAIT`), the rest of it left for the read.
 pub(crate) const COMMIT_HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// As [`COMMIT_HELD_WAIT`], for a commit the hub makes itself (the output of
-/// a render it ran): no node waits for it and nobody tries it again, so it
-/// waits its turn as long as a first revision's read may go on
+/// a render it ran): no node waits for it and nothing retries it by itself,
+/// so it waits its turn as long as a first revision's read may go on
 /// ([`INITIAL_READ_MOST`]), and no longer.
 pub(crate) const COMMIT_HUB_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const _: () = assert!(3 * BYTES_MOST <= COMMIT_HELD_MOST - COMMIT_HELD_SMALL, "the most one commit holds (its file, a copy, and the file it lands on) must fit, or it would wait for ever");
@@ -8309,6 +8309,29 @@ mod commit_waits {
             w.still_waits(small).await;
             drop(all);
             assert_eq!(ended("it is read", file).await.unwrap(), size, "{path}: whole");
+            w.nothing_held();
+        }
+    }
+
+    /// The tool a thread commits with waits as long as a call may, never as
+    /// long as the hub's own commits do, then is told to try again: nothing
+    /// committed, and nothing left held or waiting.
+    #[tokio::test]
+    async fn a_threads_commit_waits_as_long_as_a_call_may_and_no_longer() {
+        let w = World::new("call").await;
+        for (small, path) in [(true, SMALL), (false, LARGE)] {
+            let all = w.all_of(small);
+            let args = json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": path, "summary": "A clip" });
+            let commit = w.call(if small { "small" } else { "large" }, COMMIT, args);
+            w.waits(small).await;
+            tokio::time::advance(COMMIT_HELD_WAIT - MOMENT).await;
+            w.still_waits(small).await;
+            tokio::time::advance(MOMENT * 2).await;
+            let late = ended("the call gives up", commit).await.expect_err("committed with no room");
+            assert_eq!((&late["code"], &late["retryable"]), (&json!("unavailable"), &json!(true)), "{path}: {late}");
+            assert_eq!(w.at(small), 1, "{path}: it waits no more");
+            assert_eq!(w.deliverables().await, vec![], "{path}: nothing committed");
+            drop(all);
             w.nothing_held();
         }
     }

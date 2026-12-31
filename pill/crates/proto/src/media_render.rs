@@ -692,6 +692,8 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
     let quoted = live_credits.is_some() || live_min.is_some() || live_max.is_some();
     // No price is known for it, neither the catalog's nor a quote.
     let mut unlisted = false;
+    // Its model is not the catalog's: priced at the default rate.
+    let mut default_rate = false;
     let b = f64::from(batch);
     let mut warnings: Vec<String> = Vec::new();
     let mut credits: Option<f64> = None;
@@ -718,7 +720,7 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
                 let rate = if per_image { runway_credits_per_image(m) } else { runway_credits_per_second(m) };
                 let rate = rate.unwrap_or_else(|| {
                     unlisted = !quoted;
-                    warnings.push("Unlisted model · default rate".into());
+                    default_rate = true;
                     if per_image { 8.0 } else { 5.0 }
                 });
                 let each = if per_image { rate } else { rate * secs };
@@ -764,6 +766,10 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
                         warnings.push(why.into());
                     }
                     None
+                }
+                // No dry run quotes it, so no quote stands in for its text.
+                (_, None) if args.character_count.is_none() && normalized_operation(&operation) == "creative_design_voice" => {
+                    return Err("`character_count` says how much preview text `creative_design_voice` reads: it has no dry run, so `live_quote` alone does not price it".into());
                 }
                 // Its own quote alone: what it is billed by was not said.
                 (_, None) if args.character_count.is_none() && quoted => None,
@@ -848,6 +854,18 @@ pub fn estimate(args: &MediaEstimateArgs) -> Result<MediaCostEstimate, String> {
             usd_min = Some(b);
             usd_max = Some(a);
         }
+    }
+    if default_rate {
+        // Whether the default rate, over the quote, is what the gate holds.
+        let over = |rate: Option<f64>, said: Option<f64>| rate.zip(said).is_some_and(|(rate, said)| rate - said > 1e-6);
+        let priced_by = if !quoted {
+            "default rate"
+        } else if over(catalog_credits, credits) || over(catalog_usd_max, usd_max) {
+            "default-rate floor"
+        } else {
+            "provider quote"
+        };
+        warnings.push(format!("Unlisted model · {priced_by}"));
     }
     let mut estimate = MediaCostEstimate {
         provider: args.provider,
@@ -1222,6 +1240,63 @@ mod tests {
             assert_eq!(bare.warnings, ["Unlisted model · default rate"], "{operation} {model}");
             let quoted = of(Some(LiveQuote { credits: Some(30.0), usd_min: None, usd_max: None }));
             assert_eq!((quoted.credits_est, quoted.usd_min, quoted.usd_max, quoted.requires_confirmation), (Some(30.0), Some(0.3), Some(0.3), false), "{operation} {model}");
+            assert_eq!(quoted.warnings, ["Unlisted model · provider quote"], "{operation} {model}");
+        }
+    }
+
+    /// An unlisted model's warning names what its gate holds: the quote, or
+    /// the default rate where that is higher, in credits or in dollars.
+    #[test]
+    fn media_render_runway_unlisted_model_says_whether_its_quote_or_the_default_rate_holds() {
+        let of = |duration_s: f64, live_quote: LiveQuote| estimate(&MediaEstimateArgs { model: Some("seedance-2.0".into()), duration_s: Some(duration_s), live_quote: Some(live_quote), ..args(MediaProvider::Runway, "generate_video") }).unwrap();
+        let credits = |credits: f64| LiveQuote { credits: Some(credits), ..Default::default() };
+        let usd = |usd: f64| LiveQuote { usd_max: Some(usd), ..Default::default() };
+        // 7 s at the default rate: 35 credits, $0.35.
+        for (quote, says) in [
+            (credits(35.0), "provider quote"),
+            (credits(40.0), "provider quote"),
+            (credits(34.0), "default-rate floor"),
+            (credits(0.0), "default-rate floor"),
+            (usd(0.35), "provider quote"),
+            (usd(0.4), "provider quote"),
+            (usd(0.34), "default-rate floor"),
+            (LiveQuote { usd_min: Some(0.4), ..Default::default() }, "provider quote"),
+            (LiveQuote { credits: Some(40.0), usd_min: None, usd_max: Some(0.1) }, "default-rate floor"),
+            (LiveQuote { credits: Some(10.0), usd_min: None, usd_max: Some(0.4) }, "default-rate floor"),
+        ] {
+            let said = of(7.0, quote.clone());
+            assert_eq!(said.warnings, [format!("Unlisted model · {says}")], "{quote:?}");
+            assert!(!said.requires_confirmation, "{quote:?}: {said:?}");
+        }
+        // 20 s: 100 credits, $1. The floor is why a lower quote still waits.
+        for quote in [credits(1.0), usd(0.01)] {
+            let low = of(20.0, quote.clone());
+            assert_eq!((low.warnings.as_slice(), low.confirmation_reasons.as_slice()), (["Unlisted model · default-rate floor".to_owned()].as_slice(), ["cost".to_owned(), "credits".to_owned()].as_slice()), "{quote:?}");
+        }
+        // A listed model says neither, quoted or not.
+        for live_quote in [None, Some(credits(1.0)), Some(credits(90.0))] {
+            let listed = estimate(&MediaEstimateArgs { model: Some("gen4_turbo".into()), live_quote, ..args(MediaProvider::Runway, "generate_video") }).unwrap();
+            assert!(listed.warnings.is_empty(), "{listed:?}");
+        }
+    }
+
+    /// A designed voice has no dry run, so a quote never stands in for its
+    /// text, nor lowers what its text costs. Other speech goes by a quote alone.
+    #[test]
+    fn media_render_a_designed_voice_is_priced_by_its_text_whatever_is_quoted() {
+        let of = |operation: &str, character_count: Option<u32>, credits: Option<f64>| estimate(&MediaEstimateArgs { character_count, live_quote: credits.map(|credits| LiveQuote { credits: Some(credits), ..Default::default() }), ..args(MediaProvider::Elevenlabs, operation) });
+        for operation in ["creative_design_voice", "Creative design voice", "creative-design-voice"] {
+            for credits in [None, Some(1.0), Some(5_000.0)] {
+                let why = of(operation, None, credits).unwrap_err();
+                assert!(why.contains("`character_count`") && why.contains("no dry run"), "{operation} {credits:?}: {why}");
+            }
+            let low = of(operation, Some(6_000), Some(1.0)).unwrap();
+            assert_eq!((low.credits_est, low.billing_unit.as_str(), low.quote_source.as_str()), (Some(1.0), "chars", "provider_live"), "{operation}");
+            assert_eq!(low.confirmation_reasons, ["cost", "credits", "characters"], "{operation}");
+            assert!(!of(operation, Some(40), None).unwrap().requires_confirmation, "{operation}");
+        }
+        for operation in ["text_to_speech", "creative_generate_speech", "run_app"] {
+            assert!(!of(operation, None, Some(1.0)).unwrap().requires_confirmation, "{operation}");
         }
     }
 

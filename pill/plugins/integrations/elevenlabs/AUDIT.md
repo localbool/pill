@@ -178,14 +178,15 @@ This is enforced, not only advised. Before a `tools/call` leaves the hub, `mcp_p
 `creative_run_flow_nodes`, `creative_run_app`, `creative_design_voice` or `creative_execute_sandbox` is refused, nothing
 sent, unless its own thread has an ElevenLabs render of the tool's kind `queued` or `running`; one still
 `awaiting_approval` opens nothing. `estimate_only: true` (that boolean alone) stays open on all but the last two, which
-have no dry run: `creative_design_voice` is priced by `character_count`, its preview text; `creative_execute_sandbox`
-spends credits for each second its command runs, at a rate ElevenLabs does not list, so it waits for Approve unless its
-credits are given as `live_quote`. The server's own `needs_confirmation`, `false` where a plan's included credits cover
-the run, does not bypass it.
+have no dry run: `creative_design_voice` is priced by `character_count`, its preview text, whatever `live_quote` says;
+`creative_execute_sandbox` spends credits for each second its command runs, at a rate ElevenLabs does not list, so it
+waits for Approve unless its credits are given as `live_quote`. The server's own `needs_confirmation`, `false` where a
+plan's included credits cover the run, does not bypass it.
 
-- **By kind.** An image render opens the two image tools; a video or a video upscale, `creative_generate_video`; speech,
-  `creative_generate_speech` and `creative_design_voice`; a transcript, `creative_transcribe_audio`; a sandbox run,
-  `creative_execute_sandbox`. A render whose `operation` is the tool's own name opens that tool.
+- **By kind.** An image render opens the two image tools; a video or a video upscale, `creative_generate_video`, and so
+  does a lipsync where `model_id` contains `lipsync` (in any case); speech, `creative_generate_speech` and
+  `creative_design_voice`; a transcript, `creative_transcribe_audio`; a sandbox run, `creative_execute_sandbox`. A render
+  whose `operation` is the tool's own name opens that tool.
 - **Flows and apps.** `creative_generate_in_flow` is opened by a render of what its `node_type` makes: video
   (`video-generation`, `studio-video`, `avatar`, `reframe`), image (`image-generation`, `image-transform`), music (`music`,
   `composition`, `video-to-music`), sound effects (`sfx`, `audio-effects`), transcript (`speech-to-text`), speech (`tts`,
@@ -196,7 +197,7 @@ the run, does not bypass it.
   `character_count`: with no quote they wait for Approve.
 - **Lipsync and upscales in a Flow.** ElevenLabs runs both as `video-generation`, so there `model_id` is checked too: a
   lipsync render opens a model whose id contains `lipsync`, a video upscale one whose id contains `upscale`, and neither
-  opens any other model there.
+  opens any other model there. A lipsync opens `creative_generate_video` by the same check.
 - **Flow nodes with no listed price.** A render named `composition`, `audio_effects` or `reframe` opens the node of that
   name alone, and is priced by `live_quote` alone too: with no quote it waits for Approve.
 - **Tools added since.** A tool not named here whose live `inputSchema` takes `estimate_only` is held the same, opened by
