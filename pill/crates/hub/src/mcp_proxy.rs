@@ -19430,9 +19430,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
         }
         for (tool, writes, tier, comes_to) in [("list_items", false, CapabilityTier::ReadOnly, ViewMcpError::NotRun), ("update_item", true, CapabilityTier::Standard, ViewMcpError::Ambiguous)] {
-            for asks in [confirms as fn(&serde_json::Value, usize) -> serde_json::Value, |_, _| serde_json::json!({ "resultType": "input_required", "requestState": "s" })] {
+            for (way, asks) in [("confirms", confirms as fn(&serde_json::Value, usize) -> serde_json::Value), ("state", |_, _| serde_json::json!({ "resultType": "input_required", "requestState": "s" }))] {
                 let server = tools(asks, true);
-                let (hub, _node, _sent, dir) = a_hub(&format!("view-stateless-asks-{tool}")).await;
+                let (hub, _node, _sent, dir) = a_hub(&format!("view-stateless-asks-{tool}-{way}")).await;
                 hub.set_remote_transport(server.clone());
                 assert_eq!(hub.view_remote_call(open_plan(tier), &view_call(tool, writes, tier, None)).await, Err(comes_to), "{tool}");
                 assert_eq!(server.bodies("tools/call").len(), 1);
