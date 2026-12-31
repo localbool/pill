@@ -123,6 +123,7 @@ test("live purity: the page store never sets a source's states or adds rows; no 
     await settle();
     const ids = rows(v).map((r) => r.id);
     assert.deepEqual([...ids].sort(), ["f1", "f2", "f3"], "no split row from the sample's store");
+    assert.deepEqual([...list(v).groups.map((g) => g.label)], ["Open", "Done"], "nothing waits on a decision, so there is no `Other`");
     assert.equal(rows(v).find((r) => r.id === "f1").icon.label, "Open", "the source's state, not the store's");
     assert.equal(rows(v).find((r) => r.id === "f3").icon.label, "Accepted", "accepted is its own state");
     // Its inspector: no Assign (the sample's people), no sample history, no sample links.

@@ -1419,6 +1419,57 @@ test("stock Views: a ledger's rows are a whole number of pixels, and a quiet fig
   }
 });
 
+/** A stock View over its own sample, changed. */
+const resampled = (name, change) => stockViews().get(name).replace(/(\/\*sample:begin\*\/)([\s\S]*?)(\/\*sample:end\*\/)/, (_, from, json, to) => { const data = JSON.parse(json); change(data); return from + JSON.stringify(data) + to; });
+
+test("Release Readiness: past 8 checks the row the passed ones fold into keeps its chevron on its line, at its end; a check's state ends its own", async (t) => {
+  const html = resampled("software_devops/release_readiness", (d) => {
+    const cell = d.cells.find((c) => c.id === "checkout-api@staging");
+    cell.checks = Array.from({ length: 10 }, (_, i) => ({ name: `Suite ${i + 1}`, rev: cell.observed_rev, result: i ? "Passed" : "Failed" }));
+  });
+  for (const [size, theme, width, height] of SIZES) {
+    const v = await view(t, html, null, { fonts: FONTS, theme, width, height });
+    await v.page.frameLocator("iframe").locator(FIRST).first().waitFor();
+    await v.run(() => document.fonts.ready.then(() => true));
+    await openFirst(v);
+    await wait(150);
+    // Of each row: its last part shown, how far that ends from the row's end, and how far its middle is from its words'.
+    const rows = () => v.run(() => [...document.querySelectorAll(".rr-checks .u-lrow")].map((r) => {
+      const at = (e) => e.getBoundingClientRect(), mid = (b) => (b.top + b.bottom) / 2, row = at(r), last = [...r.children].filter((e) => e.getClientRects().length).at(-1);
+      return { fold: r.getAttribute("aria-expanded"), last: last.localName, end: Math.round(row.right - at(last).right), off: Math.round(mid(at(last)) - mid(at(r.children[1]))) };
+    }));
+    const inline = (r) => r.end === 8 && Math.abs(r.off) <= 1;
+    let got = await rows();
+    assert.deepEqual(got.map((r) => [r.fold, r.last]), [[null, "span"], ["false", "pill-icon"]], `${size}: the one that failed, and the nine folded`);
+    assert.ok(got.every(inline), `${size}: ${JSON.stringify(got)}`);
+    await v.run(() => document.querySelector(".rr-checks .u-lrow[aria-expanded]").click());
+    await wait(200); // Its chevron has turned.
+    got = await rows();
+    assert.deepEqual([got.length, got[1].fold], [11, "true"], size);
+    assert.ok(got.every(inline), `${size}, unfolded: ${JSON.stringify(got)}`);
+  }
+});
+
+test("Close Board: a linked step's id stays on one line and clear of its title, however long, and a short one leaves the titles where they stood", async (t) => {
+  const own = stockViews().get("accounting/close_board"), named = (id) => own.replace(/\bCL-(\d\d)\b/g, id);
+  // In too narrow a column an id with hyphens breaks at them, and one without runs on over the title.
+  for (const [says, html] of [["its own ids", own], ["long ids", named("CLOSE-2026-$1")], ["long ids that cannot break", named("CLOSE2026STEP$1")]]) {
+    const v = await view(t, html, null, { fonts: FONTS, theme: PHONE, width: 390, height: 740 });
+    await v.page.frameLocator("iframe").locator(FIRST).first().waitFor();
+    await v.run(() => document.fonts.ready.then(() => true));
+    await openFirst(v);
+    await wait(150);
+    const got = await v.run(() => [...document.querySelectorAll(".ac-steps > .u-insp-link")].map((b) => {
+      const words = document.createRange(); words.selectNodeContents(b.children[0]);
+      const i = document.createElement("i"); i.style.cssText = "display:block;position:absolute;width:6ch"; b.append(i); const six = i.getBoundingClientRect().width; i.remove();
+      return { lines: words.getClientRects().length, room: b.children[1].getBoundingClientRect().left - words.getBoundingClientRect().right, col: b.children[0].getBoundingClientRect().width - six };
+    }));
+    assert.equal(got.length, 3, says);
+    assert.ok(got.every((r) => r.lines === 1 && r.room >= 11), `${says}: ${JSON.stringify(got)}`);
+    if (html === own) assert.ok(got.every((r) => Math.abs(r.col) < 0.5), `${says}: ${JSON.stringify(got)}`);
+  }
+});
+
 test("Bills & Invoices: the aging figures stand three and three where the list is 640px or less, and in one row above that", async (t) => {
   const seen = new Set();
   for (const [size, theme, width, height] of [...SIZES, ["landscape iPad in the app", TABLET, 863, 780], ["narrow desk", DESK, 1000, 845]]) {

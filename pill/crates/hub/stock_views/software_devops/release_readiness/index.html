@@ -140,8 +140,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .rr-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
 .rr-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
 .rr-dots > .sk-f:first-child { padding-inline-start: 14px; }
-/* A check here has no duration and nothing to unfold: its state ends the line. */
-.rr-checks .u-lrow { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; }
+/* A check here has no duration and opens nothing: its state ends the line. The row the passed ones fold into keeps its chevron's place. */
+.rr-checks .u-lrow:not([aria-expanded]) { grid-template-columns: var(--_lead-w) minmax(0, 1fr) auto; }
 .rr-checks .u-lrow-d { display: none; }
 .rr-no { padding-inline: 8px; font-size: 12px; }
 .rr-roll { margin: 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }

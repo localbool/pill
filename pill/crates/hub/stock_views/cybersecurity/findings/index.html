@@ -318,7 +318,8 @@ var drawAttn = function () {
 var impactOf = function (r) { return r.impact ? (r.impact === "None" ? "No" : r.impact) + " impact" : ""; };
 var GROUPS = [["decide", "Decide"], ["open", "Other open"], ["done", "Done"]];
 var groupOf = function (r) { return DONE[r.state] ? "done" : r.state === "Disputed" || r.impact === "Unknown" ? "decide" : "open"; };
-var grouped = function () { var rows = shown(); return GROUPS.map(function (g) { return { id: g[0], label: g[1], items: rows.filter(function (r) { return groupOf(r) === g[0]; }) }; }); };
+/* "Other" only beside what waits on a decision: a source names no dispute and no impact, so its open ones are all there are. */
+var grouped = function () { var rows = shown(), waits = ROWS.some(function (r) { return groupOf(r) === "decide"; }); return GROUPS.map(function (g) { return { id: g[0], label: g[0] === "open" && !waits ? "Open" : g[1], items: rows.filter(function (r) { return groupOf(r) === g[0]; }) }; }); };
 var noneWords = function () { return "No findings match"; };
 var rowOf = function (r) {
   var i = signOf(r), o = { id: r.id, title: r.title, icon: { name: i[0], tone: i[1], label: i[2] }, meta: [r.component || "", sevOf(r.sev), impactOf(r), r.owner || "", r.id] };
