@@ -336,6 +336,7 @@ async function discussEverything(slug) {
         const r = v.$(`#ac-list .ac-row[data-key="${k}"]`)[0];
         if (!r) continue;
         r.click(); rows++;
+        assert.doesNotMatch(v.text("ac-insp"), /\[object|undefined|NaN/, `${slug} ${k}: its detail is words`);
         const d = v.$("#ac-insp .ac-acts .u-btn.pri")[0];
         assert.ok(d, `${slug} ${k}: a Discuss action`);
         d.click();

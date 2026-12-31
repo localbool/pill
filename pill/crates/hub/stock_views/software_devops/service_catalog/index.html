@@ -129,7 +129,7 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 @container u-page (max-width: 640px) { .sk-cols, .sk-row { --sk-cols: max(48px, calc(var(--u-fs) * 3.7)); } }
 .u-split[data-stack] .sk-cols { top: var(--_bar); }
 .sk-cols > .sc-end { text-align: end; }
-.sc-tier { align-self: center; }
+.sc-tier { line-height: 20px; }
 .sk-m .u-sep { margin-inline-end: 3px; }
 .sc-which { margin-bottom: 8px; }
 .sc-none { margin: 0; padding: 0 12px; }
@@ -475,10 +475,10 @@ function mount(cfg) {
   H.csv = function (name, rows) { try { Promise.resolve(pill.export.csv({ filename: name, rows: rows })).catch(function () {}); } catch (e) {} };
   /** Whether the member left a section of the overview in. */
   H.shows = function (id) { return !S.sections || S.sections.indexOf(id) >= 0; };
-  /** Label and value pairs; one not supplied says so, quiet. */
+  /** Label and value pairs, a value its words or a node; one not supplied says so, quiet. */
   H.facts = function (into, pairs) {
     var dl = skEl("dl", "sk-dl");
-    pairs.forEach(function (p) { var no = p[1] === null || p[1] === undefined || p[1] === ""; dl.append(skEl("dt", null, p[0]), skEl("dd", no ? "u-muted" : null, no ? "Not supplied" : p[1])); });
+    pairs.forEach(function (p) { var no = p[1] === null || p[1] === undefined || p[1] === "", dd = skEl("dd", no ? "u-muted" : null); dd.append(no ? "Not supplied" : p[1]); dl.append(skEl("dt", null, p[0]), dd); });
     into.append(dl);
   };
   /** Rows of an icon, words (and what bears them out) and a state: `[icon, tone, words, state, detail, quiet]`. */

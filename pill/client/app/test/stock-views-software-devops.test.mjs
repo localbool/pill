@@ -812,3 +812,24 @@ test("Service Catalog, kit 3: what a service lacks is its icon and a word; its l
   click(v.$("sv-body").querySelectorAll(".sc-link")[1]);
   assert.equal(v.title(), "Auth service");
 });
+
+test("Release Readiness and Service Catalog, kit 3: every item's detail is words, its builds and digests too, never an object's name", async () => {
+  for (const slug of ["release_readiness", "service_catalog"]) {
+    const v = await mountBundle(slug);
+    await flush();
+    for (const id of plain(v.own().map((e) => e.getAttribute("data-id")))) {
+      click(v.own().find((e) => e.getAttribute("data-id") === id));
+      assert.doesNotMatch(v.insp.textContent, /\[object|undefined|NaN|null/, `${slug} ${id}`);
+    }
+  }
+  const v = await mountBundle("release_readiness");
+  await flush();
+  click(v.own().find((c) => c.getAttribute("data-id") === "checkout-api@prod-us"));
+  const said = v.$("sv-body").querySelector(".sk-call .sk-dl").querySelectorAll("dd").map((d) => d.textContent);
+  assert.equal(said.length, 3);
+  assert.ok(said.every((d) => /^[0-9a-f]{7} [0-9a-f]{12}$/.test(d)), JSON.stringify(plain(said)));
+  const sc = await mountBundle("service_catalog");
+  await flush();
+  click(sc.own().find((r) => /Checkout API/.test(r.textContent)));
+  assert.match(sc.$("sv-body").querySelector(".sk-call").textContent, /Not in catalog1 referenceDepends ongeo-lookup$/);
+});

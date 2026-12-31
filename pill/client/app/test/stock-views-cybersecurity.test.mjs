@@ -567,6 +567,7 @@ test("asset inventory, run: every one of the 18 assets opens a Discuss brief the
   assert.equal(ids.length, 18);
   for (const id of ids) {
     openRow(v, id);
+    assert.doesNotMatch(v.$("#ai-insp").textContent, /\[object|undefined|NaN/, `${id}: its detail is words`);
     v.btn("#ai-acts", "Discuss").click();
   }
   await v.settle();
