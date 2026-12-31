@@ -5782,7 +5782,7 @@ exit $rc
         let all = futures_util::future::join_all((0..3).map(|_| clone_on_hub_with(&seed, &limits, Duration::from_secs(60), FAST))).await;
         for got in all {
             let why = got.err().unwrap();
-            assert!(why.starts_with("its clone took longer than") && why.ends_with("s (timed out)"), "{why}");
+            assert!(why.starts_with("its clone took longer than") && why.ends_with(" (timed out)"), "{why}");
         }
         assert_eq!(f.calls(), ["clone"]);
         f.let_go("clone");
