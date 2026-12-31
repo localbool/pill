@@ -2153,9 +2153,10 @@ impl RecordBook {
     /// record would show the last answer before it was stopped, a good one
     /// among them: it is said to be down instead, in the hub's own words
     /// (why it failed may hold a path or the plugin's log: that goes to the
-    /// hub's log alone). One that starts after that is asked how it is once
-    /// more, as the record takes a recovery only from a second good check,
-    /// and the next would be minutes away.
+    /// hub's log alone). One that starts well with any fault kept that
+    /// blocks (that one, or one of before it was stopped: a key since
+    /// changed) is asked how it is once more, as the record takes a recovery
+    /// only from a second good check, and the next would be minutes away.
     pub async fn start_ended(&self, host: &Host, channel: &str, result: &Result<Health, String>) {
         if result.is_err() {
             let down = Health { error_kind: Some("plugin_failed".into()), ..Health::failing(NOT_STARTED) };
@@ -2167,7 +2168,7 @@ impl RecordBook {
         }
         let key = Needs::Channel { channel: channel.to_owned() }.key();
         let kept = self.inner.record.read(move |store| store.find::<pill_proto::Health>(&key)).await;
-        if kept.is_ok_and(|kept| kept.is_some_and(|kept| kept.state.blocks() && kept.reason == NOT_STARTED)) {
+        if kept.is_ok_and(|kept| kept.is_some_and(|kept| kept.state.blocks())) {
             let _ = host.health(channel).await;
         }
     }

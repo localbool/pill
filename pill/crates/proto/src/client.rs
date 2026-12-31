@@ -2080,6 +2080,12 @@ pub struct CheckHealth {
     /// Since when it is in this state.
     pub since: Millis,
     pub checked_at: Millis,
+    /// When its last check found it at fault: each check that finds the
+    /// same fault again moves it. None while it is good, and from the first
+    /// good check of one that blocks, whose state is kept until the second.
+    /// Left out by a hub from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault_at: Option<Millis>,
     #[serde(default)]
     pub next_check_at: Option<Millis>,
     /// The last day as 24 hourly cells, oldest first, the hour ending now
@@ -2105,6 +2111,7 @@ impl CheckHealth {
             reason: row.reason.clone(),
             since: row.since,
             checked_at: row.checked_at,
+            fault_at: (row.state != crate::rows::HealthState::Good && row.good_in_a_row == 0).then_some(row.checked_at),
             next_check_at: row.next_check_at,
             hours: row.hours(now),
             diagnostic: None,
