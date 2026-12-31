@@ -329,6 +329,51 @@ fn cut(said: &str) -> String {
     }
 }
 
+/// What a branch's own commits are measured from, when origin has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Base {
+    /// `origin/main`.
+    Main,
+    /// Origin's default branch, whatever it is called.
+    Default,
+    /// Origin's own branch of this name, the one pushed to.
+    Target(String),
+    /// Every branch of origin's but the wip ones.
+    NonWip,
+}
+
+impl Base {
+    /// What a rewrite replays onto when no commit of the base is in the
+    /// branch's history.
+    fn onto(&self) -> String {
+        match self {
+            Base::Main => "origin/main".into(),
+            Base::Target(branch) => format!("origin/{branch}"),
+            Base::Default | Base::NonWip => "origin/<its default branch>".into(),
+        }
+    }
+
+    /// The branch to fetch before that.
+    fn to_fetch(&self) -> String {
+        match self {
+            Base::Target(branch) => format!("`{branch}`"),
+            Base::Main | Base::Default | Base::NonWip => "default branch".into(),
+        }
+    }
+}
+
+/// As a refusal names it.
+impl std::fmt::Display for Base {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Base::Main => f.write_str("origin/main"),
+            Base::Default => f.write_str("origin's default branch"),
+            Base::Target(branch) => write!(f, "origin/{branch}"),
+            Base::NonWip => f.write_str("origin's non-wip branches"),
+        }
+    }
+}
+
 impl Git {
     /// Every AI trailer, author and committer on the commits of `commit`
     /// that are not on any of `bases` (each a full commit id; all of its
@@ -388,16 +433,73 @@ impl Git {
         Ok(!ran.text().trim().is_empty())
     }
 
+    /// Whether every one of `commits` (all in `commit`'s history) is
+    /// `oldest` or has it in its own history: told by one walk of
+    /// `oldest..commit`.
+    fn all_under(&self, cache: &Path, commit: &str, oldest: &str, commits: &BTreeSet<&str>) -> Result<bool, String> {
+        pill_proto::wire::check_commit_sha(commit)?;
+        pill_proto::wire::check_commit_sha(oldest)?;
+        if commits.iter().all(|sha| *sha == oldest) {
+            return Ok(true);
+        }
+        let ran = self.hub_git(cache, &["rev-list", "--ancestry-path", commit, &format!("^{oldest}"), "--"])?;
+        if !ran.ok {
+            return Err(format!("git rev-list failed: {}", crate::said(&ran.stderr)));
+        }
+        let text = ran.text();
+        let above: BTreeSet<&str> = text.lines().map(str::trim).collect();
+        Ok(commits.iter().all(|sha| *sha == oldest || above.contains(sha)))
+    }
+
+    /// What the own commits of a push to origin's `branch` are measured
+    /// from, and the commits it is at: origin's `main`. With no `main`, for
+    /// a wip branch every branch of origin's but the wip ones; for any other,
+    /// origin's default branch as the cache last heard it, so a commit is
+    /// not passed for being on some other branch (`develop`, `review/…`);
+    /// with that not known, origin's `branch` itself, unless it is being
+    /// replaced (`replaced`), else the non-wip branches but it. None when
+    /// origin has none of these.
+    fn attribution_base(&self, cache: &Path, branch: &str, replaced: bool) -> Result<(Option<Base>, Vec<String>), String> {
+        if let Some(main) = self.resolve(cache, "refs/remotes/origin/main") {
+            return Ok((Some(Base::Main), vec![main]));
+        }
+        let target = format!("refs/remotes/origin/{branch}");
+        if !branch.starts_with("wip/") {
+            // Its commit, not its name: a repository joined to the cache
+            // (`Git::join`) holds `origin/HEAD` as a plain ref.
+            if let Some(default) = self.resolve(cache, "refs/remotes/origin/HEAD") {
+                return Ok((Some(Base::Default), vec![default]));
+            }
+            if !replaced && pill_proto::wire::check_git_ref_name(&target).is_ok() {
+                if let Some(at) = self.resolve(cache, &target) {
+                    return Ok((Some(Base::Target(branch.to_owned())), vec![at]));
+                }
+            }
+        }
+        let ran = self.hub_git(cache, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin/"])?;
+        if !ran.ok {
+            return Err(format!("git for-each-ref failed: {}", crate::said(&ran.stderr)));
+        }
+        let bases: Vec<String> = ran
+            .text()
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(sha, name)| !name.starts_with("refs/remotes/origin/wip/") && *name != target && pill_proto::wire::check_commit_sha(sha).is_ok())
+            .map(|(sha, _)| sha.to_owned())
+            .collect();
+        Ok(((!bases.is_empty()).then_some(Base::NonWip), bases))
+    }
+
     /// Refuses `commit` for `branch` (any branch on origin) when a commit
     /// of its own carries an AI trailer, author or committer: for a
     /// repository whose project set `no_ai_attribution`. Its own: in the
     /// hub's cache, not on origin's `main` as last fetched (or, when origin
-    /// has no `main`, on none of its branches but the wip ones), nor on
-    /// origin's `branch` itself, which is already up; with neither, all of
-    /// the branch's history. Says which, and how to rewrite them: from the
+    /// has no `main`, on what [`Git::attribution_base`] takes for it), nor
+    /// on origin's `branch` itself, which is already up; with neither, all
+    /// of the branch's history. Says which, and how to rewrite them: from the
     /// oldest on a straight run, so the push can stay a fast-forward; with a
-    /// merge in it, from where the branch left its base (the newest of
-    /// origin/main it holds, by its id), or its root; always from a real
+    /// merge in it, from where the branch left its base (the newest of the
+    /// base it holds, by its id), or its root; always from a real
     /// revision in the branch's own history. A branch that shares no
     /// history with its base is told so, and to replay its own changes onto
     /// it instead.
@@ -412,26 +514,7 @@ impl Git {
     /// checked and a rewrite of the top commit alone cannot carry an older
     /// commit at fault up with it.
     pub fn no_ai_attribution_with(&self, cache: &Path, commit: &str, branch: &str, exclude_branch_tip: bool) -> Result<(), String> {
-        // What the branch's own commits are measured from: origin's main,
-        // else its non-wip branches, else nothing (all its history counts).
-        let (mut bases, base) = match self.resolve(cache, "refs/remotes/origin/main") {
-            Some(main) => (vec![main], Some("origin/main")),
-            None => {
-                let ran = self.hub_git(cache, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin/"])?;
-                if !ran.ok {
-                    return Err(format!("git for-each-ref failed: {}", crate::said(&ran.stderr)));
-                }
-                let bases: Vec<String> = ran
-                    .text()
-                    .lines()
-                    .filter_map(|line| line.split_once(' '))
-                    .filter(|(sha, name)| !name.starts_with("refs/remotes/origin/wip/") && pill_proto::wire::check_commit_sha(sha).is_ok())
-                    .map(|(sha, _)| sha.to_owned())
-                    .collect();
-                let base = (!bases.is_empty()).then_some("origin's non-wip branches");
-                (bases, base)
-            }
-        };
+        let (base, mut bases) = self.attribution_base(cache, branch, !exclude_branch_tip)?;
         let own_bases = bases.len();
         let landed = if exclude_branch_tip { pill_proto::wire::check_git_ref_name(branch).ok().and_then(|()| self.resolve(cache, &format!("refs/remotes/origin/{branch}"))) } else { None };
         let on_landed = landed.is_some();
@@ -459,7 +542,7 @@ impl Git {
         // missing in the follower's checkout, as in a sandbox, it would
         // replay main's commits or fail); from the root when it left none.
         // Never from a name that is not a revision.
-        let under_oldest = commits.iter().all(|sha| self.is_ancestor(cache, &oldest, sha));
+        let under_oldest = self.all_under(cache, commit, &oldest, &commits)?;
         let parent = self.resolve(cache, &format!("{oldest}^"));
         let straight = under_oldest && !self.merges_since(cache, commit, parent.as_deref())?;
         let from = if !straight {
@@ -469,19 +552,18 @@ impl Git {
         } else {
             Some("--root".to_owned())
         };
-        // Where the branch left its base (origin's own `branch` aside): the
-        // nearest of its merge bases with them, a real commit.
-        // A git that fails is said, never read as no history shared.
-        let mut left: Option<String> = None;
-        for base in &bases[..own_bases] {
-            if let Some(next) = self.merge_bases(cache, &[commit, base], false)?.into_iter().next() {
-                left = Some(match left {
-                    Some(near) if !self.is_ancestor(cache, &near, &next) => near,
-                    _ => next,
-                });
-            }
-        }
-        let measured = match (base, on_landed) {
+        // Where the branch left its base: the nearest commit it shares with
+        // any of them, a real one. The base's own commits alone: what was
+        // added for origin's `branch` being up already is not among them
+        // (unless `branch` is the base). A git that fails is said, never
+        // read as no history shared.
+        let left = if own_bases == 0 {
+            None
+        } else {
+            let shas: Vec<&str> = std::iter::once(commit).chain(bases[..own_bases].iter().map(String::as_str)).collect();
+            self.merge_bases(cache, &shas, false)?.into_iter().next()
+        };
+        let measured = match (&base, on_landed) {
             (Some(base), _) => format!("not on {base}"),
             (None, true) => format!("not on origin's {branch} (origin has no non-wip branch to measure from, so the rest of the branch's history counts)"),
             (None, false) => "in the branch's history (origin has no non-wip branch to measure from, so all of it counts)".to_owned(),
@@ -494,11 +576,11 @@ impl Git {
         // On no history of its base's (one origin has since replaced, say),
         // all of it counts and most of it may not be the caller's: nothing
         // of it is to be rewritten where it is.
-        if let (Some(base), None) = (base, &left) {
-            let onto = if base == "origin/main" { base } else { "origin/<its default branch>" };
+        if let (Some(base), None) = (&base, &left) {
+            let (onto, to_fetch) = (base.onto(), base.to_fetch());
             return Err(format!(
                 "{refused}\n\
-                 The branch shares no common history with {base}, so do not rewrite it where it is: fetch origin's default branch with `git_fetch`, then replay your own changes alone onto it (`git rebase --onto {onto} <old-base>`, or `git cherry-pick` each), under your own (a person's) identity and with no AI trailer.\n  \
+                 The branch shares no common history with {base}, so do not rewrite it where it is: fetch origin's {to_fetch} with `git_fetch`, then replay your own changes alone onto it (`git rebase --onto {onto} <old-base>`, or `git cherry-pick` each), under your own (a person's) identity and with no AI trailer.\n  \
                  Then publish the branch again and push it."
             ));
         }
