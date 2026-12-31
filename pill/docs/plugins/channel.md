@@ -189,7 +189,8 @@ my-channel/
   shows (joiners and variation selectors are fine inside a name, never the
   whole of it). A plugin whose own name breaks this is refused when it is
   attached, unless it is given another name there, held to the same rule.
-- **id**: reverse-DNS. **version**: `MAJOR.MINOR.PATCH`, then optionally a
+- **id**: reverse-DNS, at most 128 bytes.
+  **version**: `MAJOR.MINOR.PATCH`, then optionally a
   pre-release (`-rc.1`) and a build (`+build.5`), each of dotted parts of
   letters, digits and `-`, none of them empty; at most 128 characters in all.
   **kind**: `channel`.
