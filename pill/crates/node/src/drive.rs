@@ -1367,9 +1367,15 @@ fn finish_with(node: &Arc<Node>, id: String, result: anyhow::Result<()>, rotated
 const SLEEP_BARRIER: &str = "sandbox-revoke:";
 
 /// Which warm sessions a grant's take-back that came to `written` closes:
-/// those that may hold a copy of a sign-in alone where it is known that
-/// nothing was held to take back; every one of its harness's otherwise, a
-/// take-back that failed or whose end is not known included.
+/// those that may hold a copy of a sign-in alone where it came to no grant
+/// held and none of its files put back; every one of its harness's
+/// otherwise, a take-back that failed or whose end is not known included.
+///
+/// `Ok(false)` speaks of the harness's own files alone. OpenCode's store,
+/// which only it may write, may have been left uncleared (noted there, to
+/// try again) and is not said here. The sessions spared are right to be all
+/// the same: they are those no turn ever left a copy of a sign-in in,
+/// whatever the take-back found.
 fn shed_scope(written: &Result<crate::grants::Written<bool>, tokio::task::JoinError>) -> crate::ask::ShedScope {
     match written {
         Ok(written) if matches!(written.outcome, Ok(false)) => crate::ask::ShedScope::SignInHoldersOnly,
@@ -6837,7 +6843,13 @@ async fn take_settings(node: &Arc<Node>, order: Settings) -> anyhow::Result<()> 
     // model's format): a standby started under the settings before is never
     // asked under these.
     let ends_standbys = crate::ask::settings_end_standbys(&before, &order);
-    let changed = take_settings_in(&node.shared, order).await?;
+    let taken = take_settings_in(&node.shared, order).await;
+    // The warm sessions that may hold a copy of a sign-in under the settings
+    // runs read from now: noted here, on the line, so before a take-back
+    // behind these settings looks at them ([`shed_scope`]), and though they
+    // could not all be written, for they are the ones read all the same.
+    node.asks.warm.note_settings(&node.shared.settings());
+    let changed = taken?;
     // Which of a Mac's folders are kept out of Spotlight: looked at with the
     // first settings after a welcome too, though they changed nothing.
     crate::spotlight::settings_taken(node);
@@ -7419,6 +7431,44 @@ mod tests {
         let cut = cut.await;
         assert!(cut.is_err());
         assert_eq!(shed_scope(&cut), ShedScope::All);
+    }
+
+    /// The hub's settings, taken, note the warm sessions whose harness no
+    /// longer reaches the gateway under them before anything behind them on
+    /// the line is done: a take-back of nothing right after closes those.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn settings_taken_note_the_warm_sessions_that_may_hold_a_sign_in() {
+        use crate::ask::{ShedScope, WarmState};
+        use pill_proto::wire::{HarnessSettings, SettingsFile};
+        let place = crate::node::test_node::Place::new("settings-warm");
+        let node = place.node().await;
+        let order = |id: &str, body: &str| Settings {
+            id: id.into(),
+            harnesses: vec![HarnessSettings { harness: "codex".into(), files: vec![SettingsFile { path: "{home}/config.toml".into(), body: body.into() }], ..HarnessSettings::default() }],
+            ..Settings::default()
+        };
+        take_settings(&node, order("settings:through", "base_url = \"{address}\"")).await.unwrap();
+        let state = WarmState {
+            harness: "codex".into(),
+            thread: None,
+            read_only_thread: None,
+            folder: place.data().join("ephemeral").join("ws-running"),
+            chat: None,
+            journal_seq: 0,
+            mode: None,
+            resume: None,
+            history: Vec::new(),
+            auth: crate::grants::RunAuth::Api,
+            may_hold_sign_in: false,
+        };
+        node.asks.warm.open("ws-running", state, std::time::Instant::now()).unwrap();
+        take_settings(&node, order("settings:through-again", "# changed\nbase_url = \"{address}\"")).await.unwrap();
+        assert!(node.asks.warm.close_all(Some("codex"), ShedScope::SignInHoldersOnly).is_empty());
+        assert_eq!(node.asks.warm.len(), 1, "still through the gateway: kept");
+        take_settings(&node, order("settings:lost", "model = \"m\"")).await.unwrap();
+        assert!(node.asks.warm.close_all(Some("codex"), ShedScope::SignInHoldersOnly).is_empty(), "its turn puts it away");
+        assert!(node.asks.warm.is_empty(), "closed");
+        node.engine.shutdown().await;
     }
 
     /// The folder VMs' sockets are in on Windows is Pill's own data whether or
