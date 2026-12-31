@@ -2,7 +2,8 @@
 // printed: the output gives way to them inside the sheet (design/thread-unified.css, `.job-sheet`), never the other way
 // round. In a real browser against a real hub, at a computer's 1440x900 with a mouse, an iPad's 834x1194 and a phone's
 // 390x844 with a finger: a long output, done and failed; a command of several lines over it; one far longer than its
-// well; one line of output, which stays snug; an output growing under the reader; and a window with no height to share.
+// well, and one so long it is cut to "Show all"; one line of output, which stays snug, and none; a small phone; High
+// Contrast; an output growing under the reader; and a window with no height to share.
 // The stand-in node prints a job's lines for `stand-in:stream <parts>` (crates/sync/examples/stand_in_node.rs), and ends
 // it done: a failure is that job's row said failed on the page (as mac-layer.mjs stands a machine in), its output real.
 // `SHOTS_DIR=<folder>`: each state's picture is saved there, Dark and Light.
@@ -27,13 +28,19 @@ const WHY = "The machine stopped while the command was running: restarting to fi
 /** 49 lines, in 3 s. */
 const LONG = "stand-in:stream 12";
 const LINES = [LONG, "--workspace --release", "--exclude pill-desktop", "--features voice,vaults", "--test-threads 8", "--no-fail-fast"];
+/** A command of `n` lines. */
+const long = (n) => [LONG, ...Array.from({ length: n - 1 }, (_, i) => `--exclude pill-crate-${i + 1}`)].join(" \\\n  ");
 const STATES = [
   { name: "long-done", command: LONG },
   { name: "long-failed", command: LONG, why: WHY },
   { name: "wrapped-failed", command: LINES.join(" \\\n  "), why: WHY },
   { name: "short-done", command: "stand-in:stream 1" },
-  { name: "huge-command-failed", command: [LONG, ...Array.from({ length: 19 }, (_, i) => `--exclude pill-crate-${i + 1}`)].join(" \\\n  "), why: WHY },
+  { name: "huge-command-failed", command: long(20), why: WHY, past: true },
+  { name: "cut-command-failed", command: long(40), why: WHY, past: true, cut: true },
+  { name: "empty-done", command: "stand-in:stream 0" },
 ];
+/** Phones of less height than the one above: the command gives the output room. */
+const SMALL = [{ width: 375, height: 667 }, { width: 360, height: 640 }];
 /** Long enough to be opened while it is short, and to outgrow the sheet as it is watched. */
 const GROWING = "stand-in:stream 30";
 
@@ -103,7 +110,7 @@ async function screen(app, d, { width = d.width, height = d.height } = {}) {
 }
 
 /** The job's sheet, opened from its line in the thread or in Lineage, as it stands once it is in place. */
-async function openSheet(app, project, { thread, job }) {
+async function openSheet(app, project, { thread, job }, { empty = false } = {}) {
   await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } }), true)`);
   await app.until(
     `(() => {
@@ -115,7 +122,7 @@ async function openSheet(app, project, { thread, job }) {
     })()`,
     20_000,
   );
-  await app.until(`!!document.querySelector('.job-sheet .jop + .jos .joa > .ib')`, 15_000);
+  await app.until(`!!document.querySelector('.job-sheet .jos .jst')?.textContent.trim() && !!document.querySelector(${J(empty ? ".job-sheet .jos:first-child" : ".job-sheet .jop + .jos .joa > .ib")})`, 15_000);
   await settled(app);
 }
 const settled = (app) => app.until(`document.querySelector('.job-sheet').getAnimations().every((a) => a.playState !== 'running')`, 5_000).then(() => app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`));
@@ -132,20 +139,43 @@ const measure = (app) =>
     const b = q('.u-sheet-b'), out = q('.jop'), code = q('.u-code-b'), foot = q('.jos'), why = q('.jos > .q');
     return {
       sheet: box(document.querySelector('.job-sheet')), body: box(b), scrolled: b.scrollTop, over: b.scrollHeight - b.clientHeight, pad: parseFloat(getComputedStyle(b).paddingBottom),
-      out: { ...box(out), over: out.scrollHeight - out.clientHeight, gap: out.scrollHeight - out.clientHeight - out.scrollTop }, foot: box(foot), command: { ...box(code), over: code.scrollHeight - code.clientHeight },
+      out: out && { ...box(out), over: out.scrollHeight - out.clientHeight, gap: out.scrollHeight - out.clientHeight - out.scrollTop }, foot: box(foot),
+      command: { ...box(code), over: code.scrollHeight - code.clientHeight, lines: (code.clientHeight - parseFloat(getComputedStyle(code).paddingTop)) / parseFloat(getComputedStyle(code.querySelector('pre')).lineHeight) },
       state: q('.jst').textContent.trim(), why: why && why.textContent, lines: why ? Math.round((why.getBoundingClientRect().height - 7) / parseFloat(getComputedStyle(why).lineHeight)) : 0,
       hits: { state: hit(q('.jst')), why: hit(why), copy: hit(q('.joa > .ib')) }, wide: b.scrollWidth - b.clientWidth,
     };
   })()`);
 
-/** The foot whole inside what the sheet's body shows, its words and Copy there to be read and pressed. */
-function footShows(m, what) {
+/** The foot whole inside what the sheet's body shows, its words and Copy there to be read and pressed. `lap`: how far it comes up over the output. */
+function footShows(m, what, { lap = 0 } = {}) {
   const said = `${what}: ${J(m)}`;
   assert.ok(m.foot.top >= m.body.top && m.foot.bottom <= m.body.bottom + 0.5, `its foot is in sight, ${said}`);
   assert.ok(m.hits.state && m.hits.copy && m.hits.why !== false, `its state, its reason and Copy are what is there, ${said}`);
-  assert.ok(Math.abs(m.foot.top - m.out.bottom) < 0.1, `it stands on the output, ${said}`);
+  assert.ok(Math.abs(m.out.bottom - m.foot.top - lap) < 0.1, `it stands on the output, ${said}`);
   assert.ok(m.out.gap <= 1, `the output is at its end, ${said}`);
   assert.ok(m.wide <= 0, `nothing runs past the side, ${said}`);
+}
+
+/** A command past its well ends on half a line, so it reads as going on. */
+const halfLine = (m, what) => assert.ok(m.command.over > 0 && Math.abs((m.command.lines % 1) - 0.5) < 0.05, `the command is cut at half a line, ${what}: ${J(m)}`);
+const nothingToScroll = (m, what) => assert.ok(m.scrolled === 0 && m.over <= 0, `the sheet itself has nothing to scroll, ${what}: ${J(m)}`);
+const scrollToEnd = (app) => app.run(`(() => { const b = document.querySelector('.job-sheet .u-sheet-b'); b.scrollTop = b.scrollHeight; return true; })()`);
+
+/** A press on "Show all" opens the command whole, the sheet scrolls to its foot, and "Show less" puts it all back. */
+async function showAll(app, before, shot) {
+  const press = (to) => app.run(`(document.querySelector('.job-sheet .u-code-more [aria-expanded="${!to}"]').click(), true)`).then(() => app.until(`!!document.querySelector('.job-sheet .u-code-more [aria-expanded="${to}"]')`, 5_000)).then(() => settled(app));
+  await press(true);
+  await picture(app, `${shot}-shown-all`);
+  const all = await measure(app);
+  assert.ok(all.command.over <= 0 && all.command.lines >= 40, `Show all: every line is on show: ${J(all)}`);
+  assert.ok(all.over > 0 && all.out.h >= 76, `Show all: the body scrolls, the output is not crushed: ${J(all)}`);
+  await scrollToEnd(app);
+  footShows(await measure(app), "Show all, scrolled down");
+  await press(false);
+  const less = await measure(app);
+  footShows(less, "Show less");
+  nothingToScroll(less, "Show less");
+  assert.ok(Math.abs(less.command.h - before.command.h) < 0.5 && Math.abs(less.out.h - before.out.h) < 0.5, `Show less: as it was: ${J([before, less])}`);
 }
 
 for (const d of DEVICES) {
@@ -162,12 +192,18 @@ for (const d of DEVICES) {
       for (const mode of SHOTS ? ["paper", "ink"] : ["ink"]) {
         await load(app, d, mode, why);
         for (const s of STATES) {
-          await openSheet(app, project, jobs[s.name]);
-          await picture(app, `${d.name}-${mode === "ink" ? "dark" : "light"}-${s.name}`);
+          const empty = s.name === "empty-done", shot = `${d.name}-${mode === "ink" ? "dark" : "light"}-${s.name}`;
+          await openSheet(app, project, jobs[s.name], { empty });
+          await picture(app, shot);
           const m = await measure(app);
           console.log(`${d.name} ${mode} ${s.name}: ${J(m)}`);
+          nothingToScroll(m, s.name);
+          if (empty) {
+            assert.ok(!m.out && m.hits.state && m.foot.bottom <= m.body.bottom + 0.5 && Math.abs(m.body.bottom - m.foot.bottom - m.pad) < 1, `no output: its foot alone, snug: ${J(m)}`);
+            await close(app);
+            continue;
+          }
           footShows(m, s.name);
-          assert.ok(m.scrolled === 0 && m.over <= 0, `the sheet itself has nothing to scroll, ${s.name}: ${J(m)}`);
           assert.equal(m.state, s.why ? "Failed" : "Exit 0");
           assert.equal(m.why, s.why ?? null);
           if (s.why) assert.ok(m.lines >= 2, `the reason wraps: ${J(m)}`);
@@ -179,19 +215,44 @@ for (const d of DEVICES) {
             assert.ok(m.out.over > 100, `a long output scrolls in its own box, ${s.name}: ${J(m)}`);
             assert.ok(m.out.h >= 76, `and keeps room to be read, ${s.name}: ${J(m)}`);
           }
-          assert.equal(m.command.over > 0, s.name === "huge-command-failed", `only a command past its well scrolls in it, ${s.name}: ${J(m)}`);
+          assert.equal(m.command.over > 0, !!s.past, `only a command past its well scrolls in it, ${s.name}: ${J(m)}`);
+          if (s.past) halfLine(m, s.name);
+          if (s.cut) await showAll(app, m, shot);
           await close(app);
         }
+        for (const small of d.name === "phone" ? SMALL : []) {
+          const what = `${small.width}x${small.height}`;
+          await screen(app, d, small);
+          await openSheet(app, project, jobs["wrapped-failed"]);
+          await picture(app, `${d.name}-${what}-${mode === "ink" ? "dark" : "light"}-wrapped-failed`);
+          const m = await measure(app);
+          console.log(`${what} ${mode}: ${J(m)}`);
+          footShows(m, what);
+          nothingToScroll(m, what);
+          halfLine(m, what);
+          assert.ok(m.lines >= 3 && m.out.over > 100 && m.out.h >= 76, `the output keeps room to be read, ${what}: ${J(m)}`);
+          await close(app);
+        }
+        await screen(app, d);
       }
 
-      // High Contrast: one edge round the output and its foot, a line between them.
+      // High Contrast: one edge round the output and its foot, a line between them, whole at the scrollbar's corner, and
+      // the same while the output has the keyboard (Tab puts it there, as a reader's would).
       await openSheet(app, project, jobs["long-failed"]);
       await forcedColors(app, true);
-      const edges = await app.run(`['.jop', '.jos'].map((s) => { const c = getComputedStyle(document.querySelector('.job-sheet ' + s)); return ['Top', 'Right', 'Bottom', 'Left'].map((k) => c['border' + k + 'Width']).join(' '); })`);
-      footShows(await measure(app), "High Contrast");
+      // Its borders take a few pixels of the output's: held at its end again in the next frame.
+      await settled(app);
+      const edges = () => app.run(`['.jop', '.jos'].map((s) => { const c = getComputedStyle(document.querySelector('.job-sheet ' + s)); return ['Top', 'Right', 'Bottom', 'Left'].map((k) => c['border' + k + 'Width']).join(' ') + (s === '.jop' ? [' outline', c.outlineStyle, c.outlineWidth, c.outlineOffset, c.clipPath.startsWith('inset(0px round ')].join(' ') : ''); })`);
+      const whole = ["1px 1px 0px 1px outline solid 1px -1px true", "1px 1px 1px 1px"];
+      footShows(await measure(app), "High Contrast", { lap: 1 });
       await picture(app, `${d.name}-high-contrast-long-failed`);
+      assert.deepEqual(await edges(), whole);
+      const focused = `document.activeElement?.matches('.job-sheet .jop:focus-visible')`;
+      for (let i = 0; i < 12 && !(await app.run(focused)); i++) for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      assert.equal(await app.run(focused), true, "Tab reaches the output");
+      await picture(app, `${d.name}-high-contrast-focused-long-failed`);
+      assert.deepEqual(await edges(), whole, "with the keyboard on it");
       await forcedColors(app, false);
-      assert.deepEqual(edges, ["1px 1px 0px 1px", "1px 1px 1px 1px"]);
 
       // No height to share (a phone on its side, a window pulled short): the output keeps a few lines and the body scrolls
       // to its foot, whole, with the room it has under it.
@@ -201,7 +262,7 @@ for (const d of DEVICES) {
       await settled(app);
       const m = await measure(app);
       assert.ok(m.out.h >= 76 && m.over > 0, `a short window: the output is not crushed, the body scrolls: ${J(m)}`);
-      await app.run(`(() => { const b = document.querySelector('.job-sheet .u-sheet-b'); b.scrollTop = b.scrollHeight; return true; })()`);
+      await scrollToEnd(app);
       const end = await measure(app);
       await picture(app, `${d.name}-short-window-scrolled`);
       footShows(end, "a short window, scrolled down");
@@ -209,7 +270,8 @@ for (const d of DEVICES) {
       await screen(app, d);
       await close(app);
 
-      // Opened while it runs: snug at first, then as tall as it may be, its foot in sight and its end followed throughout.
+      // Opened while it runs: its foot in sight and its end followed throughout, as ever more of it is there to scroll (its
+      // height says nothing: on a slow machine it may fill the sheet before the first look).
       const running = await start(app, project, "Sheet growing", GROWING);
       await openSheet(app, project, running);
       const seen = [];
@@ -224,7 +286,7 @@ for (const d of DEVICES) {
       }
       const off = seen.filter((s) => s.foot.bottom > s.body.bottom + 0.5 || s.over > 0 || s.out.gap > 2);
       assert.deepEqual(off.slice(0, 3), [], `${off.length} of ${seen.length} looks off as it grows`);
-      assert.ok(seen.length > 5 && seen.at(-1).state === "Exit 0" && seen.at(-1).out.h > seen[0].out.h && seen.at(-1).out.over > 100, `it grew past the sheet: ${J([seen[0], seen.at(-1)])}`);
+      assert.ok(seen.length > 5 && seen.at(-1).state === "Exit 0" && seen.at(-1).out.over > seen[0].out.over + 100, `it grew past the sheet: ${J([seen[0], seen.at(-1)])}`);
     } finally {
       await app.close();
     }

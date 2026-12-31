@@ -319,8 +319,14 @@ html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt342]>.th-foot:has(>.th-qnext):ha
 /* Never under a line: past that the body scrolls. */
 .job-sheet .jop{flex:0 1 auto;min-height:32px;max-height:none}
 .job-sheet .jos{flex:none}
-/* A long command scrolls in its own well, eight lines and a half of it on show, so it leaves the output room. */
-.job-sheet .u-code-b{max-height:min(188px,22vh);overflow-y:auto}
+/* A long command scrolls in its own well, so it leaves the output room: eight lines of it at most, and always half of
+   the next, which says there is more where a scrollbar hides at rest (8px is the block's own room above its first line).
+   A phone gives it what its height can spare. */
+.job-sheet .u-code-b{font:var(--u-t-code);max-height:min(178px,22vh);max-height:calc(8px + round(down,min(8lh,22vh - 8px - .5lh),1lh) + .5lh);overflow-y:auto}
+html[data-u-at="phone"] .job-sheet .u-code-b{max-height:calc(8px + round(down,clamp(2lh,45vh - 208px - .5lh,8lh),1lh) + .5lh)}
+/* "Show all" opens it whole. The body scrolls then, so the output keeps four lines, as below. */
+.job-sheet .u-code:has(>.u-code-more [aria-expanded="true"])>.u-code-b{max-height:none}
+.job-sheet .js-s:has(>.u-code>.u-code-more [aria-expanded="true"])~.js-s .jop{flex:none;max-height:96px}
 /* A phone on its side: there is no room to share, so the output keeps four lines and the body scrolls. */
 @media (max-height:480px){.job-sheet .jop{flex:none;max-height:96px}}
 /* Where a remote command, or one in a folder named, runs: key and value, the key in the second colour. */
@@ -338,6 +344,11 @@ html[data-u-kb] .bd .app.r27.phn>.th[data-ph~=lt342]>.th-foot:has(>.th-qnext):ha
 @media (forced-colors:active){
   .job-sheet .jo>.jop{border:1px solid CanvasText;border-block-end:0}
   .job-sheet .jo>:is(.jos,.jos:first-child){border:1px solid CanvasText}
+  /* The output's scrollbar is a square box over its round corner: both are cut to the curve, and an outline, drawn over
+     the scrollbar, closes the edge. `!important`: no-focus-outline.css takes it off while the output has the keyboard.
+     The foot comes up over the outline's own last line, so the two are parted by one line, not two. */
+  .job-sheet .jo>.jop{clip-path:inset(0 round var(--u-r-panel) var(--u-r-panel) 0 0);outline:1px solid CanvasText !important;outline-offset:-1px}
+  .job-sheet .jop+.jos{margin-block-start:-1px}
 }
 /* The output's foot in the sheet: why it ended wraps in its own column beside its state, whole, never cut mid-word or
    pushed past the sheet's edge (a narrow phone scrolled it sideways); the actions keep the line's end. The column gives

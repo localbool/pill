@@ -362,7 +362,9 @@ test("a background command's sheet: its command and its output are the same roun
 test("in Windows' High Contrast a kit code block and a command sheet's output have an edge, a border: a numbered block's sticky gutter covers an outline", () => {
   const edge = (css, sel) => new RegExp(`@media \\(forced-colors: ?active\\) ?\\{\\s*${sel} ?\\{\\s*border: ?1px solid CanvasText;?\\s*\\}\\s*\\}`).test(css);
   assert.ok(edge(sheetOf("design/unified.css"), "\\.u-code"), "the kit's block, wherever it stands");
-  assert.match(sheetOf("design/thread-unified.css"), /@media \(forced-colors:active\)\{\s*\.job-sheet \.jo>\.jop\{border:1px solid CanvasText;border-block-end:0\}\s*\.job-sheet \.jo>:is\(\.jos,\.jos:first-child\)\{border:1px solid CanvasText\}\s*\}/, "the sheet's output, its two parts one edge");
+  assert.match(sheetOf("design/thread-unified.css"), /@media \(forced-colors:active\)\{\s*\.job-sheet \.jo>\.jop\{border:1px solid CanvasText;border-block-end:0\}\s*\.job-sheet \.jo>:is\(\.jos,\.jos:first-child\)\{border:1px solid CanvasText\}/, "the sheet's output, its two parts one edge");
+  // Its scrollbar would cover the round corner, and the app's own no-outline rule would take the line that closes it.
+  assert.match(sheetOf("design/thread-unified.css"), /\.job-sheet \.jo>\.jop\{clip-path:inset\(0 round var\(--u-r-panel\) var\(--u-r-panel\) 0 0\);outline:1px solid CanvasText !important;outline-offset:-1px\}\s*\.job-sheet \.jop\+\.jos\{margin-block-start:-1px\}\s*\}/, "whole at its scrollbar too, and while it has the keyboard");
 });
 
 test("Terminal: a zoom of its own stays; without one it follows the code size", async () => {
