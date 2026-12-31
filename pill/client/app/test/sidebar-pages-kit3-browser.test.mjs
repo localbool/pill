@@ -25,6 +25,8 @@ const FONTS = FACES.map((f) => faceRule(f.family, f.weight, readFileSync(resolve
 /** Every built-in View's own page, as it ships: `<niche>/<slug>` to its html. */
 const STOCK = resolve(HERE, "../../../crates/hub/stock_views");
 const stockViews = () => new Map(readdirSync(STOCK).sort().flatMap((n) => readdirSync(resolve(STOCK, n)).sort().map((s) => [`${n}/${s}`, readFileSync(resolve(STOCK, n, s, "index.html"), "utf8")])));
+/** The kit a built-in View is made for, as its manifest says: it is mounted under that one. */
+const kitOf = (name) => JSON.parse(readFileSync(resolve(STOCK, name, "manifest.json"), "utf8")).kit;
 const paletteOf = (id) => PALETTES.find((p) => p.id === id);
 
 async function bundle() {
@@ -839,8 +841,9 @@ test("a button pressed is a tone past the same button pointed at, of every kind,
   const KINDS = ["", "quiet", "soft", "line", "danger"];
   const one = (c, id, more = "") => `<button class="${c}" id="${id}" ${more}>State</button>`;
   const row = (at) => KINDS.map((k) => one(`u-btn ${k}`, `${at}-${k || "plain"}`)).join("");
-  const page = `<main class="u-page"><div>${row("page")}${one("u-ib", "page-ib", 'aria-label="More"')}</div><div class="u-panel">${row("panel")}</div>${one("u-btn quiet", "off", 'aria-disabled="true"')}</main>`;
-  for (const [name, theme, context] of [["dark", DESK, {}], ["light", { ...DESK, mode: "light" }, {}], ["High Contrast", DESK, { forcedColors: "active" }]]) {
+  const page = `<main class="u-page"><div>${row("page")}${one("u-ib", "page-ib", 'aria-label="More"')}</div><div class="u-panel">${row("panel")}</div>${one("u-btn quiet", "off", 'aria-disabled="true"')}${one("u-btn soft", "off-soft", 'aria-disabled="true"')}${one("u-btn danger", "off-danger", "disabled")}</main>`;
+  const THEME = paletteOf("high-contrast"), LIGHT = { ...DESK, mode: "light" };
+  for (const [name, theme, context] of [["dark", DESK, {}], ["light", LIGHT, {}], ["the app's High Contrast, dark", { ...DESK, palette: THEME }, {}], ["the app's High Contrast, light", { ...LIGHT, palette: THEME }, {}], ["High Contrast", DESK, { forcedColors: "active" }], ["High Contrast, light", LIGHT, { forcedColors: "active", colorScheme: "light" }]]) {
     const v = await view(t, page, "", { theme, context });
     const tone = (id) => v.run((i) => getComputedStyle(document.getElementById(i)).backgroundColor, id);
     const at = async (id) => {
@@ -857,15 +860,19 @@ test("a button pressed is a tone past the same button pointed at, of every kind,
       await v.page.mouse.up();
       return { rest, hover, press };
     };
-    const forced = name === "High Contrast";
+    const forced = !!context.forcedColors;
     // An icon button there is the system's own colour throughout.
     for (const id of [...["page", "panel"].flatMap((p) => KINDS.map((k) => `${p}-${k || "plain"}`)), ...(forced ? [] : ["page-ib"])]) {
       const m = await at(id);
-      if (!forced) assert.equal(new Set(Object.values(m)).size, 3, `${name} ${id}: ${JSON.stringify(m)}`);
+      // There the ground, the panel and the step are one colour: a soft, a line and a danger button still take a tone each time.
+      if (!forced || /-(soft|line|danger)$/.test(id)) assert.equal(new Set(Object.values(m)).size, 3, `${name} ${id}: ${JSON.stringify(m)}`);
       else assert.notEqual(m.press, m.hover, `${name} ${id}: ${JSON.stringify(m)}`);
     }
-    const off = await at("off");
-    assert.equal(off.press, off.hover, `${name}, off`);
+    for (const id of ["off", "off-soft", ...(forced ? ["off-danger"] : [])]) {
+      const off = await at(id);
+      assert.equal(off.press, off.hover, `${name}, ${id}`);
+      if (forced && id !== "off") assert.equal(off.hover, off.rest, `${name}, ${id}`);
+    }
   }
 });
 
@@ -936,8 +943,8 @@ test("`‹` and `›` are Pill's chevron on a button and at a row's end, and quo
 });
 
 test("a button pressed is a tone past the same button pointed at under every built-in View's own styles too; one that is off is not", async (t) => {
-  const views = [...stockViews()].map(([name, html]) => ({ name, css: html.match(/<style>([\s\S]*?)<\/style>/)[1], cls: html.match(/<main class="([^"]+)"/)[1] }));
-  assert.equal(views.length, 56);
+  const views = [...stockViews()].map(([name, html]) => ({ name, kit: kitOf(name), css: html.match(/<style>([\s\S]*?)<\/style>/)[1], cls: html.match(/<main class="([^"]+)"/)[1] }));
+  assert.ok(views.length >= 56, `${views.length} Views`);
   // Two controls some of those Views style by a name of their own, then the kit's kinds. (Findings' `.fx-attn-a > .soft` is
   // not here: its hover is the press tone already.)
   const KINDS = { quiet: "quiet", state: "quiet ob-state", soft: "soft", danger: "danger", pri: "pri" };
@@ -945,8 +952,8 @@ test("a button pressed is a tone past the same button pointed at under every bui
   const row = (at) => Object.entries(KINDS).map(([k, c]) => one(`${at}-${k}`, c)).join("");
   const page = `<style id="own"></style><main id="v"><div style="position:fixed;inset:0;z-index:99"><div>${row("page")}<span class="ct-nb">${one("nudge", "quiet")}</span>${one("off", "quiet", 'aria-disabled="true"')}</div><div class="u-panel">${row("panel")}</div></div></main><style>*{transition:none!important}</style>`;
   const ids = ["nudge", ...["page", "panel"].flatMap((at) => Object.keys(KINDS).map((k) => `${at}-${k}`))];
-  for (const [mode, theme, context] of [["dark", DESK, {}], ["light", { ...DESK, mode: "light" }, {}], ["High Contrast", DESK, { forcedColors: "active" }]]) {
-    const v = await view(t, page, "", { theme, context, kit: 2 });
+  for (const kit of [2, 3]) for (const [mode, theme, context] of [["dark", DESK, {}], ["light", { ...DESK, mode: "light" }, {}], ["High Contrast", DESK, { forcedColors: "active" }]]) {
+    const v = await view(t, page, "", { theme, context, kit });
     /** A button's tone once it is in the state asked for. */
     const tone = (id, state) => v.run(async ([i, s]) => {
       const b = document.getElementById(i);
@@ -954,7 +961,7 @@ test("a button pressed is a tone past the same button pointed at under every bui
       return b.matches(":hover") && b.matches(":active") === (s === "press") ? getComputedStyle(b).backgroundColor : `never in ${s}`;
     }, [id, state]);
     const bad = [];
-    for (const { name, css, cls } of views) {
+    for (const { name, css, cls } of views.filter((x) => x.kit === kit)) {
       const at = await v.run(([c, k, all]) => {
         document.getElementById("own").textContent = c;
         document.getElementById("v").className = k;
@@ -969,12 +976,29 @@ test("a button pressed is a tone past the same button pointed at under every bui
         if (/never/.test(hover + press) || (press === hover) !== (id === "off")) bad.push(`${name} ${id}: ${hover} then ${press}`);
       }
     }
-    assert.deepEqual(bad, [], mode);
+    assert.deepEqual(bad, [], `kit ${kit}, ${mode}`);
+  }
+});
+
+test("a button whose View keeps its fill inside a clear edge keeps it there while pressed, on the page and on a panel", async (t) => {
+  // As cybersecurity/findings does to a finger: by a rule of its own, over the kit's for the pointer.
+  const row = (id) => `<div class="f-a"><button class="u-btn soft" id="${id}">Inspect</button></div>`;
+  const own = `<style>.f[data-narrow] .f-a > .u-btn { border-width: 4px; background: var(--u-step) padding-box; }</style><main class="u-page f" data-narrow>${row("a")}<div class="u-panel">${row("b")}</div></main>`;
+  const v = await view(t, own, "", { theme: { ...DESK, pointer: "coarse" }, width: 560 });
+  for (const id of ["a", "b"]) {
+    const clip = () => v.run((i) => { const b = document.getElementById(i); return [b.matches(":active"), getComputedStyle(b).backgroundClip]; }, id);
+    await v.page.frameLocator("iframe").locator(`#${id}`).hover();
+    assert.deepEqual(await clip(), [false, "padding-box"], id);
+    await v.page.mouse.down();
+    assert.deepEqual(await clip(), [true, "padding-box"], `${id}, pressed`);
+    await v.page.mouse.up();
   }
 });
 
 test("a row's end chevron is on the row's middle in the six built-in Views that lifted a quotation mark there, and no row's height moves", async (t) => {
   const views = stockViews();
+  // On kit 3 a row has no sign at its end, and what chevron there is is an icon: nothing of a View's is left to lift.
+  const typed = (name) => kitOf(name) === 2;
   const SIX = ["software_devops/incident_room", "software_devops/release_readiness", "software_devops/service_catalog", "product_management/journey_map", "product_management/feedback_themes", "product_management/research_evidence"];
   // Three more have the same sign and never lifted it.
   const SALES = ["sales/deal_room", "sales/objections", "sales/pipeline"];
@@ -982,7 +1006,10 @@ test("a row's end chevron is on the row's middle in the six built-in Views that 
   // As wide as the app gives a View beside its sidebar on a tablet, and as a phone does, each at its screen's own scale.
   for (const [device, theme, width, height, scale] of [["tablet", TABLET, 509, 1138, 2], ["phone", PHONE, 390, 740, 3]]) {
     const offs = [];
-    for (const name of [...SIX, ...SALES]) {
+    for (const name of [...SIX, ...SALES].filter((n) => !typed(n))) assert.doesNotMatch(views.get(name), /-chev\b|[\u2039\u203a]|\\u203[9a]/, `${name}: an icon`);
+    const left = [...SIX, ...SALES].filter(typed);
+    if (!left.length) return;
+    for (const name of left) {
       const who = `${name}, ${device}`;
       const v = await view(t, views.get(name), null, { theme, width, height, kit: 2, fonts: FONTS, scale });
       await v.run(() => document.fonts.ready.then(() => true));
@@ -1166,4 +1193,133 @@ test("the first paint is the member's own theme and text size, in every mode, fr
       const want = wanted.ground ?? `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
       assert.deepEqual([ground, size, pushed], [want, wanted.size, null], `kit ${kit} ${theme.frame} ${theme.mode}`);
     }
+});
+
+/* ---- the built-in Views on kit 3, whole, as they ship ---- */
+
+const TABLET = { ...DESK, pointer: "coarse" };
+/** As the app gives a View: a desk, a landscape iPad and a portrait one beside its sidebar, a phone. */
+const SIZES = [["desk", DESK, 1100, 845], ["landscape iPad", TABLET, 869, 780], ["tablet", TABLET, 509, 1138], ["phone", PHONE, 390, 740]];
+const PILOTS = { ir: "software_devops/incident_room", bills: "accounting/bills_invoices", cov: "cybersecurity/coverage" };
+const pilot = (t, name, opts, html = stockViews().get(PILOTS[name])) => view(t, html, null, { fonts: FONTS, ...opts });
+const FIRST = ".u-wrow[data-key], .sk-row, .sk-cell:not([data-state='N/A'])";
+/** Opens the first row or cell shown, as a press does. */
+const openFirst = (v) => v.run((sel) => { const e = [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length); e.focus(); e.click(); }, FIRST);
+const stacked = (v) => v.run(() => document.querySelector(".u-split").hasAttribute("data-stack"));
+
+test("on every kit 3 View `\u22ef` stands under the app's own, and Discuss under the bar's last icon, at each size", async (t) => {
+  const at = { desk: 32, "landscape iPad": 38, tablet: 38, phone: 22 };
+  const views = [...stockViews()].filter(([name]) => kitOf(name) === 3);
+  assert.ok(views.length >= 3, `${views.length} Views`);
+  for (const [size, theme, width, height] of SIZES) for (const [name, html] of views) {
+    const v = await view(t, html, null, { theme, width, height, fonts: FONTS });
+    const who = `${name}, ${size}`;
+    // From the frame's edge to the middle of what is drawn.
+    const ends = await v.run(() => [".u-split-list > .u-bar:first-child > .u-ib", ".sk-attn > .u-ib"].map((s) => { const e = [...document.querySelectorAll(s)].filter((x) => x.getClientRects().length).at(-1); if (!e) return null; const r = e.getBoundingClientRect(); return innerWidth - (r.left + r.right) / 2; }));
+    const one = await stacked(v);
+    if (one) {
+      assert.ok(Math.abs(ends[0] - at[size]) <= 1, `${who}: the list's last icon, ${ends[0]}`);
+      if (ends[1] !== null) assert.ok(Math.abs(ends[1] - ends[0]) <= 1, `${who}: ${JSON.stringify(ends)}`);
+      await openFirst(v);
+    }
+    const more = await v.run(() => { const r = document.querySelector('.u-split-detail > .u-bar:first-child > .u-ib:last-child').getBoundingClientRect(); return innerWidth - (r.left + r.right) / 2; });
+    assert.ok(Math.abs(more - at[size]) <= 1, `${who}: ${more} from the edge, not ${at[size]}`);
+    assert.equal(await v.run(() => document.documentElement.scrollWidth - innerWidth), 0, `${who}: nothing sideways`);
+  }
+});
+
+test("the kit 3 pilots: the first row starts no lower than what stands over it, and Incident Room's tabs are whole where there is room", async (t) => {
+  const most = { ir: [168, 200], bills: [170, 272], cov: [156, 200] };
+  for (const [name, [desk, phone]] of Object.entries(most)) for (const [size, theme, width, height] of [SIZES[0], SIZES[3]]) {
+    const v = await pilot(t, name, { theme, width, height });
+    const top = await v.run((sel) => [...document.querySelectorAll(sel)].find((x) => x.getClientRects().length).getBoundingClientRect().top + scrollY, FIRST);
+    assert.ok(top <= (size === "phone" ? phone : desk) + 0.5, `${name}, ${size}: ${top}`);
+  }
+  const whole = (v, id) => v.run((i) => { const e = document.getElementById(i), s = e.matches(".u-seg") ? e : (e.querySelector(".u-seg") ?? e); return s.scrollWidth - s.clientWidth; }, id);
+  assert.ok((await whole(await pilot(t, "ir", { theme: DESK, width: 1100, height: 845 }), "sv-tabs")) <= 1, "the list's, on a desk");
+  for (const [size, theme, width, height] of [SIZES[1], SIZES[2]]) {
+    const v = await pilot(t, "ir", { theme, width, height });
+    if (await stacked(v)) await openFirst(v);
+    assert.ok((await whole(v, "sv-dtabs")) <= 1, `the detail's, ${size}`);
+  }
+});
+
+// Beside the detail, where the arrows choose as they go: Coverage's list is rows, not a matrix, in a window this narrow.
+for (const [name, width] of [["ir", 1100], ["cov", 1000]]) test(`${PILOTS[name]}: \`d\` straight after an arrow is of the row lit, not the one before it`, async (t) => {
+  const v = await pilot(t, name, { theme: DESK, width, height: 845 });
+  assert.equal(await stacked(v), false, "two panes");
+  const [lit, next] = await v.run(() => {
+    const rows = [...document.querySelectorAll(".u-wrow[data-key]")], key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    rows[0].focus();
+    key("ArrowDown");
+    const on = document.querySelector('.u-wrow[aria-selected="true"]').dataset.key;
+    key("d");
+    return [on, rows[1].dataset.key];
+  });
+  assert.equal(lit, next);
+  await v.page.waitForFunction(() => window.app.asked.some((a) => a[0] === "discuss"), null, { timeout: 5_000 });
+  const brief = await v.app(() => window.app.asked.find((a) => a[0] === "discuss")[1]);
+  assert.ok(JSON.stringify(brief).includes(lit), `${JSON.stringify(brief).slice(0, 200)} is not ${lit}`);
+});
+
+test("Coverage: on a tablet Back puts the keyboard on the cell it came from, and with nothing beside it that cell keeps its tint", async (t) => {
+  const v = await pilot(t, "cov", { theme: TABLET, width: 869, height: 780 });
+  assert.equal(await stacked(v), true);
+  const cell = v.page.frameLocator("iframe").locator('.sk-cell[data-state="Gap"]').first();
+  const id = await cell.getAttribute("data-id");
+  await cell.click();
+  await v.page.frameLocator("iframe").getByRole("button", { name: "Back to all checks" }).click();
+  await wait(50);
+  assert.deepEqual(await v.run(() => [document.activeElement.dataset.id, document.querySelector(".u-split").dataset.show]), [id, "list"]);
+  await v.run(() => document.activeElement.blur());
+  await v.page.mouse.move(2, 2);
+  const tint = await v.run((i) => { const c = document.querySelector(`.sk-cell[data-id="${i}"]`), p = document.createElement("i"); p.style.background = "var(--u-tint-fault)"; c.append(p); const out = [c.getAttribute("aria-current"), getComputedStyle(c).backgroundColor === getComputedStyle(p).backgroundColor]; p.remove(); return out; }, id);
+  assert.deepEqual(tint, ["true", true]);
+});
+
+test("Bills & Invoices: a long amount never meets its neighbour, at any text size, and a row's first line is one line", async (t) => {
+  const html = stockViews().get(PILOTS.bills), long = html.replaceAll('"gross":"3750.00","net":"3750.00"', '"gross":"12345678.00","net":"12345678.00"');
+  assert.notEqual(long, html);
+  for (const [size, theme, width, height] of SIZES) for (const scale of [1, 1.25]) {
+    const v = await pilot(t, "bills", { theme: { ...theme, scale }, width, height }, long);
+    await v.run(() => document.fonts.ready.then(() => true));
+    const rows = await v.run(() => [...document.querySelectorAll(".sk-row")].map((r) => {
+      const box = (n) => { const g = document.createRange(); g.selectNodeContents(n); return g.getBoundingClientRect(); };
+      const num = r.querySelector(".sk-e:last-child > .u-num"), before = [...r.children].filter((c) => c !== num.parentElement && c.getClientRects().length).at(-1);
+      const base = (n) => { const m = document.createElement("i"); m.style.cssText = "display:inline-block;width:0;height:0"; n.append(m); const y = m.getBoundingClientRect().bottom; m.remove(); return y; };
+      return { gap: box(num).left - before.getBoundingClientRect().right, off: Math.abs(base(num) - base(r.querySelector(".sk-t"))) };
+    }));
+    const who = `${size}, ${scale * 100}%`;
+    assert.ok(rows.length >= 4 && rows.every((r) => r.gap >= 6), `${who}: ${JSON.stringify(rows)}`);
+    assert.ok(rows.every((r) => r.off <= 1), `${who}, one baseline: ${JSON.stringify(rows)}`);
+  }
+});
+
+test("Bills & Invoices: a row's second line is whole beside the detail too, and a phone's control note keeps both its figures", async (t) => {
+  // The list's own width, not the View's, says which columns it has room for: 484px on a landscape iPad, 620px in the last.
+  for (const [size, theme, width, height] of [...SIZES, ["narrow desk", DESK, 1000, 845]]) {
+    const v = await pilot(t, "bills", { theme, width, height });
+    await v.run(() => document.fonts.ready.then(() => true));
+    const cut = await v.run(() => [...document.querySelectorAll(".sk-row .sk-m")].filter((m) => [m, ...m.children].some((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).overflowX === "hidden")).map((m) => m.textContent));
+    assert.deepEqual(cut, [], size);
+  }
+  const v = await pilot(t, "bills", { theme: PHONE, width: 390, height: 740 });
+  await v.page.frameLocator("iframe").getByRole("tab", { name: "Bills", exact: true }).click();
+  const note = await v.run(async () => {
+    for (let n = 0; n < 60 && document.getElementById("ac-note").hidden; n++) await new Promise((ok) => setTimeout(ok, 16));
+    const m = document.querySelector("#ac-note .sk-m"), end = m.getBoundingClientRect().right;
+    return [...m.querySelectorAll(".sk-f")].map((f) => [f.textContent, f.getBoundingClientRect().right <= end + 1]);
+  });
+  assert.deepEqual(note.slice(0, 2).map((x) => x[1]), [true, true], JSON.stringify(note));
+  assert.match(note.map((x) => x[0]).join(""), /^Ledger .* \u00b7 Open list /);
+});
+
+test("under the system's High Contrast the row or cell chosen is outlined in the View's own frame, and on one pane none is", async (t) => {
+  for (const [name, on] of [["bills", '.sk-row[aria-selected="true"]'], ["cov", '.sk-cell[aria-current="true"]']]) for (const [size, theme, width, height] of [SIZES[0], SIZES[1]]) {
+    const v = await pilot(t, name, { theme, width, height, context: { forcedColors: "active" } });
+    const one = await stacked(v);
+    if (one) { await openFirst(v); await v.run(() => document.querySelector(".u-bar-back").click()); await wait(50); await v.run(() => document.activeElement.blur()); }
+    const got = await v.run((s) => [matchMedia("(forced-colors: active)").matches, ...[...document.querySelectorAll(s)].map((e) => { const c = getComputedStyle(e); return c.outlineStyle === "none" ? "0px" : c.outlineWidth; })], on);
+    assert.deepEqual(got, [true, one ? "0px" : "2px"], `${name}, ${size}`);
+  }
 });

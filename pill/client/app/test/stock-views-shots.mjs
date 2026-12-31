@@ -79,7 +79,8 @@ async function main() {
   // The hub offers kit 3 whatever its release says, or it refuses a kit 3 View's publish.
   const hubEnv = JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}");
   process.env.PILL_DEMO_HUB_ENV = J({ ...hubEnv, PILL_HUB_FEATURES: [hubEnv.PILL_HUB_FEATURES, "views_kit_3"].filter(Boolean).join(",") });
-  const app = await openApp({ width: 1440, height: 900, realistic: true });
+  // A phone's and a tablet's scrollbar lies over the page: a desktop's would take 10px of each.
+  const app = await openApp({ width: 1440, height: 900, realistic: true, chrome: ["--hide-scrollbars"] });
   await app.listen();
   try {
     const hub = app.hub;

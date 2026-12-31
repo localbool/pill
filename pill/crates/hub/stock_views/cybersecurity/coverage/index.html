@@ -26,11 +26,19 @@
 <style>
 /*sheet:begin*/
 /* The retrofit sheet: what every Kit 3 stock View adds to the kit, word for word the same in all of them. */
+/* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
+.sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
+.sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
+/* skDots: a line breaks between facts, never at a dot. */
+.sk-f, .sk-dot { display: inline-block; }
+.sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
 .sk-src > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
-.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
+.u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
+.sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
 .sk-attn-go:hover { background: var(--u-panel); }
 .sk-attn-go:focus-visible { background: var(--_lit); }
 .sk-attn-go > :last-child { color: var(--u-text-2); }
@@ -43,15 +51,15 @@
 .sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .sk-figs dd { margin: 0; font: 500 13px/20px var(--u-mono); font-variant-numeric: tabular-nums; }
 .sk-figs [data-zero] { color: var(--u-text-3); }
-.sk-cols, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 12px; }
+.sk-cols, .sk-gh, .sk-row { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 10px; }
 .sk-cols { position: sticky; top: 0; z-index: 1; padding: 6px 20px; background: var(--u-ground); color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .sk-cols > .u-num { font: inherit; }
-.sk-gh { display: grid; grid-template-columns: var(--_lead-w) minmax(0, 1fr) var(--sk-cols); align-items: center; column-gap: 12px; min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
+.sk-gh { min-height: 32px; margin: 8px 8px 4px; padding: 0 12px; border-radius: var(--u-r-pill); background: var(--u-panel); font-weight: 600; }
 .sk-gh > :first-child { grid-column: 2; }
 .sk-gh > .u-num { color: var(--u-text-2); font-size: 12px; font-weight: 500; }
 :where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
-.sk-row { min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
-.sk-row > pill-icon { width: var(--_lead-w); height: var(--_lead-w); }
+.sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
+:is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
 .sk-row:hover { background: var(--u-panel); }
 .sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
 .sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible { background: var(--_lit); }
@@ -59,11 +67,14 @@
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
 .sk-e { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; }
+.sk-e > .u-num { line-height: 20px; }
 .sk-w { overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
 .sk-w[data-tone] { color: var(--_ink); }
-.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px 48px; padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
+.sk-sum { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin: 8px 20px 24px; margin-inline-start: calc(30px + var(--_lead-w)); padding-top: 10px; border-top: 1px solid var(--_hair); font-weight: 600; }
 .sk-sign { display: flex; flex: none; }
-.sk-lead { margin: 0 0 16px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+.sk-lead { margin: 0 0 16px; margin-inline-start: -14px; color: var(--u-text-2); font-size: 12px; line-height: 16px; clip-path: inset(0 0 0 14px); }
+.sk-lead:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.sk-lead > .sk-f:first-child { padding-inline-start: 14px; }
 .sk-big { margin: 0 0 2px; font: 500 22px/28px var(--u-mono); font-variant-numeric: tabular-nums; }
 .sk-big > small { color: var(--u-text-2); font: 500 12px/16px var(--u-sans); }
 .sk-call { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; border-radius: 16px; }
@@ -86,19 +97,38 @@
 .sk-cell[data-fine]:hover { background: var(--u-panel); }
 .sk-cell[aria-current="true"], .sk-cell[aria-current="true"]:hover { background: var(--u-step); }
 .sk-cell:focus-visible, .sk-cell[aria-current="true"]:focus-visible { background: var(--_lit); }
+/* One pane: nothing is beside the list, so nothing reads as chosen. */
+.u-split[data-stack] :is(.sk-row[aria-selected="true"], .sk-cell[data-fine][aria-current="true"]):not(:hover, :focus-visible) { background: none; }
+.u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
+.sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
+.sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
 @container u-page (max-width: 640px) { .sk-wide { display: none !important; } }
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
-@container u-page (max-width: 350px) { .sk .u-acts > :nth-child(n+3) { display: none; } }
+@container u-page (max-width: 480px) {
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+  .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
+  .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
+}
+@container u-page (max-width: 350px) {
+  .sk .u-acts > :nth-child(n+3) { display: none; }
+  .sk-attn .sk-t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; }
+}
+@media (forced-colors: active) {
+  :is(.sk-row[aria-selected="true"], .sk-cell[aria-current="true"]) { outline: 2px solid; outline-offset: -2px; }
+  .u-split[data-stack] :is(.sk-row, .sk-cell):not(:focus-visible) { outline: 0; }
+  .sk-gh, .sk-call { border: 1px solid; }
+}
 /*sheet:end*/
-/* Coverage's own. The matrix scrolls in its own frame, its heads, targets and last row staying; a tint is only for what
-   still needs a look, and under a filter what does not match keeps its place, quiet. */
+/* Coverage's own. The matrix scrolls in its own frame, its heads, targets and last row staying; under a filter what does
+   not match stays, quiet. */
 #cv-list[data-mode="matrix"] > .u-pane-body { display: flex; flex-direction: column; overflow: hidden; }
 .cv-mxw { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .cv-mx { min-width: calc(180px + 112px * var(--cv-cols, 4)); font-variant-numeric: tabular-nums; }
 .cv-mx thead th { position: sticky; top: 0; z-index: 2; background: var(--u-ground); }
 .cv-mx tbody th { position: sticky; inset-inline-start: 0; z-index: 1; background: var(--u-ground); overflow-wrap: anywhere; }
 .cv-mx thead th:first-child { inset-inline-start: 0; z-index: 3; width: 18%; }
-.cv-mx tfoot :is(th, td) { position: sticky; bottom: 0; z-index: 1; padding: 8px; background: var(--u-ground); }
+.cv-mx tfoot :is(th, td) { position: sticky; bottom: 0; z-index: 1; padding: 8px; background: var(--u-ground); vertical-align: baseline; }
 .cv-mx tfoot th { inset-inline-start: 0; z-index: 2; }
 .cv-mx tfoot td:not(.cv-n) { text-align: start; }
 .cv-mx .cv-n { width: 72px; padding-inline: 8px; text-align: end; }
@@ -106,6 +136,8 @@
 .cv-cell[data-fine]:is([data-tone="fault"], [data-tone="info"]) b, .cv-mx[data-filtered] .cv-cell:not([data-dim], [data-state="N/A"]) b { color: var(--u-text); }
 .cv-cell[data-dim]:not([aria-current="true"], :focus-visible) { color: var(--u-text-3); }
 .cv-check { color: var(--u-text-2); font-weight: 500; }
+/* A phone's source line leaves the review to each check's first line. */
+@container u-page (max-width: 480px) { #cv-scope > .sk-f:has(> .cv-of) { display: none; } }
 .cv-end { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 /* A row that opens nothing says its whole title: it wraps, never cut. */
 div.cv-link { padding-block: 6px; cursor: default; }
@@ -144,7 +176,7 @@ var skButton = function (text, kind, press, o) {
   if (press) b.addEventListener("click", function () { press(b); });
   return b;
 };
-/* The bar's search: it opens in the tabs' place, by its button or by `/`. Escape closes it and lets the words go. */
+/* The bar's search: it opens in the tabs' place, by its button or, where the list shows, by `/`. Escape closes it and lets the words go. */
 var skSearch = function (o) {
   var set = function (on) {
     o.field.hidden = !on; o.tabs.hidden = on;
@@ -161,16 +193,22 @@ var skSearch = function (o) {
   document.addEventListener("keydown", function (e) {
     var t = e.target;
     if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest("input, textarea, select"))) return;
+    if (o.button.closest('[data-stack][data-show="detail"]')) return;
     e.preventDefault(); set(true);
   });
   return { open: function (on) { if (on === o.field.hidden) set(on); } };
+};
+/* Facts on a line, a mid-dot between: a string with them in it, or a list of strings and nodes. */
+var skDots = function (into, words) {
+  (Array.isArray(words) ? words : String(words).split(" \u00b7 ")).forEach(function (w, i) { var f = skEl("span", "sk-f"); if (i) f.append(skEl("span", "sk-dot", " \u00b7 ")); f.append(w); into.append(f); });
+  return into;
 };
 /* A section of the detail: a quiet heading that folds, what it comes to at the line's end, then its parts. */
 var skSec = function (into, title, tally) {
   var s = skEl("section", "u-isec"), h = skEl("div", "u-isec-h"), t = skEl("button", "u-isec-t"), b = skEl("div");
   s.setAttribute("aria-label", title); t.type = "button"; t.setAttribute("aria-expanded", "true");
   t.append(skEl("span", null, title), skIcon("chevron-down", null, null, 14)); h.append(t);
-  if (tally) h.append(skEl("span", "u-tally", tally));
+  if (tally) { var n = skEl("span", "u-tally"); n.append(skDots(skEl("span"), tally)); h.append(n); }
   t.addEventListener("click", function () { b.hidden = !b.hidden; t.setAttribute("aria-expanded", String(!b.hidden)); });
   s.append(h, b); into.append(s); return b;
 };
@@ -186,7 +224,7 @@ var skAttn = function (into, o) {
   into.textContent = ""; into.hidden = !o; if (!o) return;
   var g = skEl("button", "sk-attn-go"), w = skEl("span", "u-clip"), m = skEl("span", "sk-m"); g.type = "button";
   g.setAttribute("aria-label", o.verb + ": " + o.title);
-  m.append(skEl("span", null, o.note)); w.append(skEl("span", "sk-t", o.title), m);
+  m.append(skDots(skEl("span"), o.note)); w.append(skEl("span", "sk-t", o.title), m);
   g.append(skIcon(o.icon, o.tone), w, skIcon("chevron-right", null, null, 14)); g.addEventListener("click", o.open); into.append(g);
   if (o.discuss) { var d = skEl("button", "u-ib"); d.type = "button"; d.setAttribute("aria-label", "Discuss: " + o.title); d.append(skIcon("message")); d.addEventListener("click", o.discuss); into.append(d); }
 };
@@ -387,7 +425,7 @@ var commit = function (c, change, title, detail) {
 };
 
 /* ---- where it is from, and the lapse waiting ---- */
-/* A state's icon and its tone. What needs a look has a hue; what is fine, or left for later, has none. */
+/* A state's icon and tone: a hue only for what needs a look. */
 var SIGN = { Expired: ["alert-circle", "fault"], Gap: ["alert-circle", "fault"], Pending: ["clock", "info"], Verified: ["check", "muted"], Deferred: ["skip", "muted"] };
 var fine = function (s) { return !SIGN[s] || SIGN[s][1] === "muted"; };
 var signOf = function (s, size) { return skIcon(SIGN[s][0], SIGN[s][1], WORD[s], size); };
@@ -395,7 +433,9 @@ var drawSrc = function () {
   var s = D.scope, mode = byId("cv-mode");
   mode.textContent = !live ? "Sample" : partial ? "Partial \u00b7 first " + PAGE_MOST * PAGES_MOST : "";
   mode.hidden = !mode.textContent; mode.setAttribute("data-tone", live ? "warn" : "muted");
-  byId("cv-scope").textContent = [live ? "Live" : "", count("verified") + " of " + required().length + " verified", s.name, s.revision, s.updated ? "As of " + when(s.updated) : ""].filter(Boolean).join(" \u00b7 ");
+  var of = function (w) { return w && skEl("span", "cv-of", w); };
+  byId("cv-scope").textContent = "";
+  skDots(byId("cv-scope"), [live ? "Live" : "", count("verified") + " of " + required().length + " verified", of(s.name), of(s.revision), s.updated ? "As of " + when(s.updated) : ""].filter(Boolean));
 };
 var drawAttn = function () {
   var c = D.cells.filter(function (x) { return eff(x) === "Expired"; })[0] || D.cells.filter(function (x) { return eff(x) === "Gap"; })[0];
@@ -447,7 +487,7 @@ var drawBody = function () {
     var hr = skEl("tr"); var corner = skEl("th", null, "Target"); corner.scope = "col"; hr.append(corner);
     D.lenses.forEach(function (l) { var th = skEl("th", null, l.label); th.scope = "col"; hr.append(th); });
     var total = skEl("th", "cv-n", "Verified"); total.scope = "col"; hr.append(total);
-    // Each row and column says its own verified of required; they foot to the headline's.
+    // Each row and column foots to the headline's.
     var foot = function (cells) { var td = skEl("td"); td.append(skEl("span", "u-num", tally(cells))); return td; };
     var thead = skEl("thead"); thead.append(hr);
     var tb = skEl("tbody");
@@ -571,7 +611,7 @@ var historyOf = function (c) {
   if (!base.length && c.observed && c.proof) base.push({ id: "i1", at: c.observed, title: eff(c) === "Pending" ? "Receipt " + c.proof + " submitted" : "Receipt " + c.proof + " verified", detail: c.expires ? "Valid until " + day(c.expires) : "" });
   return base.concat(state.log[c.id] || []).map(function (h) { return { id: h.id, at: when(h.at), title: h.title, detail: h.detail }; });
 };
-/* The one thing to decide on a check: what is wrong, since when, the receipt in question, its calm actions. */
+/* The one thing to decide on a check, and its calm actions. */
 var callout = function (c, into) {
   var s = eff(c), sc = D.scope;
   var heads = { Expired: ["Proof expired", daysSince(c.expires)], Gap: ["No proof yet", ""], Pending: ["Waiting for verification", c.observed ? "Submitted " + day(c.observed) : ""], Deferred: ["Deferred" + (c.deferred_to ? " to " + c.deferred_to : ""), ""] };
@@ -591,9 +631,9 @@ var callout = function (c, into) {
   if (a.children.length) box.append(a);
 };
 var receiptInCall = function (c) { var s = eff(c); return !!c.proof && (s === "Expired" || s === "Pending"); };
-/** What the inspector's ledger says: never again what its title or its callout already did. */
+/** Never again what its title or its callout said. */
 var detailsOf = function (c) {
-  var s = eff(c), list = [["State", WORD[s]], ["Owner", c.owner || "Unassigned"], ["Pass", s === "Deferred" ? c.deferred_to : D.scope.pass], ["Attempt", c.attempt]];
+  var s = eff(c), list = [["State", s === "Verified" ? WORD[s] : ""], ["Owner", c.owner || "Unassigned"], ["Pass", s === "Deferred" ? c.deferred_to : D.scope.pass], ["Attempt", c.attempt]];
   if (!receiptInCall(c)) list.push(["Receipt", c.proof, true], ["Observed", day(c.observed)], ["Expires", day(c.expires)]);
   return list.filter(function (f) { return f[1] !== undefined && f[1] !== null && String(f[1]).trim() !== ""; });
 };
@@ -645,10 +685,10 @@ var drawInsp = function () {
   var s = eff(c);
   sign.append(signOf(s)); title.textContent = c.target + " "; title.append(skEl("span", "cv-check", lensOf(c.lens).label));
   byId("cv-more").setAttribute("aria-label", "More for " + c.id);
-  insp.append(skEl("p", "sk-lead", [c.id, D.scope.revision, s === "Deferred" ? c.deferred_to : D.scope.pass].filter(Boolean).join(" \u00b7 ")));
+  insp.append(skDots(skEl("p", "sk-lead"), [c.id, D.scope.name, D.scope.revision].filter(Boolean)));
   callout(c, insp);
-  var facts = skEl("dl", "u-insp-kv");
-  detailsOf(c).forEach(function (f) { var w = skEl("div"); w.append(skEl("dt", null, f[0]), skEl("dd", f[2] ? "u-mono" : null, f[1])); facts.append(w); });
+  var facts = skEl("dl", "sk-dl");
+  detailsOf(c).forEach(function (f) { facts.append(skEl("dt", null, f[0]), skEl("dd", f[2] ? "u-mono" : null, f[1])); });
   skSec(insp, "Details").append(facts);
   var rows = skEl("div", "u-insp-links");
   var link = function (k, v, s2, target) {
@@ -672,7 +712,10 @@ var drawInsp = function () {
 };
 
 /* ---- the frame of it all ---- */
-var split = pill.ui.splitPane(byId("cv-split"), { label: "Coverage matrix", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 900, show: "list" });
+var split = pill.ui.splitPane(byId("cv-split"), { label: "Coverage matrix", detail: innerWidth < 1200 ? 380 : 420, min: 320, max: 560, fill: true, stack: 900, show: "list", onBack: function () {
+  // Back to the cell, once the kit has looked for a row.
+  Promise.resolve().then(function () { var b = body.querySelector('[aria-current="true"]'); if (b) b.focus(); });
+} });
 var narrow = function () { return byId("cv-split").hasAttribute("data-stack"); };
 var select = function (id, openIt) {
   state.sel = id;
@@ -685,7 +728,7 @@ var select = function (id, openIt) {
 var tabs = function () { return TABS.map(function (t) { return { id: t[0], label: t[1], count: count(t[0]) }; }); };
 var bar = pill.ui.tabs(byId("cv-tabs"), { label: "Coverage", tabs: tabs(), active: state.tab, onChange: function (t) { state.tab = t; drawBody(); } });
 skSearch({ field: byId("cv-find"), tabs: byId("cv-tabs"), input: byId("cv-q"), button: byId("cv-search"), onInput: function (q) { state.q = q; drawBody(); } });
-document.getElementById("cv-csv").addEventListener("click", function () { exportCsv(D.cells.filter(function (c) { return match(c) && c.state !== "N/A"; }), "coverage.csv"); });
+byId("cv-csv").addEventListener("click", function () { exportCsv(D.cells.filter(function (c) { return match(c) && c.state !== "N/A"; }), "coverage.csv"); });
 var redraw = function () { bar.update({ tabs: tabs(), active: state.tab }); drawSrc(); drawAttn(); drawBody(); drawInsp(); split.update({}); };
 // A setting changed while it is open: that one alone, so what was filtered here since stays.
 var prefs = skPrefs.now;
@@ -695,7 +738,8 @@ addEventListener("resize", function () { var l = asList() + "," + narrow(); if (
 document.addEventListener("keydown", function (e) {
   var t = e.target; if (t && t.closest && t.closest("input, textarea, select")) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === "d") { var c = cellOf(state.sel); if (c && c.state !== "N/A") { e.preventDefault(); discuss(c); } }
+  // An arrow's move is told late: `d` is of the row lit.
+  if (e.key === "d") { var lit = asList() && rowsEl.querySelector('.u-wrow[aria-selected="true"]'), c = cellOf(lit ? lit.getAttribute("data-key") : state.sel); if (c && c.state !== "N/A") { e.preventDefault(); discuss(c); } }
 });
 var restore = function () {
   return Promise.resolve(pill.store.get(STORE_KEY, MEMBER)).then(function (got) {

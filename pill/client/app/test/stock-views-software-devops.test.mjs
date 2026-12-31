@@ -105,7 +105,9 @@ test("each bundle embeds sample.json exactly, passes the kit's lint and uses tok
     assert.doesNotMatch(css, /dashed/, `${slug}: no dashed outline`);
     assert.doesNotMatch(html, /Just now/, `${slug}: real ISO times`);
     assert.ok(html.includes("CSS.escape"), `${slug}: selectors escape ids`);
-    assert.doesNotMatch(css, /(?:^|[;{\s])border(?:-color)?:\s*1px solid/m, `${slug}: no 1px box outline`);
+    // In High Contrast alone an edge says what a tone did (kit 3's sheet).
+    const drawn = css.replace(/@media \(forced-colors: active\) \{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
+    assert.doesNotMatch(drawn, /(?:^|[;{\s])border(?:-color)?:\s*1px solid/m, `${slug}: no 1px box outline`);
     assert.doesNotMatch(css, /inset 0 0 0 1px/);
     if (KIT[slug] === 3) {
       // A detail of bars, one callout panel and folding sections; its actions quiet beside Discuss; no 2px rule, no typed sign.
@@ -520,6 +522,8 @@ test("live member actions are CAS patches on the View's own table, said and logg
         if (name === "unknown_outcome") assert.match(said, /May have saved · reloading/);
         if (name === "conflict") assert.match(said, /changed at its source · reloading/);
         if (name === "denied") assert.match(said, /was not changed$/);
+        // By the name people know it by, never its row's id.
+        if (slug === "incident_room" && name !== "unknown_outcome") assert.match(said, /^INC-1000 /);
         assert.equal(v.seen.lists.length > lists, name !== "denied", `${slug} ${name}: reads again unless denied`);
       }
       assert.equal(v.seen.stores.length, 0, `${slug} ${name}: nothing stored over live rows`);
@@ -782,6 +786,16 @@ test("Incident Room, kit 3: the filter's menu counts what is no tab, checks what
   click(sort); await flush();
   assert.deepEqual(plain(v.list.groups[0].rows.map((r) => r.id)), ["INC-2041", "INC-2040"]);
   assert.deepEqual(plain(v.list.groups.at(-1).rows.map((r) => r.id)), ["INC-2035", "INC-2031", "INC-2028"], "newest first in its group");
+});
+
+test("Incident Room, kit 3: `d` is of the row lit, before the list has told of it; the source line says when it is as of", async () => {
+  const v = await mountBundle("incident_room");
+  await flush();
+  assert.match(v.source(), /^Sample As of Dec 21 09:40 UTC \u00b7 7 incidents$/);
+  const lit = v.doc.createElement("div");
+  for (const [k, val] of [["class", "u-wrow"], ["data-key", "INC-2039"], ["aria-selected", "true"]]) lit.setAttribute(k, val);
+  v.ids["sv-rows"].append(lit);
+  assert.match(v.discuss().title, /INC-2039/);
 });
 
 test("Incident Room, kit 3: j and k walk the rows as drawn, past a folded group; the tabs count what is there", async () => {

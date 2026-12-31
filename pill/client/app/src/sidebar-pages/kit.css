@@ -673,9 +673,14 @@ html[data-frame="phone"] .u-split[data-show="detail"] > .u-split-back, .u-split[
 /* Pressed, each of these is one tone past what it takes under the pointer, as a button with a fill is (above). A mouse's
    press is its hover too, so this stands after every one of those, and names the button three times to be over a View's own
    (`.v .u-btn.quiet:hover`). One that is off takes none. The fault's ink is lifted there, to read (4.5). */
-.u-btn.u-btn.u-btn:is(.quiet, .soft, .line, .danger, [data-kind="quiet"], [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
-:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+.u-btn.u-btn.u-btn:is(.quiet, .soft, .line, .danger, [data-kind="quiet"], [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+:is(.u-panel, .u-row:where([data-on="true"], a:hover:not(:focus-visible), button:hover:not(:focus-visible)), .u-dgrid :where(tr[aria-selected="true"]), .u-table :where(tbody tr:hover:not(:focus-visible)), .u-vt-row:where(:hover:not(:focus-visible))) .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
 .u-btn.u-btn.u-btn:is(.danger, [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { color: color-mix(in srgb, var(--u-fault) 50%, var(--u-text)); }
+/* In High Contrast the ground, the panel and the step are one colour, so on the page too a button takes a panel's steps. */
+@media (forced-colors: active) {
+  .u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):is(:hover, :focus-visible):where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) var(--_hov), var(--u-step)); }
+  .u-btn.u-btn.u-btn:is(.soft, .line, .danger, [data-kind="soft"], [data-kind="line"], [data-kind="danger"]):active:where(:not(:disabled, [aria-disabled="true"])) { background-color: color-mix(in srgb, var(--u-text) calc(var(--_hov) + 6%), var(--u-step)); }
+}
 .u-panel .u-fail { padding: 0; background: transparent; }
 
 /* Timeline: ordered events, each its tabular time and its words. The column of times is the line: nothing is drawn. */
@@ -946,6 +951,10 @@ html[data-kit="3"] .u-diff-row:focus-visible .u-diff-g { color: var(--u-text); }
 .u-split[data-stack] .u-file { scroll-margin-top: var(--_bar); }
 .u-split[data-stack] > .u-split-detail > .u-bar:first-child { position: sticky; top: 0; z-index: 2; }
 .u-wb > .u-split[data-stack][data-show="detail"] { row-gap: 0; }
+/* The `⋯` that ends a pane's first bar stands under the app's own: 32px in on a desk, 38 on a tablet, 22 on a phone. */
+.u-wb > .u-split > .u-split-detail > .u-bar:first-child > .u-ib:last-child, .u-split[data-stack] > .u-pane > .u-bar:first-child > .u-ib:last-child { margin-inline-end: 0; }
+.u-split[data-stack] > .u-pane > .u-bar:first-child { padding-inline-end: 16px; }
+html[data-frame="phone"] .u-split[data-stack] > .u-pane > .u-bar:first-child { padding-inline-end: 0; }
 /* The kit's own Back, for a detail with none in its bar: clear of the screen's edge, as the bar under it is. */
 .u-wb > .u-split > .u-split-back { margin: 6px 8px 0; }
 .u-bar-back { display: none; }

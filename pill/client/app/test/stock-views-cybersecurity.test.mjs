@@ -134,7 +134,7 @@ const HOUSE3 = {
   "minimal-inspector": (html, p) => {
     const bad = [];
     const own = ownOf(html);
-    for (const k of ["u-bar-back", "u-bar-t", "u-acts", "u-pane-body", "u-insp-kv", "u-insp-links", "u-insp-link"]) if (!new RegExp(`"[^"]*\\b${k}\\b[^"]*"`).test(own)) bad.push(`no .${k}`);
+    for (const k of ["u-bar-back", "u-bar-t", "u-acts", "u-pane-body", "sk-dl", "u-insp-links", "u-insp-link"]) if (!new RegExp(`"[^"]*\\b${k}\\b[^"]*"`).test(own)) bad.push(`no .${k}`);
     for (const k of ["skCall(", "skSec(", "skAttn("]) if (!own.includes(k)) bad.push(`no ${k}`);
     if (!own.includes(`<section class="u-split-detail u-pane" id="${p}-insp"`)) bad.push("the detail is not a pane");
     const pri = own.match(/skButton\("[^"]*", "pri"/g) ?? [];
@@ -805,6 +805,36 @@ test("coverage, run: a refusal is said plainly, and denied never claims the sour
 });
 
 /* ---- Coverage on kit 3: a matrix, and on a phone a list ---- */
+
+test("coverage, kit 3: each check's first line names the review; Details has its state only where no callout does", async () => {
+  const v = await run("coverage");
+  const said = (id) => {
+    v.$(`.sk-cell[data-id="${id}"]`).click();
+    const facts = Object.fromEntries(v.$$("#cv-body .u-isec")[0].querySelectorAll("dt").map((d, i) => [d.textContent, v.$$("#cv-body .u-isec")[0].querySelectorAll("dd")[i].textContent]));
+    return [v.$("#cv-body .sk-lead").textContent, facts.State ?? null, facts.Pass];
+  };
+  assert.deepEqual(said("COV-01"), ["COV-01 \u00b7 Gateway 2.14 release review \u00b7 r7", null, "Release 2.14"], "expired: its callout says so");
+  assert.deepEqual(said("COV-02").slice(1), ["Verified", "Release 2.14"]);
+  // Over the list a phone leaves the review out, and keeps the count and the time.
+  assert.match(v.$("#cv-scope").textContent, /^14 of 21 verified \u00b7 Gateway 2\.14 release review \u00b7 r7 \u00b7 As of /);
+  assert.deepEqual(v.$$("#cv-scope .cv-of").map((s) => s.textContent), ["Gateway 2.14 release review", "r7"]);
+  assert.match(read("coverage", "index.html"), /@container u-page \(max-width: 480px\) \{ #cv-scope > \.sk-f:has\(> \.cv-of\) \{ display: none; \} \}/);
+});
+
+test("coverage, kit 3: Back on one pane goes to the cell it came from; `d` is of the row lit, before the list has told of it", async () => {
+  const v = await run("coverage", { width: 834 });
+  v.$('.sk-cell[data-id="COV-06"]').click();
+  v.$("#cv-back").focus();
+  v.ui.splitPanes[0].opts.onBack();
+  await v.settle();
+  assert.equal(v.doc.activeElement.getAttribute("data-id"), "COV-06");
+  const phone = await run("coverage", { width: 390 });
+  const lit = phone.doc.createElement("div");
+  for (const [k, val] of [["class", "u-wrow"], ["data-key", "COV-06"], ["aria-selected", "true"]]) lit.setAttribute(k, val);
+  phone.$("#cv-rows").append(lit);
+  lit.dispatchEvent(new HEvent("keydown", { key: "d" }));
+  assert.match(phone.seen.briefs[0].subject, /^COV-06/);
+});
 
 test("coverage, kit 3: only what needs a look is tinted, with its icon; the chosen cell says so; a filter leaves the rest in place, quiet", async () => {
   const v = await run("coverage");

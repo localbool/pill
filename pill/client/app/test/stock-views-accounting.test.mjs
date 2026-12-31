@@ -110,7 +110,7 @@ test("bundles: the embedded preview data is sample.json, and the script runs, re
     assert.match(scripts[0], /\{ key: freshKey\(\), expectedRev: rev \|\| "0" \}/, `${slug}: a fresh idempotency key per write`);
     assert.doesNotMatch(JSON.stringify(sample), /"(thr|out|prj|itm|del|spg)_[0-9A-HJKMNP-TV-Z]{26}"/, `${slug}: no baked record ids`);
     assert.doesNotThrow(() => new vm.Script(scripts[0], { filename: `${slug}/index.html` }), `${slug}: script parses`);
-    for (const call of ["pill.ready()", "pill.discuss(", "pill.contract.call(", "pill.contract.subscribe(", "record.rows", "pill.ui.splitPane(", "u-insp-kv", ...(KIT[slug] === 3 ? ["pill.ui.tabs(", "skSearch(", "skSec(", "skCall(", "skAttn(", "skMenu("] : ["pill.ui.filterBar(", "u-insp-head", "u-insp-sec"])]) assert.ok(scripts[0].includes(call), `${slug}: ${call}`);
+    for (const call of ["pill.ready()", "pill.discuss(", "pill.contract.call(", "pill.contract.subscribe(", "record.rows", "pill.ui.splitPane(", ...(KIT[slug] === 3 ? ["sk-dl", "skDots(", "pill.ui.tabs(", "skSearch(", "skSec(", "skCall(", "skAttn(", "skMenu("] : ["u-insp-kv", "pill.ui.filterBar(", "u-insp-head", "u-insp-sec"])]) assert.ok(scripts[0].includes(call), `${slug}: ${call}`);
     const read = [...scripts[0].matchAll(/readSlot\("([a-z_]+)"\)/g)].map((m) => m[1]);
     const declared = manifest.contracts.map((c) => c.slot);
     assert.ok(read.length >= 1, `${slug}: reads a slot`);
@@ -602,7 +602,9 @@ test("behaviour: Bills & Invoices and Cash Planner round-trip their scalar cells
   const b = await runView("bills_invoices", { contract: said, pick: (o) => o.options[1].id });
   assert.doesNotMatch(b.text("ac-rows"), /Quarry|Larkspur|Pellam/, "no sample item beside bound ones");
   assert.match(b.text("ac-rows"), /Fenwick Audio.*Disputed 160\.00/, "a dispute read back from its cells");
-  assert.match(b.text("ac-note"), /Control differs by −100\.00 Bound ledger · Ledger 1,200\.00 · Open list 1,100\.00/, "the control from the account the table names");
+  assert.match(b.text("ac-note"), /Control differs by −100\.00 Ledger 1,200\.00 · Open list 1,100\.00/, "the control from the account the table names");
+  b.$("#ac-note button")[0].click();
+  assert.deepEqual(b.calls.filter((c) => c[0] === "discuss").at(-1)[1].facts[0], ["Ledger", "1,200.00 EUR · Bound ledger"], "the brief still says whose figure it is");
   b.$('#ac-rows .ac-row[data-key="i2"]')[0].click();
   b.$("#ac-insp .ac-acts button").find((x) => x.textContent.trim() === "Dispute").click();
   await b.settle();
@@ -656,7 +658,7 @@ test("behaviour: a View goes live from its own slot, never from the project's sh
   for (const [slug, slot] of [["reconcile", "statement"], ["bills_invoices", "open_items"], ["cash_planner", "plan"]]) {
     const v = await runView(slug, { contract: pagedFrom({ ledger }) });
     assert.match(v.text("ac-top"), /Sample/, `${slug}: a bound ledger alone never makes it live`);
-    assert.doesNotMatch(v.text("ac-top"), /Bound/, `${slug}: no live token beside sample rows (${slot} unbound)`);
+    assert.doesNotMatch(v.text("ac-top"), KIT[slug] === 3 ? /Live/ : /Bound/, `${slug}: no live token beside sample rows (${slot} unbound)`);
   }
   const board = [
     { id: "c1", rev: "1", cells: { kind: "cell", step: "S-1", step_title: "Bank reconciliation", entity: "US", rev: 1, state: "open", task_id: "w2" } },
@@ -776,7 +778,7 @@ async function fillsItsColumns(slug, contract) {
   assert.equal(cols.length, 3, "a desk's columns, a phone's and a small one's");
   for (const [mode, opts] of [["sample", {}], ["bound", { contract }]]) {
     const v = await runView(slug, opts);
-    assert.match(v.text("ac-top"), mode === "sample" ? /Sample/ : /Bound/, `${slug}: ${mode}`);
+    assert.match(v.text("ac-top"), mode === "sample" ? /Sample/ : /Live/, `${slug}: ${mode}`);
     let rows = 0;
     for (const tab of v.bar().tabs.map((t) => t.id)) {
       v.raw().onChange({ query: "", tab });
@@ -828,6 +830,55 @@ test("layout: every row, head, line and total fills its grid's columns, in every
 
 /* ---- Bills & Invoices on kit 3: a ledger ---- */
 
+test("Bills & Invoices, kit 3: Terms says nothing the detail already said: no age, no currency, and a proof only when it is there", async () => {
+  const v = await runView("bills_invoices");
+  const terms = (id) => {
+    v.$(`#ac-rows .ac-row[data-key="${id}"]`)[0].click();
+    return v.$("#ac-body .u-isec").find((s) => s.getAttribute("aria-label") === "Terms").querySelectorAll("dt").map((d) => d.textContent);
+  };
+  assert.deepEqual(terms("INV-2033"), ["Issued", "Due", "Bucket", "Next follow-up", "Reference"]);
+  assert.match(v.text("ac-body"), /Missing proof/, "a callout says that one");
+  assert.deepEqual(terms("INV-2040"), ["Issued", "Due", "Bucket", "Next follow-up", "Proof", "Reference"]);
+});
+
+test("Bills & Invoices, kit 3: a long amount widens its column by the type's own size, and the ageing goes to two columns", async () => {
+  const item = (gross) => ({ open_items: [{ id: "i1", rev: "1", cells: { kind: "item", side: "invoice", party: "Fenwick Audio", currency: "USD", gross, issued: "2026-10-01", due: "2026-10-31" } }] });
+  for (const [gross, factor, wide] of [["999999.00", "6.10", false], ["1234567.00", "7.32", true]]) {
+    const v = await runView("bills_invoices", { contract: pagedFrom(item(gross)) });
+    assert.equal(v.doc.getElementById("ac").style.props["--ac-fig"], `max(96px, calc(var(--u-fs) * ${factor}))`);
+    assert.equal(v.doc.getElementById("ac-figs").hasAttribute("data-wide"), wide, gross);
+  }
+});
+
+test("Bills & Invoices, kit 3: on one pane the first row is Tab's until one is opened, and Enter opens the row it is on", async () => {
+  const v = await runView("bills_invoices", { narrow: true });
+  const stops = () => v.$("#ac-rows .ac-row").filter((r) => r.tabIndex === 0).map((r) => r.getAttribute("data-key"));
+  assert.deepEqual([stops(), v.$('#ac-rows [aria-selected="true"]').length], [["INV-2033"], 0]);
+  const first = v.$("#ac-rows .ac-row")[0];
+  first.focus();
+  first.dispatchEvent(new HEvent("keydown", { key: "ArrowDown" }));
+  assert.deepEqual([stops(), v.ui.splitPanes[0].shown], [["INV-2039"], "list"], "the arrows walk on from it, and open nothing");
+  v.$("#ac-rows .ac-row")[1].dispatchEvent(new HEvent("keydown", { key: "Enter" }));
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent], ["detail", "Fenwick Audio"]);
+});
+
+test("Bills & Invoices, kit 3: an item gone from its source while it is open on one pane goes back to the list, never a name over nothing", async () => {
+  const item = (id, party) => ({ id, rev: "1", cells: { kind: "item", side: "invoice", party, currency: "USD", gross: "10.00", issued: "2026-10-01", due: "2026-10-31" } });
+  const slots = { open_items: [item("i1", "Fenwick Audio"), item("i2", "Tessel Studio")] };
+  const v = await runView("bills_invoices", { contract: (...a) => pagedFrom(slots)(...a), narrow: true });
+  v.$('#ac-rows .ac-row[data-key="i2"]')[0].click();
+  v.doc.getElementById("ac-back").focus();
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent], ["detail", "Tessel Studio"]);
+  slots.open_items = [item("i1", "Fenwick Audio")];
+  await v.fire("open_items");
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent, v.doc.getElementById("ac-foot").hidden, v.doc.getElementById("ac-more").hidden], ["list", "Pick a row", true, true]);
+  assert.equal(v.doc.activeElement?.getAttribute("data-key"), "i1", "the keyboard was in the detail: it is on the list");
+  // One only left out by a tab is still there to read.
+  v.$('#ac-rows .ac-row[data-key="i1"]')[0].click();
+  v.raw().onChange({ query: "", tab: "settled" });
+  assert.deepEqual([v.ui.splitPanes[0].shown, v.doc.getElementById("ac-title").textContent], ["detail", "Fenwick Audio"]);
+});
+
 test("Bills & Invoices, kit 3: the ageing in figures, a zero quiet; each row its icon, its need in its tone, its figure in ink", async () => {
   const v = await runView("bills_invoices");
   assert.deepEqual(v.$("#ac-figs dt").map((d, i) => [d.textContent, v.$("#ac-figs dd")[i].textContent, v.$("#ac-figs dd")[i].hasAttribute("data-zero")]), [
@@ -835,10 +886,13 @@ test("Bills & Invoices, kit 3: the ageing in figures, a zero quiet; each row its
   ]);
   const rows = () => v.$("#ac-rows .sk-row").map((r) => { const i = r.querySelector("pill-icon"); return [r.getAttribute("data-key"), i.getAttribute("name"), i.getAttribute("data-tone"), i.getAttribute("label"), r.querySelector(".u-num").textContent]; });
   assert.deepEqual(rows(), [
-    ["INV-2033", "alert-circle", "fault", "No proof", "3,750.00"], ["INV-2039", "alert-triangle", "warn", "Disputed 160.00", "800.00"], ["INV-2040", "clock", "warn", "Overdue", "4,450.00"],
+    ["INV-2033", "alert-circle", "fault", "No proof", "3,750.00"], ["INV-2039", "alert-triangle", "warn", "Disputed", "800.00"], ["INV-2040", "clock", "warn", "Overdue", "4,450.00"],
     ["INV-2041", "clock", "muted", "Not due", "12,500.00"], ["INV-2042", "clock", "muted", "Not due", "4,800.00"],
   ]);
   assert.ok(v.$(".u-num").every((n) => !n.hasAttribute("data-tone")), "no hue on a figure");
+  // A disputed sum: the word has the tone, its figure none, in its own column and under the figure on a phone.
+  const said = v.$('#ac-rows .ac-row[data-key="INV-2039"] .sk-w').filter((w) => /Disputed/.test(w.textContent));
+  assert.deepEqual(said.map((w) => [w.textContent, w.hasAttribute("data-tone"), w.querySelectorAll("[data-tone]").map((t) => [t.textContent, t.getAttribute("data-tone")])]), Array(2).fill(["Disputed 160.00", false, [["Disputed", "warn"]]]));
   assert.match(v.text("ac-sum"), /^Total open USD 26,300\.00$/);
   assert.match(v.$("#ac-body .sk-lead")[0].textContent, /^INV-2033 · Invoice · 46 days late · Halden & Rowe Inc$/, "whose books, out of the header");
   // The same need stands under the figure on a phone.
@@ -846,7 +900,7 @@ test("Bills & Invoices, kit 3: the ageing in figures, a zero quiet; each row its
   // The bills in USD differ from the ledger by the one duplicate, which Review opens.
   assert.equal(v.doc.getElementById("ac-note").hidden, true);
   v.ui.tabs[1].pick("bill");
-  assert.match(v.text("ac-note"), /^Control differs by \+1,640\.00 Books Nov 2026 · Ledger 6,400\.00 · Open list 8,040\.00$/);
+  assert.match(v.text("ac-note"), /^Control differs by \+1,640\.00 Ledger 6,400\.00 · Open list 8,040\.00 · Books Nov 2026$/);
   v.$("#ac-note button")[0].click();
   assert.match(v.text("ac-insp"), /Northgate Print.*Possible duplicate.*B-3309/);
 });
