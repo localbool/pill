@@ -23,6 +23,8 @@ pub mod codes {
     pub const UNAUTHORIZED: &str = "unauthorized";
     pub const PAYMENT_REQUIRED: &str = "payment_required";
     pub const RATE_LIMITED: &str = "rate_limited";
+    /// Busy for now, and nothing was done: the hub asks again later.
+    pub const OVERLOADED: &str = "overloaded";
     pub const CAPACITY_EXHAUSTED: &str = "capacity_exhausted";
     pub const NOT_FOUND: &str = "not_found";
     pub const NOT_PRIVATE: &str = "not_private";
@@ -133,7 +135,8 @@ impl Fail {
 /// `not_found`. With [`crate::http::Provider::v12_codes`], 402 is
 /// `payment_required` and 429 `rate_limited`; otherwise, and for every
 /// other status, the provider's own code. No answer at all is `network`;
-/// a request the client refused to send is `internal`.
+/// a request the client refused to send is `internal`, and one let go of
+/// `cancelled`.
 impl From<ApiError> for Fail {
     fn from(err: ApiError) -> Fail {
         let provider = err.provider();
@@ -145,6 +148,7 @@ impl From<ApiError> for Fail {
             Some(429) if provider.v12_codes => codes::RATE_LIMITED.to_owned(),
             Some(_) => err.code().to_owned(),
             None if err.is_network() => codes::NETWORK.to_owned(),
+            None if err.is_cancelled() => codes::CANCELLED.to_owned(),
             // A request the client refused to send: the plugin's own mistake.
             None => codes::INTERNAL.to_owned(),
         };

@@ -25,13 +25,24 @@ pub fn call_timeout(raw: Option<&str>) -> Option<u64> {
 /// The time a call has to answer in: pill's, less [`ANSWER_MARGIN`], one
 /// second at least. None when pill gives none.
 pub fn answer_deadline(call_s: Option<u64>) -> Option<Duration> {
-    call_s.map(|t| Duration::from_secs(t).saturating_sub(ANSWER_MARGIN).max(Duration::from_secs(1)))
+    answer_within(call_s.map(Duration::from_secs))
+}
+
+/// [`answer_deadline`] of a time given to the millisecond, as a daemon's
+/// request is (`timeout_ms`).
+pub fn answer_within(call: Option<Duration>) -> Option<Duration> {
+    call.map(|t| t.saturating_sub(ANSWER_MARGIN).max(Duration::from_secs(1)))
 }
 
 /// `wait`, cut to end [`ANSWER_MARGIN`] before the time pill gives the
 /// whole call, when it gives one.
 pub fn within_call(wait: Duration, call_s: Option<u64>) -> Duration {
-    match answer_deadline(call_s) {
+    within_time(wait, call_s.map(Duration::from_secs))
+}
+
+/// [`within_call`] of a time given to the millisecond.
+pub fn within_time(wait: Duration, call: Option<Duration>) -> Duration {
+    match answer_within(call) {
         Some(answer) => wait.min(answer),
         None => wait,
     }
@@ -83,6 +94,7 @@ mod tests {
         assert_eq!(within_call(wait, Some(60)), Duration::from_secs(57));
         assert_eq!(within_call(wait, Some(600)), wait);
         assert_eq!(within_call(wait, Some(2)), Duration::from_secs(1));
+        assert_eq!((within_time(wait, Some(Duration::from_millis(4500))), within_time(wait, None)), (Duration::from_millis(1500), wait));
         assert_eq!(answer_deadline(Some(180)), Some(Duration::from_secs(177)));
         assert_eq!((call_timeout(Some(" 60 ")), call_timeout(Some("soon")), call_timeout(Some("0")), call_timeout(None)), (Some(60), None, None, None));
     }
