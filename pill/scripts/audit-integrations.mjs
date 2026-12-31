@@ -4281,6 +4281,23 @@ function codeCell(text, most = 160) {
   return `\`${String(text).replace(/[`|\\<>\s]+/g, ' ').trim().slice(0, most)}\``;
 }
 
+// A link in those cells to an address upstream may have a say in (a release
+// tag is part of its page's): what could end the link or the cell is
+// percent-encoded. '' for anything but an https address.
+function cellLink(text, url) {
+  if (!/^https:\/\//.test(url ?? '')) return '';
+  return `[${text}](${url.replace(/[^\w:/?#@!$&+,;=.~%-]/gu, (c) => Buffer.from(c).toString('hex').toUpperCase().replace(/../g, '%$&'))})`;
+}
+
+// The newest release: its version is upstream's own tag.
+function upstreamCell(e) {
+  if (e.upstreamError) return `unknown (${errorCell(e.upstreamError)})`;
+  if (!e.latest) return '–';
+  if (!e.update) return `${codeCell(e.latest)} (current)`;
+  const link = cellLink('release', e.source);
+  return `**${codeCell(e.latest)}**${link && ` (${link})`}`;
+}
+
 // Why a lookup failed, in the same cells: an address and what the server
 // said (httpProblem) both fit.
 function errorCell(text) {
@@ -4374,7 +4391,7 @@ function markdown(entries, offline, { provenanceColumn = true } = {}) {
   for (const e of entries) {
     const override = opts.overrides.get(e.folder);
     const pinned = (e.manifest.install?.version ?? (e.manifest.runtime?.mode === 'remote_mcp' ? 'hosted' : 'node’s own')) + (override ? ` (audited as ${override})` : '');
-    const upstream = offline ? '–' : e.upstreamError ? `unknown (${errorCell(e.upstreamError)})` : e.latest ? (e.update ? `**${e.latest}** ([release](${e.source}))` : `${e.latest} (current)`) : '–';
+    const upstream = offline ? '–' : upstreamCell(e);
     const manifest = e.errors.length ? `${e.errors.length} problem(s)` : e.warnings.length ? `ok, ${e.warnings.length} warning(s)` : 'ok';
     lines.push(`| ${e.manifest.name ?? e.folder} | ${pinned} | ${upstream} | ${advisoryCell(e, offline)} |${column(provenanceCell(e, offline))} ${manifest} |`);
   }
@@ -5422,6 +5439,27 @@ async function selfTest() {
     const bare = line.replace(/`[^`]*`/g, '');
     ok(line.split(said).length === 3 && !/https?:|#|&|\*\*b/.test(bare) && bare.split('|').length === 8, `an error is code, and whole, in the upstream and advisory cells (${line})`);
     ok(errorCell('x'.repeat(500)) === `\`${'x'.repeat(400)}\``, 'an error keeps its first 400 characters');
+  }
+  {
+    // So is the newest version, a tag upstream names, beside a link that
+    // tag cannot end.
+    const tag = 'v2.0.0|@someone#7)[x](https://y.test';
+    const page = `https://github.com/o/a/releases/tag/${tag}`;
+    const linked = 'https://github.com/o/a/releases/tag/v2.0.0%7C@someone#7%29%5Bx%5D%28https://y.test';
+    const m = entry('c', { name: 'C', upstream_repo: 'https://github.com/o/a', install: { strategy: 'system_binary', version: '1.0.0' } }).manifest;
+    const answers = (html_url) => async () => ({ ok: true, status: 200, json: { tag_name: tag, html_url } });
+    for (const [what, html_url, update, want] of [
+      ['an update', page, true, `**\`2.0.0 @someone#7)[x](https://y.test\`** ([release](${linked}))`],
+      ['the current version', page, false, '`2.0.0 @someone#7)[x](https://y.test` (current)'],
+      ['an update with no page', undefined, true, '**`2.0.0 @someone#7)[x](https://y.test`**'],
+      ['an update whose page is no https address', 'javascript:x', true, '**`2.0.0 @someone#7)[x](https://y.test`**'],
+    ]) {
+      const up = await latestUpstream(m, answers(html_url));
+      const line = markdown([{ ...entry('c', { name: 'C' }), manifest: m, latest: up.latest, source: up.source, update }], false).split('\n').find((l) => l.startsWith('| C |'));
+      ok(line.split('|').length === 8 && line.split('|')[3].trim() === want, `${what} shows upstream's tag as code (${line})`);
+    }
+    const plain = 'https://www.npmjs.com/package/@scope/a_b-c?x=1&y=%2F';
+    ok(cellLink('release', plain) === `[release](${plain})`, `an ordinary address is linked as it is (${cellLink('release', plain)})`);
   }
   // So is what an advisory says of its versions, when it cannot be read.
   for (const [field, about] of [['patched_versions', 'patched versions'], ['vulnerable_version_range', 'range term']]) {
