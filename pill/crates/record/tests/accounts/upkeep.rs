@@ -1905,11 +1905,12 @@ fn a_mark_past_the_revision_the_history_reaches_has_every_job_read_again() {
 
 /// A sandbox's own token that a start by the first rules did not look for,
 /// in jobs and events before its mark, is cut by the first start that does;
-/// the next reads none of them again.
+/// the next reads none of them again. Its name with a `=` after it they did
+/// find, as they do a link's `_token=`: so none is given that way here.
 #[test]
 fn a_sandboxs_token_the_first_rules_passed_over_is_cut_at_the_next_start() {
     let mut k = KeptKeys::new("box-token");
-    let kept = ["ASCII_TOKEN=bx-s3cr3t-01 make".to_owned(), "export ascii_token='bx-s3cr3t-02'".to_owned(), format!("echo {BOX_JWT}")];
+    let kept = ["ASCII_TOKEN: bx-s3cr3t-01".to_owned(), r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), format!("echo {BOX_JWT}")];
     let jobs: Vec<JobId> = (0..kept.len()).map(|n| k.ended_whole(n)).collect();
     k.start();
     for (job, whole) in jobs.iter().zip(&kept) {
