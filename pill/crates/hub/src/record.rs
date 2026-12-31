@@ -174,6 +174,13 @@ pub fn bulk_reads_for(readers: usize) -> usize {
     (readers * 3 / 8).max(1)
 }
 
+/// How many of `readers` shared connections are kept for Memory's searches
+/// ([`Record::read_search`]) beside the bulk reads' own: one, or none where
+/// that would leave no reader to every other read.
+pub fn search_reads_for(readers: usize) -> usize {
+    usize::from(bulk_reads_for(readers) + 1 < readers)
+}
+
 /// How long one tick goes on weighing projects for their check-ins, one
 /// always weighed: the rest are the next tick's.
 const CHECK_IN_BUDGET: Duration = Duration::from_millis(50);
@@ -1039,6 +1046,8 @@ pub struct Record {
     /// A place for each bulk read that may be handed to the shared readers
     /// ([`Record::read_bulk`]).
     bulk: Arc<tokio::sync::Semaphore>,
+    /// The place no other bulk read may take ([`Record::read_search`]).
+    searches: Arc<tokio::sync::Semaphore>,
     /// The snapshots every reader holds now.
     snapshots: Snapshots,
     revision: watch::Receiver<Revision>,
@@ -1295,6 +1304,7 @@ impl Record {
             reads,
             fast_reads,
             bulk: Arc::new(tokio::sync::Semaphore::new(bulk_reads_for(readers))),
+            searches: Arc::new(tokio::sync::Semaphore::new(search_reads_for(readers))),
             snapshots,
             revision,
             clock: kept_clock,
@@ -1356,6 +1366,7 @@ impl Record {
             reads,
             fast_reads,
             bulk: Arc::new(tokio::sync::Semaphore::new(1)),
+            searches: Arc::new(tokio::sync::Semaphore::new(0)),
             snapshots: Snapshots::default(),
             revision,
             clock: Arc::new(crate::clock::SystemClock),
@@ -1791,9 +1802,41 @@ impl Record {
         name: &'static str,
         read: impl FnOnce(&SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static,
     ) -> Result<T, RecordError> {
+        self.read_placed(name, self.bulk.clone().acquire_owned(), read).await
+    }
+
+    /// Reads the record as [`Record::read_bulk`] does, for Memory's search:
+    /// in the place kept for searches ([`search_reads_for`]) or a bulk
+    /// read's, whichever is free first. So a search never waits behind
+    /// queued bulk reads alone (many threads listing the record's rows at
+    /// once), and searches made together still share the bulk reads' places.
+    pub async fn read_search<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        read: impl FnOnce(&SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static,
+    ) -> Result<T, RecordError> {
+        let (own, shared) = (self.searches.clone(), self.bulk.clone());
+        let place = async move {
+            tokio::select! {
+                biased;
+                place = own.acquire_owned() => place,
+                place = shared.acquire_owned() => place,
+            }
+        };
+        self.read_placed(name, place, read).await
+    }
+
+    /// Reads the record on the shared readers once `place` is given, its
+    /// wait for it timed as a wait for a reader.
+    async fn read_placed<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        place: impl std::future::Future<Output = Result<tokio::sync::OwnedSemaphorePermit, tokio::sync::AcquireError>>,
+        read: impl FnOnce(&SqliteStore) -> Result<T, pill_record::StoreError> + Send + 'static,
+    ) -> Result<T, RecordError> {
         let how = self.reading(ReadOf::Named(name), Pool::Shared);
         let _held = OpHeld(how.op.clone());
-        let place = self.bulk.clone().acquire_owned().await.map_err(|_| RecordError::Stopped)?;
+        let place = place.await.map_err(|_| RecordError::Stopped)?;
         // Given back once the read is done, or skipped: not when its caller
         // stops waiting, while the reader still runs it.
         let read = move |store: &SqliteStore| {
@@ -2991,6 +3034,89 @@ mod tests {
         }
         assert_eq!(peak.load(Ordering::SeqCst), most, "never more at once");
         tokio::time::timeout(soon, record.read_bulk("test.after", |s| Ok(s.revision()))).await.expect("every place was given back").unwrap();
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The searches' own place leaves a reader to every other read, and is
+    /// none where it could not.
+    #[test]
+    fn the_searches_place_leaves_shared_readers_free() {
+        assert_eq!([1, 2, 3, 8, 16].map(search_reads_for), [0, 0, 1, 1, 1]);
+        assert!((2..=16).all(|readers| bulk_reads_for(readers) + search_reads_for(readers) < readers));
+    }
+
+    /// With every bulk place held and more bulk reads queued for them, a
+    /// search is read at once in its own place; one made while that is held
+    /// too takes the next bulk place given back, in its turn. A search given
+    /// up while it waits keeps no place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_search_never_waits_behind_bulk_reads_alone() {
+        let (record, _clock, _me, _task, dir) = leased("search-place").await;
+        // Where few files may be open there is no place to keep.
+        if search_reads_for(record.readers()) == 0 {
+            drop(record);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let soon = Duration::from_secs(5);
+        let most = bulk_reads_for(record.readers());
+        let running = Arc::new(AtomicUsize::new(0));
+        let hold = |search: bool| {
+            let (record, running) = (record.clone(), running.clone());
+            let (release, held) = std_mpsc::channel::<()>();
+            let read = move |s: &SqliteStore| {
+                running.fetch_add(1, Ordering::SeqCst);
+                let _ = held.recv_timeout(Duration::from_secs(20));
+                Ok(s.revision())
+            };
+            let task = tokio::spawn(async move {
+                if search {
+                    record.read_search("test.search", read).await
+                } else {
+                    record.read_bulk("test.bulk", read).await
+                }
+            });
+            (release, task)
+        };
+        let begun = |wanted: usize| {
+            let running = running.clone();
+            async move {
+                let began = Instant::now();
+                while running.load(Ordering::SeqCst) < wanted {
+                    assert!(began.elapsed() < Duration::from_secs(10), "{wanted} reads begin");
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+        };
+        let mut bulk: Vec<_> = (0..most).map(|_| hold(false)).collect();
+        begun(most).await;
+        let queued: Vec<_> = (0..6).map(|_| hold(false)).collect();
+        tokio::time::timeout(soon, record.read_search("test.search", |s| Ok(s.revision()))).await.expect("a search waits for no bulk read").unwrap();
+        assert_eq!(running.load(Ordering::SeqCst), most, "the bulk reads keep to their share");
+
+        // Its own place held as well: a search waits, and one given up
+        // there leaves both kinds of place as they were.
+        let own = hold(true);
+        begun(most + 1).await;
+        assert!(tokio::time::timeout(Duration::from_millis(50), record.read_search("test.given_up", |s| Ok(s.revision()))).await.is_err(), "every place is held");
+        tokio::time::timeout(soon, record.read(|s| Ok(s.revision()))).await.expect("a shared read is still answered").unwrap();
+        for (_release, task) in queued {
+            task.abort();
+            let _ = task.await;
+        }
+        let next = record.clone();
+        let waiting = tokio::spawn(async move { next.read_search("test.next", |s| Ok(s.revision())).await });
+        let (release, first) = bulk.pop().unwrap();
+        release.send(()).unwrap();
+        first.await.unwrap().unwrap();
+        tokio::time::timeout(soon, waiting).await.expect("a search takes a bulk place given back").unwrap().unwrap();
+
+        for (release, task) in bulk.into_iter().chain([own]) {
+            release.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }
+        assert_eq!((record.bulk.available_permits(), record.searches.available_permits()), (most, 1), "every place was given back");
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
