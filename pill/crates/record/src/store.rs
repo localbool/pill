@@ -5995,18 +5995,36 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
 /// part's alone, so that part must be long enough. A word of nothing the
 /// index keeps (`Ⓐ`) is left out: wanted, it would match nothing.
 ///
+/// A web address is split at its scheme's `:` alone, so its host keeps the
+/// slashes (`https://boat.dev/health`: `https`, `//boat.dev/health`). A
+/// word that reads as a host (`boat.dev`, `localhost`) is asked for with
+/// them too. A file or a version reads as one as well, which only asks for
+/// a word no message says.
+///
 /// A place in a file (`store.rs:3237`) is no phrase but both its words,
 /// wherever the message says them (`store.rs:3200,3237`, `store.rs line
 /// 3237`): the line whole, or as the start of a range (`3237-3286`), never
-/// of a longer number. A line that reads as a year (`2026`) starts a range
-/// only right after its file, or any date in the message would do.
+/// of a longer number. A line of one or two digits, or one that reads as a
+/// year (`2026`), starts a range only right after its file, or any
+/// `3-way`, `32-bit` or date in the message would do. A host's port reads
+/// as a line, and is found with a path after it (`boat.dev:8080/health`)
+/// only right after its host.
 fn board_prefix_query(words: &str) -> Option<String> {
     let splits = |c: char| !(crate::wiki::in_word(c) || matches!(c, '_' | '-' | '.' | '/' | '='));
     let starts = |word: &str| {
         let last = word.rsplit(splits).next().unwrap_or(word);
         crate::wiki::long_enough(last) && !word.chars().all(|c| c.is_ascii_digit())
     };
-    let term = |w: &str| if starts(w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") };
+    let host = |w: &str| {
+        let name = w.split(['/', ':']).next().unwrap_or(w);
+        name == "localhost" || name.trim_matches('.').contains('.')
+    };
+    let term = |w: &str| match (starts(w), host(w)) {
+        (true, true) => format!("(\"{w}\"* OR \"//{w}\"*)"),
+        (true, false) => format!("\"{w}\"*"),
+        (false, true) => format!("(\"{w}\" OR \"{w}.\" OR \"//{w}\" OR \"//{w}.\")"),
+        (false, false) => format!("(\"{w}\" OR \"{w}.\")"),
+    };
     let number = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit());
     let terms: Vec<String> = words
         .split_whitespace()
@@ -6014,9 +6032,14 @@ fn board_prefix_query(words: &str) -> Option<String> {
         .filter(|w| w.chars().any(crate::wiki::in_word))
         .map(|w| match w.rsplit_once(':') {
             Some((file, line)) if number(line) => {
-                let year = line.len() == 4 && line.starts_with("20");
-                let range = if year { w.as_str() } else { line };
-                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*)", term(file))
+                let tight = line.len() < 3 || (line.len() == 4 && line.starts_with("20"));
+                let range = if tight { w.as_str() } else { line };
+                let path = match (host(file), file.contains("//")) {
+                    (true, _) => format!(" OR \"{w}/\"* OR \"//{w}/\"*"),
+                    (false, true) => format!(" OR \"{w}/\"*"),
+                    (false, false) => String::new(),
+                };
+                format!("{} AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"*{path})", term(file))
             }
             Some((file, lines)) if lines.split('-').all(number) => format!("{} AND {}", term(file), term(lines)),
             _ => term(&w),
@@ -6403,9 +6426,14 @@ mod recall_scale_tests {
             let lower = whole.to_lowercase();
             assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
         }
-        for start in ["queued", "api", "edge-api", "check-in", "boat.dev", "v1.2", "1.0.3", "2026-12-28", "crp-13927", "部署", "배포"] {
+        for start in ["queued", "api", "edge-api", "check-in", "crates/record", "2026-12-28", "crp-13927", "部署", "배포"] {
             assert_eq!(query(start), Some(format!("\"{start}\"*")));
         }
+        // What reads as a host, in a web address too.
+        for host in ["boat.dev", "boat.dev/health", "localhost", "v1.2", "1.0.3"] {
+            assert_eq!(query(host), Some(format!("(\"{host}\"* OR \"//{host}\"*)")));
+        }
+        assert_eq!(query("https://boat.dev"), Some("\"https://boat.dev\"*".into()));
         // A mark the index drops never lengthens a word, or parts it from
         // its full stop; nor does a phrase end in the start of a short one.
         assert_eq!(query("(a)"), query("a"));
@@ -6413,12 +6441,20 @@ mod recall_scale_tests {
         assert_eq!(query("`Queued`,"), query("queued"));
         assert_eq!(query("a,b"), Some("(\"a,b\" OR \"a,b.\")".into()));
         // A place in a file is its file and its line, whole or a range's
-        // start; a year's range only right after the file.
-        for line in ["3", "32", "202", "3237"] {
-            assert_eq!(query(&format!("store.rs:{line}")), Some(format!("\"store.rs\"* AND (\"{line}\" OR \"{line}.\" OR \"{line}-\"*)")));
+        // start; a short line's range, or a year's, only right after the
+        // file. It reads as a host's port too, with a path after it.
+        let place = |file: &str, line: &str, range: &str| {
+            Some(format!("(\"{file}\"* OR \"//{file}\"*) AND (\"{line}\" OR \"{line}.\" OR \"{range}-\"* OR \"{file}:{line}/\"* OR \"//{file}:{line}/\"*)"))
+        };
+        for line in ["202", "3237", "8080"] {
+            assert_eq!(query(&format!("store.rs:{line}")), place("store.rs", line, line));
         }
-        assert_eq!(query("store.rs:2026"), Some("\"store.rs\"* AND (\"2026\" OR \"2026.\" OR \"store.rs:2026-\"*)".into()));
-        assert_eq!(query("(store.rs:3237-3286),"), Some("\"store.rs\"* AND \"3237-3286\"*".into()));
+        for line in ["3", "32", "2026"] {
+            assert_eq!(query(&format!("store.rs:{line}")), place("store.rs", line, &format!("store.rs:{line}")));
+        }
+        assert_eq!(query("src/store:323"), Some("\"src/store\"* AND (\"323\" OR \"323.\" OR \"323-\"*)".into()), "no host");
+        assert_eq!(query("https://boat.dev:8080"), Some("\"https://boat.dev\"* AND (\"8080\" OR \"8080.\" OR \"8080-\"* OR \"https://boat.dev:8080/\"*)".into()));
+        assert_eq!(query("(store.rs:3237-3286),"), Some("(\"store.rs\"* OR \"//store.rs\"*) AND \"3237-3286\"*".into()));
         assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
         // A symbol Rust counts as a letter and the index drops.
         assert_eq!(query("11Ⓐ"), query("11"));
@@ -6474,6 +6510,68 @@ mod recall_scale_tests {
             ("store.rs:202", vec![]),
         ] {
             assert_eq!(found(words), seqs, "{words}");
+        }
+        // A short line is no number that starts another word.
+        say("store.rs needs a 3-way merge"); // 17
+        say("store.rs on a 32-bit build"); // 18
+        say("store.rs, changed 12-28"); // 19
+        say("store.rs:3-10 holds it"); // 20
+        say("store.rs line 32."); // 21
+        for (words, seqs) in [("store.rs:3", vec![20]), ("store.rs:3-10", vec![20]), ("store.rs:32", vec![21, 14]), ("store.rs:12", vec![])] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+    }
+
+    /// The index parts `https://boat.dev:8080/health` at its `:` alone:
+    /// `https`, `//boat.dev`, `8080/health`.
+    #[test]
+    fn a_board_search_finds_a_web_address_by_its_host_its_port_and_its_path() {
+        let store = busy(1, 1);
+        let conn = store.test_conn();
+        let mut at = 1i64;
+        let mut say = |body: &str| {
+            at += 1;
+            conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) SELECT ?1, 1, 1, 0, json_set(body, '$.id', ?1, '$.seq', ?2, '$.body', ?3), project, ?2 FROM r_board_post WHERE seq = 1", params![format!("bpo_01MA{at:022}"), at, body]).unwrap();
+            conn.execute("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)", params![at, format!("bpo_01MA{at:022}"), project(0).to_string()]).unwrap();
+            conn.execute("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')", params![at, body]).unwrap();
+        };
+        say("It runs on boat.dev"); // 2
+        say("Up: https://boat.dev:8080/health"); // 3
+        say("See https://boat.dev/health"); // 4
+        say("Open https://boat.dev:8080."); // 5
+        say("Metrics on boat.dev:8080/metrics"); // 6
+        say("boat.dev, then 80801/health and 8080/tcp"); // 7
+        say("Calls http://example.com:3000/api"); // 8
+        say("Try http://localhost:5173/inbox"); // 9
+        let search = |words: &str| store.board_search_prefix(&project(0), words, &BoardScope::All, None, 20);
+        let found = |words: &str| -> Vec<u64> { search(words).unwrap().0.iter().map(|p| p.seq).filter(|seq| *seq > 1).collect() };
+        for (words, seqs) in [
+            ("boat.dev", vec![7, 6, 5, 4, 3, 2]),
+            ("https://boat.dev", vec![5, 4, 3]),
+            ("https://boat.dev:8080", vec![5, 3]),
+            ("boat.dev:8080", vec![6, 5, 3]),
+            ("boat.dev:808", vec![]),
+            ("https://boat.dev/health", vec![4]),
+            ("boat.dev/health", vec![4]),
+            ("https://boat.dev:8080/health", vec![3]),
+            ("boat.dev:8080/health", vec![3]),
+            ("(HTTPS://Boat.dev:8080/health),", vec![3]),
+            ("example.com", vec![8]),
+            ("http://example.com:3000", vec![8]),
+            ("http://example.com:3000/api", vec![8]),
+            ("localhost", vec![9]),
+            ("localhost:5173", vec![9]),
+            // As Memory's search gives them, parted at the scheme's `:`.
+            ("https boat.dev", vec![5, 4, 3]),
+            ("https boat.dev:8080", vec![5, 3]),
+            ("https boat.dev 8080/health", vec![3]),
+            ("http example.com 3000/api", vec![8]),
+        ] {
+            assert_eq!(found(words), seqs, "{words}");
+        }
+        // Nothing half typed is a query the index refuses.
+        for broken in ["https://", "://", "//", "http://:8080", ":8080", "boat.dev:", "boat.dev::8080", "foo:bar:baz", "foo:bar:3", "https://boat.dev:8080:", "\"https://boat.dev:\"8080", ".:3", "-:3-"] {
+            assert!(search(broken).is_ok(), "{broken}: {:?}", search(broken).err());
         }
     }
 
