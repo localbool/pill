@@ -56,6 +56,7 @@ cat >>"$fake/arch" <<'FAKE'
 echo "arch $*" >>"$tmp/calls"
 [ "${FAKE_NO_ARCH:-}" != "$1" ] || { echo "arch: posix_spawnp: Bad CPU type in executable" >&2; exit 1; }
 # What a program is started with, but for what bash itself sets.
+[ "$2" = /usr/bin/true ] || ls -i "$2" >>"$tmp/ran"
 [ "$2" = /usr/bin/true ] || /usr/bin/env | sed 's/=.*//' | grep -vx 'PWD\|OLDPWD\|SHLVL\|_' >>"$tmp/variables"
 export FAKE_SLICE="${1#-}"; shift
 exec "$@"
@@ -110,6 +111,8 @@ for a in "x86_64 osx-x64-lib" "arm64 osx-arm64-lib"; do
   lib="$tmp/make/sherpa-onnx-v2.0.3-$flavor/lib"
   mkdir -p "$lib"
   for f in libonnxruntime.dylib libsherpa-onnx-c-api.dylib libsherpa-onnx-cxx-api.dylib; do printf "%s" "$slice's $f" >"$lib/$f"; done
+  # Open to all to write, which what is made of it must not be.
+  chmod 666 "$lib"/*
   # Named as theirs, which tar tells by its bytes.
   tar -C "$tmp/make" -czf "$FAKE_WEB/sherpa-onnx-v2.0.3-$flavor.tar.bz2" "sherpa-onnx-v2.0.3-$flavor"
   sums+=("$(sha "$FAKE_WEB/sherpa-onnx-v2.0.3-$flavor.tar.bz2")")
@@ -143,7 +146,13 @@ is "  ... with no variable of the caller's, a secret or any other" "$([ -e "$tmp
 is "  ... each archive downloaded once" "$(grep '^curl' "$CALLS" | grep -o '[^/ ]*[.]tar[.]bz2$' | sort | tr '\n' ' ')" "sherpa-onnx-v2.0.3-osx-arm64-lib.tar.bz2 sherpa-onnx-v2.0.3-osx-x64-lib.tar.bz2 "
 is "  ... nothing left behind" "$(ls -A "$tmp/work")" ""
 all=(--arch aarch64 "$tmp/apple" --arch x86_64 "$tmp/intel" --arch universal "$tmp/universal" "$tmp/universal")
+rm -f "$tmp/ran"
 exits "one of each, and another universal one" 0 check "${all[@]}"
+# macOS may kill a program written over one that has run: four files, not one
+# used four times, each started from its own path for every arch and library.
+is "  ... each run from a file of its own, no other's before it" "$(sort "$tmp/ran" | uniq -c | awk '{ print $1 }' | sort -n | tr '\n' ' ')" "4 4 8 8 "
+is "  ... by its path" "$(awk '{ print $2 }' "$tmp/ran" | sort -u | grep -c '/pill-dictation-worker$')" 4
+is "  ... and by its inode" "$(awk '{ print $1 }' "$tmp/ran" | sort -u | grep -c .)" 4
 is "  ... each tried in every arch it holds" "$(started)" 24
 is "  ... each archive downloaded once for them all" "$(grep -c '^curl' "$CALLS")" 2
 for slice in x86_64 arm64; do
@@ -176,6 +185,9 @@ exits "a worker with no --arch before it" 2 check "$tmp/universal"
 exits "--arch with no arch" 2 check --arch
 exits "--arch with one it does not know" 2 check --arch ppc "$tmp/universal"
 exits "--arch with no worker" 2 check --arch x86_64
+exits "--arch with no worker, after one that has" 2 check --arch aarch64 "$tmp/apple" --arch x86_64
+is "  ... and none is started" "$(started)" 0
+exits "--arch with no worker, before one that has" 2 check --arch aarch64 --arch x86_64 "$tmp/intel"
 
 # --as: through sudo, as a user who may not become root.
 cat >"$fake/sudo" <<'FAKE'
@@ -193,7 +205,7 @@ for last; do :; done
 case "$last" in
   /*.dylib)
     box="$(dirname "$(dirname "$(dirname "$last")")")"
-    find "$box" ! -type l \( ! -perm -o=r -o -type d ! -perm -o=x -o -perm -o=w \) ! -name err ! -name archive.tar.bz2 >>"$CALLS.closed" ;;
+    find "$box" ! -type l \( ! -perm -o=r -o -type d ! -perm -o=x -o -perm -o=w -o -perm -g=w \) ! -name err ! -name archive.tar.bz2 >>"$CALLS.closed" ;;
 esac
 exec "$@"
 FAKE
@@ -204,9 +216,11 @@ apart() { # <calls>: every worker started was started as nobody, with no variabl
   is "  ... each start of them" "$(started)" "$1"
   is "  ... all it needs open to nobody, and none of it nobody's to change" "$(cat "$CALLS.closed" 2>/dev/null)" ""
 }
-closed_umask() { (umask 077; check "$@"); }
-exits "--as nobody, whatever the umask" 0 closed_umask --as nobody "${all[@]}"
-apart 24
+with_umask() { (umask "$1"; shift; check "$@"); }
+for mask in 000 077; do
+  exits "--as nobody, umask $mask" 0 with_umask "$mask" --as nobody "${all[@]}"
+  apart 24
+done
 # (Its own folder alone: another run may have one there.)
 box="$(sed -n 's|^arch .* --check-lib \(/tmp/check-dictation-worker[.][^/]*\)/.*|\1|p' "$CALLS" | sort -u)"
 is "  ... from one folder of its own" "$(grep -c . <<<"$box")" 1

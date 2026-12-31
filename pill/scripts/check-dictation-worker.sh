@@ -37,17 +37,18 @@
 set -euo pipefail
 
 usage() { echo "usage: check-dictation-worker.sh [--as <user>] --arch <aarch64|x86_64|universal> <pill-dictation-worker>... [--arch ...]..." >&2; exit 2; }
-as="" want="" workers=() wants=()
+as="" want="" due=0 workers=() wants=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     # lipo and arch call aarch64 arm64.
-    --arch) case "${2:-}" in aarch64) want=arm64 ;; x86_64) want=x86_64 ;; universal) want="arm64 x86_64" ;; *) usage ;; esac; shift 2 ;;
+    # One with no file after it would go untried without a word.
+    --arch) [ "$due" = 0 ] || usage; due=1; case "${2:-}" in aarch64) want=arm64 ;; x86_64) want=x86_64 ;; universal) want="arm64 x86_64" ;; *) usage ;; esac; shift 2 ;;
     --as) [[ "${2:-}" =~ ^[a-z_][a-z0-9_-]*$ ]] && [ "$2" != root ] || usage; as="$2"; shift 2 ;;
     -*) usage ;;
-    *) [ -n "$want" ] || usage; workers+=("$1"); wants+=("$want"); shift ;;
+    *) [ -n "$want" ] || usage; workers+=("$1"); wants+=("$want"); due=0; shift ;;
   esac
 done
-[ "${#workers[@]}" -ge 1 ] || usage
+[ "${#workers[@]}" -ge 1 ] && [ "$due" = 0 ] || usage
 fail() { echo "check-dictation-worker.sh: $*" >&2; exit 1; }
 for tool in arch lipo curl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "check-dictation-worker.sh: $tool is needed" >&2; exit 2; }
@@ -102,14 +103,15 @@ libraries() { # x86_64 | arm64
   done
   printf 'x' >>"$dir/other-c-api/$c_api"
   printf 'x' >>"$dir/other-ort/$ort"
-  # Readable by whoever runs the worker, whatever the archive or umask says.
-  chmod -R a+rX "$dir"
+  # Whoever runs the worker may read it and change none of it, whatever the
+  # archive or umask says.
+  chmod -R a+rX,go-w "$dir"
 }
 
-# One start of $worker, from its copy: its exit code in $code, its answer in $said.
+# One start of $worker, from $staged: its exit code in $code, its answer in $said.
 answers() { # arch folder
   code=0
-  said="$(cd "$work" && "${launch[@]}" "-$1" "$work/pill-dictation-worker" dictation-worker --check-lib "$work/$1/$2/$c_api" 2>"$work/err" </dev/null)" || code=$?
+  said="$(cd "$work" && "${launch[@]}" "-$1" "$staged" dictation-worker --check-lib "$work/$1/$2/$c_api" 2>"$work/err" </dev/null)" || code=$?
 }
 refuses() { # arch folder why
   answers "$1" "$2"
@@ -132,9 +134,13 @@ for n in "${!workers[@]}"; do
 done
 for n in "${!workers[@]}"; do
   worker="${workers[$n]}"
-  # Its bytes, where whoever runs it can reach them.
-  cp "$worker" "$work/pill-dictation-worker"
-  chmod 755 "$work/pill-dictation-worker"
+  # Its bytes, where whoever runs it can reach them: in a new file each, never
+  # over one that has run. macOS keeps a program's signature with the file it
+  # started, and may kill what is written over it for having another.
+  staged="$work/w$n/pill-dictation-worker"
+  mkdir "$work/w$n"
+  cp "$worker" "$staged"
+  chmod 755 "$work/w$n" "$staged"
   for slice in ${wants[$n]}; do
     libraries "$slice"
     arch "-$slice" /usr/bin/true 2>/dev/null || fail "this Mac runs no $slice program (Apple silicon needs Rosetta for x86_64: softwareupdate --install-rosetta)"
