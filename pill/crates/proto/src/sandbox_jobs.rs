@@ -1255,10 +1255,13 @@ pub fn pack_line_with_sync(folder: Option<&str>, thread: &str, archive: &str, sy
 ///
 /// None for a folder that is not clean, has no commit, sends nothing, or is
 /// sparse, nor where Git was told not to look at some file
-/// (`assume-unchanged`, `skip-worktree`); nor where anything errs, or a file
+/// (`assume-unchanged`, `skip-worktree`) or to go by less than all it knows of
+/// each (`core.trustctime` off, `core.checkStat=minimal`), so that it may call
+/// clean what is not; nor where anything errs, or a file
 /// is not in the index.
 const PACK_CLEAN_TREE: &str = r#"cl() { cs=; [ "$ig" = 1 ] && [ "$gd" = 0 ] && [ "$gt" != - ] && [ -s "$t" ] || return 1
-[ "$(git config --type=bool --get core.sparsecheckout 2>/dev/null)" != true ] || return 1
+[ "$(git config --type=bool --get core.sparsecheckout 2>/dev/null)" != true ] && [ "$(git config --type=bool --get core.trustctime 2>/dev/null)" != false ] || return 1
+case "$(git config --get core.checkstat 2>/dev/null)" in [Mm][Ii][Nn]*) return 1;; esac
 if { git ls-files -v 2>/dev/null || echo S; } | LC_ALL=C grep -q '^[a-zS]'; then return 1; fi
 LC_ALL=C sort "$t" > "$t.look" && git ls-files -s -z 2>/dev/null | LC_ALL=C tr '\n\000' '\001\n' > "$t.tree" && [ -s "$t.tree" ] || return 1
 { printf 'tree %s\n' "$gt"; LC_ALL=C tr '\n' '\000' < "$t.look" | LC_ALL=C xargs -0 -n 500 ls -ldn 2>/dev/null | LC_ALL=C awk '
@@ -3534,7 +3537,8 @@ mod tests {
         dir.write("my repo/src/two words.rs", b"");
         dir.write("my repo/.npmrc", b"token");
         std::os::unix::fs::symlink("src/lib.rs", repo.join("link")).unwrap();
-        for args in [&["init", "-q"][..], &["config", "core.quotepath", "true"], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+        // Said by each, as a machine's own Git config may say otherwise.
+        for args in [&["init", "-q"][..], &["config", "core.quotepath", "true"], &["config", "core.trustctime", "true"], &["config", "core.checkStat", "default"], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
             git_in(&repo, args);
         }
         let tree = git_in(&repo, &["rev-parse", "HEAD^{tree}"]);
@@ -3566,7 +3570,7 @@ mod tests {
         };
         assert!(hits(&repo));
         // Another checkout of it, elsewhere, is the same one.
-        git_in(&dir.0, &["clone", "-q", &repo.to_string_lossy(), "other"]);
+        git_in(&dir.0, &["clone", "-q", "-c", "core.trustctime=true", "-c", "core.checkStat=default", &repo.to_string_lossy(), "other"]);
         assert!(hits(&dir.0.join("other")));
 
         // Not once it is not clean, nor by a file Git would not say changed.
@@ -3582,6 +3586,13 @@ mod tests {
         assert!(signed(&dir.0.join("other")).is_none());
         git_in(&dir.0.join("other"), &["config", "core.sparseCheckout", "false"]);
         assert!(hits(&dir.0.join("other")));
+        // Nor where Git may call clean what is not.
+        for (key, less, more) in [("core.trustctime", "false", "true"), ("core.checkStat", "minimal", "default"), ("core.checkStat", "Minimal", "default")] {
+            git_in(&dir.0.join("other"), &["config", key, less]);
+            assert!(!hits(&dir.0.join("other")) && signed(&dir.0.join("other")).is_none(), "{key}={less}");
+            git_in(&dir.0.join("other"), &["config", key, more]);
+            assert!(hits(&dir.0.join("other")), "{key}={more}");
+        }
         // Clean to Git, but not the files it was: signed otherwise.
         std::fs::set_permissions(repo.join("src/lib.rs"), std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_ne!(signed(&repo).unwrap().1, signature);

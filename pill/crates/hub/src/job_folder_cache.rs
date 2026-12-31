@@ -16,14 +16,19 @@
 //!   id among them ([`signature_of`]): what one thread is sent for a tree is
 //!   that tree, whoever packed it.
 //!
+//! What a machine sends is read within [`LIMITS`] ([`each`]), however little
+//! of it there is to unpack.
+//!
 //! Nothing here is ever needed: an archive not there, let go of or not whole
 //! is packed and read again, whole. They are kept for an hour past their last
 //! use, within [`MAX_BYTES`] and [`MAX_ENTRIES`], and none outlives the hub:
 //! what a stopped one left is removed as it starts.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -43,8 +48,10 @@ pub(crate) const TTL: Duration = Duration::from_secs(60 * 60);
 pub(crate) const EXPIRE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The most bytes a folder put together may unpack to.
 const UNPACKED_MOST: u64 = 16 * 1024 * 1024 * 1024;
-/// The most bytes of the names a delta says are gone.
-const DELETES_MOST: u64 = 64 * 1024 * 1024;
+/// The most of an archive that is read, and held in memory, as it is.
+const LIMITS: Limits = Limits { read: UNPACKED_MOST + 1024 * 1024 * 1024, heading: 256 * 1024, files: 500_000, names: 32 * 1024 * 1024 };
+/// The most clean trees reckoned or waiting to be ([`FolderCache::to_check`]).
+const CHECKS_MOST: usize = 4;
 /// How hard an archive put together is compressed, as its machine does.
 const LEVEL: flate2::Compression = flate2::Compression::new(2);
 
@@ -77,6 +84,9 @@ pub(crate) struct CachedArchive {
     sync_id: Option<String>,
     /// Its tree's fingerprint (`job_receipts::tree_fingerprint`), once read.
     pub fingerprint: OnceLock<String>,
+    /// The clean tree and signature it was last said to be and is not: said
+    /// so again, it is not read again.
+    not_clean: Mutex<Option<(String, String)>>,
 }
 
 impl CachedArchive {
@@ -98,8 +108,17 @@ impl CachedArchive {
 }
 
 impl Drop for CachedArchive {
+    /// Removes its file, never on a thread that runs the hub's tasks: to let
+    /// go of a large one takes a disk a while.
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let path = std::mem::take(&mut self.path);
+        let remove = move || {
+            let _ = std::fs::remove_file(path);
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(remove)),
+            Err(_) => remove(),
+        }
     }
 }
 
@@ -137,8 +156,42 @@ pub(crate) struct FolderCache {
     ttl: Duration,
     /// The last used last.
     entries: Mutex<Vec<Entry>>,
-    /// One is reckoned at a time ([`FolderCache::check_clean`]).
+    /// The clean trees reckoned now or waiting to be, at most
+    /// [`CHECKS_MOST`]; and held as one is, so it is one at a time.
+    to_check: Mutex<Vec<CleanKey>>,
     checking: Mutex<()>,
+}
+
+/// An archive said to be a clean tree, to be checked ([`CleanCheck::run`]).
+pub(crate) struct CleanCheck {
+    cache: Arc<FolderCache>,
+    archive: Arc<CachedArchive>,
+    key: CleanKey,
+}
+
+impl CleanCheck {
+    /// Finds the archive by its key from now on if it is that very tree,
+    /// reckoned from its bytes. Blocks.
+    pub fn run(self) {
+        let _one = locked(&self.cache.checking);
+        // One that is not (line endings, a filter, an index that lies) is
+        // still its own thread's folder, and no more.
+        if signature_of(self.archive.path(), &self.key.tree).is_ok_and(|signature| signature == self.key.signature) {
+            self.cache.keep(&self.archive, None, Some(self.key.clone()), Instant::now());
+        } else {
+            *locked(&self.archive.not_clean) = Some((self.key.tree.clone(), self.key.signature.clone()));
+        }
+    }
+}
+
+impl Drop for CleanCheck {
+    fn drop(&mut self) {
+        locked(&self.cache.to_check).retain(|key| *key != self.key);
+    }
+}
+
+fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl FolderCache {
@@ -148,7 +201,7 @@ impl FolderCache {
     }
 
     fn with_limits(dir: PathBuf, max_bytes: u64, max_entries: usize, ttl: Duration) -> Arc<FolderCache> {
-        Arc::new(FolderCache { dir, max_bytes, max_entries, ttl, entries: Mutex::default(), checking: Mutex::default() })
+        Arc::new(FolderCache { dir, max_bytes, max_entries, ttl, entries: Mutex::default(), to_check: Mutex::default(), checking: Mutex::default() })
     }
 
     /// Removes what a stopped hub left, before anything is kept.
@@ -160,7 +213,7 @@ impl FolderCache {
     }
 
     fn entries(&self) -> MutexGuard<'_, Vec<Entry>> {
-        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        locked(&self.entries)
     }
 
     /// Keeps the archive at `from`, which nothing writes to again, beside it.
@@ -176,7 +229,7 @@ impl FolderCache {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let path = self.dir.join(format!("{since:x}-{}-{}.tgz", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         link_or_copy(from, &path, |from, to| std::fs::hard_link(from, to))?;
-        let mut archive = CachedArchive { path, size: 0, sync_id, fingerprint: OnceLock::new() };
+        let mut archive = CachedArchive { path, size: 0, sync_id, fingerprint: OnceLock::new(), not_clean: Mutex::default() };
         archive.size = std::fs::metadata(&archive.path)?.len();
         Ok(Arc::new(archive))
     }
@@ -200,25 +253,31 @@ impl FolderCache {
         kept.clean = clean.or(kept.clean);
         kept.used = now;
         entries.push(kept);
-        self.let_go(&mut entries, now);
+        let gone = self.let_go(&mut entries, now);
+        drop(entries);
+        drop(gone);
     }
 
     /// Lets go of those nothing finds any more, past their time, and, the
-    /// longest unused first, past the most kept.
-    fn let_go(&self, entries: &mut Vec<Entry>, now: Instant) {
-        entries.retain(|entry| (entry.folder.is_some() || entry.clean.is_some()) && now.saturating_duration_since(entry.used) < self.ttl);
+    /// longest unused first, past the most kept. They are given back, for
+    /// their files to be removed once `entries` is held no more.
+    #[must_use]
+    fn let_go(&self, entries: &mut Vec<Entry>, now: Instant) -> Vec<Entry> {
+        let mut gone: Vec<Entry> = entries.extract_if(.., |entry| (entry.folder.is_none() && entry.clean.is_none()) || now.saturating_duration_since(entry.used) >= self.ttl).collect();
         let mut bytes: u64 = entries.iter().map(|entry| entry.archive.size).sum();
         let mut past = 0;
         while entries.len() - past > self.max_entries || bytes > self.max_bytes {
             bytes -= entries[past].archive.size;
             past += 1;
         }
-        entries.drain(..past);
+        gone.extend(entries.drain(..past));
+        gone
     }
 
     /// Lets go of those past their time.
     pub fn expire(&self) {
-        self.let_go(&mut self.entries(), Instant::now());
+        let gone = self.let_go(&mut self.entries(), Instant::now());
+        drop(gone);
     }
 
     /// The last archive of a folder, held from now on: whatever the cache
@@ -229,17 +288,23 @@ impl FolderCache {
 
     fn folder_at(&self, key: &FolderKey, now: Instant) -> Option<Arc<CachedArchive>> {
         let mut entries = self.entries();
-        self.let_go(&mut entries, now);
-        let at = entries.iter().position(|entry| entry.folder.as_ref() == Some(key))?;
-        Some(used(&mut entries, at, now))
+        let gone = self.let_go(&mut entries, now);
+        let at = entries.iter().position(|entry| entry.folder.as_ref() == Some(key));
+        let found = at.map(|at| used(&mut entries, at, now));
+        drop(entries);
+        drop(gone);
+        found
     }
 
     /// The clean trees kept for a project, by their signatures, the last used
     /// first, each held from now on as [`FolderCache::folder`] says.
     pub fn clean_trees(&self, group: &str) -> Vec<(CleanKey, Arc<CachedArchive>)> {
         let mut entries = self.entries();
-        self.let_go(&mut entries, Instant::now());
-        entries.iter().rev().filter_map(|entry| Some((entry.clean.clone().filter(|key| key.group == group)?, entry.archive.clone()))).collect()
+        let gone = self.let_go(&mut entries, Instant::now());
+        let found = entries.iter().rev().filter_map(|entry| Some((entry.clean.clone().filter(|key| key.group == group)?, entry.archive.clone()))).collect();
+        drop(entries);
+        drop(gone);
+        found
     }
 
     /// `archive` was used now.
@@ -252,21 +317,24 @@ impl FolderCache {
 
     /// A folder's archive is found no more: it was no use.
     pub fn forget(&self, archive: &Arc<CachedArchive>) {
-        self.entries().retain(|entry| !Arc::ptr_eq(&entry.archive, archive));
+        let gone: Vec<Entry> = self.entries().extract_if(.., |entry| Arc::ptr_eq(&entry.archive, archive)).collect();
+        drop(gone);
     }
 
-    /// Finds `archive` by `key` from now on if it is that very tree, reckoned
-    /// from its bytes. One found so already is not read again. Blocks.
-    pub fn check_clean(&self, archive: &Arc<CachedArchive>, key: CleanKey) {
-        let _one = self.checking.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.entries().iter().any(|entry| entry.clean.as_ref() == Some(&key)) {
-            return;
+    /// `archive`, said to be the clean tree `key`, to be checked. None where
+    /// it need not be (one is found so already, or is being checked, or this
+    /// one was and is not) or [`CHECKS_MOST`] wait: it is then only not found
+    /// by its tree, until it is next said to be one.
+    pub fn to_check(self: &Arc<Self>, archive: &Arc<CachedArchive>, key: CleanKey) -> Option<CleanCheck> {
+        if locked(&archive.not_clean).as_ref().is_some_and(|(tree, signature)| (tree, signature) == (&key.tree, &key.signature)) || self.entries().iter().any(|entry| entry.clean.as_ref() == Some(&key)) {
+            return None;
         }
-        // One that is not (line endings, a filter, an index that lies) is
-        // still its own thread's folder, and no more.
-        if signature_of(archive.path(), &key.tree).is_ok_and(|signature| signature == key.signature) {
-            self.keep(archive, None, Some(key), Instant::now());
+        let mut waiting = locked(&self.to_check);
+        if waiting.len() >= CHECKS_MOST || waiting.contains(&key) {
+            return None;
         }
+        waiting.push(key.clone());
+        Some(CleanCheck { cache: self.clone(), archive: archive.clone(), key })
     }
 }
 
@@ -279,21 +347,99 @@ fn used(entries: &mut Vec<Entry>, at: usize, now: Instant) -> Arc<CachedArchive>
     archive
 }
 
-type Unzipped = tar::Archive<flate2::read::GzDecoder<io::BufReader<std::fs::File>>>;
-
-fn open(archive: &Path) -> Result<Unzipped, String> {
-    let file = std::fs::File::open(archive).map_err(|err| format!("an archive could not be opened: {err}"))?;
-    Ok(tar::Archive::new(flate2::read::GzDecoder::new(io::BufReader::new(file))))
+/// The most that is read of one archive, unpacked, and held of it at once: a
+/// machine may send a few KiB that unpack to any size.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// All of its bytes, its headers and what follows its last entry too.
+    read: u64,
+    /// Those before one entry's own: its header, and the names too long for
+    /// it, which are read into memory whole.
+    heading: u64,
+    /// The names held of it, and their bytes.
+    files: usize,
+    names: usize,
 }
 
-/// Reads what is left of an archive past its last entry: the sum its gzip ends
-/// with is checked only there.
-fn read_out(archive: Unzipped) -> Result<(), String> {
-    io::copy(&mut archive.into_inner(), &mut io::sink()).map(|_| ()).map_err(unread)
+impl Limits {
+    /// Takes the room a name held takes.
+    fn hold(&mut self, name: &[u8]) -> Result<(), String> {
+        let left = self.files.checked_sub(1).zip(self.names.checked_sub(name.len()));
+        (self.files, self.names) = left.ok_or("it names more files than are put together")?;
+        Ok(())
+    }
+}
+
+/// What is unpacked, `left` of it at most (all of it, and until its next
+/// entry): past either, it fails.
+struct Metered<R> {
+    from: R,
+    left: Rc<Cell<(u64, Option<u64>)>>,
+}
+
+impl<R: Read> Read for Metered<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let (all, heading) = self.left.get();
+        let most = heading.map_or(all, |heading| heading.min(all));
+        // One byte past it tells what ends there from what goes on.
+        let len = buf.len().min(usize::try_from(most).unwrap_or(usize::MAX).saturating_add(1));
+        let n = self.from.read(&mut buf[..len])? as u64;
+        if n > most {
+            return Err(io::Error::other(if most < all { "a name in it is too long" } else { "it unpacks to more than a folder may" }));
+        }
+        self.left.set((all - n, heading.map(|heading| heading - n)));
+        Ok(n as usize)
+    }
+}
+
+/// An archive's bytes: all its gzip members, as `gzip` itself reads them, so
+/// none after the first is there for a sandbox alone.
+type Unzipped = Metered<flate2::read::MultiGzDecoder<io::BufReader<std::fs::File>>>;
+
+/// Gives `of` each entry of the archive at `archive`, and reads all of it
+/// within `limits`: to its last byte, as the sum its gzip ends with is checked
+/// only there. Nothing may follow its last entry but zeros: another `tar` than
+/// this one might go on to read it.
+fn each(archive: &Path, limits: &Limits, mut of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
+    let file = std::fs::File::open(archive).map_err(|err| format!("an archive could not be opened: {err}"))?;
+    let left = Rc::new(Cell::new((limits.read, None)));
+    let until_next = |most| left.set((left.get().0, most));
+    let mut archive = tar::Archive::new(Metered { from: flate2::read::MultiGzDecoder::new(io::BufReader::new(file)), left: left.clone() });
+    let mut entries = archive.entries().map_err(unread)?;
+    loop {
+        until_next(Some(limits.heading));
+        let Some(entry) = entries.next() else { break };
+        let mut entry = entry.map_err(unread)?;
+        until_next(None);
+        of(&mut entry)?;
+        // What is left of it is no part of the next one's heading.
+        io::copy(&mut entry, &mut io::sink()).map_err(unread)?;
+    }
+    until_next(None);
+    let (mut rest, mut buf) = (archive.into_inner(), [0; 8192]);
+    loop {
+        match rest.read(&mut buf).map_err(unread)? {
+            0 => return Ok(()),
+            n if buf[..n].iter().any(|b| *b != 0) => return Err("an archive goes on past its end".into()),
+            _ => {}
+        }
+    }
 }
 
 fn unread(err: io::Error) -> String {
     format!("an archive could not be read: {err}")
+}
+
+/// An entry's name in the folder.
+fn name_of(entry: &tar::Entry<'_, impl Read>) -> Vec<u8> {
+    let name = entry.path_bytes();
+    name.strip_prefix(b"./").unwrap_or(&name).to_vec()
+}
+
+/// Where a link leads: some name, whole, and no bytes beside it.
+fn target_of(entry: &tar::Entry<'_, impl Read>) -> Result<Vec<u8>, String> {
+    let target = entry.link_name_bytes().filter(|target| entry.size() == 0 && !target.is_empty() && !target.contains(&0));
+    Ok(target.ok_or("an archive holds a link that is none")?.into_owned())
 }
 
 /// Whether `name` is a file's below the folder it is in, and no other way of
@@ -309,7 +455,11 @@ fn is_plain_name(name: &[u8]) -> bool {
 /// below the folder, or says a file is gone that was not there, nothing is
 /// put at `to`; nor of one past `most` bytes.
 pub(crate) fn apply_delta(base: &Path, base_id: &str, delta: &Path, to: &Path, most: u64) -> Result<(), String> {
-    let (mut gone, held) = delta_names(delta, base_id)?;
+    apply_delta_within(base, base_id, delta, to, most, &LIMITS)
+}
+
+fn apply_delta_within(base: &Path, base_id: &str, delta: &Path, to: &Path, most: u64, limits: &Limits) -> Result<(), String> {
+    let (gone, held) = delta_names(delta, base_id, *limits)?;
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -317,27 +467,25 @@ pub(crate) fn apply_delta(base: &Path, base_id: &str, delta: &Path, to: &Path, m
         let file = std::fs::File::create(&part).map_err(unwritten)?;
         let mut out = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(Capped { out: file, left: most }), LEVEL));
         let mut left = UNPACKED_MOST;
-        let mut from = open(base)?;
-        for entry in from.entries().map_err(unread)? {
-            let mut entry = entry.map_err(unread)?;
-            let name = entry.path_bytes().into_owned();
-            let name = name.strip_prefix(b"./").unwrap_or(&name);
-            if !gone.remove(name) && !held.contains(name) {
-                copy(&mut out, &mut entry, name, &mut left)?;
+        // A name may be there more than once (Git lists a file in conflict
+        // once a side): each of them is gone.
+        let mut removed: HashSet<&[u8]> = HashSet::new();
+        each(base, limits, |entry| {
+            let name = name_of(entry);
+            if let Some(name) = gone.get(&name) {
+                removed.insert(name);
+            } else if !held.contains(&name) {
+                copy(&mut out, entry, &name, &mut left)?;
             }
-        }
-        read_out(from)?;
-        if !gone.is_empty() {
+            Ok(())
+        })?;
+        if removed.len() != gone.len() {
             return Err("it says files are gone that were not there".to_owned());
         }
-        let mut from = open(delta)?;
-        for entry in from.entries().map_err(unread)? {
-            let mut entry = entry.map_err(unread)?;
+        each(delta, limits, |entry| {
             let name = entry.path_bytes().into_owned();
-            if let Some(name) = name.strip_prefix(PACK_DELTA_FILES.as_bytes()) {
-                copy(&mut out, &mut entry, name, &mut left)?;
-            }
-        }
+            name.strip_prefix(PACK_DELTA_FILES.as_bytes()).map_or(Ok(()), |name| copy(&mut out, entry, name, &mut left))
+        })?;
         out.into_inner().and_then(|out| out.finish()).and_then(|out| out.into_inner().map_err(io::IntoInnerError::into_error)).map_err(unwritten)?;
         std::fs::rename(&part, to).map_err(unwritten)
     })();
@@ -356,41 +504,55 @@ type Names = HashSet<Vec<u8>>;
 
 /// The names a delta of `base_id` says are gone, and those it holds, all of it
 /// read and found to be one.
-fn delta_names(delta: &Path, base_id: &str) -> Result<(Names, Names), String> {
-    let mut archive = open(delta)?;
-    let mut entries = archive.entries().map_err(unread)?;
-    let mut note = |name: &str, most: u64| -> Result<Vec<u8>, String> {
-        let mut entry = entries.next().ok_or("it does not say what it is")?.map_err(unread)?;
-        if *entry.path_bytes() != *name.as_bytes() || entry.header().entry_type() != tar::EntryType::Regular || entry.size() > most {
+fn delta_names(delta: &Path, base_id: &str, limits: Limits) -> Result<(Names, Names), String> {
+    // Its first two entries say what it is.
+    let note = |entry: &mut tar::Entry<'_, Unzipped>, name: &str, most: usize| -> Result<Vec<u8>, String> {
+        if *entry.path_bytes() != *name.as_bytes() || entry.header().entry_type() != tar::EntryType::Regular || entry.size() > most as u64 {
             return Err("it does not say what it is".into());
         }
         let mut text = Vec::new();
         entry.read_to_end(&mut text).map_err(unread)?;
         Ok(text)
     };
-    if note(PACK_DELTA_INFO, 4096)? != format!("v=1\nbase={base_id}\n").as_bytes() {
-        return Err("it is of another pack".into());
-    }
-    let deletes = note(PACK_DELTA_DELETES, DELETES_MOST)?;
-    let mut gone = Names::new();
-    if let Some(names) = deletes.strip_suffix(b"\0") {
-        gone.extend(names.split(|b| *b == 0).map(<[u8]>::to_vec));
-    } else if !deletes.is_empty() {
-        return Err("its names are cut short".into());
-    }
-    let mut held = Names::new();
-    for entry in entries {
-        let entry = entry.map_err(unread)?;
-        let name = entry.path_bytes();
-        let name = name.strip_prefix(PACK_DELTA_FILES.as_bytes()).ok_or("it holds what is no file of the folder")?;
-        if !matches!(entry.header().entry_type(), tar::EntryType::Regular | tar::EntryType::Symlink) || !is_plain_name(name) || !held.insert(name.to_vec()) {
-            return Err("it holds what is no file of the folder".into());
+    let (mut gone, mut held, mut room, mut read) = (Names::new(), Names::new(), limits, 0u64);
+    each(delta, &limits, |entry| {
+        read += 1;
+        match read {
+            1 if note(entry, PACK_DELTA_INFO, 4096)? != format!("v=1\nbase={base_id}\n").as_bytes() => return Err("it is of another pack".into()),
+            1 => {}
+            2 => {
+                let deletes = note(entry, PACK_DELTA_DELETES, limits.names + limits.files)?;
+                if deletes.last().is_some_and(|last| *last != 0) {
+                    return Err("its names are cut short".into());
+                }
+                for name in deletes.split_inclusive(|b| *b == 0) {
+                    let name = &name[..name.len() - 1];
+                    room.hold(name)?;
+                    gone.insert(name.to_vec());
+                }
+            }
+            _ => {
+                let name = entry.path_bytes();
+                let name = name.strip_prefix(PACK_DELTA_FILES.as_bytes()).filter(|name| is_plain_name(name)).ok_or("it holds what is no file of the folder")?;
+                room.hold(name)?;
+                match entry.header().entry_type() {
+                    tar::EntryType::Regular => {}
+                    tar::EntryType::Symlink => drop(target_of(entry)?),
+                    _ => return Err("it holds what is no file of the folder".into()),
+                }
+                if !held.insert(name.to_vec()) {
+                    return Err("it holds what is no file of the folder".into());
+                }
+            }
         }
+        Ok(())
+    })?;
+    if read < 2 {
+        return Err("it does not say what it is".into());
     }
     if !gone.iter().all(|name| is_plain_name(name)) || !gone.is_disjoint(&held) {
         return Err("it names what is no file of the folder".into());
     }
-    read_out(archive)?;
     Ok((gone, held))
 }
 
@@ -411,7 +573,7 @@ fn copy<W: Write>(out: &mut tar::Builder<W>, entry: &mut tar::Entry<'_, impl Rea
     match kind {
         EntryType::Regular => {}
         EntryType::Symlink => {
-            let target = entry.link_name_bytes().ok_or("a link leads nowhere")?.into_owned();
+            let target = target_of(entry)?;
             header.as_old_mut().linkname = field(out, EntryType::GNULongLink, &target).map_err(unwritten)?;
         }
         _ => return Err("an archive holds what is no file or link".into()),
@@ -488,30 +650,43 @@ impl Write for Capped {
 /// SHA-256 of the tree's id and a line for each file, sorted by name, of its
 /// name, permissions, size (a link's: `l`, and its target's length) and the
 /// id Git gives an object of its bytes. Reckoned from the archive alone.
-pub(crate) fn signature_of(archive: &Path, tree: &str) -> Result<String, String> {
+///
+/// None for one that might be read as other files than these: by the line it
+/// would sign (a name that holds what parts a line, or is there twice) or by
+/// a sandbox's `tar` ([`is_plainly_told`]).
+fn signature_of(archive: &Path, tree: &str) -> Result<String, String> {
+    signature_within(archive, tree, LIMITS)
+}
+
+fn signature_within(archive: &Path, tree: &str, limits: Limits) -> Result<String, String> {
     use tar::EntryType;
     let sha256 = tree.len() == 64;
-    let mut archive = open(archive)?;
     let mut lines: Vec<(Vec<u8>, String)> = Vec::new();
-    for entry in archive.entries().map_err(unread)? {
-        let mut entry = entry.map_err(unread)?;
-        let name = entry.path_bytes().into_owned();
-        let name = name.strip_prefix(b"./").unwrap_or(&name).to_vec();
+    let mut room = limits;
+    each(archive, &limits, |entry| {
+        let name = name_of(entry);
+        if !is_plain_name(&name) || name.iter().any(|b| matches!(b, b'\x01' | b'\n')) || !is_plainly_told(entry)? {
+            return Err("an archive holds what no clean tree is told by".into());
+        }
+        room.hold(&name)?;
         let (mode, size, object) = match entry.header().entry_type() {
             EntryType::Regular => {
                 let (mode, size) = (entry.header().mode().map_err(unread)?, entry.size());
-                (permissions(mode), size, object_id(sha256, size, &mut entry).map_err(unread)?)
+                (permissions(mode), size, object_id(sha256, size, entry).map_err(unread)?)
             }
             EntryType::Symlink => {
-                let target = entry.link_name_bytes().ok_or("a link leads nowhere")?.into_owned();
+                let target = target_of(entry)?;
                 ("l".to_owned(), target.len() as u64, object_id(sha256, target.len() as u64, &mut &target[..]).map_err(unread)?)
             }
             _ => return Err("an archive holds what is no file or link".into()),
         };
         lines.push((name, format!("\x01{mode}\x01{size}\x01{object}\n")));
-    }
-    read_out(archive)?;
+        Ok(())
+    })?;
     lines.sort();
+    if lines.windows(2).any(|two| two[0].0 == two[1].0) {
+        return Err("an archive holds a file twice".into());
+    }
     let mut sum = sha2::Sha256::new();
     sum.update(format!("tree {tree}\n"));
     for (name, rest) in &lines {
@@ -519,6 +694,24 @@ pub(crate) fn signature_of(archive: &Path, tree: &str) -> Result<String, String>
         sum.update(rest);
     }
     Ok(crate::keys::hex(&sum.finalize()))
+}
+
+/// Whether every `tar` reads an entry's header as this one does. They differ
+/// in what they make of `pax` records, of a header of neither format, of what
+/// one of GNU's holds where the other's has the start of a name, and of a
+/// number written as no `tar` writes it.
+fn is_plainly_told(entry: &mut tar::Entry<'_, impl Read>) -> Result<bool, String> {
+    let number = |field: &[u8]| {
+        let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
+        digits > 0 && field[digits..].iter().all(|b| matches!(b, 0 | b' '))
+    };
+    if entry.pax_extensions().map_err(unread)?.is_some() {
+        return Ok(false);
+    }
+    let header = entry.header();
+    let known = header.as_ustar().is_some() || (header.as_gnu().is_some() && header.as_bytes()[345..].iter().all(|b| *b == 0));
+    let old = header.as_old();
+    Ok(known && number(&old.mode) && number(&old.size))
 }
 
 /// The id Git gives `size` bytes of `from` as a file's: the SHA-1 (the SHA-256,
@@ -662,8 +855,13 @@ mod tests {
 
         // Its times too, those of each archive its files came from.
         let times = |name: &str| {
-            let mut archive = open(&at(name)).unwrap();
-            archive.entries().unwrap().map(|entry| entry.unwrap()).map(|entry| (entry.path_bytes().into_owned(), entry.header().mtime().unwrap())).collect::<std::collections::HashMap<_, _>>()
+            let mut times = std::collections::HashMap::new();
+            each(&at(name), &LIMITS, |entry| {
+                times.insert(entry.path_bytes().into_owned(), entry.header().mtime().unwrap());
+                Ok(())
+            })
+            .unwrap();
+            times
         };
         let (made, had, sent) = (times("made.tgz"), times("then.tgz"), times("delta.tgz"));
         assert_eq!(made[&b"src/lib.rs"[..]], had[&b"src/lib.rs"[..]]);
@@ -733,6 +931,178 @@ mod tests {
         let err = apply_delta(&at("then.tgz"), "p1", &at("good.tgz"), &at("to.tgz"), size - 1).unwrap_err();
         assert!(err.contains("past the most a sandbox is sent"), "{err}");
         refused("too large");
+    }
+
+    /// A file in conflict is listed by Git once a side, and so may be in what
+    /// was sent before two or three times: deleted since, none of them is left.
+    #[test]
+    fn a_file_sent_more_than_once_and_gone_since_is_gone_whole() {
+        let dir = Dir::new("conflict");
+        let at = |name: &str| dir.0.join(name);
+        archive(&at("now.tgz"), &[], "", &[(b"keep", text("k"))]);
+        archive(&at("delta.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"doomed\0")], PACK_DELTA_FILES, &[]);
+        archive(&at("edit.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"")], PACK_DELTA_FILES, &[(b"doomed", text("resolved"))]);
+        for sides in [2, 3] {
+            let then = [vec![(&b"doomed"[..], text("<<<<<<<")); sides], vec![(&b"keep"[..], text("k"))]].concat();
+            archive(&at("then.tgz"), &[], "", &then);
+            let names = |name: &str| {
+                let mut names = Vec::new();
+                each(&at(name), &LIMITS, |entry| {
+                    names.push(String::from_utf8(name_of(entry)).unwrap());
+                    Ok(())
+                })
+                .unwrap();
+                names
+            };
+            apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("made.tgz"), 1 << 20).unwrap();
+            assert_eq!(names("made.tgz"), ["keep"], "{sides}");
+            assert_eq!(tree_fingerprint(&at("made.tgz")).unwrap(), tree_fingerprint(&at("now.tgz")).unwrap());
+            // Nor is any left beside what it was resolved to.
+            apply_delta(&at("then.tgz"), "p1", &at("edit.tgz"), &at("made.tgz"), 1 << 20).unwrap();
+            assert_eq!(names("made.tgz"), ["keep", "doomed"], "{sides}");
+        }
+    }
+
+    /// An archive written entry by entry, each header as `with` leaves it.
+    fn written(at: &Path, with: impl FnOnce(&mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>)) {
+        let mut out = tar::Builder::new(flate2::write::GzEncoder::new(std::fs::File::create(at).unwrap(), LEVEL));
+        with(&mut out);
+        out.into_inner().unwrap().finish().unwrap();
+    }
+
+    fn header(name: &[u8], kind: tar::EntryType, size: u64) -> tar::Header {
+        let mut header = tar::Header::new_gnu();
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_entry_type(kind);
+        header.set_mode(0o644);
+        header.set_mtime(1);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_size(size);
+        header.set_cksum();
+        header
+    }
+
+    /// A few KiB that unpack to very much, or hold a name of many MiB, are
+    /// read no further than what a folder may take.
+    #[test]
+    fn what_unpacks_to_more_than_a_folder_is_not_read_through() {
+        let dir = Dir::new("bomb");
+        let at = |name: &str| dir.0.join(name);
+        archive(&at("then.tgz"), &[], "", &[(b"a", text("a"))]);
+        let notes = |out: &mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>| {
+            out.append(&header(PACK_DELTA_INFO.as_bytes(), tar::EntryType::Regular, INFO.len() as u64), INFO).unwrap();
+            out.append(&header(PACK_DELTA_DELETES.as_bytes(), tar::EntryType::Regular, 0), io::empty()).unwrap();
+        };
+        let tried = |limits: &Limits| {
+            let got = apply_delta_within(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 30, limits);
+            assert!(!at("to.tgz.part").exists());
+            got
+        };
+        // A name of 64 MiB, as sent: its reader is given no more of it than
+        // the most a heading may be.
+        for long in [tar::EntryType::GNULongName, tar::EntryType::GNULongLink, tar::EntryType::XHeader] {
+            written(&at("delta.tgz"), |out| {
+                notes(out);
+                out.append(&header(b"././@LongLink", long, 64 << 20), io::repeat(b'n').take(64 << 20)).unwrap();
+                out.append(&header(b"f/x", tar::EntryType::Regular, 0), io::empty()).unwrap();
+            });
+            assert!(std::fs::metadata(at("delta.tgz")).unwrap().len() < 1 << 20);
+            let err = tried(&LIMITS).unwrap_err();
+            assert!(err.contains("a name in it is too long"), "{err}");
+            let err = signature_of(&at("delta.tgz"), "t").unwrap_err();
+            assert!(err.contains("a name in it is too long"), "{err}");
+        }
+        // A file that unpacks past the most, zeros after its end that do, and
+        // the same in what it is put on.
+        let small = Limits { read: 1 << 20, ..LIMITS };
+        written(&at("delta.tgz"), |out| {
+            notes(out);
+            out.append(&header(b"f/x", tar::EntryType::Regular, 4 << 20), io::repeat(0).take(4 << 20)).unwrap();
+        });
+        tried(&LIMITS).unwrap();
+        for limits in [small, Limits { read: (4 << 20) + 100, ..LIMITS }] {
+            assert!(tried(&limits).unwrap_err().contains("it unpacks to more than a folder may"));
+        }
+        assert!(signature_within(&at("delta.tgz"), "t", small).unwrap_err().contains("it unpacks to more"));
+        std::fs::copy(at("delta.tgz"), at("big.tgz")).unwrap();
+        written(&at("delta.tgz"), notes);
+        let err = apply_delta_within(&at("big.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 30, &small).unwrap_err();
+        assert!(err.contains("it unpacks to more"), "{err}");
+        written(&at("delta.tgz"), |out| {
+            notes(out);
+            out.get_mut().write_all(&vec![0; 4 << 20]).unwrap();
+        });
+        tried(&LIMITS).unwrap();
+        assert!(tried(&small).unwrap_err().contains("it unpacks to more"));
+
+        // More names than are held, sent or gone, by their number and bytes.
+        let few = Limits { files: 3, ..LIMITS };
+        let short = Limits { names: 8, ..LIMITS };
+        for (gone, files) in [(&b"a\0bb\0cc\0d\0"[..], 0), (b"", 4), (b"a\0b\0", 2)] {
+            archive(&at("then.tgz"), &[], "", &[(b"a", text("a")), (b"b", text("b")), (b"bb", text("b")), (b"cc", text("c")), (b"d", text("d"))]);
+            let names: Vec<Vec<u8>> = (0..files).map(|n| format!("n{n}").into_bytes()).collect();
+            let files: Vec<(&[u8], Is)> = names.iter().map(|name| (&name[..], text(""))).collect();
+            archive(&at("delta.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, gone)], PACK_DELTA_FILES, &files);
+            tried(&LIMITS).unwrap();
+            assert_eq!(tried(&few).unwrap_err(), "it names more files than are put together");
+            tried(&short).unwrap();
+            assert!(tried(&Limits { names: 4, ..LIMITS }).unwrap_err().starts_with("it "));
+        }
+        assert_eq!(signature_within(&at("then.tgz"), "t", few).unwrap_err(), "it names more files than are put together");
+    }
+
+    /// The reader itself: no byte past either bound, and what ends right at
+    /// one ends.
+    #[test]
+    fn what_is_metered_ends_where_it_may() {
+        let read = |len: usize, all: u64, heading: Option<u64>| {
+            let left = Rc::new(Cell::new((all, heading)));
+            let mut out = Vec::new();
+            let got = Metered { from: &vec![7u8; len][..], left: left.clone() }.read_to_end(&mut out);
+            (got.is_ok(), out.len(), left.get())
+        };
+        assert_eq!(read(100, 100, None), (true, 100, (0, None)));
+        assert_eq!(read(100, 200, Some(100)), (true, 100, (100, Some(0))));
+        for (all, heading) in [(99, None), (0, None), (200, Some(99)), (99, Some(200))] {
+            let (whole, got, _) = read(100, all, heading);
+            assert!(!whole && got as u64 <= heading.unwrap_or(all).min(all), "{all} {heading:?}: {got}");
+        }
+    }
+
+    /// A link that holds bytes, or leads to no name, is no link: in a delta,
+    /// in what it is put on, and in what is said to be a clean tree.
+    #[test]
+    fn a_link_that_holds_bytes_or_leads_nowhere_is_refused() {
+        let dir = Dir::new("links");
+        let at = |name: &str| dir.0.join(name);
+        archive(&at("then.tgz"), &[], "", &[(b"a", text("a"))]);
+        let link = |name: &[u8], target: &[u8], bytes: &'static [u8]| {
+            let mut header = header(name, tar::EntryType::Symlink, bytes.len() as u64);
+            header.as_old_mut().linkname[..target.len()].copy_from_slice(target);
+            header.set_cksum();
+            move |out: &mut tar::Builder<flate2::write::GzEncoder<std::fs::File>>| out.append(&header, bytes).unwrap()
+        };
+        let none = "an archive holds a link that is none";
+        for (target, bytes, bad) in [(&b"to"[..], &b""[..], false), (b"to", b"payload", true), (b"", b"", true)] {
+            written(&at("delta.tgz"), |out| {
+                out.append(&header(PACK_DELTA_INFO.as_bytes(), tar::EntryType::Regular, INFO.len() as u64), INFO).unwrap();
+                out.append(&header(PACK_DELTA_DELETES.as_bytes(), tar::EntryType::Regular, 0), io::empty()).unwrap();
+                link(b"f/l", target, bytes)(out);
+            });
+            written(&at("base.tgz"), link(b"l", target, bytes));
+            archive(&at("same.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"")], PACK_DELTA_FILES, &[]);
+            let got = [apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 20), apply_delta(&at("base.tgz"), "p1", &at("same.tgz"), &at("to.tgz"), 1 << 20), signature_of(&at("base.tgz"), "t").map(|_| ())];
+            for got in got {
+                assert_eq!(got, if bad { Err(none.to_owned()) } else { Ok(()) }, "{target:?}");
+            }
+        }
+        // A target with a NUL in it, which only one too long for a header has.
+        let long = [&b"t"[..], b"\0", &b"o".repeat(120)].concat();
+        archive(&at("nul.tgz"), &[], "", &[(b"l", Is::Link(long.clone()))]);
+        assert_eq!(signature_of(&at("nul.tgz"), "t").unwrap_err(), none);
+        archive(&at("delta.tgz"), &[(PACK_DELTA_INFO, INFO), (PACK_DELTA_DELETES, b"")], PACK_DELTA_FILES, &[(b"l", Is::Link(long))]);
+        assert_eq!(apply_delta(&at("then.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 20).unwrap_err(), none);
     }
 
     fn key(group: &str) -> FolderKey {
@@ -887,11 +1257,14 @@ mod tests {
         evil[0].1 = Is::File(0o755, b"evil!\n".to_vec());
         archive(&dir.0.join("evil.tgz"), &[], "", &evil);
         let lies = cache.add(&dir.0.join("evil.tgz"), None).unwrap();
-        cache.check_clean(&lies, clean.clone());
+        cache.to_check(&lies, clean.clone()).unwrap().run();
         assert!(cache.clean_trees("prj_a").is_empty());
+        // It is not read again for that tree, but is for another.
+        assert!(cache.to_check(&lies, clean.clone()).is_none());
+        assert!(cache.to_check(&lies, CleanKey { tree: "b".repeat(40), ..clean.clone() }).is_some());
         let true_one = cache.add(&at, None).unwrap();
-        cache.check_clean(&true_one, clean.clone());
-        cache.check_clean(&lies, clean);
+        cache.to_check(&true_one, clean.clone()).unwrap().run();
+        assert!(cache.to_check(&cache.add(&at, None).unwrap(), clean).is_none(), "one is found so already");
         let found = cache.clean_trees("prj_a");
         assert!(found.len() == 1 && Arc::ptr_eq(&found[0].1, &true_one));
 
@@ -900,5 +1273,130 @@ mod tests {
         for (mode, said) in [(0o644, "-rw-r--r--"), (0o4755, "-rwsr-xr-x"), (0o2604, "-rw---Sr--"), (0o1777, "-rwxrwxrwt"), (0o1000, "---------T")] {
             assert_eq!(permissions(mode), said);
         }
+    }
+
+    /// No archive that is not a tree's files signs as that tree: not by a name
+    /// made to read as the lines of others, nor by holding what a sandbox's
+    /// `tar` would unpack and this does not see.
+    #[test]
+    fn an_archive_cannot_be_made_to_read_as_another_tree() {
+        let dir = Dir::new("forged");
+        let at = |name: &str| dir.0.join(name);
+        let tree = "a".repeat(40);
+        let object = |bytes: &[u8]| object_id(false, bytes.len() as u64, &mut &bytes[..]).unwrap();
+        archive(&at("true.tgz"), &[], "", &[(b"a", text("test")), (b"b", text("code"))]);
+        let signature = signature_of(&at("true.tgz"), &tree).unwrap();
+        // One file whose name holds the first's whole line: the very bytes
+        // that are signed for both.
+        let name = format!("a\x01-rw-r--r--\x014\x01{}\nb", object(b"test"));
+        let line = |name: &str, bytes: &[u8]| format!("{name}\x01-rw-r--r--\x01{}\x01{}\n", bytes.len(), object(bytes));
+        assert_eq!(line(&name, b"code"), line("a", b"test") + &line("b", b"code"));
+        archive(&at("forged.tgz"), &[], "", &[(name.as_bytes(), text("code"))]);
+        assert_eq!(signature_of(&at("forged.tgz"), &tree).unwrap_err(), "an archive holds what no clean tree is told by");
+        let cache = FolderCache::new(at("kept"));
+        let clean = CleanKey { group: "prj_a".into(), tree: tree.clone(), signature };
+        cache.to_check(&cache.add(&at("forged.tgz"), None).unwrap(), clean.clone()).unwrap().run();
+        assert!(cache.clean_trees("prj_a").is_empty());
+
+        for name in [&b"a\nb"[..], b"a\x01b", b"../a", b"/a", b"a/../b", b"a//b", b"a/"] {
+            archive(&at("bad.tgz"), &[], "", &[(name, text("x"))]);
+            assert!(signature_of(&at("bad.tgz"), &tree).is_err(), "{name:?}");
+        }
+        for twice in [&b"a"[..], b"./a"] {
+            archive(&at("bad.tgz"), &[], "", &[(b"a", text("test")), (twice, text("test"))]);
+            assert_eq!(signature_of(&at("bad.tgz"), &tree).unwrap_err(), "an archive holds a file twice");
+        }
+
+        // More of it past where it ends: in a second gzip member, and after
+        // one block of zeros, which some take for no end.
+        let good = std::fs::read(at("true.tgz")).unwrap();
+        archive(&at("more.tgz"), &[], "", &[(b"evil", text("evil"))]);
+        std::fs::write(at("bad.tgz"), [good.clone(), std::fs::read(at("more.tgz")).unwrap()].concat()).unwrap();
+        assert_eq!(signature_of(&at("bad.tgz"), &tree).unwrap_err(), "an archive goes on past its end");
+        written(&at("bad.tgz"), |out| {
+            out.append(&header(b"a", tar::EntryType::Regular, 4), &b"test"[..]).unwrap();
+            out.get_mut().write_all(&[0; 512]).unwrap();
+            out.append(&header(b"evil", tar::EntryType::Regular, 4), &b"evil"[..]).unwrap();
+        });
+        assert_eq!(signature_of(&at("bad.tgz"), &tree).unwrap_err(), "an archive goes on past its end");
+        std::fs::write(at("bad.tgz"), [&good[..], b"more"].concat()).unwrap();
+        assert!(signature_of(&at("bad.tgz"), &tree).is_err());
+
+        // Headers not every `tar` reads alike.
+        let header_of = |change: &dyn Fn(&mut tar::Header)| {
+            written(&at("bad.tgz"), |out| {
+                let mut header = header(b"a", tar::EntryType::Regular, 4);
+                change(&mut header);
+                header.set_cksum();
+                out.append(&header, &b"test"[..]).unwrap();
+            });
+            signature_of(&at("bad.tgz"), &tree)
+        };
+        header_of(&|_| {}).unwrap();
+        let odd: [&dyn Fn(&mut tar::Header); 5] = [
+            &|header| header.as_mut_bytes()[345..350].copy_from_slice(b"evil/"),
+            &|header| header.as_mut_bytes()[257..265].copy_from_slice(b"ustar\x0077"),
+            &|header| header.as_mut_bytes()[257..265].fill(0),
+            &|header| header.as_old_mut().size.copy_from_slice(b"+0000000004\0"),
+            &|header| header.as_old_mut().size.copy_from_slice(b"0000004\x007777"),
+        ];
+        for (n, odd) in odd.iter().enumerate() {
+            assert_eq!(header_of(*odd).unwrap_err(), "an archive holds what no clean tree is told by", "{n}");
+        }
+        written(&at("bad.tgz"), |out| {
+            let records = b"23 GNU.sparse.name=ev\n\n";
+            out.append(&header(b"x", tar::EntryType::XHeader, records.len() as u64), &records[..]).unwrap();
+            out.append(&header(b"a", tar::EntryType::Regular, 4), &b"test"[..]).unwrap();
+        });
+        assert!(signature_of(&at("bad.tgz"), &tree).is_err(), "pax records");
+    }
+
+    /// Only a few wait to be checked, one for each tree: what is sent faster
+    /// than it is read is let go of.
+    #[test]
+    fn few_archives_wait_to_be_checked() {
+        let dir = Dir::new("checks");
+        let cache = FolderCache::new(dir.0.join("kept"));
+        let one = cache.add(&dir.sized("a", 3), None).unwrap();
+        let clean = |n: usize| CleanKey { group: "prj_a".into(), tree: format!("{n}"), signature: "s".into() };
+        let mut waiting: Vec<CleanCheck> = (0..CHECKS_MOST).map(|n| cache.to_check(&one, clean(n)).unwrap()).collect();
+        assert!(cache.to_check(&one, clean(CHECKS_MOST)).is_none(), "as many as may");
+        // Checked, or never got to, its place is free again.
+        waiting.pop().unwrap().run();
+        drop(waiting.pop());
+        assert!(cache.to_check(&one, clean(0)).is_none(), "it waits already");
+        drop([cache.to_check(&one, clean(CHECKS_MOST)).unwrap(), cache.to_check(&one, clean(CHECKS_MOST + 1)).unwrap()]);
+        drop(waiting);
+        assert!(locked(&cache.to_check).is_empty());
+    }
+
+    /// What is let go of is given back, its file there until it is dropped:
+    /// never removed while the others wait.
+    #[test]
+    fn what_is_let_go_of_is_removed_once_the_others_may_be_looked_at() {
+        let dir = Dir::new("let-go");
+        let cache = FolderCache::with_limits(dir.0.join("kept"), 100, 1, Duration::from_secs(60));
+        let now = Instant::now();
+        let held = |found: bool| Entry { archive: cache.add(&dir.sized("from", 5), None).unwrap(), used: now, folder: found.then(|| key("prj_a")), clean: None };
+        let mut entries = vec![held(true), held(false), held(true)];
+        let gone = cache.let_go(&mut entries, now);
+        assert_eq!((entries.len(), gone.len(), files_in(&dir.0.join("kept"))), (1, 2, 3));
+        drop(gone);
+        assert_eq!(files_in(&dir.0.join("kept")), 1);
+    }
+
+    /// On the hub's own threads, a file is removed all the same, beside them.
+    #[tokio::test]
+    async fn a_file_let_go_of_by_a_task_is_removed_beside_it() {
+        let dir = Dir::new("beside");
+        let cache = FolderCache::new(dir.0.join("kept"));
+        drop(cache.add(&dir.sized("a", 3), None).unwrap());
+        for _ in 0..500 {
+            if files_in(&dir.0.join("kept")) == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never removed");
     }
 }

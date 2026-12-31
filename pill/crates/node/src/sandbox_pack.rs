@@ -226,14 +226,18 @@ fn pack_whole<I: Iterator<Item = io::Result<Vec<u8>>>>(root: Dir, names: impl Fn
 }
 
 /// Writes the files and links `names` names in `root` to `out`, a gzipped
-/// tar, each read as its name comes. A name not there, or that cannot be
-/// read, fails the pack.
+/// tar, each read as its name comes, and once: Git lists a file in conflict
+/// once a side. A name not there, or that cannot be read, fails the pack.
 ///
 /// Compressed at `level` ([`level_of`]), which any `gzip` or `tar -xz` reads.
 fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, level: flate2::Compression, out: impl Write) -> io::Result<Packed> {
     let mut archive = Archive::new(root, level, out);
+    let mut listed: HashSet<Vec<u8>> = HashSet::new();
     for name in names {
-        archive.send(name?, b"")?;
+        let name = name?;
+        if listed.insert(sent_as(&name).to_vec()) {
+            archive.send(name, b"")?;
+        }
     }
     archive.finish()
 }
@@ -287,6 +291,11 @@ const SETTLED_AFTER: Duration = Duration::from_secs(2);
 
 /// What a file or link was when it was read: were any of it other now, it
 /// changed.
+///
+/// One change does not show: on Linux, a write through a shared memory map to
+/// a page already written to and not yet on the disk moves no time of the
+/// file, nor does its writing to the disk. The file is taken for the same until
+/// it is next written to after that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Seen {
     /// A link's target; none for a file.
@@ -294,7 +303,7 @@ struct Seen {
     mode: u32,
     len: u64,
     /// Its times, in seconds and nanoseconds: `changed` moves with any change
-    /// to it, and no program sets it back.
+    /// to it but the one above, and no program sets it back.
     modified: (i64, u32),
     changed: (i64, u32),
     /// Its device and inode.
@@ -1413,6 +1422,25 @@ mod tests {
         // Gone and nothing else is a change too.
         let less = sync.pack(&now[1..], Some("p4"), "p6");
         assert_eq!((less.paths().len(), less.gone()), (2, vec!["a.txt"]));
+    }
+
+    /// A file in conflict, which Git lists once a side, is sent once; and gone
+    /// since, or changed, is said so once.
+    #[test]
+    fn a_name_listed_more_than_once_is_sent_once() {
+        for sides in [2, 3] {
+            let dir = Scratch::new("conflict");
+            let sync = Syncing::new(&dir);
+            settle();
+            let listed = [vec!["./a.txt"; sides], vec!["a.txt", "./sub/f.txt"]].concat();
+            let whole = sync.pack(&listed, None, "p1");
+            assert_eq!((whole.paths(), whole.said.as_deref()), (vec!["a.txt", "sub/f.txt"], Some("full p1\n")));
+            let gone = sync.pack(&["./sub/f.txt"], Some("p1"), "p2");
+            assert_eq!((gone.paths(), gone.gone()), (vec!["m/info", "m/deletes"], vec!["a.txt"]));
+            std::fs::write(dir.work().join("a.txt"), "other").unwrap();
+            let changed = sync.pack(&listed, Some("p1"), "p3");
+            assert_eq!((changed.paths(), changed.gone()), (vec!["m/info", "m/deletes", "f/a.txt"], Vec::<&str>::new()));
+        }
     }
 
     /// A file written in the last moment before it was read may be written

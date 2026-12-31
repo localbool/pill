@@ -800,12 +800,14 @@ const PULL_RECOVERY_PIECES: usize = 2;
 /// takes, and one more for every [`PULL_RECOVERY_PIECES`] in a row that
 /// arrive, up to [`PULL_WINDOW`] again: a line that dropped once is not slow
 /// for good. Only pieces first asked since the last loss count: those asked
-/// before it say nothing of the line since.
+/// before it say nothing of the line since. A piece asked again is asked
+/// within it as any other, and before any new one: a machine still sending
+/// what was given up on is not sent for all of it once more.
 struct PullWindow {
     size: usize,
     /// How many arrived in a row since it last changed.
     clean: usize,
-    /// The losses ([`Asked::losses`]) it has taken in.
+    /// How many were lost so far.
     losses: u64,
 }
 
@@ -814,11 +816,9 @@ impl PullWindow {
         PullWindow { size: PULL_WINDOW, clean: 0, losses: 0 }
     }
 
-    /// `losses` pieces were lost so far.
-    fn lost(&mut self, losses: u64) {
-        if losses != self.losses {
-            *self = PullWindow { size: 1, clean: 0, losses };
-        }
+    /// A piece was lost.
+    fn lost(&mut self) {
+        *self = PullWindow { size: 1, clean: 0, losses: self.losses + 1 };
     }
 
     /// A piece first asked when `asked_at` had been lost arrived.
@@ -2374,9 +2374,13 @@ impl SyncAsk {
         SyncAsk { cache, key, base: None, next, clean: Vec::new() }
     }
 
-    fn new(cache: Arc<FolderCache>, key: FolderKey, next: String) -> SyncAsk {
+    /// Told of the clean trees too only where its sandbox is a `new` one: an
+    /// archive of the same tree has another checkout's file times, and where
+    /// an earlier build is, `make` or `cargo` would take what it was built
+    /// from for older than it, and not build it again.
+    fn new(cache: Arc<FolderCache>, key: FolderKey, next: String, new: bool) -> SyncAsk {
         let base = cache.folder(&key).filter(|base| base.sync_id().is_some());
-        let mut clean = cache.clean_trees(&key.group);
+        let mut clean = if new { cache.clean_trees(&key.group) } else { Vec::new() };
         clean.truncate(pill_proto::sandbox_jobs::PACK_CLEAN_TREES_MOST);
         SyncAsk { cache, key, base, next, clean }
     }
@@ -2416,9 +2420,10 @@ impl SyncAsk {
     /// is checked to be: beside the job, which waits for none of it.
     fn check_clean(&self, archive: &Arc<CachedArchive>, said: Option<(String, String)>) {
         let Some((tree, signature)) = said else { return };
-        let (cache, archive) = (self.cache.clone(), archive.clone());
         let key = CleanKey { group: self.key.group.clone(), tree, signature };
-        tokio::task::spawn_blocking(move || cache.check_clean(&archive, key));
+        if let Some(check) = self.cache.to_check(archive, key) {
+            tokio::task::spawn_blocking(move || check.run());
+        }
     }
 }
 
@@ -3201,16 +3206,22 @@ pub struct Jobs {
     reads_written: AtomicUsize,
 }
 
-/// What every piece of one pull shares: how a piece is read, the count of
-/// reads made (each read's name), how often a piece was lost on the line,
-/// how a lost piece is asked again, and when the pull's time is up.
-#[derive(Clone, Copy)]
-struct Asked<'a> {
-    reads: &'a dyn NodeReads,
-    reads_made: &'a AtomicU64,
-    losses: &'a AtomicU64,
-    retry: PullRetry,
-    deadline: tokio::time::Instant,
+/// One piece of a pull, asked for until it arrives.
+struct PullPiece {
+    offset: u64,
+    length: u64,
+    /// How often it was asked for and lost.
+    tries: u32,
+    /// How many pieces had been lost as it was first asked for
+    /// ([`PullWindow::arrived`]).
+    asked_at: u64,
+}
+
+/// What asking for a [`PullPiece`] once came to, but a pull that fails.
+enum PieceGot {
+    Arrived(Vec<u8>),
+    /// Lost on the line, and why.
+    Lost(String),
 }
 
 /// The id of the `n`th read of a sandbox job's folder from its thread's
@@ -8929,8 +8940,14 @@ impl Jobs {
                     let archive = upload_archive(&row.id, attempt);
                     let ask = self.sandboxes.get().map(|setup| {
                         let key = FolderKey { group: synced.group.clone(), thread: row.thread.clone(), node: at.clone(), folder: asked.folder.clone() };
-                        let ask = if whole { SyncAsk::whole } else { SyncAsk::new };
-                        ask(setup.folders.clone(), key, format!("{}-{attempt}", row.id))
+                        let (cache, next) = (setup.folders.clone(), format!("{}-{attempt}", row.id));
+                        if whole {
+                            SyncAsk::whole(cache, key, next)
+                        } else {
+                            // One running already, or made from another's
+                            // disk, may hold a build.
+                            SyncAsk::new(cache, key, next, asked.sandbox.is_none() && asked.from.is_none())
+                        }
                     });
                     let got = self.fetch_folder_once(row, &at, asked, isolated, &archive, turn, to, ask.as_ref(), synced, hide, stop).await;
                     let went_away = matches!(&got, Err(FetchOnceErr::Failed(why) | FetchOnceErr::NotSynced(why)) if self.upload_link_went_away(&at, sent_on, why));
@@ -9025,7 +9042,9 @@ impl Jobs {
     /// Told what the hub has of the folder (`ask`), its machine may say that
     /// is what it is still, or pack what changed alone, which is then put
     /// together with it ([`crate::job_folder_cache::apply_delta`]): `to` holds
-    /// the folder whole either way, and `synced` what the hub kept of it.
+    /// the folder whole either way, and `synced` what the hub kept of it. Where
+    /// the hub has its clean tree, `to` holds that archive: the same files,
+    /// with the times another checkout of them had ([`SyncAsk::new`]).
     #[allow(clippy::too_many_arguments)]
     async fn fetch_folder_once(self: &Arc<Self>, row: &Job, node: &NodeId, asked: &JobSandbox, isolated: bool, archive: &str, turn: PullTurn, to: &Path, ask: Option<&SyncAsk>, synced: &mut FolderSync, hide: &(dyn Fn(&str) -> String + Sync), stop: &mut watch::Receiver<bool>) -> Result<Option<pill_proto::sandbox_jobs::PackGit>, FetchOnceErr> {
         use pill_proto::sandbox_jobs::{pack_clean_said, pack_git_said, pack_id_said, pack_line, pack_said, PACK_FILE_CHANGED, PACK_NO_FOLDER, PACK_REFUSED, PACK_SIGNALLED_HUP, PACK_SIGNALLED_INT, PACK_SIGNALLED_TERM, SANDBOX_ARCHIVE_MOST};
@@ -9428,7 +9447,11 @@ impl Jobs {
     /// pieces (each as large as its lane's, [`PullLane::piece_size`])
     /// asked at once, each written as soon as those before it are. Once a
     /// piece is lost on the line, the pieces already asked drain, then one is
-    /// asked at a time, and more again as they arrive ([`PullWindow`]).
+    /// asked at a time, the lost ones first, and more again as they arrive
+    /// ([`PullWindow`]). A lost one is asked again up to [`PULL_TRIES`] times
+    /// in all, each time once it has paused (`pull_retry`: a pause doubling
+    /// each time, bounded) and its machine is connected again, never past
+    /// `deadline`.
     /// Each read is named by the job and a number no other read of this
     /// pull has ([`pull_read_id`]): the node's answers are matched to their
     /// reads by that name, so two jobs of one thread pulling at once never
@@ -9444,35 +9467,68 @@ impl Jobs {
         }
         let mut file = tokio::fs::File::create(to).await.map_err(|err| Some(format!("{}: {err}", to.display())))?;
         let mut hash = sha2::Sha256::new();
-        let reads_made = AtomicU64::new(0);
-        // One more each time a piece is lost on the line.
-        let losses = AtomicU64::new(0);
+        let mut reads_made = 0;
         let mut window = PullWindow::new();
         let piece_size = PullLane::of(size).piece_size();
-        let mut in_flight = FuturesUnordered::new();
+        // The pieces on the line; those lost, until they may be asked again;
+        // those that may be; and those that came before an earlier one.
+        let (mut in_flight, mut pausing) = (FuturesUnordered::new(), FuturesUnordered::new());
+        let mut again: std::collections::BTreeMap<u64, PullPiece> = std::collections::BTreeMap::new();
         let mut arrived: std::collections::BTreeMap<u64, Vec<u8>> = std::collections::BTreeMap::new();
         let (mut next_ask, mut next_write) = (0u64, 0u64);
         let (mut said_at, mut said_when) = (0u64, tokio::time::Instant::now());
         let total = sized(size);
         while next_write < size {
-            window.lost(losses.load(Ordering::Acquire));
-            while next_ask < size && in_flight.len() + arrived.len() < window.size {
-                let length = piece_size.min(size - next_ask);
-                let at = Asked { reads, reads_made: &reads_made, losses: &losses, retry: self.pull_retry, deadline };
-                let (asked_at, piece) = (window.losses, Self::pull_piece(at, node, thread, job, path, size, next_ask, length));
-                in_flight.push(async move { piece.await.map(|(offset, bytes)| (offset, bytes, asked_at)) });
-                next_ask += length;
+            while in_flight.len() < window.size {
+                let piece = match again.pop_first() {
+                    Some((_, lost)) => lost,
+                    None if next_ask < size && in_flight.len() + pausing.len() + arrived.len() < window.size => {
+                        let piece = PullPiece { offset: next_ask, length: piece_size.min(size - next_ask), tries: 0, asked_at: window.losses };
+                        next_ask += piece.length;
+                        piece
+                    }
+                    None => break,
+                };
+                reads_made += 1;
+                let order = ReadFile { id: pull_read_id(job, reads_made), path: path.to_owned(), within: Vec::new(), offset: piece.offset, length: Some(piece.length), thread: Some(thread.clone()), unrestricted: false, allowed_threads: None, ..ReadFile::default() };
+                in_flight.push(async move {
+                    let got = Self::pull_piece(reads, node, order, size, &piece).await;
+                    (got, piece)
+                });
             }
-            let done = tokio::select! {
+            if in_flight.is_empty() && pausing.is_empty() {
+                return Err(Some("a piece of it did not arrive whole".into()));
+            }
+            let (got, mut piece) = tokio::select! {
                 biased;
                 _ = crate::sandboxes::stop_asked(stop) => return Err(None),
-                done = in_flight.next() => done,
+                Some(done) = in_flight.next() => done,
+                Some(piece) = pausing.next() => {
+                    let piece: PullPiece = piece;
+                    again.insert(piece.offset, piece);
+                    continue;
+                }
             };
-            let Some(done) = done else { return Err(Some("a piece of it did not arrive whole".into())) };
-            let (offset, bytes, asked_at) = done?;
-            window.lost(losses.load(Ordering::Acquire));
-            window.arrived(asked_at);
-            arrived.insert(offset, bytes);
+            let bytes = match got? {
+                PieceGot::Arrived(bytes) => bytes,
+                PieceGot::Lost(why) => {
+                    window.lost();
+                    piece.tries += 1;
+                    let left = move || deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if piece.tries >= PULL_TRIES || left().is_zero() {
+                        return Err(Some(format!("{PULL_READ_FAILED}{why}")));
+                    }
+                    let retry = self.pull_retry;
+                    pausing.push(async move {
+                        tokio::time::sleep(retry.pause(piece.tries).min(left())).await;
+                        reads.wait_connected(node, retry.reconnect_wait.min(left())).await;
+                        piece
+                    });
+                    continue;
+                }
+            };
+            window.arrived(piece.asked_at);
+            arrived.insert(piece.offset, bytes);
             while let Some(bytes) = arrived.remove(&next_write) {
                 hash.update(&bytes);
                 file.write_all(&bytes).await.map_err(|err| Some(format!("{}: {err}", to.display())))?;
@@ -9491,36 +9547,16 @@ impl Jobs {
         Ok(())
     }
 
-    /// One piece of a pull: `length` bytes at `offset` of a file of `size`,
-    /// asked in all up to [`PULL_TRIES`] times (each again under a new
-    /// name) when its machine's line fails, and checked whole. A piece
-    /// lost on the line is one more of `losses`, so the pull asks one piece at
-    /// a time from then ([`PullWindow`]); before it is asked again it pauses (`retry`: a
-    /// pause doubling each time, bounded) and waits for its machine to be
-    /// connected again, never past `deadline`. A piece its machine could
-    /// not read fails at once. A stop ends the pull, this wait with it.
-    #[allow(clippy::too_many_arguments)]
-    async fn pull_piece(at: Asked<'_>, node: &NodeId, thread: &ThreadId, job: &JobId, path: &str, size: u64, offset: u64, length: u64) -> Result<(u64, Vec<u8>), Option<String>> {
-        let mut tries = 0;
-        let piece = loop {
-            let n = at.reads_made.fetch_add(1, Ordering::Relaxed) + 1;
-            let order = ReadFile { id: pull_read_id(job, n), path: path.to_owned(), within: Vec::new(), offset, length: Some(length), thread: Some(thread.clone()), unrestricted: false, allowed_threads: None, ..ReadFile::default() };
-            match at.reads.piece(node, order).await {
-                Ok(piece) if piece.error.is_none() => break piece,
-                Ok(piece) => return Err(Some(format!("its machine could not read it: {}", piece.error.unwrap_or_default()))),
-                Err(why) => {
-                    at.losses.fetch_add(1, Ordering::AcqRel);
-                    tries += 1;
-                    let left = at.deadline.saturating_duration_since(tokio::time::Instant::now());
-                    if tries >= PULL_TRIES || left.is_zero() {
-                        return Err(Some(format!("{PULL_READ_FAILED}{why}")));
-                    }
-                    tokio::time::sleep(at.retry.pause(tries).min(left)).await;
-                    let left = at.deadline.saturating_duration_since(tokio::time::Instant::now());
-                    at.reads.wait_connected(node, at.retry.reconnect_wait.min(left)).await;
-                }
-            }
+    /// Asks once for a `piece` of a file of `size` by `order`, and checks it
+    /// whole. One its machine could not read fails the pull at once.
+    async fn pull_piece(reads: &dyn NodeReads, node: &NodeId, order: ReadFile, size: u64, asked: &PullPiece) -> Result<PieceGot, Option<String>> {
+        let piece = match reads.piece(node, order).await {
+            Ok(piece) => piece,
+            Err(why) => return Ok(PieceGot::Lost(why)),
         };
+        if let Some(why) = piece.error {
+            return Err(Some(format!("its machine could not read it: {why}")));
+        }
         if piece.size != size {
             return Err(Some("it changed on its machine while it was read".into()));
         }
@@ -9529,14 +9565,14 @@ impl Jobs {
             (None, Some(b64)) => crate::pictures::base64_decode(b64).map_err(|_| Some("a piece of it did not arrive whole".to_owned()))?,
             (None, None) => Vec::new(),
         };
-        // Exactly `length`: a packed archive is a compressed binary stream
+        // Exactly its length: a packed archive is a compressed binary stream
         // (`pill-node` sends it base64), never a text piece the node trims
         // to a whole UTF-8 character. Were it ever text, a trimmed piece
         // fails here rather than shifting the pieces after it.
-        if bytes.is_empty() || bytes.len() as u64 != piece.length || piece.length != length || piece.offset != offset {
+        if bytes.is_empty() || bytes.len() as u64 != piece.length || piece.length != asked.length || piece.offset != asked.offset {
             return Err(Some("a piece of it did not arrive whole".into()));
         }
-        Ok((offset, bytes))
+        Ok(PieceGot::Arrived(bytes))
     }
 
     /// Runs a command on a thread's machine, in the thread's folder, as a
@@ -19116,6 +19152,34 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let_out: Mutex<VecDeque<Result<(), String>>>,
         /// How many were asked.
         let_out_asked: AtomicUsize,
+        /// The line every read shares, if it is a slow one.
+        line: Option<SlowLine>,
+        /// The most reads under way at once as a piece was asked for again,
+        /// that one too.
+        again_beside: AtomicUsize,
+    }
+
+    /// A line that carries one piece after another, `each` as long; one that
+    /// would take longer than `patience` to come is given up on then, though
+    /// the line carries it all the same.
+    struct SlowLine {
+        each: Duration,
+        patience: Duration,
+        free_at: Mutex<Option<tokio::time::Instant>>,
+    }
+
+    impl SlowLine {
+        async fn carry(&self) -> Result<(), String> {
+            let now = tokio::time::Instant::now();
+            let done = {
+                let mut free_at = self.free_at.lock().unwrap();
+                let done = free_at.map_or(now, |at| at.max(now)) + self.each;
+                *free_at = Some(done);
+                done
+            };
+            tokio::time::sleep_until(done.min(now + self.patience)).await;
+            if done > now + self.patience { Err("it took too long".into()) } else { Ok(()) }
+        }
     }
 
     /// A read under way, until it ends or is dropped.
@@ -19173,12 +19237,20 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         fn piece(&self, node: &NodeId, order: ReadFile) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FilePiece, String>> + Send + '_>> {
             let node = node.clone();
             Box::pin(async move {
-                self.orders.lock().unwrap().push((node.clone(), order.clone()));
+                let again = {
+                    let mut orders = self.orders.lock().unwrap();
+                    let again = orders.iter().any(|(n, o)| (n, &o.path, o.offset) == (&node, &order.path, order.offset));
+                    orders.push((node.clone(), order.clone()));
+                    again
+                };
                 let _reading = {
                     let mut active = self.active.lock().unwrap();
                     let a = active.entry(node.clone()).or_default();
                     a.0 += 1;
                     a.1 = a.1.max(a.0);
+                    if again {
+                        self.again_beside.fetch_max(a.0, Ordering::SeqCst);
+                    }
                     Reading(&self.active, node.clone())
                 };
                 let key = (order.path.clone(), order.offset);
@@ -19187,6 +19259,9 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
                 }
                 if let Some(wait) = self.slow.get(&order.path) {
                     tokio::time::sleep(*wait).await;
+                }
+                if let Some(line) = &self.line {
+                    line.carry().await?;
                 }
                 if self.fail_first.lock().unwrap().remove(&key) {
                     return Err("the line dropped".into());
@@ -19525,14 +19600,15 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(pieces.reads_of(&node_b), count);
         assert!(std::fs::read(&to_b).unwrap() == data);
 
-        // The first piece held: the rest of the window arrive (the second
-        // after it failed once) and fill it; nothing is written, nothing more
-        // asked, until the first comes.
+        // The first piece held: the rest of the window arrive but the second,
+        // which is lost; nothing is written, nothing more asked, the lost one
+        // neither, until the first comes.
         let to_a = w.dir.join("window/a.tar");
         let (job, on_a) = pull_going(&jobs, &node_a, "o.tar", &data, to_a.clone(), stop.clone());
-        until("the others arrived and the first is held", || pieces.orders_of("o.tar").len() == PULL_WINDOW + 1 && pieces.active(&node_a) == 1).await;
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert_eq!(pieces.orders_of("o.tar").len(), PULL_WINDOW + 1, "pieces arrived early hold the window");
+        until("the others arrived and the first is held", || pieces.orders_of("o.tar").len() == PULL_WINDOW && pieces.active(&node_a) == 1).await;
+        // Past the lost one's pause.
+        tokio::time::sleep(PULL_RETRY_BASE + Duration::from_millis(150)).await;
+        assert_eq!(pieces.orders_of("o.tar").len(), PULL_WINDOW, "pieces arrived early and a lost one hold the window");
         assert_eq!(std::fs::metadata(&to_a).unwrap().len(), 0, "nothing is written before the first piece");
         assert!(!on_a.is_finished());
         first.add_permits(1);
@@ -19665,17 +19741,18 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!((pieces.active(&node), asked()), (PULL_WINDOW, PULL_WINDOW));
 
-        // The first piece is lost on the line and asked again after the
-        // retry's pause (`PULL_RETRY_BASE`), its machine still connected.
+        // The first piece is lost on the line: it is not asked again while
+        // those asked with it are on their way, its pause long over.
         gates[0].add_permits(1);
-        until("the lost piece is asked again", || asked() == PULL_WINDOW + 1 && pieces.active(&node) == PULL_WINDOW).await;
+        until("the first piece is lost", || pieces.active(&node) == PULL_WINDOW - 1).await;
+        tokio::time::sleep(PULL_RETRY_BASE + Duration::from_millis(100)).await;
+        assert_eq!((pieces.active(&node), asked()), (PULL_WINDOW - 1, PULL_WINDOW));
 
-        // The pieces asked before the loss arrive; nothing more is asked
-        // while the first is still on its way, and nothing is written.
+        // They arrive: it is asked again, alone, and nothing is written.
         for gate in &gates[1..PULL_WINDOW] {
             gate.add_permits(1);
         }
-        until("the pieces asked before the loss arrived", || pieces.active(&node) == 1).await;
+        until("the lost piece is asked again", || asked() == PULL_WINDOW + 1 && pieces.active(&node) == 1).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!((pieces.active(&node), asked()), (1, PULL_WINDOW + 1));
         assert_eq!(std::fs::metadata(&to).unwrap().len(), 0);
@@ -19732,6 +19809,31 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert!(std::fs::read(&to).unwrap() == data, "the archive arrived byte for byte");
     }
 
+    /// A line too slow for a window's worth: its machine sends one piece after
+    /// another, those the hub gave up on too, so asking again for all it lost
+    /// at once only makes the line slower. Each is asked again alone, and the
+    /// archive arrives, where all at once would use up their tries.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pull_asks_a_slow_line_again_for_one_lost_piece_at_a_time() {
+        let w = World::new("pull-slow-line").await;
+        let node: NodeId = IdGen::new().id(7);
+        let count = 2 * PULL_WINDOW + 4;
+        let data = noise((count - 1) * PULL_PIECE as usize + 1, 63);
+        // Four of the first window's come in time.
+        let line = SlowLine { each: Duration::from_millis(20), patience: Duration::from_millis(90), free_at: Mutex::new(None) };
+        let pieces = Arc::new(Pieces { files: HashMap::from([("s.tar".to_owned(), data.clone())]), line: Some(line), ..Pieces::default() });
+        let jobs = reading_with(&w, &pieces, PACK_WITHIN, quick_retry(Duration::from_secs(5)));
+        let (_stop, stop) = watch::channel(false);
+        let to = w.dir.join("slow-line/s.tar");
+        let (_, handle) = pull_going(&jobs, &node, "s.tar", &data, to.clone(), stop);
+        let got = tokio::time::timeout(Duration::from_secs(60), handle).await.expect("the pull ended").unwrap();
+        assert_eq!(got, Ok(()));
+        assert!(std::fs::read(&to).unwrap() == data, "the archive arrived byte for byte");
+        assert_eq!(pieces.max_active(&node), PULL_WINDOW);
+        assert!(pieces.orders_of("s.tar").len() > count, "some were lost");
+        assert_eq!(pieces.again_beside.load(Ordering::SeqCst), 1, "each lost one was asked again alone");
+    }
+
     /// [`PullWindow`] by itself: whole at first, one after any loss, and only
     /// pieces asked since the last one open it.
     #[test]
@@ -19739,23 +19841,22 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let mut window = PullWindow::new();
         window.arrived(0);
         assert_eq!((window.size, PULL_WINDOW as u64 * PULL_PIECE), (PULL_WINDOW, 2 * 1024 * 1024));
-        window.lost(3);
-        assert_eq!(window.size, 1);
+        (0..3).for_each(|_| window.lost());
+        assert_eq!((window.size, window.losses), (1, 3));
         for asked_at in [0, 1, 2] {
             (0..10).for_each(|_| window.arrived(asked_at));
         }
         assert_eq!(window.size, 1, "asked before the last loss");
         for n in 1..=(PULL_WINDOW - 1) * PULL_RECOVERY_PIECES {
-            window.lost(3);
             window.arrived(3);
             assert_eq!(window.size, 1 + n / PULL_RECOVERY_PIECES);
         }
         (0..10).for_each(|_| window.arrived(3));
         assert_eq!(window.size, PULL_WINDOW);
         // One lost again: all of it again, what had arrived in a row too.
-        window.lost(4);
+        window.lost();
         window.arrived(4);
-        window.lost(5);
+        window.lost();
         window.arrived(5);
         assert_eq!(window.size, 1);
         window.arrived(5);
@@ -28138,9 +28239,18 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
     /// with `packer` its own program (none: a node from before, which packs with
     /// `tar`); `before` each pack, the how manieth it is.
     #[cfg(target_os = "linux")]
-    async fn fetch_on_the_machine(w: &mut World, jobs: &Arc<Jobs>, thread: &ThreadId, group: &str, folder: Option<&Path>, packer: Option<&Path>, mut before: impl FnMut(usize)) -> Sent {
-        let asked = folder.map_or(json!({}), |folder| json!({ "folder": folder }));
+    async fn fetch_on_the_machine(w: &mut World, jobs: &Arc<Jobs>, thread: &ThreadId, group: &str, folder: Option<&Path>, packer: Option<&Path>, before: impl FnMut(usize)) -> Sent {
+        fetch_into(w, jobs, thread, group, folder, json!({}), packer, before).await
+    }
+
+    /// As [`fetch_on_the_machine`], for the sandbox `which` asks for beside its
+    /// folder.
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_into(w: &mut World, jobs: &Arc<Jobs>, thread: &ThreadId, group: &str, folder: Option<&Path>, which: Value, packer: Option<&Path>, mut before: impl FnMut(usize)) -> Sent {
+        let mut asked = folder.map_or(json!({}), |folder| json!({ "folder": folder }));
         let job = w.sandbox_job_of(thread, "true", asked.clone()).await;
+        asked.as_object_mut().unwrap().extend(which.as_object().unwrap().clone());
         jobs.keep(&job, None);
         let (row, node, to) = (w.row(&job).await, w.node.clone(), w.dir.join("data/sandbox-uploads").join(format!("{job}.tgz")));
         let (home, at) = (w.dir.join("home"), w.dir.join("thread"));
@@ -28312,25 +28422,33 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         }
         std::fs::set_permissions(a.join("run me.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("src/lib.rs", a.join("link")).unwrap();
-        for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
+        // Said by each, as a machine's own Git config may say otherwise.
+        for args in [&["init", "-q"][..], &["config", "core.trustctime", "true"], &["config", "core.checkStat", "default"], &["add", "-A"], &["commit", "-q", "-m", "one"]] {
             git_in(&a, args);
         }
-        git_in(&w.dir, &["clone", "-q", &a.to_string_lossy(), &b.to_string_lossy()]);
+        git_in(&w.dir, &["clone", "-q", "-c", "core.trustctime=true", "-c", "core.checkStat=default", &a.to_string_lossy(), &b.to_string_lossy()]);
         let (one, two) = (w.thread_on_the_node().await, w.thread_on_the_node().await);
 
-        // One whose index says its files are what they are not: as long as
-        // they were, their times put back, and Git told to go by no more.
+        // One whose index was written to say its files are what they are not:
+        // what Git goes by of the file is as it is, its object another's.
         let lie = w.dir.join("thread/lie");
-        git_in(&w.dir, &["clone", "-q", &a.to_string_lossy(), &lie.to_string_lossy()]);
-        git_in(&lie, &["config", "core.trustctime", "false"]);
-        let past = std::time::SystemTime::now() - Duration::from_secs(3_600);
-        let dated = |text: &str| {
-            std::fs::write(lie.join("pay.sh"), text).unwrap();
-            std::fs::File::options().write(true).open(lie.join("pay.sh")).unwrap().set_modified(past).unwrap();
+        git_in(&w.dir, &["clone", "-q", "-c", "core.trustctime=true", "-c", "core.checkStat=default", &a.to_string_lossy(), &lie.to_string_lossy()]);
+        let object = |at: &Path| {
+            let id = git_in(at, &["ls-files", "-s", "pay.sh"]).split(' ').nth(1).unwrap().to_owned();
+            (0..20).map(|n| u8::from_str_radix(&id[2 * n..2 * n + 2], 16).unwrap()).collect::<Vec<u8>>()
         };
-        dated("pay ana\n");
-        git_in(&lie, &["add", "-A"]);
-        dated("pay bob\n");
+        let ana = object(&lie);
+        std::fs::write(lie.join("pay.sh"), "pay bob\n").unwrap();
+        std::fs::File::options().write(true).open(lie.join("pay.sh")).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600)).unwrap();
+        git_in(&lie, &["add", "pay.sh"]);
+        let (index, bob) = (lie.join(".git/index"), object(&lie));
+        let mut bytes = std::fs::read(&index).unwrap();
+        let at = bytes.windows(20).position(|id| id == bob).unwrap();
+        bytes[at..at + 20].copy_from_slice(&ana);
+        let end = bytes.len() - 20;
+        let sum = <sha1::Sha1 as sha2::Digest>::digest(&bytes[..end]);
+        bytes[end..].copy_from_slice(&sum);
+        std::fs::write(&index, bytes).unwrap();
         assert_eq!(git_in(&lie, &["status", "--porcelain"]), "", "clean, says Git");
         let lied = fetch_on_the_machine(&mut w, &jobs, &one, "prj_a", Some(&lie), None, |_| {}).await;
         assert!(lied.got.as_ref().is_ok_and(|git| git.as_ref().is_some_and(|git| !git.dirty)), "{}", lied.said);
@@ -28349,10 +28467,20 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         assert_eq!(second.tree(), first.tree());
         assert!(names_in(&w.machine_packs(&two)).is_empty(), "nothing was packed");
 
+        // Never into a sandbox that ran before, or is made from one that did:
+        // what it built there would be newer than another checkout's files.
+        let signature = cache.clean_trees("prj_a")[0].0.signature.clone();
+        for which in [json!({ "sandbox": "sbx-kept" }), json!({ "from": "warm" })] {
+            let kept = fetch_into(&mut w, &jobs, &two, "prj_a", Some(&b), which.clone(), None, |_| {}).await;
+            assert!(kept.got.is_ok() && kept.said.contains("; pulling from its machine\n"), "{which}: {}", kept.said);
+            assert!(kept.packs.iter().all(|line| !line.contains(&signature)), "{which}");
+        }
+        let anew = fetch_into(&mut w, &jobs, &two, "prj_a", Some(&b), json!({ "keep": true, "ttl_s": 7200 }), None, |_| {}).await;
+        assert!(anew.packs[0].contains(&signature) && anew.said.contains("clean tree cached"), "{}", anew.said);
+
         // Not another project's, nor once it is changed.
         let elsewhere = fetch_on_the_machine(&mut w, &jobs, &two, "prj_b", Some(&b), None, |_| {}).await;
         assert!(elsewhere.got.is_ok() && elsewhere.said.contains("; pulling from its machine\n"), "{}", elsewhere.said);
-        let signature = cache.clean_trees("prj_a")[0].0.signature.clone();
         assert!(second.packs[0].contains(&signature) && !elsewhere.packs[0].contains(&signature));
         std::fs::write(b.join("src/lib.rs"), "pub fn b() {}\n").unwrap();
         let edited = fetch_on_the_machine(&mut w, &jobs, &two, "prj_a", Some(&b), None, |_| {}).await;
@@ -28414,5 +28542,46 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         let last = fetch_on_the_machine(&mut w, &jobs, &thread, "prj_a", None, Some(&packer), |_| {}).await;
         assert!(again.said.contains("packed delta") && last.said.contains("folder unchanged"), "{} {}", again.said, last.said);
         assert_eq!((again.tree(), last.tree()), (whole.tree(), whole.tree()));
+
+        // A file in conflict, which Git lists once a side, sent as it is and
+        // then removed: gone from what the next job is sent, as from a whole
+        // pack; and from the one after.
+        if !std::process::Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        for (kind, sides) in [("UU", 3), ("DU", 2)] {
+            let repo = w.dir.join("thread").join(kind);
+            std::fs::create_dir_all(&repo).unwrap();
+            let commit = |text: Option<&str>| {
+                match text {
+                    Some(text) => std::fs::write(repo.join("doomed"), text).unwrap(),
+                    None => std::fs::remove_file(repo.join("doomed")).unwrap(),
+                }
+                git_in(&repo, &["add", "-A"]);
+                git_in(&repo, &["commit", "-q", "-m", "one"]);
+            };
+            git_in(&repo, &["init", "-q"]);
+            std::fs::write(repo.join("keep"), "keep").unwrap();
+            commit(Some("base"));
+            git_in(&repo, &["checkout", "-q", "-b", "side"]);
+            commit(Some("theirs"));
+            git_in(&repo, &["checkout", "-q", "main"]);
+            commit((kind == "UU").then_some("ours"));
+            // It ends in conflict, which is no failure here.
+            let _ = std::process::Command::new("git").args(["-c", "user.name=pill", "-c", "user.email=pill@example.invalid", "merge", "-q", "side"]).current_dir(&repo).output().unwrap();
+            assert_eq!(git_in(&repo, &["status", "--porcelain"]), format!("{kind} doomed"));
+            assert_eq!(git_in(&repo, &["ls-files", "-co"]).lines().filter(|name| *name == "doomed").count(), sides);
+            settle().await;
+            let conflict = fetch_on_the_machine(&mut w, &jobs, &thread, "prj_a", Some(&repo), Some(&packer), |_| {}).await;
+            assert!(conflict.got.is_ok() && conflict.kept.is_some(), "{kind}: {}", conflict.said);
+            git_in(&repo, &["rm", "-q", "-f", "doomed"]);
+            let gone = fetch_on_the_machine(&mut w, &jobs, &thread, "prj_a", Some(&repo), Some(&packer), |_| {}).await;
+            assert!(gone.said.contains("sandbox: packed delta "), "{kind}: {}", gone.said);
+            let whole = fetch_on_the_machine(&mut w, &jobs, &thread, "prj_b", Some(&repo), Some(&packer), |_| {}).await;
+            assert_eq!(gone.tree(), whole.tree(), "{kind}");
+            assert_ne!(gone.tree(), conflict.tree(), "{kind}");
+            let after = fetch_on_the_machine(&mut w, &jobs, &thread, "prj_a", Some(&repo), Some(&packer), |_| {}).await;
+            assert!(after.said.contains("folder unchanged") && after.tree() == whole.tree(), "{kind}: {}", after.said);
+        }
     }
 }
