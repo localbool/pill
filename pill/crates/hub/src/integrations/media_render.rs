@@ -887,7 +887,7 @@ async fn update(way: &WayIn, thread: &ThreadId, args: Value) -> Result<Value, St
         if let Some(media_type) = asked.media_type.as_deref().filter(|m| !m.trim().is_empty()) {
             commit["media_type"] = json!(media_type);
         }
-        (job, extra) = register_output(way, &job, commit).await;
+        (job, extra) = register_output(way, &job, crate::deliverables::COMMIT_HELD_WAIT, commit).await;
     }
     if job.state.is_terminal() {
         way.media_renders.forget_signal(&job.id);
@@ -904,8 +904,9 @@ async fn update(way: &WayIn, thread: &ThreadId, args: Value) -> Result<Value, St
 /// with its role, parent and render; the render answers with it, or with
 /// why not (still succeeded: the output is the provider's). Beside it, the
 /// deliverable this try registered where the render keeps another try's: it
-/// is on no render's card, so whoever made it is told of it.
-async fn register_output(way: &WayIn, job: &MediaRenderJob, mut commit: Value) -> (MediaRenderJob, Option<DeliverableId>) {
+/// is on no render's card, so whoever made it is told of it. `wait` is how
+/// long the commit may wait its turn ([`crate::deliverables::Deliverables::commit_render_output`]).
+async fn register_output(way: &WayIn, job: &MediaRenderJob, wait: Duration, mut commit: Value) -> (MediaRenderJob, Option<DeliverableId>) {
     let Some(thread) = job.thread.clone() else { return (job.clone(), None) };
     if commit.get("name").is_none() {
         commit["name"] = json!(job.deliverable_name.clone().unwrap_or_else(|| default_name(job)));
@@ -924,7 +925,7 @@ async fn register_output(way: &WayIn, job: &MediaRenderJob, mut commit: Value) -
     // One id for the render: `commit_render_output` adds what the file
     // holds, so another file told of later is never taken for this one.
     let call = format!("render-{}", job.id);
-    let (job, made) = match deliverables.commit_render_output(way, &thread, &call, commit).await {
+    let (job, made) = match deliverables.commit_render_output(way, &thread, &call, wait, commit).await {
         Ok(answer) => {
             let id = deliverable_in(&answer);
             let name = answer.get("name").and_then(Value::as_str).map(str::to_owned);
@@ -999,13 +1000,15 @@ fn not_registered(job: &mut MediaRenderJob, why: &str, now: i64) {
 }
 
 /// Why a commit was refused, in a line: its message, cut, and whole after it
-/// the deliverable it registered and left with no revision, if it did.
+/// the deliverable it registered and left with no revision, if it did. Its
+/// id stands in brackets: a card takes both out and still reads as a sentence
+/// (the app's `cleanText`).
 fn short_why(why: &str) -> String {
     let refusal = serde_json::from_str::<Value>(why).ok();
     let said = refusal.as_ref().and_then(|refusal| refusal.get("message")).and_then(Value::as_str).unwrap_or(why);
     let said: String = mr::render_error(said).chars().take(160).collect();
     match refusal.as_ref().and_then(deliverable_in) {
-        Some(left) => format!("{said}{AND}{left} was left with no revision"),
+        Some(left) => format!("{said}{AND}a deliverable ({left}) was left with no revision"),
         None => said,
     }
 }
@@ -1492,7 +1495,8 @@ async fn run(way: Arc<WayIn>, job: MediaRenderJob, plan: RunPlan, cancel: Arc<to
         // Its output only from where it was said to be (`output_file_path`),
         // never guessed from what the program printed.
         match plan.output_file_path.clone() {
-            Some(path) => (job, extra) = Box::pin(register_output(&way, &job, json!({ "summary": format!("Rendered: {}", job.label), "file_path": path }))).await,
+            // No tool call waits for it: it waits its turn for longer.
+            Some(path) => (job, extra) = Box::pin(register_output(&way, &job, crate::deliverables::COMMIT_HUB_WAIT, json!({ "summary": format!("Rendered: {}", job.label), "file_path": path }))).await,
             None => job = note_error(&way, &job, "no output file named"),
         }
     }
@@ -2226,11 +2230,11 @@ mod tests {
     fn media_render_short_why_names_the_deliverable_left() {
         let left = "del_01ARZ3NDEKTSV4RRFFQ69G5FA1";
         let refusal = |message: &str| json!({ "code": "refused", "message": message, "deliverable": left, "hint": "commit again" }).to_string();
-        assert_eq!(short_why(&refusal("archived")), format!("archived · {left} was left with no revision"));
+        assert_eq!(short_why(&refusal("archived")), format!("archived · a deliverable ({left}) was left with no revision"));
         let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
         j.error = Some("é".repeat(mr::MEDIA_RENDER_ERROR_MOST));
         not_registered(&mut j, &short_why(&refusal(&"x".repeat(2_000))), 2);
-        assert!(j.error.unwrap().ends_with(&format!("{} · {left} was left with no revision", "x".repeat(160))));
+        assert!(j.error.unwrap().ends_with(&format!("{} · a deliverable ({left}) was left with no revision", "x".repeat(160))));
         assert_eq!((short_why(&json!({ "message": "no such file" }).to_string()).as_str(), short_why("not JSON").as_str()), ("no such file", "not JSON"));
     }
 

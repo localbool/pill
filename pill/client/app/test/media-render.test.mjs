@@ -128,6 +128,17 @@ describe("errors and refusals, said plainly", () => {
     assert.equal(M.errorToken({ state: "timed_out", error: "clip 3 failed · Output not registered · no such file" }), "Timed out · not retried");
   });
 
+  test("a deliverable left with no revision: said without its id, and nothing left where it stood", () => {
+    const why = "the deliverable is archived";
+    const error = `Output not registered · ${why} · a deliverable (del_01MA7RAAAAAAAAAAAAAAAAAAA1) was left with no revision`;
+    const said = `Output not registered · ${why} · a deliverable was left with no revision`;
+    assert.equal(M.errorToken({ state: "succeeded", error }), said);
+    assert.equal(M.errorToken({ state: "succeeded", error: `clip 3 failed · ${error}` }), `Clip 3 failed · ${said}`);
+    // The thread's own words not plain: only the hub's.
+    assert.equal(M.errorToken({ state: "succeeded", error: `Error: bad frame · ${error}` }), said);
+    for (const e of [error, `clip 3 failed · ${error}`]) assert.doesNotMatch(M.errorToken({ state: "succeeded", error: e }), /del_|\(|\)|· was left/);
+  });
+
   test("a refused press: plain words, else a fallback; never a command or field name", () => {
     assert.equal(M.refusalWords("`media_render.approve`: missing field `render`"), "Couldn't do that. Try again.");
     assert.equal(M.refusalWords("this render is running: it waits for no Approve"), "This render is running: it waits for no Approve");

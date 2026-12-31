@@ -175,11 +175,16 @@ pub const COMMIT_HELD_SMALL: u64 = 16 << 20;
 /// What a commit's share of [`COMMIT_HELD_MOST`] is counted in: the most
 /// one piece of a file holds.
 const COMMIT_UNIT: u64 = pill_proto::wire::ATTACHMENT_PIECE_MOST;
-/// How long a commit waits for its share of [`COMMIT_HELD_MOST`] in all,
-/// then is told to try again: well inside the 600 s a node waits for a call
-/// that reads a file (its `tools::UPLOAD_FROM_FOLDER_WAIT`), the rest of it
-/// left for the read.
-const COMMIT_HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long a commit a tool call makes waits for its share of
+/// [`COMMIT_HELD_MOST`] in all, then is told to try again: well inside the
+/// 600 s a node waits for a call that reads a file (its
+/// `tools::UPLOAD_FROM_FOLDER_WAIT`), the rest of it left for the read.
+pub(crate) const COMMIT_HELD_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// As [`COMMIT_HELD_WAIT`], for a commit the hub makes itself (the output of
+/// a render it ran): no node waits for it and nobody tries it again, so it
+/// waits its turn as long as a first revision's read may go on
+/// ([`INITIAL_READ_MOST`]), and no longer.
+pub(crate) const COMMIT_HUB_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const _: () = assert!(3 * BYTES_MOST <= COMMIT_HELD_MOST - COMMIT_HELD_SMALL, "the most one commit holds (its file, a copy, and the file it lands on) must fit, or it would wait for ever");
 /// The field of an answer a picture's bytes go in, as every picture tool's
 /// (`crate::tools::IMAGE_RESULT_TOOLS`): held to no text's or answer's size.
@@ -2911,7 +2916,7 @@ impl Deliverables {
                 Err(err) => Err(err),
             },
             COMMIT => match parse::<CommitArgs>(tool, args) {
-                Ok(asked) => Box::pin(self.commit(way, thread, call, false, asked)).await,
+                Ok(asked) => Box::pin(self.commit(way, thread, call, false, COMMIT_HELD_WAIT, asked)).await,
                 Err(err) => Err(err),
             },
             SAVE => match parse::<SaveArgs>(tool, args) {
@@ -2937,9 +2942,13 @@ impl Deliverables {
     /// one only with the same bytes. Another file, told after a first one
     /// was registered and its revision refused, is a deliverable of its own,
     /// never the first's file under the second's hash.
-    pub async fn commit_render_output(&self, way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
+    ///
+    /// It waits at most `wait` for its share of what commits hold:
+    /// [`COMMIT_HELD_WAIT`] where a tool call waits for it,
+    /// [`COMMIT_HUB_WAIT`] where none does.
+    pub async fn commit_render_output(&self, way: &WayIn, thread: &ThreadId, call: &str, wait: std::time::Duration, args: Value) -> Result<Value, String> {
         let asked = parse::<CommitArgs>(COMMIT, args).map_err(|err| err.to_json().to_string())?;
-        Box::pin(self.commit(way, thread, call, true, asked)).await.map_err(|err| err.to_json().to_string())
+        Box::pin(self.commit(way, thread, call, true, wait, asked)).await.map_err(|err| err.to_json().to_string())
     }
 
     /// The deliverable, read as the thread: one it may not see is not
@@ -3868,7 +3877,8 @@ fn sandbox_reach_of(path: &str, workspace: &str, works_in: Option<String>, own: 
 ///
 /// Never a wait in a circle: a commit takes all it will ever hold of one of
 /// them at once, holds nothing of either while it waits, waits for no longer
-/// than [`COMMIT_HELD_WAIT`], and whoever holds some never waits for more.
+/// than it was told ([`COMMIT_HELD_WAIT`], or [`COMMIT_HUB_WAIT`]), and
+/// whoever holds some never waits for more.
 /// Each is first come, first served, so a large commit's turn comes too.
 struct CommitBudget {
     small: Arc<tokio::sync::Semaphore>,
@@ -4093,10 +4103,11 @@ impl Deliverables {
     /// kept for small ones, whatever large ones hold. A larger one takes room
     /// for all of it at once; where there is none now, it lets go of that
     /// piece and its room before it waits, and once let in is looked at
-    /// again and read from the start.
-    async fn commit_file(&self, way: &WayIn, thread: &ThreadId, path: &str, copied: bool, existing: u64) -> Result<(Vec<u8>, CommitShare), ToolError> {
+    /// again and read from the start. However often it waits, it waits
+    /// `wait` in all.
+    async fn commit_file(&self, way: &WayIn, thread: &ThreadId, path: &str, copied: bool, existing: u64, wait: std::time::Duration) -> Result<(Vec<u8>, CommitShare), ToolError> {
         const MOST: u64 = COMMIT_BYTES_MOST as u64;
-        let until = tokio::time::Instant::now() + COMMIT_HELD_WAIT;
+        let until = tokio::time::Instant::now() + wait;
         let mut from = commit_file_reach(way, thread, path).await?;
         let piece = match self.commit_held.piece_now() {
             Some(piece) => piece,
@@ -4131,7 +4142,8 @@ impl Deliverables {
     /// write, or to a new one it registers as a kept file of its project.
     /// `by_content`: a new one's `call` is told again with other bytes
     /// ([`Self::commit_render_output`]), so its commands' ids say which.
-    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, mut asked: CommitArgs) -> Result<Value, ToolError> {
+    /// `wait`: how long it waits for its share of [`CommitBudget`] in all.
+    async fn commit(&self, way: &WayIn, thread: &ThreadId, call: &str, by_content: bool, wait: std::time::Duration, mut asked: CommitArgs) -> Result<Value, ToolError> {
         let record = &way.record;
         // A thread that only reads commits nothing, nor does a contact's.
         if thread_only_reads(record, thread).await? {
@@ -4231,7 +4243,7 @@ impl Deliverables {
         // Its share is held until the commit is done, however it ends.
         let (bytes, _held) = match content {
             CommitContent::File(path) => {
-                let (bytes, held) = self.commit_file(way, thread, &path, copied, existing).await?;
+                let (bytes, held) = self.commit_file(way, thread, &path, copied, existing, wait).await?;
                 (bytes, Some(held))
             }
             // Sent with the call, so here already: only what it reads beside
@@ -4244,7 +4256,7 @@ impl Deliverables {
                 };
                 let held = match existing {
                     0 => None,
-                    existing => Some(self.commit_held.large(bytes.len() as u64 + existing, tokio::time::Instant::now() + COMMIT_HELD_WAIT).await?),
+                    existing => Some(self.commit_held.large(bytes.len() as u64 + existing, tokio::time::Instant::now() + wait).await?),
                 };
                 (bytes, held)
             }
@@ -8021,5 +8033,332 @@ mod named_files {
         }
         let none = parse::<PatchArgs>(PATCH, Value::Null).err().unwrap();
         assert!(none.message.starts_with(&format!("the arguments of `{PATCH}`: missing field `")), "{}", none.message);
+    }
+}
+
+#[cfg(test)]
+mod commit_waits {
+    //! A commit of a file where its thread runs, while the room for it
+    //! ([`CommitBudget`]) is all taken: what it looks at again once let in,
+    //! and how long it waits. On a clock that moves only when told to.
+    use super::*;
+    use base64::Engine as _;
+    use pill_proto::wire::{FilePiece, HubFrame, NodeFrame};
+    use std::time::Duration;
+
+    const MOMENT: Duration = Duration::from_millis(1);
+    const SMALL: &str = "/shared/small.mp4";
+    const LARGE: &str = "/shared/large.mp4";
+    /// What [`LARGE`] holds: more than one piece.
+    const LARGE_BYTES: u64 = 2 * COMMIT_UNIT;
+
+    /// A hub, and a thread that works in `/w` on a machine which reads out
+    /// any file asked of it, and reads `/shared` too as its project's folder.
+    struct World {
+        hub: crate::Hub,
+        dir: std::path::PathBuf,
+        me: Actor,
+        project: String,
+        thread: ThreadId,
+        /// Each piece the machine was asked for: its path, and where it begins.
+        asked: Arc<Mutex<Vec<(String, u64)>>>,
+        /// The clock stands still until this is let go of: tokio never moves
+        /// a paused one on by itself while a blocking task runs.
+        _still: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A few real milliseconds, in which tasks and the record's threads run.
+    async fn real_moment() {
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5))).await.unwrap();
+    }
+
+    /// Waits, in real time, until `so`.
+    async fn until(what: &str, so: impl Fn() -> bool) {
+        for _ in 0..6_000 {
+            if so() {
+                return;
+            }
+            real_moment().await;
+        }
+        panic!("never: {what}");
+    }
+
+    async fn ended<T>(what: &str, task: tokio::task::JoinHandle<T>) -> T {
+        until(what, || task.is_finished()).await;
+        task.await.unwrap()
+    }
+
+    impl World {
+        async fn new(name: &str) -> World {
+            let dir = std::env::temp_dir().join(format!("pill-hub-commit-waits-{name}-{}-{}", std::process::id(), crate::now_ms()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock).await.unwrap();
+            let (still, held) = std::sync::mpsc::channel::<()>();
+            let mut w = World { hub, dir, me: Actor::Member { member: owner }, project: String::new(), thread: pill_proto::IdGen::new().id(1), asked: Arc::default(), _still: still };
+
+            w.send("harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+            w.project = w.created("project.create", json!({ "name": "Studio" })).await;
+            w.shares(&["/shared"]).await;
+            let node: pill_proto::NodeId = pill_proto::IdGen::new().id(2);
+            w.send("node.pair", json!({ "id": node, "name": "the suite", "public_key": crate::keys::digest("the-key-of-the-suite") })).await;
+            w.machine(&node);
+            let places = w.hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap();
+            let place = places.into_iter().find(|place| place.node.as_ref() == Some(&node)).expect("the suite's place").id;
+            let thread = w.created("thread.create", json!({ "project": w.project, "title": "Cut the clips", "folder": "/w", "place": place })).await;
+            w.thread = ThreadId::parse(&thread).unwrap();
+
+            // From here on the clock is this test's own.
+            drop(tokio::task::spawn_blocking(move || held.recv()));
+            tokio::time::pause();
+            w
+        }
+
+        async fn send(&self, name: &str, args: Value) -> Output {
+            Box::pin(self.hub.way.send(self.me.clone(), None, name, args.clone(), Vec::new())).await.unwrap_or_else(|why| panic!("`{name}` {args} was refused: {why:?}")).output
+        }
+
+        async fn created(&self, name: &str, args: Value) -> String {
+            match self.send(name, args).await {
+                Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// The folders the project's threads read besides their own.
+        async fn shares(&self, folders: &[&str]) {
+            self.send("project.set_sent", json!({ "project": self.project, "sent": { "folders": folders } })).await;
+        }
+
+        /// A connected machine that answers every piece asked of it.
+        fn machine(&self, node: &pill_proto::NodeId) {
+            let (line, mut sent) = self.hub.way.outbox.line();
+            // As its welcome notes it: a machine, before its line is up.
+            self.hub.way.files.get().unwrap().note_agent_managed(node, None);
+            self.hub.way.outbox.put(node, 1, line);
+            let (files, node, asked) = (self.hub.way.files.get().unwrap().clone(), node.clone(), self.asked.clone());
+            tokio::spawn(async move {
+                while let Some(out) = sent.recv().await {
+                    let crate::outbox::Out::Frame(text) = out else { continue };
+                    let Ok(HubFrame::ReadFile(order)) = serde_json::from_str(&text) else { continue };
+                    asked.lock().unwrap().push((order.path.clone(), order.offset));
+                    let size = if order.path == LARGE { LARGE_BYTES } else { 1_000 };
+                    let bytes = vec![7; (size - order.offset).min(COMMIT_UNIT) as usize];
+                    let piece = FilePiece { id: order.id, path: order.path, offset: order.offset, size, length: bytes.len() as u64, base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)), ..FilePiece::default() };
+                    files.answered(&node, NodeFrame::FilePiece(piece));
+                }
+            });
+        }
+
+        fn engine(&self) -> Arc<Deliverables> {
+            self.hub.way.deliverables.get().unwrap().clone()
+        }
+
+        /// All there is of the room for small files, or for large ones.
+        fn all_of(&self, small: bool) -> CommitShare {
+            let (engine, most) = (self.engine(), if small { COMMIT_HELD_SMALL } else { COMMIT_HELD_MOST - COMMIT_HELD_SMALL });
+            let room = if small { &engine.commit_held.small } else { &engine.commit_held.large };
+            CommitShare { _held: room.clone().try_acquire_many_owned((most / COMMIT_UNIT) as u32).expect("all of it free") }
+        }
+
+        /// How many hold some of that room or wait for it: each has the
+        /// semaphore for as long, and so has the budget itself.
+        fn at(&self, small: bool) -> usize {
+            let engine = self.engine();
+            Arc::strong_count(if small { &engine.commit_held.small } else { &engine.commit_held.large }) - 1
+        }
+
+        /// A commit waits for that room, which one share has all of.
+        async fn waits(&self, small: bool) {
+            until("it waits for room", || self.at(small) == 2).await;
+        }
+
+        /// A commit still waits there, given a while to do otherwise.
+        async fn still_waits(&self, small: bool) {
+            for _ in 0..10 {
+                real_moment().await;
+            }
+            assert_eq!(self.at(small), 2, "it waits for room yet");
+        }
+
+        fn nothing_held(&self) {
+            let engine = self.engine();
+            let free = (engine.commit_held.small.available_permits(), engine.commit_held.large.available_permits());
+            assert_eq!((free, self.at(true), self.at(false)), ((16, 240), 0, 0), "all given back, and nobody waits");
+        }
+
+        fn asked(&self) -> Vec<(String, u64)> {
+            self.asked.lock().unwrap().clone()
+        }
+
+        async fn deliverables(&self) -> Vec<Deliverable> {
+            self.hub.record.read(|store| store.all::<Deliverable>()).await.unwrap()
+        }
+
+        /// The file at `path` read for a commit that may wait for `wait`:
+        /// how many bytes it holds, or why not.
+        fn commit_file(&self, path: &'static str, wait: Duration) -> tokio::task::JoinHandle<Result<usize, ToolError>> {
+            let (engine, way, thread) = (self.engine(), self.hub.way.clone(), self.thread.clone());
+            tokio::spawn(async move { engine.commit_file(&way, &thread, path, false, 0, wait).await.map(|(bytes, _held)| bytes.len()) })
+        }
+
+        /// A tool call of the thread's: its answer, or its refusal.
+        fn call(&self, call: &'static str, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Value, Value>> {
+            let (tools, thread) = (self.hub.tools.clone(), self.thread.clone());
+            tokio::spawn(async move {
+                let said = |text: String| serde_json::from_str(&text).unwrap_or(Value::String(text));
+                match Box::pin(tools.call_as_thread(&thread, call, tool, args)).await {
+                    (answer, None) => Ok(said(answer)),
+                    (_, Some(refused)) => Err(said(refused)),
+                }
+            })
+        }
+
+        /// The render `id` as its card has it.
+        fn render(&self, id: &str) -> Value {
+            json!(self.hub.way.media_renders.get(id).unwrap().expect("the render").0)
+        }
+    }
+
+    /// The thread may no longer read the file by the time there is room for
+    /// it: refused as any file it may not read, neither read nor committed,
+    /// and its room given back. Whichever room it waited for: a small
+    /// file's, before anything of it is read, or a large one's, after the
+    /// piece that says its size.
+    #[tokio::test]
+    async fn a_file_no_longer_the_threads_to_read_once_there_is_room_is_refused_unread() {
+        let w = World::new("reach").await;
+        for (small, path, read) in [(true, SMALL, vec![]), (false, LARGE, vec![(LARGE.to_owned(), 0)])] {
+            w.asked.lock().unwrap().clear();
+            let all = w.all_of(small);
+            let args = json!({ "name": "Clip.mp4", "media_type": "video/mp4", "file_path": path, "summary": "A clip" });
+            let commit = w.call(if small { "small" } else { "large" }, COMMIT, args);
+            // It waits, so what it may read was looked at once and allowed.
+            w.waits(small).await;
+            assert_eq!(w.asked(), read, "{path}: no more of it is read before there is room");
+            assert_eq!(w.at(!small), 0, "{path}: nothing of the other room is held as it waits");
+
+            w.shares(&[]).await;
+            w.still_waits(small).await;
+            drop(all);
+            let refused = ended("the commit ends", commit).await.expect_err("committed a file it may not read");
+            assert_eq!(refused["code"], "read_refused", "{path}: {refused}");
+            assert!(refused["message"].as_str().is_some_and(|why| why.contains("outside the folders")), "{path}: {refused}");
+            assert_eq!(w.asked(), read, "{path}: nothing of it is read once it may not be");
+            assert_eq!(w.deliverables().await, vec![], "{path}: nothing committed");
+            w.nothing_held();
+            w.shares(&["/shared"]).await;
+        }
+    }
+
+    /// Through `commit_file` itself, whichever room it waits for: it waits
+    /// as long as it was told and no longer, is told to try again, and
+    /// leaves nothing held or waiting.
+    #[tokio::test]
+    async fn a_commits_file_waits_as_long_as_it_was_told_and_no_longer() {
+        let w = World::new("late").await;
+        assert_eq!((COMMIT_HELD_WAIT.as_secs(), COMMIT_HUB_WAIT.as_secs()), (120, 600));
+        for wait in [COMMIT_HELD_WAIT, COMMIT_HUB_WAIT] {
+            for (small, path) in [(true, SMALL), (false, LARGE)] {
+                let all = w.all_of(small);
+                let file = w.commit_file(path, wait);
+                w.waits(small).await;
+                tokio::time::advance(wait - MOMENT).await;
+                w.still_waits(small).await;
+                tokio::time::advance(MOMENT * 2).await;
+                let late = ended("it gives up", file).await.expect_err("let in with no room");
+                assert_eq!((late.code, &late.extra["retryable"]), ("unavailable", &json!(true)), "{path} {wait:?}: {late:?}");
+                assert_eq!(w.at(small), 1, "{path} {wait:?}: it waits no more");
+                drop(all);
+                w.nothing_held();
+            }
+
+            // Kept waiting twice, for its first piece and then for the
+            // whole: one wait in all.
+            let (pieces, whole) = (w.all_of(true), w.all_of(false));
+            let file = w.commit_file(LARGE, wait);
+            w.waits(true).await;
+            tokio::time::advance(wait / 2).await;
+            w.still_waits(true).await;
+            drop(pieces);
+            w.waits(false).await;
+            assert_eq!(w.at(true), 0, "nothing held as it waits again");
+            tokio::time::advance(wait / 2 - MOMENT).await;
+            w.still_waits(false).await;
+            tokio::time::advance(MOMENT * 2).await;
+            let late = ended("it gives up", file).await.expect_err("a second wait of its own");
+            assert_eq!((late.code, &late.extra["retryable"]), ("unavailable", &json!(true)), "{wait:?}: {late:?}");
+            drop(whole);
+            w.nothing_held();
+        }
+
+        // Told to wait for longer, it is let in where another gave up.
+        for (small, path, size) in [(true, SMALL, 1_000), (false, LARGE, LARGE_BYTES as usize)] {
+            let all = w.all_of(small);
+            let file = w.commit_file(path, COMMIT_HUB_WAIT);
+            w.waits(small).await;
+            tokio::time::advance(Duration::from_secs(150)).await;
+            w.still_waits(small).await;
+            drop(all);
+            assert_eq!(ended("it is read", file).await.unwrap(), size, "{path}: whole");
+            w.nothing_held();
+        }
+    }
+
+    /// The output of a render the hub ran waits its turn past where a tool
+    /// call gives up, and is registered once there is room; the same file
+    /// told by the thread's own call is given up on, for it to try again.
+    #[tokio::test]
+    async fn a_render_the_hub_ran_waits_for_room_longer_than_a_call_does() {
+        let w = World::new("render").await;
+        crate::integrations::media_render::set_exec_for_tests(&w.hub.way, Arc::new(|_thread, _args, plan_only| Box::pin(async move { Ok(if plan_only { json!({ "proxied": false }) } else { json!({ "exit_code": 0, "stdout": "", "stderr": "", "duration_ms": 5 }) }) })));
+        let start = |command: Option<Value>| {
+            let mut args = json!({ "provider": "replicate", "operation": "predict", "model": "black-forest-labs/flux-schnell", "label": "Poster", "media_type": "image/png" });
+            if let Some(command) = command {
+                (args["command"], args["output_file_path"]) = (command, json!(LARGE));
+            }
+            args
+        };
+        let id_of = |started: Value| started["render"]["id"].as_str().unwrap_or_else(|| panic!("started: {started}")).to_owned();
+        let own = id_of(ended("it starts", w.call("start-own", "media_render_start", start(None))).await.unwrap());
+
+        let all = w.all_of(false);
+        let ran = id_of(ended("it starts", w.call("start-ran", "media_render_start", start(Some(json!(["run", "black-forest-labs/flux-schnell"]))))).await.unwrap());
+        w.waits(false).await;
+        assert_eq!(w.render(&ran)["state"], "succeeded", "the run itself is over");
+        let told = w.call("told", "media_render_update", json!({ "render": own, "state": "succeeded", "output_file_path": LARGE }));
+        until("both wait for room", || w.at(false) == 3).await;
+
+        tokio::time::advance(COMMIT_HELD_WAIT + MOMENT).await;
+        let told = ended("the call gives up", told).await.unwrap();
+        assert!(told["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · the hub is busy")), "{told}");
+        tokio::time::advance(Duration::from_secs(150) - COMMIT_HELD_WAIT).await;
+        w.still_waits(false).await;
+        let waiting = w.render(&ran);
+        assert!(waiting.get("error").is_none() && waiting.get("deliverable_id").is_none(), "{waiting}");
+
+        drop(all);
+        until("its output is registered", || w.render(&ran)["deliverable_id"].is_string()).await;
+        assert!(w.render(&ran).get("error").is_none(), "{}", w.render(&ran));
+        until("its room is given back", || w.at(false) == 0).await;
+        w.nothing_held();
+
+        // Room that never comes: given up on in the end, and said so.
+        let all = w.all_of(false);
+        let ran = id_of(ended("it starts", w.call("start-late", "media_render_start", start(Some(json!(["run", "black-forest-labs/flux-schnell"]))))).await.unwrap());
+        w.waits(false).await;
+        tokio::time::advance(COMMIT_HUB_WAIT + MOMENT).await;
+        until("it is given up on", || w.render(&ran)["error"].is_string()).await;
+        assert!(w.render(&ran)["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · the hub is busy")), "{}", w.render(&ran));
+        drop(all);
+        w.nothing_held();
     }
 }

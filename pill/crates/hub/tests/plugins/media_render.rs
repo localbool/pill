@@ -1095,7 +1095,7 @@ async fn media_render_another_file_after_a_refused_commit_is_kept_as_its_own() {
     // The same file again is that same try: its registration found, its
     // revision refused.
     let refused = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/first.zip" })).await.unwrap();
-    assert!(refused["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ") && why.contains("archived") && why.contains(left.as_str())), "and names what it left: {refused}");
+    assert!(refused["render"]["error"].as_str().is_some_and(|why| why.starts_with("Output not registered · ") && why.contains("archived") && why.ends_with(&format!(" · a deliverable ({left}) was left with no revision"))), "and names what it left: {refused}");
     assert!(refused["render"].get("deliverable_id").is_none(), "{refused}");
 
     let done = w.call(&thread, "media_render_update", json!({ "render": id, "state": "succeeded", "output_file_path": "/w/second.zip" })).await.unwrap();
