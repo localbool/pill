@@ -388,10 +388,19 @@ impl Fill<'_> {
         while let Some(start) = rest.find('{') {
             out.push_str(&rest[..start]);
             let after = &rest[start + 1..];
-            let Some(end) = after.find('}') else {
+            // To the next brace of either kind, never past a `{`: no place's
+            // name holds one, and a search on to a far `}` from each of many
+            // would take minutes.
+            let Some(end) = after.find(['{', '}']) else {
                 out.push_str(&rest[start..]);
                 return Ok(out);
             };
+            if after[end..].starts_with('{') {
+                out.push('{');
+                out.push_str(&after[..end]);
+                rest = &after[end..];
+                continue;
+            }
             let name = &after[..end];
             let value = match name {
                 "address" => Some(self.address.to_owned()),
@@ -2955,6 +2964,32 @@ mod tests {
         let fill = Fill { address: "http://hub:1", api_models: String::new(), tools_at: None, tools_key: None, token: None, model: None, format: "messages", models: &models, tools: &tools, home: Some("/d/homes/h".into()), data: Some("/d".into()) };
         let body = r#"{"a":{"url":"{address}/v1","key":"{env:KEY}"},"model":"{models.default}","n":{},"at":"{home}/x","in":"{data}"}"#;
         assert_eq!(fill.fill(body).unwrap(), r#"{"a":{"url":"http://hub:1/v1","key":"{env:KEY}"},"model":"m","n":{},"at":"/d/homes/h/x","in":"/d"}"#);
+        for (body, want) in [
+            ("{{address}}", "{http://hub:1}"),
+            ("{a{b{home}c}", "{a{b/d/homes/hc}"),
+            ("{models.{data}}", "{models./d}"),
+            ("}{data}{", "}/d{"),
+            ("{日本{data}日本", "{日本/d日本"),
+            ("{data", "{data"),
+            ("{{data", "{{data"),
+        ] {
+            assert_eq!(fill.fill(body).unwrap(), want, "{body}");
+        }
+    }
+
+    /// Many braces before the one that closes are read in one pass. A search
+    /// for it from each took over half a minute at this size.
+    #[test]
+    fn many_open_braces_are_filled_in_at_once() {
+        let (models, tools) = (BTreeMap::new(), Tools::of(&Settings::default()));
+        let fill = Fill { address: "http://hub:1", api_models: String::new(), tools_at: None, tools_key: None, token: None, model: None, format: "messages", models: &models, tools: &tools, home: None, data: Some("/d".into()) };
+        let open = "{".repeat(1_000_000);
+        let began = std::time::Instant::now();
+        for (last, want) in [("}", "{}"), ("data}", "/d"), ("", "{")] {
+            let said = fill.fill(&format!("{open}{last}")).unwrap();
+            assert!(said == format!("{}{want}", &open[1..]), "ends in {last:?}");
+        }
+        assert!(began.elapsed() < std::time::Duration::from_secs(5), "took {:?}", began.elapsed());
     }
 
     fn table() -> Settings {

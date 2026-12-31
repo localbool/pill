@@ -2150,14 +2150,17 @@ fn opencode_config(have: &BTreeMap<String, String>) -> Option<(&String, &String)
 /// for both its modes, with its key: the one the node reads for what it denies
 /// before a run through the gateway (its `shared_jsonc`). None: the row writes
 /// none, or one for a mode alone, as the file its home's `OPENCODE_CONFIG` names
-/// ([`opencode_config`]) and one its account has its own of are.
+/// ([`opencode_config`]) and one its account has its own of are. Of several,
+/// their paths spaced differently, the last its account has none of, by its path
+/// as it is spelled: as the node has it.
 fn opencode_jsonc(have: &BTreeMap<String, String>) -> Option<(&String, &String)> {
     let path = |key: &str| key.strip_prefix("file.").map(|file| file.trim().to_owned());
-    let (key, body) = have.iter().rfind(|(key, _)| path(key).as_deref() == Some(OPENCODE_JSONC))?;
-    let config = opencode_config(have).is_some_and(|(config, _)| path(config).as_deref() == Some(OPENCODE_JSONC));
+    if opencode_config(have).is_some_and(|(config, _)| path(config).as_deref() == Some(OPENCODE_JSONC)) {
+        return None;
+    }
     let account = have.get("account").and_then(|own| serde_json::from_str::<pill_proto::wire::AccountSettings>(own).ok());
-    let accounts = account.is_some_and(|own| own.files.iter().any(|file| Some(file.path.as_str()) == key.strip_prefix("file.")));
-    (!config && !accounts).then_some((key, body))
+    let accounts = |key: &str| account.as_ref().is_some_and(|own| own.files.iter().any(|file| Some(file.path.as_str()) == key.strip_prefix("file.")));
+    have.iter().rfind(|(key, _)| path(key).as_deref() == Some(OPENCODE_JSONC) && !accounts(key))
 }
 
 /// Why `command`, a `harness.set` or `harness.add` of OpenCode over `row`, its
@@ -4411,6 +4414,8 @@ mod upgrade_tests {
     fn a_save_of_an_opencode_jsonc_the_gateway_cannot_run_on_is_refused() {
         use pill_proto::{command::{HarnessAdd, HarnessSet}, Command};
         const JSONC: &str = "file.{home}/xdg/config/opencode/opencode.jsonc";
+        // The same path, before it in the row's order.
+        const SPACED: &str = "file. {home}/xdg/config/opencode/opencode.jsonc";
         let now = shipped(include_str!("../../../harnesses/opencode.json"));
         let with = |more: &[(&str, &str)]| {
             let mut settings = now.clone();
@@ -4455,6 +4460,13 @@ mod upgrade_tests {
             assert_eq!(opencode_config_refused(&set(&[(JSONC, body)]), Some(&apart)), None, "{body}");
             let apart = row(&with(&[("account", &account), (JSONC, body)]));
             assert!(opencode_config_refused(&set(&[("account", &now["account"])]), Some(&apart)).is_some(), "{body}");
+            // Written twice, its path spaced differently, and its account
+            // having its own of the last alone: the other is the one read.
+            assert!(opencode_config_refused(&set(&[(SPACED, body), (JSONC, "{}"), ("account", &account)]), Some(&have)).is_some(), "{body}");
+            assert_eq!(opencode_config_refused(&set(&[(SPACED, "{}"), (JSONC, body), ("account", &account)]), Some(&have)), None, "{body}");
+            let twice = row(&with(&[(SPACED, body), (JSONC, "{}")]));
+            assert_eq!(opencode_config_refused(&set(&[("code_mode", "false")]), Some(&twice)), None, "{body}");
+            assert!(opencode_config_refused(&set(&[("account", &account)]), Some(&twice)).is_some(), "{body}");
         }
         for body in ["", " \n", "// mine\n", "/* mine */ // {", "{}", "\u{feff}{\"a\": [1, 2,], /* two */ }", "{\"mcp\": {mcp_servers}, // {address}\n}", "{verbatim}// mine\n{\"theme\": \"dark\",}"] {
             assert_eq!(opencode_config_refused(&set(&[(JSONC, body)]), Some(&have)), None, "{body}");
