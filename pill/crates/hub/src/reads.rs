@@ -1775,6 +1775,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "plugins.available" => built_on_heap(|| answer_plugins_available(record, with, sight, name, args)),
         "harness.versions" => built_on_heap(|| answer_harness_versions(record, with, sight, name, args)),
         "node.capacity" => built_on_heap(|| answer_node_capacity(record, sight, name, args)),
+        "node.diagnostics" => built_on_heap(|| answer_node_diagnostics(record, with, sight, actor, name, args)),
         "settings.defaults" => built_on_heap(|| answer_settings_defaults(record, with, name, args)),
         other => Box::pin(std::future::ready(Err(format!("`{other}` is not one of the reads")))),
     }
@@ -2958,6 +2959,34 @@ async fn answer_node_capacity(record: &Record, sight: Box<Sight>, name: &str, ar
         .filter(|n| n.is_machine() && sight.machine(&n.id))
         .filter(|n| asked.node.as_ref().is_none_or(|want| want == &n.id))
         .map(node_capacity)
+        .collect();
+    if let (Some(want), true) = (&asked.node, list.is_empty()) {
+        return Err(format!("node {want} is not a paired machine"));
+    }
+    Ok(json!({ "nodes": list }))
+}
+
+/// `node.diagnostics`, for [`read_seen_here`]: a machine's health, from what
+/// the hub holds: nothing asked of the machine, nothing changed. Of the
+/// workspace's own machines, those the reader's work reaches
+/// ([`Sight::machine`]), so never a contact's conversation nor across a
+/// sealed wall; of the Agent-Managed servers, only those the reader sees;
+/// never a sandbox (`node_diag::shown`).
+async fn answer_node_diagnostics(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    let asked: pill_proto::reads::NodeDiagnosticsArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
+    held_from_thread(record, actor, name, Held::Sealed).await?;
+    let nodes = with.places.and_then(|places| places.nodes.get()).ok_or("machines' health is read on the hub")?.list();
+    let reader = actor.clone();
+    let (rows, seer) = record
+        .read(move |store| Ok((store.all::<pill_proto::Node>()?, crate::agent_managed_nodes::seer_of(store, &reader)?)))
+        .await
+        .map_err(|err| err.to_string())?;
+    let rows: HashMap<pill_proto::NodeId, pill_proto::Node> = rows.into_iter().map(|row| (row.id.clone(), row)).collect();
+    let list: Vec<Value> = nodes
+        .iter()
+        .filter(|n| sight.machine(&n.id) && crate::node_diag::shown(rows.get(&n.id), n, &seer))
+        .filter(|n| asked.node.as_ref().is_none_or(|want| want == &n.id))
+        .map(|n| crate::node_diag::of(n, with.now))
         .collect();
     if let (Some(want), true) = (&asked.node, list.is_empty()) {
         return Err(format!("node {want} is not a paired machine"));
@@ -10876,7 +10905,7 @@ mod held_from_threads {
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
         let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ] {
+        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ, pill_proto::reads::NODE_DIAGNOSTICS_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
         }

@@ -1595,6 +1595,7 @@ const CURATED: &[(&str, &str)] = &[
     ("agent_node_list", "List agent-managed servers"),
     ("agent_node_detach", "Detach a server"),
     ("node_capacity", "Read machine capacity"),
+    ("node_diagnostics", "Read a machine's health"),
     ("hub_reset_plan", "Read the reset plan"),
     ("places_targets", "List where a run can start"),
     ("sandboxes_list", "List sandboxes"),
@@ -3249,6 +3250,9 @@ pub const HIVE_TOOLS: &[&str] = &[
     "accounts_list",
     "hub_status",
     "node_capacity",
+    // A machine's disk, logs, stores and link, from what the hub holds:
+    // read only, nothing asked of the machine.
+    "node_diagnostics",
     "fleet_status",
     "fleet_check",
     "lifecycle_preflight",
@@ -13620,6 +13624,7 @@ pub(crate) mod tests {
                 "channels_catalog",
                 "harness_versions",
                 "node_capacity",
+                "node_diagnostics",
                 "settings_defaults",
                 "plugins_available",
                 "entities_resolve",

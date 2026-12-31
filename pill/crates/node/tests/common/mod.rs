@@ -199,6 +199,8 @@ pub struct Seen {
     pub permissions_blocked: Vec<pill_proto::wire::OsPermissionAlert>,
     /// Standalone terminals' answers and events, in order.
     pub terminals: Vec<pill_proto::terminal::NodeTerminalFrame>,
+    /// Every look the node sent at its disk, logs and stores.
+    pub diagnostics: Vec<pill_proto::node_diag::NodeDiagnostics>,
     /// What this hub holds of the node's usage queue: its epoch and the
     /// last batch, as a hub keeps them.
     pub usage_held: (String, u64),
@@ -347,6 +349,8 @@ struct Shared {
     takes_harness_models: AtomicBool,
     /// Whether the hub reads what a node made of a file (`previews_made`).
     takes_previews_made: AtomicBool,
+    /// Whether the hub takes the node's looks at itself (`node_diagnostics`).
+    takes_diagnostics: AtomicBool,
     /// Drop the connection when a part of this session comes that is not
     /// its last.
     cut_in_parts: Mutex<Option<String>>,
@@ -440,6 +444,7 @@ impl Hub {
             takes_cancels: AtomicBool::new(false),
             takes_harness_models: AtomicBool::new(false),
             takes_previews_made: AtomicBool::new(false),
+            takes_diagnostics: AtomicBool::new(false),
             cut_in_parts: Mutex::new(None),
             deaf: AtomicBool::new(false),
             lose_next: Mutex::new(None),
@@ -521,6 +526,12 @@ impl Hub {
     /// said in its next welcome.
     pub fn takes_previews_made(&self, on: bool) {
         self.shared.takes_previews_made.store(on, Ordering::Release);
+    }
+
+    /// Whether this hub takes the node's looks at itself
+    /// (`node_diagnostics`), said in its next welcome.
+    pub fn takes_diagnostics(&self, on: bool) {
+        self.shared.takes_diagnostics.store(on, Ordering::Release);
     }
 
     /// Whether pieces are acknowledged as they arrive.
@@ -1036,6 +1047,9 @@ impl Shared {
                 if self.skill_bundles.lock().unwrap().is_some() {
                     features.push(pill_proto::wire::SKILL_BUNDLES_FEATURE.to_owned());
                 }
+                if self.takes_diagnostics.load(Ordering::Acquire) {
+                    features.push(pill_proto::wire::NODE_DIAGNOSTICS_FEATURE.to_owned());
+                }
                 let (usage_epoch, usage) = if silent { (String::new(), 0) } else { seen.usage_held.clone() };
                 replies.push(HubFrame::Welcome(Welcome { wire: WIRE_VERSION, features, have, sources, retry: Vec::new(), usage, usage_epoch, restored: None }));
             }
@@ -1349,6 +1363,7 @@ impl Shared {
             NodeFrame::Storage(_) => {}
             NodeFrame::Spotlight(_) => {}
             NodeFrame::Terminal(frame) => seen.terminals.push(frame),
+            NodeFrame::Diagnostics(look) => seen.diagnostics.push(look),
             NodeFrame::VaultCardFilled(filled) => {
                 seen.vault_fills.insert(filled.id.clone(), filled);
             }
@@ -1526,6 +1541,7 @@ fn line_for(frame: &NodeFrame) -> String {
         NodeFrame::DrainingSlots(said) => format!("{} slots still draining", said.slots.len()),
         NodeFrame::PreviewsMade(said) => format!("{} smaller copies told of {}", said.made.len(), said.id),
         NodeFrame::PermissionBlocked(alert) => format!("OS permission {} {}", alert.key, if alert.active { "blocked" } else { "resolved" }),
+        NodeFrame::Diagnostics(look) => format!("diagnostics: {} logs, {} stores", look.logs.len(), look.stores.len()),
         NodeFrame::VaultCardFilled(filled) => format!("vault card fill {}: {}", filled.id, if filled.ok { "filled" } else { "not filled" }),
         // Never a value: an id, whether it went, a count.
         NodeFrame::VaultLoginFilled(filled) => format!("vault login fill {}: {}", filled.id, if filled.ok { "filled" } else { "not filled" }),
