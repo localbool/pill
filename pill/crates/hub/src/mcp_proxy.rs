@@ -15250,7 +15250,9 @@ mod tests {
         assert!(said.contains(media_render::START_TOOL) && !said.contains("a-private-line") && !said.contains("eleven_text_to_sound_v3"), "{said}");
         w.refused(mine, "elevenlabs", "creative_generate_video", json!({ "prompt": "x", "estimate_only": false }), "no render").await;
         w.refused(mine, "elevenlabs", "creative_generate_video", json!({ "prompt": "x", "estimate_only": "true" }), "no dry run").await;
-        w.refused(mine, "elevenlabs", "creative_design_voice", json!({ "estimate_only": true }), "no dry run of its own").await;
+        assert!(said.contains("`estimate_only: true` stays open"), "{said}");
+        let said = w.refused(mine, "elevenlabs", "creative_design_voice", json!({ "estimate_only": true }), "no dry run of its own").await;
+        assert!(said.contains("`character_count`") && !said.contains("estimate_only"), "{said}");
         w.passes(mine, "elevenlabs", flow, json!({ "node_type": "sfx", "prompt": "x", "estimate_only": true }), "a dry run").await;
         w.passes(mine, "elevenlabs", "creative_get_flow_run_status", json!({ "flow_id": "f1" }), "a read").await;
 

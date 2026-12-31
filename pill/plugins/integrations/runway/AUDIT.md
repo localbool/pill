@@ -143,7 +143,13 @@ The second `tips` entry and `setup_note` tell members this. The safety notes car
 - "On `task_failed`, relay the categorized `title` and `hint` rather than retrying blindly" (`skills/runway-media/SKILL.md`), since every retry is a new paid generation.
 - "Do not turn a simple generation into a multi-step workflow" (`commands/runway.md`): `create_workflow` and `save_workflow_version` write to the member's Runway account, and `run_workflow` can fan out paid generations.
 
-Those notes are guidance; the render gate is a fence. Before a `tools/call` leaves the hub, `mcp_proxy.rs` asks `media_render::mcp_direct_check`: a tool that generates, edits or runs a workflow (`generate_*`, `edit_video`, `upscale_*`, `run_workflow`, `create_ad` and the others in `METERED_RUNWAY`) is refused, nothing sent, unless its own thread has a Runway render `queued` or `running` (`media_render_start`); one still `awaiting_approval` opens nothing. `estimate_cost`, reads, uploads and workflow edits stay open. Limits: a render under way opens Runway's tools, not one call of a set size; and a hub told to leave `media_renders` out holds nothing.
+Those notes are guidance; the render gate is a fence. Before a `tools/call` leaves the hub, `mcp_proxy.rs` asks `media_render::mcp_direct_check`: a tool that spends credits (`generate_*`, `edit_video`, `upscale_*`, `analyze_video`, `analyze_audio`, `analyze_image`, `run_workflow`, `create_ad`, `message_agent_run`, `answer_agent_run` and the others in `METERED_RUNWAY`) is refused, nothing sent, unless its own thread has a Runway render `queued` or `running` (`media_render_start`); one still `awaiting_approval` opens nothing. `estimate_cost`, reads, uploads, workflow edits and `cancel_agent_run` stay open. So does `create_character`: no credit cost is stated for it.
+
+Runway's own files (`runwayml/runway-mcp-plugin`, read 2026-12-31) say the `analyze_*` tools "use credits" (`commands/runway.md`), and that an ad run "uses credits from the start, for its messages as well as its generations", with a reply able to approve "a plan, a generation or more spending" (`skills/runway-ads/SKILL.md`).
+
+The refusal names the price each tool has, to pass as `live_quote`: `estimate_cost` for `generate_image` and `generate_video`, the only two it prices (`commands/runway.md`); `validate_workflow_graph` with `estimate_cost: true` for `run_workflow` (`skills/runway-workflows/SKILL.md`); the credits stated in the tool's own description for the rest.
+
+Limits: a render under way opens Runway's tools, not one call of a set size; one the agent drives and never reports on does not expire, so it holds them open until it is ended or canceled; and a hub told to leave `media_renders` out holds nothing.
 
 ### Output links expire
 

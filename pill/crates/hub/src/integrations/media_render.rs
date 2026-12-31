@@ -1252,9 +1252,9 @@ const METERED_ELEVENLABS: &[&str] = &[
 /// passed to one means nothing to it.
 const METERED_ELEVENLABS_ALWAYS: &[&str] = &["creative_design_voice"];
 
-/// Runway's tools that generate, edit or run a workflow, each billed in
-/// credits (`plugins/integrations/runway/AUDIT.md`); `estimate_cost` prices
-/// one, spending nothing.
+/// Runway's tools that generate, edit, analyze, run a workflow or drive an
+/// ad run (its messages and answers spend too), each billed in credits
+/// (`plugins/integrations/runway/AUDIT.md`).
 const METERED_RUNWAY: &[&str] = &[
     "generate_image",
     "generate_video",
@@ -1279,8 +1279,13 @@ const METERED_RUNWAY: &[&str] = &[
     "enhance_frame_rate",
     "stitch_videos",
     "add_audio_to_video",
+    "analyze_video",
+    "analyze_audio",
+    "analyze_image",
     "run_workflow",
     "create_ad",
+    "message_agent_run",
+    "answer_agent_run",
 ];
 
 /// The provider whose credits a hosted server's `tool`, by its own name,
@@ -1313,12 +1318,18 @@ pub(crate) fn mcp_direct_check(way: Option<&WayIn>, thread: &ThreadId, integrati
 }
 
 /// What a refused hosted render is said as: the way that shows its cost and
-/// its card. The call's arguments are never said back.
+/// its card, priced as `tool` itself can be. The call's arguments are never
+/// said back.
 fn mcp_direct_refusal(provider: MediaProvider, tool: &str) -> String {
     let provider_name = provider.as_str();
     let quote = match provider {
+        MediaProvider::Elevenlabs if METERED_ELEVENLABS_ALWAYS.contains(&tool) => "It has no dry run: price it by `character_count` (its preview text). ",
         MediaProvider::Elevenlabs => "A dry run with `estimate_only: true` stays open: pass its credits in `live_quote`. ElevenLabs's own `needs_confirmation` does not stand in for Pill's confirmation. ",
-        MediaProvider::Runway => "`estimate_cost` stays open: pass its credits in `live_quote`. ",
+        MediaProvider::Runway => match tool {
+            "generate_image" | "generate_video" => "`estimate_cost` stays open: pass its credits in `live_quote`. ",
+            "run_workflow" => "`validate_workflow_graph` with `estimate_cost: true` stays open: pass its credits in `live_quote`. ",
+            _ => "Pass the credits stated in the tool's own description in `live_quote`. ",
+        },
         MediaProvider::Replicate | MediaProvider::Blender => "",
     };
     format!(
@@ -1973,7 +1984,10 @@ mod tests {
 
     #[test]
     fn media_render_hosted_runway_tools_that_spend_are_metered() {
-        assert_eq!(METERED_RUNWAY.len(), 25);
+        assert_eq!(METERED_RUNWAY.len(), 30);
+        for tool in ["analyze_video", "analyze_audio", "analyze_image", "message_agent_run", "answer_agent_run"] {
+            assert!(METERED_RUNWAY.contains(&tool), "{tool} spends credits");
+        }
         for tool in METERED_RUNWAY {
             for args in [json!({}), Value::Null, json!({ "estimate_only": true })] {
                 assert_eq!(metered_mcp_tool("runway", tool, &args), Some(MediaProvider::Runway), "{tool} {args}: Runway has no such dry run");
@@ -1993,6 +2007,9 @@ mod tests {
             "complete_upload",
             "create_workflow",
             "save_workflow_version",
+            "create_character",
+            "get_agent_run",
+            "cancel_agent_run",
             "creative_generate_video",
             "",
         ] {
@@ -2037,7 +2054,31 @@ mod tests {
             // Pill's own tools and the provider's alone: no program to run.
             assert!(!why.contains("integration_exec") && !why.contains("output_file"), "{why}");
         }
-        assert!(!mcp_direct_refusal(MediaProvider::Runway, "generate_video").contains("estimate_only"), "Runway has no such dry run");
+    }
+
+    /// A refusal names only a price its own tool has.
+    #[test]
+    fn media_render_hosted_refusal_prices_each_tool_its_own_way() {
+        for tool in METERED_ELEVENLABS {
+            let why = mcp_direct_refusal(MediaProvider::Elevenlabs, tool);
+            assert!(why.contains("`estimate_only: true` stays open") && !why.contains("character_count"), "{why}");
+        }
+        for tool in METERED_ELEVENLABS_ALWAYS {
+            let why = mcp_direct_refusal(MediaProvider::Elevenlabs, tool);
+            assert!(why.contains("no dry run") && why.contains("`character_count`") && !why.contains("estimate_only"), "{why}");
+        }
+        for tool in METERED_RUNWAY {
+            let why = mcp_direct_refusal(MediaProvider::Runway, tool);
+            assert!(why.contains("`live_quote`") && !why.contains("estimate_only"), "Runway has no such dry run: {why}");
+            let (by_estimate, by_graph, by_description) = (why.contains("`estimate_cost` stays open"), why.contains("`validate_workflow_graph` with `estimate_cost: true` stays open"), why.contains("credits stated in the tool's own description"));
+            let said = match *tool {
+                "generate_image" | "generate_video" => (true, false, false),
+                "run_workflow" => (false, true, false),
+                _ => (false, false, true),
+            };
+            assert_eq!((by_estimate, by_graph, by_description), said, "{why}");
+            assert_eq!(why.contains("estimate_cost"), !by_description, "{why}");
+        }
     }
 
     /// Only a render of the very thread and provider, queued or running, is

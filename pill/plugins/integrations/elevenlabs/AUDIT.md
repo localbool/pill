@@ -176,9 +176,17 @@ This is enforced, not only advised. Before a `tools/call` leaves the hub, `mcp_p
 `creative_generate_speech`, `creative_edit_image`, `creative_transcribe_audio`, `creative_generate_in_flow`,
 `creative_run_flow_nodes`, `creative_run_app` or `creative_design_voice` is refused, nothing sent, unless its own thread
 has an ElevenLabs render `queued` or `running`; one still `awaiting_approval` opens nothing. `estimate_only: true` (that
-boolean alone) stays open on all but `creative_design_voice`, which has no dry run. The server's own
-`needs_confirmation`, `false` where a plan's included credits cover the run, does not bypass it. Limits: a render under
-way opens its provider's tools, not one call of a set size; and a hub told to leave `media_renders` out holds nothing.
+boolean alone) stays open on all but `creative_design_voice`, which has no dry run: it is priced by `character_count`,
+its preview text. The server's own `needs_confirmation`, `false` where a plan's included credits cover the run, does not
+bypass it.
+
+Limits:
+- `creative_execute_sandbox` spends credits for each second its command runs, and stays open until `media_render_estimate`
+  can price it.
+- A render under way opens its provider's tools, not one call of a set size.
+- A `queued` or `running` render the agent drives and never reports on does not expire: it holds those tools open until
+  it is ended or canceled.
+- A hub told to leave `media_renders` out holds nothing.
 
 **Output links.** Files come back as signed links on `elevenlabsusercontent.com` that expire about two hours later. The
 agent downloads them itself, outside the hub's own calls, so that host is not in `permissions.network`.
