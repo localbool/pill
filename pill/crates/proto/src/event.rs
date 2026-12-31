@@ -830,6 +830,9 @@ event_kinds! {
     IntegrationOnceEnded => "integration.once_ended",
     /// A metered integration session began (NI-P4): `{session, kind, integration_id, thread, provider_session_id, expires_at}`.
     IntegrationSessionStarted => "integration.session_started",
+    /// A running session's row moved: `{session, kind, live_stream_mode, controller, agent_paused}` as it is written
+    /// again, `{session, frame_count}` as it is used.
+    IntegrationSessionUpdated => "integration.session_updated",
     /// The member stopped a session from its chip: `{session, kind, thread, by}`.
     IntegrationSessionStopAsked => "integration.session_stop_asked",
     /// The hub began a session's stop at its provider: `{session, reason}`.
