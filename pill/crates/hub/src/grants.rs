@@ -4706,7 +4706,8 @@ pub(crate) mod tests {
         let (_dir2, _keys2, signed_out) = feed_of(&[&claude, &router], &[]);
         let (_dir3, _keys3, gone) = feed_of(&[&router], &[]);
         let own = TurnAuth::Account { grant: None };
-        let cases: [(&str, &Feed, Routing, &[Account], TurnAuth, &str); 5] = [
+        type Case<'a> = (&'a str, &'a Feed, Routing, &'a [Account], TurnAuth, &'a str);
+        let cases: [Case<'_>; 5] = [
             ("pill-router", &feed, on_pill_router_with("claude-code"), &accounts, TurnAuth::Api, ""),
             ("an API provider", &feed, on_api("Router"), &accounts, TurnAuth::Api, ""),
             ("nothing set up", &feed, Routing::default(), &[], own.clone(), ""),
