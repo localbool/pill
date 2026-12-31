@@ -2213,9 +2213,6 @@ dialog.u-sheet.u-menu-sheet .u-sheet-b {
 .u-menu-rows .u-menu-g {
   padding: 10px 16px 2px;
 }
-.u-menu.u-menu-sheet .u-menu-g {
-  padding: 4px 16px 8px;
-}
 
 /* Screen-reader words that are not drawn. Held at the start edge of the box that places them: left at its place in
    the line, a hidden word at the end of a long title cut to one line stood past its row and ran the pane sideways

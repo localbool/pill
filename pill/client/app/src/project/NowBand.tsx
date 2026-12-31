@@ -49,7 +49,8 @@ export function NowBand(props: { project: string; back: boolean; rankOf: (thread
   );
   /** How many notices there are, or null until it is known: what the device happens to hold is never drawn as the count. */
   const notices = createMemo<number | null>(() => {
-    if (!workingSetActive()) return told().length;
+    // Before the hub has said what the device holds of them, that is no count either: opened offline, or before the welcome.
+    if (!workingSetActive()) return status()?.caughtUp ? told().length : null;
     const said = saidOf().get(NOTICES)?.total;
     return said === undefined ? null : Math.max(told().length, said - (listed().length - told().length));
   });

@@ -117,8 +117,8 @@
   min-height: 40px;
   padding: 10px 8px;
   border-radius: var(--u-r-panel);
-  /* A row brought into view stands clear of what fades out over the composer. */
-  scroll-margin-block: 8px 28px;
+  /* A row brought into view stands clear of what fades out under the bar and over the composer. */
+  scroll-margin-block: 28px;
 }
 /* With no order to change there is no handle, nor the gap after it. */
 .led-l:not(.led-ord) > .led-r {
@@ -309,6 +309,11 @@
 .led :is(.led-fold, .led-more):focus-visible {
   background: var(--u-control-g);
   color: var(--u-text);
+}
+
+/* On a phone its Move menu is a sheet headed by the outcome's name, which starts where the items' icons do. */
+.u-menu.u-menu-sheet.led-move .u-menu-g {
+  padding: 4px 16px 8px;
 }
 
 /* WebKit drags a row as a whole, and a finger's hold drags it rather than opening the link's preview: the sidebar's own

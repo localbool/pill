@@ -125,13 +125,13 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
 
   const handle = (id: string) => list?.querySelector<HTMLElement>(`.led-grip[data-id="${CSS.escape(id)}"]`) ?? null;
   // A row moved in the page drops the focus its handle had: found again after each move, and for a moment after, while
-  // the hub's answer may move it once more. Focus the member has put elsewhere since is left there.
+  // the hub's answer may move it once more. Focus the member has put elsewhere since, in the list or out of it, is left there.
   let refocus: { id: string; until: number } | null = null;
   const focusHandle = () => {
     if (!refocus || performance.now() > refocus.until) return void (refocus = null);
     const at = document.activeElement;
-    if (at && at !== document.body && !list?.contains(at)) return void (refocus = null);
     const el = handle(refocus.id);
+    if (at && at !== document.body && at !== el) return void (refocus = null);
     if (!el || el === at) return;
     el.focus({ preventScroll: true });
     el.closest("li")?.scrollIntoView({ block: "nearest" });
@@ -143,7 +143,11 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
 
   let asked = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(timer));
+  // An answer that comes once the page is gone has nothing to put back, and starts no clock.
+  onCleanup(() => {
+    asked++;
+    clearTimeout(timer);
+  });
   /** Draws `order`, sends it and says where `id` went. */
   const put = (order: readonly string[], id: string) => {
     setPreview(null);
@@ -202,9 +206,14 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     over(id, e.clientY);
   };
-  // A row slid under the pointer is entered before anything is over it: not taken here, a drop at that moment is refused.
+  // Another row is entered before anything is over it, which waits for the pointer's next move. Let go in between, the drop is
+  // here alone: not taken, it is refused, and the row's place not worked out, it lands where the pointer was before.
   const dragEnter = (e: DragEvent) => {
-    if (frame.area()?.contains(e.target as Node) && ours(e)) e.preventDefault();
+    const id = frame.area()?.contains(e.target as Node) ? ours(e) : null;
+    if (!id) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    over(id, e.clientY);
   };
   const dropped = (e: DragEvent) => {
     if (!frame.area()?.contains(e.target as Node)) return;
@@ -212,6 +221,7 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
     if (!id) return;
     e.preventDefault();
     e.stopPropagation();
+    over(id, e.clientY);
     drop(id);
   };
   /** The browser's own drag is under way, heard on the window. */
@@ -228,12 +238,13 @@ export function useOutcomeOrder(project: () => string, saved: Accessor<Row[]>, f
     window.removeEventListener("dragover", dragOver, true);
     window.removeEventListener("drop", dropped, true);
   };
-  onCleanup(stopHearing);
   const endDrag = () => {
     stopHearing();
     delete document.documentElement.dataset.dragging;
     clearOwnDrag();
   };
+  // Left with a row held, its `dragend` may never be heard here: the page says a drag is on no longer.
+  onCleanup(() => (hearing ? endDrag() : stopHearing()));
   // The outcome held was closed, or put off, by someone else: its row is gone, and with it the `dragend` that would end this.
   createEffect(
     () => {

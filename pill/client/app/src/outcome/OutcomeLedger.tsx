@@ -322,7 +322,7 @@ export function OutcomeLedger(props: LedgerProps): JSX.Element {
               if (id) order.move(id, v as Move);
             }}
           >
-            <MenuContent<string> class={phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"} side="bottom" align={phone() ? "end" : "start"} sideOffset={4} collisionPadding={8} finalFocus={() => order.handle(menu.getPayload() ?? "")}>
+            <MenuContent<string> class={phone() ? "u-menu u-menu-sheet u-on-float led-move" : "u-menu u-on-float"} side="bottom" align={phone() ? "end" : "start"} sideOffset={4} collisionPadding={8} finalFocus={() => order.handle(menu.getPayload() ?? "")}>
               {(state) => {
                 const id = () => state.payload ?? "";
                 return (

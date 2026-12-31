@@ -20,7 +20,7 @@ const AGAIN_MS = 800;
 const BROUGHT_MS = 3 * AGAIN_MS;
 /** How often every list is read again while the page is on screen, and the least time between two such reads. */
 const ALL_MS = 60_000;
-const ALL_LEAST_MS = 3_000;
+const ALL_LEAST_MS = 30_000;
 
 /** `lists`: in the order they are read. `held`: what the device holds of each. `page`: a page of one, as short as may be. */
 export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Held>, page: (list: string) => Promise<PageResult>): Accessor<ReadonlyMap<string, Count>> {
@@ -32,32 +32,47 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
   const brought = new Map<string, number>();
   const byPage = (row: string) => performance.now() - (brought.get(row) ?? -Infinity) < BROUGHT_MS;
 
-  const read = (want: readonly string[]) => {
+  /**
+   * The run reading now. One started since takes over what it has not come to yet, and starts once the pages it asked for
+   * are in, so never two go on side by side. A line that is gone is not waited for.
+   */
+  let run = 0;
+  let left: readonly string[] = [];
+  let reading: { line: number; done: Promise<void> } | null = null;
+  const read = (want: readonly string[], rest: readonly string[] = []) => {
     const line = untrack(link);
-    const going = () => here && untrack(link) === line;
-    void readInOrder(
-      want.filter((list) => asked.get(list) !== line),
-      async (list) => {
-        // Asked meanwhile by a run started since, as the lists changed.
-        if (asked.get(list) === line) return;
-        asked.set(list, line);
-        try {
-          const got = await page(list);
-          for (const r of got.rows) brought.set(String(r.row.id ?? ""), performance.now());
-          if (!going()) return;
-          setCounts((c) => {
-            // Two reads of a list may answer the other way round.
-            if ((c.get(list)?.rev ?? 0) > got.rev) return c;
-            const now = untrack(held);
-            return follow(new Map(c).set(list, counted(got.total, got.rev, now.get(list))), now);
-          });
-        } catch (err) {
-          if (asked.get(list) === line) asked.delete(list);
-          throw err;
-        }
-      },
-      going,
-    );
+    const mine = ++run;
+    const going = () => here && mine === run && untrack(link) === line;
+    const before = reading?.line === line ? reading.done : null;
+    left = [...new Set([...want, ...rest])];
+    const start = async () => {
+      if (before) await before;
+      if (!going()) return;
+      await readInOrder(
+        [...new Set(left)].filter((list) => asked.get(list) !== line),
+        async (list) => {
+          asked.set(list, line);
+          try {
+            const got = await page(list);
+            for (const r of got.rows) brought.set(String(r.row.id ?? ""), performance.now());
+            if (!here || untrack(link) !== line) return;
+            setCounts((c) => {
+              // Two reads of a list may answer the other way round.
+              if ((c.get(list)?.rev ?? 0) > got.rev) return c;
+              const now = untrack(held);
+              return follow(new Map(c).set(list, counted(got.total, got.rev, now.get(list))), now);
+            });
+          } catch (err) {
+            if (asked.get(list) === line) asked.delete(list);
+            // Tried again by its own run, or, that one over, by the next.
+            if (mine !== run) left = [...left, list];
+            throw err;
+          }
+        },
+        going,
+      );
+    };
+    reading = { line, done: start() };
   };
   const on = () => lineReady() && workingSetActive();
   createEffect(
@@ -68,7 +83,7 @@ export function useCounts(lists: Accessor<readonly string[]>, held: Accessor<Hel
   const again = (want: readonly string[]) => {
     if (!here || !untrack(on)) return;
     for (const list of want) asked.delete(list);
-    read(want);
+    read(want, left);
   };
   /** The lists a row came to or left here, with the rows that came, until they are read again. */
   let moved: Array<{ list: string; came: string | null }> = [];

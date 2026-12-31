@@ -36,16 +36,81 @@ test("hands on a project's Overview", { timeout: 900_000 }, async (t) => {
     await frame(app, DESKTOP);
     await toPage();
 
-    await t.test("a row let go the moment it arrives stays where it is", async () => {
-      for (let i = 0; i < 3; i++) {
-        const was = await order(), id = was[6];
-        const from = await point(app, LI(id), 0.4), to = await point(app, LI(was[1]), 0.4);
-        // One move over the place, which slides the row under the pointer, and no other before it is let go.
-        await drag(app, from, [{ x: to.x, y: to.y - 8 }]);
-        const want = moved(was, id, 1);
-        assert.deepEqual(await order(), want, `drawn, time ${i + 1}`);
-        assert.ok(await settle(async () => J(await onHub()) === J(want)), "on the hub");
+    // The browser's own drag from start to end: a drop sent through `Input.dispatchDragEvent` never comes in the moment between a
+    // row entered and one gone over, and lands right whatever the page makes of it. (Chrome 143 delivers no drop that comes
+    // straight after a `dragenter`: this needs a later one, and was seen on 159.)
+    await t.test("a row let go the moment the pointer arrives lands there", async () => {
+      console.log((await app.send("Browser.getVersion")).product);
+      const down = { button: "left", buttons: 1 };
+      for (const [at, to, moves] of [[6, 1, 1], [6, 1, 6], [1, 7, 1], [1, 7, 9]]) {
+        const was = await order(), id = was[at], from = await point(app, LI(id), 0.4);
+        const row = await app.run(`(() => { const r = document.querySelector(${J(LI(was[to]))}).getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; })()`);
+        const over = { x: from.x + 10, y: to < at ? row.top + 14 : row.bottom - 14 };
+        await mouse(app, "mouseMoved", from);
+        await mouse(app, "mousePressed", from, { ...down, clickCount: 1 });
+        for (let i = 1; i <= 5; i++) await mouse(app, "mouseMoved", { x: from.x + 2 * i, y: from.y }, down), await sleep(16);
+        await sleep(150);
+        assert.equal(await app.run(`document.documentElement.dataset.dragging`), "ref", "the browser's drag is on");
+        for (let i = 1; i <= moves; i++) await mouse(app, "mouseMoved", { x: over.x, y: from.y + ((over.y - from.y) * i) / moves }, down);
+        await mouse(app, "mouseReleased", over, { button: "left", buttons: 0, clickCount: 1 });
+        await app.until(`document.documentElement.dataset.dragging === undefined`, 3_000);
+        const want = moved(was, id, to), now = await order(), what = `#${at + 1} to #${to + 1} in ${moves}`;
+        assert.equal(now.indexOf(id) + 1, to + 1, `${what}: drawn`);
+        assert.deepEqual(now, want, what);
+        assert.ok(await settle(async () => J(await onHub()) === J(want)), `${what}: on the hub`);
+        await sleep(300);
       }
+    });
+
+    // By the browser's own drag, let go at the end: one caught with `Input.setInterceptDrags` and never ended leaves the page deaf
+    // to every key and press after it.
+    await t.test("the page left with a row held: nothing is said to be dragged any more", async () => {
+      const was = await order(), from = await point(app, LI(was[3]), 0.4), down = { button: "left", buttons: 1 };
+      const dragging = () => app.run(`document.documentElement.dataset.dragging ?? null`);
+      await mouse(app, "mouseMoved", from);
+      await mouse(app, "mousePressed", from, { ...down, clickCount: 1 });
+      for (let i = 1; i <= 6; i++) await mouse(app, "mouseMoved", { x: from.x + 3 * i, y: from.y + i }, down), await sleep(16);
+      await app.until(`document.documentElement.dataset.dragging === 'ref'`, 3_000);
+      await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "wiki" } }), true)`);
+      await app.until(`!document.querySelector('.led')`, 10_000);
+      const left = await dragging();
+      await mouse(app, "mouseReleased", from, { button: "left", buttons: 0, clickCount: 1 });
+      await sleep(200);
+      assert.deepEqual([left, await dragging()], [null, null]);
+      await toPage();
+      assert.deepEqual(await order(), was, "and the order is as it was");
+    });
+
+    await t.test("a row moved by its handle to the top edge stands clear of the fade there", async () => {
+      const was = await order(), id = was[12], grip = `${LI(id)} .led-grip`;
+      const clear = () => app.run(`document.querySelector(${J(LI(id))}).getBoundingClientRect().top - document.querySelector('.po > .pj-gl').getBoundingClientRect().top`);
+      await app.run(`(document.querySelector(${J(grip)}).focus(), document.querySelector('.po > .pj-gl').scrollTop += ${await clear()} - 30, true)`);
+      for (let i = 0; i < 3; i++) await press(app, "ArrowUp"), await sleep(300);
+      assert.deepEqual(await order(), moved(was, id, 9), "three up");
+      assert.ok(await app.run(`document.querySelector('.po > .pj-gl').dataset.under === '1'`), "scrolled");
+      assert.ok((await clear()) >= 24, `${await clear()}px under the bar`);
+      assert.ok(await settle(async () => J(await onHub()) === J(moved(was, id, 9))));
+      await toPage();
+    });
+
+    await t.test("a row moved by its handle: focus put elsewhere in the list since stays there as the order changes again", async () => {
+      await toPage();
+      const was = await order(), id = was[4], other = was[9], at = () => app.run(`(() => { const a = document.activeElement; return [a.closest('li')?.dataset.rowId ?? null, a.classList.contains('led-grip') ? 'grip' : a.classList.contains('led-c') ? 'copy' : a.tagName]; })()`);
+      const swap = async () => {
+        const list = (await rows(app.hub, "outcome")).filter((o) => o.project === project && !o.parent && o.state === "open").sort(byRank), before = J(await order());
+        await cmd(app.hub, "outcome.rank", { outcome: list[12].id, rank: list[1].rank });
+        assert.ok(await settle(async () => J(await order()) !== before, 1_500), "the order changed again");
+        await sleep(100);
+      };
+      await app.run(`(document.querySelector(${J(`${LI(id)} .led-grip`)}).focus(), true)`);
+      await press(app, "ArrowDown");
+      const first = moved(was, id, 5);
+      assert.deepEqual(await order(), first);
+      assert.ok(await settle(async () => J(await onHub()) === J(first), 1_000));
+      assert.deepEqual(await at(), [id, "grip"], "kept on the handle that moved");
+      await app.run(`(document.querySelector(${J(`${LI(other)} .led-c`)}).focus(), true)`);
+      await swap();
+      assert.deepEqual(await at(), [other, "copy"], "left where it was put");
     });
 
     await t.test("an outcome closed by someone else while it is held: nothing is held any more, and the keys go on", async () => {
@@ -149,7 +214,11 @@ test("hands on a project's Overview", { timeout: 900_000 }, async (t) => {
       await app.send("Emulation.setEmulatedMedia", { features: media({ finger: false, mode: "ink", forced: true }) });
       assert.ok(await focus(at.name));
       assert.deepEqual([await style(LI(id), "outline-style"), await style(LI(id), "outline-width"), await style(LI(id), "outline-offset"), await style(at.name, "outline-style")], ["solid", "2px", "-2px", "none"], "round the row, inside it, and nothing cut off round the words");
-      for (const k of ["grip", "copy", "fold", "project"]) assert.deepEqual([await focus(at[k]), await style(at[k], "outline-style"), await style(at[k], "outline-width")], [true, "solid", "2px"], k);
+      for (const k of ["grip", "copy", "fold", "project"]) {
+        // The key pressed first would move the row, were its handle still in focus.
+        await app.run(`(document.activeElement.blur(), true)`);
+        assert.deepEqual([await focus(at[k]), await style(at[k], "outline-style"), await style(at[k], "outline-width")], [true, "solid", "2px"], k);
+      }
       await frame(app, DESKTOP);
     });
 
@@ -168,6 +237,22 @@ test("hands on a project's Overview", { timeout: 900_000 }, async (t) => {
       assert.notEqual(await style(LI(id), "background-color"), "rgba(0, 0, 0, 0)");
       await press(app, "Escape");
       assert.ok(await settle(async () => (await said()) === "false", 3_000), "and no more once it is closed");
+    });
+
+    await t.test("on a phone its name heads the Move sheet, where the items' icons start", async () => {
+      await frame(app, { width: 390, height: 844, finger: true });
+      await app.run(`(__pill.go({ project: ${J(project)}, screen: { kind: "overview" } }), true)`);
+      await app.until(`document.querySelectorAll('.led li[data-ranked]').length >= 14`, 20_000);
+      await app.run(`(document.querySelector(${J(`${LI((await order())[2])} .led-grip`)}).click(), true)`);
+      // In the page before it is shown, where nothing of it has a place yet.
+      await app.until(`document.querySelector('.u-menu-sheet .u-menu-i .u-ic')?.getClientRects().length > 0`, 5_000);
+      const at = await app.run(`(() => { const m = document.querySelector('.u-menu-sheet'), g = m.querySelector('.u-menu-g'), s = getComputedStyle(g); return { pad: s.padding, name: g.getBoundingClientRect().left + parseFloat(s.paddingLeft), icon: m.querySelector('.u-menu-i .u-ic').getBoundingClientRect().left }; })()`);
+      assert.equal(at.pad, "4px 16px 8px");
+      assert.ok(at.icon > 0 && Math.abs(at.name - at.icon) < 1, J(at));
+      await press(app, "Escape");
+      await app.until(`!document.querySelector('.u-menu-sheet .u-menu-i')`, 5_000);
+      await frame(app, DESKTOP);
+      await toPage();
     });
 
     await t.test("Resume pressed twice asks once, and says nothing went wrong", async () => {

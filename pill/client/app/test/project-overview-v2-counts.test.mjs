@@ -37,8 +37,8 @@ test("the numbers of a project's Overview on a device that never saw the project
       await app.until(`document.querySelectorAll('.led li[data-ranked]').length === ${ids.length}`, 20_000);
       await app.until(`!document.querySelector('.led .gl-d[data-known=no]')`, 30_000);
     };
-    /** A member's look back at the window. */
-    const lookBack = async () => (await sleep(3_100), app.run(`(window.dispatchEvent(new Event('focus')), true)`));
+    /** A member's look back at the window, once one reads the lists again. */
+    const lookBack = async () => (await sleep(30_100), app.run(`(window.dispatchEvent(new Event('focus')), true)`));
 
     await t.test("what is stuck and what is on the member, before any outcome is opened", async () => {
       await newDevice();
@@ -46,6 +46,31 @@ test("the numbers of a project's Overview on a device that never saw the project
       assert.equal(await words(".led-hs"), "3 stuck");
       assert.deepEqual([await flagOf(2), await flagOf(5), await flagOf(9), await flagOf(22)], ["2 stuck", "1 stuck", "1 on you", "1 on you"]);
       assert.match(await app.run(`location.hash`), /\/p\/[^/]+\/?$/, "none was opened");
+    });
+
+    await t.test("a list read again while the first reading is under way: four pages at once at most, and none left out", async () => {
+      await newDevice();
+      await app.run(`(() => { const p = __pill.the(), page = p.itemsPage.bind(p), r = window.__reads = { now: 0, most: 0, all: 0 }; p.itemsPage = async (q) => { r.all++; r.most = Math.max(r.most, ++r.now); try { await new Promise((f) => setTimeout(f, 1000)); return await page(q); } finally { r.now--; } }; return true; })()`);
+      await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
+      await app.until(`document.querySelectorAll('.led li[data-ranked]').length === ${ids.length} && __reads.all >= 4`, 20_000);
+      const toCome = () => app.run(`document.querySelectorAll('.led .gl-d[data-known=no]').length`);
+      // One made in the outcome read first, which is so read again with most of the others still to come.
+      const made = (await cmd(app.hub, "item.file", { project, outcome: ids[0], title: "Filed while the counts come in", closes_on: { kind: "manual" }, auto_dispatch: false })).result.output;
+      await sleep(1_600);
+      const had = await toCome();
+      assert.ok(had > 10, `the reading is under way: ${had} to come`);
+      // And one more outcome: the lists are others than they were, and those still to come are asked for anew.
+      const more = (await cmd(app.hub, "outcome.create", { project, title: "Made while the counts come in" })).result.output.row.id;
+      await app.until(`!!document.querySelector(${J(LI(more))})`, 5_000);
+      const still = await toCome();
+      assert.ok(still > 4, `and still is: ${still} to come`);
+      await app.until(`!document.querySelector('.led .gl-d[data-known=no]')`, 40_000);
+      const { most, all } = await app.run(`({ most: __reads.most, all: __reads.all })`);
+      console.log(`${had} to come, then ${still}; ${all} pages in all, ${most} at once at most`);
+      await cmd(app.hub, "item.drop", { item: made.row?.id ?? made.item, note: "Only for this" });
+      await cmd(app.hub, "outcome.close", { outcome: more });
+      await app.until(`document.querySelectorAll('.led li[data-ranked]').length === ${ids.length}`, 10_000);
+      assert.equal(most, 4);
     });
 
     const open = (await rows(app.hub, "item")).filter((i) => i.project === project && i.state === "open");
