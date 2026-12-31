@@ -2032,8 +2032,12 @@ fn unasked_on_member(
 /// time or on an event alone (a park on `job.ended:<job>` is due at no
 /// time: `wake_due` does not tell of it). An open one the ledger holds now
 /// is Hive's known, as in [`unasked_on_member`]; a parked one cannot be held
-/// ([`still_held`]), so only a wake or a wait quiets it. A routine that names the item
-/// is no wake: a run leaves a task still owed as it is
+/// ([`still_held`]), so only a wake or a wait quiets it. Nor is one a Hive
+/// thread places now or is about to (`hub::Placers::being_placed`: the
+/// worker its wake opened, or its owner told of it): that thread parks it
+/// again or lets go of it, never a check-in beside it, and left with
+/// nothing to wake it, it is named once that turn ends. A routine that
+/// names the item is no wake: a run leaves a task still owed as it is
 /// (`reduce::routine`). Only items the digest sees (`behind_seen`), with the
 /// ledger's seen holds, and an ask it does not see quiets nothing, so what
 /// it names, or leaves out, hints at nothing hidden.
@@ -2046,10 +2050,16 @@ fn unscheduled_outside(
     behind_seen: &mut BehindSight<'_>,
 ) -> R<Vec<UnscheduledOutside>> {
     let mut items: Vec<Item> = Vec::new();
+    let mut placers = hub::Placers::default();
     for which in ["state = 'open' AND holder_kind = 'outside'", "state = 'later'"] {
         for item in ctx.list::<Item>(&format!("project = ? AND {which} AND IFNULL(waits_open, 0) = 0 AND wake_due IS NULL"), &[Sql::Text(project.to_string())])? {
             let held = ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0);
-            if !held && item.open_waits().next().is_none() && behind_seen.sees(ctx, &item)? && !hub::has_pending_wake(ctx, &item.id)? {
+            if !held
+                && item.open_waits().next().is_none()
+                && behind_seen.sees(ctx, &item)?
+                && !placers.being_placed(ctx, &item)?
+                && !hub::has_pending_wake(ctx, &item.id)?
+            {
                 items.push(item);
             }
         }

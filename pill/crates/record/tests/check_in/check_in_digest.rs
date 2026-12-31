@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
+use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, DISPATCH_COOLDOWN_MS, EVENT_COALESCE_MS, OWNER_REACT_LINE, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -1346,9 +1346,30 @@ fn cancel_wakes(w: &mut World, hive: &ThreadId, item: &ItemId) {
     }
 }
 
+/// The Hive thread placing an item now, or about to.
+fn placer_of(w: &World, item: &ItemId) -> ThreadId {
+    w.item(item).placing.expect("a Hive thread was told of it")
+}
+
+/// `thread`'s turn starts and reads all that waits for it.
+fn begin(w: &mut World, thread: &ThreadId) {
+    let started = w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    assert_eq!(started.output, Output::Started, "the premise");
+    for message in w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+}
+
+fn end(w: &mut World, thread: &ThreadId, how: HowEnded) {
+    let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn;
+    let reason = (how != HowEnded::Completed).then(|| "it went wrong".to_owned());
+    w.hub(Command::HubTurnEnd(TurnEnd { thread: thread.clone(), turn, how, reason })).unwrap();
+}
+
 /// An open item held outside is named until something will wake it: a wake
 /// at a time, a wake on an event alone (due at no time), a park, or an open
-/// wait. Once that is gone it is named again.
+/// wait. Once that is gone it is named again, but not while the Hive thread
+/// that wake told of it has it.
 #[test]
 fn an_item_held_outside_is_named_until_something_will_wake_it() {
     let mut w = World::new();
@@ -1384,6 +1405,12 @@ fn an_item_held_outside_is_named_until_something_will_wake_it() {
     w.tick();
     let back = w.item(&proofs);
     assert!(back.state == ItemState::Open && matches!(back.holder, Holder::Outside { .. }) && back.wake_due.is_none(), "{back:?}");
+    // The Hive thread that wake told has it: about to start, then at work.
+    let worker = placer_of(&w, &proofs);
+    assert!(unscheduled(&w, &project).is_empty(), "its worker is about to look at it");
+    begin(&mut w, &worker);
+    assert!(unscheduled(&w, &project).is_empty(), "its worker looks at it");
+    end(&mut w, &worker, HowEnded::Completed);
     assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "parked again if it still waits");
 
     // An open wait: not named; cleared, named.
@@ -1394,6 +1421,7 @@ fn an_item_held_outside_is_named_until_something_will_wake_it() {
     assert!(w.item(&waiting).open_waits().next().is_some(), "the premise: it waits");
     assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs));
     w.close(&job, "laid out");
+    // Ready by rule, held outside: no Hive thread was told, so none has it.
     let mut both = vec![proofs.clone(), waiting];
     both.sort();
     assert_eq!(unscheduled(&w, &project), both);
@@ -1405,8 +1433,91 @@ fn an_item_held_outside_is_named_until_something_will_wake_it() {
     assert!(unscheduled(&w, &project).is_empty());
 }
 
+/// Woken, an item held outside is its own hidden worker's while that is
+/// about to start ([`DISPATCH_COOLDOWN_MS`] at most) or runs, however long:
+/// not named. It is named again once that worker never started, or its turn
+/// ended, failed or not, with nothing left to wake it.
+#[test]
+fn an_outside_item_its_worker_has_is_not_named_until_that_worker_leaves_it() {
+    for case in ["never starts", "leaves it", "fails", "parks it again"] {
+        let mut w = World::new();
+        let (project, hive, outcome, _) = launch(&mut w);
+        let proofs = outside(&mut w, &hive, &outcome, "Proofs from the print shop");
+        let until = w.now + HOUR;
+        park(&mut w, &hive, &proofs, Some(until), None);
+        w.pass(HOUR + MINUTE);
+        w.tick();
+        let worker = placer_of(&w, &proofs);
+        let row = w.store.find::<Thread>(worker.as_str()).unwrap().unwrap();
+        assert!(row.origin.is_hidden_hub() && row.state == ThreadState::Asleep && !row.queued.is_empty(), "{case}: the premise: told, not started: {row:?}");
+        w.pass(DISPATCH_COOLDOWN_MS - 1);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: about to start");
+        if case == "never starts" {
+            w.pass(1);
+            assert_eq!(w.item(&proofs).placing.as_ref(), Some(&worker), "{case}: the premise: the row names it still");
+            assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "{case}");
+            continue;
+        }
+        begin(&mut w, &worker);
+        w.pass(HOUR);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: at work, however long");
+        if case == "parks it again" {
+            let until = w.now + DAY;
+            park(&mut w, &worker, &proofs, Some(until), None);
+        }
+        end(&mut w, &worker, if case == "fails" { HowEnded::Failed } else { HowEnded::Completed });
+        assert_eq!(w.item(&proofs).placing, None, "{case}");
+        let named = unscheduled(&w, &project);
+        if case == "parks it again" {
+            assert!(named.is_empty(), "{case}: its park will wake it: {named:?}");
+        } else {
+            assert_eq!(named, std::slice::from_ref(&proofs), "{case}");
+        }
+    }
+}
+
+/// So too of the Hive thread that owns the item, no hidden one: told that it
+/// woke and about to start, then at work, it has it; left with nothing to
+/// wake it, or never started on, the item is named again.
+#[test]
+fn an_outside_item_its_owner_has_is_not_named_until_that_owner_leaves_it() {
+    for case in ["never starts", "leaves it", "fails"] {
+        let mut w = World::new();
+        let (project, hive, outcome, workhorse) = launch(&mut w);
+        let role = w.project_role(&project, ProjectRole::Hive);
+        let owner = w.thread_in(&project, &role, "Coord: the proofs");
+        let (job, _) = w.file(World::agent(&hive), held_for(&outcome, "Lay out the kit", &workhorse));
+        let proofs = outside(&mut w, &owner, &outcome, "Proofs from the print shop");
+        park(&mut w, &hive, &proofs, None, Some(format!("item.closed:{job}")));
+        // At rest, its prompt cache warm: what happens to the item is told it.
+        begin(&mut w, &owner);
+        end(&mut w, &owner, HowEnded::Completed);
+        w.close(&job, "laid out");
+        assert_eq!(w.item(&proofs).state, ItemState::Open, "{case}: the premise: woken");
+        assert_eq!(placer_of(&w, &proofs), owner, "{case}: the premise");
+        let row = w.store.find::<Thread>(owner.as_str()).unwrap().unwrap();
+        assert!(!row.origin.is_hidden_hub() && row.state == ThreadState::Warm, "{case}: the premise: {row:?}");
+        assert!(row.queued.iter().any(|m| m.text.contains(OWNER_REACT_LINE) && m.text.contains(proofs.as_str())), "{case}: the premise: {:?}", row.queued);
+        w.pass(DISPATCH_COOLDOWN_MS - 1);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: about to start");
+        if case == "never starts" {
+            w.pass(1);
+            assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "{case}");
+            continue;
+        }
+        begin(&mut w, &owner);
+        w.pass(HOUR);
+        assert!(unscheduled(&w, &project).is_empty(), "{case}: at work, however long");
+        end(&mut w, &owner, if case == "fails" { HowEnded::Failed } else { HowEnded::Completed });
+        assert_eq!(w.item(&proofs).placing, None, "{case}");
+        assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "{case}");
+    }
+}
+
 /// An open ask about an item held outside, the owner's or Hive's, is heard
-/// when it is answered: not named while it is open.
+/// when it is answered: not named while it is open. Hive's opened a worker
+/// for the item, which has it until its turn on it is over, the ask
+/// withdrawn meanwhile or not.
 #[test]
 fn an_open_ask_about_an_item_held_outside_quiets_the_line() {
     let mut w = World::new();
@@ -1420,6 +1531,10 @@ fn an_open_ask_about_an_item_held_outside_quiets_the_line() {
         assert!(unscheduled(&w, &project).is_empty());
         w.ok(World::agent(by), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }));
     }
+    let told = placer_of(&w, &proofs);
+    assert!(unscheduled(&w, &project).is_empty(), "the worker told of Hive's ask is about to look at it");
+    begin(&mut w, &told);
+    end(&mut w, &told, HowEnded::Completed);
     assert_eq!(unscheduled(&w, &project), [proofs]);
 }
 

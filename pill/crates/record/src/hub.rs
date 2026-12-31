@@ -14371,9 +14371,9 @@ fn waits_to_be_told_for(ctx: &Ctx, thread: &ThreadId, line: &str, mark: Option<&
 /// an open wait is not Hive's to act on: when that wait resolves, Hive is
 /// woken then (`resolve_waits`, `fire_wake_into`).
 ///
-/// The running or waiting threads `beside` names are left out: a check-in
-/// never counts a Wiki review under way as its work, nor a Wiki review a
-/// check-in, so neither keeps the other going.
+/// The running or waiting threads `beside` names are left out: neither a
+/// periodic check-in nor a Wiki review counts a hidden check-in or a Wiki
+/// review under way as its work, so none keeps another going.
 pub(crate) fn has_open_work_beside(ctx: &Ctx, project: &ProjectId, beside: &dyn Fn(&Thread) -> bool) -> R<bool> {
     let of = [Sql::Text(project.to_string())];
     // A claimed item owed by no thread is always seen, and one said to be
@@ -14810,15 +14810,16 @@ pub(crate) fn outcome_ready_since(ctx: &Ctx, project: &ProjectId, since_rev: Opt
 }
 
 /// Whether a project with its check-in due is active enough to be woken
-/// (`hive_check_in_skip_when_inactive`): open work (a Wiki review under
-/// way aside), or since the last check-in real routine activity
-/// ([`routine_activity_since`]: clean gate skips, gates still checking and
-/// infra-only failures aside), a discussion ran, or an outcome came ready
-/// to close. Reads only, so a
+/// (`hive_check_in_skip_when_inactive`): open work (the hub's own hidden
+/// check-ins and workers, [`is_check_in`], and Wiki reviews under way
+/// aside: what one of them files or starts is open work itself), or since
+/// the last check-in real routine activity ([`routine_activity_since`]:
+/// clean gate skips, gates still checking and infra-only failures aside),
+/// a discussion ran, or an outcome came ready to close. Reads only, so a
 /// project passed over costs nothing.
 fn active_since(ctx: &Ctx, project: &Project, since: Millis) -> R<bool> {
     let wiki_last = ctx.get::<WikiReviewSchedule>(project.id.as_str())?.and_then(|s| s.last_thread);
-    Ok(has_open_work_beside(ctx, &project.id, &|t| is_wiki_review(t, wiki_last.as_ref()))?
+    Ok(has_open_work_beside(ctx, &project.id, &|t| is_check_in(t) || is_wiki_review(t, wiki_last.as_ref()))?
         || routine_activity_since(ctx, &project.id, since)?
         || discussion_activity_since(ctx, &project.id, since, wiki_last.as_ref())?
         || outcome_ready_since(ctx, &project.id, project.last_check_in_rev)?)
