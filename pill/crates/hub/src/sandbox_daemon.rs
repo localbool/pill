@@ -196,7 +196,7 @@ struct Hung {
 }
 
 impl DaemonPool {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))] // as the tests that use it
     pub(crate) fn with_times(times: Times) -> DaemonPool {
         DaemonPool { times, ..DaemonPool::default() }
     }
@@ -1117,6 +1117,7 @@ impl Staged {
                 Err(err) if err.kind() == AlreadyExists => {}
                 Err(err) if folder.is_none() && matches!(err.kind(), PermissionDenied | ReadOnlyFilesystem) => {
                     let own = std::env::temp_dir().join(format!("pill-hub-staged-{}", random()?));
+                    #[cfg_attr(not(unix), allow(unused_mut))]
                     let mut making = std::fs::DirBuilder::new();
                     #[cfg(unix)]
                     std::os::unix::fs::DirBuilderExt::mode(&mut making, 0o700);
