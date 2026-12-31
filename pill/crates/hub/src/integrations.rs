@@ -215,7 +215,8 @@ use owner_setup::{
 };
 #[cfg(test)]
 use owner_setup::{
-    install_program, machines_for, node_visible_to_thread, on_the_wire, os_support_of, unrecorded_step,
+    install_program, machines_for, node_visible_to_thread, on_the_wire, on_weighed_machine, os_support_of,
+    unrecorded_step,
     MACHINES_BYTES_MOST, PLANNED_DIR, TELEGRAM_SESSION_COMMAND,
 };
 pub use routine_triggers::{

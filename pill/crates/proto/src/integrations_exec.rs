@@ -46,6 +46,7 @@
 //! [`required_tier`], [`check_argv`], [`scrub`] and [`pair_status_of`].
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -7134,6 +7135,46 @@ impl<'a> JsonStrings<'a> {
     }
 }
 
+/// A text as one pass redacts it, its matches put in order, and what a cut
+/// keeps of it (`kept`, bytes of `text`) carried to where that now is: a cut
+/// is chosen on the text as it was read, so no bracket of a
+/// [`CARD_REDACTED`] put in is ever taken for a place to cut, nor does its
+/// length move the edge.
+struct Redacting<'a> {
+    text: &'a str,
+    out: String,
+    copied: usize,
+    kept: Range<usize>,
+    moved: Range<usize>,
+}
+
+impl<'a> Redacting<'a> {
+    fn of(text: &'a str, kept: Range<usize>) -> Self {
+        Redacting { text, out: String::with_capacity(text.len()), copied: 0, moved: kept.clone(), kept }
+    }
+
+    /// `said` in place of `text[from..to]`, after every match put before
+    /// it. A cut inside the match keeps `said` whole.
+    fn put(&mut self, from: usize, to: usize, said: &str) {
+        self.out.push_str(&self.text[self.copied..from]);
+        let at = self.out.len();
+        self.out.push_str(said);
+        self.copied = to;
+        let after = self.out.len();
+        if self.kept.start > from {
+            self.moved.start = if self.kept.start < to { at } else { after + self.kept.start - to };
+        }
+        if self.kept.end > from {
+            self.moved.end = after + self.kept.end.saturating_sub(to);
+        }
+    }
+
+    fn done(mut self) -> (String, Range<usize>) {
+        self.out.push_str(&self.text[self.copied..]);
+        (self.out, self.moved)
+    }
+}
+
 /// The most bytes between a key and its value, plain spaces and tabs
 /// aside ([`KEY_PAD_MOST`]).
 const KEY_GAP_MOST: usize = 24;
@@ -7221,27 +7262,26 @@ fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: b
 }
 
 /// `text` with the value under every one of `keys` that is `least` to
-/// `most` digits put as [`CARD_REDACTED`], the key kept.
-fn redact_keyed(text: &str, keys: &[&str], least: usize, most: usize, separated: bool) -> String {
+/// `most` digits put as [`CARD_REDACTED`], the key kept, and where `kept`
+/// of it now is ([`Redacting`]).
+fn redact_keyed(text: &str, kept: Range<usize>, keys: &[&str], least: usize, most: usize, separated: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
     let mut strings = JsonStrings::of(bytes);
-    let mut out = String::with_capacity(text.len());
-    let (mut copied, mut i) = (0, 0);
+    let mut out = Redacting::of(text, kept);
+    let mut i = 0;
     while i < bytes.len() {
         if bytes[i].is_ascii_alphabetic() && !word_before(bytes, i) {
             let key = keys.iter().find(|key| bytes.get(i..i + key.len()).is_some_and(|said| said.eq_ignore_ascii_case(key.as_bytes())));
             let after_key = key.map(|key| i + key.len()).filter(|end| !bytes.get(*end).is_some_and(|b| word_byte(*b)));
             if let Some((from, to)) = after_key.and_then(|end| keyed_digits(bytes, end, least, most, separated)) {
-                out.push_str(&text[copied..from]);
-                out.push_str(strings.redacted(from, to));
-                (copied, i) = (to, to);
+                out.put(from, to, strings.redacted(from, to));
+                i = to;
                 continue;
             }
         }
         i += 1;
     }
-    out.push_str(&text[copied..]);
-    out
+    out.done()
 }
 
 /// Whether `digits` (ASCII) pass the Luhn check.
@@ -7271,13 +7311,14 @@ fn card_number(bytes: &[u8], from: usize, to: usize) -> bool {
 /// `text` with every run of 13 to 19 digits (alone, or in groups split by
 /// single spaces or `-`) that passes Luhn, and is no part of a word, put as
 /// [`CARD_REDACTED`]: every such window of a run, wherever it starts, and
-/// where windows overlap, all they cover together.
-fn redact_luhn(text: &str) -> String {
+/// where windows overlap, all they cover together. And where `kept` of it
+/// now is ([`Redacting`]).
+fn redact_luhn(text: &str, kept: Range<usize>) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut strings = JsonStrings::of(bytes);
-    let mut out = String::with_capacity(len);
-    let (mut copied, mut i) = (0, 0);
+    let mut out = Redacting::of(text, kept);
+    let mut i = 0;
     while i < len {
         if !(bytes[i].is_ascii_digit() && !word_before(bytes, i)) {
             i += 1;
@@ -7322,14 +7363,11 @@ fn redact_luhn(text: &str) -> String {
         }
         for (first, last) in spans {
             let (from, to) = (groups[first].0, groups[last].1);
-            out.push_str(&text[copied..from]);
-            out.push_str(strings.redacted(from, to));
-            copied = to;
+            out.put(from, to, strings.redacted(from, to));
         }
         i = j.max(i + 1);
     }
-    out.push_str(&text[copied..]);
-    out
+    out.done()
 }
 
 /// `text` with every payment card's number and security code put as
@@ -7349,9 +7387,14 @@ fn redact_luhn(text: &str) -> String {
 /// (`lsrq_...`), a time in milliseconds, a hex digest. A value that stood
 /// bare as a JSON value goes as the string `"[redacted]"`.
 pub fn redact_payment_cards(text: &str) -> String {
-    let coded = redact_keyed(text, CARD_CODE_KEYS, 3, 4, false);
-    let numbered = redact_keyed(&coded, CARD_NUMBER_KEYS, 12, 19, true);
-    redact_luhn(&numbered)
+    redact_cards_keeping(text, 0..text.len()).0
+}
+
+/// [`redact_payment_cards`], and where `kept` of `text` now is.
+fn redact_cards_keeping(text: &str, kept: Range<usize>) -> (String, Range<usize>) {
+    let (coded, kept) = redact_keyed(text, kept, CARD_CODE_KEYS, 3, 4, false);
+    let (numbered, kept) = redact_keyed(&coded, kept, CARD_NUMBER_KEYS, 12, 19, true);
+    redact_luhn(&numbered, kept)
 }
 
 /// `text`, cut out of something longer at its `front` or `back`, with the
@@ -7359,6 +7402,11 @@ pub fn redact_payment_cards(text: &str) -> String {
 /// within [`REDACTION_EDGE`] bytes of it (else that many bytes), so a card
 /// number or code the cut split (`"cvc": "1`) never comes back in part.
 pub fn trim_cut_edges(text: &str, front: bool, back: bool) -> &str {
+    &text[within_cut_edges(text, front, back)]
+}
+
+/// What [`trim_cut_edges`] keeps of `text`, as its bytes.
+fn within_cut_edges(text: &str, front: bool, back: bool) -> Range<usize> {
     const EDGES: &[u8] = b"\n,;{}[]";
     let bytes = text.as_bytes();
     let mut end = bytes.len();
@@ -7383,45 +7431,75 @@ pub fn trim_cut_edges(text: &str, front: bool, back: bool) -> &str {
             start += 1;
         }
     }
-    if start >= end { "" } else { &text[start..end] }
+    if start >= end { 0..0 } else { start..end }
 }
 
-/// A run of digits, spaces and `-` holding more than four digits at a cut
-/// edge (what is left of a card number cut in two) put as [`CARD_REDACTED`].
-fn redact_cut_digits(text: &str, front: bool, back: bool) -> String {
+/// `text` with a run of digits, spaces and `-` holding more than four
+/// digits at a cut edge of `kept` (what is left of a card number cut in
+/// two) put as [`CARD_REDACTED`], its first digit to its last, and where
+/// `kept` of it now is.
+fn redact_cut_digits(text: &str, kept: Range<usize>, front: bool, back: bool) -> (String, Range<usize>) {
     let bytes = text.as_bytes();
     let edge = |b: &u8| b.is_ascii_digit() || matches!(b, b' ' | b'-');
-    let many = |run: &[u8]| run.iter().filter(|b| b.is_ascii_digit()).count() > 4;
-    let (mut start, mut end) = (0, bytes.len());
-    let (mut head, mut tail) = ("", "");
+    // The run `from..to`, from its first digit to its last: none of four
+    // digits or fewer.
+    let many = |from: usize, to: usize| {
+        let run = &bytes[from..to];
+        let (first, last) = (run.iter().position(u8::is_ascii_digit)?, run.iter().rposition(u8::is_ascii_digit)?);
+        (run.iter().filter(|b| b.is_ascii_digit()).count() > 4).then_some((from + first, from + last + 1))
+    };
+    let mut out = Redacting::of(text, kept.clone());
+    let mut start = kept.start;
     if front {
-        let run = bytes.iter().take_while(|b| edge(b)).count();
-        if many(&bytes[..run]) {
-            (start, head) = (run, CARD_REDACTED);
+        let run = bytes[kept.clone()].iter().take_while(|b| edge(b)).count();
+        if let Some((from, to)) = many(start, start + run) {
+            out.put(from, to, CARD_REDACTED);
+            start += run;
         }
     }
     if back {
-        let run = bytes[start..].iter().rev().take_while(|b| edge(b)).count();
-        if many(&bytes[end - run..]) {
-            (end, tail) = (end - run, CARD_REDACTED);
+        let run = bytes[start..kept.end].iter().rev().take_while(|b| edge(b)).count();
+        if let Some((from, to)) = many(kept.end - run, kept.end) {
+            out.put(from, to, CARD_REDACTED);
         }
     }
-    format!("{head}{}{tail}", &text[start..end])
+    out.done()
 }
 
 /// What a run gave back, scrubbed as its integration's output redaction's
-/// presets say ([`redact_payment_cards`]), its cut edges first trimmed
-/// ([`trim_cut_edges`]): `front` and `back` say where it was cut out of
-/// something longer. The manifest's own patterns are the caller's to apply
-/// after, where they are compiled.
+/// presets say ([`redact_payment_cards`]), the piece at each cut edge
+/// dropped ([`trim_cut_edges`], with no preset too): `front` and `back` say
+/// where it was cut out of something longer.
+///
+/// All of `text` is scrubbed before that piece is dropped, so a code whose
+/// key is in the piece and whose digits are past it (`cvc:` ending at
+/// [`REDACTION_EDGE`], then `1234`) is still read as one. Where to cut is
+/// chosen on `text` as it came ([`Redacting`]), and what is left of a number
+/// at that edge ([`redact_cut_digits`]) goes with it. What is kept is then
+/// scrubbed once more, as it reads by itself: a word the cut split may leave
+/// a key or a number standing alone.
+///
+/// The manifest's own patterns are the caller's to apply after, where they
+/// are compiled.
 pub fn redact_output(text: &str, presets: &[RedactionPreset], front: bool, back: bool) -> String {
-    let mut out = trim_cut_edges(text, front, back).to_owned();
+    let kept = within_cut_edges(text, front, back);
+    if kept.is_empty() {
+        return String::new();
+    }
+    let (mut out, mut kept) = (text.to_owned(), kept);
     for preset in presets {
         match preset {
-            RedactionPreset::PaymentCard => out = redact_cut_digits(&redact_payment_cards(&out), front, back),
+            RedactionPreset::PaymentCard => {
+                (out, kept) = redact_cut_digits(&out, kept, front, back);
+                (out, kept) = redact_cards_keeping(&out, kept);
+                if front || back {
+                    out = redact_payment_cards(&out[kept]);
+                    kept = 0..out.len();
+                }
+            }
         }
     }
-    out
+    out[kept].to_owned()
 }
 
 /// A profile's key, as a folder's name: lowercase letters, digits, `-` and
@@ -17791,6 +17869,84 @@ mod tests {
         // Multi-byte text at an edge is cut on a character's boundary.
         let wide = format!("{}é", "é".repeat(REDACTION_EDGE));
         assert!(std::str::from_utf8(redact_output(&wide, &presets, true, true).as_bytes()).is_ok());
+    }
+
+    /// `itm_01MACTYAR1F7NZK7VX33T8Y0Z5`: a key in the piece a cut edge
+    /// drops still has its digits past it scrubbed, wherever the edge falls.
+    #[test]
+    fn a_key_dropped_with_a_cut_edge_still_has_its_value_scrubbed() {
+        let presets = [RedactionPreset::PaymentCard];
+        let front = |text: &str| redact_output(text, &presets, true, false);
+        assert_eq!(front(&format!("{}cvc: 1234 tail", " ".repeat(REDACTION_EDGE - 4))), " [redacted] tail");
+        // A line end between the two is a place to cut.
+        assert_eq!(front("cvc:\n1234 tail"), "[redacted] tail");
+        // The edge at every byte of the key, its gap and its value: the
+        // number under its key alone, no Luhn to find it by.
+        for keyed in ["cvc: 9876", "\"cvv\": \"987\"", "card_number: 9876 9876 9876 9875", "card_number=9876987698769875", "pan: 9876-9876-9876"] {
+            for pad in 0..=REDACTION_EDGE + 4 {
+                let out = front(&format!("{}{keyed} tail", "x ".repeat(pad / 2) + &" ".repeat(pad % 2)));
+                assert!(!out.contains(|c: char| c.is_ascii_digit()) && (out.ends_with(" tail") || " tail".ends_with(&out)), "{keyed:?} after {pad} bytes -> {out:?}");
+            }
+        }
+        // No preset: trimmed all the same, and nothing scrubbed.
+        assert_eq!(redact_output("ab\ncvc: 1234 tail", &[], true, false), "cvc: 1234 tail");
+        assert_eq!(redact_output("cvc: 1234, tail", &[], false, true), "cvc: 1234,");
+    }
+
+    /// What is put in place of a card is no place to cut: its brackets would
+    /// keep digits beside it that go with the edge.
+    #[test]
+    fn a_redaction_at_a_cut_edge_is_no_place_to_cut() {
+        let presets = [RedactionPreset::PaymentCard];
+        // A longer number cut in two, a part of what is left reading as one.
+        for (text, front, back) in [("4000000000006 123456 tail", true, false), ("said 123456 4000000000006", false, true), ("123456 4000000000006 123456", true, true)] {
+            assert_eq!(redact_output(text, &presets, front, back), "", "{text:?}");
+        }
+        // The same, the edge inside it.
+        let straddles = format!("{}4000000000006 123456 tail", " ".repeat(REDACTION_EDGE - 6));
+        assert_eq!(redact_output(&straddles, &presets, true, false), "[redacted] tail");
+        let straddles = format!("said 123456 4000000000006{}", " ".repeat(REDACTION_EDGE - 6));
+        assert_eq!(redact_output(&straddles, &presets, false, true), "said [redacted]");
+        // The place to cut is the text's own, and what is past it is kept.
+        assert_eq!(redact_output("4242, \"cvc\": \"123\", \"ok\": true}", &presets, true, false), " \"cvc\": \"[redacted]\", \"ok\": true}");
+        assert_eq!(redact_output("{\"cvc\": 123, \"number\": \"4242", &presets, false, true), "{\"cvc\": \"[redacted]\",");
+        // A `[redacted]` the program itself printed is its text, cut as before.
+        assert_eq!(redact_output("key [redacted]", &presets, false, true), "key [redacted]");
+        // A word cut in two that leaves a key standing alone.
+        let split = format!("{}xcvc: 123 tail", "x".repeat(REDACTION_EDGE - 1));
+        assert_eq!(redact_output(&split, &presets, true, false), "cvc: [redacted] tail");
+    }
+
+    /// Wherever a stream is cut, at its front, its back or both, no more than
+    /// four digits of a number come back, nor any of a code whose key is
+    /// there whole.
+    #[test]
+    fn a_stream_cut_anywhere_never_gives_a_card_back() {
+        let presets = [RedactionPreset::PaymentCard];
+        // The longest run of digits, single separators passed over.
+        let longest = |text: &str| text.split(|c: char| !(c.is_ascii_digit() || matches!(c, ' ' | '-'))).map(|run| run.chars().filter(char::is_ascii_digit).count()).max().unwrap_or(0);
+        let words = "word ".repeat(30);
+        for said in [
+            format!("{words}number: 4242 4242 4242 4242 cvc: 987 {words}"),
+            format!("{words}{{\"number\": 4242424242424242, \"cvc\": 987}} {words}"),
+            format!("{words}\"cvc\": \"987\", \"number\": \"4242424242424242\" {words}"),
+            format!("{words}card 4000-0566-5566-5556\ncvc:{}987 {words}", " ".repeat(30)),
+        ] {
+            let (key, code) = (said.find("cvc").unwrap(), said.find("987").unwrap());
+            for cut in 0..=said.len() {
+                let (ended, begun) = (redact_output(&said[..cut], &presets, false, true), redact_output(&said[cut..], &presets, true, false));
+                for (out, piece) in [(&ended, &said[..cut]), (&begun, &said[cut..])] {
+                    assert!(longest(out) <= 4, "cut at {cut}: {piece:?} -> {out:?}");
+                }
+                assert!(cut < code + 3 || !ended.contains('9'), "cut at {cut}: {ended:?}");
+                assert!(cut > key || !begun.contains('9'), "cut at {cut}: {begun:?}");
+                for end in (cut..=said.len()).step_by(7) {
+                    let out = redact_output(&said[cut..end], &presets, true, true);
+                    assert!(longest(&out) <= 4, "{cut}..{end} -> {out:?}");
+                    assert!(cut > key || end < code + 3 || !out.contains('9'), "{cut}..{end} -> {out:?}");
+                }
+            }
+        }
     }
 
     /// #20157 m4b: `npm_package` is on the wire only when named; an older

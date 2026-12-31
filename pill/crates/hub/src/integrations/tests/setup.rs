@@ -3037,6 +3037,118 @@ async fn a_sign_in_that_names_no_profile_is_the_default_ones() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The machine connected, one that runs a live sign-in too, and what it is
+/// sent.
+fn signing_machine(hub: &crate::Hub, node: &NodeId) -> tokio::sync::mpsc::Receiver<crate::outbox::Out> {
+    use pill_proto::integrations_exec::{INTEGRATION_EXEC_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
+    let sent = wiped_machine(hub, node);
+    hub.way.files().unwrap().note_features(node, &[INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE].map(str::to_owned), false);
+    sent
+}
+
+/// A thread of the member's on `node`.
+async fn thread_on(hub: &crate::Hub, actor: &Actor, node: &NodeId) -> ThreadId {
+    match send_wiped(hub, actor, "thread", json!({ "name": "thread.create", "args": { "title": "Sets up", "target": format!("node:{node}") } })).await {
+        pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A thread's test and owner's steps of GitHub, as it names them, each with
+/// the step [`setup_tool`] reads.
+fn setup_calls(profile: Option<&str>) -> Vec<(&'static str, &'static str, Value)> {
+    let mut calls = vec![(OWNER_STEP_TOOL, "login", json!({ "integration_id": "github", "step": "login" })), (OWNER_STEP_TOOL, "probe", json!({ "integration_id": "github", "step": "probe" })), (OWNER_STEP_START_TOOL, "login", json!({ "integration_id": "github", "step": "login" }))];
+    if let Some(profile) = profile {
+        calls.push((PROFILE_TEST_TOOL, "poll", json!({ "integration_id": "github" })));
+        for (_, _, args) in &mut calls {
+            args["profile_id"] = json!(profile);
+        }
+    }
+    calls
+}
+
+/// What [`setup_tool`] sends on once a call's machine was weighed.
+async fn sent_on(hub: &crate::Hub, actor: &Actor, thread: &ThreadId, tool: &str, args: &Value) -> Result<pill_proto::Applied, Rejected> {
+    let name = tool.replacen('_', ".", 1);
+    match tool {
+        OWNER_STEP_START_TOOL => owner_step::command_by(&hub.way, actor, Some(thread), &name, args).await,
+        _ => setup_command(&hub.way, actor, &name, args).await,
+    }
+}
+
+/// `itm_01MACXZV4F15F2N33M6BQDN9C6`: a thread's test or owner's step is
+/// sent on with the machine weighed for it named. Its profile moved before
+/// the command looked it up again, it is refused: never run on the machine
+/// it moved to, which the thread was never weighed for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_never_follows_its_profile_to_a_machine_not_weighed() {
+    let (dir, hub, actor, node, row) = wiped_hub("weighed-moved").await;
+    let attic = another_machine(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+
+    // Not moved: each goes to its machine, whole, through the tool itself.
+    for (tool, _, args) in setup_calls(Some("work")) {
+        let (way, by, asked) = (hub.way.clone(), thread.clone(), args.clone());
+        let called = tokio::spawn(async move { setup_tool(&way, &by, tool, &asked).await });
+        let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{tool} {args}: its machine is asked"));
+        wiped_answer(&hub, &node, order.id, IntegrationResult::Refused { reason: "asked of the studio".into() });
+        let said = format!("{:?}", called.await.unwrap());
+        assert!(said.contains("asked of the studio"), "{tool} {args}: {said}");
+    }
+
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(Some("work")) {
+        let args = super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"));
+        assert_eq!(args["node_id"], json!(node), "{tool} {step}");
+        weighed.push((tool, args));
+    }
+    send_wiped(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
+    for (tool, args) in weighed {
+        let refused = sent_on(&hub, &actor, &thread, tool, &args).await.unwrap_err().to_string();
+        assert!(refused.contains("that profile is kept on another machine"), "{tool} {args}: {refused}");
+    }
+    for (machine, sent) in [("the attic", &mut there), ("the studio", &mut studio)] {
+        assert!(wiped_order(sent, Duration::from_millis(300)).await.is_none(), "{machine} is asked nothing");
+    }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The same with no profile named and none kept as `default`: one kept on
+/// another machine before the command looked again does not take the step
+/// there. It stays a setup of its own, on the machine weighed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_step_naming_no_profile_stays_on_the_machine_weighed() {
+    let (dir, hub, actor, node) = connected_hub("weighed-default").await;
+    let attic = another_machine(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (signing_machine(&hub, &node), signing_machine(&hub, &attic));
+    let mut weighed = Vec::new();
+    for (tool, step, args) in setup_calls(None) {
+        let args = super::on_weighed_machine(&hub.way, &thread, tool, step, args).await.unwrap_or_else(|why| panic!("{tool}: {why}"));
+        assert_eq!((&args["node_id"], args.get("profile_id")), (&json!(node), None), "{tool} {step}");
+        weighed.push((tool, args));
+    }
+    send_wiped(&hub, &actor, "add", json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": "Default", "slug": DEFAULT_PROFILE, "node": attic, "capability_tier": "standard" } })).await;
+    for (tool, args) in weighed {
+        let (order, said) = tokio::join!(
+            async {
+                let order = wiped_order(&mut studio, KEEPS_WAIT).await.unwrap_or_else(|| panic!("{tool} {args}: the machine weighed is asked"));
+                wiped_answer(&hub, &node, order.id.clone(), IntegrationResult::Refused { reason: "asked of the studio".into() });
+                order
+            },
+            sent_on(&hub, &actor, &thread, tool, &args)
+        );
+        assert!(format!("{said:?}").contains("asked of the studio"), "{tool} {args}: {said:?}");
+        let (IntegrationOp::OwnerStep { run, .. } | IntegrationOp::Probe { run, .. } | IntegrationOp::OwnerStepStart { run, .. }) = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!(run.profile, DEFAULT_PROFILE, "{tool} {args}");
+    }
+    assert!(wiped_order(&mut there, Duration::from_millis(300)).await.is_none(), "the machine never weighed is asked nothing");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A machine that will not wipe the removed one, or is away: the new one
 /// is refused there, never run as the old one, however long that is. The
 /// first it does once the machine will has the old one's wiped first, and

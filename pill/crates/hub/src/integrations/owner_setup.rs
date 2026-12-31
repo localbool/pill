@@ -1264,6 +1264,35 @@ pub async fn drop_ended_staged_secrets_in(record: &crate::record::Record, keys: 
     }
 }
 
+/// `args` of a test or an owner's step (`tool`, its `step`) as they are sent
+/// on once the machine it acts on is one `thread` may set an integration up
+/// on ([`node_for_thread`]): that very machine named (`node_id`), whether the
+/// thread named one or not. The command looks its target up again, as the
+/// owner, and a profile moved since, or a `default` one kept since on another
+/// machine, would else take the step to one never weighed: named, the first
+/// is refused ([`target_in`]) and the second is a setup of its own on the
+/// machine weighed ([`owner_target_in`]).
+pub(super) async fn on_weighed_machine(way: &WayIn, thread: &ThreadId, tool: &str, step: &str, mut args: Value) -> Result<Value, String> {
+    // An owner's step naming no profile is a kept `default` profile's
+    // ([`owner_target_in`]): its machine is the one weighed, and the step is
+    // sent on with that very profile named, never looked up again by its
+    // slug. A pane is opened for a machine, not a profile.
+    let of_a_step = tool != PROFILE_TEST_TOOL && step != "open_privacy_pane";
+    let target = if of_a_step { owner_target_in(way, &args, Some(thread)).await } else { target_for(way, thread, &args, tool == PROFILE_TEST_TOOL).await }.map_err(|why| why.to_string())?;
+    node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+    let signs_in = tool == OWNER_STEP_START_TOOL || (tool == OWNER_STEP_TOOL && step == "login");
+    if signs_in && signing_way(&target.entry, target.row.as_ref(), text_arg(&args, "provider")).is_some_and(|auth_way| auth_way.pastes_code()) {
+        return Err(PASTED_CODE_IS_THE_OWNERS.to_owned());
+    }
+    if let Some(map) = args.as_object_mut() {
+        map.insert("node_id".into(), json!(target.node));
+        if let (true, Some(row)) = (of_a_step, &target.row) {
+            map.insert("profile_id".into(), json!(row.id.as_str()));
+        }
+    }
+    Ok(args)
+}
+
 /// One of [`SETUP_TOOLS`] called by `thread`: run as the owner, its answer
 /// as a command's. An extension's pairing link is never made from a
 /// thread's call: that needs the owner's screen on its machine (a
@@ -1316,25 +1345,7 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
                     return Ok(crate::tools::command_answer(&applied));
                 }
             }
-            // An owner's step naming no profile is a kept `default`
-            // profile's ([`owner_target_in`]): its machine is the one
-            // weighed, and the step is sent on with that very profile
-            // named, never looked up again by its slug. A pane is opened
-            // for a machine, not a profile.
-            let of_a_step = tool != PROFILE_TEST_TOOL && step != "open_privacy_pane";
-            let target = if of_a_step { owner_target_in(way, &args, Some(thread)).await } else { target_for(way, thread, &args, tool == PROFILE_TEST_TOOL).await }.map_err(|why| why.to_string())?;
-            node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
-            if let (true, Some(row), Some(map)) = (of_a_step, &target.row, args.as_object_mut()) {
-                map.insert("profile_id".into(), json!(row.id.as_str()));
-            }
-            let signs_in = tool == OWNER_STEP_START_TOOL || (tool == OWNER_STEP_TOOL && step == "login");
-            if signs_in && signing_way(&target.entry, target.row.as_ref(), text_arg(&args, "provider")).is_some_and(|auth_way| auth_way.pastes_code()) {
-                return Err(PASTED_CODE_IS_THE_OWNERS.to_owned());
-            }
-            // The machine weighed is the one a pane is opened on.
-            if step == "open_privacy_pane" {
-                args["node_id"] = json!(target.node);
-            }
+            args = built_on_heap(|| on_weighed_machine(way, thread, tool, &step, args)).await?;
         }
         EXTENSION_PAIR_TOOL => {
             let named = json!({ "integration_id": text_arg(&args, "integration"), "profile_id": text_arg(&args, "profile") });
