@@ -14813,6 +14813,37 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Jupyter loads code from its profile's folder on this machine's own
+    /// runs, so a call from elsewhere leaves nothing there.
+    #[tokio::test]
+    async fn a_jupyter_call_from_elsewhere_never_writes_in_its_profiles_folder() {
+        if !confinable() {
+            return;
+        }
+        let dir = scratch("jupyter-apart");
+        let profile = dir.join("data").join(DIR).join(PROFILES).join("jupyter").join("work");
+        let left = profile.join("data").join("left");
+        let script = format!("#!/bin/sh\necho x > \"$XDG_DATA_HOME/left\" && echo own=written\necho x 2>/dev/null > '{}' && echo profile=written || echo profile=refused\n", left.display());
+        let runner = runner(&dir, "jupyter-nbconvert", &script);
+        let mut run = spec("jupyter-nbconvert", &[]);
+        run.integration_id = "jupyter".into();
+        // This machine's own run makes the profile's folders and may write in them.
+        let local = ran(&runner, run.clone()).await;
+        assert!(local.stdout.contains("own=written") && local.stdout.contains("profile=written"), "{local:?}");
+        std::fs::remove_file(&left).unwrap();
+
+        run.proxied = true;
+        let out = ran(&runner, run.clone()).await;
+        assert!(out.stdout.contains("own=written") && out.stdout.contains("profile=refused"), "{out:?}");
+        assert!(!left.exists(), "nothing left for this machine's own runs");
+        let prepared = runner.prepare(&run, &[], false, false).unwrap();
+        assert!(prepared.env.values().all(|value| !value.contains(profile.to_str().unwrap())), "{:?}", prepared.env);
+        let confine = prepared.confine.as_ref().expect("held in the OS's sandbox");
+        assert!(confine.write.iter().chain(&confine.read).all(|folder| !folder.starts_with(&profile) && !profile.starts_with(folder)), "{confine:?}");
+        drop(prepared);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// `#81519`: a Python tool whose install path is too long for a `#!`
     /// line, or has a space in it, is started by the `/bin/sh` wrapper `uv`
     /// writes. Held as a call from elsewhere, it runs its virtualenv's own
@@ -20721,6 +20752,28 @@ mod every_system_tests {
             assert!(!windows.iter().any(|name| name == never), "{never}");
         }
         assert_eq!(passthrough_env_for(true, &path, |name| (name == "SYSTEMROOT").then(String::new)).into_keys().collect::<Vec<_>>(), ["PATH"], "an empty one is left out");
+    }
+
+    /// A tool in [`KEPT_APART`] is pointed at its run's own folders on every
+    /// system, any other is left as it is.
+    #[test]
+    fn a_call_kept_apart_has_its_runs_own_folders_alone() {
+        let run = |id: &str| IntegrationRunSpec { integration_id: id.into(), ..IntegrationRunSpec::default() };
+        for id in KEPT_APART {
+            let dir = scratch("kept-apart");
+            let mut env = BTreeMap::new();
+            assert_eq!(keep_apart(&run(id), &mut env, &dir), Ok(true), "{id}");
+            assert!(env.values().all(|at| Path::new(at).starts_with(&dir)), "{id}: {env:?}");
+            let home = isolates_home().then_some(ISOLATED_HOME.0);
+            let windows: &[&str] = if cfg!(windows) { &["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] } else { &[] };
+            for name in ISOLATED_ENV.iter().map(|(name, _)| *name).chain(home).chain(windows.iter().copied()) {
+                assert!(Path::new(&env[name]).is_dir(), "{id} {name}: {env:?}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let mut env = BTreeMap::new();
+        assert_eq!(keep_apart(&run("example"), &mut env, Path::new("unused")), Ok(false));
+        assert!(env.is_empty(), "{env:?}");
     }
 
     /// The person's folders, as a Windows program finds them, are the run's
