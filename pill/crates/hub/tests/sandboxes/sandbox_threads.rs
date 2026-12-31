@@ -66,8 +66,8 @@ const CONSULTS: &[&str] = &[
 /// `refuse`: `create` fails with the code it holds; `create-wait`: the
 /// seconds `create` takes; every `create` asked is noted in `create-calls`
 /// and, while `create-gate` is there, waits for it to go; `never-runs`:
-/// its sandboxes never get past `starting`; `resume-fail`: `resume`
-/// fails with `unavailable`;
+/// its sandboxes never get past `starting`, or are in the state it holds
+/// from the first; `resume-fail`: `resume` fails with `unavailable`;
 /// `resume-paused`: `resume` fails with `provider_paused`, as Home
 /// Sandbox paused by its operator says;
 /// `resume-wait`: the seconds `resume` takes; `max-running`: `resume`
@@ -123,7 +123,7 @@ create)
     if [ -n "$mode" ] && ! grep -qx -- "$mode" "$here/inbound-modes"; then echo "{\"error\":{\"code\":\"invalid_input\",\"message\":\"unknown inbound mode $mode\"}}"; exit 2; fi
   fi
   n="sb-$$"; mkdir "$root/$n"
-  if [ -f "$here/never-runs" ]; then echo starting > "$root/$n/state"; else echo running > "$root/$n/state"; fi
+  if [ -f "$here/never-runs" ]; then s="$(cat "$here/never-runs")"; echo "${s:-starting}" > "$root/$n/state"; else echo running > "$root/$n/state"; fi
   echo "{\"id\":\"$n\",\"state\":\"starting\"}" ;;
 status) shift; echo "$1" >> "$here/statuses"; [ -d "$root/$1" ] || gone; echo "{\"id\":\"$1\",\"state\":\"$(cat "$root/$1/state")\"}" ;;
 endpoint) shift; id="$1"; [ -d "$root/$id" ] || gone
@@ -1676,6 +1676,27 @@ async fn a_sandbox_that_never_runs_is_destroyed_first_and_a_failed_wake_never_mo
     std::fs::remove_file(m.provs[1].here.join("resume-fail")).unwrap();
     let (_, conn) = ensure_at(&mut m, &thread, &[0, 1], EnsureOpts::default(), 1).await;
     assert_eq!(conn.sandbox, b.sandbox_id, "woken where it was");
+}
+
+/// A sandbox made that failed, and that its plugin could not delete, is said
+/// `starting` as it is made and `stopped` from then on: the next provider is
+/// tried within seconds, never after all the time a sandbox may take to run,
+/// and what is left there is destroyed once it can be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_sandbox_said_stopped_fails_over_at_once() {
+    let mut m = setup_many_with("sandbox-fresh-stopped", &[("Lab Sandbox", PRIVATE), ("Mock Cloud", CLOUD)], |config| config.sandbox_wake_ms = 600_000).await;
+    let first = m.provs[0].here.clone();
+    std::fs::write(first.join("never-runs"), "stopped").unwrap();
+    std::fs::write(first.join("destroy-fails"), "").unwrap();
+    let thread = thread_at(&mut m, "Stopped as it was made", "sandbox:auto");
+    let (_, conn) = ensure_at(&mut m, &thread, &[0, 1], EnsureOpts::default(), 1).await;
+    let left = boxes(&first);
+    assert_eq!((lines(&first.join("created-args")).len(), left.len()), (1, 1), "made there once, and not deleted yet");
+    let b = m.hub.sandbox_links.binding(&thread).unwrap();
+    assert_eq!((b.provider.clone(), b.sandbox_id.clone(), b.state), (m.provs[1].provider.id.clone(), conn.sandbox.clone(), BindingState::Running));
+    std::fs::remove_file(first.join("destroy-fails")).unwrap();
+    m.hub.sandbox_links.reap_now().await;
+    assert!(boxes(&first).is_empty(), "{left:?} is destroyed by the reaper");
 }
 
 /// #48008: a provider paused by its operator (Home Sandbox's
