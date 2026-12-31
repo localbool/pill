@@ -9368,7 +9368,7 @@ impl Tools {
             begun(start).await;
             // Boxed: a patch's pipeline (read, audit, patch, verify, diff,
             // send) is a deep future, kept off the worker thread's stack.
-            let (content, error, wrong) = Box::pin(self.deliverables.call(&self.way, &frame.thread, &frame.call, &frame.tool, arguments)).await;
+            let (content, error, wrong) = Box::pin(self.deliverables.call(&self.way, &frame.thread, &frame.call, frame.at, &frame.tool, arguments)).await;
             return (content, error, ArgsWrong::shape_if(wrong));
         }
         if [CHANNEL_REACT, CHANNEL_EDIT, CHANNEL_UNSEND, CHANNEL_LOCATION, CHANNEL_LOCATION_REQUEST].contains(&frame.tool.as_str()) {
