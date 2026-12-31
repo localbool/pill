@@ -11,10 +11,11 @@
 //! - by the clean Git tree it is ([`CleanKey`]), for any thread of the same
 //!   project: two checkouts of one commit are one archive. A thread's
 //!   machine only says which tree its folder is, and whoever writes a folder
-//!   writes its Git index too, so none is ever found so before the hub has
-//!   reckoned its signature from the archive's own bytes, each file's object
-//!   id among them ([`signature_of`]): what one thread is sent for a tree is
-//!   that tree, whoever packed it.
+//!   writes its Git index too, so what is found so is an archive the hub
+//!   wrote itself of the files in the machine's, and only once it reckoned the
+//!   signature from its bytes, each file's object id among them
+//!   ([`clean_copy`]): what one thread is sent for a tree is that tree, whoever
+//!   packed it and whichever `tar` unpacks it.
 //!
 //! What a machine sends is read within [`LIMITS`] ([`each`]), however little
 //! of it there is to unpack.
@@ -33,7 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use pill_proto::sandbox_jobs::{PACK_DELTA_DELETES, PACK_DELTA_FILES, PACK_DELTA_INFO};
+use pill_proto::sandbox_jobs::{PACK_DELTA_DELETES, PACK_DELTA_FILES, PACK_DELTA_INFO, SANDBOX_ARCHIVE_MOST};
 use pill_proto::{NodeId, ThreadId};
 use sha2::Digest;
 
@@ -84,12 +85,17 @@ pub(crate) struct CachedArchive {
     sync_id: Option<String>,
     /// Its tree's fingerprint (`job_receipts::tree_fingerprint`), once read.
     pub fingerprint: OnceLock<String>,
-    /// The clean tree and signature it was last said to be and is not: said
-    /// so again, it is not read again.
+    /// The clean tree and signature it was last said to be, and no copy of it
+    /// was found to be: said so again, it is not read again.
     not_clean: Mutex<Option<(String, String)>>,
 }
 
 impl CachedArchive {
+    /// The one to be at `path`: whatever is there goes with it.
+    fn at(path: PathBuf, sync_id: Option<String>) -> CachedArchive {
+        CachedArchive { path, size: 0, sync_id, fingerprint: OnceLock::new(), not_clean: Mutex::default() }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -170,17 +176,26 @@ pub(crate) struct CleanCheck {
 }
 
 impl CleanCheck {
-    /// Finds the archive by its key from now on if it is that very tree,
-    /// reckoned from its bytes. Blocks.
+    /// Writes the archive anew, and finds what it wrote by its key from now on
+    /// if that is that very tree, reckoned from its bytes. Blocks.
     pub fn run(self) {
         let _one = locked(&self.cache.checking);
-        // One that is not (line endings, a filter, an index that lies) is
-        // still its own thread's folder, and no more.
-        if signature_of(self.archive.path(), &self.key.tree).is_ok_and(|signature| signature == self.key.signature) {
-            self.cache.keep(&self.archive, None, Some(self.key.clone()), Instant::now());
-        } else {
-            *locked(&self.archive.not_clean) = Some((self.key.tree.clone(), self.key.signature.clone()));
+        match self.copied() {
+            Ok((copy, signature)) if signature == self.key.signature => self.cache.keep(&Arc::new(copy), None, Some(self.key.clone()), Instant::now()),
+            // One that is not (line endings, a filter, an index that lies) is
+            // still its own thread's folder, and no more.
+            _ => *locked(&self.archive.not_clean) = Some((self.key.tree.clone(), self.key.signature.clone())),
         }
+    }
+
+    /// The hub's own copy of the archive, and what it signs as. One that comes
+    /// to nothing is removed as any other archive is.
+    fn copied(&self) -> Result<(CachedArchive, String), String> {
+        let mut copy = CachedArchive::at(self.cache.place().map_err(unwritten)?, None);
+        // One past all that is kept would only have the others let go of.
+        let signature = clean_copy(self.archive.path(), &copy.path, &self.key.tree, self.cache.max_bytes.min(SANDBOX_ARCHIVE_MOST), &LIMITS)?;
+        copy.size = std::fs::metadata(&copy.path).map_err(unwritten)?.len();
+        Ok((copy, signature))
     }
 }
 
@@ -216,9 +231,8 @@ impl FolderCache {
         locked(&self.entries)
     }
 
-    /// Keeps the archive at `from`, which nothing writes to again, beside it.
-    /// It is found by nothing yet, and gone with what this gives.
-    pub fn add(&self, from: &Path, sync_id: Option<String>) -> io::Result<Arc<CachedArchive>> {
+    /// Where the next archive goes, in the folder they are kept in.
+    fn place(&self) -> io::Result<PathBuf> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut make = std::fs::DirBuilder::new();
         make.recursive(true);
@@ -227,9 +241,15 @@ impl FolderCache {
         make.create(&self.dir)?;
         // Never a name an earlier hub's was: what still held one removes it.
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let path = self.dir.join(format!("{since:x}-{}-{}.tgz", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        Ok(self.dir.join(format!("{since:x}-{}-{}.tgz", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+    }
+
+    /// Keeps the archive at `from`, which nothing writes to again, beside it.
+    /// It is found by nothing yet, and gone with what this gives.
+    pub fn add(&self, from: &Path, sync_id: Option<String>) -> io::Result<Arc<CachedArchive>> {
+        let path = self.place()?;
         link_or_copy(from, &path, |from, to| std::fs::hard_link(from, to))?;
-        let mut archive = CachedArchive { path, size: 0, sync_id, fingerprint: OnceLock::new(), not_clean: Mutex::default() };
+        let mut archive = CachedArchive::at(path, sync_id);
         archive.size = std::fs::metadata(&archive.path)?.len();
         Ok(Arc::new(archive))
     }
@@ -400,12 +420,18 @@ type Unzipped = Metered<flate2::read::MultiGzDecoder<io::BufReader<std::fs::File
 /// within `limits`: to its last byte, as the sum its gzip ends with is checked
 /// only there. Nothing may follow its last entry but zeros: another `tar` than
 /// this one might go on to read it.
-fn each(archive: &Path, limits: &Limits, mut of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
+fn each(archive: &Path, limits: &Limits, of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
+    each_as(archive, limits, false, of)
+}
+
+/// As [`each`]; or, `raw`, each header there is as an entry of its own, those
+/// too that only hold a name too long for the one after them.
+fn each_as(archive: &Path, limits: &Limits, raw: bool, mut of: impl FnMut(&mut tar::Entry<'_, Unzipped>) -> Result<(), String>) -> Result<(), String> {
     let file = std::fs::File::open(archive).map_err(|err| format!("an archive could not be opened: {err}"))?;
     let left = Rc::new(Cell::new((limits.read, None)));
     let until_next = |most| left.set((left.get().0, most));
     let mut archive = tar::Archive::new(Metered { from: flate2::read::MultiGzDecoder::new(io::BufReader::new(file)), left: left.clone() });
-    let mut entries = archive.entries().map_err(unread)?;
+    let mut entries = archive.entries().map_err(unread)?.raw(raw);
     loop {
         until_next(Some(limits.heading));
         let Some(entry) = entries.next() else { break };
@@ -464,35 +490,46 @@ fn apply_delta_within(base: &Path, base_id: &str, delta: &Path, to: &Path, most:
     part.push(".part");
     let part = PathBuf::from(part);
     let made = (|| {
-        let file = std::fs::File::create(&part).map_err(unwritten)?;
-        let mut out = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(Capped { out: file, left: most }), LEVEL));
-        let mut left = UNPACKED_MOST;
-        // A name may be there more than once (Git lists a file in conflict
-        // once a side): each of them is gone.
-        let mut removed: HashSet<&[u8]> = HashSet::new();
-        each(base, limits, |entry| {
-            let name = name_of(entry);
-            if let Some(name) = gone.get(&name) {
-                removed.insert(name);
-            } else if !held.contains(&name) {
-                copy(&mut out, entry, &name, &mut left)?;
+        write_archive(&part, most, |out| {
+            let mut left = UNPACKED_MOST;
+            // A name may be there more than once (Git lists a file in conflict
+            // once a side): each of them is gone.
+            let mut removed: HashSet<&[u8]> = HashSet::new();
+            each(base, limits, |entry| {
+                let name = name_of(entry);
+                if let Some(name) = gone.get(&name) {
+                    removed.insert(name);
+                } else if !held.contains(&name) {
+                    copy(out, entry, &name, &mut left)?;
+                }
+                Ok(())
+            })?;
+            if removed.len() != gone.len() {
+                return Err("it says files are gone that were not there".to_owned());
             }
-            Ok(())
+            each(delta, limits, |entry| {
+                let name = entry.path_bytes().into_owned();
+                name.strip_prefix(PACK_DELTA_FILES.as_bytes()).map_or(Ok(()), |name| copy(out, entry, name, &mut left))
+            })
         })?;
-        if removed.len() != gone.len() {
-            return Err("it says files are gone that were not there".to_owned());
-        }
-        each(delta, limits, |entry| {
-            let name = entry.path_bytes().into_owned();
-            name.strip_prefix(PACK_DELTA_FILES.as_bytes()).map_or(Ok(()), |name| copy(&mut out, entry, name, &mut left))
-        })?;
-        out.into_inner().and_then(|out| out.finish()).and_then(|out| out.into_inner().map_err(io::IntoInnerError::into_error)).map_err(unwritten)?;
         std::fs::rename(&part, to).map_err(unwritten)
     })();
     if made.is_err() {
         let _ = std::fs::remove_file(&part);
     }
     made
+}
+
+/// An archive being written by the hub.
+type Written = tar::Builder<flate2::write::GzEncoder<io::BufWriter<Capped>>>;
+
+/// Writes the archive at `to`, of what `with` puts in it and `most` bytes at
+/// most. One it fails to write whole is for the caller to remove.
+fn write_archive(to: &Path, most: u64, with: impl FnOnce(&mut Written) -> Result<(), String>) -> Result<(), String> {
+    let file = std::fs::File::create(to).map_err(unwritten)?;
+    let mut out = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(Capped { out: file, left: most }), LEVEL));
+    with(&mut out)?;
+    out.into_inner().and_then(|out| out.finish()).and_then(|out| out.into_inner().map_err(io::IntoInnerError::into_error)).map(drop).map_err(unwritten)
 }
 
 fn unwritten(err: io::Error) -> String {
@@ -645,19 +682,42 @@ impl Write for Capped {
     }
 }
 
+/// Writes the files of the machine's archive at `archive` into one of the
+/// hub's own at `to`, and gives what that signs as ([`signature_within`]):
+/// what is signed is what a sandbox is sent, its headers the hub's, so no
+/// `tar` can find in it what this one does not. The machine's own is refused
+/// all the same where another `tar` might read it as other files than these:
+/// no machine's packer writes one so.
+fn clean_copy(archive: &Path, to: &Path, tree: &str, most: u64, limits: &Limits) -> Result<String, String> {
+    use tar::EntryType;
+    each_as(archive, limits, true, |entry| match entry.header().entry_type() {
+        EntryType::Regular | EntryType::Symlink | EntryType::GNULongName | EntryType::GNULongLink if is_plainly_told(entry.header()) => Ok(()),
+        _ => Err(NOT_TOLD.into()),
+    })?;
+    write_archive(to, most, |out| {
+        let mut left = UNPACKED_MOST;
+        each(archive, limits, |entry| {
+            let name = name_of(entry);
+            if !is_plain_name(&name) {
+                return Err(NOT_TOLD.into());
+            }
+            copy(out, entry, &name, &mut left)
+        })
+    })?;
+    signature_within(to, tree, *limits)
+}
+
+/// Why an archive is not looked at as a clean tree's.
+const NOT_TOLD: &str = "an archive holds what no clean tree is told by";
+
 /// What a pack of the clean Git tree `tree` would sign this archive as, were
 /// it that tree's files (`pill_proto::sandbox_jobs::PACK_CLEAN_TREE`): the
 /// SHA-256 of the tree's id and a line for each file, sorted by name, of its
 /// name, permissions, size (a link's: `l`, and its target's length) and the
 /// id Git gives an object of its bytes. Reckoned from the archive alone.
 ///
-/// None for one that might be read as other files than these: by the line it
-/// would sign (a name that holds what parts a line, or is there twice) or by
-/// a sandbox's `tar` ([`is_plainly_told`]).
-fn signature_of(archive: &Path, tree: &str) -> Result<String, String> {
-    signature_within(archive, tree, LIMITS)
-}
-
+/// None for one whose lines might be those of other files: a name in it holds
+/// what parts a line, or is there twice.
 fn signature_within(archive: &Path, tree: &str, limits: Limits) -> Result<String, String> {
     use tar::EntryType;
     let sha256 = tree.len() == 64;
@@ -665,8 +725,8 @@ fn signature_within(archive: &Path, tree: &str, limits: Limits) -> Result<String
     let mut room = limits;
     each(archive, &limits, |entry| {
         let name = name_of(entry);
-        if !is_plain_name(&name) || name.iter().any(|b| matches!(b, b'\x01' | b'\n')) || !is_plainly_told(entry)? {
-            return Err("an archive holds what no clean tree is told by".into());
+        if !is_plain_name(&name) || name.iter().any(|b| matches!(b, b'\x01' | b'\n')) {
+            return Err(NOT_TOLD.into());
         }
         room.hold(&name)?;
         let (mode, size, object) = match entry.header().entry_type() {
@@ -696,22 +756,18 @@ fn signature_within(archive: &Path, tree: &str, limits: Limits) -> Result<String
     Ok(crate::keys::hex(&sum.finalize()))
 }
 
-/// Whether every `tar` reads an entry's header as this one does. They differ
-/// in what they make of `pax` records, of a header of neither format, of what
-/// one of GNU's holds where the other's has the start of a name, and of a
-/// number written as no `tar` writes it.
-fn is_plainly_told(entry: &mut tar::Entry<'_, impl Read>) -> Result<bool, String> {
+/// Whether every `tar` reads a header as this one does. They differ in what
+/// they make of one of neither format, of what one of GNU's holds where the
+/// other's has the start of a name, and of a number written as no `tar` writes
+/// it.
+fn is_plainly_told(header: &tar::Header) -> bool {
     let number = |field: &[u8]| {
         let digits = field.iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
         digits > 0 && field[digits..].iter().all(|b| matches!(b, 0 | b' '))
     };
-    if entry.pax_extensions().map_err(unread)?.is_some() {
-        return Ok(false);
-    }
-    let header = entry.header();
     let known = header.as_ustar().is_some() || (header.as_gnu().is_some() && header.as_bytes()[345..].iter().all(|b| *b == 0));
     let old = header.as_old();
-    Ok(known && number(&old.mode) && number(&old.size))
+    known && number(&old.mode) && number(&old.size)
 }
 
 /// The id Git gives `size` bytes of `from` as a file's: the SHA-1 (the SHA-256,
@@ -831,6 +887,15 @@ mod tests {
     }
 
     const INFO: &[u8] = b"v=1\nbase=p1\n";
+
+    fn signature_of(archive: &Path, tree: &str) -> Result<String, String> {
+        signature_within(archive, tree, LIMITS)
+    }
+
+    /// What the hub's own copy of `archive` signs as, written beside it.
+    fn copy_signs(archive: &Path, tree: &str) -> Result<String, String> {
+        clean_copy(archive, &archive.with_extension("copy"), tree, 1 << 20, &LIMITS)
+    }
 
     /// What was sent before put together with what changed since is what a
     /// whole pack of the folder would be now: the same tree to a receipt.
@@ -1012,6 +1077,8 @@ mod tests {
             assert!(err.contains("a name in it is too long"), "{err}");
             let err = signature_of(&at("delta.tgz"), "t").unwrap_err();
             assert!(err.contains("a name in it is too long"), "{err}");
+            let err = copy_signs(&at("delta.tgz"), "t").unwrap_err();
+            assert!(err.contains("a name in it is too long") || (long == tar::EntryType::XHeader && err == NOT_TOLD), "{err}");
         }
         // A file that unpacks past the most, zeros after its end that do, and
         // the same in what it is put on.
@@ -1025,6 +1092,7 @@ mod tests {
             assert!(tried(&limits).unwrap_err().contains("it unpacks to more than a folder may"));
         }
         assert!(signature_within(&at("delta.tgz"), "t", small).unwrap_err().contains("it unpacks to more"));
+        assert!(clean_copy(&at("delta.tgz"), &at("copy.tgz"), "t", 1 << 20, &small).unwrap_err().contains("it unpacks to more"));
         std::fs::copy(at("delta.tgz"), at("big.tgz")).unwrap();
         written(&at("delta.tgz"), notes);
         let err = apply_delta_within(&at("big.tgz"), "p1", &at("delta.tgz"), &at("to.tgz"), 1 << 30, &small).unwrap_err();
@@ -1266,7 +1334,8 @@ mod tests {
         cache.to_check(&true_one, clean.clone()).unwrap().run();
         assert!(cache.to_check(&cache.add(&at, None).unwrap(), clean).is_none(), "one is found so already");
         let found = cache.clean_trees("prj_a");
-        assert!(found.len() == 1 && Arc::ptr_eq(&found[0].1, &true_one));
+        assert!(found.len() == 1 && found[0].1.path() != true_one.path(), "the hub's own, not its machine's");
+        assert_eq!(signature_of(found[0].1.path(), &tree).unwrap(), signature);
 
         archive(&at, &[], "", &[(b"d", Is::Dir)]);
         assert!(signature_of(&at, &tree).is_err());
@@ -1292,7 +1361,7 @@ mod tests {
         let line = |name: &str, bytes: &[u8]| format!("{name}\x01-rw-r--r--\x01{}\x01{}\n", bytes.len(), object(bytes));
         assert_eq!(line(&name, b"code"), line("a", b"test") + &line("b", b"code"));
         archive(&at("forged.tgz"), &[], "", &[(name.as_bytes(), text("code"))]);
-        assert_eq!(signature_of(&at("forged.tgz"), &tree).unwrap_err(), "an archive holds what no clean tree is told by");
+        assert_eq!(signature_of(&at("forged.tgz"), &tree).unwrap_err(), NOT_TOLD);
         let cache = FolderCache::new(at("kept"));
         let clean = CleanKey { group: "prj_a".into(), tree: tree.clone(), signature };
         cache.to_check(&cache.add(&at("forged.tgz"), None).unwrap(), clean.clone()).unwrap().run();
@@ -1300,11 +1369,11 @@ mod tests {
 
         for name in [&b"a\nb"[..], b"a\x01b", b"../a", b"/a", b"a/../b", b"a//b", b"a/"] {
             archive(&at("bad.tgz"), &[], "", &[(name, text("x"))]);
-            assert!(signature_of(&at("bad.tgz"), &tree).is_err(), "{name:?}");
+            assert!(copy_signs(&at("bad.tgz"), &tree).is_err(), "{name:?}");
         }
         for twice in [&b"a"[..], b"./a"] {
             archive(&at("bad.tgz"), &[], "", &[(b"a", text("test")), (twice, text("test"))]);
-            assert_eq!(signature_of(&at("bad.tgz"), &tree).unwrap_err(), "an archive holds a file twice");
+            assert_eq!(copy_signs(&at("bad.tgz"), &tree).unwrap_err(), "an archive holds a file twice");
         }
 
         // More of it past where it ends: in a second gzip member, and after
@@ -1312,15 +1381,15 @@ mod tests {
         let good = std::fs::read(at("true.tgz")).unwrap();
         archive(&at("more.tgz"), &[], "", &[(b"evil", text("evil"))]);
         std::fs::write(at("bad.tgz"), [good.clone(), std::fs::read(at("more.tgz")).unwrap()].concat()).unwrap();
-        assert_eq!(signature_of(&at("bad.tgz"), &tree).unwrap_err(), "an archive goes on past its end");
+        assert_eq!(copy_signs(&at("bad.tgz"), &tree).unwrap_err(), "an archive goes on past its end");
         written(&at("bad.tgz"), |out| {
             out.append(&header(b"a", tar::EntryType::Regular, 4), &b"test"[..]).unwrap();
             out.get_mut().write_all(&[0; 512]).unwrap();
             out.append(&header(b"evil", tar::EntryType::Regular, 4), &b"evil"[..]).unwrap();
         });
-        assert_eq!(signature_of(&at("bad.tgz"), &tree).unwrap_err(), "an archive goes on past its end");
+        assert_eq!(copy_signs(&at("bad.tgz"), &tree).unwrap_err(), "an archive goes on past its end");
         std::fs::write(at("bad.tgz"), [&good[..], b"more"].concat()).unwrap();
-        assert!(signature_of(&at("bad.tgz"), &tree).is_err());
+        assert!(copy_signs(&at("bad.tgz"), &tree).is_err());
 
         // Headers not every `tar` reads alike.
         let header_of = |change: &dyn Fn(&mut tar::Header)| {
@@ -1330,7 +1399,7 @@ mod tests {
                 header.set_cksum();
                 out.append(&header, &b"test"[..]).unwrap();
             });
-            signature_of(&at("bad.tgz"), &tree)
+            copy_signs(&at("bad.tgz"), &tree)
         };
         header_of(&|_| {}).unwrap();
         let odd: [&dyn Fn(&mut tar::Header); 5] = [
@@ -1341,14 +1410,146 @@ mod tests {
             &|header| header.as_old_mut().size.copy_from_slice(b"0000004\x007777"),
         ];
         for (n, odd) in odd.iter().enumerate() {
-            assert_eq!(header_of(*odd).unwrap_err(), "an archive holds what no clean tree is told by", "{n}");
+            assert_eq!(header_of(*odd).unwrap_err(), NOT_TOLD, "{n}");
         }
         written(&at("bad.tgz"), |out| {
             let records = b"23 GNU.sparse.name=ev\n\n";
             out.append(&header(b"x", tar::EntryType::XHeader, records.len() as u64), &records[..]).unwrap();
             out.append(&header(b"a", tar::EntryType::Regular, 4), &b"test"[..]).unwrap();
         });
-        assert!(signature_of(&at("bad.tgz"), &tree).is_err(), "pax records");
+        assert!(copy_signs(&at("bad.tgz"), &tree).is_err(), "pax records");
+    }
+
+    /// The header before an entry that holds a name, or a link's target, too
+    /// long for its own is looked at too: GNU `tar` takes a size of `+11`
+    /// there for 3445 and the files after it for the rest of the name, where
+    /// others read 9.
+    #[test]
+    fn a_long_names_own_header_hides_no_file() {
+        let dir = Dir::new("long-headers");
+        let at = |name: &str| dir.0.join(name);
+        let tree = "a".repeat(40);
+        let of = |long: tar::EntryType, size: &[u8]| {
+            written(&at("sent.tgz"), |out| {
+                out.append(&header(b"Makefile", tar::EntryType::Regular, 4), &b"all:"[..]).unwrap();
+                let mut name = header(b"././@LongLink", long, 9);
+                name.as_old_mut().size.fill(0);
+                name.as_old_mut().size[..size.len()].copy_from_slice(size);
+                name.set_cksum();
+                out.append(&name, &b"guard.sh\0"[..]).unwrap();
+                if long == tar::EntryType::GNULongName {
+                    out.append(&header(b"stand-in", tar::EntryType::Regular, 6), &b"exit 1"[..]).unwrap();
+                } else {
+                    out.append(&header(b"link", tar::EntryType::Symlink, 0), io::empty()).unwrap();
+                }
+                out.append(&header(b"z", tar::EntryType::Regular, 1), &b"z"[..]).unwrap();
+            });
+        };
+        for long in [tar::EntryType::GNULongName, tar::EntryType::GNULongLink] {
+            let cache = FolderCache::new(at("kept"));
+            of(long, b"00000000011\0");
+            let clean = CleanKey { group: "prj_a".into(), tree: tree.clone(), signature: copy_signs(&at("sent.tgz"), &tree).unwrap() };
+            for size in [&b"+11"[..], b"+0000000011", b" 11", b"11\x0077", b"\x80\0\0\0\0\0\0\0\0\0\0\x09"] {
+                of(long, size);
+                if size.starts_with(b"+") {
+                    assert_eq!(signature_of(&at("sent.tgz"), &tree).unwrap(), clean.signature, "to this reader it is that tree");
+                }
+                assert_eq!(copy_signs(&at("sent.tgz"), &tree).unwrap_err(), NOT_TOLD, "{long:?} {size:?}");
+                let sent = cache.add(&at("sent.tgz"), None).unwrap();
+                cache.to_check(&sent, clean.clone()).unwrap().run();
+                assert!(cache.clean_trees("prj_a").is_empty(), "{long:?} {size:?}");
+                assert_eq!(files_in(&at("kept")), 1, "nothing is left of its copy");
+            }
+            // Told as every `tar` tells it, it is shared.
+            of(long, b"00000000011\0");
+            cache.to_check(&cache.add(&at("sent.tgz"), None).unwrap(), clean).unwrap().run();
+            assert_eq!(cache.clean_trees("prj_a").len(), 1, "{long:?}");
+        }
+    }
+
+    /// What is found by a clean tree is the hub's own archive of its files:
+    /// the same of each, and nothing else its machine's holds.
+    #[test]
+    fn what_is_shared_of_a_clean_tree_is_the_hubs_own() {
+        let dir = Dir::new("own");
+        let at = |name: &str| dir.0.join(name);
+        let tree = "a".repeat(40);
+        let (name, target) = ([b"d/".repeat(70), b"f".to_vec()].concat(), b"t/".repeat(80));
+        written(&at("sent.tgz"), |out| {
+            for (n, (name, target, bytes)) in [(&b"./run.sh"[..], &b""[..], &b"#!/bin/sh\n"[..]), (&name, b"", b"deep"), (b"near", b"run.sh", b""), (b"far", &target, b""), (&[&name[..], b"-link"].concat(), &target, b"")].into_iter().enumerate() {
+                let mut header = header(b"", if target.is_empty() { tar::EntryType::Regular } else { tar::EntryType::Symlink }, bytes.len() as u64);
+                header.set_mode(if n == 0 { 0o755 } else { 0o644 });
+                header.set_mtime(1_000 + n as u64);
+                // What no signature tells of, and no sandbox is to be sent.
+                header.set_uid(1_234);
+                header.set_username("someone").unwrap();
+                header.as_old_mut().linkname = field(out, tar::EntryType::GNULongLink, target).unwrap();
+                header.as_old_mut().name = field(out, tar::EntryType::GNULongName, name).unwrap();
+                header.set_cksum();
+                out.append(&header, bytes).unwrap();
+            }
+        });
+        let signature = signature_of(&at("sent.tgz"), &tree).unwrap();
+        let clean = CleanKey { group: "prj_a".into(), tree: tree.clone(), signature: signature.clone() };
+        let cache = FolderCache::new(at("kept"));
+        let sent = cache.add(&at("sent.tgz"), Some("p1".into())).unwrap();
+        cache.keep_folder(&sent, key("prj_a"));
+        cache.to_check(&sent, clean).unwrap().run();
+        let shared = cache.clean_trees("prj_a").pop().unwrap().1;
+        assert!(shared.path() != sent.path() && shared.sync_id().is_none());
+        assert_ne!(std::fs::read(shared.path()).unwrap(), std::fs::read(sent.path()).unwrap());
+        assert_eq!(shared.size, std::fs::metadata(shared.path()).unwrap().len());
+        assert_eq!(signature_of(shared.path(), &tree).unwrap(), signature);
+        assert_eq!(tree_fingerprint(shared.path()).unwrap(), tree_fingerprint(sent.path()).unwrap());
+        let told = |archive: &Path| {
+            let mut told = Vec::new();
+            each(archive, &LIMITS, |entry| {
+                let (name, target, header) = (name_of(entry), entry.link_name_bytes().map(|target| target.into_owned()), entry.header());
+                told.push((name, target, header.mode().unwrap(), header.mtime().unwrap()));
+                assert!(archive != shared.path() || (header.uid().unwrap() == 0 && header.username_bytes().is_none_or(<[u8]>::is_empty)));
+                Ok(())
+            })
+            .unwrap();
+            told
+        };
+        assert_eq!(told(shared.path()), told(sent.path()));
+        // The machine's is still its folder's, and either goes without the
+        // other.
+        assert!(Arc::ptr_eq(&cache.folder(&key("prj_a")).unwrap(), &sent));
+        cache.forget(&sent);
+        drop(sent);
+        assert_eq!(files_in(&at("kept")), 1);
+        shared.link_to(&at("to")).unwrap();
+        cache.forget(&shared);
+        drop(shared);
+        assert_eq!(files_in(&at("kept")), 0);
+        assert_eq!(signature_of(&at("to"), &tree).unwrap(), signature);
+    }
+
+    /// The hub's copy takes its own room among what is kept, and one past all
+    /// of it is not kept in place of the others.
+    #[test]
+    fn a_clean_trees_copy_is_kept_within_the_same_bounds() {
+        let dir = Dir::new("copy-room");
+        let at = |name: &str| dir.0.join(name);
+        let tree = "a".repeat(40);
+        // Bytes that do not compress.
+        let noise: Vec<u8> = (0..200u32).flat_map(|n| sha2::Sha256::digest(n.to_le_bytes())).collect();
+        archive(&at("sent.tgz"), &[], "", &[(b"noise", Is::File(0o644, noise))]);
+        let clean = CleanKey { group: "prj_a".into(), tree: tree.clone(), signature: copy_signs(&at("sent.tgz"), &tree).unwrap() };
+        let size = std::fs::metadata(at("sent.copy")).unwrap().len();
+        for (most, shared) in [(size - 1, false), (size + 5, true), (size + 10, true)] {
+            let kept = at(&format!("kept-{most}"));
+            let cache = FolderCache::with_limits(kept.clone(), most, 3, TTL);
+            cache.keep_folder(&cache.add(&dir.sized("other", 10), Some("p1".into())).unwrap(), key("prj_a"));
+            let sent = cache.add(&at("sent.tgz"), None).unwrap();
+            cache.to_check(&sent, clean.clone()).unwrap().run();
+            assert_eq!(cache.clean_trees("prj_a").len(), usize::from(shared), "{most}");
+            let other = most != size + 5;
+            assert_eq!(cache.folder(&key("prj_a")).is_some(), other, "{most}");
+            drop(sent);
+            assert_eq!(files_in(&kept), usize::from(shared) + usize::from(other), "{most}");
+        }
     }
 
     /// Only a few wait to be checked, one for each tree: what is sent faster
