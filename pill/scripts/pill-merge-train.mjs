@@ -1954,6 +1954,9 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   // What a Stripe Link spend may be, one table for the three that check it.
   ["pill/crates/proto/fixtures/link-spend-amounts.json", ["pill/crates/hub", "pill/crates/record"]],
   ["pill/crates/proto/src/card_payloads_kept.txt", ["pill/crates/hub"]],
+  // How keys are found in a job's text: pill-record's upkeep test holds its rules' version to these sources.
+  ["pill/crates/proto/src/link_tokens.rs", ["pill/crates/record"]],
+  ["pill/crates/proto/src/userinfo.rs", ["pill/crates/record"]],
   ["pill/crates/proto/src/wire.rs", ["pill/crates/release"]],
   ["pill/crates/record/tests/common/", ["pill/crates/hub"]],
   // pill-hub's local_key tests look in this one for each call they expect tried, not the folder.
