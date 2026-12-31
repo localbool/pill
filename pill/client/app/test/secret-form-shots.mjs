@@ -3,15 +3,17 @@
 // served with its own `_headers`, opened at a link as `https://secrets.pill.link/<hub>#k=&t=` is, and answered through
 // the real end-to-end handshake (sync/src/pill_link/tunnel.ts, version 2) by a hub made up in the page, behind the one
 // socket the form dials. Filled and sent by its own fields and button. Desktop (1440x900, mouse), Tablet (834x1194,
-// finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `low` (1440x800, mouse) and `narrow` (360x740,
-// finger) when asked for, but for the shots where an answer must stand still as it fails, which are drawn at them always. Each
-// frame is measured: no sideways scroll, no control under 44px on a finger, nothing said by the page, whom it goes to the
-// largest words on it (the assistant its hub names, with its picture where it has one and no mark where it has none; the
-// hub, where it names none), the hub's id always shown, no corner open under its band, the Vault's forms where the page
-// connected and their fields as tall as their answers, no focus ring and a tone on each button the keyboard reaches; the findings go to `audit.json`, any is a failure (exit 1).
+// finger) and Phone (390x844, finger), Dark (ink) and Light (paper); `low` (1440x800, mouse), `narrow` (360x740,
+// finger), `slim` (320x568, finger) and `short` (740x300, finger, the page at its foot) when asked for, but for the shots
+// where an answer must stand still as it fails, which are drawn at them always. Each frame is measured: no sideways
+// scroll, no control under 44px on a finger, nothing said by the page, whom it goes to the largest words on it (the
+// assistant its hub names, with its picture where it has one and no mark where it has none; the hub, where it names
+// none), the hub's id always shown, no corner open under its band, the Vault's forms where the page connected and their
+// fields as tall as their answers, no focus ring and a tone on each button the keyboard reaches; the findings go to
+// `audit.json`, any is a failure (exit 1).
 //
 //   npx vite build -c vite.secrets.config.ts && CHROME=/path/to/chrome node test/secret-form-shots.mjs --out /tmp/shots
-//     [--frames desk,low,tablet,phone,narrow] [--modes ink,paper] [--only card,card-filled,card-done]
+//     [--frames desk,low,tablet,phone,narrow,slim,short] [--modes ink,paper] [--only card,card-filled,card-done]
 //     [--each-focus]: every control drawn with the keyboard on it, not the primary alone
 
 import { spawn } from "node:child_process";
@@ -42,7 +44,10 @@ const FRAMES = [
   { name: "tablet", key: "tablet", width: 834, height: 1194, finger: true },
   { name: "phone", key: "phone", width: 390, height: 844, finger: true },
   { name: "narrow", key: "narrow", width: 360, height: 740, finger: true, asked: true },
-].filter((f) => list("frames", "desk,low,tablet,phone,narrow").includes(f.key));
+  { name: "slim", key: "slim", width: 320, height: 568, finger: true, asked: true },
+  // A small phone held sideways: pressed with the page at its foot, where the line over the answers is out of view.
+  { name: "short", key: "short", width: 740, height: 300, finger: true, asked: true, foot: true },
+].filter((f) => list("frames", "desk,low,tablet,phone,narrow,slim,short").includes(f.key));
 /** Whether a shot is drawn at a frame: at one drawn only when asked for, those that must stand still there. */
 const drawnAt = (f, shot) => !f.asked || shot.still || argv.includes("--frames");
 const MODES = list("modes", "ink,paper");
@@ -186,6 +191,8 @@ const SHOTS = [
     { name: `share-still-${id}-untold`, still: PRESS(id).click, spec: ALWAYS, steps: [PRESS(id), TOLD], why: `\u201c${label}\u201d not sent. Try again`, focus: PRESS(id).click, replies: [{ ok: false, error: UNREAD }] },
     { name: `share-still-${id}-lost`, still: PRESS(id).click, spec: ALWAYS, steps: [PRESS(id), TOLD], why: "No answer from your hub. Check Pill, or try again", focus: PRESS(id).click, replies: [{ lost: true }] },
   ]),
+  // A password typed, and emptied by a no that was not taken: the link's terms say so, over the answers, and none moves.
+  ...[["new", ALWAYS], ["agents", { ...ALWAYS, card: { ...ALWAYS.card, password: "agent", replaces_yours: true } }]].map(([of, spec]) => ({ name: `share-still-decline-typed-${of}`, still: PRESS("decline").click, spec, steps: [CARD_PASSWORD, PRESS("decline"), TOLD], why: "\u201cDecline\u201d not sent. Try again", focus: PRESS("decline").click, replies: [{ ok: false, error: UNREAD }] })),
   // A secret sent and not read: its link is not spent, so its form stays, emptied.
   { name: "card-untold", ...CARD, fill: FILL, steps: [SENT, TOLD], why: "Not sent. Enter it again.", replies: [{ ok: false, error: UNREAD }], kept: undefined },
   { name: "expired", refuse: "the link expired" },
@@ -420,7 +427,7 @@ for (const finger of [false, true]) {
       } else if (s.click) {
         // In its own face first: a line that wraps in the fallback's moves what is under it as the face comes.
         await run(`(document.body.offsetHeight, document.fonts.ready.then(() => true))`);
-        const at = await run(`(() => { const el = document.querySelector(${J(s.click)}); el.scrollIntoView({ block: "nearest" }); const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+        const at = await run(`(() => { const el = document.querySelector(${J(s.click)}); if (${!!f.foot}) document.querySelector(".vf-page").scrollTop = 1e6; el.scrollIntoView({ block: "nearest" }); const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
         if (s.click === shot.still) pressedAt = at.y;
         for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
         await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
@@ -464,6 +471,9 @@ for (const finger of [false, true]) {
     if (shot.still) {
       const by = (await run(`(() => { const b = document.querySelector(${J(shot.still)}).getBoundingClientRect(); return b.top + b.height / 2; })()`)) - pressedAt;
       if (!(Math.abs(by) <= 1)) findings.push(`the answer moved ${by}px as it failed`);
+      // Still, and told: the whole line is in the view, with nothing drawn over it.
+      const told = await run(`(() => { const w = document.querySelector("#cs-password-h > span"), b = w.getBoundingClientRect(); return b.top >= 8 && b.bottom <= innerHeight && [b.top + 2, b.bottom - 2].every((y) => w.contains(document.elementFromPoint(b.left + 4, y))); })()`);
+      if (!told) findings.push("what was wrong is out of view, or against its edge");
     }
     if (shot.retry && (await run(`document.querySelector(${J(RETRY)})?.textContent.trim()`)) !== "Retry") findings.push("no Retry");
     if (shot.focus && !(await run(`document.activeElement.matches(${J(shot.focus)})`))) findings.push(`the focus is not on ${shot.focus}: ${await run("document.activeElement.id || document.activeElement.outerHTML.slice(0, 80)")}`);
