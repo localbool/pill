@@ -1308,10 +1308,28 @@ test("Bills & Invoices: a row's second line is whole beside the detail too, and 
   const note = await v.run(async () => {
     for (let n = 0; n < 60 && document.getElementById("ac-note").hidden; n++) await new Promise((ok) => setTimeout(ok, 16));
     const m = document.querySelector("#ac-note .sk-m"), end = m.getBoundingClientRect().right;
-    return [...m.querySelectorAll(".sk-f")].map((f) => [f.textContent, f.getBoundingClientRect().right <= end + 1]);
+    return [...m.querySelectorAll(".sk-f")].map((f) => [f.textContent, f.getBoundingClientRect().right <= end + 1, f.getBoundingClientRect().top]);
   });
   assert.deepEqual(note.slice(0, 2).map((x) => x[1]), [true, true], JSON.stringify(note));
+  assert.equal(note[0][2], note[1][2], `both on the line shown, not one hidden under it: ${JSON.stringify(note)}`);
   assert.match(note.map((x) => x[0]).join(""), /^Ledger .* \u00b7 Open list /);
+});
+
+test("Bills & Invoices: the aging figures stand three and three where the list is 640px or less, and in one row above that", async (t) => {
+  const seen = new Set();
+  for (const [size, theme, width, height] of [...SIZES, ["landscape iPad in the app", TABLET, 863, 780], ["narrow desk", DESK, 1000, 845]]) {
+    const v = await pilot(t, "bills", { theme, width, height });
+    await v.run(() => document.fonts.ready.then(() => true));
+    const [list, rows] = await v.run(() => {
+      const figs = document.getElementById("ac-figs"), tops = [...figs.children].map((f) => Math.round(f.getBoundingClientRect().top));
+      let box = figs.parentElement;
+      while (!getComputedStyle(box).containerName.split(" ").includes("u-page")) box = box.parentElement;
+      return [box.clientWidth, [...new Set(tops)].map((y) => tops.filter((x) => x === y).length)];
+    });
+    seen.add(list <= 640);
+    assert.deepEqual(rows, list <= 640 ? [3, 3] : [6], `${size}, a list of ${list}px`);
+  }
+  assert.equal(seen.size, 2, "both sides of 640px");
 });
 
 test("under the system's High Contrast the row or cell chosen is outlined in the View's own frame, and on one pane none is", async (t) => {

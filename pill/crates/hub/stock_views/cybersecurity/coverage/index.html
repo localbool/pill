@@ -25,7 +25,7 @@
 </main>
 <style>
 /*sheet:begin*/
-/* The retrofit sheet: what every Kit 3 stock View adds to the kit, word for word the same in all of them. */
+/* What every Kit 3 stock View adds to the kit, the same in all of them. */
 /* Icon buttons side by side leave the tabs room; a detail's tabs and actions wrap. */
 .sk .u-bar > .u-ib + .u-ib, .sk .u-bar > .u-grow { margin-inline-start: -8px; }
 .sk .u-bar[data-foot] { flex-wrap: wrap; row-gap: 8px; padding-block: 4px; }
@@ -34,18 +34,18 @@
 .sk-dot { width: 14px; color: var(--u-text-3); text-align: center; }
 .sk-src { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--u-text-2); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .u-pane-body > .sk-src { min-height: 36px; padding: 6px 16px 2px; }
-.sk-src > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-src > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; }
 .u-split[data-stack] .sk-attn { padding-inline-end: 16px; }
 html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; }
 .sk-attn-go { display: grid; flex: 1 1 0; grid-template-columns: var(--_lead-w) minmax(0, 1fr) 14px; align-content: center; align-items: center; column-gap: 10px; min-width: 0; min-height: var(--_wrow); padding: 4px 12px; border: 0; border-radius: 12px; background: none; color: var(--u-text); text-align: start; cursor: pointer; }
-.sk-attn-go:hover { background: var(--u-panel); }
-.sk-attn-go:focus-visible { background: var(--_lit); }
 .sk-attn-go > :last-child { color: var(--u-text-2); }
 .sk-t { display: block; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .sk-attn .sk-t { font-weight: 600; }
-.sk-m { display: flex; align-items: baseline; gap: 6px; min-width: 0; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
-.sk-m > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sk-m { display: flex; align-items: baseline; gap: 6px; overflow: hidden; color: var(--u-text-2); font-size: 12px; line-height: 16px; white-space: nowrap; }
+.sk-m > :first-child, .sk-attn .sk-f { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sk-attn .sk-m > span { height: 16px; white-space: normal; }
+.sk-attn .sk-f { vertical-align: top; white-space: nowrap; }
 .sk-m > :not(:first-child) { flex: none; }
 .sk-figs { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; padding: 8px 16px 10px; }
 .sk-figs dt { color: var(--u-text-2); font-size: 12px; line-height: 16px; }
@@ -60,9 +60,9 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 :where(html[data-pointer="coarse"], html[data-frame="phone"]) .sk-gh { min-height: 36px; }
 .sk-row { align-content: center; align-items: baseline; min-height: var(--_wrow); margin-inline: 8px; padding: 4px 12px; border-radius: 12px; cursor: pointer; }
 :is(.sk-row, .sk-attn-go) > pill-icon:first-child { align-self: start; width: var(--_lead-w); height: var(--_lead-w); margin-top: calc((20px - var(--_lead-w)) / 2); }
-.sk-row:hover { background: var(--u-panel); }
+.sk-row:hover, .sk-attn-go:hover { background: var(--u-panel); }
 .sk-row[aria-selected="true"], .sk-row[aria-selected="true"]:hover { background: var(--u-step); }
-.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible { background: var(--_lit); }
+.sk-row:focus-visible, .sk-row[aria-selected="true"]:focus-visible, .sk-attn-go:focus-visible { background: var(--_lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="fault"] { color: var(--_fault-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="warn"] { color: var(--_warn-lit); }
 :is(.sk-row, .sk-cell):focus-visible [data-tone="info"] { color: var(--_info-lit); }
@@ -102,10 +102,12 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .u-split[data-stack] .sk-cell:not([data-fine])[aria-current="true"]:not(:hover, :focus-visible) { background: var(--_tint); }
 .sk .u-timeline { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 14px; }
 .sk .u-timeline > .u-tl-ev { grid-column: 1 / -1; grid-template-columns: subgrid; }
-@container u-page (max-width: 640px) { .sk-wide { display: none !important; } }
+@container u-page (max-width: 640px) {
+  .sk-wide { display: none !important; }
+  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
+}
 @container u-page (min-width: 641px) { .sk-slim { display: none !important; } }
 @container u-page (max-width: 480px) {
-  .sk-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 12px; }
   .sk-figs[data-wide] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sk-call > :not(.sk-call-h) { padding-inline-start: 0; }
   .sk-dl { grid-template-columns: minmax(8ch, max-content) minmax(0, 1fr); column-gap: 12px; }
