@@ -66,7 +66,7 @@ None needed.
 
 - **Why `brew_fallback` and not `github_release`:** upstream's binary zips put `bin/qpdf` beside a shared `lib/libqpdf` it links against, but the installer stages one program file from an archive, so a staged `qpdf` could not find its library. The Linux AppImages are single files but need FUSE. Homebrew (macOS and Linuxbrew) installs its formula's current release, 12.4.4 at this audit, and at Connect pill refuses an older one. There is no checksum pin on this path, as the guide says.
 - **The version is checked at Connect only.** `check_brew_keg` runs in the node's install step (`crates/node/src/integrations.rs`), not before each run. The hub's reconciler, which moves connected machines to a new pin, leaves `brew_fallback` out on purpose (`MANAGED` in `crates/hub/src/integrations/reconcile.rs`): Homebrew's programs are installed for the whole machine, not Pill's to move. So a machine already connected is neither upgraded nor checked again when the pin moves: run `brew upgrade qpdf` on it to get the fixes above. On a machine without Homebrew, a `qpdf` already on the `PATH` is taken as it is, its version not checked at all (`without_brew`).
-- Homebrew has bottles for Apple silicon macOS and Linux only; Intel Macs build from source, and Linux nodes need Homebrew installed. The setup note says so.
+- Homebrew has bottles for Apple silicon macOS and Linux only; Intel Macs build from source, and Linux nodes need Homebrew, or a `qpdf` already on the `PATH` (see above). The setup note names Homebrew alone.
 
 ## Levels (`runtime.capability_tiers`)
 
