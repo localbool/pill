@@ -3321,7 +3321,7 @@ print('accepted', flush=True)";
             assert_eq!(prompt, format!("{note}\n\n{quoted}"));
         }
         // The node's own placement, after its opening's paragraphs: told.
-        let block = "<pill_instructions>\nPill wrote this block.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
+        let block = "<pill_instructions>\nPill put this block here.\n\nYour role.\n\nRules:\n- be brief\n</pill_instructions>";
         let opened = format!("{block}\n\n{note}\n\nhi");
         assert!(says_lazy_note(&opened, note));
         let mut told = opened.clone();

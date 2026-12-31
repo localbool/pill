@@ -2294,8 +2294,9 @@ fn say(mut to: Value, prompt: &str, words: Option<&str>) -> Value {
 }
 
 /// The tag Pill's own words before a turn's message stand in
-/// ([`with_opening`]).
-const OPENING_TAG: &str = "pill_instructions";
+/// ([`with_opening`]). The engine's name for it: it keeps a block so tagged
+/// whole when it replays a long edited message.
+const OPENING_TAG: &str = zeron_engine::sessions::HOST_OPENING_TAG;
 
 /// What [`OPENING_TAG`]'s block says of itself first: Pill put it there,
 /// never the sender of the message under it, whom it does not name (a
@@ -9760,6 +9761,10 @@ mod tests {
         // command still one.
         let blank = Opening { role: " \n".into(), rules: vec!["  ".into()], registry: Some(" ".into()), wiki: Some("\n".into()) };
         assert_eq!(with_opening(Some(&blank), &[], "/compact"), "/compact");
+        // What the block adds to every opening, which the hub's budgets count
+        // (`OPENING_FRAME_CHARS` in pill-hub's `prompt.rs`): change both.
+        let bare = Opening { role: "R".into(), rules: Vec::new(), registry: None, wiki: None };
+        assert_eq!(with_opening(Some(&bare), &[], "M").chars().count(), 343 + "RM".len(), "pill-hub's `OPENING_FRAME_CHARS` counts the block's own words");
     }
 
     /// What the block says of itself, however few words it takes: Pill put
