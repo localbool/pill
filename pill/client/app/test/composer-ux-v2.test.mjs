@@ -1664,18 +1664,21 @@ test("names longer than their list: a task's holder who is not in it stands firs
         whole(m, where, touch);
         assert.deepEqual([m.rows[0].name, m.rows.map((r) => r.on).indexOf(true), m.rows.filter((r) => r.on).length], [says, 0, 1], `${where}: first, and the one chosen: ${J(m)}`);
         assert.equal(await app.run(`document.querySelectorAll('.hdp [title], .itm .chip[title]').length`), 0, `${where}: said by its row, never by a tooltip`);
-        // Its own row picked: it is the holder already, so nothing is asked for.
+        // Its own row picked: it is the holder already, so nothing is asked for, and the list stays, as on any row chosen.
         const before = held();
         await app.run(`(document.querySelector('.hdp[data-open] [role=option]').click(), true)`);
-        await app.until(`!document.querySelector('.hdp')`, 5_000);
         await sleep(300);
         assert.deepEqual(held(), before, `${where}: still held by it`);
+        await shut();
       }
 
       const where = `${width}, where it runs`;
       step(where);
       await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}), true)`);
-      await app.until(`location.hash.includes(${J(thread)}) && !!document.querySelector('.cmp .comp-r > .u-mp-place')?.getClientRects().length`, 20_000);
+      await app.until(`location.hash.includes(${J(thread)}) && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg')`, 20_000);
+      // A phone's composer rests as one line, its chips drawn once it is written in.
+      if (width < 600) await app.run(`(${M}.focus(), true)`);
+      await app.until(`!!document.querySelector('.cmp .comp-r > .u-mp-place')?.getClientRects().length`, 10_000);
       await app.run(`(document.querySelector('.cmp .comp-r > .u-mp-place').click(), true)`);
       await app.until(`!!(${NAMES})?.rows.some((r) => r.name === ${J(AWAY)} && r.word === 'Unavailable')`, 15_000).catch(say(app, NAMES));
       const m = await unmoved(app, NAMES), first = m.rows[0], off = m.rows.find((r) => r.name === AWAY && r.word);
@@ -1716,7 +1719,7 @@ test("a picker the composer opened, closed: the words have the focus again, but 
       await app.run(`(__pill.go(${J({ project: of, screen: { kind: "thread", id } })}), true)`);
       await app.until(`location.hash.includes(${J(id)}) && !location.hash.includes('lineage') && !!document.querySelector('.th:not(.fresh,.home-th) > .cmp #msg') && !!__pill.the().row('thread', ${J(id)})`, 20_000);
       await app.run(`__keep(${J(id)}, ${J(as)})`);
-      await sleep(300);
+      await sleep(600);
     };
     const elsewhere = async (id, of, what) => {
       await app.run(`(__pill.go(${J({ project: of, screen: { kind: "thread", id, lineage: true } })}), true)`);
@@ -1733,9 +1736,13 @@ test("a picker the composer opened, closed: the words have the focus again, but 
       await key(app, "Enter");
       return opened(what);
     };
-    // A model that is gone: sending asks for another, with the picker opened from the words. Sent as Enter sends, the focus
-    // in the words, as an iPhone leaves it there under a press on Send.
-    const gones = { ...astra, model: "A model nobody runs now" };
+    // A thread that names no model, on a harness that runs nothing without one: sending asks for one, with the picker opened
+    // from the words. Sent as Enter sends, the focus in the words, as an iPhone leaves it there under a press on Send.
+    const gones = { ...astra, model: "", role: null, follows_assistant: false };
+    await app.run(`(() => { const p = __pill.the(), read = p.read.bind(p); p.read = (name, ...a) => (name === 'settings.defaults' ? read(name, ...a).then((d) => ({ ...d, own_harness: false, harnesses_needing_a_model: ['codex'] })) : read(name, ...a)); return true; })()`);
+    // The page asks for its defaults again once there is another model.
+    made(app, "model.add", { name: "One more model", names: { harnesses: [{ harness: "codex", name: "one-more-model" }] } });
+    await sleep(1_000);
     const send = async (what) => {
       await words(app, WORDS);
       await app.run(`(${M}.focus(), document.querySelector('.cmp > form.comp').requestSubmit(), true)`);

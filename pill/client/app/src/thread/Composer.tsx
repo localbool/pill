@@ -1820,11 +1820,14 @@ export function Composer(props: {
     pickerFromWords = false;
     return false;
   };
-  /** The words take the focus back from a picker that closes, their caret where it was: never from what has it meanwhile. */
-  const wordsFromPicker = () => {
+  /**
+   * The words take the focus back from a picker that closes, their caret where it was: never from what has it meanwhile.
+   * `away`: its chip had stepped out, so ui-sdk gave the focus to what is drawn nearest it, the microphone: nobody went there.
+   */
+  const wordsFromPicker = (away: boolean) => {
     const el = field?.element(), at = document.activeElement;
     if (!el?.getClientRects().length || el.closest("[inert]") || untrack(parked) || inWords(at)) return;
-    if (focusLost() || at?.closest(".u-mp, .pkp")) field?.focus(true);
+    if (away || focusLost() || at?.closest(".u-mp, .pkp")) field?.focus(true);
   };
   /** The open picker closed (`Picker` `onClose`). */
   const backFromPicker = (away: boolean, left?: boolean, to?: Element | null) => {
@@ -1838,8 +1841,8 @@ export function Composer(props: {
     if (touchOnly() ? left || !mine : !mine && !away) return;
     // A finger's, within the press that closed it, once the picker has let the page go: iOS raises no keyboard for a focus
     // given a frame later. Else a frame on, so the key that closed it is never typed into the words.
-    if (touchOnly() && !openedByKey()) queueMicrotask(wordsFromPicker);
-    requestAnimationFrame(wordsFromPicker);
+    if (touchOnly() && !openedByKey()) queueMicrotask(() => wordsFromPicker(away));
+    requestAnimationFrame(() => wordsFromPicker(away));
   };
   const slashEffects: SlashEffects = {
     insert: (words) => field?.insertBlock(words),
