@@ -2253,12 +2253,13 @@ export function mobileReadersOf(files) {
 }
 
 /**
- * Whether pill/agent-skill's check reads `file`: anything in the package but Markdown other than SKILL.md, which is
- * bundled into pill-agent.mjs; and client/sync's sources, which are too, with the tsconfig.json and package.json
- * esbuild and tsc read for them (a compiler option there changes the built file).
+ * Whether pill/agent-skill's check reads `file`: anything in the package but its README.md (other Markdown can be
+ * bundled into pill-agent.mjs, as SKILL.md is); and client/sync's sources, which are bundled too, with the tsconfig.json
+ * and package.json esbuild and tsc read for them (a compiler option there changes the built file). That check holds
+ * this to all that is bundled (pill/agent-skill/test/inputs-coverage.test.mjs).
  */
 export function touchesAgentSkill(file) {
-  if (file.startsWith(`${AGENT_SKILL_PKG}/`)) return !file.endsWith(".md") || file === `${AGENT_SKILL_PKG}/SKILL.md`;
+  if (file.startsWith(`${AGENT_SKILL_PKG}/`)) return file !== `${AGENT_SKILL_PKG}/README.md`;
   return file.startsWith("pill/client/sync/src/") || file === "pill/client/sync/tsconfig.json" || file === "pill/client/sync/package.json";
 }
 

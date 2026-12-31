@@ -1153,8 +1153,8 @@ test("planVerification: a change to what pill-agent.mjs is built from runs pill/
   const step = { name: "pill/agent-skill: check", cwd: "pill/agent-skill", cmd: "npm test", pkg: "pill/agent-skill", prepPkgs: ["pill/agent-skill"], keys: ["js:pill/agent-skill"] };
   const want = { ...step, forceCi: false };
 
-  // SKILL.md is bundled into pill-agent.mjs (src/mcp.ts imports it).
-  for (const rel of ["src/main.ts", "build.mjs", "pill-agent.mjs", "tsconfig.json", "test/agent.test.mjs", "SKILL.md"]) {
+  // SKILL.md is bundled into pill-agent.mjs (src/mcp.ts imports it), and any other Markdown but the README could be.
+  for (const rel of ["src/main.ts", "build.mjs", "pill-agent.mjs", "tsconfig.json", "test/agent.test.mjs", "SKILL.md", "src/HELP.md", "src/README.md"]) {
     assert.deepEqual(planVerification([`pill/agent-skill/${rel}`], fs), [want], rel);
   }
   for (const rel of ["package.json", "package-lock.json"]) {
@@ -1194,22 +1194,16 @@ test("planVerification: a change to what pill-agent.mjs is built from runs pill/
   ]);
   assert.equal(reverifyOverlap(laneA, planVerification(["pill/agent-skill/src/line.ts"], fs, { lane: "A" })), "js:pill/agent-skill");
 
-  // The real package: its test script still compares the built file, and all it takes from outside itself plans this check.
-  assert.match(JSON.parse(manifest).scripts.test, /\bnpm run check\b/);
-  const outside = new Set();
-  const visit = (file) => {
-    for (const [, spec] of readFileSync(file, "utf8").matchAll(/(?:\bfrom|\bimport|\bload\()\s*"(\.{1,2}\/[^"]+)"/g)) {
-      // The tests' load() takes a path from the package's folder.
-      const at = resolve(file.includes("/test/") && spec.endsWith(".ts") ? join(root, AGENT_SKILL_PKG) : dirname(file), spec.replace(/\.js$/, ".ts"));
-      const rel = relative(root, at);
-      if (rel.startsWith(`${AGENT_SKILL_PKG}/`) || outside.has(rel)) continue;
-      outside.add(rel);
-      visit(at);
-    }
-  };
-  for (const dir of ["src", "test"]) for (const n of readdirSync(join(root, AGENT_SKILL_PKG, dir))) if (/\.(ts|mjs)$/.test(n)) visit(join(root, AGENT_SKILL_PKG, dir, n));
-  assert.ok(outside.has("pill/client/sync/src/frames.ts") && outside.has("pill/client/sync/src/pill_link/tunnel.ts"), [...outside].join());
-  for (const file of outside) assert.ok(touchesAgentSkill(file), `${file} is built into pill-agent.mjs: touchesAgentSkill must say so`);
+  // The real package: its tests, which the branches that change what is bundled run, still compare the built file and
+  // hold touchesAgentSkill to esbuild's own list of inputs. They do not run for a change to touchesAgentSkill alone, so
+  // it is held here to the files the committed pill-agent.mjs names (esbuild heads each module with its path).
+  assert.match(JSON.parse(manifest).scripts.test, /\bnpm run check\b.*\btest\/\*\.test\.mjs/);
+  const guard = readFileSync(join(root, AGENT_SKILL_PKG, "test/inputs-coverage.test.mjs"), "utf8");
+  assert.match(guard, /import \{ AGENT_SKILL_PKG, touchesAgentSkill \} from "\.\.\/\.\.\/scripts\/pill-merge-train\.mjs";/);
+  const built = readFileSync(join(root, AGENT_SKILL_PKG, "pill-agent.mjs"), "utf8");
+  const bundled = [...built.matchAll(/^\/\/ (\S+\.(?:ts|md))$/gm)].map(([, path]) => join(AGENT_SKILL_PKG, path));
+  for (const file of ["pill/agent-skill/SKILL.md", "pill/agent-skill/src/main.ts", "pill/client/sync/src/frames.ts", "pill/client/sync/src/pill_link/tunnel.ts"]) assert.ok(bundled.includes(file), `${file} in ${bundled.join()}`);
+  for (const file of bundled) assert.ok(touchesAgentSkill(file), `${file} is built into pill-agent.mjs: touchesAgentSkill must say so`);
   const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
   assert.match(ci, /^\s+npm --prefix pill\/agent-skill test$/m);
 });
