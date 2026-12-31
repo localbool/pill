@@ -130,6 +130,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
 @container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row, .ac-line { --sk-cols: var(--ac-cols-n); } }
 @container u-page (max-width: 350px) { .ac-id { display: none; } }
+/* On a phone the last facts give way whole, never the first by halves. */
+@container u-page (max-width: 480px) { .ac-row .sk-m { flex-wrap: wrap; height: 16px; } }
 .u-split[data-stack] .sk-cols { top: var(--_bar); }
 .sk-sign:empty { display: none; }
 .sk-m .u-sep { margin-inline-end: 3px; }
@@ -625,7 +627,7 @@ var under = function (figure, words) { var e = skEl("span", "sk-e"); e.append(nu
 var rowOf = function (key, lead, title, said, cells) {
   var r = skEl("div", "sk-row ac-row"), n = skEl("span", "u-clip"), t = skEl("span", "sk-t", title), m = skEl("span", "sk-m");
   r.setAttribute("role", "option"); r.setAttribute("data-key", key); t.title = title; n.append(t);
-  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[0]); m.append(s); });
+  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[1] === "ac-id" ? skEl("span", "u-mono", w[0]) : w[0]); m.append(s); });
   if (m.children.length) n.append(m);
   r.append(lead, n); cells.forEach(function (c) { r.append(c); }); return r;
 };
@@ -764,7 +766,7 @@ var drawList = function (into, S) {
   columns(["96px", "48px", A0], [A0], [[""], ["Flow"], ["Basis", "u-num sk-wide"], ["Week", "u-num sk-wide"], ["Amount", "u-num"]]);
   list.forEach(function (f) {
     var s = flowState(f);
-    into.append(rowOf("f:" + f.id, signOf(s), f.name, [f.owner, dateOf(f.date), [f.id, "ac-id u-mono"]], [stateWord(s, "sk-wide"), num("W" + weekOf(f, on), "u-muted sk-wide"), under(amount(f), [stateWord(s, "sk-slim")])]));
+    into.append(rowOf("f:" + f.id, signOf(s), f.name, [f.owner, dateOf(f.date), [f.id, "ac-id"]], [stateWord(s, "sk-wide"), num("W" + weekOf(f, on), "u-muted sk-wide"), under(amount(f), [stateWord(s, "sk-slim")])]));
   });
 };
 

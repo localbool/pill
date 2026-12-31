@@ -125,6 +125,15 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 /*sheet:end*/
 /* Findings' own. Its receipts are two scanners' words, not a before and an after: a line that differs is a step, never a hue. */
+/* A row says fewer facts in a narrow list, by the list's own width: whole ones, the last first. The detail has them all. */
+.u-page.fx { container-name: u-page fx-list; }
+.u-split:not([data-stack]) > .u-split-list { container: fx-list / inline-size; }
+@container fx-list (max-width: 420px) { .u-wrow-m > :nth-child(n+8) { display: none; } }
+@container fx-list (max-width: 360px) { .u-wrow-m > :nth-child(n+6) { display: none; } }
+/* As the lead: the dot that starts a line is cut away. */
+.fx-dots { display: block; margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.fx-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.fx-dots > .sk-f:first-child { padding-inline-start: 14px; }
 #fx-diff .u-diff-row:not([data-kind="same"]) > :is(.u-diff-a, .u-diff-b):not([data-blank]) { background: var(--u-step); }
 #fx-diff .u-diff-row > :is(.u-diff-a, .u-diff-b) > .u-diff-g { color: var(--u-text-2); }
 html[data-frame="phone"] #fx-dtabs { max-width: calc(100% - 32px); }
@@ -430,7 +439,7 @@ var drawInsp = function () {
   into.append(skDots(skEl("p", "sk-lead"), [r.id, r.alias, sevWord(r.sev), r.age ? r.age + " old" : ""].filter(Boolean)));
   if (d && r.state === "Disputed") {
     var c = skCall(into, "fault", "alert-circle", "Alias conflict", "2 scanners disagree"), ca = skEl("div", "sk-acts");
-    pairs(c, d.aliases.map(function (a) { return [a.scanner, skDots(skEl("span"), [skEl("span", "u-mono", a.alias), "Fix " + a.fix, sevWord(a.sev)])]; }));
+    pairs(c, d.aliases.map(function (a) { return [a.scanner, skDots(skEl("span", "fx-dots"), [skEl("span", "u-mono", a.alias), "Fix " + a.fix, sevWord(a.sev)])]; }));
     ca.append(skButton("Confirm same finding", "", function () { resolveAlias(r, "same"); }), skButton("Split finding", "", function () { resolveAlias(r, "split"); })); c.append(ca);
   }
   // Only what is known: a source's finding says its severity, state and evidence, the sample all of it.

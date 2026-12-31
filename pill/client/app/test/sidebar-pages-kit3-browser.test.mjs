@@ -1324,6 +1324,43 @@ test("Bills & Invoices: a phone's control note leaves no fact cut, nor a dot wit
   assert.ok(lines.length === 1 && lines.every(([all, room]) => all <= room + 1), JSON.stringify(lines));
 });
 
+/** What is wrong with the lines of facts now in sight: a first fact squeezed to nothing, a fact cut short, a line that starts with a dot. */
+const FACTS = () => {
+  const bad = [];
+  const seen = (e) => e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0;
+  for (const line of document.querySelectorAll(".u-wrow-m, .sk-row .sk-m")) {
+    if (!seen(line)) continue;
+    const box = line.getBoundingClientRect();
+    [...line.children].filter((f) => f.textContent.trim() && getComputedStyle(f).display !== "none").forEach((f, i) => {
+      const r = f.getBoundingClientRect();
+      if (r.top >= box.bottom - 1) return;
+      if (!i && f.scrollWidth > f.clientWidth + 1 && r.width < 24) bad.push(`squeezed: ${line.textContent}`);
+      if (i && r.right > box.right + 1) bad.push(`cut: ${f.textContent} in ${line.textContent}`);
+    });
+  }
+  for (const f of document.querySelectorAll(".sk-f + .sk-f")) {
+    if (!seen(f)) continue;
+    const line = f.parentElement, r = f.getBoundingClientRect(), hidden = f.closest(".sk-attn, .sk-src");
+    if (!hidden && r.top > f.previousElementSibling.getBoundingClientRect().top + 8 && getComputedStyle(line).clipPath === "none") bad.push(`starts with a dot: ${f.textContent}`);
+  }
+  return bad;
+};
+for (const [size, theme, width, height] of [["small phone", PHONE, 320, 480], ["phone", PHONE, 390, 740], ["landscape iPad", TABLET, 869, 780]]) {
+  test(`stock Views: on a ${size} a row's facts stay whole, and no line starts with a dot`, async (t) => {
+    const bad = [];
+    for (const name of ["accounting/cash_planner", "accounting/reconcile", "customer_support/account_review", "customer_support/answer_gaps", "customer_support/customer_issues", "customer_support/escalations", "cybersecurity/asset_inventory", "cybersecurity/findings", "software_devops/release_readiness", "software_devops/service_catalog"]) {
+      const v = await view(t, stockViews().get(name), null, { fonts: FONTS, theme, width, height });
+      await v.page.frameLocator("iframe").locator(FIRST).first().waitFor();
+      await v.run(() => document.fonts.ready.then(() => true));
+      bad.push(...(await v.run(FACTS)).map((w) => `${name} list, ${w}`));
+      await openFirst(v);
+      await wait(150);
+      bad.push(...(await v.run(FACTS)).map((w) => `${name} detail, ${w}`));
+    }
+    assert.deepEqual(bad, []);
+  });
+}
+
 test("Bills & Invoices: the aging figures stand three and three where the list is 640px or less, and in one row above that", async (t) => {
   const seen = new Set();
   for (const [size, theme, width, height] of [...SIZES, ["landscape iPad in the app", TABLET, 863, 780], ["narrow desk", DESK, 1000, 845]]) {

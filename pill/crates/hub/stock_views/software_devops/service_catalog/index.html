@@ -127,6 +127,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 /* Service Catalog's own. Its columns are fixed, by the type's own size; a phone keeps the tier. */
 .sk { --sk-cols: max(72px, calc(var(--u-fs) * 5.5)) max(56px, calc(var(--u-fs) * 4.3)) max(56px, calc(var(--u-fs) * 4.3)) max(48px, calc(var(--u-fs) * 3.7)); }
 @container u-page (max-width: 640px) { .sk-cols, .sk-row { --sk-cols: max(48px, calc(var(--u-fs) * 3.7)); } }
+/* On a phone the last facts give way whole, never the first by halves. */
+@container u-page (max-width: 480px) { .sv-item .sk-m { flex-wrap: wrap; height: 16px; } }
 .u-split[data-stack] .sk-cols { top: var(--_bar); }
 .sk-cols > .sc-end { text-align: end; }
 .sc-tier { line-height: 20px; }
@@ -748,7 +750,7 @@ var directory = function (H) {
   var rowEl = function (x) {
     var r = skEl("div", "sk-row sv-item"), n = skEl("span", "u-clip"), m = skEl("span", "sk-m"), i = signOf(x);
     r.setAttribute("role", "option"); r.setAttribute("data-id", x.id);
-    [x.team || warn("No owner"), x.dangling.length ? warn("Dangling") : null, x.outdated ? [warn("Outdated"), "sk-slim"] : null, [x.depends_on.length + " out", "sk-slim"], [x.used_by.length + " in", "sk-slim"], [x.key, "u-mono sk-wide"]].forEach(function (f) {
+    [x.team || warn("No owner"), x.dangling.length ? warn("Dangling") : null, x.outdated ? [warn("Outdated"), "sk-slim"] : null, [x.depends_on.length + " out", "sk-slim"], [x.used_by.length + " in", "sk-slim"], [skEl("span", "u-mono", x.key), "sk-wide"]].forEach(function (f) {
       if (!f) return;
       var w = skEl("span", Array.isArray(f) ? f[1] : null); if (m.children.length) w.append(skEl("span", "u-sep"), " "); w.append(Array.isArray(f) ? f[0] : f); m.append(w);
     });

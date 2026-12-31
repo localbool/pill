@@ -611,7 +611,7 @@ var under = function (figure, words) { var e = skEl("span", "sk-e"); e.append(nu
 var rowOf = function (key, lead, title, said, cells) {
   var r = skEl("div", "sk-row ac-row"), n = skEl("span", "u-clip"), t = skEl("span", "sk-t", title), m = skEl("span", "sk-m");
   r.setAttribute("role", "option"); r.setAttribute("data-key", key); t.title = title; n.append(t);
-  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[0]); m.append(s); });
+  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[1] === "ac-id" ? skEl("span", "u-mono", w[0]) : w[0]); m.append(s); });
   if (m.children.length) n.append(m);
   r.append(lead, n); cells.forEach(function (c) { r.append(c); }); return r;
 };

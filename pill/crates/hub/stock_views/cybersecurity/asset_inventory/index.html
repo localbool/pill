@@ -123,6 +123,10 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 }
 /*sheet:end*/
 /* Asset Inventory's own. A change is an icon and its word; two snapshots stand side by side, what moved in ink. */
+/* A row says fewer facts in a narrow list, by the list's own width: whole ones, the last first. The detail has them all. */
+.u-page.ai { container-name: u-page ai-list; }
+.u-split:not([data-stack]) > .u-split-list { container: ai-list / inline-size; }
+@container ai-list (max-width: 360px) { .u-wrow-m > :nth-child(n+6) { display: none; } }
 .ai-cmp { width: 100%; font-variant-numeric: tabular-nums; border-spacing: 0; table-layout: fixed; line-height: 20px; }
 .ai-cmp :is(th, td) { padding: 3px 12px 3px 0; color: var(--u-text-2); text-align: start; vertical-align: baseline; overflow-wrap: anywhere; }
 .ai-cmp th { font-size: 12px; font-weight: 500; line-height: 16px; }

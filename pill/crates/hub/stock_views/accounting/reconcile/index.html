@@ -129,6 +129,8 @@ html[data-frame="phone"] .u-split[data-stack] .sk-attn { padding-inline-end: 0; 
 .u-split:not([data-stack]) > .u-split-list { container: u-page / inline-size; }
 @container u-page (max-width: 640px) { .sk-cols, .sk-gh, .sk-row, .ac-line { --sk-cols: var(--ac-cols-n); } }
 @container u-page (max-width: 350px) { .ac-id { display: none; } }
+/* On a phone the last facts give way whole, never the first by halves. */
+@container u-page (max-width: 480px) { .ac-row .sk-m { flex-wrap: wrap; height: 16px; } }
 .u-split[data-stack] .sk-cols { top: var(--_bar); }
 .sk-sign:empty { display: none; }
 .sk-m .u-sep { margin-inline-end: 3px; }
@@ -589,7 +591,7 @@ var under = function (figure, words) { var e = skEl("span", "sk-e"); e.append(nu
 var rowOf = function (key, lead, title, said, cells) {
   var r = skEl("div", "sk-row ac-row"), n = skEl("span", "u-clip"), t = skEl("span", "sk-t", title), m = skEl("span", "sk-m");
   r.setAttribute("role", "option"); r.setAttribute("data-key", key); t.title = title; n.append(t);
-  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[0]); m.append(s); });
+  said.filter(Boolean).forEach(function (w, i) { var s = skEl("span", w[1] && typeof w !== "string" ? w[1] : null); if (i) s.append(skEl("span", "u-sep"), " "); s.append(typeof w === "string" ? w : w[1] === "ac-id" ? skEl("span", "u-mono", w[0]) : w[0]); m.append(s); });
   if (m.children.length) n.append(m);
   r.append(lead, n); cells.forEach(function (c) { r.append(c); }); return r;
 };
@@ -767,7 +769,7 @@ var drawList = function (into, S) {
   rows.forEach(function (l) {
     var s = stateOf(l), tone = STATE[s][1] === "muted" ? null : STATE[s][1], part = s === "Partial" ? left(l) : null, e = skEl("span", "sk-e sk-wide");
     e.append(wordOf(s, tone)); if (part) e.append(wordOf(part));
-    into.append(rowOf(l.id, signOf(s), l.description, [s === "Excluded" ? EXCL[l.id].reason : null, l.ref, dateOf(l.date), [l.id, "ac-id u-mono"]], [e, under(money(cents(l.amount)), [wordOf(part || s, tone, "sk-slim")])]));
+    into.append(rowOf(l.id, signOf(s), l.description, [s === "Excluded" ? EXCL[l.id].reason : null, l.ref, dateOf(l.date), [l.id, "ac-id"]], [e, under(money(cents(l.amount)), [wordOf(part || s, tone, "sk-slim")])]));
   });
 };
 

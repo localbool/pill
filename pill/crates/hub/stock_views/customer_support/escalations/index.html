@@ -146,6 +146,10 @@ html[data-frame="phone"] .cs-row .sk-t { display: -webkit-box; -webkit-box-orien
 .cs-sub[data-plain] { grid-template-columns: minmax(0, 1fr); min-height: 0; }
 .cs-sub > span { overflow-wrap: anywhere; }
 .cs-sub small { display: block; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
+/* As the lead: the dot that starts a line is cut away. */
+.cs-sub .cs-dots { margin-inline-start: -14px; clip-path: inset(0 0 0 14px); }
+.cs-dots:dir(rtl) { clip-path: inset(0 14px 0 0); }
+.cs-dots > .sk-f:first-child { padding-inline-start: 14px; }
 .cs-sub-a { display: flex; align-items: center; gap: 8px; color: var(--u-text-2); font-size: 12px; line-height: 16px; }
 .cs-sub-a > .u-btn { margin-inline-end: -12px; padding-inline: 12px; }
 .cs-subs + .sk-acts { margin-top: 8px; }
@@ -551,8 +555,8 @@ var factsLine = function (r) {
   var m = skEl("span", "sk-m");
   V.meta(r).forEach(function (f) {
     if (!f || (typeof f === "object" && !f.t)) return;
-    var s = skEl("span", f.few ? "sk-slim" : f.more ? "sk-wide" : f.id ? "cs-id u-mono" : null);
-    if (m.children.length) s.append(skEl("span", "u-sep"), " "); s.append(f.t || f); m.append(s);
+    var s = skEl("span", f.few ? "sk-slim" : f.more ? "sk-wide" : f.id ? "cs-id" : null);
+    if (m.children.length) s.append(skEl("span", "u-sep"), " "); s.append(f.id ? skEl("span", "u-mono", f.t) : f.t || f); m.append(s);
   });
   return m;
 };
@@ -643,7 +647,7 @@ var pairs = function (into, rows) {
 /* A line of a section: `{ icon, tone, t, s, state, acts }`; with no icon, words alone. */
 var subEl = function (x) {
   var li = skEl("li", "cs-sub"), w = skEl("span", null, x.t), a = skEl("span", "cs-sub-a"), under = (x.s || []).filter(Boolean);
-  if (under.length) w.append(skDots(skEl("small"), under));
+  if (under.length) w.append(skDots(skEl("small", "cs-dots"), under));
   if (!x.icon) { li.setAttribute("data-plain", ""); li.append(w); return li; }
   if (x.state) a.append(toned(skEl("span", "u-tone", x.state), x.tone));
   (x.acts || []).forEach(function (y) { a.append(act(y)); });
