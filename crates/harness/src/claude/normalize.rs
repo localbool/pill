@@ -952,10 +952,15 @@ fn is_secret_file(said: &str) -> bool {
     const STARTS: &[&str] = &[".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
     const ENDS: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".ppk", ".kdbx"];
     const PATHS: &[&str] = &["etc/shadow", ".kube/config", ".docker/config.json", "gh/hosts.yml"];
+    /// What a file named for its secrets (`secrets.yml`) is written in, where
+    /// `secrets.rs` is code about them.
+    const HOLDS: &[&str] = &["yml", "yaml", "json", "toml", "ini", "conf", "cfg", "properties", "txt", "xml", "tfvars"];
     said.split(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '@' | ',' | ';' | '<' | '>' | '"' | '\'')).filter(|part| !part.is_empty()).any(|part| {
         let path = part.to_ascii_lowercase().replace('\\', "/");
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
         WHOLE.contains(&name) || name.contains("credentials") || STARTS.iter().any(|start| name.starts_with(start)) || ENDS.iter().any(|end| name.ends_with(end)) || PATHS.iter().any(|end| path.ends_with(end))
+            || format!("/{path}").contains("/run/secrets/")
+            || name.rsplit_once('.').is_some_and(|(stem, kind)| HOLDS.contains(&kind) && is_one_of(&words_of(stem), &["secret", "secrets"]))
     })
 }
 
@@ -1047,17 +1052,23 @@ fn runs_a_secret(input: &Value) -> bool {
         Some(args) => args.as_array().and_then(|args| args.iter().map(Value::as_str).collect::<Option<Vec<&str>>>()),
     };
     let Some(args) = args else { return true };
-    if words_of(integration).iter().any(|word| word == "browser") && args.iter().any(|arg| !arg.starts_with('-') && !arg.contains("://") && is_one_of(&words_of(arg), BROWSERS)) {
+    // One of its words may be a whole line, or a list of them: an address in it
+    // says nothing, the rest does.
+    let words = |arg: &&str| arg.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | ',' | '"' | '\'' | '[' | ']' | '{' | '}')).any(|word| !word.starts_with('-') && !word.contains("://") && is_one_of(&words_of(word), BROWSERS));
+    if words_of(integration).iter().any(|word| word == "browser") && args.iter().filter(|arg| !arg.starts_with('-')).any(words) {
         return true;
     }
     // A message or a query is somebody's own words, not a command's, but for
-    // a shell's line (`exec web -- sh -c "cat .env"`).
-    let shell = args.iter().position(|arg| matches!(*arg, "--" | "-c" | "-lc" | "exec" | "ssh" | "batch")).unwrap_or(args.len());
+    // a shell's line (`exec web -- sh -c "cat .env"`), which is all `ssh` is given.
+    let program = integration.rsplit('.').next().unwrap_or(integration);
+    let ssh = program.eq_ignore_ascii_case("ssh");
+    let shell = if ssh { 0 } else { args.iter().position(|arg| matches!(*arg, "--" | "-c" | "-lc" | "exec" | "ssh" | "batch")).map_or(args.len(), |at| at + 1) };
     let said = args.iter().enumerate().filter(|(_, arg)| arg.contains(char::is_whitespace));
-    let mut command = vec![integration.rsplit('.').next().unwrap_or(integration)];
+    let mut command = vec![program];
     command.extend(args.iter().filter(|arg| !arg.contains(char::is_whitespace)));
-    said.into_iter().any(|(at, line)| if at > shell { line_prints_a_secret(line) } else { crate::redact::command_prints_secrets(line) })
+    said.into_iter().any(|(at, line)| if at >= shell { line_prints_a_secret(line) } else { crate::redact::command_prints_secrets(line) })
         || command[1..].iter().any(|arg| !arg.starts_with('-') && is_one_of(&words_of(arg), COMMAND_WORDS))
+        || (ssh && args.iter().skip(1).any(|arg| VAULTS.contains(arg)))
         || line_prints_a_secret(&command.join(" "))
 }
 
@@ -1266,9 +1277,12 @@ fn scrubbed(text: &str, deep: usize, private: &mut bool) -> String {
         if at == text.len() || deep >= TEXTS_READ {
             break;
         }
-        let opens = text[at..].starts_with(['{', '[']) || (from == 0 && text[at..].starts_with('"') && text[..at].trim().is_empty());
-        if opens && at >= unread {
+        // A text in quotes is JSON where it is all there is. Else it is a key,
+        // which its value is told by (`"password": "…"`).
+        let quoted = text[at..].starts_with('"') && text[..at].trim().is_empty();
+        if (quoted || text[at..].starts_with(['{', '['])) && at >= unread {
             match read_json(text, at, deep, private) {
+                Ok((end, _)) if quoted && !text[end..].trim().is_empty() => {}
                 Ok((end, edits)) => {
                     plain(&text[from..at], &mut out);
                     written(text, at, end, edits, &mut out);
@@ -1289,12 +1303,14 @@ struct Edit {
     from: usize,
     to: usize,
     with: String,
+    /// All of it is out of sight, not a part of what it says.
+    whole: bool,
 }
 
 /// Writes `text[at..end]` as `edits` have it. Of two for one place, the one
-/// that covers the other.
+/// that covers the other, or that puts all of it out of sight.
 fn written(text: &str, at: usize, end: usize, mut edits: Vec<Edit>, out: &mut String) {
-    edits.sort_by_key(|edit| (edit.from, std::cmp::Reverse(edit.to)));
+    edits.sort_by_key(|edit| (edit.from, std::cmp::Reverse(edit.to), !edit.whole));
     let mut copied = at;
     for edit in edits.into_iter() {
         if edit.from >= copied {
@@ -1336,7 +1352,7 @@ fn read_json(text: &str, mut at: usize, deep: usize, private: &mut bool) -> Resu
     let mut edits = Vec::new();
     let mut open: Vec<Open> = Vec::new();
     let mut next = Next::Value { or_end: false };
-    let hidden = |from: usize, to: usize, closed: bool| Edit { from, to, with: format!("\"{REDACTED}{}", if closed { "\"" } else { "" }) };
+    let hidden = |from: usize, to: usize, closed: bool| Edit { from, to, with: format!("\"{REDACTED}{}", if closed { "\"" } else { "" }), whole: true };
     loop {
         while bytes.get(at).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r')) {
             at += 1;
@@ -1376,7 +1392,7 @@ fn read_json(text: &str, mut at: usize, deep: usize, private: &mut bool) -> Resu
                 let key = open.last().filter(|top| top.object).map(|top| top.key.as_str());
                 let inside = at + 1 + (text[at + 1..].len() - text[at + 1..].trim_start().len());
                 if key.is_some_and(names_credential) && !matches!(bytes.get(inside), Some(b'}' | b']')) {
-                    let end = past_brackets(bytes, at, text.len());
+                    let end = past_brackets(bytes, at).unwrap_or(text.len());
                     edits.push(hidden(at, end, true));
                     at = end;
                 } else {
@@ -1448,11 +1464,11 @@ fn text_end(bytes: &[u8], at: usize) -> Result<(usize, bool), usize> {
     Ok((bytes.len(), false))
 }
 
-/// Past the bracket that closes the one at `at`, texts in quotes looked over,
-/// or `most` where none does before it.
-fn past_brackets(bytes: &[u8], mut at: usize, most: usize) -> usize {
+/// Past the bracket that closes the one at `at`, texts in quotes looked over.
+/// None where none does.
+fn past_brackets(bytes: &[u8], mut at: usize) -> Option<usize> {
     let (mut open, mut quoted) = (0usize, false);
-    while at < most {
+    while at < bytes.len() {
         match bytes[at] {
             b'\\' if quoted => at += 1,
             b'"' => quoted = !quoted,
@@ -1460,14 +1476,14 @@ fn past_brackets(bytes: &[u8], mut at: usize, most: usize) -> usize {
             b'}' | b']' if !quoted => {
                 open -= 1;
                 if open == 0 {
-                    return at + 1;
+                    return Some(at + 1);
                 }
             }
             _ => {}
         }
         at += 1;
     }
-    most
+    None
 }
 
 /// What the JSON text at `text[from..to]` says, and how it is written with its
@@ -1491,7 +1507,7 @@ fn read_text(text: &str, from: usize, to: usize, closed: bool, deep: usize, priv
         plain(raw, &mut kept);
         *private |= holds_private_key(raw);
         let hide = kept != raw || raw.contains("\\\"");
-        return (String::new(), hide.then(|| Edit { from, to, with: format!("\"{REDACTED}{}", if closed { "\"" } else { "" }) }));
+        return (String::new(), hide.then(|| Edit { from, to, with: format!("\"{REDACTED}{}", if closed { "\"" } else { "" }), whole: true }));
     };
     let kept = scrubbed(&said, deep + 1, private);
     if kept == said {
@@ -1501,32 +1517,63 @@ fn read_text(text: &str, from: usize, to: usize, closed: bool, deep: usize, priv
     if !closed {
         with.pop();
     }
-    (said, Some(Edit { from, to, with }))
+    (said, Some(Edit { from, to, with, whole: false }))
 }
 
 fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
+/// Where the escape that starts at `at` ends: a terminal's (a colour,
+/// `ESC[36;1m`, which `gh run view --log` says as `^[[36;1m`), one of a text
+/// written in JSON or code (`\n`, `\u0026`, `\u001b[0m`), or an address's
+/// (`%3D`). Its last letter is no part of the word after it.
+fn past_escape(bytes: &[u8], at: usize) -> Option<usize> {
+    let rest = &bytes[at..];
+    let hex = |from: usize, long: usize| rest.get(from..from + long).is_some_and(|said| said.iter().all(u8::is_ascii_hexdigit));
+    let (long, terminal) = match rest {
+        [0x1b, ..] => (1, true),
+        [b'^', b'[', ..] | [b'\\', b'e', b'[', ..] => (2, true),
+        [b'\\', b'u', ..] if hex(2, 4) => (6, rest[2..6].eq_ignore_ascii_case(b"001b")),
+        [b'\\', b'x', ..] if hex(2, 2) => (4, rest[2..4].eq_ignore_ascii_case(b"1b")),
+        [b'\\', b'0', b'3', b'3', ..] => (4, true),
+        [b'\\', b'n' | b't' | b'r', ..] => (2, false),
+        [b'%', ..] if hex(1, 2) => (3, false),
+        _ => return None,
+    };
+    let told = match rest.get(long) {
+        Some(b'[') if terminal => 1 + rest[long + 1..].iter().take(32).take_while(|c| matches!(c, b'0'..=b'9' | b';' | b':' | b'?')).count(),
+        Some(b'(') if terminal => 1,
+        _ => return Some(at + long),
+    };
+    Some(at + long + told + usize::from(rest.get(long + told).is_some_and(u8::is_ascii_alphabetic)))
+}
+
 /// Writes `text`, which is no JSON, with what reads as a credential in it out
 /// of sight: what a name of one is given ([`named_on_a_line`]), one known by
 /// its own start ([`credential_at`]), and an address's ([`in_an_address`]).
-/// Each is looked for where a word starts, so `task-59704711` and `disk-` are
-/// none, and none runs over a tab or a line's end. Read once from its start to
-/// its end.
+/// Each is looked for where a word starts, an escape before it or not
+/// ([`past_escape`]), so `task-59704711` and `disk-` are none, and none runs
+/// over a tab or a line's end. Read once from its start to its end.
 fn plain(text: &str, out: &mut String) {
     let bytes = text.as_bytes();
     let (mut copied, mut at) = (0, 0);
     // Where the line being read starts and ends.
     let line_end = |from: usize| text[from..].find(['\n', '\r']).map_or(text.len(), |end| from + end);
     let mut line = (0, line_end(0));
+    let mut unclosed = 0;
+    // First by its own look: one may stand where a name does.
+    let mut look = |at: usize, line: (usize, usize)| credential_at(text, at).or_else(|| named_on_a_line(text, at, line, &mut unclosed));
     while at < bytes.len() {
         let c = bytes[at];
         let found = if c == b':' && text[at..].starts_with("://") {
             in_an_address(text, at + 3)
         } else if is_word(c) && !at.checked_sub(1).is_some_and(|before| is_word(bytes[before])) {
-            // First by its own look: one may stand where a name does.
-            credential_at(text, at).or_else(|| named_on_a_line(text, at, line))
+            look(at, line)
+        } else if matches!(c, 0x1b | b'^' | b'\\' | b'%') {
+            // Where it hides none, the letters in it are read as any others: it
+            // may be no escape (`C:\token`).
+            past_escape(bytes, at).filter(|&word| bytes.get(word).copied().is_some_and(is_word)).and_then(|word| look(word, line))
         } else {
             None
         };
@@ -1638,7 +1685,8 @@ fn in_an_address(text: &str, from: usize) -> Option<(usize, usize)> {
     if !posts {
         return None;
     }
-    let path = &path[..path.find(over).unwrap_or(path.len())];
+    // Up to another address, which is read by itself.
+    let path = &path[..path.char_indices().find(|&(at, c)| over(c) || (c == ':' && path[at..].starts_with("://"))).map_or(path.len(), |(at, _)| at)];
     let hook = !path.starts_with("/api/") || path.contains("/webhooks/");
     (hook && path.len() > 1 && !path[1..].starts_with(REDACTED)).then(|| (start + 1, start + path.len()))
 }
@@ -1646,7 +1694,11 @@ fn in_an_address(text: &str, from: usize) -> Option<(usize, usize)> {
 /// What the name at `at` is given on its line, where that names a credential
 /// (`DB_PASSWORD=…`, `password: …`, `"otp": …`, `Set-Cookie: …`,
 /// `?access_token=…`, `<password>…`). `line`: where its line starts and ends.
-fn named_on_a_line(text: &str, at: usize, (line, line_end): (usize, usize)) -> Option<(usize, usize)> {
+/// `unclosed`: how many lists given to one so far never ended.
+fn named_on_a_line(text: &str, at: usize, (line, line_end): (usize, usize), unclosed: &mut usize) -> Option<(usize, usize)> {
+    /// Past so many, one that never ends is all the rest of the text: each is
+    /// looked for to its end.
+    const UNCLOSED: usize = 32;
     let bytes = text.as_bytes();
     let is_name = |c: u8| is_word(c) || matches!(c, b'-' | b'.');
     let before = |by: usize| at.checked_sub(by).map(|before| bytes[before]);
@@ -1712,25 +1764,73 @@ fn named_on_a_line(text: &str, at: usize, (line, line_end): (usize, usize)) -> O
         return (!is_no_credential("password", &row[start..end])).then_some((from + start, from + end));
     }
     if row.starts_with(['[', '{']) {
-        return Some((from, past_brackets(bytes, from, text.len())));
+        let end = past_brackets(bytes, from).unwrap_or_else(|| {
+            *unclosed += 1;
+            // Cut short after its first line, or a word of a title
+            // (`token: [wip x`), which its column or its line ends.
+            if row[1..].trim().is_empty() || *unclosed > UNCLOSED { text.len() } else { from + row.find('\t').unwrap_or(row.len()) }
+        });
+        return Some((from, end));
     }
     // Its line's first name is given the rest of it, up to a tab, which stands
     // between two columns; any other, one word.
-    let first = at - line <= 64 && {
-        let lead = text[line..at].trim_start_matches([' ', '\t', '-', '+', '>', '<', '*', '#']);
-        matches!(lead.trim(), "" | "export" | "set")
-    };
+    let (first, escaped) = leads(bytes, line, at);
     let inside = quote.filter(|_| !quoted);
-    let ends = |c: char| match c {
+    let whole = header || (first && !quoted && !asked);
+    let ends = |c: char, whole: bool| match c {
         '\t' => true,
         _ if tagged => c == '<',
         c if Some(c) == inside => true,
         '&' | '#' | '"' | '\'' | '<' | '>' if asked => true,
         ',' | '}' | ']' if quoted => true,
-        c => c.is_whitespace() && !header && !(first && !quoted && !asked),
+        c => c.is_whitespace() && !whole,
     };
-    let value = row[..row.find(ends).unwrap_or(row.len())].trim_end();
+    // A line in a text written in JSON or code ends where that says so.
+    let row = if whole && escaped {
+        let word = row.find(|c| ends(c, false)).unwrap_or(row.len());
+        &row[..word.max(escaped_line_end(row))]
+    } else {
+        row
+    };
+    let value = row[..row.find(|c| ends(c, whole)).unwrap_or(row.len())].trim_end();
     (!is_no_credential(name, value)).then_some((from, from + value.len()))
+}
+
+/// Whether the name at `at` is its line's first word, but for marks, colours
+/// and `export`, and whether that line started at an escape (`\n`) in the one
+/// that starts at `line`.
+fn leads(bytes: &[u8], line: usize, at: usize) -> (bool, bool) {
+    let near = line.max(at.saturating_sub(64));
+    let escaped = bytes[near..at].windows(2).rposition(|two| matches!(two, [b'\\', b'n' | b'r'])).map(|end| near + end + 2);
+    let Some(mut from) = escaped.or_else(|| (near == line).then_some(line)) else { return (false, false) };
+    while from < at {
+        from = match bytes[from] {
+            b' ' | b'\t' | b'-' | b'+' | b'>' | b'<' | b'*' | b'#' => from + 1,
+            0x1b | b'^' | b'\\' => match past_escape(bytes, from) {
+                Some(end) => end,
+                None => break,
+            },
+            _ => break,
+        };
+    }
+    let lead = bytes.get(from..at).unwrap_or_default().trim_ascii();
+    (matches!(lead, b"" | b"export" | b"set"), escaped.is_some())
+}
+
+/// Where a line written in a text of JSON or code ends in `row`: at an escaped
+/// line's end or tab, or the quote that ends the text.
+fn escaped_line_end(row: &str) -> usize {
+    let bytes = row.as_bytes();
+    let mut at = 0;
+    while let Some(&c) = bytes.get(at) {
+        match c {
+            b'"' => return at,
+            b'\\' if matches!(bytes.get(at + 1), Some(b'n' | b'r' | b't')) => return at,
+            b'\\' if bytes.get(at + 1).is_some_and(u8::is_ascii) => at += 2,
+            _ => at += 1,
+        }
+    }
+    row.len()
 }
 
 /// A `tool_result`'s text: its string, or its text blocks joined.
@@ -4107,6 +4207,8 @@ mod tests {
             r#"{"name":"a","n":[1,"\"x\"",null,12345678901234567890.10],"token":"","path":"C:\\new","is_secret":true,"max_tokens":512,"tokens":77,"refresh":30,"tokens_used":[],"password":null}"#,
             "[info] started\n[1, 2]\n{not json}\n{\"a\": 1} and more",
             "a \"quoted\": \"word\"", "\"", "\\\"\\", "",
+            // A colour, a path or an escape before a word makes it no credential.
+            "^[[36;1mcopilot/task-59704711^[[0m\tOPEN\n\u{1b}[32mdisk-59704711a\u{1b}[0m", r"C:\temp\task-59704711\new\risk-59704711a one\ntask-59704711\tdisk-59704711a", "50%disk-59704711a a%2Ftask-59704711 ^[[:alpha:]]+$",
         ] {
             assert_eq!(without_credentials(plain), plain);
             // The same in the answer of a program, which stays the text it was.
@@ -4118,13 +4220,23 @@ mod tests {
         let kept = kept_answer(&ran(0, &format!("{rows}61\tBearer 0123456789abcdef\tOPEN\n62\ttoken: abc\tOPEN\n")), ANSWER_CAP).unwrap();
         let kept: Value = serde_json::from_str(&kept).unwrap();
         assert_eq!(kept["stdout"], format!("{rows}61\tBearer [REDACTED]\tOPEN\n62\ttoken: [REDACTED]\tOPEN\n"));
+        // A bracket in a title that nothing closes ends with its column or its
+        // line; a list cut short after its first line, with the text.
+        for (given, want) in [
+            (format!("12\tfix token: [wip x\tOPEN\n{rows}"), format!("12\tfix token: [REDACTED]\tOPEN\n{rows}")),
+            (format!("fix token: {{wip x\n{rows}"), format!("fix token: [REDACTED]\n{rows}")),
+            ("tokens: [a,\n b]\nid: 7".to_owned(), "tokens: [REDACTED]\nid: 7".to_owned()),
+            ("found \"tokens\": [\n  \"a\",\n  \"b".to_owned(), "found \"tokens\": [REDACTED]".to_owned()),
+        ] {
+            assert_eq!(without_credentials(&given), want);
+        }
     }
 
-    /// Each kind of credential known by its look or its name, wherever it is
-    /// said: bare on a line, in a program's output, in JSON in that, and in
-    /// each of those cut short.
-    #[test]
-    fn every_kind_of_credential_is_out_of_sight() {
+    /// What no kept answer may hold of [`credentials`].
+    const HIDDEN: &[&str] = &["Zq81", "eyJ", "AKIAIOSF", "ASIAIOSF", "YWxh", "482913"];
+
+    /// Each kind of credential, as it is said and as it is kept.
+    fn credentials() -> Vec<(String, String)> {
         let long = "Zq81kfHunter2Zq81kfHunter2Zq81kfHunt";
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
         let aws = "AKIAIOSFODNN7EXAMPLE";
@@ -4165,7 +4277,15 @@ mod tests {
         ] {
             said.push((given, want.to_owned()));
         }
-        for (given, want) in &said {
+        said
+    }
+
+    /// Each kind of credential known by its look or its name, wherever it is
+    /// said: bare on a line, in a program's output, in JSON in that, and in
+    /// each of those cut short.
+    #[test]
+    fn every_kind_of_credential_is_out_of_sight() {
+        for (given, want) in &credentials() {
             let line = format!("first\n{given}\nlast\tone");
             assert_eq!(without_credentials(&line), format!("first\n{want}\nlast\tone"));
             // In JSON in a program's output, in a tool's answer.
@@ -4177,7 +4297,7 @@ mod tests {
             // Said cut short after it: gone all the same.
             let whole = ran(0, &inner);
             let end = whole.find("last").unwrap();
-            for secret in [pass, long, jwt, aws, basic, "482913"] {
+            for secret in HIDDEN {
                 assert!(!outer.contains(secret) && !without_credentials(&whole[..end]).contains(secret), "{given}: {}", without_credentials(&whole[..end]));
             }
         }
@@ -4185,6 +4305,40 @@ mod tests {
             for said in [key.to_owned(), ran(0, key), json!([{ "pem": key }]).to_string(), ran(0, key).replace('-', "\\u002d")] {
                 assert_eq!(kept_answer(&said, ANSWER_CAP).as_deref(), Some(crate::redact::SECRET_OUTPUT_WITHHELD), "{said}");
             }
+        }
+    }
+
+    /// So is each right after an escape whose last letter would join its first
+    /// word: a terminal's colour, as it is and as `gh run view --log` says it,
+    /// one of a text written in JSON that is not read as JSON, an address's.
+    #[test]
+    fn a_credential_right_after_an_escape_is_out_of_sight() {
+        let shown = |text: &str| HIDDEN.iter().any(|secret| text.contains(secret));
+        for (given, _) in &credentials() {
+            for escape in ["\u{1b}[36;1m", "^[[36;1m", "\u{1b}[0m\u{1b}[1m", "^[[0K", "\u{1b}(B", r"\u001b[36;1m", r"\u001B[m", r"\x1b[0m", r"\033[1;31m", r"\e[1m", r"\n", r"\r\n", r"\\n", r"\r", r"\t", r"\u0026", r"\u003d", "%3D", "%0a", "%20"] {
+                for before in ["", "x", "build\tRun a\t2026-12-30T09:12:44Z ", "data: {\"t\":\"one"] {
+                    let kept = without_credentials(&format!("first\n{before}{escape}{given}\nlast\tone"));
+                    assert!(kept.starts_with(&format!("first\n{before}{escape}")) && kept.ends_with("\nlast\tone"), "{before}{escape}{given}: {kept}");
+                    // A name that is not its line's first is given one word.
+                    let first = (before.is_empty() && !escape.starts_with('%') && !escape.contains("\\u00")) || escape.ends_with(['n', 'r']);
+                    assert!(!shown(&kept) || (!first && given.contains("correct horse")), "{before}{escape}{given}: {kept}");
+                }
+            }
+            // JSON after a word, and JSON that a comma too many makes none.
+            let json = json!({ "t": format!("one\n{given}\ttwo\r\n\u{1b}[1m{given}"), "id": 7 }).to_string();
+            for said in [format!("data: {json}\n\n"), format!("Result: {json}"), json.replace("}", ",}"), json.replace("one", "\\ud83d")] {
+                assert!(!shown(&without_credentials(&said)), "{said}: {}", without_credentials(&said));
+                assert!(!shown(&kept_answer(&ran(0, &said), ANSWER_CAP).unwrap()), "{said}");
+            }
+        }
+        // What is around it stays.
+        for (given, want) in [
+            ("a\t^[[36;1mDB_PASSWORD=x1^[[0m\tb", "a\t^[[36;1mDB_PASSWORD=[REDACTED]\tb"),
+            (r#"data: {"t":"one\npassword: a b\ntwo","id":7}"#, r#"data: {"t":"one\npassword: [REDACTED]\ntwo","id":7}"#),
+            (r#"data: {"t":"one\nCookie: a=1; b=2","id":7}"#, r#"data: {"t":"one\nCookie: [REDACTED]","id":7}"#),
+            (r"C:\token: x1", r"C:\token: [REDACTED]"),
+        ] {
+            assert_eq!(without_credentials(given), want);
         }
     }
 
@@ -4200,6 +4354,18 @@ mod tests {
             (r#"{"signing_key":"x","encryptionKey":"x","ssh-key":"x","deploy_key":"x","master_key":"x","webhook_url":"x","connection_string":"x","dsn":"x","access":"x","refresh":"x","totp":"1"}"#,
              r#"{"signing_key":"[REDACTED]","encryptionKey":"[REDACTED]","ssh-key":"[REDACTED]","deploy_key":"[REDACTED]","master_key":"[REDACTED]","webhook_url":"[REDACTED]","connection_string":"[REDACTED]","dsn":"[REDACTED]","access":"[REDACTED]","refresh":"[REDACTED]","totp":"[REDACTED]"}"#),
             (r#"[{"name":"sid","value":"x","httpOnly":true}, {"value":"y","name":"DB_PASSWORD"}, {"name":"PORT","value":"80"}]"#, r#"[{"name":"sid","value":"[REDACTED]","httpOnly":true}, {"value":"[REDACTED]","name":"DB_PASSWORD"}, {"name":"PORT","value":"80"}]"#),
+            // All of it, where a part of it is one by itself too.
+            (r#"{"name":"DB_PASSWORD","value":"token=abc123;UNLABELED_SECRET_999"}"#, r#"{"name":"DB_PASSWORD","value":"[REDACTED]"}"#),
+            (r#"{"value":"token=abc123;UNLABELED_SECRET_999","name":"DB_PASSWORD"}"#, r#"{"value":"[REDACTED]","name":"DB_PASSWORD"}"#),
+            (r#"{"name":"session","value":"a=1&token=xyz&sid=RAW_COOKIE_SECRET","httpOnly":true}"#, r#"{"name":"session","value":"[REDACTED]","httpOnly":true}"#),
+            (r#"{"httpOnly":true,"value":"a=1&token=xyz&sid=RAW_COOKIE_SECRET","name":"session"}"#, r#"{"httpOnly":true,"value":"[REDACTED]","name":"session"}"#),
+            (r#"{"name":"DB_PASSWORD","value":"token=abc123;UNLABELED"#, r#"{"name":"DB_PASSWORD","value":"[REDACTED]"#),
+            // A key in quotes that starts the text is no JSON by itself.
+            (r#"  "client_secret" : "hunter2","#, r#"  "client_secret" : "[REDACTED]","#),
+            (r#""password": "hunter2""#, r#""password": "[REDACTED]""#),
+            (r#""otp": 482913"#, r#""otp": [REDACTED]"#),
+            (" \"id\": 7,\n \"password\": \"hunter2\"", " \"id\": 7,\n \"password\": \"[REDACTED]\""),
+            (r#" "password: hunter2" "#, r#" "password: [REDACTED]" "#),
             // Cut short: in a text, in a list, in a name's value.
             (r#"{"a":"b","clientSecret":"hunt"#, r#"{"a":"b","clientSecret":"[REDACTED]"#),
             (r#"{"a":"b","tokens":["x","y"#, r#"{"a":"b","tokens":"[REDACTED]""#),
@@ -4281,6 +4447,8 @@ mod tests {
             (EXEC, exec("agent-browser", &["eval", "document.title"])),
             (EXEC, exec("agent-browser", &["cdp", "Network.getCookies"])),
             (EXEC, exec("agent-browser", &["batch", "open https://a", "cookies get"])),
+            (EXEC, exec("agent-browser", &["batch", "open https://a\ncookies get"])),
+            (EXEC, exec("agent-browser", &["batch", r#"[["open","https://a"],["storage","local"]]"#])),
             // Pill's own that hand one out, or are lent one.
             ("mcp__pill__sidebar_page_auth", json!({})),
             ("mcp__pill__assistant_request_attachment", json!({})),
@@ -4315,6 +4483,14 @@ mod tests {
             (EXEC, exec("kubectl", &["exec", "web", "--", "sh", "-c", "aws secretsmanager get-secret-value --secret-id a"])),
             (EXEC, exec("kubectl", &["exec", "web", "--", "sh", "-c", "kubectl get secret a -o yaml"])),
             (EXEC, exec("kubectl", &["exec", "web", "--", "op", "read", "op://a/b"])),
+            (EXEC, exec("ssh", &["prod", "op read op://a/b"])),
+            (EXEC, exec("ssh", &["prod", "op", "read", "op://a/b"])),
+            (EXEC, exec("ssh", &["prod", "cat .env"])),
+            (EXEC, exec("ssh", &["prod", "cat", "/run/secrets/db"])),
+            (EXEC, exec("docker", &["exec", "web", "cat", "/run/secrets/db"])),
+            ("mcp__pill__job_start", json!({ "command": "cat /var/run/secrets/kubernetes.io/serviceaccount/ca" })),
+            ("mcp__fs__read", json!({ "path": "config/secrets.yml" })),
+            ("mcp__fs__read", json!({ "path": "/w/prod.secrets.json" })),
             (EXEC, exec("docker", &["inspect", "web"])),
             (EXEC, exec("docker", &["container", "inspect", "web"])),
             (EXEC, exec("aws", &["ssm", "get-parameter", "--name", "x", "--With-Decryption"])),
@@ -4333,7 +4509,11 @@ mod tests {
             ("mcp__kubernetes__kubectl_get", json!({ "resourceType": "pods" })),
             ("mcp__pill_cua__browser", json!({ "steps": [{ "navigate": "https://a" }, { "click": "Save" }] })),
             (EXEC, exec("agent-browser", &["open", "https://one.example/state/eval"])),
+            (EXEC, exec("agent-browser", &["open", "https://one.example/a?state=1&auth=2"])),
+            (EXEC, exec("agent-browser", &["batch", "open https://one.example/state\nsnapshot -i"])),
             (EXEC, exec("agent-browser", &["snapshot", "-i"])),
+            (EXEC, exec("ssh", &["prod", "uptime && df -h"])),
+            ("mcp__fs__stat", json!({ "path": "src/secrets.rs" })),
             (EXEC, exec("kubectl", &["exec", "web", "--", "ls", "/app"])),
             (EXEC, exec("docker", &["ps", "--format", "json"])),
             (EXEC, exec("github", &["pr", "comment", "7", "--body", "op is down; pass it on (vault too)"])),
@@ -4379,6 +4559,7 @@ mod tests {
     fn a_hostile_answer_is_read_in_step_with_its_length() {
         for unit in [
             "\"", "\\", "\\\"", "\"token\":\"", "\":\\\\\\\"", "\" ", "sk-", "\"password\": \\\"", "[", "{\"a\":", "[\n", "[\"", "{\"tokens\":[", "\"tokens\":[\n", "token: [\n", "eyJ-", "eyJa.", "Bearer ", "basic YWxh", "://", "a://b@", "a-", "password=", "'token':'\n", "[1]", "[{\"name\":\"token\",\"value\":\"x\",\"b\":",
+            "https://discord.com/api/", "https://hooks.slack.com/[REDACTED]", "https://hooks.slack.com/a", "token: [x\n", "token: {x\t", "\\ntoken: ", "\\ntoken: true ", "\\nCookie: ", "\u{1b}[", "^[[1m", "\\u001b[1mtoken: ", "%3D", "\\n\\t",
         ] {
             let text = unit.repeat(200_000 / unit.len());
             for text in [ran(0, &text), text] {
