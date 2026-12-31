@@ -19280,10 +19280,17 @@ esac
             let look = reading(&look_line(&at, 0, 0, 1024), BOOT, &boot);
             let end = reading(&end_line(&at), BOOT, &boot);
             let dead = || serde_json::from_str::<Value>(&sh_says(&look, Some(&bin), &dir.0)).unwrap()["dead"].clone();
+            let up = dir.0.join(format!("{shell}-up"));
+            let command = format!(": > {}; sleep 60", sh_quote(&up.to_string_lossy()));
             let start = || {
+                let _ = std::fs::remove_file(&up);
                 std::fs::write(&boot, "sandbox_boot-01\n").unwrap();
-                assert!(said_started(sh_says(&reading(&start_line(&at, "sleep 60", None, false), BOOT, &boot), Some(&bin), &dir.0).as_bytes()), "{shell}");
+                assert!(said_started(sh_says(&reading(&start_line(&at, &command, None, false), BOOT, &boot), Some(&bin), &dir.0).as_bytes()), "{shell}");
                 assert_eq!(std::fs::read_to_string(job.join("boot_id")).unwrap(), "adbb-01\n", "{shell}");
+                // Its number is there before its command is begun, which is
+                // read from the job's files: gone before that, it would end
+                // by itself.
+                assert!((0..600).any(|_| up.exists() || { std::thread::sleep(Duration::from_millis(50)); false }), "{shell}: its command began");
                 std::fs::read_to_string(job.join("pid")).unwrap().trim_end().parse::<i32>().unwrap()
             };
             let pid = start();

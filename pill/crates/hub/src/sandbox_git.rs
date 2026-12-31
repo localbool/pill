@@ -5161,7 +5161,7 @@ pub(crate) mod tests {
     /// next `<op>.times` calls (every one, where not set); an `ls-remote`
     /// removes the file `ls-remote.rm` names first; each `<op>` then waits
     /// `<op>.sleep` seconds after reading the source, where set, and while
-    /// `<op>.hold` is there.
+    /// `<op>.hold` is there (`<op>.held`: it has read it, and waits).
     const FAKE_GIT: &str = r#"#!/bin/sh
 ctl="$(dirname "$0")/ctl"
 op=""
@@ -5192,12 +5192,15 @@ git -c protocol.file.allow=always "$@"
 rc=$?
 # Slow after reading the forge: `<op>.sleep` seconds.
 if [ -f "$ctl/$op.sleep" ]; then sleep "$(cat "$ctl/$op.sleep")"; fi
-while [ -f "$ctl/$op.hold" ]; do sleep 0.05; done
+while [ -f "$ctl/$op.hold" ]; do : > "$ctl/$op.held"; sleep 0.05; done
 exit $rc
 "#;
 
     const FAST: Retry = Retry { backoffs: &[Duration::ZERO, Duration::ZERO], verified_window: VERIFIED_COALESCE_WINDOW };
     const URL: &str = "https://forge.invalid/acme/site.git";
+    /// Time no clone here runs out of, however slow the machine: less than a
+    /// clone's whole time ([`SeedLimits::clone`]).
+    const PLENTY: Duration = Duration::from_secs(150);
 
     /// A source repository behind [`FAKE_GIT`], and where the hub clones.
     struct Remote {
@@ -5281,13 +5284,13 @@ exit $rc
         }
 
         async fn fetch(&self, seed: &Seed) -> Result<std::sync::Arc<Cloned>, String> {
-            clone_on_hub_with(seed, &self.limits, Duration::from_secs(30), FAST).await
+            clone_on_hub_with(seed, &self.limits, PLENTY, FAST).await
         }
 
         /// Checks out what was cloned as the sandbox does: its README, and
         /// its commit.
         async fn unpack(&self, cloned: &Cloned) -> (String, String) {
-            if let Err(fail) = cloned.pack(&self.limits, tokio::time::Instant::now() + Duration::from_secs(30)).await {
+            if let Err(fail) = cloned.pack(&self.limits, tokio::time::Instant::now() + PLENTY).await {
                 panic!("not packed: {}", String::from(fail));
             }
             self.n.set(self.n.get() + 1);
@@ -5750,14 +5753,22 @@ exit $rc
         let seed = seed_of(None);
         let first = f.head();
         let retry = Retry { backoffs: &[Duration::ZERO, Duration::ZERO], verified_window: Duration::from_millis(200) };
-        std::fs::write(f.ctl.join("clone.sleep"), "1").unwrap();
+        f.hold("clone");
         let later = async {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // The first has read the source, and is not done before this one
+            // waits for it, however long either takes.
+            while !f.ctl.join("clone.held").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             f.commit("again\n");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            clone_on_hub_with(&seed, &f.limits, Duration::from_secs(30), retry).await
+            tokio::time::sleep(retry.verified_window + Duration::from_millis(100)).await;
+            let let_go = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                f.let_go("clone");
+            };
+            tokio::join!(clone_on_hub_with(&seed, &f.limits, PLENTY, retry), let_go).0
         };
-        let (holder, waiter) = tokio::join!(clone_on_hub_with(&seed, &f.limits, Duration::from_secs(30), retry), later);
+        let (holder, waiter) = tokio::join!(clone_on_hub_with(&seed, &f.limits, PLENTY, retry), later);
         assert_eq!(f.unpack(&holder.unwrap()).await, ("hello\n".to_owned(), first));
         assert_eq!(f.unpack(&waiter.unwrap()).await, ("again\n".to_owned(), f.head()), "the new commit, read by the one that waited");
         assert_eq!(f.calls(), ["clone", "ls-remote", "fetch"]);
