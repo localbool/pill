@@ -118,11 +118,27 @@ const KEPT = {
   "three large tiles in a row, in a box that scrolls sideways": [46, wrapped(tile(A).repeat(3))],
   "three figures alone in a row, in a box that scrolls sideways": [46, wrapped(A.repeat(3))],
   "three large tiles in a row, in a box that scrolls sideways and says it never does down": [46, wrapped(tile(A).repeat(3)).replace("overflow-x:auto", "overflow-x:auto;overflow-y:hidden")],
+  "four large tiles in a row, in a box that scrolls either way": [46, wrapped(tile(A).repeat(4)).replace("overflow-x", "overflow")],
   "a wide table in a box that scrolls either way": [24, `<body class="stack"><div style="overflow:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "a wide table in a box that scrolls": [24, `<body class="stack"><div style="overflow-x:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
   "one in a banner out to the page's edges": [46, `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
   "one in a banner as wide as the page's window": [46, `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
   "a number in a ring, placed over it": [24, `<body class="stack"><div style="position:relative;width:120px;height:120px">${ring("display:block")}<div style="position:absolute;inset:0;display:grid;place-items:center">${MID}</div></div></body>`],
+};
+// Columns too narrow for what is in them alone, in a box that scrolls: made smaller, never drawn over one another. By the
+// text of each and its number, as a word or a picture beside a number is drawn over as well.
+const full = (inner, main = "") => `<style>body{box-sizing:border-box;height:500px;display:flex;flex-direction:column}main{flex:1;overflow-y:auto;${main}}</style><body><main>${inner}</main></body>`;
+const LONG = `<div style="height:900px"></div>`;
+const even = (n, each, gap = 12) => `<div style="display:grid;grid-template-columns:repeat(${n},minmax(0,1fr));gap:${gap}px">${each.repeat(n)}</div>`;
+const padded = `<div style="padding:12px;border-radius:16px;background:var(--raised)">${A}<p class="soft">a month</p></div>`;
+const beside = (what) => `<div style="padding:8px"><div style="display:flex;gap:4px;align-items:center">${what}${A}</div></div>`;
+const NARROW = {
+  "four padded tiles in an app's main part, more in it than it shows": full(even(4, padded) + LONG),
+  "four padded tiles in an app's main part, not yet full": full(even(4, padded)),
+  "four padded tiles in a box that scrolls either way": `<body class="stack"><div style="overflow:auto">${even(4, padded)}</div></body>`,
+  "four padded tiles, their columns the main part's own": full(padded.repeat(4) + LONG, "display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;"),
+  "four columns of a word and a number in an app's main part": full(even(4, beside(`<span class="soft">Due</span>`)) + LONG),
+  "four columns of a picture and a number in an app's main part": full(even(4, beside(`<svg viewBox="0 0 20 20" width="20" height="20" style="flex:none"><circle cx="10" cy="10" r="9" fill="var(--blue)"></circle></svg>`)) + LONG),
 };
 // What a reader has scrolled, beside a pair whose sizes are found again as one of them changes: `s` is what is scrolled.
 // The browser is told not to keep a page's place by itself (`overflow-anchor`): WebKit to 26 does not, and one that does
@@ -232,6 +248,17 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       const sizes = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
       check(sizes.length > 0 && sizes.every((s) => s === size), `${what}: ${size}px, as alone (${sizes})`);
     }
+    frame = await put(page, wrapped(tile(A).repeat(3)).replace("overflow-x", "overflow"), { width: 390 });
+    const three = await frame.evaluate(() => { const s = document.querySelector("body > div"); return [s.scrollWidth - s.clientWidth, ...[...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize))]; });
+    check(three[0] === 0 && three.slice(1).every((s) => s > 15 && s < 46), `three large tiles in a row, in a box that scrolls either way: fitted, and nothing left to scroll (${three})`);
+    for (const [what, html] of Object.entries(NARROW)) {
+      frame = await put(page, html, { width: 390 });
+      const at = await frame.evaluate(() => {
+        const drawn = [...document.querySelectorAll("pill-figure, span.soft, svg")].filter((e) => !e.parentElement.closest("pill-figure, svg")).map((e) => { const held = e.localName === "pill-figure"; return { l: (held ? e.firstElementChild : e).getBoundingClientRect().left, r: (held ? e.lastElementChild : e).getBoundingClientRect().right }; }).sort((a, b) => a.l - b.l);
+        return { laps: drawn.slice(1).map((s, i) => Math.max(0, +(drawn[i].r - s.l).toFixed(1))), sizes: [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)) };
+      });
+      check(at.laps.length > 1 && at.laps.every((l) => l <= 0.5), `${what}: none drawn over another (${at.laps}), at ${at.sizes}px`);
+    }
     for (const [what, html] of Object.entries(STAYS)) {
       frame = await put(page, `<style>*{overflow-anchor:none}</style>${html}`, { width: 390 });
       const at = () => frame.evaluate(() => { const s = document.getElementById("s"); return [s.scrollLeft, s.scrollTop, document.getElementById("r").getBoundingClientRect().top].map(Math.round); });
@@ -268,6 +295,11 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
     frame = await put(page, `<body class="stack"><script>let made = 0; customElements.define("x-app", class extends HTMLElement { connectedCallback() { made++; this.innerHTML = ${JSON.stringify(`<div style="overflow-y:auto">${PAIR}</div>`)}; } })</script><x-app></x-app></body>`, { width: 390 });
     const once = await frame.evaluate(() => [made, document.querySelectorAll("body").length, document.querySelectorAll("pill-figure").length, parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize)]);
     check(once.slice(0, 3).join() === "1,1,2" && once[3] < 46, `a page's own element is started once, and its pair fits (${once})`);
+    // Nor what the page says of its window since: its `<body onresize>` is not put back, nor an element of its own made of
+    // one of the browser's (which WebKit has none of) started again.
+    frame = await put(page, `<body class="stack" onresize="window.old = 1"><script>let made = 0; try { customElements.define("x-part", class extends HTMLDivElement { connectedCallback() { made++; } constructor() { super(); made += 10; } }, { extends: "div" }); } catch {} window.onresize = () => (window.now = 1);</script><div is="x-part"><div style="overflow-y:auto">${PAIR}</div></div></body>`, { width: 390 });
+    const since = await frame.evaluate(() => { window.dispatchEvent(new Event("resize")); return [window.old ?? 0, window.now ?? 0, made, parseFloat(getComputedStyle(document.querySelector("pill-figure")).fontSize)]; });
+    check(since[0] === 0 && since[1] === 1 && since[2] === (name === "webkit" ? 0 : 11) && since[3] < 46, `what a page says of its window since is kept, its part started once, and its pair fits (${since})`);
     // A press that scrolls a row of tiles smoothly and changes a figure, which changes again on the way.
     frame = await put(page, `<body class="stack">${PAIR}<div id="s" style="display:flex;gap:12px;overflow-x:auto">${tile(A).repeat(4)}</div></body>`, { width: 390 });
     const gone = await frame.evaluate(async () => {

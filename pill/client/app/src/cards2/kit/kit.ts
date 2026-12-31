@@ -64,13 +64,18 @@ const loose = (e: HTMLElement): boolean => {
  * its ways whichever its page wrote; but its width's may be `visible` only where nothing is said of its height's. To ask
  * makes a box for a moment one that does not scroll, which ends a smooth scroll in it, so an empty copy is asked, in
  * copies of all it stands in, none of them drawn. One of the page's own elements is a plain one there, as a copy would
- * start its work again. Only where the page's sheet does not say of the copy what it says of the box (it goes by what
- * stands beside it) is the box itself asked, and its `style` put back to the letter. Once for good, each.
+ * start its work again; and none has its `on…`, as a `<body>` gives those to its window, over what is there since. Only
+ * where the page's sheet does not say of the copy what it says of the box (it goes by what stands beside it) is the box
+ * itself asked, and its `style` put back to the letter. Once for good, each.
  */
 const sideways = once((a) => {
   const { overflow, overflowY } = getComputedStyle(a);
   if (overflowY === "hidden") return true;
-  const copy = (e: Element) => (e.localName.includes("-") ? make("div", e.className) : (e.cloneNode() as HTMLElement));
+  const copy = (e: Element) => {
+    const to = document.createElementNS(e.namespaceURI, e.localName.includes("-") ? "div" : e.localName) as HTMLElement;
+    for (const at of [...e.attributes]) if (!at.name.startsWith("on")) to.setAttributeNode(at.cloneNode() as Attr);
+    return to;
+  };
   const one = copy(a);
   let top = one;
   for (let e = a.parentElement!; e !== root; e = e.parentElement!) {
@@ -158,9 +163,11 @@ const fit = () => {
         [sides, laps].forEach((far, i) => {
           const which = `${n} ${up} ${i}`;
           if (!turn) first.set(which, far);
-          // At their least: past a side by most of what it was, or at all in a box that scrolls (it would still have to
-          // be scrolled, only smaller); or still over one another at all.
-          if (turn === 1 && far > Math.max(0.5, i || !within.includes(body) ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
+          // At their least: still over one another at all; or past a side by most of what it was. Or past one at all in a
+          // box that scrolls, as it would still have to be scrolled, only smaller: but not where another thing stands
+          // beside it on the way out to that box (a column's), as what runs past is then drawn over that one.
+          const strip = () => !within.includes(body) && within.slice(up).every((b) => room(b.parentElement!).held.filter(beside).length < 2);
+          if (turn === 1 && far > Math.max(0.5, i || strip() ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
           if (!letBe.has(which)) over += far;
         });
         if (over > 0.5) {
