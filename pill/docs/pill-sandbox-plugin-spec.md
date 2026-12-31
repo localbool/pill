@@ -158,10 +158,25 @@ account is on, as every pill plugin does:
 | --- | --- |
 | `describe` | the handshake above |
 | `create --image <base> --thread <id>` | `{"id": "...", "state": "starting"}`; optional `"image"`: the base it actually started from, so a job can say when it is not the one asked for. For a thread's sandbox, `"state": "running"` and an optional `"endpoint"` spare further calls: see [Creating a thread's sandbox](#creating-a-threads-sandbox) |
-| `status -- <id>` | `{"id": "...", "state": "starting" \| "running" \| "stopped"}` |
+| `status -- <id>` | `{"id": "...", "state": "starting" \| "running" \| "stopped"}`: never `stopped` for one still booting, see [Still booting is `starting`](#still-booting-is-starting) |
 | `exec -- <id> <cmd...>` | stdin, stdout and stderr streamed, the exit code passed through |
 | `sync --to <path> -- <id>` | `{"bytes": 0}` once work is copied back |
 | `destroy -- <id>` | `{"id": "...", "state": "destroyed"}`, idempotent |
+
+### Still booting is `starting`
+
+`status` must never answer `stopped` for a sandbox that is still booting: being
+made, pulling its image, repairing its disk, or waking. That is `starting`.
+`stopped` says that it will not run unless it is resumed or made again, and
+pill acts on it: a job's new sandbox said `stopped` is given up at once, a
+thread's after 6 looks in a row (about 3 s), where one said `starting` is waited
+for, up to 300 s for a thread's.
+
+If the provider's own API has no state for booting, tell it by what else it
+says. Sprites' reads `cold` for a stopped Sprite and names no other state for
+one on its first boot, so `pill-sandbox-sprites` says `starting` for a `cold`
+one made in the last 10 minutes that was never seen running and gives no reason
+it stopped.
 
 ## Optional commands, by field
 
@@ -1091,7 +1106,11 @@ with `id` and `state`, whatever became of the address:
 - it still starts as the call's time runs out: `"state": "starting"`, with no
   `endpoint`;
 - it failed, and could not be deleted: `"state": "starting"` too, with why on
-  stderr. Only one that is deleted may fail `create` (`create_failed`).
+  stderr. Only one that is deleted may fail `create` (`create_failed`, or the
+  provider's refusal). Keep the delete within the call's time too: pill
+  learns nothing from an answer that comes after it. This holds for every
+  `create`, with `--endpoint-port` or without. In Rust,
+  `pill_sandbox_sdk::failed_create` answers either way.
 
 pill keeps one that runs, and asks `endpoint` for the address later. One that
 does not come to run it destroys: once `status` has said `stopped` for a few

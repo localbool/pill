@@ -42,7 +42,7 @@ pub mod testing;
 pub use args::{after_dashes, exit_code, flag, no_more, one_of, option, options, port, port_of, sandbox_id, shell_line};
 pub use daemon::{Asked, Daemon};
 pub use deadline::{answer_deadline, answer_within, call_timeout, within_call, within_time, Deadline, ANSWER_MARGIN, TIMEOUT_VAR};
-pub use fail::{codes, finish, json_panics, Done, Fail};
+pub use fail::{codes, failed_create, finish, json_panics, Done, Fail};
 pub use http::{segment, Api, ApiError, Auth, Method, Provider};
 pub use protocol::{Capabilities, Describe, DescribeAndroid, DescribeMacos, DescribeResources, DescribeWindows, EndpointAnswer, EndpointRevokeAnswer, Fields, RamGb, SizeTier};
 pub use protocol::{ScreenActionAnswer, ScreenActionRequest, ScreenStartAnswer, ScreenStopAnswer, ScreenStreamAnswer, ScreenStreamRevokeAnswer, ScreenTakeoverAnswer, ScreenVncAnswer};

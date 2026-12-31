@@ -129,6 +129,25 @@ impl Fail {
     }
 }
 
+/// `create`'s end for a sandbox that was made and then failed (`why`), by
+/// how its delete ended (`deleted`: one already gone is `Ok`). Deleted, it
+/// is `why`. Not deleted, it is still there and may be billed, so it is
+/// answered as `starting` (its id, `state: "starting"`) for pill to keep on
+/// its books and destroy: a failure would leave nothing knowing of it. Both
+/// reasons are then said on stderr, in one line, `secrets` hidden.
+pub fn failed_create<T>(starting: Value, why: Fail, deleted: Result<T, Fail>, secrets: &[&str]) -> Result<Value, Fail> {
+    let Err(undeleted) = deleted else { return Err(why) };
+    let brief = |text: &str| -> String {
+        let hidden = redact_url_tokens(&redact_secrets(text, secrets));
+        hidden.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
+    };
+    let id = starting.get("id").and_then(Value::as_str).unwrap_or("");
+    let said = format!("warning: sandbox {id} failed and could not be deleted, and is said to be starting: {}; its delete: {}\n", brief(&why.message), brief(&undeleted.message));
+    // A stderr nobody reads any more is no reason to fail.
+    let _ = std::io::stderr().write_all(said.as_bytes());
+    Ok(starting)
+}
+
 /// An API's refusal as the spec says it. A credential refused (401, 403)
 /// is `unauthorized` unless the provider's own code is one it passes on
 /// ([`crate::http::Provider::passed_on`]); a thing not there (404, 410) is
@@ -214,6 +233,14 @@ pub fn json_panics(plugin: &'static str, secrets: Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_create_is_starting_unless_its_sandbox_is_deleted() {
+        let starting = json!({ "id": "sb-1", "state": "starting" });
+        let why = Fail::new(1, codes::CREATE_FAILED, "it is error");
+        assert_eq!(failed_create(starting.clone(), why.clone(), Ok(()), &[]), Err(why.clone()));
+        assert_eq!(failed_create(starting.clone(), why, Err::<(), _>(Fail::timeout("late")), &[]), Ok(starting));
+    }
     use crate::http::Provider;
 
     static P: Provider = Provider { name: "acme", passed_on: &["inbound_closed"], v12_codes: true };

@@ -33,7 +33,7 @@ use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::{answer_hiding, query, segment, Api, ApiError, Method};
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, RamGb, SizeTier, API};
 use pill_sandbox_sdk::util::{idempotency_key, now_s, positive};
-use pill_sandbox_sdk::{codes, epoch_s, port, shell_line, untar, Auth, Deadline, Done, Fail, Provider};
+use pill_sandbox_sdk::{codes, epoch_s, failed_create, port, shell_line, untar, Auth, Deadline, Done, Fail, Provider};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -701,6 +701,7 @@ fn post_sandbox(e2b: &E2b, body: &Value, deadline: &Deadline) -> Result<Value, A
 /// `create`, all of it (the POST and its retries, the plan's fallback, the
 /// work folder) within one deadline from its start, less [`CLEANUP`]: a
 /// sandbox made is killed on any failure after, with that time kept for it.
+/// One that could not be killed is `starting`, for pill to destroy.
 pub fn create(e2b: &E2b, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
     let end = std::time::Instant::now() + e2b.env.create_wait;
     let deadline = Deadline::within(e2b.env.create_wait.saturating_sub(CLEANUP).max(Duration::from_secs(1)), "create").with_request(Duration::from_secs(60));
@@ -722,8 +723,13 @@ pub fn create(e2b: &E2b, thread: &str, opts: &CreateOpts) -> Result<Value, Fail>
     match made_ready(e2b, &id, &made, &deadline) {
         Ok(()) => Ok(json!({ "id": id, "state": "running", "image": opts.shape.name })),
         Err(fail) => {
-            let _ = destroy_within(e2b, &id, cleanup_time(end));
-            Err(fail)
+            let killed = destroy_within(e2b, &id, cleanup_time(end));
+            // An id pill cannot pass on is no use to it either.
+            if pill_sandbox_sdk::sandbox_id(&id).is_err() {
+                return Err(fail);
+            }
+            let held = [held::always(), held::on_failure()].concat();
+            failed_create(json!({ "id": id, "state": "starting", "image": opts.shape.name }), fail, killed, &held.iter().map(String::as_str).collect::<Vec<_>>())
         }
     }
 }

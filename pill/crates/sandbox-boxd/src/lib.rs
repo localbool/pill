@@ -31,7 +31,7 @@ use pill_sandbox_sdk::deadline::{CREATE_WAIT, REQUEST, RESUME_WAIT};
 use pill_sandbox_sdk::http::ApiError;
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, idempotency_key, now_s};
-use pill_sandbox_sdk::{codes, port, shell_line, untar, Deadline, Done, Fail};
+use pill_sandbox_sdk::{codes, failed_create, port, shell_line, untar, Deadline, Done, Fail};
 use proto::Vm;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -465,7 +465,8 @@ impl Made {
 /// `create`, all of it (the key's exchange, `CreateVm` and its retries,
 /// the wait to run, the work folder) within one deadline from its start,
 /// less [`CLEANUP`]: a machine made is destroyed on any failure after, with
-/// that time kept for it.
+/// that time kept for it. One that could not be destroyed is `starting`, by
+/// the id (or name) `DestroyVm` takes, for pill to destroy.
 pub fn create(ctx: &Ctx, thread: &str, project: Option<&str>, size: Option<&'static str>, ttl_s: Option<u64>) -> Result<Value, Fail> {
     let end = std::time::Instant::now() + ctx.env.create_wait;
     let deadline = Deadline::within(ctx.env.create_wait.saturating_sub(CLEANUP).max(Duration::from_secs(1)), "create").with_request(Duration::from_secs(60));
@@ -477,8 +478,9 @@ pub fn create(ctx: &Ctx, thread: &str, project: Option<&str>, size: Option<&'sta
     match made_ready(ctx, &made, &deadline) {
         Ok(state) => Ok(json!({ "id": made.id, "state": state, "image": image })),
         Err(fail) => {
-            let _ = destroy_within(ctx, made.handle(), cleanup_time(end));
-            Err(fail)
+            let destroyed = destroy_within(ctx, made.handle(), cleanup_time(end));
+            let held = [held::always(), held::on_failure()].concat();
+            failed_create(json!({ "id": made.handle(), "state": "starting", "image": image }), fail, destroyed, &held.iter().map(String::as_str).collect::<Vec<_>>())
         }
     }
 }

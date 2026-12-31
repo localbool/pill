@@ -99,6 +99,8 @@ struct World {
     lose_first_create: bool,
     /// `GetVm` of the made machine is refused (`permission_denied`).
     deny_new: bool,
+    /// `DestroyVm` is refused (`permission_denied`).
+    deny_destroy: bool,
     /// How many `Exec`s are refused `unavailable` first.
     exec_unavailable: u32,
     /// How many key exchanges are answered 429 first.
@@ -201,6 +203,7 @@ fn boxd(world: Arc<Mutex<World>>) -> impl Fn(&Seen) -> Reply + Send + Sync + 'st
                 let all = w.vms.iter().fold(Msg::new(), |acc, (id, m)| acc.message(1, vm_msg(id, m)));
                 ok(all)
             }
+            "DestroyVm" if w.deny_destroy => grpc(&[], 7, "not%20now"),
             "DestroyVm" => match w.vms.remove(&id).or_else(|| w.vms.iter().find(|(_, m)| m.name == id).map(|(k, _)| k.clone()).and_then(|k| w.vms.remove(&k))) {
                 Some(_) => ok(Msg::new()),
                 None => not_found(),
@@ -810,4 +813,17 @@ fn a_freshly_exchanged_jwt_refused_is_not_asked_again() {
     assert_eq!((w.exchanges, w.calls.len()), (1, 1), "one exchange, one RPC: {:?}", w.calls.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>());
     drop(w);
     assert!(kept(&f.jwt_dir).is_empty(), "a refused JWT is not kept");
+}
+
+#[test]
+fn a_failed_machine_that_cannot_be_destroyed_is_starting() {
+    let f = fixture();
+    {
+        let mut w = f.world.lock().unwrap();
+        (w.made_becomes, w.deny_destroy) = ("failed".into(), true);
+    }
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": "vm_new", "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert!(calls(&f).contains(&"DestroyVm".to_owned()));
 }

@@ -1053,3 +1053,13 @@ fn e2b_passes_the_sdk_conformance_checks() {
     conformance::no_secret_is_echoed(&f.plugin, &f.envd, &["exec", "--", ID, "true"]);
     conformance::answers_within_its_time(&f.plugin, &f.control, &["resume", "--", ID], 5);
 }
+
+#[test]
+fn a_failed_sandbox_that_cannot_be_killed_is_starting() {
+    let refuses = |req: &Seen| if req.method == "DELETE" { Reply::json(403, json!({ "code": 403, "message": "not now" })) } else { control(req) };
+    let f = fixture_with(refuses, |req| if req.path() == "/process.Process/Start" { bytes(200, stream(b"", b"denied", json!({ "exitCode": 1, "exited": true }))) } else { envd(req) });
+    let out = f.plugin.run(&["create", "--image", "default", "--thread", "t"]);
+    assert_eq!((out.code, &out.json), (0, &json!({ "id": ID, "state": "starting", "image": "default" })), "{}", out.stdout);
+    assert!(out.stderr.contains("could not be deleted, and is said to be starting"), "{}", out.stderr);
+    assert!(f.control.seen().iter().any(|r| r.method == "DELETE" && r.path() == "/sandboxes/isbx01abc"));
+}
