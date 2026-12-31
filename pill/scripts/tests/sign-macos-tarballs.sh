@@ -287,7 +287,7 @@ for arch in aarch64 x86_64 universal; do
   "$gtar" -xpzf "$unsigned/$t.tar.gz" -C "$small/$arch"
   rm -rf "$small/$arch/$t/plugins"
   for p in $programs; do
-    case "$p" in pill | pill-hub | pill-node | pill-vm-darwin | cua/*) ;; *) rm "$small/$arch/$t/$p" ;; esac
+    case "$p" in pill | pill-hub | pill-node | pill-dictation-worker | pill-vm-darwin | cua/*) ;; *) rm "$small/$arch/$t/$p" ;; esac
   done
   "$gtar" -C "$small/$arch" -czf "$slim/$t.tar.gz" "$t"
 done
@@ -419,12 +419,13 @@ refused "a file that is no tarball" 1 "not a readable .tar.gz" -- "${common[@]}"
 
 no_app() { rm -rf "$1/PillNode.app"; }
 no_hub() { rm "$1/pill-hub"; }
+no_worker() { rm "$1/pill-dictation-worker"; }
 no_cua() { rm "$1/cua/cua-driver"; }
 text_hub() { printf '#!/bin/sh\n' >"$1/pill-hub"; chmod 644 "$1/pill-hub"; }
 script_in() { printf '#!/bin/sh\n' >"$1/run-me"; chmod 755 "$1/run-me"; }
 renamed_hub() { mv "$1/pill-hub" "$1/x pill-hub y"; }
 odd_dylib() { printf 'text' >"$1/lib/odd.dylib"; }
-for c in "no PillNode.app|no_app|has no PillNode.app" "no pill-hub|no_hub|has no pill-hub to sign" "a pill-hub in another name alone|renamed_hub|has no pill-hub to sign" "no cua-driver|no_cua|has no cua/cua-driver to sign" \
+for c in "no PillNode.app|no_app|has no PillNode.app" "no pill-hub|no_hub|has no pill-hub to sign" "a pill-hub in another name alone|renamed_hub|has no pill-hub to sign" "no cua-driver|no_cua|has no cua/cua-driver to sign" "no dictation worker|no_worker|has no pill-dictation-worker to sign" \
   "a pill-hub that is not Mach-O|text_hub|has no pill-hub to sign" "a script among the programs|script_in|run-me is a program or library by its name or mode but not Mach-O" "a .dylib that is not one|odd_dylib|odd.dylib is a program or library by its name or mode but not Mach-O"; do
   IFS='|' read -r name fn text <<<"$c"
   smalltar "$tmp/changed" "$fn"
@@ -629,6 +630,13 @@ macho aarch64 "$tmp/m/pill-hub" pill-hub
 exits "macos-sign.sh: pill-hub with $worker's plist is refused" 1 env PILL_MACOS_SIGN_ENTITLEMENTS="$plist" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" "$tmp/m/pill-hub"
 has "  ... saying why" "$tmp/err" "only $worker may do without library validation"
 lacks "  ... and is not signed" "$log" "--sign"
+cp -Rp "$small/aarch64/$top/PillNode.app" "$tmp/m/PillNode.app"
+node_app() { env PILL_MACOS_SIGN_ENTITLEMENTS="$1" PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$identity" "$BASH" "$here/macos-sign.sh" --node-app "$tmp/m/PillNode.app"; }
+: >"$log"
+exits "macos-sign.sh: PillNode.app with $worker's plist is refused" 1 node_app "$plist"
+has "  ... saying why" "$tmp/err" "PillNode.app is not signed with $plist: only $worker may do without library validation"
+lacks "  ... and nothing in it is signed" "$log" "--sign"
+exits "  ... with its own it is not" 0 node_app "$here/../crates/node/pill-node.entitlements"
 
 # ------------------------------------------------------------ release.yml
 job() { awk -v j="  $1:" '$0 == j { f = 1; print; next } f && /^  [^ #]/ { exit } f { print }' "$workflow"; }

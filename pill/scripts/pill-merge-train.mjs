@@ -235,6 +235,12 @@ export const PILL_DEPLOY_SURFACE = Object.freeze([
   "pill/e2e/lib/install.mjs",
 ]);
 /**
+ * The macOS signing scripts' offline test, and what it checks that is no script of its own name: pill-dictation-worker's
+ * entitlements (that one key, given to no other program), and macos-sign.sh, which refuses them to any other.
+ */
+export const SIGN_MACOS_TEST = "pill/scripts/tests/sign-macos-tarballs.sh";
+export const SIGN_MACOS_SURFACE = Object.freeze(["pill/crates/dictation-worker/pill-dictation-worker.entitlements", "pill/scripts/macos-sign.sh"]);
+/**
  * The prebuilt Office WASM's light check (SHA256SUMS + the SOURCES fingerprint,
  * no build) and its own test. Run from pill/.
  */
@@ -1559,6 +1565,9 @@ export function planVerification(files, fs, plan = {}) {
   if (files.some((f) => WINDOWS_DESKTOP_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(WINDOWS_DESKTOP_TEST)) {
     add({ name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${sh(WINDOWS_DESKTOP_TEST)}`, keys: ["scripts:build-windows-desktop"] });
   }
+  if (files.some((f) => SIGN_MACOS_SURFACE.includes(f)) && fs.exists(SIGN_MACOS_TEST)) {
+    add({ name: "pill/scripts: sign-macos-tarballs.sh", cwd: ".", cmd: `bash ${sh(SIGN_MACOS_TEST)}`, keys: ["scripts:sign-macos-tarballs"] });
+  }
   // Likewise: a change that breaks the split, or the gate a ruleset requires, is stopped before main has it.
   if (files.some((f) => OFFLINE_SHARDS_SURFACE.includes(f)) && fs.exists(OFFLINE_SHARDS_TEST)) {
     add({ name: "pill/scripts: offline-tests.sh", cwd: ".", cmd: `bash ${sh(OFFLINE_SHARDS_TEST)}`, keys: ["scripts:offline-tests"] });
@@ -2323,7 +2332,8 @@ export const COMPILED_IN_FILES = Object.freeze(["pill/desktop/Pill.entitlements"
 /**
  * A file in a crate that is never compiled in: its Markdown docs, git's own
  * ignore/attributes files, and codesigning entitlements (read by
- * macos-sign.sh, checked by the pill-deploy suite: PILL_DEPLOY_SURFACE).
+ * macos-sign.sh, checked by the pill-deploy suite and the signing scripts'
+ * test: PILL_DEPLOY_SURFACE, SIGN_MACOS_SURFACE).
  * Anything under a compiled-in folder (COMPILED_IN_DIRS: `assets/`,
  * `fixtures/`, `templates/`, ...) is compiled in, Markdown too (zeron-engine's
  * `assets/plugin-guides/*.md`), and so is a file COMPILED_IN_FILES names.

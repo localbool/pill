@@ -244,12 +244,7 @@ const SAMPLES_CHUNK: usize = 64 * 1024;
 impl ParakeetWorker {
     async fn start(spec: &ResidentSpec) -> Result<ParakeetWorker, String> {
         let Launch::Parakeet { worker, lib, encoder, decoder, joiner, tokens } = &spec.launch else { return Err("not Parakeet".into()) };
-        let mut command = tokio::process::Command::new(worker);
-        command.arg(crate::dictation_worker::SUBCOMMAND).arg("--lib").arg(lib);
-        if let Some(dir) = lib.parent() {
-            command.env(runners::LIBRARY_PATH_ENV, runners::library_path(dir));
-        }
-        crate::keys::kek::scrub(command.as_std_mut());
+        let mut command = runners::worker_command(worker, "--lib", lib);
         command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let mut child = runners::spawn_retrying_busy(&mut command, None).await.map_err(|err| format!("the dictation worker did not start: {err}"))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("the dictation worker has no pipes".into()) };

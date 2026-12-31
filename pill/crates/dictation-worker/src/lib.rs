@@ -355,20 +355,20 @@ unsafe fn dl_sym<F: Copy>(handle: *mut c_void, name: &str) -> Result<F, String> 
 /// symbol resolved and its version checked: [`ABI_VERSION`] alone. Windows
 /// loads none yet: the worker fails closed there.
 #[cfg(windows)]
-fn load(lib: &Path) -> Result<Api, String> {
+fn load(lib: &Path, _libraries: Libraries) -> Result<Api, String> {
     Err(format!("{}: the local dictation worker is not supported on Windows yet", lib.display()))
 }
 
 /// The C library at `lib`, its ONNX Runtime beside it loaded first, every
-/// symbol resolved and its version checked: [`ABI_VERSION`] alone.
+/// symbol resolved and its version checked: [`ABI_VERSION`] alone. A pinned
+/// one is never loaded without the ONNX Runtime beside it: the C library
+/// would have the loader look for another.
 #[cfg(unix)]
-fn load(lib: &Path) -> Result<Api, String> {
-    if let Some(dir) = lib.parent() {
-        for name in ORT_NAMES {
-            let ort = dir.join(name);
-            if ort.is_file() {
-                dl_open(&ort, libc::RTLD_NOW | libc::RTLD_GLOBAL)?;
-            }
+fn load(lib: &Path, libraries: Libraries) -> Result<Api, String> {
+    for name in ORT_NAMES {
+        let ort = lib.with_file_name(name);
+        if libraries == Libraries::Pinned || ort.is_file() {
+            dl_open(&ort, libc::RTLD_NOW | libc::RTLD_GLOBAL)?;
         }
     }
     let handle = dl_open(lib, libc::RTLD_NOW | libc::RTLD_LOCAL)?;
@@ -626,23 +626,25 @@ pub enum Libraries {
     /// library validation still holds to Pill's own team where the hub is
     /// signed.
     Any,
-    /// On macOS, the pinned files alone ([`pins`]): `pill-dictation-worker`,
-    /// which macOS does not hold so.
+    /// The release's own two files, neither without the other, and on macOS
+    /// the pinned ones alone ([`pins`]): `pill-dictation-worker`, which macOS
+    /// does not hold so.
     Pinned,
 }
 
 impl Libraries {
+    /// The path to load for `lib`, once it is one this worker may load.
     #[cfg(target_os = "macos")]
-    fn check(self, lib: &Path) -> Result<(), String> {
+    fn check(self, lib: &Path) -> Result<PathBuf, String> {
         match self {
-            Libraries::Any => Ok(()),
+            Libraries::Any => Ok(lib.to_owned()),
             Libraries::Pinned => pins::check_here(lib),
         }
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn check(self, _lib: &Path) -> Result<(), String> {
-        Ok(())
+    fn check(self, lib: &Path) -> Result<PathBuf, String> {
+        Ok(lib.to_owned())
     }
 }
 
@@ -665,7 +667,7 @@ pub fn main(args: &[String], libraries: Libraries) -> ExitCode {
     };
     // Checked before anything of it is loaded: a library's own code runs as
     // it is.
-    let api = match libraries.check(&lib).and_then(|()| load(&lib)) {
+    let api = match libraries.check(&lib).and_then(|lib| load(&lib, libraries)) {
         Ok(api) => api,
         Err(why) => {
             eprintln!("dictation-worker: {why}");

@@ -376,7 +376,7 @@ sign_tarball() { # arch
       "odd "*) fail "$top: $rel is a program or library by its name or mode but not Mach-O: it cannot be signed" ;;
     esac
   done 3<"$work/$1/before"
-  for required in pill pill-hub pill-node cua/cua-driver; do
+  for required in pill pill-hub pill-node pill-dictation-worker cua/cua-driver; do
     grep -qxF "code $required" "$work/$1/before" || fail "$top has no $required to sign"
   done
 

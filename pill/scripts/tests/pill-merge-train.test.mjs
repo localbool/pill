@@ -27,6 +27,8 @@ import {
   mobileTestReads,
   ICONS_PATH,
   PILL_DEPLOY_SURFACE,
+  SIGN_MACOS_SURFACE,
+  SIGN_MACOS_TEST,
   PILL_DEPLOY_TEST,
   OFFICE_WASM_SOURCES,
   OFFICE_WASM_SOURCES_TEST,
@@ -908,6 +910,29 @@ test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh
   }
   const { [PILL_DEPLOY_TEST]: _t, ...noSuite } = tree;
   assert.deepEqual(planVerification(["pill/scripts/pill-deploy"], fakeFs(noSuite)), [], "a tree without the suite plans nothing for it");
+});
+
+test("planVerification: pill-dictation-worker's entitlements, or macos-sign.sh, run the signing scripts' test, once, and no crate's", () => {
+  const plist = "pill/crates/dictation-worker/pill-dictation-worker.entitlements";
+  const tree = {
+    [SIGN_MACOS_TEST]: "",
+    [plist]: "",
+    "pill/scripts/macos-sign.sh": "",
+    "pill/scripts/sign-macos-tarballs.sh": "",
+    "pill/Cargo.toml": "[workspace]\n",
+    "pill/crates/dictation-worker/Cargo.toml": '[package]\nname = "pill-dictation-worker"\n',
+  };
+  const fs = fakeFs(tree);
+  assert.deepEqual([...SIGN_MACOS_SURFACE], [plist, "pill/scripts/macos-sign.sh"]);
+  for (const files of [[plist], ["pill/scripts/macos-sign.sh"], [plist, "pill/scripts/macos-sign.sh", "pill/scripts/sign-macos-tarballs.sh"]]) {
+    const steps = planVerification(files, fs);
+    assert.deepEqual(steps.map((s) => [s.name, s.cmd, s.cwd]), [["pill/scripts: sign-macos-tarballs.sh", "bash pill/scripts/tests/sign-macos-tarballs.sh", "."]], files.join(" "));
+    assert.deepEqual(steps[0].keys, ["scripts:sign-macos-tarballs"]);
+  }
+  const { [SIGN_MACOS_TEST]: _t, ...noTest } = tree;
+  assert.deepEqual(planVerification([plist], fakeFs(noTest)), [], "a tree without the test plans nothing for it");
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  for (const file of [SIGN_MACOS_TEST, ...SIGN_MACOS_SURFACE]) assert.ok(existsSync(resolve(root, file)), file);
 });
 
 test("planVerification: the desktop's Chinese alone runs the phones' check of it, and never beside all of theirs", () => {

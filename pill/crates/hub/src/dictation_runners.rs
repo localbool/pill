@@ -749,12 +749,7 @@ pub async fn starts(binary: &Path) -> Result<(), String> {
 /// [`CHECK_LIB_WITHIN`], answers that it is sherpa-onnx's pinned version
 /// with every symbol the worker calls.
 pub async fn check_lib(worker: &Path, lib: &Path) -> Result<(), String> {
-    let mut command = tokio::process::Command::new(worker);
-    command.arg(crate::dictation_worker::SUBCOMMAND).arg("--check-lib").arg(lib);
-    if let Some(dir) = lib.parent() {
-        command.env(LIBRARY_PATH_ENV, library_path(dir));
-    }
-    crate::keys::kek::scrub(command.as_std_mut());
+    let mut command = worker_command(worker, "--check-lib", lib);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let deadline = tokio::time::Instant::now() + CHECK_LIB_WITHIN;
     let run = async { spawn_retrying_busy(&mut command, Some(deadline)).await?.wait_with_output().await };
@@ -774,13 +769,35 @@ pub async fn check_lib(worker: &Path, lib: &Path) -> Result<(), String> {
     }
 }
 
+/// Parakeet's `worker`, started to check (`--check-lib`) or serve (`--lib`)
+/// the library at `lib`. It runs code that is not Pill's, so it inherits
+/// nothing of the hub's environment, where keys and client secrets may be:
+/// it is given the one variable its loader needs, and on macOS not even that
+/// (the library names the one beside it, and the worker loads both by their
+/// whole paths).
+pub fn worker_command(worker: &Path, flag: &str, lib: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(worker);
+    command.arg(crate::dictation_worker::SUBCOMMAND).arg(flag).arg(lib).env_clear();
+    #[cfg(not(target_os = "macos"))]
+    if let Some(dir) = lib.parent() {
+        command.env(LIBRARY_PATH_ENV, library_path(dir));
+    }
+    // Windows' own libraries are found by it.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    command
+}
+
 /// [`LIBRARY_PATH_ENV`] with `dir` first, before whatever the hub's own
 /// environment has there.
+#[cfg(not(target_os = "macos"))]
 pub fn library_path(dir: &Path) -> std::ffi::OsString {
     library_path_of(dir, std::env::var_os(LIBRARY_PATH_ENV))
 }
 
-/// [`library_path`] given what the environment has.
+/// The loader's path with `dir` first, given what the environment has.
 pub fn library_path_of(dir: &Path, was: Option<std::ffi::OsString>) -> std::ffi::OsString {
     let mut paths = vec![dir.to_path_buf()];
     paths.extend(was.iter().flat_map(std::env::split_paths).filter(|p| !p.as_os_str().is_empty()));
@@ -864,9 +881,7 @@ pub fn resident_unsupported(data: &Path, worker: &Path, pin: &RunnerArchive) -> 
 }
 
 /// The variable the loader searches libraries by, set on the worker to its
-/// library's folder.
-#[cfg(target_os = "macos")]
-pub const LIBRARY_PATH_ENV: &str = "DYLD_LIBRARY_PATH";
+/// library's folder. None on macOS ([`worker_command`]).
 #[cfg(all(unix, not(target_os = "macos")))]
 pub const LIBRARY_PATH_ENV: &str = "LD_LIBRARY_PATH";
 /// Windows finds a program's libraries on its `PATH`.
@@ -1563,6 +1578,37 @@ mod tests {
         assert_eq!(library_path_of(dir, None), dir.as_os_str());
         assert_eq!(library_path_of(dir, Some("/opt/cuda/lib:/usr/local/lib".into())), "/data/runners/parakeet_onnx_resident/lib:/opt/cuda/lib:/usr/local/lib");
         assert_eq!(library_path_of(dir, Some("".into())), dir.as_os_str());
+    }
+
+    /// The worker inherits none of the hub's environment, whatever is in it:
+    /// it says what it was given.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_worker_is_given_nothing_of_the_hubs_environment() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pill-dictation-worker-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let worker = dir.join("worker");
+        std::fs::write(&worker, "#!/bin/sh\necho \"$*\"\nexec /usr/bin/env\n").unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::env::var_os("PATH").is_some() && std::env::var_os("CARGO_MANIFEST_DIR").is_some(), "this process has some to pass on");
+        let lib = dir.join("lib/libsherpa-onnx-c-api");
+        for flag in ["--check-lib", "--lib"] {
+            let mut command = worker_command(&worker, flag, &lib);
+            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
+            let ran = spawn_retrying_busy(&mut command, None).await.unwrap().wait_with_output().await.unwrap();
+            let said = String::from_utf8(ran.stdout).unwrap();
+            let (args, given) = said.split_once('\n').unwrap();
+            assert_eq!(args, format!("dictation-worker {flag} {}", lib.display()));
+            // What `sh` sets for itself aside.
+            let given: Vec<&str> = given.lines().filter(|line| !["PWD=", "OLDPWD=", "SHLVL=", "_="].iter().any(|own| line.starts_with(own))).collect();
+            #[cfg(target_os = "macos")]
+            assert_eq!(given, [""; 0]);
+            #[cfg(not(target_os = "macos"))]
+            assert_eq!(given, [format!("{LIBRARY_PATH_ENV}={}", library_path(lib.parent().unwrap()).to_string_lossy())]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// macOS's library validation is told apart from any other failure to

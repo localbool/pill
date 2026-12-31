@@ -537,8 +537,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   loaded between recordings. That library runs in a program of its own, `pill-dictation-worker`,
   which the hub starts and talks to over pipes, and which has none of the hub's keys or data. On
   macOS it is the only Pill program allowed to load a library that Pill's own team did not sign, so
-  it loads only the two files whose SHA-256 is built into it; `pill-hub` keeps macOS's library
-  validation. Each release file is pinned in the hub by its SHA-256 and size, checked before
+  it loads only the two files whose SHA-256 is built into it, checked just before they are loaded.
+  That does not keep out a program already running as you that swaps a file in the moment between.
+  `pill-hub` keeps macOS's library validation. Each release file is pinned in the hub by its SHA-256 and size, checked before
   anything is taken out of it, and only the named files are kept, under the hub's folder. `ffmpeg`, which
   turns voice notes that are not WAV (CAF, Ogg, M4A) into WAV for a local model or chat audio, is
   the machine's own when it is on the `PATH`; when it is not, the hub downloads a pinned static

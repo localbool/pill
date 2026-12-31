@@ -105,18 +105,45 @@ fn it_checks_and_serves_a_library_started_either_way() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Without the ONNX Runtime beside it the C library is not loaded at all:
+/// the loader would look for one elsewhere.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn it_loads_no_library_without_the_onnx_runtime_beside_it() {
+    let Some((lib, dir)) = library("alone") else { return eprintln!("no C compiler: skipped") };
+    std::fs::remove_file(dir.join("libonnxruntime.so")).unwrap();
+    let out = ran(&["--check-lib"], Some(&lib), b"");
+    assert_eq!(out.status.code(), Some(1));
+    let said = answers(&out);
+    assert!(said.len() == 1 && said[0]["error"].as_str().unwrap().contains("libonnxruntime.so could not be loaded"), "{said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// On macOS, a library that is not the pinned one is refused before any of
 /// its code runs, however it is started: nothing it prints is ever printed.
 #[cfg(target_os = "macos")]
 #[test]
 fn it_loads_no_library_but_the_pinned_one() {
     let Some((lib, dir)) = library("pinned") else { return eprintln!("no C compiler: skipped") };
-    for args in [&["dictation-worker", "--check-lib"][..], &["--check-lib"], &["--lib"]] {
-        let out = ran(args, Some(&lib), b"");
-        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    let refused = |mut command: Command, why: &str| {
+        let out = command.stdin(Stdio::null()).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{command:?}");
         let said = answers(&out);
-        assert!(said.len() == 1 && said[0]["ok"] == false && said[0]["error"].as_str().unwrap().contains("not the file this program is pinned to"), "{said:?}");
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("a library prints"), "{args:?}");
+        assert!(said.len() == 1 && said[0]["ok"] == false && said[0]["error"].as_str().unwrap().contains(why), "{command:?}: {said:?}");
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("a library prints"), "{command:?}");
+    };
+    let name = lib.file_name().unwrap();
+    std::fs::create_dir(dir.join("links")).unwrap();
+    let link = dir.join("links").join(name);
+    std::os::unix::fs::symlink(&lib, &link).unwrap();
+    let real = std::fs::canonicalize(&dir).unwrap().join("libonnxruntime.dylib").display().to_string();
+    for args in [&["dictation-worker", "--check-lib"][..], &["--check-lib"], &["--lib"]] {
+        refused(worker(args, Some(&lib)), "not the file this program is pinned to");
+        refused(worker(args, Some(&link)), "is a link, not the file itself");
+        // By its bare name: its own folder's file is read, by its whole path.
+        let mut bare = worker(args, Some(Path::new(name)));
+        bare.current_dir(&dir);
+        refused(bare, &format!("{real} is not the file this program is pinned to"));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
