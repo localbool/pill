@@ -3048,7 +3048,8 @@ fn rows_told<T: ctx::Stored>(ctx: &Ctx, project: &ProjectId, cond: &str, mut tel
 }
 
 /// An ask in full: its question, the choices it gave, what was answered and
-/// by whom, or why it was withdrawn and the rule that answers it.
+/// by whom, or why it was withdrawn (as a thread is told it,
+/// [`super::run::withdrawal_told`]) and the rule that answers it.
 /// Only one made of plain questions, whose every word fits here; any other (a
 /// draft, a setting's change, a payment, a sign-in, a private answer, blocks,
 /// figures or files) is its tool's to show.
@@ -3099,7 +3100,10 @@ fn ask_told(ask: &Ask) -> R<Told> {
     told["on"] = json!(day(ask.parts.iter().filter_map(|part| part.answer.as_ref().map(|answer| answer.at)).max().unwrap_or(ask.raised.at)));
     told["parts"] = json!(parts);
     if let Some(withdrawn) = &ask.withdrawn {
-        let why = facts(withdrawn, &["note", "rule"])?;
+        let mut why = facts(withdrawn, &["note", "rule"])?;
+        if let Some(serde_json::Value::String(note)) = why.get_mut("note") {
+            *note = super::run::withdrawal_told(note).to_owned();
+        }
         if why.as_object().is_some_and(|why| !why.is_empty()) {
             told["withdrawn"] = why;
         }
@@ -3845,6 +3849,12 @@ mod tests {
         };
         let Told::Whole(told) = ask_told(&dismissed(json!({}))).unwrap() else { panic!("a dismissal in words is told") };
         assert_eq!(told["withdrawn"], json!({ "note": "Not now" }));
+        // Withdrawn with its turn by a hub from before, never why that turn
+        // was cut short.
+        let mut cut = dismissed(json!({ "explicit": false }));
+        cut.withdrawn.as_mut().unwrap().note = "the turn it was asked in was cut short (SECRET Office Mac went away)".into();
+        let Told::Whole(told) = ask_told(&cut).unwrap() else { panic!("one cut short is told") };
+        assert_eq!(told["withdrawn"], json!({ "note": "the turn it was asked in was cut short" }));
         for with in [
             json!({ "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),
             json!({ "note": "", "note_files": ["att_01M97EWDP5QCEZDEZM20FGYDE0"] }),

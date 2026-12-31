@@ -10816,6 +10816,15 @@ pub(crate) fn nudged(ctx: &mut Ctx, a: &OnTurn) -> R<Output> {
 /// from before said why after it, in brackets.
 pub const CUT_SHORT: &str = "the turn it was asked in was cut short";
 
+/// Why an ask was withdrawn, as a thread is told it: with the turn it was
+/// raised in, that alone ([`CUT_SHORT`]), never why that turn was cut short.
+pub fn withdrawal_told(note: &str) -> &str {
+    match note.strip_prefix(CUT_SHORT) {
+        Some(why) if why.starts_with(" (") => CUT_SHORT,
+        _ => note,
+    }
+}
+
 /// What a screen says of an item whose thread went quiet.
 pub const QUIET: &str = "The thread working on it went quiet after it was nudged";
 

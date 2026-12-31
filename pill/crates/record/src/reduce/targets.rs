@@ -173,14 +173,15 @@ fn as_read(ctx: &Ctx, target: &ExecTarget, why: String) -> R<String> {
 /// its work reads it (a routine's run): the hub's own words name the machine
 /// or the sandbox provider it would have run at, which the work may not be
 /// told of (narrowed since, revoked, gone). Of each it runs at
-/// ([`runs_at`]). None: the work is told of each.
+/// ([`runs_at`]); any sandbox, where no provider reaches the work now, is
+/// what it is not told of too. None: the work is told of each.
 pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>> {
     let work = reach::reaching(ctx, thread)?;
     for target in runs_at(ctx, thread)? {
         if let Some(why) = untold(ctx, &target, &work)? {
             return Ok(Some(why));
         }
-        if provider_unseen(ctx, &target, Some(&work))?.is_some() {
+        if target == ExecTarget::SandboxAuto || provider_unseen(ctx, &target, Some(&work))?.is_some() {
             return Ok(Some(NO_PROVIDER_REACHED));
         }
     }
@@ -191,10 +192,16 @@ pub(crate) fn turn_untold(ctx: &Ctx, thread: &Thread) -> R<Option<&'static str>>
 /// where it is set to run, whoever set it (itself, its role, its project, the
 /// workspace; a contact's pin); the machine it lives on, a provider's sandbox
 /// by its provider, which is all of it that is not its own to be told of; and
-/// the provider it runs in a cloud sandbox of, or lives in one of, which any
-/// sandbox (`sandbox:auto`) or a list of them does not say.
+/// the provider it runs in a cloud sandbox of, or lives in one of, which a
+/// list of them does not say. Set to run in any sandbox (`sandbox:auto`), by
+/// that provider alone; with none on its row, by every one its work may use
+/// ([`any_sandbox`]).
 pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
-    let mut at: Vec<ExecTarget> = placed_target(ctx, thread)?.into_iter().collect();
+    let mut at = match placed_target(ctx, thread)? {
+        Some(ExecTarget::SandboxAuto) if thread.sandbox_providers().next().is_some() => Vec::new(),
+        Some(target) => any_sandbox(ctx, target, || reach::reaching(ctx, thread))?,
+        None => Vec::new(),
+    };
     if let Some(node) = &thread.node {
         at.push(match ctx.get::<Node>(node.as_str())?.and_then(|row| row.sandbox) {
             Some(provider) => ExecTarget::Sandbox { provider },
@@ -205,11 +212,22 @@ pub(super) fn runs_at(ctx: &Ctx, thread: &Thread) -> R<Vec<ExecTarget>> {
     Ok(at)
 }
 
+/// `target`, or for any sandbox each provider the work `reaching` says may
+/// use ([`pill_proto::targets::weighed_as`]).
+fn any_sandbox(ctx: &Ctx, target: ExecTarget, reaching: impl FnOnce() -> R<Reaching>) -> R<Vec<ExecTarget>> {
+    if target != ExecTarget::SandboxAuto {
+        return Ok(vec![target]);
+    }
+    let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
+    Ok(pill_proto::targets::weighed_as(target, &ws.sandbox_providers, &reaching()?))
+}
+
 /// Where the turns of `routine` run, as the hub's reads have it
 /// (`pill_hub::reads`, `Machines::read`): where the thread its last turn was
 /// in runs, else what the next would run at: its own target, else its role's
 /// (the one it names, or its project's Hive's), else its project's, else
-/// where new runs start.
+/// where new runs start; any sandbox by every provider its work may use
+/// ([`any_sandbox`]).
 pub(super) fn routine_runs_at(ctx: &Ctx, routine: &Routine) -> R<Vec<ExecTarget>> {
     if let Some(named) = routine.does.named_thread().or_else(|| routine.last_thread.clone()) {
         if let Some(thread) = ctx.get::<Thread>(named.as_str())? {
@@ -225,7 +243,10 @@ pub(super) fn routine_runs_at(ctx: &Ctx, routine: &Routine) -> R<Vec<ExecTarget>
         (_, Some(project)) => crate::may::project_role(ctx, project, ProjectRole::Hive)?.map(|hive| hive.id),
         (_, None) => None,
     };
-    Ok(effective_with(ctx, project, role.as_ref(), routine.settings.target.as_ref(), None)?.into_iter().collect())
+    match effective_with(ctx, project, role.as_ref(), routine.settings.target.as_ref(), None)? {
+        Some(target) => any_sandbox(ctx, target, || reach::of_work(ctx, project)),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// Checks a target for work (`reaching`), or for the whole workspace.
