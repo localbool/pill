@@ -407,6 +407,10 @@ fn settle_update(pages: &SidebarPages, staged: &mut Staged, up: &mut pill_proto:
     if *version != spec.template_version {
         return Err(refused(format!("`takes_update` is `{}`, the version of `{}` this hub ships", spec.template_version, spec.template_id)));
     }
+    // Rolled back past the version it is made of, this hub has no update for it.
+    if pill_proto::sidebar_page_semver(spec.template_version).map_err(refused)? < pill_proto::sidebar_page_semver(&origin.template_version).map_err(refused)? {
+        return Err(refused(pill_proto::sidebar_page_update_older(spec.template_version, &origin.template_version)));
+    }
     if let Some(why) = crate::stock_views::scope_refusal(spec, kept.home).or_else(|| crate::stock_views::kit_refusal(spec, pages.kit)) {
         return Err(refused(why));
     }

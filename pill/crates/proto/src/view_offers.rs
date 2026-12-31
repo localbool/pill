@@ -323,6 +323,8 @@ pub struct ViewOfferUpdateArgs {
     /// Of an edited View: carry its edits over. Published only where none
     /// clashes with the new version and the result passes what every publish
     /// does; else nothing is, and the answer's `check` says what is left.
+    /// Published, the answer's `checked` says how it was
+    /// ([`StockViewChecked`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_edits: bool,
 }
@@ -350,7 +352,9 @@ pub struct ViewOfferResetArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StockViewMerge {
-    /// They do. Run once more as it is published.
+    /// They do, and the result passes what is told of a page without running
+    /// it. It is run as it is published, where the hub has a sandbox to run
+    /// it in: the answer to that says which ([`StockViewChecked`]).
     Clean,
     /// Both changed the same parts ([`StockViewUpdateCheck::clashes`]).
     Conflict,
@@ -359,6 +363,18 @@ pub enum StockViewMerge {
     Refused,
     /// Not known: the version it was made of is not kept here.
     Unknown,
+}
+
+/// How a page was checked before it was published: `checked` in the answer to
+/// a `view_offer.update` that kept a View's edits, a page nobody has seen yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StockViewChecked {
+    /// Run in a sandboxed browser, at a phone's width and a computer's: it
+    /// threw nothing and said it was ready.
+    Ran,
+    /// Never run, as nothing here could: only what its text tells was checked.
+    Static,
 }
 
 /// What a change is of.
@@ -404,8 +420,9 @@ pub struct StockViewClash {
     pub theirs: String,
 }
 
-/// The most bytes the texts of one [`StockViewUpdateCheck`] hold in all: what
-/// an agent is given to carry the edits by hand, never whole pages.
+/// The most bytes the clashes and edits of one [`StockViewUpdateCheck`] take in
+/// all, as JSON: what an agent is given to carry the edits by hand, never
+/// whole pages.
 pub const STOCK_VIEW_CHECK_MOST: usize = 24 * 1024;
 /// The most bytes of one text of it.
 pub const STOCK_VIEW_TEXT_MOST: usize = 2 * 1024;

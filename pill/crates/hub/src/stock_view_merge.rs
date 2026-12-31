@@ -50,7 +50,8 @@ pub fn merge(base: Side<'_>, yours: Side<'_>, theirs: Side<'_>) -> Merged {
     let lines = [base.html, yours.html, theirs.html].map(|html| html.split_inclusive('\n').collect::<Vec<&str>>());
     let [was, mine, new] = &lines;
     let (ours, others) = (hunks(was, mine), hunks(was, new));
-    let named = |at: usize, line: usize| section(was, at).or_else(|| section(mine, line));
+    let (in_was, in_mine) = (Sections::of(was), Sections::of(mine));
+    let named = |at: usize, line: usize| in_was.at(at).or_else(|| in_mine.at(line)).map(str::to_owned);
 
     let mut edits: Vec<StockViewEdit> = ours
         .iter()
@@ -154,23 +155,45 @@ fn line_no(at: usize) -> u32 {
     u32::try_from(at + 1).unwrap_or(u32::MAX)
 }
 
-/// The marked section a line is in, the innermost: between
+/// The marked sections of a page: the innermost each line is in, between
 /// `/*logic:begin*/` and `/*logic:end*/`, or the same in `<!-- -->`.
-fn section(lines: &[&str], at: usize) -> Option<String> {
-    let mut ended: Vec<&str> = Vec::new();
-    for line in lines.get(..at.min(lines.len()))?.iter().rev() {
-        match mark(line) {
-            Some((name, false)) => ended.push(name),
-            Some((name, true)) => match ended.iter().rposition(|had| *had == name) {
-                Some(had) => {
-                    ended.remove(had);
+///
+/// Worked out once, in one pass, however many marks and changes a page has:
+/// anyone who may publish to a View writes both.
+struct Sections<'a>(Vec<(usize, Option<&'a str>)>);
+
+impl<'a> Sections<'a> {
+    fn of(lines: &[&'a str]) -> Sections<'a> {
+        // From which line on which section holds, one entry a mark.
+        let mut holds = Vec::new();
+        // Every section begun, and whether it has ended; those begun and not
+        // ended, in order, with any that ended out of turn left in until they
+        // are the last; and the same by name.
+        let mut ended: Vec<bool> = Vec::new();
+        let mut open: Vec<(usize, &'a str)> = Vec::new();
+        let mut named: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        for (at, line) in lines.iter().enumerate() {
+            let Some((name, begins)) = mark(line) else { continue };
+            if begins {
+                named.entry(name).or_default().push(ended.len());
+                open.push((ended.len(), name));
+                ended.push(false);
+            } else if let Some(last) = named.get_mut(name).and_then(Vec::pop) {
+                ended[last] = true;
+                while open.last().is_some_and(|(begun, _)| ended[*begun]) {
+                    open.pop();
                 }
-                None => return Some(name.to_owned()),
-            },
-            None => {}
+            }
+            holds.push((at + 1, open.last().map(|(_, name)| *name)));
         }
+        Sections(holds)
     }
-    None
+
+    /// The section line `at` is in, by the marks before it.
+    fn at(&self, at: usize) -> Option<&'a str> {
+        let before = self.0.partition_point(|(from, _)| *from <= at);
+        self.0[..before].last().and_then(|(_, name)| *name)
+    }
 }
 
 /// The section a line begins (true) or ends.
@@ -202,24 +225,33 @@ fn slot_said(slot: Option<&ViewContractSlot>) -> String {
 }
 
 /// Clashes and edits held to what an agent is given of them: clashes first,
-/// each text cut to [`STOCK_VIEW_TEXT_MOST`], all of them to
-/// [`STOCK_VIEW_CHECK_MOST`]. True where something was left out.
+/// each text cut to [`STOCK_VIEW_TEXT_MOST`], and all of them to
+/// [`STOCK_VIEW_CHECK_MOST`] as they are sent, names, keys and escapes
+/// counted. True where something was left out.
 pub fn held(clashes: &mut Vec<StockViewClash>, edits: &mut Vec<StockViewEdit>) -> bool {
     let (mut left, mut cut) = (STOCK_VIEW_CHECK_MOST, false);
-    let mut fits = |texts: &mut [&mut String]| {
-        for text in texts.iter_mut().filter(|text| text.len() > STOCK_VIEW_TEXT_MOST) {
-            **text = sidebar_page_cut(text, STOCK_VIEW_TEXT_MOST);
+    let mut shorten = |text: &mut String| {
+        if text.len() > STOCK_VIEW_TEXT_MOST {
+            *text = sidebar_page_cut(text, STOCK_VIEW_TEXT_MOST);
             cut = true;
         }
-        let takes: usize = texts.iter().map(|text| text.len()).sum();
+    };
+    clashes.iter_mut().flat_map(|clash| [&mut clash.base, &mut clash.yours, &mut clash.theirs]).for_each(&mut shorten);
+    edits.iter_mut().flat_map(|edit| [&mut edit.was, &mut edit.now]).for_each(&mut shorten);
+    let mut fits = |takes: usize| {
         let fits = takes <= left;
         left -= if fits { takes } else { 0 };
         cut |= !fits;
         fits
     };
-    clashes.retain_mut(|clash| fits(&mut [&mut clash.base, &mut clash.yours, &mut clash.theirs]));
-    edits.retain_mut(|edit| fits(&mut [&mut edit.was, &mut edit.now]));
+    clashes.retain(|clash| fits(sent(clash)));
+    edits.retain(|edit| fits(sent(edit)));
     cut
+}
+
+/// The bytes one of a list takes as JSON, its comma too.
+fn sent(entry: &impl serde::Serialize) -> usize {
+    serde_json::to_string(entry).map_or(usize::MAX, |json| json.len() + 1)
 }
 
 #[cfg(test)]
@@ -369,6 +401,77 @@ mod tests {
         for line in ["/*Logic:begin*/", "/*logic:start*/", "/* logic:begin */", "var a; /*logic:begin*/", "/*:begin*/"] {
             assert_eq!(mark(line), None, "{line}");
         }
+    }
+
+    /// The section a line is in, read back from it: slow, and plain to see.
+    fn section<'a>(lines: &[&'a str], at: usize) -> Option<&'a str> {
+        let mut ended: Vec<&str> = Vec::new();
+        for line in lines[..at].iter().rev() {
+            match mark(line) {
+                Some((name, false)) => ended.push(name),
+                Some((name, true)) => match ended.iter().position(|had| *had == name) {
+                    Some(had) => drop(ended.remove(had)),
+                    None => return Some(name),
+                },
+                None => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_section_of_every_line_is_found_in_one_pass() {
+        // Every order of marks, ended out of turn, twice, or never begun.
+        const LINES: [&str; 7] = ["/*a:begin*/\n", "/*a:end*/\n", "/*b:begin*/\n", "/*b:end*/\n", "<!--c:begin-->\n", "<!--c:end-->\n", "x\n"];
+        for mut case in 0..LINES.len().pow(6) {
+            let lines: Vec<&str> = (0..6)
+                .map(|_| {
+                    let line = LINES[case % LINES.len()];
+                    case /= LINES.len();
+                    line
+                })
+                .collect();
+            let sections = Sections::of(&lines);
+            for at in 0..=lines.len() {
+                assert_eq!(sections.at(at), section(&lines, at), "{at}: {lines:?}");
+            }
+        }
+    }
+
+    /// A page made to be slow, as whoever publishes to a View may make one:
+    /// thousands of sections left open or ended in turn, and hundreds of
+    /// changes under them. Reading back from each took over a minute.
+    #[test]
+    fn a_page_of_thousands_of_marks_is_merged_in_no_time() {
+        const PAIRS: usize = 20_000;
+        let names: Vec<String> = (0..PAIRS).map(|n| format!("s{n}")).collect();
+        let made = |changed: &str| {
+            let mut html = String::from("<!--all:begin-->\n");
+            names.iter().for_each(|name| html.push_str(&format!("/*{name}:begin*/\n")));
+            names.iter().for_each(|name| html.push_str(&format!("/*{name}:end*/\n")));
+            (0..600).for_each(|n| html.push_str(&format!("{changed} {n}\nkept {n}\n")));
+            html
+        };
+        let (base, yours) = (made("was"), made("now"));
+        let started = Instant::now();
+        let merged = texts(&base, &yours, &base);
+        // Two comparisons are bounded at 2 s each, on the slowest machine.
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!((page(&merged), merged.edits.len()), (yours.as_str(), 600));
+        assert!(merged.edits.iter().all(|edit| edit.name.as_deref() == Some("all")));
+    }
+
+    #[test]
+    fn many_small_changes_are_held_to_the_same_room_as_few_long_ones() {
+        let clash = |n: u32| StockViewClash { part: StockViewPart::Page, name: Some("a-section-with-a-rather-long-name".into()), line: Some(n), base: "\n".into(), yours: "\"\n".into(), theirs: "\u{1}\n".into() };
+        let edit = |n: u32| StockViewEdit { part: StockViewPart::Page, name: None, line: Some(n), was: String::new(), now: "x\n".into() };
+        let (mut clashes, mut edits) = ((0..100).map(clash).collect::<Vec<_>>(), (0..5_000).map(edit).collect::<Vec<_>>());
+        assert!(held(&mut clashes, &mut edits), "left out");
+        assert_eq!(clashes.len(), 100, "clashes first");
+        let sent = serde_json::to_string(&clashes).unwrap().len() + serde_json::to_string(&edits).unwrap().len();
+        // The brackets of the two lists besides.
+        assert!((STOCK_VIEW_CHECK_MOST - 200..=STOCK_VIEW_CHECK_MOST + 4).contains(&sent), "{sent}");
+        assert_eq!(edits, (0..edits.len() as u32).map(edit).collect::<Vec<_>>(), "the first of them");
     }
 
     #[test]

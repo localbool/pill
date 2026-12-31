@@ -699,7 +699,7 @@ impl WayIn {
     /// In a task of its own, which a dropped line does not end: the record
     /// finishes a publish whose caller has gone, so its bundle is written
     /// and its leases let go whether or not anyone still waits.
-    pub async fn publish_stock_view(&self, up: pill_proto::SidebarPageUpsert) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    pub async fn publish_stock_view(&self, up: pill_proto::SidebarPageUpsert) -> Result<(pill_proto::Applied, Option<pill_proto::view_offers::StockViewChecked>), pill_proto::Rejected> {
         let failed = |error: String| pill_proto::Rejected::Failed { error };
         let way = self.me.get().and_then(std::sync::Weak::upgrade).ok_or_else(|| failed("the hub is stopping".into()))?;
         tokio::spawn(async move { crate::stock_views::publish_run(&way.record, &way.sidebar_pages, &way.view_contracts, Some(&way.lines), way.page_actions.get(), up).await })

@@ -147,12 +147,18 @@ fn to_drop(page: &SidebarPage) -> Option<usize> {
 
 /// Puts a stock View on `origin`. Where that is another version of its
 /// template, each version kept so far is told what it was made of first, so
-/// a revert goes back to it, and so do the edits carried to a later one.
+/// a revert goes back to it, and so do the edits carried to a later one. An
+/// edited one is told the stock slots too: the base version that keeps them
+/// is held for the page's own base alone, and may be dropped from here on.
 fn set_origin(page: &mut SidebarPage, origin: Option<SidebarPageOrigin>) {
     if let (Some(had), Some(to)) = (&page.origin, &origin) {
         if !had.same_base(to) {
+            let slots = page.base_contracts().map(<[_]>::to_vec);
             for version in page.versions.iter_mut().filter(|version| version.origin.is_none()) {
-                version.origin = version.origin_state.map(|state| SidebarPageOrigin { state, ..had.clone() });
+                version.origin = version.origin_state.map(|state| {
+                    let base_contracts = slots.clone().filter(|_| state == SidebarPageOriginState::Forked);
+                    SidebarPageOrigin { state, base_contracts, ..had.clone() }
+                });
             }
         }
     }
@@ -187,9 +193,12 @@ const RESET_HUB_ONLY: &str = "a stock View is put back as shipped by the hub alo
 const TAKES_UPDATE_UNSETTLED: &str = "`takes_update` names a version of the built-in View this page was made of, as this hub ships it: publish an edited built-in View with it, or leave it out";
 
 /// What a View carried to a newer version of its template is made of now, as
-/// the hub settled `takes_update`: that version, forked. None where it is made
-/// of it already, which changes nothing.
-fn taken_base(a: &SidebarPageUpsert, page: &SidebarPage) -> R<Option<SidebarPageOrigin>> {
+/// the hub settled `takes_update`: that version, forked, or built in where the
+/// page sent (`bundle`, `contracts`, `actions`) is that version exactly, with
+/// nothing of anyone's own left in it. None where it is made of it already,
+/// which changes nothing. Never an older version than it is made of, which a
+/// hub rolled back would ship.
+fn taken_base(a: &SidebarPageUpsert, page: &SidebarPage, bundle: &str, contracts: &[ViewContractSlot], actions: &[SidebarPageAction]) -> R<Option<SidebarPageOrigin>> {
     let (version, base) = match (&a.takes_update, &a.takes_base) {
         (None, None) => return Ok(None),
         (Some(version), Some(base)) => (version, base),
@@ -199,6 +208,12 @@ fn taken_base(a: &SidebarPageUpsert, page: &SidebarPage) -> R<Option<SidebarPage
     let Some(had) = page.origin.as_ref().filter(|had| had.template_id == base.template_id) else { return invalid(TAKES_UPDATE_UNSETTLED) };
     if base.template_version != *version || base.is_built_in() || base.base_contracts.is_none() || a.origin.is_some() {
         return invalid(TAKES_UPDATE_UNSETTLED);
+    }
+    if sidebar_page_semver(&base.template_version).or_else(invalid)? < sidebar_page_semver(&had.template_version).or_else(invalid)? {
+        return invalid(sidebar_page_update_older(&base.template_version, &had.template_version));
+    }
+    if actions.is_empty() && bundle == base.base_sha256 && base.base_contracts.as_deref() == Some(contracts) {
+        return Ok(Some(SidebarPageOrigin { state: SidebarPageOriginState::BuiltIn, base_contracts: None, ..base.clone() }));
     }
     Ok((!had.same_base(base)).then(|| base.clone()))
 }
@@ -554,7 +569,7 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
                 None => return invalid("a custom View never becomes a stock one"),
             }
         }
-        None => match (taken_base(a, &page)?, &page.origin) {
+        None => match (taken_base(a, &page, &bundle, &contracts, &actions)?, &page.origin) {
             (Some(taken), _) => Some(taken),
             (None, Some(had)) if had.is_built_in() && content_changed => Some(had.forked()),
             (None, other) => other.clone(),
@@ -1351,6 +1366,8 @@ pub(crate) fn revert(ctx: &mut Ctx, a: &SidebarPageRevert) -> R<Output> {
     if let Some(origin) = page.origin.as_mut() {
         let newest = sidebar_page_semver(&origin.template_version).ok() >= newest;
         origin.state = if stock && newest { SidebarPageOriginState::BuiltIn } else { SidebarPageOriginState::Forked };
+        // Built in, its own slots say it.
+        origin.base_contracts = origin.base_contracts.take().filter(|_| !origin.is_built_in());
     }
     // The settings a reset took with that version come back with it, never
     // over any chosen since.
@@ -1685,14 +1702,21 @@ pub(crate) fn customize(ctx: &mut Ctx, a: &SidebarPageCustomize) -> R<Output> {
             return invalid(format!("the setting `{id}` is a yes or no, a number, text, or a list of texts"));
         }
     }
+    // Chosen again as it is kept, over what was chosen or put back since
+    // under another id of the same setting (named here, to let go of): the
+    // older value holds again from now on, so that is a change.
+    let let_go = |id: &String| if a.clear { !a.set.get(id).is_some_and(|value| !value.is_null()) } else { a.set.get(id).is_some_and(|value| value.is_null()) };
+    let outdone = page.custom.as_ref().and_then(|custom| custom.revs.iter().filter(|(id, _)| let_go(id)).map(|(_, rev)| *rev).max());
+    let chosen_at = |id: &String| page.custom.as_ref().and_then(|custom| custom.revs.get(id).copied()).unwrap_or(0);
+    let again = |id: &String| a.set.get(id).is_some_and(|value| !value.is_null()) && outdone.is_some_and(|rev| rev > chosen_at(id));
+    let set: Vec<String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value) || again(id)).map(|(id, _)| id.clone()).collect();
     // The same again: nothing written, and nobody told.
-    if values == had {
+    if values == had && set.is_empty() {
         return Ok(output(&page, false));
     }
     if serde_json::to_string(&values)?.len() > SIDEBAR_PAGE_CUSTOM_MOST {
         return invalid(format!("a View's settings hold at most {} KiB in all", SIDEBAR_PAGE_CUSTOM_MOST / 1024));
     }
-    let set: Vec<String> = values.iter().filter(|(id, value)| had.get(*id) != Some(*value)).map(|(id, _)| id.clone()).collect();
     let removed: Vec<String> = had.keys().filter(|id| !values.contains_key(*id)).cloned().collect();
     // Counted on through a reset: a change made from what was read before one
     // never passes for one made after it.

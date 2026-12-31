@@ -554,9 +554,14 @@ async fn an_unedited_built_in_view_is_updated_and_an_edited_one_is_left_alone() 
     assert_eq!(update(&mut w.ana_phone, &kept, after.version)["code"], "invalid");
     assert_eq!(page_row(&w.hub, &kept).await, after);
 
-    // Brought back to the older version, it is the member's own: not offered again.
+    // Brought back to the older version, it is held there, with no edits to
+    // lose: told of the newer one again, and it moves only when asked.
     w.ana.done("sidebar_page.revert", json!({ "page": kept, "version": before.version }));
-    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([]));
+    let held = page_row(&w.hub, &kept).await;
+    assert!(held.is_older_stock());
+    let said = json!([{ "page": kept, "version": held.version, "from": "0.9.0", "to": now.template_version, "kit": now.kit }]);
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], said);
+    assert_eq!(page_row(&w.hub, &kept).await, held);
 }
 
 /// A version made with kit 3 is offered as an update only by a hub that
@@ -772,7 +777,8 @@ async fn an_edited_built_in_view_takes_an_update_with_its_edits() {
     }
     assert_eq!(page_row(&w.hub, &page).await, before, "nothing published");
 
-    assert_eq!(read(&mut w.ana, "view_offer.update", keeping(2)), json!({ "ok": true, "to": now.template_version }));
+    // Nothing here can run a page: published all the same, and said so.
+    assert_eq!(read(&mut w.ana, "view_offer.update", keeping(2)), json!({ "ok": true, "to": now.template_version, "checked": "static" }));
     let after = page_row(&w.hub, &page).await;
     assert_eq!((after.version, after.origin.clone()), (3, Some(now.carried_origin())));
     assert_eq!(after.versions.last().unwrap().note, Some(format!("Updated to {}, edits kept", now.template_version)));
@@ -786,7 +792,7 @@ async fn an_edited_built_in_view_takes_an_update_with_its_edits() {
     // Its edits in the new version already: taken as it ships, built in.
     let same = install(&w, older, &w.studio, "same").await;
     w.ana.done("sidebar_page.upsert", json!({ "page": same, "html": now.html }));
-    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": same, "expected_version": 2, "keep_edits": true }))["ok"], true);
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": same, "expected_version": 2, "keep_edits": true })), json!({ "ok": true, "to": now.template_version }), "as it ships, there is no new page to check");
     assert_eq!(page_row(&w.hub, &same).await.origin, Some(now.origin()));
 }
 
@@ -885,6 +891,15 @@ async fn edited_views_are_updated_and_reset_only_where_the_hub_offers_it() {
     let taken = w.ana.ask(json!({ "do": "command", "id": "takes", "name": "sidebar_page.upsert", "args": { "page": page, "html": now.html, "takes_update": now.template_version } }));
     assert!(taken["ok"] == false && taken.to_string().contains("does not offer"), "{taken}");
     assert_eq!(page_row(&w.hub, &page).await, before);
+    // One whose update was undone has no edits to lose: told of it again, as
+    // before it was taken, and it takes it again.
+    let undone = install(&w, older, &w.studio, "undone").await;
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": undone, "expected_version": 1 }))["ok"], true);
+    w.ana.done("sidebar_page.revert", json!({ "page": undone, "version": 1 }));
+    assert!(page_row(&w.hub, &undone).await.is_older_stock());
+    assert_eq!(read(&mut w.ana, "view_offer.updates", json!({}))["updates"], json!([{ "page": undone, "version": 3, "from": "0.9.0", "to": now.template_version, "kit": now.kit }]));
+    assert_eq!(read(&mut w.ana, "view_offer.update", json!({ "page": undone, "expected_version": 3 }))["ok"], true);
+    assert_eq!(page_row(&w.hub, &undone).await.origin, Some(now.origin()));
 
     for (name, features, offered) in [("view-offers-edits-kit-2", "-views_kit_3,stock_view_edits", false), ("view-offers-edits-kit-3", "views_kit_3,stock_view_edits", true)] {
         let mut w = world_with(name, Some(features)).await;

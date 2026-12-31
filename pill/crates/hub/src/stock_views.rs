@@ -33,7 +33,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use pill_proto::view_offers::{StockViewEdit, StockViewMerge, StockViewPart, StockViewUpdate, StockViewUpdateCheck};
+use pill_proto::view_offers::{StockViewChecked, StockViewEdit, StockViewMerge, StockViewPart, StockViewUpdate, StockViewUpdateCheck};
 use pill_proto::{
     sidebar_page_contracts, sidebar_page_icon, sidebar_page_label, sidebar_page_semver, sidebar_page_template_id, ProjectId, SidebarPage, SidebarPageLayout, SidebarPageOrigin, SidebarPageOriginState,
     SidebarPageUpsert, ViewContractFallback, ViewContractMode, ViewContractSlot, SIDEBAR_PAGE_BUNDLE_MOST, SIDEBAR_PAGE_DATASET_MOST, SIDEBAR_PAGE_KIT_LEAST, SIDEBAR_PAGE_KIT_VERSION,
@@ -219,13 +219,14 @@ pub async fn publish(
     lines: Option<&crate::clients::Lines>,
     up: SidebarPageUpsert,
 ) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-    publish_run(record, pages, contracts, lines, None, up).await
+    publish_run(record, pages, contracts, lines, None, up).await.map(|(applied, _)| applied)
 }
 
 /// [`publish`], a page that is not the release's own (a member's, their edits
 /// carried to a newer version) run first by `actions`' smoke check, as any
 /// publish's is; the static one alone where there are none. A stock bundle,
-/// named by its hash, was run before it shipped.
+/// named by its hash, was run before it shipped. Says how such a page was
+/// checked, a stock bundle's being none.
 pub async fn publish_run(
     record: &crate::record::Record,
     pages: &SidebarPages,
@@ -233,12 +234,13 @@ pub async fn publish_run(
     lines: Option<&crate::clients::Lines>,
     actions: Option<&Arc<crate::sidebar_page_actions::Actions>>,
     up: SidebarPageUpsert,
-) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+) -> Result<(pill_proto::Applied, Option<StockViewChecked>), pill_proto::Rejected> {
     let mut command = pill_proto::Command::SidebarPageUpsert(up);
     let staged = crate::sidebar_pages::stage(record, pages, &pill_proto::Actor::Hub, &mut command, Default::default()).await?;
-    if let Some(staged) = &staged {
-        crate::sidebar_page_actions::before_publish(actions, record, &pill_proto::Actor::Hub, &pill_proto::Shown::Unsaid, &command, staged).await?;
-    }
+    let checked = match &staged {
+        Some(staged) => crate::sidebar_page_actions::before_publish(actions, record, &pill_proto::Actor::Hub, &pill_proto::Shown::Unsaid, &command, staged).await?,
+        None => None,
+    };
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|err| pill_proto::Rejected::Failed { error: format!("no id for the stock publish: {err}") })?;
     let id = format!("stock-view:{}", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -250,7 +252,7 @@ pub async fn publish_run(
         Box::pin(contracts.after_events(record, lines, &applied.events, at)).await;
     }
     committed?;
-    Ok(applied)
+    Ok((applied, checked))
 }
 
 /// A stock View package's own words besides its [`StockViewSpec`]: where
@@ -430,11 +432,12 @@ pub fn upgrade_available(page: &SidebarPage, specs: &[StockViewSpec], kit: u32) 
 
 /// The update a member may take on a stock View: its newer version, where its
 /// template is still for the sidebar it sits on and the hub offers the kit it
-/// is made with (`kit`). A forked View has one only where the hub offers that
+/// is made with (`kit`). An edited View has one only where the hub offers that
 /// (`edits`, [`SidebarPages::updates_edited`]): its edits are the member's to
-/// keep, so it says whether there are any.
+/// keep, so it says whether there are any. One brought back to an earlier
+/// stock version has none to keep, and is told of the newer one all the same.
 pub fn update_of(page: &SidebarPage, specs: &[StockViewSpec], kit: u32, edits: bool) -> Option<StockViewUpdate> {
-    let origin = page.origin.as_ref().filter(|origin| edits || origin.is_built_in())?;
+    let origin = page.origin.as_ref().filter(|origin| edits || origin.is_built_in() || page.is_older_stock())?;
     let upgrade = upgrade_available(page, specs, kit)?;
     let latest = find(specs, &origin.template_id)?;
     if scope_refusal(latest, page.project.is_none()).is_some() {
@@ -1275,7 +1278,7 @@ mod tests {
         }
 
         async fn publish(&self, pages: &SidebarPages, up: SidebarPageUpsert) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-            publish_run(&self.record, pages, &self.contracts, None, None, up).await
+            publish(&self.record, pages, &self.contracts, None, up).await
         }
 
         /// The member's own publish, as the way in makes it.
@@ -1456,6 +1459,15 @@ mod tests {
         assert_eq!((row.origin.clone(), row.contracts.len()), (Some(two[0].carried_origin()), 1), "its own slots, as they are");
         assert!(on_disk(&desk.dir.join("sidebar_pages"), &bundle_sha256(&two[0])));
         assert_eq!(update_of(&row, two, pages.kit(), true), None);
+        // A hub rolled back to 1.0.0 takes it back to no older version.
+        let before = desk.row().await;
+        let why = desk.edit(&desk.pages(one), takes("1.0.0", mine)).await.unwrap_err().to_string();
+        assert!(why.contains("`takes_update` is `1.0.0`, older than the `1.1.0`"), "{why}");
+        assert_eq!(desk.row().await, before);
+        // As 1.1.0 ships, slots and all: built in, not an older one held.
+        desk.edit(&pages, SidebarPageUpsert { contracts: Some(two[0].contracts()), ..takes("1.1.0", two[0].html) }).await.unwrap();
+        let row = desk.row().await;
+        assert_eq!((row.origin.clone(), row.is_older_stock()), (Some(two[0].origin()), false));
         // Of a template no longer shipped, there is none to take.
         assert!(desk.edit(&desk.pages(&[]), takes("1.1.0", LONG)).await.unwrap_err().to_string().contains("ships no `finance.budget` any more"));
         desk.done();

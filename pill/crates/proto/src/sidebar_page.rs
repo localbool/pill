@@ -576,9 +576,9 @@ pub struct SidebarPageOrigin {
     /// The stock bundle it was made of (`sha256:<hex>`).
     pub base_sha256: String,
     pub state: SidebarPageOriginState,
-    /// The stock View's own slots, where its edits were carried to a version
-    /// that was never live here: no kept version says them then
-    /// ([`SidebarPage::base_contracts`]).
+    /// The stock View's own slots, where no kept version may say them
+    /// ([`SidebarPage::base_contracts`]): its edits were carried to a version
+    /// that was never live here, or are of one the page has left since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_contracts: Option<Vec<ViewContractSlot>>,
 }
@@ -2129,6 +2129,12 @@ pub fn sidebar_page_origin(origin: &SidebarPageOrigin) -> Result<(), String> {
         return Err(format!("a stock View's `base_sha256` is `sha256:` and 64 lowercase hex digits (`{}`)", origin.base_sha256));
     }
     Ok(())
+}
+
+/// The refusal to a `takes_update` older than the version of its template a
+/// View is made of (`had`).
+pub fn sidebar_page_update_older(version: &str, had: &str) -> String {
+    format!("`takes_update` is `{version}`, older than the `{had}` this View is made of: publish without it")
 }
 
 /// The most asks one View (a Sidebar Page) keeps open at once: one raised

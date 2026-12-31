@@ -307,7 +307,9 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
                 } else {
                     let publish = pill_proto::SidebarPageUpsert { expected_version: Some(page.version), ..spec.carry(page.id.clone(), html, slots) };
                     return Ok(match way.publish_stock_view(publish).await {
-                        Ok(_) => json!({ "ok": true, "to": to }),
+                        // Nobody has seen this page yet: said, where it was
+                        // not run either.
+                        Ok((_, checked)) => json!({ "ok": true, "to": to, "checked": checked }),
                         // It did not run, or a rule the check does not hold it
                         // to refused it.
                         Err(Rejected::Invalid { reason }) => needs_agent(StockViewUpdateCheck { merge: StockViewMerge::Refused, why: Some(reason), ..check }),

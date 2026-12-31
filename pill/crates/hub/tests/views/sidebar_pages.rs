@@ -2784,6 +2784,48 @@ async fn the_later_choice_of_a_renamed_setting_holds_after_a_revert_and_an_updat
     assert_eq!(values(&mut member), json!({}));
 }
 
+/// Chosen on the newest version, put back on an older one that called it
+/// otherwise, and chosen again as it was once updated: it holds, and every
+/// device is told, though the page keeps the value it had. A yes or no whose
+/// default is no is turned on again like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_setting_chosen_again_as_it_was_before_it_was_put_back_holds() {
+    let t0 = 1_900_000_000_000;
+    let Started { _scratch, mut member, .. } = start_with("sidebar-pages-customize-again", t0, Some("view_customize")).await;
+    let project = member.created("project.create", json!({ "name": "Open source" }));
+    let toggle = |id: &str, was: &[&str]| {
+        let mut control = json!({ "id": id, "at": "show", "type": "toggle", "label": "Compact", "default": false });
+        if !was.is_empty() {
+            control["was"] = json!(was);
+        }
+        control
+    };
+    let options = ["all", "proof", "late"];
+    let older = page_with(json!([start_control("tab", &options, &[]), toggle("dense", &[])]));
+    let newer = page_with(json!([start_control("start", &options, &["tab"]), toggle("compact", &["dense"])]));
+    let page = id_in(&command(&mut member, "sidebar_page.upsert", json!({ "project": project, "slug": "prs", "title": "PRs", "html": older })), "spg_");
+    command(&mut member, "sidebar_page.upsert", json!({ "page": page, "html": newer }));
+    let set = |member: &mut Client, set: Value| drop(command(member, "sidebar_page.customize", json!({ "page": page, "set": set })));
+    let said = |member: &mut Client| read(member, "sidebar_page.read", json!({ "page": page }))["customize"].clone();
+
+    for (now, was, value, other) in [("start", "tab", json!("proof"), json!("late")), ("compact", "dense", json!(true), json!(true))] {
+        let live = read(&mut member, "sidebar_page.read", json!({ "page": page }))["version"].clone();
+        set(&mut member, json!({ now: value }));
+        assert_eq!(said(&mut member)["values"][now], value);
+        command(&mut member, "sidebar_page.revert", json!({ "page": page, "version": 1 }));
+        set(&mut member, json!({ was: other }));
+        set(&mut member, json!({ was: null }));
+        command(&mut member, "sidebar_page.revert", json!({ "page": page, "version": live }));
+        assert_eq!(said(&mut member)["values"].get(now), None, "{now}: at its default, put back last");
+        let before = said(&mut member)["rev"].as_u64().unwrap();
+        set(&mut member, json!({ now: value }));
+        assert_eq!((&said(&mut member)["values"][now], said(&mut member)["rev"].as_u64()), (&value, Some(before + 1)), "{now}: chosen again");
+        set(&mut member, json!({ now: value }));
+        assert_eq!(said(&mut member)["rev"].as_u64(), Some(before + 1), "{now}: the same again is no change");
+    }
+    assert_eq!(said(&mut member)["values"], json!({ "start": "proof", "compact": true }));
+}
+
 /// Hidden until its panel is whole: a hub not told to offer Views' settings
 /// changes none, whoever asks, and says nothing of them; a View may carry its
 /// block already, and a bad one is refused all the same.
