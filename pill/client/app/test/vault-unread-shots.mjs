@@ -212,14 +212,14 @@ for (const finger of [false, true]) {
       for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await app.until("!document.querySelector('.vpk')", 5_000);
     }
-    // A login deleted here, which its manager would not let go: the sync it was refused in says both.
+    // A login deleted here, which its manager would not let go: the sync it was refused in says both. It is still owed, as it is tried again.
     const gone = named(app, MORE.at(-1).id);
     cmd(app.hub, "vault.source_update", { id: source, direction: "two_way" });
     cmd(app.hub, "vault.source_sync", { id: source, mode: "pull" });
     cmd(app.hub, "secret.delete", { name: gone });
     cmd(app.hub, "vault.source_sync", { id: source, mode: "both" });
     const both = rows(app.hub, "workspace")[0].vault_sources.find((s) => s.id === source).status;
-    if (both.last_error_code !== "needs_permission" || !both.unread || both.failed_writebacks !== 1) failed.push(`the hub's status after a change was refused: ${J(both)}`);
+    if (both.last_error_code !== "needs_permission" || !both.unread || both.pending_writebacks !== 1 || both.failed_writebacks) failed.push(`the hub's status after a change was refused: ${J(both)}`);
     for (const f of frames) for (const mode of ["ink", "paper"]) {
       const { is, snap } = checks(app, f, mode, `${f.name} ${mode === "ink" ? "dark" : "light"}, refused`);
       const SAYS = "2 logins can't be read";
