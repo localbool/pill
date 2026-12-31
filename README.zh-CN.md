@@ -6,11 +6,11 @@
   </picture>
 </p>
 
-<p align="center">
+<div align="center">
 
 **简体中文** | [繁體中文](README.zh-TW.md) | [English](README.md)
 
-</p>
+</div>
 
 <p align="center">
   <strong>在同一个项目里并行运行多个智能体，上下文自动同步。</strong><br />

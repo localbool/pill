@@ -6,11 +6,11 @@
   </picture>
 </p>
 
-<p align="center">
+<div align="center">
 
 [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | **English**
 
-</p>
+</div>
 
 <p align="center">
   <strong>Take the pill. Let go of control.</strong><br />
