@@ -327,10 +327,12 @@ done
 exits "  ... ad hoc, it is not run" 0 br whole "${secrets[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-adhoc"
 is "  ... as no signature is read back" "$(worked)" ""
 # A signed dry run that could not build one arch's checks the other's, for its arch.
+# (In a checkout of its own: the others have one built before.)
+checkout "$tmp/unbuilt"
 unbuilt=(FAKE_UNBUILT=x86_64-apple-darwin/pill-dictation-worker)
-exits "a signed dry run with one arch's dictation worker alone" 0 br whole "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
+exits "a signed dry run with one arch's dictation worker alone" 0 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
 is "  ... runs that one, held to its arch" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-half/bin/aarch64/pill-dictation-worker"
-exits "  ... and no other build goes on without one" 1 br whole "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" -- "$version" macos "$tmp/app" "$tmp/o-half-real"
+exits "  ... and no other build goes on without one" 1 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" -- "$version" macos "$tmp/app" "$tmp/o-half-real"
 # --vm-helpers alone, given these variables and no other of its own.
 other="Developer ID Application: Other (OTHERTEAM9)"
 vm_sign() { env -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP PATH="$fake:$PATH" "$@" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/aarch64"; }
