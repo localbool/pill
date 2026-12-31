@@ -692,7 +692,8 @@ impl WayIn {
         &self.lines
     }
 
-    /// The hub's own publish of a stock View ([`crate::stock_views::publish`]),
+    /// The hub's own publish of a stock View, or of a member's edits carried
+    /// to a newer one ([`crate::stock_views::publish_run`]),
     /// its leases let go and their members' devices told as for any publish.
     ///
     /// In a task of its own, which a dropped line does not end: the record
@@ -701,7 +702,7 @@ impl WayIn {
     pub async fn publish_stock_view(&self, up: pill_proto::SidebarPageUpsert) -> Result<pill_proto::Applied, pill_proto::Rejected> {
         let failed = |error: String| pill_proto::Rejected::Failed { error };
         let way = self.me.get().and_then(std::sync::Weak::upgrade).ok_or_else(|| failed("the hub is stopping".into()))?;
-        tokio::spawn(async move { crate::stock_views::publish(&way.record, &way.sidebar_pages, &way.view_contracts, Some(&way.lines), up).await })
+        tokio::spawn(async move { crate::stock_views::publish_run(&way.record, &way.sidebar_pages, &way.view_contracts, Some(&way.lines), way.page_actions.get(), up).await })
             .await
             .map_err(|err| failed(format!("the stock publish stopped: {err}")))?
     }
