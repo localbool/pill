@@ -1364,8 +1364,9 @@ impl RunHook for Shared {
                 Err(err) => tracing::warn!(thread = %row.thread, "the thread's sessions could not be read: none from the person's own home is carried over: {err}"),
             }
         }
-        // Muse's shared configuration folder, as its settings name it,
-        // before a thread's own is put in its place below.
+        // Muse's configuration folder of the run's mode, as its settings
+        // name it (B126-FU2), before a thread's own is put in its place
+        // below.
         let shared_xdg = extras.env.get(MUSE_CONFIG_VAR).cloned();
         // A thread whose working folder is not its alone (a member's
         // checkout, the folder of the thread that started it): its skills
@@ -1401,7 +1402,7 @@ impl RunHook for Shared {
         if pill_proto::api::harness_id(harness) == "muse"
             && let (Some(row), Some(shared_xdg)) = (&own, shared_xdg.as_deref())
         {
-            muse_session_settings(&paths, row.thread.as_str(), std::path::Path::new(shared_xdg), &mut extras);
+            muse_session_settings(&paths, row.thread.as_str(), harness, std::path::Path::new(shared_xdg), mode, &mut extras);
         }
         // Codex (and Codex Security, run on its app-server) refuses a whole
         // thread, started or resumed, whose MCP server has the name of one
@@ -1449,14 +1450,15 @@ const MUSE_CONFIG_VAR: &str = "XDG_CONFIG_HOME";
 /// Points a Muse run of `thread` (`extras`, its session servers all named)
 /// at a configuration folder whose settings have no host MCP server named
 /// as one of its session servers, in any case
-/// ([`crate::harness_tools::muse_settings_overlay`]); `shared`: the shared
-/// configuration folder its settings name. What cannot be done is warned
+/// ([`crate::harness_tools::muse_settings_overlay`]); `shared`: the
+/// configuration folder its settings name for its run's `mode` (its mode's
+/// home's, [`settings::prepare_mode_home`]). What cannot be done is warned
 /// of, the run left as it was.
-fn muse_session_settings(paths: &crate::harness_tools::Paths, thread: &str, shared: &std::path::Path, extras: &mut RunExtras) {
+fn muse_session_settings(paths: &crate::harness_tools::Paths, thread: &str, harness: &str, shared: &std::path::Path, mode: crate::grants::RunAuth, extras: &mut RunExtras) {
     let mut session: std::collections::BTreeSet<String> = extras.tool_servers.iter().map(|server| server.name.to_ascii_lowercase()).collect();
     session.extend(crate::harness_tools::RESERVED_SERVER_NAMES.iter().map(|name| name.to_ascii_lowercase()));
     let given = extras.env.get(MUSE_CONFIG_VAR).map(std::path::PathBuf::from).unwrap_or_else(|| shared.to_path_buf());
-    match crate::harness_tools::muse_settings_overlay(paths, thread, shared, &given, &session) {
+    match crate::harness_tools::muse_settings_overlay(paths, thread, harness, shared, &given, &session, mode) {
         Ok(config) => {
             extras.env.insert(MUSE_CONFIG_VAR.to_owned(), config.to_string_lossy().into_owned());
         }
@@ -3310,7 +3312,10 @@ mod tests {
             ..Default::default()
         };
         let shared = Shared::open(config, store, settings).unwrap();
-        let xdg = paths.harness_home("muse").unwrap().join("xdg/config");
+        // The configuration folder of the runs' mode (through the gateway,
+        // none named): Muse reads its settings there (B126-FU2).
+        let canonical = paths.harness_home("muse").unwrap().join("xdg/config");
+        let xdg = crate::settings::mode_home(&paths, "muse", crate::grants::RunAuth::Api).unwrap().join("xdg/config");
         std::fs::create_dir_all(xdg.join("muse")).unwrap();
         let body = serde_json::to_vec_pretty(&json!({
             "schema_version": 1,
@@ -3334,7 +3339,7 @@ mod tests {
         // folder Muse's, a clash in it: nothing of Muse's settings.
         let other = shared.before_run("codex", Some(&format!("chat-{}", apart.as_str()))).unwrap();
         assert_eq!(hub_servers(&other), 1, "the hub's perplexity is the codex run's too");
-        assert_eq!(config_of(&other), xdg, "its own configuration folder, as its settings name it");
+        assert_eq!(config_of(&other), canonical, "its own configuration folder, as its settings name it");
         assert!(!dir.join(MUSE_OVERLAYS).join(apart.as_str()).exists());
         assert_eq!(std::fs::read(xdg.join("muse/settings.json")).unwrap(), body);
 

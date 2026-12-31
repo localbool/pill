@@ -3533,17 +3533,22 @@ const GEMINI_LINKS: [(&str, Through); 5] = [
     ("antigravity-cli", Through::Link),
     ("config/mcp_config.json", Through::File),
 ];
-/// Muse's own configuration folder: its skills the thread's; its sign-in
-/// (keys it mints written anew), its settings and git's the shared one's.
-/// Its settings are always a link to the shared one's, never a file of the
-/// thread's moved onto them ([`hub_skills_env`]): one filtered for the
-/// thread's run ([`muse_settings_overlay`]) must never land on the shared
-/// settings every Muse thread of the node reads.
+/// Muse's own configuration folder: its skills the thread's; its sign-in,
+/// its settings and git's the run's mode's home's. Its settings are always
+/// a link to the mode's home's, never a file of the thread's moved onto
+/// them ([`hub_skills_env`]): one filtered for the thread's run
+/// ([`muse_settings_overlay`]) must never land on the settings every Muse
+/// thread of that mode reads.
 const XDG_OWN: [&str; 2] = ["muse", "muse/skills"];
+/// Muse's sign-in and its lock in its configuration folder: linked into a
+/// thread's own only for a run on its own account ([`hub_skills_env`],
+/// [`muse_settings_overlay`]).
+const MUSE_TOKEN: &str = "muse/auth.json";
+const MUSE_LOCK: &str = "muse/.auth.json.lock";
 /// Muse's settings (its host MCP servers among them) in its configuration
 /// folder.
 const MUSE_SETTINGS: &str = "muse/settings.json";
-const XDG_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/auth.json", Through::File), ("muse/.auth.json.lock", Through::File), (MUSE_SETTINGS, Through::Link)];
+const XDG_LINKS: [(&str, Through); 4] = [("git", Through::Link), (MUSE_TOKEN, Through::Link), (MUSE_LOCK, Through::Link), (MUSE_SETTINGS, Through::Link)];
 
 /// `overlay`: a folder of the node's that reads as `shared` but for its
 /// `own` folders (made, `0700`; a link in the place of one, taken away
@@ -3633,7 +3638,7 @@ fn home_above(paths: &Paths, path: &Path) -> Option<PathBuf> {
 /// A file the harness wrote anew in an overlay (`at`) where the
 /// node's link to `to` in the shared home was: moved onto `to` when newer
 /// than it (or `to` is not there), as written through the link it would
-/// have been; else let go. A sign-in (Muse's) only as
+/// have been; else let go. A sign-in only as
 /// [`crate::settings::adopt_account_token`] keeps one: never a copy of a
 /// grant of the hub's, held or taken back. Under the grants' write lock.
 /// Looked at again once the lock is held: nothing to do where it is no
@@ -3737,7 +3742,16 @@ fn copy_private(from: &Path, to: &Path) -> std::io::Result<()> {
 ///   link to its mode's home's: one agy wrote there is taken away, never
 ///   moved onto the mode's home's (B126 P2-B);
 /// - Muse: `XDG_CONFIG_HOME` a configuration folder of the thread's own,
-///   likewise for `muse/skills`.
+///   likewise for `muse/skills`, all else its run's mode's home's
+///   (`env`'s). Its sign-in and lock (`muse/auth.json`,
+///   `muse/.auth.json.lock`) are linked only for a run on its own account;
+///   through the gateway neither is in the thread's folder, and one there
+///   is taken away. One Muse wrote of its own over the link is kept as the
+///   grants' shared one ([`crate::settings::adopt_muse_token`],
+///   [`crate::settings::adopt_muse_lock`]), never moved onto the mode's
+///   home's link to it. Its `settings.json` is always a link to its mode's
+///   home's: one Muse wrote there is taken away, never moved onto the
+///   mode's home's (as Antigravity's, B126 P2-B and P2-2);
 ///
 /// Even with no skill laid out, so the run never reads the shared home's
 /// skills either. Nothing for another harness. For Antigravity, each of
@@ -3814,16 +3828,25 @@ pub fn hub_skills_env(harness: &str, paths: &Paths, thread: &str, active: &Path,
             given
         }
         "muse" => {
-            // A file in the place of its settings' link (one filtered for
-            // a run before, [`muse_settings_overlay`], or one Muse wrote):
-            // taken away, never moved onto the shared settings, so
-            // [`overlay`] links it again. Only in folders of the thread's
-            // own: never through a link to the shared folder.
+            let config = overlays.join(XDG_OVERLAY);
+            // Only in folders of the thread's own: one made before as a link
+            // would lead to the mode's home, or the shared one.
+            // [`overlay`] makes them folders; the next run looks again.
             let own_folders = [XDG_OVERLAY.to_owned(), format!("{XDG_OVERLAY}/muse")].iter().all(|dir| std::fs::symlink_metadata(overlays.join(dir)).ok().is_none_or(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
+            // Its settings are the mode's home's, written from the mode's
+            // own body before every run: a file in the place of their link
+            // (one filtered for a run before, [`muse_settings_overlay`], or
+            // one Muse wrote) is taken away, never moved onto them, so one
+            // of the other mode's never lands on them and [`overlay`] links
+            // them again.
             if own_folders && let Ok(home) = shared("XDG_CONFIG_HOME") {
-                drop_own_file(&overlays.join(XDG_OVERLAY).join(MUSE_SETTINGS), &home.join(MUSE_SETTINGS))?;
+                drop_own_file(&config.join(MUSE_SETTINGS), &home.join(MUSE_SETTINGS))?;
             }
-            home(XDG_OVERLAY, "XDG_CONFIG_HOME", &XDG_OWN, &XDG_LINKS)?
+            // Its sign-in and lock: on its own account alone, one Muse wrote
+            // there kept as the grants' shared one; a file Muse writes there
+            // after this is left for the next run to keep likewise.
+            settle_muse_sign_in(paths, harness, &config, mode)?;
+            home(XDG_OVERLAY, "XDG_CONFIG_HOME", &XDG_OWN, &muse_links_for(&XDG_LINKS, mode))?
         }
         _ => Vec::new(),
     })
@@ -3841,9 +3864,42 @@ pub fn muse_overlay_dir(paths: &Paths, thread: &str) -> PathBuf {
     paths.data.join(MUSE_OVERLAYS).join(thread)
 }
 
-/// What a configuration folder of [`MUSE_OVERLAYS`] links to the shared
-/// one: all but its settings, which are a file of its own.
-const MUSE_APART_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/skills", Through::Link), ("muse/auth.json", Through::File), ("muse/.auth.json.lock", Through::File)];
+/// What a configuration folder of [`MUSE_OVERLAYS`] links to the run's
+/// mode's one: all but its settings, which are a file of its own; its
+/// sign-in and lock ([`MUSE_TOKEN`], [`MUSE_LOCK`]) on its own account
+/// alone ([`muse_settings_overlay`]).
+const MUSE_APART_LINKS: [(&str, Through); 4] = [("git", Through::Link), ("muse/skills", Through::Link), (MUSE_TOKEN, Through::Link), (MUSE_LOCK, Through::Link)];
+
+/// A sign-in and lock Muse wrote of its own in a configuration folder of a
+/// thread's (`config`: [`HUB_OVERLAYS`]' or [`MUSE_OVERLAYS`]') where the
+/// links to its run's mode's were, for a run in `mode`: on its own account
+/// kept as the grants' shared ones of `harness` where newer
+/// ([`crate::settings::adopt_muse_token`], [`crate::settings::adopt_muse_lock`]),
+/// never moved onto the mode's home's links to them; through the gateway
+/// taken away, never moved anywhere. Only where `config` and its `muse` are
+/// folders of their own (never through a link). Blocking.
+fn settle_muse_sign_in(paths: &Paths, harness: &str, config: &Path, mode: crate::grants::RunAuth) -> Result<(), String> {
+    let own_folders = [config.to_path_buf(), config.join("muse")].iter().all(|dir| std::fs::symlink_metadata(dir).ok().is_none_or(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
+    if !own_folders {
+        return Ok(());
+    }
+    match mode {
+        crate::grants::RunAuth::Api => {
+            drop_sign_in(&config.join(MUSE_TOKEN))?;
+            drop_sign_in(&config.join(MUSE_LOCK))
+        }
+        crate::grants::RunAuth::Account => {
+            crate::settings::adopt_muse_token(paths, harness, &config.join(MUSE_TOKEN))?;
+            crate::settings::adopt_muse_lock(paths, harness, &config.join(MUSE_LOCK)).map(|_| ())
+        }
+    }
+}
+
+/// `links` for a run in `mode`: through the gateway, without Muse's sign-in
+/// and lock.
+fn muse_links_for(links: &[(&'static str, Through)], mode: crate::grants::RunAuth) -> Vec<(&'static str, Through)> {
+    links.iter().copied().filter(|(link, _)| mode == crate::grants::RunAuth::Account || (*link != MUSE_TOKEN && *link != MUSE_LOCK)).collect()
+}
 
 /// Muse's settings without the host MCP servers named as a run's
 /// ([`muse_settings_filtered`]).
@@ -3893,9 +3949,11 @@ fn write_muse_settings(base: &Path, relative: &Path, body: &[u8]) -> Result<(), 
 }
 
 /// Takes away `thread`'s configuration folder of [`MUSE_OVERLAYS`], if
-/// any: a sign-in Muse wrote anew in it moved into `shared` first when
-/// newer ([`adopt`]), never through a link; nothing in it followed. Blocking.
-pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) -> Result<(), String> {
+/// any: with `settle` (its harness and its run's mode), a sign-in Muse
+/// wrote anew in it on its own account kept as the grants' shared one
+/// first when newer ([`settle_muse_sign_in`]), never through a link nor
+/// onto a mode's home's link; nothing in it followed. Blocking.
+pub fn clear_muse_overlay(paths: &Paths, thread: &str, settle: Option<(&str, crate::grants::RunAuth)>) -> Result<(), String> {
     if !plain_name(thread) {
         return Ok(());
     }
@@ -3913,17 +3971,8 @@ pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) ->
         Err(err) => return Err(format!("{}: {err}", root.join(thread).display())),
     }
     let dir = root.join(thread);
-    if let Some(shared) = shared {
-        let muse = dir.join("muse");
-        let real = [&dir, &muse].iter().all(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink()));
-        if real {
-            for sign_in in ["auth.json", ".auth.json.lock"] {
-                let (file, to) = (muse.join(sign_in), shared.join("muse").join(sign_in));
-                if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file()) {
-                    adopt(paths, &file, &to)?;
-                }
-            }
-        }
+    if let Some((harness, mode)) = settle {
+        settle_muse_sign_in(paths, harness, &dir, mode)?;
     }
     at::remove_all(&held, name, REMOVE_MAX_DEPTH).map_err(io(&dir))
 }
@@ -3947,9 +3996,15 @@ pub fn clear_muse_overlay(paths: &Paths, thread: &str, shared: Option<&Path>) ->
 /// outside the working folder; with none, the shared one, and that folder
 /// taken away ([`clear_muse_overlay`]). Any other: left as it is.
 ///
+/// `shared` is the configuration folder of the run's mode (`mode`,
+/// [`crate::settings::prepare_mode_home`]): a folder apart links its
+/// sign-in and lock on its own account alone, and one Muse wrote in it is
+/// kept as the grants' shared one of `harness`, never moved onto the mode's
+/// home's link ([`settle_muse_sign_in`]).
+///
 /// Settings not there, or not read as JSON: nothing filtered (said once),
 /// and never an error of the run's. Blocking.
-pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: &Path, session: &BTreeSet<String>) -> Result<PathBuf, String> {
+pub fn muse_settings_overlay(paths: &Paths, thread: &str, harness: &str, shared: &Path, given: &Path, session: &BTreeSet<String>, mode: crate::grants::RunAuth) -> Result<PathBuf, String> {
     if !plain_name(thread) || !shared.is_absolute() {
         return Ok(given.to_path_buf());
     }
@@ -3985,11 +4040,11 @@ pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: 
         if let Some(MuseFiltered { body, .. }) = &filtered {
             write_muse_settings(&thread_own(paths, thread), &own_relative, body)?;
         }
-        clear_muse_overlay(paths, thread, Some(shared))?;
+        clear_muse_overlay(paths, thread, Some((harness, mode)))?;
         return Ok(given.to_path_buf());
     }
     let Some(MuseFiltered { body, .. }) = filtered else {
-        clear_muse_overlay(paths, thread, Some(shared))?;
+        clear_muse_overlay(paths, thread, Some((harness, mode)))?;
         return Ok(shared.to_path_buf());
     };
     let root = paths.data.join(MUSE_OVERLAYS);
@@ -3998,7 +4053,8 @@ pub fn muse_settings_overlay(paths: &Paths, thread: &str, shared: &Path, given: 
         return Err(format!("{}: not a folder of the node's", root.display()));
     }
     let dir = muse_overlay_dir(paths, thread);
-    overlay(paths, shared, &dir, &["muse"], &MUSE_APART_LINKS)?;
+    settle_muse_sign_in(paths, harness, &dir, mode)?;
+    overlay(paths, shared, &dir, &["muse"], &muse_links_for(&MUSE_APART_LINKS, mode))?;
     write_muse_settings(&root, Path::new(thread), &body)?;
     Ok(dir)
 }
@@ -4329,10 +4385,10 @@ pub(crate) fn in_real_folders(folder: PathBuf, link: &Path) -> Result<Option<Pat
 /// [`crate::settings::unlink_shared`]). Under the grants' write lock.
 ///
 /// `sign_in` is its path in `home`. Codex's in each home apart of an
-/// account's run ([`CODEX_OVERLAYS`]) and Muse's in each configuration
-/// folder ([`HUB_OVERLAYS`], [`MUSE_OVERLAYS`]), which links it in either
-/// mode, whether it has the link yet or not. Antigravity's
-/// ([`HUB_OVERLAYS`]) says nothing of the mode it was made for, and one of a
+/// account's run ([`CODEX_OVERLAYS`]), whether it has the link yet or not.
+/// Antigravity's home ([`HUB_OVERLAYS`]) and Muse's configuration folder of
+/// either kind ([`HUB_OVERLAYS`], [`MUSE_OVERLAYS`]) say
+/// nothing of the mode they were made for, and one of a
 /// gateway run must never be given a sign-in: only where the node's link
 /// is, an old one that could not be pointed again among them
 /// ([`crate::settings::mode_links::is_linked`]). Only in folders, never
@@ -4349,7 +4405,7 @@ pub(crate) fn sign_in_links(paths: &Paths, home: &Path, shared: &Path, sign_in: 
         slot.into_iter().map(|slot| (paths.data.join(CODEX_OVERLAYS), Path::new(&slot).join(CODEX_AUTH), false)).collect()
     } else if sign_in == Path::new(crate::grants::MUSE_AUTH) {
         let auth = Path::new("muse").join("auth.json");
-        vec![(threads(), Path::new(HUB_OVERLAYS).join(XDG_OVERLAY).join(&auth), false), (paths.data.join(MUSE_OVERLAYS), auth, false)]
+        vec![(threads(), Path::new(HUB_OVERLAYS).join(XDG_OVERLAY).join(&auth), true), (paths.data.join(MUSE_OVERLAYS), auth, true)]
     } else {
         vec![(threads(), Path::new(HUB_OVERLAYS).join(GEMINI_OVERLAY).join(GEMINI_TOKEN), true)]
     };
@@ -10248,7 +10304,7 @@ pub(crate) mod tests {
         for round in 0..3 {
             hub_skills_env("muse", &paths, "thr_a", skills, &env, &[], crate::grants::RunAuth::Account).unwrap();
             assert_eq!(std::fs::read_link(&settings).unwrap(), xdg.join(MUSE_SETTINGS), "round {round}: linked again first");
-            assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &overlay_at, &session).unwrap(), overlay_at);
+            assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &overlay_at, &session, crate::grants::RunAuth::Account).unwrap(), overlay_at);
             let meta = settings.symlink_metadata().unwrap();
             assert!(meta.is_file() && !meta.file_type().is_symlink(), "round {round}");
             assert_eq!(file_mode(&settings), 0o600);
@@ -10270,7 +10326,7 @@ pub(crate) mod tests {
         }
         // The hub's `perplexity` revoked: the shared settings, linked.
         hub_skills_env("muse", &paths, "thr_a", skills, &env, &[], crate::grants::RunAuth::Account).unwrap();
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &overlay_at, &lower(&["pill", "zeron"])).unwrap(), overlay_at);
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &overlay_at, &lower(&["pill", "zeron"]), crate::grants::RunAuth::Account).unwrap(), overlay_at);
         assert_eq!(std::fs::read_link(&settings).unwrap(), xdg.join(MUSE_SETTINGS));
         assert_eq!(std::fs::read(&settings).unwrap(), body, "read through the link: the legacy server is back");
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body);
@@ -10295,8 +10351,8 @@ pub(crate) mod tests {
         let with_hub = lower(&["pill", "zeron", "Perplexity"]);
         let without = lower(&["pill", "zeron"]);
         let apart = muse_overlay_dir(&paths, "thr_a");
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &xdg, &with_hub).unwrap(), apart);
-        assert_eq!(muse_settings_overlay(&paths, "thr_b", &xdg, &xdg, &without).unwrap(), xdg, "another thread, no clash: the shared folder");
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &xdg, &with_hub, crate::grants::RunAuth::Account).unwrap(), apart);
+        assert_eq!(muse_settings_overlay(&paths, "thr_b", "muse", &xdg, &xdg, &without, crate::grants::RunAuth::Account).unwrap(), xdg, "another thread, no clash: the shared folder");
         assert!(!muse_overlay_dir(&paths, "thr_b").exists());
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body, "the shared settings untouched, the legacy server in them");
         assert_eq!(file_mode(&paths.data.join(MUSE_OVERLAYS)), 0o700);
@@ -10311,8 +10367,8 @@ pub(crate) mod tests {
         let doc: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
         assert!(doc["mcpServers"].get("Perplexity").is_none() && doc["mcpServers"].get("notes").is_some());
         // Made again: the same, nothing of the shared folder touched.
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &apart, &with_hub).unwrap(), apart, "any other folder given: left as it is");
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &xdg, &with_hub).unwrap(), apart);
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &apart, &with_hub, crate::grants::RunAuth::Account).unwrap(), apart, "any other folder given: left as it is");
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &xdg, &with_hub, crate::grants::RunAuth::Account).unwrap(), apart);
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body);
         // Muse mints a key in the folder apart, over the link.
         let auth = apart.join("muse/auth.json");
@@ -10320,7 +10376,7 @@ pub(crate) mod tests {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&auth, "minted").unwrap();
         // The clash gone: the shared folder again, the key kept.
-        assert_eq!(muse_settings_overlay(&paths, "thr_a", &xdg, &xdg, &without).unwrap(), xdg);
+        assert_eq!(muse_settings_overlay(&paths, "thr_a", "muse", &xdg, &xdg, &without, crate::grants::RunAuth::Account).unwrap(), xdg);
         assert!(!apart.exists());
         assert_eq!(std::fs::read_to_string(xdg.join("muse/auth.json")).unwrap(), "minted");
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body);
@@ -10603,14 +10659,14 @@ model = "gpt-5.6-terra"
         for name in ["auth.json", ".auth.json.lock"] {
             std::fs::write(apart.join(name), "a made-up key").unwrap();
         }
-        clear_muse_overlay(&paths, "thr_a", Some(&xdg)).unwrap();
+        clear_muse_overlay(&paths, "thr_a", Some(("muse", crate::grants::RunAuth::Account))).unwrap();
         assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), hubs);
         assert_eq!(std::fs::read_to_string(shared.join(".auth.json.lock")).unwrap(), "a made-up key");
         // Taken back: none is held, and one Muse writes is its own again.
         crate::grants::apply(&paths, &Settings::default(), &grant(true)).unwrap();
         std::fs::create_dir_all(&apart).unwrap();
         std::fs::write(apart.join("auth.json"), "a made-up key").unwrap();
-        clear_muse_overlay(&paths, "thr_a", Some(&xdg)).unwrap();
+        clear_muse_overlay(&paths, "thr_a", Some(("muse", crate::grants::RunAuth::Account))).unwrap();
         assert_eq!(std::fs::read_to_string(shared.join("auth.json")).unwrap(), "a made-up key");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10709,10 +10765,22 @@ model = "gpt-5.6-terra"
             }
             std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        // Muse's: its thread's configuration folder of either kind.
+        // Muse's: its thread's configuration folder of either kind, where
+        // its link is, and its account's mode home's, linked yet or not. A
+        // gateway run's has none.
         let muses = [paths.data.join(MUSE_OVERLAYS).join("thr_b/muse"), paths.data.join(THREADS).join("thr_a").join(HUB_OVERLAYS).join(XDG_OVERLAY).join("muse")];
         muses.iter().for_each(|dir| std::fs::create_dir_all(dir).unwrap());
-        assert_eq!(found(&muse, &muse_auth), muses.map(|dir| dir.join("auth.json")));
+        assert!(found(&muse, &muse_auth).is_empty(), "none linked: they may be a gateway run's");
+        std::fs::create_dir_all(muse_auth.parent().unwrap()).unwrap();
+        std::fs::write(&muse_auth, "shared").unwrap();
+        muses.iter().for_each(|dir| std::fs::hard_link(&muse_auth, dir.join("auth.json")).unwrap());
+        for mode in ["account", "api"] {
+            std::fs::create_dir_all(muse.join(crate::settings::MODE_HOMES).join(mode).join("xdg/config/muse")).unwrap();
+        }
+        let account = muse.join(crate::settings::MODE_HOMES).join("account").join(crate::grants::MUSE_AUTH);
+        let mut all: Vec<PathBuf> = muses.iter().map(|dir| dir.join("auth.json")).chain([account]).collect();
+        all.sort();
+        assert_eq!(found(&muse, &muse_auth), all);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11011,7 +11079,7 @@ NOTES = "1"
         let body = muse_shared_settings(&xdg);
         let overlay_at = own.join(HUB_OVERLAYS).join(XDG_OVERLAY);
         std::os::unix::fs::symlink(&xdg, &overlay_at).unwrap();
-        let said = muse_settings_overlay(&paths, "thr_l", &xdg, &overlay_at, &lower(&["perplexity"])).unwrap_err();
+        let said = muse_settings_overlay(&paths, "thr_l", "muse", &xdg, &overlay_at, &lower(&["perplexity"]), crate::grants::RunAuth::Account).unwrap_err();
         assert!(said.contains("settings.json"), "{said}");
         assert_eq!(std::fs::read(xdg.join(MUSE_SETTINGS)).unwrap(), body, "the shared settings untouched");
         assert!(xdg.join(MUSE_SETTINGS).symlink_metadata().unwrap().is_file());
@@ -11029,9 +11097,9 @@ NOTES = "1"
         let xdg = paths.harness_home("muse").unwrap().join("xdg/config");
         std::fs::create_dir_all(xdg.join("muse")).unwrap();
         let session = lower(&["perplexity"]);
-        assert_eq!(muse_settings_overlay(&paths, "thr_m", &xdg, &xdg, &session).unwrap(), xdg, "no settings");
+        assert_eq!(muse_settings_overlay(&paths, "thr_m", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg, "no settings");
         std::fs::write(xdg.join(MUSE_SETTINGS), "{ not json").unwrap();
-        assert_eq!(muse_settings_overlay(&paths, "thr_m", &xdg, &xdg, &session).unwrap(), xdg, "malformed");
+        assert_eq!(muse_settings_overlay(&paths, "thr_m", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg, "malformed");
         assert_eq!(std::fs::read_to_string(xdg.join(MUSE_SETTINGS)).unwrap(), "{ not json");
         // A link put where the folder apart would be: taken away itself.
         let away = dir.join("away");
@@ -11039,11 +11107,11 @@ NOTES = "1"
         std::fs::write(away.join("muse/auth.json"), "elsewhere").unwrap();
         std::fs::create_dir_all(paths.data.join(MUSE_OVERLAYS)).unwrap();
         std::os::unix::fs::symlink(&away, muse_overlay_dir(&paths, "thr_m")).unwrap();
-        assert_eq!(muse_settings_overlay(&paths, "thr_m", &xdg, &xdg, &session).unwrap(), xdg);
+        assert_eq!(muse_settings_overlay(&paths, "thr_m", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg);
         assert!(muse_overlay_dir(&paths, "thr_m").symlink_metadata().is_err());
         assert_eq!(std::fs::read_to_string(away.join("muse/auth.json")).unwrap(), "elsewhere", "never followed");
         // A name that is no thread's: left as given.
-        assert_eq!(muse_settings_overlay(&paths, "../x", &xdg, &xdg, &session).unwrap(), xdg);
+        assert_eq!(muse_settings_overlay(&paths, "../x", "muse", &xdg, &xdg, &session, crate::grants::RunAuth::Account).unwrap(), xdg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11457,6 +11525,151 @@ NOTES = "1"
             assert_eq!(std::fs::read_to_string(acp.join("settings.json")).unwrap(), "{}", "{mode:?}: the mode's home's never written over");
             let _ = std::fs::remove_dir_all(&w.dir);
         }
+    }
+
+    /// B126-FU2: Muse's own configuration folder for a thread whose working
+    /// folder is shared reads its run's mode's home (`XDG_CONFIG_HOME`,
+    /// `.modes/<mode>/xdg/config`), never the shared one's straight. On its
+    /// own account its sign-in and lock are links; one Muse wrote over the
+    /// link is promoted to the grants' shared one (never moved onto the
+    /// account's mode home's link, which still leads there) where it is the
+    /// newer, else let go. Through the gateway neither is there, and one
+    /// there is taken away, never moved anywhere. Its `settings.json` is
+    /// always a link to its mode's home's: one Muse wrote there is taken
+    /// away, never moved onto either mode's home's (B126 P2-B and P2-2, as
+    /// Antigravity's).
+    #[test]
+    fn a_threads_own_muse_config_follows_its_runs_mode_and_never_writes_a_modes_home() {
+        use crate::grants::RunAuth;
+        let dir = scratch("hub-skills-muse-modes");
+        let paths = Paths::with_home(&dir.join("data"), dir.join("home"));
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harnesses/muse.json");
+        let table: HarnessSettings = serde_json::from_str(&std::fs::read_to_string(&shipped).unwrap()).unwrap();
+        let settings = Settings { address: Some("http://hub:1".into()), harnesses: vec![table.clone()], ..Default::default() };
+        crate::settings::prepare_home(&table, &paths).unwrap();
+        let canonical = paths.harness_home("muse").unwrap().join("xdg/config/muse");
+        std::fs::write(canonical.join("auth.json"), "granted").unwrap();
+        let account = crate::settings::prepare_mode_home(&settings, &table, RunAuth::Account, &paths).unwrap().join("xdg/config");
+        let api = crate::settings::prepare_mode_home(&settings, &table, RunAuth::Api, &paths).unwrap().join("xdg/config");
+        let env_of = |mode: RunAuth| crate::settings::env_for(&settings, &table, Some("tok"), None, mode, &paths).unwrap();
+        assert_eq!(PathBuf::from(&env_of(RunAuth::Account)["XDG_CONFIG_HOME"]), account);
+        assert_eq!(PathBuf::from(&env_of(RunAuth::Api)["XDG_CONFIG_HOME"]), api);
+        let own = thread_own(&paths, "thr_mu");
+        std::fs::create_dir_all(&own).unwrap();
+        let active = Path::new(".pill-overlays/xdg-config/muse/skills");
+        let config = own.join(".pill-overlays/xdg-config");
+        let run = |mode: RunAuth| {
+            let given = hub_skills_env("muse", &paths, "thr_mu", active, &env_of(mode), &[], mode).unwrap();
+            assert_eq!(given, vec![("XDG_CONFIG_HOME".to_owned(), config.to_string_lossy().into_owned())]);
+        };
+        let read = |at: &Path| std::fs::read_to_string(at).unwrap();
+        let is_link = |at: &Path| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink());
+        let older = |at: &Path| std::fs::File::options().write(true).open(at).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(600)).unwrap();
+
+        // On its own account: every link its mode's home's.
+        run(RunAuth::Account);
+        for link in [MUSE_TOKEN, MUSE_LOCK, MUSE_SETTINGS, "git"] {
+            assert_eq!(std::fs::read_link(config.join(link)).unwrap(), account.join(link), "{link}");
+        }
+        assert_eq!(read(&config.join(MUSE_TOKEN)), "granted");
+        // Muse mints a sign-in over the link: promoted to the shared one,
+        // the account's mode home's link kept and reading it.
+        std::fs::remove_file(config.join(MUSE_TOKEN)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(config.join(MUSE_TOKEN), "minted").unwrap();
+        run(RunAuth::Account);
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        assert!(is_link(&account.join(MUSE_TOKEN)), "the mode's home's link never written over");
+        assert_eq!(read(&account.join(MUSE_TOKEN)), "minted");
+        assert_eq!(std::fs::read_link(config.join(MUSE_TOKEN)).unwrap(), account.join(MUSE_TOKEN));
+        // An older one: let go, the shared one kept.
+        std::fs::remove_file(config.join(MUSE_TOKEN)).unwrap();
+        std::fs::write(config.join(MUSE_TOKEN), "stale").unwrap();
+        older(&config.join(MUSE_TOKEN));
+        run(RunAuth::Account);
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        assert!(is_link(&config.join(MUSE_TOKEN)));
+        // A lock Muse made in the thread's folder: the shared home's where
+        // it has none, then linked.
+        std::fs::remove_file(config.join(MUSE_LOCK)).unwrap();
+        std::fs::write(config.join(MUSE_LOCK), "").unwrap();
+        run(RunAuth::Account);
+        assert!(canonical.join(".auth.json.lock").is_file() && is_link(&account.join(MUSE_LOCK)));
+        assert_eq!(std::fs::read_link(config.join(MUSE_LOCK)).unwrap(), account.join(MUSE_LOCK));
+
+        // Its settings written in the thread's folder on its account, then a
+        // run through the gateway: taken away, never on either mode's home.
+        let (account_body, api_body) = (read(&account.join(MUSE_SETTINGS)), read(&api.join(MUSE_SETTINGS)));
+        std::fs::remove_file(config.join(MUSE_SETTINGS)).unwrap();
+        std::fs::write(config.join(MUSE_SETTINGS), "{\"schema_version\":1,\"leaked\":true}").unwrap();
+        run(RunAuth::Api);
+        assert_eq!(std::fs::read_link(config.join(MUSE_SETTINGS)).unwrap(), api.join(MUSE_SETTINGS));
+        assert_eq!(read(&api.join(MUSE_SETTINGS)), api_body);
+        assert_eq!(read(&account.join(MUSE_SETTINGS)), account_body);
+        assert!(!canonical.join("settings.json").exists(), "nor the shared home's");
+        // Through the gateway: no sign-in, nor its lock.
+        for link in [MUSE_TOKEN, MUSE_LOCK] {
+            assert!(std::fs::symlink_metadata(config.join(link)).is_err(), "{link}");
+        }
+        assert_eq!(std::fs::read_link(config.join("git")).unwrap(), api.join("git"));
+        // One put there: taken away, never moved anywhere.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(config.join(MUSE_TOKEN), "stray").unwrap();
+        std::fs::write(config.join(MUSE_LOCK), "stray").unwrap();
+        run(RunAuth::Api);
+        for link in [MUSE_TOKEN, MUSE_LOCK] {
+            assert!(std::fs::symlink_metadata(config.join(link)).is_err(), "{link}");
+        }
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        assert_eq!(read(&canonical.join(".auth.json.lock")), "");
+        assert!(std::fs::symlink_metadata(api.join(MUSE_TOKEN)).is_err());
+        // Back on its own account: linked again.
+        run(RunAuth::Account);
+        assert_eq!(read(&config.join(MUSE_TOKEN)), "minted");
+        assert_eq!(std::fs::read_link(config.join(MUSE_SETTINGS)).unwrap(), account.join(MUSE_SETTINGS));
+
+        // A thread whose folder is its own, its run's session server named
+        // as one of its mode's settings' (#25933): a folder apart over its
+        // mode's home, likewise mode-aware.
+        let clash = |home: &Path| {
+            std::fs::write(home.join(MUSE_SETTINGS), r#"{"schema_version":1,"mcpServers":{"Perplexity":{"command":"legacy"},"notes":{"command":"notes"}}}"#).unwrap();
+        };
+        let session: BTreeSet<String> = ["perplexity".to_owned()].into();
+        let apart = muse_overlay_dir(&paths, "thr_ap");
+        let filtered = |mode: RunAuth, home: &Path| muse_settings_overlay(&paths, "thr_ap", "muse", home, home, &session, mode).unwrap();
+        clash(&api);
+        assert_eq!(filtered(RunAuth::Api, &api), apart);
+        for link in [MUSE_TOKEN, MUSE_LOCK] {
+            assert!(std::fs::symlink_metadata(apart.join(link)).is_err(), "{link}: no sign-in through the gateway");
+        }
+        assert_eq!(std::fs::read_link(apart.join("muse/skills")).unwrap(), api.join("muse/skills"));
+        // A sign-in put in it through the gateway: taken away, never moved.
+        std::fs::write(apart.join(MUSE_TOKEN), "stray").unwrap();
+        assert_eq!(filtered(RunAuth::Api, &api), apart);
+        assert!(std::fs::symlink_metadata(apart.join(MUSE_TOKEN)).is_err());
+        assert_eq!(read(&canonical.join("auth.json")), "minted");
+        // On its own account: linked to its mode's home's, one Muse wrote
+        // there promoted to the shared one, the mode's home's link kept.
+        clash(&account);
+        assert_eq!(filtered(RunAuth::Account, &account), apart);
+        assert_eq!(std::fs::read_link(apart.join(MUSE_TOKEN)).unwrap(), account.join(MUSE_TOKEN));
+        std::fs::remove_file(apart.join(MUSE_TOKEN)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(apart.join(MUSE_TOKEN), "minted apart").unwrap();
+        assert_eq!(filtered(RunAuth::Account, &account), apart);
+        assert_eq!(read(&canonical.join("auth.json")), "minted apart");
+        assert!(is_link(&account.join(MUSE_TOKEN)) && read(&account.join(MUSE_TOKEN)) == "minted apart");
+        // Once the clash is gone: the folder apart taken away, a sign-in
+        // minted in it kept as the shared one first, never onto the link.
+        std::fs::remove_file(apart.join(MUSE_TOKEN)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(apart.join(MUSE_TOKEN), "minted last").unwrap();
+        std::fs::write(account.join(MUSE_SETTINGS), r#"{"schema_version":1}"#).unwrap();
+        assert_eq!(filtered(RunAuth::Account, &account), account);
+        assert!(!apart.exists());
+        assert_eq!(read(&canonical.join("auth.json")), "minted last");
+        assert!(is_link(&account.join(MUSE_TOKEN)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A home the node made whose brains cannot be handed back now (no
