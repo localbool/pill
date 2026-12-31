@@ -6933,29 +6933,70 @@ fn escaped_at(bytes: &[u8], at: usize) -> bool {
     !bytes[..at].iter().rev().take_while(|b| **b == b'\\').count().is_multiple_of(2)
 }
 
+/// The most parameter and intermediate bytes an ANSI CSI sequence is read
+/// through, so a scan for one stays bounded.
+const CSI_BODY_MOST: usize = 32;
+
+/// Whether a JSON-escaped ESC (`\u001b`, its hex any case) starts at `at`.
+/// Whether its backslash is itself escaped (`\\u001b`, a literal
+/// backslash) is the caller's to say.
+fn json_esc_at(bytes: &[u8], at: usize) -> bool {
+    bytes.get(at..at + 6).is_some_and(|said| said[0] == b'\\' && said[1] == b'u' && said[2..].eq_ignore_ascii_case(b"001b"))
+}
+
+/// Where an ANSI CSI sequence starting with an ESC at `at` ends, past its
+/// final byte: the ESC raw (`0x1b`) or JSON-escaped (`\u001b`), then `[`,
+/// at most [`CSI_BODY_MOST`] parameters and intermediates, then one final
+/// byte. Read forward, so a backslash at `at` is one the scan reached
+/// whole, never the second of a pair.
+fn csi_from(bytes: &[u8], at: usize) -> Option<usize> {
+    let esc = match bytes.get(at) {
+        Some(0x1b) => 1,
+        Some(b'\\') if json_esc_at(bytes, at) => 6,
+        _ => return None,
+    };
+    if bytes.get(at + esc) != Some(&b'[') {
+        return None;
+    }
+    let body = at + esc + 1;
+    let ceiling = (body + CSI_BODY_MOST).min(bytes.len());
+    let mut k = body;
+    while k < ceiling && (0x20..=0x3f).contains(&bytes[k]) {
+        k += 1;
+    }
+    bytes.get(k).filter(|b| (0x40..=0x7e).contains(*b)).map(|_| k + 1)
+}
+
 /// Whether an ANSI CSI sequence (`ESC [`, parameters and intermediates,
-/// then one final byte) ends with the byte at `last`.
+/// then one final byte) ends with the byte at `last`: its ESC raw
+/// (`0x1b`) or JSON-escaped (`\u001b`, hex any case) where that backslash
+/// is no escaped one (`\\u001b[1m` is a literal backslash, then words).
 fn csi_ends_at(bytes: &[u8], last: usize) -> bool {
     if !(0x40..=0x7e).contains(&bytes[last]) {
         return false;
     }
-    let floor = last.saturating_sub(32);
+    let floor = last.saturating_sub(CSI_BODY_MOST + 1);
     let mut j = last;
     while j > floor {
         j -= 1;
         if (0x20..=0x3f).contains(&bytes[j]) {
             continue;
         }
-        return bytes[j] == b'[' && j > 0 && bytes[j - 1] == 0x1b;
+        if bytes[j] != b'[' || j == 0 {
+            return false;
+        }
+        return bytes[j - 1] == 0x1b || (j >= 6 && json_esc_at(bytes, j - 6) && !escaped_at(bytes, j - 6));
     }
     false
 }
 
 /// Whether a word runs on into the byte at `i` from before it: a word byte
 /// precedes it, and is no part of a JSON escape (`\n`, `\t`, `\r`, `\b`,
-/// `\f`, `\uXXXX`) or an ANSI CSI sequence (`\x1b[1m`) ending there. So
-/// `Card:\n4242...` and `\x1b[1m4242...` start a value; `abc4242...` does
-/// not.
+/// `\f`, `\uXXXX`) or an ANSI CSI sequence (`\x1b[1m`, or JSON-escaped
+/// `\u001b[1m`) ending there. So `Card:\n4242...`, `\x1b[1m4242...` and
+/// `\u001b[1m4242...` start a value; `abc4242...` and `\\u001b[1m4242...`
+/// (a literal backslash, then the word `u001b`, `[`, the word `1m4242...`)
+/// do not.
 fn word_before(bytes: &[u8], i: usize) -> bool {
     if i == 0 || !word_byte(bytes[i - 1]) {
         return false;
@@ -7015,30 +7056,52 @@ impl<'a> JsonStrings<'a> {
     }
 }
 
-/// The most bytes between a key and its value.
+/// The most bytes between a key and its value, plain spaces and tabs
+/// aside ([`KEY_PAD_MOST`]).
 const KEY_GAP_MOST: usize = 24;
+
+/// The most plain spaces and tabs between a key and its value besides
+/// [`KEY_GAP_MOST`]'s bytes, so a form aligned in columns (`cvc:` then 30
+/// spaces, `123`) is read as one while the scan stays bounded. The whole
+/// gap stays under [`REDACTION_EDGE`], what a cut edge drops.
+const KEY_PAD_MOST: usize = 96;
+const _: () = assert!(KEY_GAP_MOST + KEY_PAD_MOST < REDACTION_EDGE);
 
 /// The value after a key ending at `at`, as JSON, escaped JSON, YAML,
 /// `key=value`, a Markdown table (`| cvc | 123 |`) or heading (`##
 /// card.cvc` then the value on its own line) says it: within
-/// [`KEY_GAP_MOST`] bytes of only quotes, backslash escapes (`\"`, `\\`,
-/// `\n`, `\r`, `\t`), `]`, `#`, `|`, `:`, `=`, spaces, line ends and ANSI
-/// CSI sequences, at least one of them a `:`, `=`, `|` or line end (never
-/// words, so a key in prose is no key), then `least` to `most` digits
-/// (single spaces or `-` between them where `separated`), never running on
-/// into a word. Where the digits are.
+/// [`KEY_GAP_MOST`] bytes (plain spaces and tabs not counted, up to
+/// [`KEY_PAD_MOST`] of them) of only quotes, backslash escapes (`\"`,
+/// `\\`, `\n`, `\r`, `\t`), `]`, `#`, `|`, `:`, `=`, spaces, line ends and
+/// ANSI CSI sequences (raw or JSON-escaped), at least one of them a `:`,
+/// `=`, `|` or line end (never words, so a key in prose is no key), then
+/// `least` to `most` digits (single spaces or `-` between them where
+/// `separated`), never running on into a word. Where the digits are.
 fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: bool) -> Option<(usize, usize)> {
     let len = bytes.len();
-    let limit = (at + KEY_GAP_MOST).min(len);
     let mut j = at;
+    let (mut gap, mut pad) = (0, 0);
     let mut assigned = false;
-    while j < limit {
+    while j < len {
+        let from = j;
         match bytes[j] {
-            b'"' | b'\'' | b']' | b'#' | b' ' | b'\t' => j += 1,
+            b' ' | b'\t' => {
+                pad += 1;
+                if pad > KEY_PAD_MOST {
+                    break;
+                }
+                j += 1;
+                continue;
+            }
+            b'"' | b'\'' | b']' | b'#' => j += 1,
             b':' | b'=' | b'|' | b'\n' | b'\r' => {
                 assigned = true;
                 j += 1;
             }
+            b'\\' if json_esc_at(bytes, j) => match csi_from(bytes, j) {
+                Some(end) => j = end,
+                None => break,
+            },
             b'\\' => match bytes.get(j + 1) {
                 Some(b'n' | b'r') => {
                     assigned = true;
@@ -7047,18 +7110,15 @@ fn keyed_digits(bytes: &[u8], at: usize, least: usize, most: usize, separated: b
                 Some(b't' | b'"' | b'\'' | b'\\') => j += 2,
                 _ => break,
             },
-            0x1b if bytes.get(j + 1) == Some(&b'[') => {
-                let mut k = j + 2;
-                while k < len && (0x20..=0x3f).contains(&bytes[k]) {
-                    k += 1;
-                }
-                if k < len && (0x40..=0x7e).contains(&bytes[k]) {
-                    j = k + 1;
-                } else {
-                    break;
-                }
-            }
+            0x1b => match csi_from(bytes, j) {
+                Some(end) => j = end,
+                None => break,
+            },
             _ => break,
+        }
+        gap += j - from;
+        if gap > KEY_GAP_MOST {
+            return None;
         }
     }
     if !assigned || j >= len || !bytes[j].is_ascii_digit() {
@@ -19423,5 +19483,73 @@ mod tests {
         ] {
             assert_eq!((op.copies_from(), op.profile_scope()), (None, own), "{op:?}");
         }
+    }
+
+    #[test]
+    fn a_key_aligned_with_spaces_or_tabs_still_has_its_value_scrubbed() {
+        let card = |text: &str| redact_payment_cards(text);
+        // Columns padded past KEY_GAP_MOST with plain spaces and tabs (Review 2 residual).
+        let spaces30 = " ".repeat(30);
+        let spaces25 = " ".repeat(25);
+        let tabs26 = "\t".repeat(26);
+        for (text, gone) in [
+            (format!("cvc:{spaces30}123\n"), "123"),
+            (format!("\"cvc\":{spaces25}\"123\""), "123"),
+            (format!("CVV ={tabs26}4567"), "4567"),
+            (format!("card_number:{spaces30}4242 4242 4242 4241"), "4241"),
+            (format!("| cvc{spaces30}| 123{spaces30}|"), "123"),
+            (format!("cvc{}:{} 321", "\t \t".repeat(10), " \t".repeat(20)), "321"),
+        ] {
+            let out = card(&text);
+            assert!(!out.contains(gone) && out.contains(CARD_REDACTED), "{text:?} -> {out:?}");
+        }
+        assert_eq!(card(&format!("cvc ={spaces30}123")), format!("cvc ={spaces30}[redacted]"));
+        assert_eq!(card(&format!("cvc:{spaces30}123")), format!("cvc:{spaces30}\"[redacted]\""), "a bare value after `:` reads as JSON's, as unpadded");
+        assert_eq!(card("cvc: 123"), "cvc: \"[redacted]\"");
+        let padded = format!("{{\"cvc\":{spaces25}\"123\", \"cvv\":{spaces30}987}}");
+        let out = card(&padded);
+        let read: Value = serde_json::from_str(&out).expect("still JSON");
+        assert_eq!((read["cvc"].as_str(), read["cvv"].as_str()), (Some(CARD_REDACTED), Some(CARD_REDACTED)), "{out}");
+
+        // Prose still keeps its digits, padded or not: no `:`, `=`, `|` or line end.
+        for kept in [format!("cvc{spaces30}123"), "cvc 123".to_owned(), "the cvc field is 3 digits: see 123".to_owned(), format!("the cvc{spaces30}field: 123")] {
+            assert_eq!(card(&kept), kept, "{kept:?} is kept");
+        }
+        // Spaces don't count toward KEY_GAP_MOST, but other bytes still do,
+        // and padding past KEY_PAD_MOST is no gap.
+        let quotes = format!("cvc:{}123", "'".repeat(KEY_GAP_MOST));
+        assert_eq!(card(&quotes), quotes, "more than KEY_GAP_MOST quotes is no gap");
+        let at_most = format!("cvc{}{}123", ":".repeat(KEY_GAP_MOST), " ".repeat(KEY_PAD_MOST));
+        assert!(!card(&at_most).contains("123"), "KEY_GAP_MOST bytes and KEY_PAD_MOST spaces is still a gap");
+        let too_far = format!("cvc:{}123", " ".repeat(KEY_PAD_MOST + 1));
+        assert_eq!(card(&too_far), too_far, "more than KEY_PAD_MOST spaces is no gap");
+    }
+
+    #[test]
+    fn a_json_escaped_ansi_sequence_ends_a_word() {
+        let card = |text: &str| redact_payment_cards(text);
+        for (text, want) in [
+            (r#"{"msg":"\u001b[1m4242424242424242"}"#, r#"{"msg":"\u001b[1m[redacted]"}"#),
+            (r#"{"msg":"\u001B[31;1m4242424242424242\u001b[0m"}"#, r#"{"msg":"\u001B[31;1m[redacted]\u001b[0m"}"#),
+            (r#"{"msg":"\u001b[1;32m4000 0566 5566 5556\u001b[0m done"}"#, r#"{"msg":"\u001b[1;32m[redacted]\u001b[0m done"}"#),
+            (r#"{"msg":"CVC: \u001b[1m123\u001b[0m"}"#, r#"{"msg":"CVC: \u001b[1m[redacted]\u001b[0m"}"#),
+            (r#"{"msg":"\u001b[1mcvc: 123"}"#, r#"{"msg":"\u001b[1mcvc: [redacted]"}"#),
+            (r#"{"msg":"\\\u001b[1m4242424242424242"}"#, r#"{"msg":"\\\u001b[1m[redacted]"}"#),
+        ] {
+            let out = card(text);
+            assert_eq!(out, want, "{text}");
+            assert!(serde_json::from_str::<Value>(&out).is_ok(), "{text} -> {out}: JSON is not corrupted");
+        }
+        // A literal backslash (`\\u001b`) is no escape: `1m4242...` is a word.
+        for kept in [r#"{"msg":"\\u001b[1m4242424242424242"}"#, r#"{"msg":"\\u001B[31;1m4242424242424242"}"#, r#"{"msg":"\\\\u001b[1m4242424242424242"}"#, r#"\u001b4242424242424242x"#] {
+            assert_eq!(card(kept), kept, "{kept:?} is kept");
+        }
+        // Still bounded: a sequence past CSI_BODY_MOST parameters is none.
+        let long = format!(r#"\u001b[{}m4242424242424242"#, "1".repeat(CSI_BODY_MOST + 1));
+        assert_eq!(card(&long), long);
+        let at_most = format!(r#"\u001b[{}m4242424242424242"#, ";".repeat(CSI_BODY_MOST));
+        assert!(card(&at_most).ends_with(CARD_REDACTED), "{at_most:?}");
+        let raw_long = format!("cvc: \x1b[{}m123", "1".repeat(CSI_BODY_MOST + 1));
+        assert_eq!(card(&raw_long), raw_long, "a raw sequence past CSI_BODY_MOST stops the gap");
     }
 }

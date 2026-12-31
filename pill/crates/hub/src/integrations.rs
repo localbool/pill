@@ -211,7 +211,7 @@ pub use owner_setup::{
 pub(crate) use owner_setup::{opt_text, owner_only};
 use owner_setup::{
     broken_seen, default_kept, named_secrets, naming_default, node_for_thread, node_os_refusal,
-    plan_install_in, setup_tool, signs_in_default, slug_of, target_for, target_of, Target,
+    owner_target_in, plan_install_in, setup_tool, slug_of, target_for, target_of, Target,
 };
 #[cfg(test)]
 use owner_setup::{

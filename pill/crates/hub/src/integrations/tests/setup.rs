@@ -3025,8 +3025,7 @@ async fn a_sign_in_that_names_no_profile_is_the_default_ones() {
     let planned = |on: &NodeId| {
         let (way, args) = (hub.way.clone(), json!({ "integration_id": "github", "node_id": on }));
         async move {
-            let target = super::target_of(&way, &args, false).await.unwrap();
-            super::signs_in_default(&way, &args, target).await.unwrap().planned
+            super::owner_target_in(&way, &args, None).await.unwrap().planned
         }
     };
     let connection = connection_of(&hub).await;

@@ -463,16 +463,34 @@ pub(super) fn naming_default(args: &Value) -> Value {
     named
 }
 
-/// The target of a sign-in: one that names no profile signs in, on the machine
-/// that keeps the profile `default`, that very profile. It is held to that
-/// one's own way in, and refused once it is removed, never put back for the
-/// next of that name to find. On any other machine it is a setup of its own, as
-/// it was.
-pub(super) async fn signs_in_default(way: &WayIn, args: &Value, target: Target) -> Result<Target, pill_proto::Rejected> {
-    match default_kept(way, &target).await? {
-        Some(kept) if kept.as_ref().is_none_or(|kept| *kept == target.node) => target_of(way, &naming_default(args), true).await,
-        _ => Ok(target),
+/// The target of an owner's step (`integration.owner_step`,
+/// `integration.owner_step_start`), for a thread's setup tool (`by`) or the
+/// owner's own screen (none). A step that names no profile runs in the
+/// `default` folder: where a profile is kept under that slug it is that very
+/// profile's, on the machine that keeps it, held to its own way in, its check
+/// kept on its row, and refused once it is removed, never put back for the
+/// next of that name to find. Where another machine is named it is a setup of
+/// its own there, as it was. Whether one is kept is read over every profile,
+/// seen by the thread or not: one it does not see ([`target_for`]) is no
+/// profile to it, refused as such before its machine is weighed and
+/// whichever machine is named, never run around as a bare `default` folder
+/// there or on another.
+pub(super) async fn owner_target_in(way: &WayIn, args: &Value, by: Option<&ThreadId>) -> Result<Target, pill_proto::Rejected> {
+    let target = target_in(way, args, false, by).await?;
+    let Some(kept) = default_kept(way, &target).await? else { return Ok(target) };
+    let mut named = naming_default(args);
+    let elsewhere = opt_text(args, "node_id")?.is_some() && kept.is_some_and(|kept| kept != target.node);
+    if !elsewhere {
+        return target_in(way, &named, true, by).await;
     }
+    // Weighed on its own machine first: one the thread does not see is
+    // refused alike whichever machine is named, so none is told apart as
+    // the one that keeps it.
+    if by.is_some() {
+        named["node_id"] = Value::Null;
+        target_in(way, &named, true, by).await?;
+    }
+    Ok(target)
 }
 
 /// The profile's slug on its machine.
@@ -1298,8 +1316,17 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
                     return Ok(crate::tools::command_answer(&applied));
                 }
             }
-            let target = target_for(way, thread, &args, tool == PROFILE_TEST_TOOL).await.map_err(|why| why.to_string())?;
+            // An owner's step naming no profile is a kept `default`
+            // profile's ([`owner_target_in`]): its machine is the one
+            // weighed, and the step is sent on with that very profile
+            // named, never looked up again by its slug. A pane is opened
+            // for a machine, not a profile.
+            let of_a_step = tool != PROFILE_TEST_TOOL && step != "open_privacy_pane";
+            let target = if of_a_step { owner_target_in(way, &args, Some(thread)).await } else { target_for(way, thread, &args, tool == PROFILE_TEST_TOOL).await }.map_err(|why| why.to_string())?;
             node_for_thread(way, thread, &target.node).await.map_err(|why| why.to_string())?;
+            if let (true, Some(row), Some(map)) = (of_a_step, &target.row, args.as_object_mut()) {
+                map.insert("profile_id".into(), json!(row.id.as_str()));
+            }
             let signs_in = tool == OWNER_STEP_START_TOOL || (tool == OWNER_STEP_TOOL && step == "login");
             if signs_in && signing_way(&target.entry, target.row.as_ref(), text_arg(&args, "provider")).is_some_and(|auth_way| auth_way.pastes_code()) {
                 return Err(PASTED_CODE_IS_THE_OWNERS.to_owned());

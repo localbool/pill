@@ -821,10 +821,7 @@ async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill
         (_, Some(_)) => return Err(Rejected::invalid("only `step: login_complete` takes a `code`")),
         (_, None) => None,
     };
-    let mut target = target_of(way, args, false).await?;
-    if matches!(step, OwnerStep::Login | OwnerStep::LoginComplete) {
-        target = signs_in_default(way, args, target).await?;
-    }
+    let mut target = owner_target_in(way, args, None).await?;
     // A sign-in finished with a pasted code runs live
     // (`integration.owner_step_start`), never as one step: only a
     // screen from before those asks for it here, and it has nowhere
@@ -886,19 +883,17 @@ async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill
         };
         return Ok(output);
     }
-    // A profile is signed out, and its sign-in finished, under its
-    // own way in, as it is checked: a way in named beside it must be
-    // that one.
-    if matches!(step, OwnerStep::Logout | OwnerStep::LoginComplete) {
-        if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
-            let own = target.entry.provider_of(target.row.as_ref());
-            if own != Some(given.as_str()) {
-                return Err(Rejected::invalid(format!(
-                    "that profile signs in {}: it is {} under the profile's own way in",
-                    own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`")),
-                    if step == OwnerStep::Logout { "signed out" } else { "signed in" }
-                )));
-            }
+    // A profile is signed in and out, and its sign-in finished, under
+    // its own way in, as it is checked: a way in named beside it must
+    // be that one.
+    if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
+        let own = target.entry.provider_of(target.row.as_ref());
+        if own != Some(given.as_str()) {
+            return Err(Rejected::invalid(format!(
+                "that profile signs in {}: it is {} under the profile's own way in",
+                own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`")),
+                if step == OwnerStep::Logout { "signed out" } else { "signed in" }
+            )));
         }
     }
     // A Bitwarden profile on its own server: that server set first

@@ -4441,6 +4441,10 @@ async fn stripe_link_is_checked_by_its_json_held_to_its_levels_signed_out_and_wi
     // Signed out: under its own way in alone; then kept as signed out.
     let refused = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "profile_id": "work", "step": "logout", "provider": "insights" })).await.unwrap().unwrap_err();
     assert!(refused.to_string().contains("not `insights`"), "{refused}");
+    // Signed in again likewise (Step 3 audit `#45070` m1): a profile named
+    // signs in under its own way in alone, never one named beside it.
+    let refused = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "profile_id": "work", "step": "login", "provider": "insights" })).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("not `insights`") && refused.to_string().contains("signed in under the profile's own way in"), "{refused}");
     let refused = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "profile_id": "work", "step": "logoff" })).await.unwrap().unwrap_err();
     assert!(refused.to_string().contains("`logout`"), "{refused}");
     let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "profile_id": "work", "step": "logout", "provider": "payments" }));
@@ -4486,6 +4490,135 @@ async fn stripe_link_is_checked_by_its_json_held_to_its_levels_signed_out_and_wi
     let order = tokio::time::timeout(QUICK, w.studio.until("the wipe", order_of)).await.expect("the wipe is sent");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "stripe-link".into(), profile: "work".into() });
     w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None } })).await;
+}
+
+/// `itm_01M9YVX12JC1JJW4ZJKC4MR3KR` (spec `waves/active` #18395, fix 3):
+/// the owner's sign-in and check naming no profile run in the `default`
+/// folder, as the sign-out does. With no profile kept there yet they run
+/// under the way in named, no row to keep; once one is kept under that
+/// slug they are that profile's: held to its own way in, on its own
+/// machine, and its check kept on its row. Where another machine is named
+/// they are a setup of its own there, that profile's row untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_or_check_naming_no_profile_is_the_kept_default_profiles() {
+    let mut w = World::open("integrations-proxy-link-default", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE], Runs::LaptopHosts).await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    w.client.done("integration.connect", json!({ "integration_id": "stripe-link", "default_node": studio }));
+    let work = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Work", "slug": "work", "provider": "insights", "capability_tier": "admin" }));
+
+    // No `default` profile kept: the way in named, whichever it is, and no
+    // row to hold it to (another profile is never taken for it).
+    for (provider, own_flag) in [("payments", "--no-financial-insights"), ("insights", "--no-agentic-payments")] {
+        let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": "login", "provider": provider }));
+        let order = w.studio_runs("{}\n").await;
+        let IntegrationOp::OwnerStep { run, step, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!((*step, run.argv[..2].to_vec(), run.profile.as_str()), (OwnerStep::Login, words(&["auth", "login"]), "default"), "{provider}");
+        assert!(run.argv.iter().any(|arg| arg == own_flag), "the way named signs in: {provider} {:?}", run.argv);
+        assert!(asked.await.unwrap().is_ok(), "{provider}");
+
+        let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": "probe", "provider": provider }));
+        let order = w.studio_answers(IntegrationResult::Probed { found: true, ok: false, reason: Some("not signed in".into()) }).await;
+        let IntegrationOp::Probe { run, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!((run.argv.clone(), run.profile.as_str()), (words(&["auth", "status", "--format", "json"]), "default"), "{provider}");
+        assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"].as_bool(), Some(false), "{provider}");
+    }
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": work }))["row"].clone();
+    assert!(row.get("last_tested_at").is_none_or(Value::is_null) && row["auth_state"] != "expired", "another profile's row is never kept for the default folder's check: {row}");
+
+    // A `default` profile kept: held to its own way in.
+    let default = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Default", "slug": "default", "provider": "payments", "capability_tier": "admin" }));
+    let refused = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": "login", "provider": "insights" })).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("not `insights`") && refused.to_string().contains("signed in under the profile's own way in"), "{refused}");
+    let refused = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": "probe", "provider": "insights" })).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("not `insights`") && refused.to_string().contains("a check runs under the profile's own way in"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "nothing refused was sent");
+
+    // Another machine named: a setup of its own there, under the way in
+    // named, never the kept profile's.
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: "{}\n".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 3, live_view_url: None };
+    for (step, result) in [("login", IntegrationResult::Ran(ran)), ("probe", IntegrationResult::Probed { found: true, ok: false, reason: Some("not signed in".into()) })] {
+        let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": step, "provider": "insights", "node_id": laptop }));
+        let order = tokio::time::timeout(QUICK, w.laptop.until("the laptop's order", order_of)).await.expect("the laptop is asked");
+        let (IntegrationOp::OwnerStep { run, .. } | IntegrationOp::Probe { run, .. }) = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!(run.profile, "default", "{step}");
+        w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        assert!(asked.await.unwrap().is_ok(), "{step}");
+    }
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": default }))["row"].clone();
+    assert!(row.get("last_tested_at").is_none_or(Value::is_null) && row["auth_state"] != "expired", "another machine's check is never kept on the profile's row: {row}");
+
+    // Signed in under its own way in, named or not.
+    for args in [json!({ "integration_id": "stripe-link", "step": "login" }), json!({ "integration_id": "stripe-link", "step": "login", "provider": "payments", "node_id": studio })] {
+        let asked = cmd(&w, "integration.owner_step", args.clone());
+        let order = w.studio_runs("{}\n").await;
+        let IntegrationOp::OwnerStep { run, step, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!((*step, run.argv[..2].to_vec(), run.profile.as_str()), (OwnerStep::Login, words(&["auth", "login"]), "default"), "{args}");
+        assert!(run.argv.iter().any(|arg| arg == "--no-financial-insights"), "the profile's own way in signs in: {:?}", run.argv);
+        assert_eq!(run.profile_files.get("LINK_AUTH_FILE").map(String::as_str), Some("link-cli/session.json"), "{args}");
+        assert!(asked.await.unwrap().is_ok(), "{args}");
+    }
+
+    // Its check kept on its row: not passing, then passing.
+    let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": "probe" }));
+    let order = w.studio_answers(IntegrationResult::Probed { found: true, ok: false, reason: Some("not signed in".into()) }).await;
+    let IntegrationOp::Probe { run, expect_json, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert_eq!(run.profile, "default");
+    assert_eq!(expect_json.get("0.authenticated"), Some(&json!(true)), "the `payments` way's own check");
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"].as_bool(), Some(false));
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": default }))["row"].clone();
+    assert_eq!(row["auth_state"], "expired", "{row}");
+    let asked = cmd(&w, "integration.owner_step", json!({ "integration_id": "stripe-link", "step": "probe", "provider": "payments" }));
+    w.studio_answers(IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
+    assert_eq!(asked.await.unwrap().unwrap()["output"]["ok"].as_bool(), Some(true));
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": default }))["row"].clone();
+    assert_eq!(row["auth_state"], "ok", "{row}");
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": work }))["row"].clone();
+    assert!(row.get("last_tested_at").is_none_or(Value::is_null), "{row}");
+}
+
+/// `itm_01M9YVX12JC1JJW4ZJKC4MR3KR` (Step 3 audit `#45070`, P2-1): a live
+/// sign-in naming no profile runs in the `default` folder as
+/// `integration.owner_step`'s does, so with a profile kept under that slug
+/// it is that profile's: held to its own way in, on its own machine, and
+/// started under that way in (here `insights`, not the manifest's first),
+/// nothing sent for what is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_live_sign_in_naming_no_profile_is_the_kept_default_profiles() {
+    let mut w = World::open(
+        "integrations-proxy-link-default-live",
+        &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE],
+        Runs::Laptop,
+    )
+    .await;
+    let studio = w.studio_id.clone();
+    let cmd = |w: &World, name: &'static str, args: Value| {
+        let mut client = w.hub.client();
+        tokio::task::spawn_blocking(move || client.cmd(name, args))
+    };
+    w.client.done("integration.connect", json!({ "integration_id": "stripe-link", "default_node": studio }));
+    w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Default", "slug": "default", "provider": "insights", "capability_tier": "admin" }));
+
+    // Its own way in: another named is refused.
+    let refused = cmd(&w, "integration.owner_step_start", json!({ "integration_id": "stripe-link", "step": "login", "provider": "payments" })).await.unwrap().unwrap_err();
+    assert!(refused.to_string().contains("not `payments`") && refused.to_string().contains("signs in again under the profile's own way in"), "{refused}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "nothing refused was sent");
+
+    // Started under its own way in, named or not.
+    for args in [json!({ "integration_id": "stripe-link" }), json!({ "integration_id": "stripe-link", "step": "login", "provider": "insights", "node_id": studio })] {
+        let asked = cmd(&w, "integration.owner_step_start", args.clone());
+        let order = tokio::time::timeout(QUICK, w.studio.until("the start", order_of)).await.expect("the studio is asked");
+        let IntegrationOp::OwnerStepStart { session_id, run, step, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert_eq!((*step, run.argv[..2].to_vec(), run.profile.as_str()), (OwnerStep::Login, words(&["auth", "login"]), "default"), "{args}");
+        assert!(run.argv.iter().any(|arg| arg == "--no-agentic-payments") && !run.argv.iter().any(|arg| arg == "--no-financial-insights"), "the profile's own way in signs in: {args} {:?}", run.argv);
+        assert_eq!(run.profile_files.get("LINK_AUTH_FILE").map(String::as_str), Some("link-cli/session.json"), "{args}");
+        let session = session_id.clone();
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::OwnerStepStarted { session_id: session.clone() } })).await;
+        assert_eq!(asked.await.unwrap().unwrap()["output"], json!({ "kind": "integration_owner_step_started", "session_id": session }), "{args}");
+    }
 }
 
 /// Review 2 m3: the hub's plugins file lost as a whole leaves the approved
@@ -10337,6 +10470,137 @@ async fn a_moved_profile_past_a_threads_reach_is_no_profile_to_its_setup_tools()
     // Nothing was asked of the member.
     let asks = w.client.get("read", json!({ "name": "record.rows", "args": { "collection": "asks" } }));
     assert!(!asks.to_string().contains("integration.profile_secret"), "{asks}");
+}
+
+/// `itm_01M9YVX12JC1JJW4ZJKC4MR3KR` (Review 2 `#45224` P1, audit `#45267`):
+/// a thread's owner step naming no profile, where a profile is kept under
+/// the `default` slug, is that profile's, and so is the machine weighed for
+/// the thread: run there, that very profile named, while the thread may set
+/// an integration up on it; refused once its place is kept for a sealed
+/// compartment the thread is outside, never run there behind the
+/// connection's machine the thread may use, nor anywhere else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_step_naming_no_profile_is_held_to_the_kept_default_profiles_machine() {
+    let mut w = World::open(
+        "integrations-proxy-default-sealed-node",
+        &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE],
+        Runs::Laptop,
+    )
+    .await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    // The connection's machine is the laptop, one the thread may use; the
+    // `default` profile is kept on the studio.
+    w.client.done("integration.connect", json!({ "integration_id": "stripe-link", "default_node": laptop }));
+    let default = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Default", "slug": "default", "provider": "payments", "capability_tier": "admin", "node": studio }));
+
+    // While the thread may set an integration up on the studio: run there,
+    // as the `default` profile, its check kept on its row.
+    let call = w.call("integration_owner_step", json!({ "integration_id": "stripe-link", "step": "probe" })).await;
+    let order = w.studio_answers(IntegrationResult::Probed { found: true, ok: false, reason: Some("not signed in".into()) }).await;
+    let IntegrationOp::Probe { run, .. } = &order.op else { panic!("{:?}", order.op) };
+    assert_eq!(run.profile, "default");
+    let result = w.result(&call).await;
+    assert_eq!(result.error, None, "{}", result.content);
+    let row = w.client.get("row", json!({ "kind": "integration_profile", "id": default }))["row"].clone();
+    assert_eq!(row["auth_state"], "expired", "{row}");
+
+    // The studio's place kept for a sealed compartment the thread is
+    // outside: no machine the thread may set an integration up on.
+    let places = w.client.get("rows", json!({ "kind": "place" }));
+    let place = places.as_array().unwrap().iter().map(|row| row["row"].clone()).find(|row| row["node"].as_str() == Some(studio.as_str())).unwrap_or_else(|| panic!("the studio's place: {places}"))["id"].as_str().unwrap().to_owned();
+    let compartment = w.client.created("compartment.create", json!({ "name": "Client A", "sealed": true }));
+    let project = w.client.created("project.create", json!({ "name": "Client A work" }));
+    w.client.done("project.set_compartment", json!({ "project": project, "compartment": compartment }));
+    w.client.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "compartments", "compartments": [compartment] }, "threads": { "kind": "none" } } }));
+    for (tool, args) in [
+        ("integration_owner_step", json!({ "integration_id": "stripe-link", "step": "probe" })),
+        ("integration_owner_step", json!({ "integration_id": "stripe-link", "step": "login" })),
+        ("integration_owner_step_start", json!({ "integration_id": "stripe-link", "step": "login" })),
+    ] {
+        let refused = w.refused(tool, args.clone()).await;
+        assert!(refused.contains("is no machine this thread may set an integration up on") && refused.contains(studio.as_str()), "{tool} {args}: {refused}");
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "nothing refused was sent to the studio");
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.laptop.until("an order", order_of)).await.is_err(), "nor to the connection's machine");
+}
+
+/// `itm_01M9YVX12JC1JJW4ZJKC4MR3KR` (Review 2 `#45224` P1, audit `#45267`):
+/// a profile moved from a Git account under the `default` slug, past a
+/// thread's reach, is no profile to its owner steps naming none either:
+/// told as one that is not there, before its machine is weighed, never run
+/// as a bare `default` folder on its machine, nor on another one named
+/// (review `#92386` P2), each refused in the same words. While the thread
+/// sees it, another machine named is a setup of its own there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_moved_default_profile_past_a_threads_reach_is_none_to_a_step_naming_no_profile() {
+    let mut w = World::open(
+        "integrations-proxy-moved-default",
+        &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE],
+        Runs::LaptopHosts,
+    )
+    .await;
+    let (studio, laptop) = (w.studio_id.clone(), w.laptop_id.clone());
+    let sealed = w.client.created("project.create", json!({ "name": "Client A" }));
+    let compartment = w.client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+    w.client.done("project.set_compartment", json!({ "project": sealed, "compartment": compartment }));
+    // Signed in as `default`: it moves under that slug.
+    let account = w.client.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "default", "sign_in": { "kind": "cli", "node": studio } }));
+    let moved_row = |w: &mut World| {
+        let rows = w.client.get("read", json!({ "name": "record.rows", "args": { "collection": "integration_profiles" } }));
+        let listed = rows.get("rows").cloned().unwrap_or(rows.clone());
+        listed.as_array().unwrap().iter().find(|row| row["integration_id"] == "github").unwrap_or_else(|| panic!("moved: {rows}")).clone()
+    };
+
+    // While the thread sees it: the laptop named is a setup of its own
+    // there, the kept profile's row untouched.
+    let before = moved_row(&mut w);
+    assert_eq!(before["slug"], "default", "{before}");
+    for (tool, step) in [("integration_owner_step", "probe"), ("integration_owner_step", "login"), ("integration_owner_step_start", "login")] {
+        let call = w.call(tool, json!({ "integration_id": "github", "step": step, "node_id": laptop })).await;
+        let order = tokio::time::timeout(QUICK, w.laptop.until("the laptop's order", order_of)).await.unwrap_or_else(|_| panic!("the laptop is asked: {tool} {step}"));
+        let (run, result) = match &order.op {
+            IntegrationOp::Probe { run, .. } => (run, IntegrationResult::Probed { found: true, ok: false, reason: Some("not signed in".into()) }),
+            IntegrationOp::OwnerStep { run, .. } => {
+                (run, IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: "{}\n".into(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 3, live_view_url: None }))
+            }
+            IntegrationOp::OwnerStepStart { session_id, run, .. } => (run, IntegrationResult::OwnerStepStarted { session_id: session_id.clone() }),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(run.profile, "default", "{tool} {step}");
+        w.laptop.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
+        let result = w.result(&call).await;
+        assert_eq!(result.error, None, "{tool} {step}: {}", result.content);
+    }
+    assert_eq!(moved_row(&mut w), before, "another machine's steps are never kept on the profile's row");
+
+    // Then it reaches the sealed project alone.
+    w.client.done(
+        "reach.set",
+        json!({ "target": { "kind": "git_account", "git_account": account }, "reach": { "projects": { "kind": "only", "projects": [sealed] }, "threads": { "kind": "none" }, "lines": [], "except": [] } }),
+    );
+    let moved = moved_row(&mut w);
+    assert_eq!((moved["slug"].as_str(), moved["git_config"]["legacy_reach"]["projects"]["projects"].clone()), (Some("default"), json!([sealed])), "{moved}");
+
+    let absent = w.refused("integration_owner_step", json!({ "integration_id": "github", "profile_id": "default-not-here", "step": "probe" })).await;
+    for (tool, args) in [
+        ("integration_owner_step", json!({ "integration_id": "github", "step": "probe" })),
+        ("integration_owner_step", json!({ "integration_id": "github", "step": "login" })),
+        ("integration_owner_step_start", json!({ "integration_id": "github", "step": "login" })),
+    ] {
+        // No machine named, its own, or another: the same words.
+        for node in [None, Some(&studio), Some(&laptop)] {
+            let mut args = args.clone();
+            if let Some(node) = node {
+                args["node_id"] = json!(node);
+            }
+            let hidden = w.refused(tool, args.clone()).await;
+            assert!(hidden.contains("no profile") && hidden.contains("\"default\""), "{tool} {args}: {hidden}");
+            assert_eq!(hidden.replace("\"default\"", "\"default-not-here\""), absent, "{tool} {args}: told apart from one not there");
+            assert!(!hidden.contains(studio.as_str()) && !hidden.contains("another machine"), "{tool} {args}: {hidden}");
+        }
+    }
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "nothing was sent to its machine");
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.laptop.until("an order", order_of)).await.is_err(), "nor to the other one named");
 }
 
 /// Contabo connected on `host` with one profile, `work`, at its one level.
