@@ -620,10 +620,12 @@ pub async fn take_from(node: &Arc<Node>, frame: HubFrame, raw: String, session: 
         // standbys and idle warm sessions are ended here, their folders
         // gone; a warm session whose turn runs leaves the pool and is put
         // away as that turn ends; a standby being opened is turned away as
-        // it is put ([`crate::ask::shed_sign_ins`]).
+        // it is put ([`crate::ask::shed_sign_ins`]). Where nothing was held
+        // to take back, a warm session that only ever ran through the
+        // gateway is kept ([`shed_scope`]).
         if revoked
             && node.shared.is_sandbox_server()
-            && let Err(why) = crate::ask::shed_sign_ins(node, Some(&harness), "its grant was taken back").await
+            && let Err(why) = crate::ask::shed_sign_ins(node, Some(&harness), shed_scope(&written), "its grant was taken back").await
         {
             tracing::warn!(harness = %harness, "a grant taken back left copies in system jobs' folders: {why}");
         }
@@ -1364,6 +1366,17 @@ fn finish_with(node: &Arc<Node>, id: String, result: anyhow::Result<()>, rotated
 /// `Nodes::flush_sandbox_orders`).
 const SLEEP_BARRIER: &str = "sandbox-revoke:";
 
+/// Which warm sessions a grant's take-back that came to `written` closes:
+/// those that may hold a copy of a sign-in alone where it is known that
+/// nothing was held to take back; every one of its harness's otherwise, a
+/// take-back that failed or whose end is not known included.
+fn shed_scope(written: &Result<crate::grants::Written<bool>, tokio::task::JoinError>) -> crate::ask::ShedScope {
+    match written {
+        Ok(written) if matches!(written.outcome, Ok(false)) => crate::ask::ShedScope::SignInHoldersOnly,
+        _ => crate::ask::ShedScope::All,
+    }
+}
+
 /// Whether settings under `id` are the hub's order that a sandbox's
 /// take-backs were carried out before it sleeps.
 fn is_sleep_barrier(id: &str) -> bool {
@@ -1385,7 +1398,7 @@ async fn fence_sleep(node: &Arc<Node>) -> anyhow::Result<()> {
     // Then its system jobs' copies of every sign-in (standbys, warm
     // consults): once fenced, none signs in again, and one signed in
     // before is ended here, its folder gone.
-    let shed = crate::ask::shed_sign_ins(node, None, "the sandbox goes to sleep").await.map_err(|why| format!("the sandbox's system jobs' sign-ins were not all taken away: {why}"));
+    let shed = crate::ask::shed_sign_ins(node, None, crate::ask::ShedScope::All, "the sandbox goes to sleep").await.map_err(|why| format!("the sandbox's system jobs' sign-ins were not all taken away: {why}"));
     let swept = match fenced {
         Ok(written) => {
             for (harness, drifted) in &written.drifted {
@@ -7389,6 +7402,24 @@ pub fn project_of(store: &crate::store::Store, row: &ThreadRow) -> Option<Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grant's take-back spares a warm session that never held a sign-in
+    /// only where it is known that nothing was held to take back: one that
+    /// took something back, failed, or never came to its end closes every
+    /// one of its harness's.
+    #[tokio::test]
+    async fn only_a_take_back_known_to_be_of_nothing_spares_a_warm_session() {
+        use crate::ask::ShedScope;
+        let came_to = |outcome: Result<bool, String>| Ok(crate::grants::Written { outcome, drifted: Vec::new() });
+        assert_eq!(shed_scope(&came_to(Ok(false))), ShedScope::SignInHoldersOnly);
+        assert_eq!(shed_scope(&came_to(Ok(true))), ShedScope::All);
+        assert_eq!(shed_scope(&came_to(Err("could not be put back".into()))), ShedScope::All);
+        let cut = tokio::spawn(std::future::pending::<crate::grants::Written<bool>>());
+        cut.abort();
+        let cut = cut.await;
+        assert!(cut.is_err());
+        assert_eq!(shed_scope(&cut), ShedScope::All);
+    }
 
     /// The folder VMs' sockets are in on Windows is Pill's own data whether or
     /// not it was made yet: no thread works in it, and no one makes, puts or
