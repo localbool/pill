@@ -1224,15 +1224,16 @@ pub(crate) fn clear_claim(ctx: &Ctx, item: &mut Item, how: ClaimEndReason) {
 /// given back.
 pub(crate) fn end_claim(ctx: &Ctx, item: &mut Item, how: ClaimEndReason) -> Option<Claim> {
     let claim = item.claim.take()?;
-    note_past_claim(ctx, item, &claim.thread, how);
+    note_past_claim(ctx, item, &claim.thread, claim.claimed_at, how);
     Some(claim)
 }
 
-/// Notes in `past_claims` that `thread`'s claim on the item ended `how`,
-/// with its role's name as it is now. It is history alone, so it never
+/// Notes in `past_claims` that `thread`'s claim on the item, begun at
+/// `claimed_at` (if it said), ended `how`, with its role's name as it is
+/// now. It is history alone, so it never
 /// fails what ended the claim: a thread or role that is gone, or a row
 /// that does not read, leaves the role empty.
-pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, how: ClaimEndReason) {
+pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, claimed_at: Option<Millis>, how: ClaimEndReason) {
     let role = ctx
         .get::<Thread>(thread.as_str())
         .ok()
@@ -1241,7 +1242,7 @@ pub(crate) fn note_past_claim(ctx: &Ctx, item: &mut Item, thread: &ThreadId, how
         .and_then(|role| ctx.get::<Role>(role.as_str()).ok().flatten())
         .map(|r| r.name)
         .unwrap_or_default();
-    item.push_past_claim(PastClaim { thread: thread.clone(), role, ended_how: how, ended_at: ctx.now, round: item.round });
+    item.push_past_claim(PastClaim { thread: thread.clone(), role, ended_how: how, ended_at: ctx.now, round: item.round, claimed_at });
 }
 
 /// Closes an item with its proof. The rest follows in [`settle_timed`].
@@ -21414,7 +21415,7 @@ mod last_claimer_focus {
         ];
         s.store
             .with_ctx(Actor::Hub, NOW, |ctx| {
-                let past = |thread: &ThreadId, how: ClaimEndReason, at: Millis, round: u32| PastClaim { thread: thread.clone(), role: String::new(), ended_how: how, ended_at: at, round };
+                let past = |thread: &ThreadId, how: ClaimEndReason, at: Millis, round: u32| PastClaim { thread: thread.clone(), role: String::new(), ended_how: how, ended_at: at, round, claimed_at: None };
                 for (n, c) in cases.iter().enumerate() {
                     let mut thread: Thread = ctx.need(ours.as_str())?;
                     thread.state = c.state;
@@ -21690,7 +21691,7 @@ mod last_claimer_focus {
                     (row.state, row.claim, row.round, row.auto_dispatch) = (ItemState::Open, None, 0, true);
                     row.holder = Holder::Agent { role: Some(hive.clone()) };
                     row.held_note = Some("Step 1 done:\n\tbase..head  abc..def\n".into());
-                    row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0 }];
+                    row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0, claimed_at: None }];
                     f(&mut row);
                     ctx.put_item(&mut row)?;
                     Ok(item_focus(ctx, &item, None)?.expect("the item is there"))
@@ -21865,7 +21866,7 @@ mod last_claimer_focus {
                 let mut row: Item = ctx.need(item.as_str())?;
                 (row.state, row.claim, row.round, row.auto_dispatch, row.held_note) = (ItemState::Open, None, 0, true, None);
                 row.holder = Holder::Agent { role: Some(hive.id.clone()) };
-                row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0 }];
+                row.past_claims = vec![PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW - 60 * MIN, round: 0, claimed_at: None }];
                 ctx.put_item(&mut row)?;
                 held_event(ctx, "round 0: wait for the router")?;
                 assert_eq!(now(ctx)?.as_deref(), Some("round 0: wait for the router"), "legacy, in round");
@@ -21889,7 +21890,7 @@ mod last_claimer_focus {
                 assert!(!text.contains(WITH) && !text.contains("round 0") && !text.contains("kept: review"), "{text}");
                 // Round 1, a claim ended in it, then a legacy hold: said.
                 let mut row: Item = ctx.need(item.as_str())?;
-                row.past_claims.push(PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW, round: 1 });
+                row.past_claims.push(PastClaim { thread: ours.clone(), role: String::new(), ended_how: ClaimEndReason::HandedBack, ended_at: NOW, round: 1, claimed_at: None });
                 ctx.put_item(&mut row)?;
                 held_event(ctx, "round 1: ship it")?;
                 assert_eq!(now(ctx)?.as_deref(), Some("round 1: ship it"), "legacy, in a later round");

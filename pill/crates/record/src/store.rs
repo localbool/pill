@@ -3119,6 +3119,13 @@ impl SqliteStore {
         Ok(ctx::list::<pill_proto::Job>(&self.conn, &cond, &[])?)
     }
 
+    /// What `caller` took over from the threads before it at `now`, for
+    /// [`crate::keeper_reached`]: read from the items it claims that are
+    /// still owed, by the `claim_thread` index ([`crate::Succession`]).
+    pub fn kept_sandbox_succession(&self, caller: &Thread, now: Millis) -> Result<crate::Succession, StoreError> {
+        Ok(crate::Succession::of(caller, self.owed_items_claimed_by(&caller.id)?, now))
+    }
+
     /// Whether any of `threads` has a job queued or running now on its own
     /// machine (neither a sandbox job, nor a remote command on another
     /// machine): its own, or one whose end wakes it. What holds a thread's
