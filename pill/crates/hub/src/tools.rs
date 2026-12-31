@@ -1313,6 +1313,7 @@ const CURATED: &[(&str, &str)] = &[
     ("item_hold", "Change who holds a task"),
     ("item_wait", "Make a task wait"),
     ("item_stuck", "Mark a task stuck"),
+    ("item_update", "Update a task's title or body"),
     ("item_rank", "Move a task within its outcome"),
     ("item_park", "Park a task"),
     ("item_resume", "Resume a parked task"),
@@ -2676,6 +2677,7 @@ pub const WORKER_TOOLS: &[&str] = &[
     "item_renew",
     "item_close",
     "item_stuck",
+    "item_update",
     "item_file",
     "item_hold",
     "item_release",
@@ -3393,7 +3395,13 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // (`sidebar_page_contract_store_list`), and `view_contracts` refuses
     // it too.
     "sidebar_page_contract_store_upsert",
+    // Nor does it edit an item's title or body (`item.update`): it still
+    // claims, renews, says stuck and closes the items it works.
+    "item_update",
 ];
+
+/// Why a thread that only reads is refused `item_update`.
+pub const READS_ONLY_ITEM_UPDATE_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may read items, never edit an item's title or body"}"#;
 
 /// What a thread in an Isolated VM (`file_write::runs_in_vm`) is never
 /// offered, though its kind of caller is: whatever reads, writes, searches
@@ -3691,6 +3699,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         KEPT_ROWS_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
         SNIPPETS_READS_ONLY_REFUSED
+    } else if tool == "item_update" {
+        READS_ONLY_ITEM_UPDATE_REFUSED
     } else {
         READS_ONLY_REFUSED
     }
@@ -16768,6 +16778,55 @@ pub(crate) mod tests {
         assert!(!has("speed", "spe") && !has("thing", "th") && !has("string", "str"), "no short stem");
         for word in ["used", "red", "bed"] {
             assert!(forms(word).iter().all(|form| form.len() >= 3), "{word}: {:?}", forms(word));
+        }
+    }
+
+    /// `item_update`: an open item's title or body edited in place, offered
+    /// to every caller that works items (deferred, in no core list), never
+    /// to a contact's conversation, held from a thread that only reads with
+    /// its own `read_only` refusal, and found first by what a model says
+    /// for it.
+    #[test]
+    fn item_update_is_a_deferred_worker_tool_held_from_readers_and_found_by_its_words() {
+        let name = "item_update";
+        assert!(WORKER_TOOLS.contains(&name), "`{name}` is a worker's");
+        for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+            assert!(allowed(name, &caller), "`{name}`: {caller:?}");
+            assert!(!listed(name, &caller), "`{name}` is deferred, in no core list: {caller:?}");
+        }
+        let contact = AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into());
+        assert!(!allowed(name, &contact), "`{name}`: a contact");
+        assert!(READS_ONLY_HELD.contains(&name), "`{name}` is held from a thread that only reads");
+        let said = reads_only_refused(name);
+        assert_eq!(said, READS_ONLY_ITEM_UPDATE_REFUSED);
+        let said: Value = serde_json::from_str(said).expect("its refusal is JSON");
+        assert_eq!(said["code"], "read_only", "{said}");
+        assert!(said["message"].as_str().unwrap().contains("never edit an item's title or body"), "{said}");
+        assert_eq!(curated_label(name), Some("Update a task's title or body"));
+        let all = all_registered();
+        let tool = all.iter().find(|tool| tool.name == name).expect("`item_update` is a tool");
+        assert!(tool.description.chars().count() <= TOOL_DESCRIPTION_CHARS, "{}", tool.description);
+        for caller in [WORKER, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+            let (_, unlisted) = split(held_to(every(), &caller), &caller);
+            for query in ["update item body", "item_edit", "item_update rewrite body", "item spec amend"] {
+                let found = find(&unlisted, &[], query, None);
+                assert_eq!(found["matches"][0]["name"], name, "{caller:?} {query}: {found}");
+            }
+        }
+        // Found by its own words alone (no `LEXICON` entry): queries about
+        // other things keep their own tools first.
+        let hive = held_to(all.clone(), &AssistantCaller::Hive);
+        let owner = held_to(all.clone(), &AssistantCaller::Owner);
+        let top = |tools: &[ToolSpec], query: &str| find(tools, &[], query, None)["matches"][0]["name"].as_str().unwrap_or_default().to_owned();
+        // Neither `item_update` nor the `_update` tool a synonym for
+        // `update` would pull in (`deliverable_note_update`,
+        // `sidebar_page_update_meta`) leads them.
+        for (caller, tools) in [("hive", &hive), ("owner", &owner)] {
+            for (query, pulled_in) in [("edit deliverable", "deliverable_note_update"), ("rewrite wiki page", "sidebar_page_update_meta"), ("edit view", "sidebar_page_update_meta")] {
+                let first = top(tools, query);
+                eprintln!("tool_find {caller} {query:?}: {first}");
+                assert!(!first.is_empty() && first != name && first != pulled_in, "{caller} {query}: {first}");
+            }
         }
     }
 

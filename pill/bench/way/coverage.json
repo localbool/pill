@@ -2417,6 +2417,14 @@
         "A2.CH02.worker-loop"
       ]
     },
+    "item_update": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "scenarios": [
+        "A1.item.rewrite-spec"
+      ]
+    },
     "item_wait": {
       "kind": "command",
       "core": null,

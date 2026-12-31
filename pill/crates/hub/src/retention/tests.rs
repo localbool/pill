@@ -159,7 +159,7 @@ fn an_integration_exec_run_as_a_node_keeps_it_is_matched() {
 fn the_stampable_commands_are_the_record_writes_a_thread_makes() {
     for name in [
         "board.task_create", "board.task_plan", "board.task_complete", "board.task_fail", "board.task_block", "board.task_move", "board.schedule", "wiki.write", "board.post", "decision.record",
-        "ask.raise", "ask.edit", "ask.update", "ask.answer", "ask.answer_many", "ask.withdraw", "item.file", "item.hold", "item.stuck", "item.close", "item.reopen", "item.drop", "item.batch",
+        "ask.raise", "ask.edit", "ask.update", "ask.answer", "ask.answer_many", "ask.withdraw", "item.file", "item.hold", "item.stuck", "item.update", "item.close", "item.reopen", "item.drop", "item.batch",
         "page.create", "page.add_version", "note.add", "note.address", "ask.combine", "ask.escalate", "wait.add", "hold.set",
     ] {
         let spec = pill_proto::command::registry().into_iter().find(|spec| spec.name == name).unwrap_or_else(|| panic!("{name}"));
@@ -174,6 +174,7 @@ fn the_stampable_commands_are_the_record_writes_a_thread_makes() {
         Command::AskWithdraw(pill_proto::command::AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: tag.clone(), ask: ids.id(1), note: String::new() }),
         Command::AskUpdate(pill_proto::command::AskUpdate { retention_sources: tag.clone(), kept_media: Vec::new(), ask: ids.id(6), reason: "changed".into(), title: None, brief: None, blocks: None, add_parts: Vec::new(), replace_parts: Vec::new(), remove_parts: Vec::new() }),
         Command::ItemDrop(pill_proto::command::ItemNote { retention_sources: tag.clone(), item: ids.id(2), note: "moot".into() }),
+        Command::ItemUpdate(pill_proto::command::ItemUpdate { retention_sources: tag.clone(), item: ids.id(11), title: None, body: Some("the spec".into()), epoch: None }),
         Command::ItemReopen(pill_proto::command::ItemNote { retention_sources: tag.clone(), item: ids.id(3), note: "again".into() }),
         Command::PageAddVersion(pill_proto::command::PageAddVersion { retention_sources: tag.clone(), page: ids.id(4), content: None, blob: String::new() }),
         Command::NoteAddress(pill_proto::command::NoteAddress { retention_sources: tag.clone(), note: ids.id(5), version: None, how: String::new(), outcome: Default::default() }),

@@ -158,7 +158,7 @@ const COMMANDS_OPEN: &[&str] = &[
     "harness.remove", "harness.set_auth", "harness.set_icon", "harness.set_model", "harness.set_models", "harness.set_sources",
     "hold.set",
     "integration.revoke_once", "integration.session_stop",
-    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck",
+    "item.batch", "item.claim", "item.close", "item.decide_overlap", "item.drop", "item.file", "item.hold", "item.move", "item.park", "item.rank", "item.release", "item.renew", "item.reopen", "item.resume", "item.set_scope", "item.stuck", "item.update",
     "job.stop",
     "mcp_server.remove",
     "member.mark_in_app_read", "member.rename", "member.seen", "member.set_notification_prefs", "member.set_ui_prefs", "member.whats_new_seen",

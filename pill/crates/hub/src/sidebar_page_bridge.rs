@@ -244,6 +244,7 @@ pub const BLOCKED_COMMANDS: &[&str] = &[
     "item.resume",
     "item.set_scope",
     "item.stuck",
+    "item.update",
     "item.wait",
     "job",
     "mcp_server",

@@ -1503,6 +1503,29 @@ pub struct ItemStuck {
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
 }
 
+/// An open item's title or body, edited in place: a spec written into the
+/// item, or amended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemUpdate {
+    pub item: ItemId,
+    /// New title for the item (non-empty when given).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// New body/spec for the item (replaces the existing body; empty string clears it).
+    #[serde(default)]
+    pub body: Option<String>,
+    /// The claim the run holds (`claim.epoch`): one from an earlier run
+    /// names an older claim and is refused.
+    #[serde(default)]
+    pub epoch: Option<u64>,
+    // The hub's alone: the retention-bound integrations the writing
+    // thread called this session (`RetentionSource`). Kept out of the
+    // tools' schemas; the hub replaces whatever a thread sends.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub retention_sources: Vec<crate::integrations::RetentionSource>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemRank {
     pub item: ItemId,
@@ -8576,6 +8599,7 @@ commands! {
     "item.hold" => ItemHold(ItemHold), Anyone, None, "Hand an item on, clearing any claim. Member: also `ask_raise`. Outside: `item_park`, `wake_set` or a watcher routine (no project: `wake_set`). Brief its worker: `handoff` (handoff@1, <=6 KiB) or board `handoff_post`.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
+    "item.update" => ItemUpdate(ItemUpdate), Anyone, None, "Edit an open or parked item's title or body: write a spec into the item or amend it. The member, the project's Hive, the thread that owes it, the thread holding its active claim (or a helper), or Home.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
     "item.park" => ItemPark(ItemPark), Anyone, None, "Put an item off until a time or an event. Give `until` (epoch ms; an outside wait's recheck date), `event` or both, whichever comes first: at least one required. Name an event by id: `ask.answered:<ask>`, `job.ended:<job>`, `item.closed:<item>`; bare names are refused. `item_resume` brings it back early. Parking again replaces its earlier park and any `wake_set`. To freeze several: `hold_set`.";
     "item.resume" => ItemResume(OnItem), Anyone, None, "Bring a parked item (`item_park`) back to open now. To take off one wait: `wait_remove`.";
@@ -10553,7 +10577,7 @@ mod tests {
             (
                 "item",
                 vec![
-                    "file", "claim", "renew", "release", "hold", "wait", "stuck", "rank", "park", "resume",
+                    "file", "claim", "renew", "release", "hold", "wait", "stuck", "update", "rank", "park", "resume",
                     "close", "reopen", "drop", "move", "set_scope", "batch", "decide_overlap",
                 ],
             ),
@@ -10989,7 +11013,8 @@ mod tests {
         // `sidebar_page.allow_paths` (+1, folders a View may read).
         // `wiki.clear_review` (+1, a mistaken review mark withdrawn).
         // `sidebar_page.customize` (+1, a View's settings).
-        assert_eq!(wanted.len(), 489);
+        // `item.update` (+1, an open item's title or body edited in place).
+        assert_eq!(wanted.len(), 490);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

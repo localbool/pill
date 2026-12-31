@@ -814,6 +814,7 @@ pub fn stampable(command: &Command) -> bool {
             | Command::ItemFile(_)
             | Command::ItemHold(_)
             | Command::ItemStuck(_)
+            | Command::ItemUpdate(_)
             | Command::ItemClose(_)
             | Command::ItemReopen(_)
             | Command::ItemDrop(_)
@@ -859,6 +860,7 @@ pub fn sources_in(command: &Command) -> Vec<RetentionSource> {
         Command::ItemFile(file) => file.retention_sources.clone(),
         Command::ItemHold(hold) => hold.retention_sources.clone(),
         Command::ItemStuck(stuck) => stuck.retention_sources.clone(),
+        Command::ItemUpdate(update) => update.retention_sources.clone(),
         Command::ItemClose(close) => close.retention_sources.clone(),
         Command::ItemReopen(note) | Command::ItemDrop(note) => note.retention_sources.clone(),
         Command::ItemBatch(batch) => batch.retention_sources.clone(),
@@ -938,6 +940,7 @@ pub fn stamp(way: &WayIn, actor: &pill_proto::Actor, envelope_id: &str, command:
         Command::ItemFile(file) => file.retention_sources = sources,
         Command::ItemHold(hold) => hold.retention_sources = sources,
         Command::ItemStuck(stuck) => stuck.retention_sources = sources,
+        Command::ItemUpdate(update) => update.retention_sources = sources,
         Command::ItemClose(close) => close.retention_sources = sources,
         Command::ItemReopen(note) | Command::ItemDrop(note) => note.retention_sources = sources,
         Command::ItemBatch(batch) => batch.retention_sources = sources,

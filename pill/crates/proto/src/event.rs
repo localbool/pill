@@ -330,6 +330,8 @@ event_kinds! {
     ConnectionHealthChanged => "connection.health_changed",
     /// Its holder or the project's Hive said it is stuck, and why.
     ItemStuck => "item.stuck",
+    /// Its title or body was edited in place (`item.update`).
+    ItemUpdated => "item.updated",
     ItemRanked => "item.ranked",
     ItemParked => "item.parked",
     /// A parked item came back.

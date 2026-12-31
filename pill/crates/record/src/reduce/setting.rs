@@ -968,6 +968,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::ItemHold(_)
         | Command::ItemWait(_)
         | Command::ItemStuck(_)
+        | Command::ItemUpdate(_)
         | Command::ItemRank(_)
         | Command::ItemPark(_)
         | Command::ItemResume(_)
@@ -2702,6 +2703,7 @@ fn items_and_placement_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()>
         // from a ghost.
         C::ItemDecideOverlap(a) => vec![&a.item, &a.other],
         C::ItemStuck(a) => vec![&a.item],
+        C::ItemUpdate(a) => vec![&a.item],
         C::ItemRank(a) => vec![&a.item],
         C::ItemPark(a) => vec![&a.item],
         C::ItemResume(a) => vec![&a.item],
