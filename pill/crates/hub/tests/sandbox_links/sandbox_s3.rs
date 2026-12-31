@@ -398,6 +398,14 @@ async fn setup_with(name: &str, tweak: impl FnOnce(&mut Config)) -> S3 {
     S3 { _scratch: scratch, here, hub, member, conns, provider }
 }
 
+/// [`setup`] with no warm bases, for a test that counts what seeding its
+/// threads' sandboxes asks and clones: the base of a project's repositories,
+/// made off the threads' way once the release's is ready, asks for their
+/// keys and clones them too.
+async fn setup_seeding_alone(name: &str) -> S3 {
+    setup_with(name, |config| config.sandbox_warm_bases = false).await
+}
+
 impl S3 {
     fn thread(&mut self, title: &str, project: Option<&str>) -> ThreadId {
         let mut made = json!({ "title": title, "harness": "a-harness" });
@@ -945,7 +953,7 @@ async fn a_provider_removed_takes_its_projects_bases_with_it() {
 /// a project gets an empty workspace; a helper works in its parent's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_projects_sandbox_is_seeded_with_no_key_ever_leaving_the_hub() {
-    let mut s = setup("s3-git").await;
+    let mut s = setup_seeding_alone("s3-git").await;
     let key = "ghp_s3cretKeyNeverOnDisk";
     s.hub.keys.put_secret("git:repo-key", key, now_ms()).unwrap();
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:repo-key" } }));
@@ -1109,7 +1117,7 @@ fn nowhere_but_the_clone(s: &S3, at: &Path, key: &str) {
 /// contact's conversation asks nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine_gives() {
-    let mut s = setup("s3-cli-git").await;
+    let mut s = setup_seeding_alone("s3-cli-git").await;
     let key = "gho_cliMintedNeverKept42";
     let laptop = CliNode::pair(&mut s, "the laptop", signed_in("octo", "success", key)).await;
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": laptop.id, "program": "gh" } }));
@@ -1153,6 +1161,35 @@ async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine
     laptop.task.abort();
 }
 
+/// The base of a project's repositories is seeded with a token of its own:
+/// the thread's is dropped once its sandbox is seeded, so a CLI account's
+/// machine is asked once more as that base is made, and no more after but
+/// for each thread's own seeding. The base keeps no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_base_asks_a_cli_account_for_a_token_of_its_own_once() {
+    let mut s = setup("s3-cli-repo-base").await;
+    s.real_git();
+    s.commit("site", "one\n");
+    let key = "gho_cliBaseNeverKept42";
+    let laptop = CliNode::pair(&mut s, "the laptop", signed_in("octo", "success", key)).await;
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": laptop.id, "program": "gh" } }));
+    let project = s.member.created("project.create", json!({ "name": "Site" }));
+    s.member.done("project.set_repos", json!({ "project": project, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    let release = s.base_ready().await.expect("the release's base");
+
+    let (_, from, _) = s.worked(Some(&project), false).await;
+    assert_eq!(from.as_deref(), Some(release.as_str()));
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+    assert_eq!(laptop.asked(), 2, "once for the thread, once for the base");
+    nowhere_but_the_clone(&s, &s.here.join("bases"), key);
+
+    let (_, from, _) = s.worked(Some(&project), false).await;
+    assert_eq!(from.as_deref(), Some(base.as_str()));
+    assert_eq!(s.repo_bases().await, [base], "none made again");
+    assert_eq!(laptop.asked(), 3, "the thread's own seeding alone");
+    laptop.task.abort();
+}
+
 /// A CLI account out of the project's reach is never asked, and its
 /// repository is cloned with no key; one signed in as someone else, or
 /// failing, or a machine away gives none: a public repository is still
@@ -1160,7 +1197,7 @@ async fn a_cli_accounts_private_repositories_are_seeded_with_a_token_its_machine
 /// is said anywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cli_account_out_of_reach_or_unable_gives_no_token_and_the_workspace_is_made() {
-    let mut s = setup("s3-cli-git-none").await;
+    let mut s = setup_seeding_alone("s3-cli-git-none").await;
     let key = "gho_wrongPlaceNeverUsed7";
     let laptop = CliNode::pair(&mut s, "the laptop", signed_in("octo", "success", key)).await;
     let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "cli", "node": laptop.id, "program": "gh" } }));
