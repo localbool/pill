@@ -3004,6 +3004,28 @@ test("rosterGuard: a branch adding an integration without the generated files is
   assert.equal(guard("origin/main", r.commit).status, "clean");
 });
 
+// d07ceaed was merged by hand, its checks picked by hand: client/sync's and the web app's, not pill/agent-skill's, which
+// the train plans for client/sync/src/frames.ts. pill-agent.mjs was behind on main until 82fa5a56.
+test("rosterGuard: lists the checks the train would run on a hand merge, pill/agent-skill's for a client/sync change", (t) => {
+  const fx = fixture(t);
+  fx.landOnMain({
+    "pill/agent-skill/package.json": JSON.stringify({ scripts: { test: "true" } }),
+    "pill/client/sync/package.json": JSON.stringify({ scripts: { build: "true" } }),
+    "pill/client/sync/src/frames.ts": "export const VERSION = 1;\n",
+  }, "packages");
+  const tip = fx.branch("feat/frames", { "pill/client/sync/src/frames.ts": "export const VERSION = 2;\n" });
+  const { guard } = guardRig(t, fx);
+  const r = guard("origin/main", tip);
+  assert.equal(r.ok, true, "listed, not run: the exit code is the roster's alone");
+  assert.deepEqual(r.checks.map((c) => c.name), ["pill/client/sync: build", "pill/agent-skill: check"]);
+  assert.deepEqual(r.checks[1], { name: "pill/agent-skill: check", cwd: "pill/agent-skill", cmd: "npm test" });
+
+  const cli = spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", tip], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
+  assert.match(cli.stdout, /the train would run 2 check\(s\) on [0-9a-f]{10}\.\.[0-9a-f]{10}; none is run here/);
+  assert.match(cli.stdout, /^ {2}pill\/agent-skill: check: \(cd pill\/agent-skill && npm test\)$/m);
+});
+
 test("rosterGuard: a drift main already carries is reported (inherited) on a tip that touches no integration", (t) => {
   const fx = fixture(t, { roster: true });
   // A hand merge landed a manifest without the roster: every later tip inherits it.

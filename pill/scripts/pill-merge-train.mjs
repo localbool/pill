@@ -117,6 +117,10 @@
 // drift main already carries is healed by the next merge. It also runs the
 // train's AI attribution scan over what main would gain (the merge's own
 // commits and the guard's fixed one): a hit exits 1 and --fix moves nothing.
+// And it lists the checks step 6 would run on that range (planVerification,
+// any lane's Rust included), running none and changing no exit code: a hand
+// merge picks its own, and one that left out pill/agent-skill's put a stale
+// pill-agent.mjs on main (d07ceaed).
 // No board, no lane, no holder; node, git and bash only.
 //
 // An ejected root's item is taken off its `merge-queue:` holds (CliBoard
@@ -298,7 +302,7 @@ const USAGE = `usage: node pill/scripts/pill-merge-train.mjs --lane A|B|C|C-leaf
        [--git-timeout SECS] [--transport auto|cli|mcp] [--board-snapshot FILE] [--interval SECS] [--log-dir DIR] [--json]
 A live run needs a stable holder: --holder, PILL_MERGE_TRAIN_HOLDER or PILL_THREAD.
        node pill/scripts/pill-merge-train.mjs --roster-guard [--base REF] [--tip REF] [--fix] [--repo DIR] [--json]
-Any merge not made by a lane run (a batch stacked by hand) runs the roster guard before main-push.`;
+Any merge not made by a lane run (a batch stacked by hand) runs the roster guard before main-push, and the checks it lists.`;
 
 /** A batch stopped without blaming any branch: `base-red`, `infra-error`, `main-busy` or `ai-attribution`. */
 export class BatchAbort extends Error {
@@ -1231,14 +1235,17 @@ function markersMessage(paths) {
  * `--roster-guard --fix` on the next merge, or by the next lane run whose
  * batch touches the integrations. `inherited` (`!touched`) is a path
  * heuristic: base..tip changed no integration or generated file, so the drift
- * most likely came in before `base`.
+ * most likely came in before `base`. `checks`: what the train would run on
+ * what main would gain (planVerification: name, cwd, cmd), for whoever made
+ * the merge to hold their own receipts to; the guard runs none of them.
  */
 export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
   const mergeBase = git.try(["merge-base", base, tip]);
   const from = mergeBase.code === 0 ? mergeBase.stdout.trim() : revParse(git, base) || base;
   const files = changedFiles(git, from, tip);
   const touched = touchesIntegrations(files) || files.some((f) => GENERATED_PATHS.includes(f));
-  const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)) };
+  const checksAt = (commit) => planVerification(changedFiles(git, from, commit), gitTreeFs(git, commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
+  const out = { base: from, tip, touched, files: files.filter((f) => touchesIntegrations([f]) || GENERATED_PATHS.includes(f)), checks: checksAt(tip) };
   if (git.try(["cat-file", "-e", `${tip}:${ROSTER_GEN}`]).code !== 0) {
     return { ...out, ok: true, status: "no-generator", commit: tip, generated: [] };
   }
@@ -1249,7 +1256,7 @@ export function rosterGuard({ git, worktree, base, tip, log = () => {} }) {
     return { ...out, ok: false, status: "error", error: err.message, commit: tip, generated: [] };
   }
   if (commit === tip) return { ...out, ok: true, status: "clean", commit, generated: [] };
-  return { ...out, ok: false, status: "drift", inherited: !touched, commit, generated: changedFiles(git, tip, commit) };
+  return { ...out, ok: false, status: "drift", inherited: !touched, commit, generated: changedFiles(git, tip, commit), checks: checksAt(commit) };
 }
 
 /**
@@ -1350,6 +1357,10 @@ function rosterGuardMain(opts, repo) {
       if (r.fix?.moved) process.stdout.write(`roster-guard: fixed: ${what}; ${r.fix.ref} -> ${r.commit}\n`);
       else if (opts.guardFix) process.stdout.write(`roster-guard: DRIFT: ${what}; not moved (${r.fix?.why}); the fixed commit is ${r.commit}\n`);
       else process.stdout.write(`roster-guard: DRIFT: ${what}; rerun with --fix (or push ${r.commit}, ${tipRef} with them written again)\n`);
+    }
+    if (r.checks.length) {
+      process.stdout.write(`roster-guard: the train would run ${r.checks.length} check(s) on ${range}; none is run here: have a green receipt for each before main-push:\n`);
+      for (const c of r.checks) process.stdout.write(`  ${c.name}: (cd ${c.cwd} && ${c.cmd})\n`);
     }
     if (r.aiError) process.stdout.write(`roster-guard: FAILED: ${r.aiError}\n`);
     else if (r.ai?.length) {
