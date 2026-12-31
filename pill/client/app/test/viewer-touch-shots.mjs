@@ -242,14 +242,23 @@ async function shoot(out, older) {
               if (NARROW.includes(v) ? name0 === "tabs" : !["tabs", "older", "older-plain"].includes(name0)) continue;
               if (forced && (mode === "paper" || !["tabs", "older"].includes(name0))) continue;
               const name = `${name0}-${v.view}-${forced ? "hc-" : ""}${mode === "ink" ? "dark" : "light"}${mark}`;
-              await load(app, v, mode, forced);
-              await open(app);
-              await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: v.width / 2, y: v.height - 120, button: "none", buttons: 0 });
-              await app.until(`!document.querySelector(".u-toasts .u-toast-item")`, 12_000).catch(() => {});
-              await wait(500);
-              writeFileSync(join(out, `${name}.png`), Buffer.from((await app.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
-              taken.push({ name, read: await app.run(what) });
-              console.log(`shot ${name}`);
+              // A refused save leaves its edit behind it: an app of its own, so no other picture is of that.
+              const on = open === openFailed ? await openViewer({ ...v, dist }) : app;
+              try {
+                await load(on, v, mode, forced);
+                await open(on);
+                await on.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: v.width / 2, y: v.height - 120, button: "none", buttons: 0 });
+                await on.until(`!document.querySelector(".u-toasts .u-toast-item")`, 12_000).catch(() => {});
+                await wait(500);
+                writeFileSync(join(out, `${name}.png`), Buffer.from((await on.send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+                taken.push({ name, read: await on.run(what) });
+                console.log(`shot ${name}`);
+              } catch (e) {
+                console.log(`MISSED ${name}: ${e.message}`);
+                process.exitCode = 1;
+              } finally {
+                if (on !== app) await on.close();
+              }
             }
       } finally {
         await app.close();
