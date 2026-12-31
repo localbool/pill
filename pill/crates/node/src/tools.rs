@@ -1164,21 +1164,64 @@ where
 pub struct ToolReply {
     pub text: String,
     pub images: Vec<ToolResultImage>,
+    /// Whether a picture was left out of `images` for not decoding
+    /// ([`with_decodable_images`]): the model is told ([`UNDECODABLE_IMAGE`]).
+    pub undecodable: bool,
+}
+
+/// What a model reads in place of a picture left out of a tool's answer for
+/// not decoding ([`with_decodable_images`]). Never the tool's error: what it
+/// did (a click in a sandbox's screen, say) is done, and is not to be done
+/// again.
+const UNDECODABLE_IMAGE: &str = "[A picture in this answer is empty, damaged or not a real image, so it isn't shown. The rest of the answer stands. Don't open its file as an image: that fails the same way.]";
+
+/// `reply` with only the pictures that decode, each under the type its
+/// bytes say. A model API refuses the whole request over one it cannot
+/// decode (Gemini: `Unable to process input: the file or media data is
+/// empty, corrupted, or malformed`), which ends the turn, and Antigravity
+/// keeps the part in its session, so every later turn is refused too. The
+/// hub knows a picture by its first bytes alone. Decoded off the runtime.
+async fn with_decodable_images(mut reply: ToolReply) -> ToolReply {
+    use base64::Engine as _;
+    if reply.images.is_empty() {
+        return reply;
+    }
+    let carried = reply.images.len();
+    let images = std::mem::take(&mut reply.images);
+    let checked = tokio::task::spawn_blocking(move || {
+        images
+            .into_iter()
+            .filter_map(|image| {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(&image.data).ok()?;
+                let media_type = zeron_harness::pi::decodable_image_mime(&bytes)?.to_owned();
+                Some(ToolResultImage { media_type, ..image })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    // A decoder that panicked judged none of them: none goes.
+    reply.images = checked.unwrap_or_default();
+    reply.undecodable = reply.images.len() < carried;
+    reply
 }
 
 impl From<String> for ToolReply {
     fn from(text: String) -> ToolReply {
-        ToolReply { text, images: Vec::new() }
+        ToolReply { text, ..ToolReply::default() }
     }
 }
 
 /// A `tools/call` result that did not fail, in MCP's shape: its text first,
 /// then each picture as an image content block
-/// (`{"type":"image","data":…,"mimeType":…}`), shared by the stdio relay
-/// and Streamable HTTP ([`serve`]).
+/// (`{"type":"image","data":…,"mimeType":…}`), then [`UNDECODABLE_IMAGE`]
+/// where one was left out; shared by the stdio relay and Streamable HTTP
+/// ([`serve`]).
 pub fn call_result(reply: ToolReply) -> Value {
     let mut content = vec![json!({ "type": "text", "text": reply.text })];
     content.extend(reply.images.into_iter().map(|image| json!({ "type": "image", "data": image.data, "mimeType": image.media_type })));
+    if reply.undecodable {
+        content.push(json!({ "type": "text", "text": UNDECODABLE_IMAGE }));
+    }
     json!({ "content": content, "isError": false })
 }
 
@@ -1691,9 +1734,14 @@ async fn call(node: &Arc<Node>, thread: &ThreadId, params: Value) -> Result<Tool
     if answers == Answers::Node {
         return wait_on_background(&row.chat, &arguments, |method, params| node.engine.call(method, params)).await.map(ToolReply::from);
     }
-    let frame = ToolCallFrame { call: uuid::Uuid::new_v4().simple().to_string(), thread: thread.clone(), tool: name, arguments, at: now_ms() };
+    let frame = ToolCallFrame { call: uuid::Uuid::new_v4().simple().to_string(), thread: thread.clone(), tool: name.clone(), arguments, at: now_ms() };
     let wait = Duration::from_millis(node.shared.settings().tool_wait_ms.unwrap_or(DEFAULT_WAIT_MS));
-    ask_hub_reply(&node.shared.tools, frame, wait, kind, |frame| node.link.send(NodeFrame::ToolCall(frame))).await
+    let reply = ask_hub_reply(&node.shared.tools, frame, wait, kind, |frame| node.link.send(NodeFrame::ToolCall(frame))).await?;
+    let reply = with_decodable_images(reply).await;
+    if reply.undecodable {
+        tracing::warn!(%thread, tool = %runs_tool, via = %name, "a call's answer carried a picture that does not decode: left out, and the model told");
+    }
+    Ok(reply)
 }
 
 /// Sends `frame` to the hub (`send`) and waits for the answer, as long as
@@ -1724,7 +1772,7 @@ fn settled(result: ToolResult) -> Result<ToolReply, String> {
     match result.error {
         Some(reason) if reason.trim().is_empty() => Err("the hub refused the call and gave no reason".into()),
         Some(reason) => Err(reason),
-        None => Ok(ToolReply { text: result.content, images: result.images }),
+        None => Ok(ToolReply { text: result.content, images: result.images, undecodable: false }),
     }
 }
 
@@ -3388,6 +3436,35 @@ mod tests {
         assert_eq!(settled(failed), Err("no".to_owned()));
     }
 
+    /// A picture a model API would refuse never reaches the harness: empty,
+    /// cut short, not base64 or not an image, it is left out, the text kept
+    /// and the model told, and the call is no error. One that decodes goes
+    /// as it came, under the type its bytes say.
+    #[tokio::test]
+    async fn a_picture_that_does_not_decode_is_left_out_and_said() {
+        use base64::Engine as _;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0aIDAT\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00IEND\xae\x42\x60\x82";
+        let image = |media_type: &str, data: String| ToolResultImage { media_type: media_type.into(), data };
+        let reply = |images: Vec<ToolResultImage>| ToolReply { text: r#"{"deliverable":"del_1"}"#.into(), images, undecodable: false };
+        let good = image("image/png", b64(png));
+
+        let whole = with_decodable_images(reply(vec![good.clone()])).await;
+        assert_eq!(whole, reply(vec![good.clone()]));
+        assert_eq!(with_decodable_images(reply(vec![image("image/jpeg", b64(png))])).await, whole, "typed by its bytes");
+        assert_eq!(with_decodable_images(reply(Vec::new())).await, reply(Vec::new()));
+
+        let text = json!({ "type": "text", "text": r#"{"deliverable":"del_1"}"# });
+        let told = json!({ "type": "text", "text": UNDECODABLE_IMAGE });
+        for (what, data) in [("empty", String::new()), ("a header alone", b64(&png[..8])), ("cut short", b64(&png[..png.len() / 2])), ("a page", b64(b"<!doctype html>")), ("not base64", "%%%".into())] {
+            let checked = with_decodable_images(reply(vec![image("image/png", data)])).await;
+            assert_eq!(call_result(checked), json!({ "content": [text, told], "isError": false }), "{what}");
+        }
+
+        let mixed = with_decodable_images(reply(vec![image("image/png", b64(&png[..40])), good.clone()])).await;
+        assert_eq!(call_result(mixed), json!({ "content": [text, { "type": "image", "data": good.data, "mimeType": "image/png" }, told], "isError": false }));
+    }
+
     /// Through `run_call` (the stdio relay and Streamable HTTP alike), a
     /// reply with pictures is answered with their image blocks.
     #[tokio::test]
@@ -3395,7 +3472,7 @@ mod tests {
         let calls = Calls::default();
         let (out, mut said) = mpsc::unbounded_channel::<Value>();
         run_call(&calls, json!(5), None, Duration::from_secs(30), &out, async move {
-            Ok::<_, String>(ToolReply { text: "{}".into(), images: vec![ToolResultImage { media_type: "image/jpeg".into(), data: "/9j/".into() }] })
+            Ok::<_, String>(ToolReply { text: "{}".into(), images: vec![ToolResultImage { media_type: "image/jpeg".into(), data: "/9j/".into() }], undecodable: false })
         });
         let answered = said.recv().await.unwrap();
         assert_eq!(answered["id"], json!(5));

@@ -2256,6 +2256,15 @@ pub(crate) fn image_decodes(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// The type `bytes` are by their head ([`image_mime`]) when they decode as
+/// it ([`image_decodes`]); `None` for bytes a model API would refuse as an
+/// image: empty, truncated, corrupt or not one. For a picture a tool's
+/// answer carries, which pill-node checks as [`load_images`] checks an
+/// attachment.
+pub fn decodable_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    image_mime(bytes).filter(|mime| image_decodes(mime, bytes))
+}
+
 /// The most [`image_decodes`] lets the decoder allocate for one image: a
 /// 5K RGBA screenshot (59 MB) fits.
 const IMAGE_DECODE_MAX_ALLOC: u64 = 64 * 1024 * 1024;
@@ -2440,6 +2449,15 @@ mod tests {
         assert_eq!(loaded.told("look"), format!("look\n\n{DAMAGED_IMAGES_NOTE}"));
         // A type it does not judge goes as before.
         assert!(image_decodes("image/heic", b"anything"));
+    }
+
+    /// A tool's picture is typed by its bytes, and only when they decode.
+    #[test]
+    fn a_decodable_images_type_is_read_from_its_bytes() {
+        assert_eq!(super::decodable_image_mime(TINY_PNG), Some("image/png"));
+        for bytes in [&b""[..], b"\x89PNG\r\n\x1a\n", &TINY_PNG[..TINY_PNG.len() / 2], b"<!doctype html>", b"RIFF\0\0\0\0WEBP"] {
+            assert_eq!(super::decodable_image_mime(bytes), None, "{bytes:?}");
+        }
     }
 
     /// Nothing damaged, nothing said: the text goes as written.
