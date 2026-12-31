@@ -2016,7 +2016,7 @@ async fn asks_for_two_cards_of_one_title_at_once_read_apart() {
         let (says, other) = (context(&first).await, context(&second).await);
         assert!(says != other && says.contains("Card ref: ") && other.contains("Card ref: "), "{what}: {says} / {other}");
         if what == "stat" {
-            assert!(says.contains("It shows \"1\"") && other.contains("It shows \"2\""), "{says} / {other}");
+            assert!(says.contains("It shows \"1.00\"") && other.contains("It shows \"2.00\""), "{says} / {other}");
         }
         let mut cards = Vec::new();
         for (share, ask) in [(one, &first), (two, &second)] {
