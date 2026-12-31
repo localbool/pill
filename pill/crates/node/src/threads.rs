@@ -750,10 +750,13 @@ impl Threads {
     /// [`HELD_TOLD_AGAIN_AT_MOST`]). `None` once [`STRANDED_RETRIES`] were
     /// started in a row: no more are, and the count begins afresh. What is
     /// held then waits until another message is held for the thread, its
-    /// foreground moves to another chat, or its next turn ends: a follower
-    /// started for anything else does not know of it. One that ran for
-    /// [`STRANDED_FORGOTTEN`] failed of something else than the one before
-    /// it: counted from one.
+    /// foreground moves to another chat, or its next turn ends of itself: a
+    /// follower started for anything else does not know of it. A next turn
+    /// that is stopped or cut gives none of it: it waits on for the turn
+    /// after ([`settle_after_stop`]). What waited for the hub's next turn
+    /// already is freed as that turn starts, before it ends ([`give_kept`]).
+    /// One that ran for [`STRANDED_FORGOTTEN`] failed of something else than
+    /// the one before it: counted from one.
     fn stranded_again(&self, thread: &ThreadId, ran: Duration) -> Option<Duration> {
         let mut all = self.stranded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = if ran >= STRANDED_FORGOTTEN { 0 } else { all.get(thread).copied().unwrap_or(0) };
@@ -1026,7 +1029,7 @@ async fn start_again(node: &Arc<Node>, thread: &ThreadId, held: HeldOver, ran: D
     let mut ran = ran;
     loop {
         let Some(wait) = node.threads.stranded_again(thread, ran) else {
-            tracing::warn!(%thread, retries = STRANDED_RETRIES, "a thread's task failed each time it was started again for what is held for it: started no more for that, what is held stays held until another message is held, the thread moves to another chat or its next turn ends");
+            tracing::warn!(%thread, retries = STRANDED_RETRIES, "a thread's task failed each time it was started again for what is held for it: started no more for that, what is held stays held until another message is held, the thread moves to another chat or its next turn ends (stopped or cut: until the turn after; waiting for the hub's next turn already: until that starts)");
             return;
         };
         let failed = node.threads.stranded_times(thread);
@@ -1241,8 +1244,8 @@ pub(crate) struct Leaving<'a> {
 /// it. A release under way gives nothing more there ([`Releaser::stopping`])
 /// and is waited for, so what it was giving is given before this returns; one
 /// that begins later gives nothing ([`goes_into_its_chat`]), and a message
-/// that comes is held ([`must_hold`]). Only the thread's own line moves it, so never twice at
-/// once.
+/// that comes is held ([`must_hold`]). Only the thread's own line moves it,
+/// so never twice at once.
 pub(crate) async fn leaving<'a>(node: &'a Arc<Node>, thread: &'a ThreadId) -> Leaving<'a> {
     Threads::flag(&node.threads.leaving, thread, true);
     let leaving = Leaving { node, thread };
@@ -7547,10 +7550,31 @@ mod held_across_a_move {
         assert!(stranded(&node, thread).is_none() && !node.threads.followed(thread));
     }
 
-    /// Nothing is held any more once a release past an action is over: as
-    /// after any other release, failures counted before are forgotten.
+    /// The member's message from a channel, the only one held, is given past
+    /// the action in progress and the engine takes it. Nothing is held any
+    /// more: as after any other release, failures counted before are
+    /// forgotten.
+    ///
+    /// The engine's stand-in takes a steer into a running turn only as the
+    /// environment has it play, so this runs in a process of its own.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_release_past_an_action_that_leaves_nothing_held_forgets_the_failures() {
+        const OWN: &str = "PILL_TEST_RELEASED_PAST_AN_ACTION";
+        if std::env::var_os(OWN).is_none() {
+            let never = std::env::temp_dir().join(format!("pill-agent-never-done-{}", uuid::Uuid::new_v4()));
+            let ran = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "threads::held_across_a_move::a_release_past_an_action_that_leaves_nothing_held_forgets_the_failures", "--nocapture"])
+                .env(OWN, "1")
+                .env("ZERON_MOCK_BACKGROUND_AGENT", never)
+                .env("ZERON_MOCK_DELAY_MS", "600000")
+                .kill_on_drop(true)
+                .output()
+                .await
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&ran.stderr));
+            return;
+        }
         let place = Place::new("held-past-action-count");
         let node = place.node().await;
         let old = place.thread(node.store(), "counted", None);
@@ -7558,8 +7582,13 @@ mod held_across_a_move {
         let thread = &old.thread;
         // A turn runs, and the list has an action of it in progress.
         assert!(node.store().set_thread_chat_at(thread, &new.chat, 0).unwrap());
-        run_up(&node, &new).await;
-        node.threads.note_created(&new.chat);
+        made(&node, &new).await;
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": new.folder, "sandbox": "workspace-write", "autoApprove": true, "access": "full-access", "resume": null });
+        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": new.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
+        // Its words are the last it says until the turn ends.
+        let mut journal = node.engine.journal(&new.chat, 0).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async { while journal.next().await.expect("the engine is up").1["type"] != "textDelta" {} }).await.expect("its run began");
+        until("a turn runs, with work in the background", async || node.engine.turn_running(&new.chat) && node.engine.holds_work(&new.chat)).await;
         let read = node.engine.journal_tail(&new.chat).flatten().expect("its run began");
         assert!(node.store().set_thread_chat_at(thread, &old.chat, 0).unwrap());
         let state = MergeState { turn_open: true, actions: [("call".to_owned(), crate::entries::OpenAction { tool: "exec".into(), ..Default::default() })].into(), ..Default::default() };
@@ -7568,8 +7597,12 @@ mod held_across_a_move {
         followed(&node, thread).await;
         until("the action is in progress", async || node.threads.busy(thread)).await;
         node.threads.stranded.lock().unwrap().insert(thread.clone(), 2);
+        hold(&node, thread, members("T", Some("imessage"))).await;
         note(&node, thread, Note::ChannelBypass);
+        until("it goes from what is held", async || held(&node, thread).await.is_empty()).await;
         until("nothing is counted any more", async || stranded(&node, thread).is_none()).await;
+        assert!(node.store().steers_to_put_back(thread).unwrap().iter().any(|(message, untaken)| message.id == "T" && *untaken), "given past the action, and the agent yet to take it");
+        assert_eq!(shown(&node, &new.chat).await.last().map(String::as_str), Some("T"), "the engine took it");
         assert!(node.threads.busy(thread) && node.threads.followed(thread), "past the action, by the same follower");
     }
 
