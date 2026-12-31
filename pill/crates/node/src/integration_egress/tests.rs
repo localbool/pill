@@ -96,9 +96,11 @@ fn look_for_previews(at: SocketAddr) -> String {
 }
 
 /// The first of what a caller of the listener `at` says (nothing, if it ends
-/// first), or `None` for a look for previews. Only that look, whole and to
-/// the byte, is passed over: anything else, a part of one or more than one
-/// too, is what a proxy let out.
+/// first), or `None` for a look for previews: that look alone, whole and to
+/// the byte. Anything else is what a proxy let out, so is returned: more than
+/// a look, if the rest came in the same read (callers drop the connection at
+/// `None`, so what comes later is never read), and a part of one, but only
+/// once the caller says something else or ends.
 async fn first_said(stream: &mut tokio::net::TcpStream, at: SocketAddr) -> Option<Vec<u8>> {
     let look = look_for_previews(at);
     let mut said = Vec::with_capacity(4096);
@@ -3116,12 +3118,18 @@ async fn an_absolute_https_request_gets_the_proxys_own_tls_to_the_pinned_host() 
     let kept = hello.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            if let Ok(Some(said)) = tokio::time::timeout(Duration::from_secs(5), first_said(&mut stream, upstream)).await {
+            // A caller that ends without a word is no proxy: wait for the next.
+            if let Ok(Some(said)) = tokio::time::timeout(Duration::from_secs(5), first_said(&mut stream, upstream)).await
+                && !said.is_empty()
+            {
                 kept.lock().unwrap().extend_from_slice(&said);
                 return;
             }
         }
     });
+    // Another program on this machine tries the port and says nothing: it is
+    // first in line, before the proxy.
+    drop(TcpStream::connect(upstream).await.unwrap());
     let net = test_net(upstream);
     let egress = proxy(&["api.example.com"], net.clone());
     let port = egress.port().unwrap();
