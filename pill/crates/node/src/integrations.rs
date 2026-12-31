@@ -38,10 +38,11 @@
 //!   folder that only looks like a bare one ([`GIT_BARE_EXPLICIT`]).
 //! - **A call from elsewhere** (`proxied`) runs, besides, in the OS's own
 //!   sandbox: Seatbelt (`sandbox-exec`) on macOS,
-//!   Landlock on Linux. It writes only its run's and its profile's folders,
-//!   and reads none of pill's other files (another profile's secrets, the
-//!   host proof) or, on macOS, the person's private folders. A machine that
-//!   cannot apply it refuses the call.
+//!   Landlock on Linux. It writes only its run's and its profile's folders
+//!   (its run's alone for the tools in [`KEPT_APART`]), and reads none of
+//!   pill's other files (another profile's secrets, the host proof) or, on
+//!   macOS, the person's private folders. A machine that cannot apply it
+//!   refuses the call.
 //! - **The environment is built, not inherited**: a few ambient variables,
 //!   the manifest's opt-outs, the telemetry baseline (`DO_NOT_TRACK=1` and
 //!   the rest, over them), the isolation, the profile's own variables, then
@@ -3776,8 +3777,8 @@ impl Runner {
         }
         // An empty folder its view of this machine is made on.
         let browser_stage = scratch.0.join("view");
-        // Any other call of the browser's tool from elsewhere is kept from the
-        // folders the browser is in ([`remote_browser::keep_apart`]).
+        // Any other call from elsewhere of a tool in [`KEPT_APART`] is kept
+        // from its profile's folder.
         let kept_apart = match &browser {
             Some((room, browser)) => {
                 private_dir(&browser_stage)?;
@@ -3785,7 +3786,7 @@ impl Runner {
                 false
             }
             None => {
-                let apart = proxied && remote_browser::keep_apart(run, &mut env, &scratch.0)?;
+                let apart = proxied && keep_apart(run, &mut env, &scratch.0)?;
                 // Nor does it read the person's own settings, here or from
                 // elsewhere ([`remote_browser::own_settings`]).
                 remote_browser::own_settings(run, &mut env, if apart { &scratch.0 } else { &dir })?;
@@ -8592,6 +8593,32 @@ const SYMLINK_HOPS: usize = 16;
 /// any.
 fn home_of(system: bool, run: &IntegrationRunSpec, profile: &Path, host: Option<String>) -> Option<String> {
     if system || run.isolate_home { Some(profile.join(ISOLATED_HOME.1).to_string_lossy().into_owned()) } else { host }
+}
+
+/// The tools whose calls from elsewhere never use the profile's folder, by
+/// catalog id: this machine's own runs start programs or load code from it.
+const KEPT_APART: &[&str] = &[pill_proto::agent_browser::AGENT_BROWSER, "jupyter"];
+
+/// Points a call from elsewhere of a tool in [`KEPT_APART`] at folders of
+/// `scratch`, the run's own, gone with it. Says whether it did.
+fn keep_apart(run: &IntegrationRunSpec, env: &mut BTreeMap<String, String>, scratch: &Path) -> Result<bool, String> {
+    if !KEPT_APART.contains(&run.integration_id.as_str()) {
+        return Ok(false);
+    }
+    let sockets = short_dirs::socket_dir_env(&run.integration_id).map(|name| (name, "s"));
+    for (name, sub) in ISOLATED_ENV.iter().copied().chain(sockets).chain(isolates_home().then_some(ISOLATED_HOME)) {
+        let dir = scratch.join(sub);
+        private_dir(&dir)?;
+        env.insert(name.to_owned(), dir.to_string_lossy().into_owned());
+    }
+    if cfg!(windows) {
+        for (_, sub) in WINDOWS_HOME_ENV.iter().filter(|(_, sub)| !sub.is_empty()) {
+            private_dirs_under(scratch, &format!("{}/{}", ISOLATED_HOME.1, sub.join("/")))?;
+        }
+        env.extend(windows_home_env(&scratch.join(ISOLATED_HOME.1), &scratch.join("tmp")).into_iter().map(|(name, at)| (name.to_owned(), at.to_string_lossy().into_owned())));
+    }
+    env.insert(GIT_CONFIG_GLOBAL.0.to_owned(), scratch.join("gitconfig").to_string_lossy().into_owned());
+    Ok(true)
 }
 
 /// The person's home folders a confined run's program folders are kept
