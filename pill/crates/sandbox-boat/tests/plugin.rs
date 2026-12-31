@@ -1736,17 +1736,117 @@ fn resume_waits_out_a_stop_and_believes_only_boat_dev_s_202() {
     assert!(out.took < Duration::from_secs(3));
     mock.state.lock().unwrap().stopping_posts = 0;
 
-    // A stop still going on a look first: waited out, then resumed.
-    mock.add("sbx_u", "archiving", "default", json!({}));
-    let shared = mock.state.clone();
-    let done = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        shared.lock().unwrap().sandboxes.get_mut("sbx_u").unwrap()["state"] = json!("archived");
-    });
-    let out = mock.run(&["resume", "--", "sbx_u"]);
+}
+
+/// boat.dev ends a stop still going when it is asked to resume, and gives
+/// the machine back: asked at once, never waited out (saving a disk may
+/// outlast the call).
+#[test]
+fn resume_ends_a_stop_still_going() {
+    let mock = Mock::start();
+    let posts = |id: &str| bodies(&mock, "POST", &format!("/sandboxes/{id}/resume")).len();
+    for state in ["archiving", "stopping"] {
+        // It never gets to `archived` by itself.
+        mock.add(state, state, "default", json!({}));
+        let out = mock.run_with(&["resume", "--", state], None, &LASTING);
+        assert_eq!((out.code, out.json.clone()), (0, json!({ "id": state, "state": "running" })), "{}", out.stdout);
+        assert_eq!(posts(state), 1);
+    }
+
+    // Taken, by the first ask or after a `sandbox_stopping`, and looks read
+    // the stop a while longer: waited for, never `resume_failed`.
+    for (id, answers) in [("sbx_a", vec![(202, "archiving")]), ("sbx_b", vec![(409, "archiving"), (202, "archiving")])] {
+        mock.add(id, "archiving", "default", json!({}));
+        let asked = answers.len();
+        mock.state.lock().unwrap().resume_answers = answers;
+        let done = later(&mock, id, Duration::from_millis(400), "running");
+        let out = mock.run(&["resume", "--", id]);
+        done.join().unwrap();
+        assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{id}: {}", out.stdout);
+        assert_eq!(posts(id), asked, "{id}");
+    }
+
+    // Taken, but it ends stopped all the same: `resume_failed`.
+    mock.add("sbx_c", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(202, "archived")];
+    let out = mock.run(&["resume", "--", "sbx_c"]);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("resume_failed")), "{}", out.stdout);
+}
+
+#[test]
+fn resume_waits_out_a_stop_that_refuses_it() {
+    let mock = Mock::start();
+    let posts = |id: &str| at(&mock, "POST", &format!("/sandboxes/{id}/resume"));
+    // Refused while the stop goes on: a look, then asked again.
+    mock.add("sbx_h", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archiving"); 2];
+    let out = mock.run(&["resume", "--", "sbx_h"]);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
+    let (asks, looks) = (posts("sbx_h"), at(&mock, "GET", "/sandboxes/sbx_h"));
+    assert_eq!(asks.len(), 3);
+    assert!(asks.windows(2).all(|p| looks.iter().any(|l| (p[0]..p[1]).contains(l))), "{asks:?} {looks:?}");
+
+    // A busy boat.dev too.
+    mock.add("sbx_z", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().raw_posts = vec![("/resume", 503, BUSY)];
+    let out = mock.run(&["resume", "--", "sbx_z"]);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
+    assert_eq!(posts("sbx_z").len(), 2);
+
+    // Once stopped, a refusal is given back at once, as ever.
+    mock.add("sbx_o", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archiving"), (RESUME_HELD, "archived")];
+    let out = mock.run(&["resume", "--", "sbx_o"]);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_busy")), "{}", out.stdout);
+    assert_eq!(posts("sbx_o").len(), 2);
+
+    // One that lasts is given back at the call's end, never a bare
+    // `timeout`, its asks a whole poll apart (at 0, 1 and 2 s).
+    let wait = [("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2900"), ("PILL_SANDBOX_BOAT_POLL_MS", "1000")];
+    mock.add("sbx_l", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archiving"); 50];
+    let out = mock.run_with(&["resume", "--", "sbx_l"], None, &wait);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_busy")), "{}", out.stdout);
+    let asked = posts("sbx_l").len();
+    assert!((2..=3).contains(&asked), "{asked}");
+    mock.state.lock().unwrap().resume_answers = Vec::new();
+    mock.add("sbx_y", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().raw_posts = vec![("/resume", 503, BUSY); 50];
+    let out = mock.run_with(&["resume", "--", "sbx_y"], None, &LASTING);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("overloaded")), "{}", out.stdout);
+}
+
+/// A look sooner than a poll after the `202` may not show the resume yet:
+/// one that reads `archived` is no failure.
+#[test]
+fn resume_believes_no_stopped_look_right_after_its_202() {
+    let mock = Mock::start();
+    mock.add("sbx_v", "archived", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(202, "archived")];
+    let done = later(&mock, "sbx_v", Duration::from_millis(700), "running");
+    let out = mock.run_with(&["resume", "--", "sbx_v"], None, &[("PILL_SANDBOX_BOAT_POLL_MS", "3000")]);
     done.join().unwrap();
     assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
-    assert_eq!(bodies(&mock, "POST", "/sandboxes/sbx_u/resume").len(), 1);
+    assert_eq!(bodies(&mock, "POST", "/sandboxes/sbx_v/resume").len(), 1);
+}
+
+/// With the 2 s poll boat.dev is asked at by default, a sandbox up in a
+/// moment is seen running well before two polls (4 s, what two looks took).
+#[test]
+fn create_and_resume_see_a_quick_start_at_once() {
+    let poll = [("PILL_SANDBOX_BOAT_POLL_MS", "2000")];
+    let mock = Mock::start();
+    mock.state.lock().unwrap().refused_once = true;
+    let out = mock.run_with(&["create", "--image", "default", "--thread", "thr_q"], None, &poll);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
+    assert!(out.took < Duration::from_millis(3000), "{:?}", out.took);
+    assert_eq!(bodies(&mock, "GET", "/sandboxes/sbx_1").len(), 2);
+
+    mock.add("sbx_r", "archived", "default", json!({}));
+    let out = mock.run_with(&["resume", "--", "sbx_r"], None, &poll);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
+    assert!(out.took < Duration::from_millis(3000), "{:?}", out.took);
+    assert_eq!(bodies(&mock, "GET", "/sandboxes/sbx_r").len(), 3);
 }
 
 #[test]

@@ -108,6 +108,9 @@ const ACTIVE: &[&str] = &["init", "provisioning", "provisioned", "cloning", "sta
 const STARTING: &[&str] = &["init", "provisioning", "provisioned", "cloning", "starting", "resuming", "updating"];
 const RUNNING: &[&str] = &["ready", "running", "idle"];
 const FAILED: &[&str] = &["failed", "error", "cancelled", "deleted"];
+/// boat.dev's states of a stop still going (it saves the disk): a resume
+/// sent meanwhile ends the stop and takes the same machine back.
+const STOPPING: &[&str] = &["archiving", "stopping"];
 /// boat.dev's state while it updates a sandbox: waited out, never woken.
 const UPDATING: &str = "updating";
 /// States a `409 sandbox_not_ready` may name that no wait gets past.
@@ -120,7 +123,8 @@ pub struct Env {
     client: Option<Api>,
     pub token: Option<String>,
     pub base: String,
-    /// `create`'s wait between asks, and how long it waits in all.
+    /// The wait between asks, and the longest between looks at a sandbox
+    /// starting ([`Ramp`]); then how long `create` waits in all.
     pub poll: Duration,
     pub create_wait: Duration,
     /// How long each of `create`'s sandboxes may take to start, while there
@@ -662,6 +666,36 @@ fn reask_pause(poll: Duration, used: u32) -> Duration {
     poll.saturating_mul(1 << used)
 }
 
+/// The first pause before a look at a sandbox that is starting.
+const FIRST_LOOK: Duration = Duration::from_millis(250);
+
+/// The pauses between looks at a sandbox that is starting: [`FIRST_LOOK`],
+/// then twice the last, up to a poll ([`Env::poll`]). One that starts in a
+/// moment is seen at once, for at most three looks more than a poll apart
+/// would take. Only looks (`GET`) that answer are paced so: what is asked again
+/// (a `POST`, a look that failed) waits a whole poll.
+struct Ramp {
+    poll: Duration,
+    next: Duration,
+}
+
+impl Ramp {
+    fn new(poll: Duration) -> Ramp {
+        Ramp { poll, next: FIRST_LOOK }
+    }
+
+    fn pause(&mut self) -> Duration {
+        let now = self.next.min(self.poll);
+        self.next = now.saturating_mul(2);
+        now
+    }
+
+    /// A look failed: a whole poll from here on.
+    fn back_off(&mut self) {
+        self.next = self.poll;
+    }
+}
+
 /// What a call after `POST /sandboxes` may take, `most` at most: what is
 /// left of `create`'s wait, [`AFTER_POST_LEAST`] at least.
 fn after_post(most: Duration, left: Duration) -> Duration {
@@ -847,6 +881,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         // the latest look at it was answered.
         let attempt_started = Instant::now();
         let mut last_get_ok = false;
+        let mut ramp = Ramp::new(env.poll);
         // Waited for, so an `exec` right after works.
         let mut state = state_of(made);
         // Why this sandbox failed, and whether it is gone (deleted, or never
@@ -878,7 +913,7 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
             if started.elapsed() >= env.create_wait {
                 break;
             }
-            let mut pause = env.poll.min(left());
+            let mut pause = ramp.pause().min(left());
             if may_give_up {
                 pause = pause.min(env.boot_wait.saturating_sub(attempt_started.elapsed()));
             }
@@ -891,8 +926,10 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
                 // A moment's trouble while it starts, or looks asked too
                 // often: ask again. Passed on, a `429` here would read as the
                 // `POST` refused, with the sandbox it made left running.
-                Err(ApiError::Network { .. }) => last_get_ok = false,
-                Err(err) if err.status().is_some_and(|s| s >= 500 || s == 404 || s == 429) => last_get_ok = false,
+                Err(err) if err.is_network() || err.status().is_some_and(|s| s >= 500 || s == 404 || s == 429) => {
+                    last_get_ok = false;
+                    ramp.back_off();
+                }
                 Err(err) if err.is_cancelled() => return starting(&id),
                 // Refused for good (the key taken back, say): it is there
                 // all the same, so never passed on as a refusal to make it.
@@ -1471,8 +1508,12 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
 
 /// `resume`: wakes a stopped sandbox from its snapshot and waits for it
 /// to run. It looks first (`GET /sandboxes/{id}`): running is running,
-/// waking is waited for, a stop still going is waited out, and only a
-/// stopped sandbox is asked to resume (`POST /sandboxes/{id}/resume`).
+/// waking is waited for, and a stopped sandbox is asked to resume
+/// (`POST /sandboxes/{id}/resume`), one whose stop is still going too:
+/// boat.dev ends the stop and gives the same machine back, where the stop
+/// itself may take minutes (it saves the disk, and tries a failing save
+/// again). A `409` or a `5xx` while that stop goes on is asked past, a
+/// look before each ask, until the sandbox is stopped.
 /// Once boat.dev has said `409 sandbox_stopping`, only its `202` is
 /// believed, never a look that reads running. A resume with no answer
 /// (`network`) may have been taken: it looks before asking again, or after
@@ -1481,11 +1522,14 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
 /// back at once. When the call's time is up, the newest error asked past is
 /// given back (that `network`, or a `409` that came after it), even if a
 /// look has answered since. A sandbox that falls back
-/// to stopped once it was waking is `resume_failed`; a snapshot boat.dev
+/// to stopped once it was waking is `resume_failed` (never by a look sooner
+/// than a poll after the `202`, nor by one that still reads the stop the
+/// `202` ended); a snapshot boat.dev
 /// deleted (stopped 14 days or more) is `snapshot_expired`. A sandbox
 /// boat.dev is updating is waited out, not taken for waking: running after
 /// is running, stopped after is resumed. Still waking or updating when the
-/// call's time is up: `starting`, and pill asks `status` after.
+/// call's time is up: `starting`, and pill asks `status` after. Looks at a
+/// waking sandbox are paced by [`Ramp`]; every ask is a whole poll apart.
 /// Once running, a thread's sandbox ([`THREAD_LABEL`]) has its auto-stop
 /// moved [`THREAD_TTL_S`] on, and any other the keep-alive time pill asked
 /// (`PILL_SANDBOX_TTL_S`), if it asked one ([`resume_ttl_s`], [`extend_ttl`]):
@@ -1525,7 +1569,13 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
     let mut last_err: Option<Fail> = None;
     // The last look read `updating`: boat.dev's work on it, waited out.
     let mut updating = false;
-    let mut wait = false;
+    // The last look read a stop still going, or a resume was taken over one.
+    let mut over_stop = false;
+    // When boat.dev took the resume, until a look reads it waking.
+    let mut taken: Option<Instant> = None;
+    let mut ramp = Ramp::new(env.poll);
+    // The pause before the next step: a whole poll unless said otherwise.
+    let mut wait: Option<Duration> = None;
     loop {
         let out_of_time = |last_err: Option<Fail>| {
             if waking || updating {
@@ -1533,13 +1583,13 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
             }
             Err(last_err.unwrap_or_else(|| Fail::new(1, "timeout", format!("`resume` did not finish within {} ms", env.resume_wait.as_millis()))))
         };
-        if wait {
-            if deadline.left() < env.poll + Duration::from_millis(200) {
+        if let Some(pause) = wait {
+            if deadline.left() < pause + Duration::from_millis(200) {
                 return out_of_time(last_err);
             }
-            api.pause(env.poll);
+            api.pause(pause);
         }
-        wait = true;
+        wait = Some(env.poll);
         let Ok(within) = deadline.request() else {
             return out_of_time(last_err);
         };
@@ -1555,22 +1605,27 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                     Err(err) if err.status().is_some_and(|s| s >= 500) => continue,
                     Err(err) => return Err(err.into()),
                 };
-                // A look that answers settles a look's trouble, not a lost resume.
-                if !lost {
-                    last_err = None;
-                }
                 thread_s = is_thread_s(&now);
                 let state = state_of(&now);
+                let stop_going = STOPPING.contains(&state.as_str());
+                // A look that answers settles a look's trouble, not a lost
+                // resume, nor one refused by a stop still going.
+                if !lost && !stop_going {
+                    last_err = None;
+                }
                 updating = state == UPDATING;
                 if RUNNING.contains(&state.as_str()) {
                     return running(thread_s);
                 }
                 // Updated: running again after, or stopped (then resumed).
                 if updating {
+                    wait = Some(ramp.pause());
                     continue;
                 }
                 if STARTING.contains(&state.as_str()) {
                     waking = true;
+                    (over_stop, taken) = (false, None);
+                    wait = Some(ramp.pause());
                     continue;
                 }
                 // Deleted: gone, never failed, so a thread bound to it gets
@@ -1578,15 +1633,23 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 if gone_state(&state) {
                     return Err(Fail::new(1, pill_sandbox_sdk::codes::NOT_FOUND, format!("boat.dev's sandbox {id} is {state}")));
                 }
-                // Failed, or back to stopped once it was waking.
-                if FAILED.contains(&state.as_str()) || waking {
+                if FAILED.contains(&state.as_str()) {
                     return failed(&now);
                 }
-                if matches!(state.as_str(), "archiving" | "stopping") {
-                    continue;
+                if waking {
+                    // The resume just taken may not show yet, nor the end of
+                    // the stop it was taken over.
+                    if taken.is_some_and(|at| at.elapsed() < env.poll) || (over_stop && stop_going) {
+                        wait = Some(ramp.pause());
+                        continue;
+                    }
+                    // Back to stopped.
+                    return failed(&now);
                 }
+                // Stopped, or being stopped: a resume ends a stop.
+                over_stop = stop_going;
                 step = Step::Ask;
-                wait = false;
+                wait = None;
             }
             Step::Ask => match api.call(Method::POST, &path, Some(&json!({})), &[], within) {
                 Ok(got) => {
@@ -1594,9 +1657,13 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                         return running(thread_s);
                     }
                     waking = true;
+                    over_stop |= stopping;
+                    taken = Some(Instant::now());
                     (stopping, lost) = (false, false);
                     last_err = None;
                     step = Step::Look;
+                    ramp = Ramp::new(env.poll);
+                    wait = Some(ramp.pause());
                 }
                 Err(err) if err.code() == "snapshot_data_expired" => {
                     return Err(Fail::new(1, "snapshot_expired", format!("boat.dev deleted the snapshot of {id} (stopped 14 days or more): it cannot be resumed")))
@@ -1636,11 +1703,13 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                         continue;
                     }
                     if !STARTING.contains(&state.as_str()) {
-                        if !lost || FAILED.contains(&state.as_str()) {
+                        let stop_going = STOPPING.contains(&state.as_str());
+                        if !(lost || stop_going) || FAILED.contains(&state.as_str()) {
                             return Err(err.into());
                         }
                         // The lost resume may be what refuses this one, not
-                        // yet shown: look again, as after no answer.
+                        // yet shown, or the stop is, until it ends: look
+                        // again, as after no answer.
                         last_err = Some(err.into());
                         if !stopping {
                             step = Step::Look;
@@ -1650,6 +1719,12 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                     waking = true;
                     (stopping, lost) = (false, false);
                     last_err = None;
+                    step = Step::Look;
+                }
+                // Trouble while the stop goes on: it is waited out, a look
+                // before each ask. Once stopped, given back.
+                Err(err) if over_stop && !stopping && err.status().is_some_and(|s| s >= 500) => {
+                    last_err = Some(map_busy_503(err));
                     step = Step::Look;
                 }
                 Err(err) => return Err(map_busy_503(err)),
@@ -1999,6 +2074,21 @@ mod tests {
         let s = Duration::from_secs;
         assert_eq!((0..POST_REASKS).map(|used| reask_pause(s(2), used)).collect::<Vec<_>>(), [s(2), s(4)]);
         assert_eq!(reask_pause(Duration::MAX, 1), Duration::MAX);
+    }
+
+    #[test]
+    fn looks_at_a_starting_sandbox_ramp_up_to_a_poll() {
+        let ms = |ramp: &mut Ramp, n: usize| (0..n).map(|_| ramp.pause().as_millis()).collect::<Vec<_>>();
+        let mut ramp = Ramp::new(Duration::from_secs(2));
+        assert_eq!(ms(&mut ramp, 6), [250, 500, 1000, 2000, 2000, 2000]);
+        // Never past a poll, however short or uneven.
+        assert_eq!(ms(&mut Ramp::new(Duration::from_millis(10)), 3), [10, 10, 10]);
+        assert_eq!(ms(&mut Ramp::new(Duration::from_millis(600)), 4), [250, 500, 600, 600]);
+        // A look that failed: a whole poll from then on.
+        let mut ramp = Ramp::new(Duration::from_secs(2));
+        ramp.pause();
+        ramp.back_off();
+        assert_eq!(ms(&mut ramp, 2), [2000, 2000]);
     }
 
     #[test]
