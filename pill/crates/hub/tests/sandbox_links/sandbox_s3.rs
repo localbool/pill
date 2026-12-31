@@ -54,6 +54,7 @@ const WITHIN: Duration = Duration::from_secs(30);
 /// `destroy-slow`: `destroy` sleeps the seconds it holds first;
 /// `warm-list-fails-at`: the `warm list` of that number (counted in
 /// `warm-lists`) fails with `unavailable`;
+/// `warm-delete-fails`: `warm delete` fails with `unavailable`;
 /// `create-as`: a sandbox made with `--ttl 7201` is given the id it holds,
 /// another's though it be;
 /// `tools-only`: `exec`'s `PATH` is this folder's `bin` and `tools` alone
@@ -120,6 +121,7 @@ warm)
     rm -rf "$here/bases/$name"; mkdir -p "$here/bases/$name"; cp -R "$root/$id/home/." "$here/bases/$name/"
     echo "{\"name\":\"$name\",\"id\":\"base-$name\",\"state\":\"ready\"}" ;;
   delete) name=""; prev=""; for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+    [ -f "$here/warm-delete-fails" ] && { echo '{"error":{"code":"unavailable","message":"not now"}}'; exit 1; }
     rm -rf "$here/bases/$name"; echo "{\"name\":\"$name\",\"deleted\":true}" ;;
   esac ;;
 list) echo '{"sandboxes":[],"next":null}' ;;
@@ -638,10 +640,12 @@ async fn a_base_whose_sandbox_does_not_run_is_put_aside_and_one_out_of_room_is_n
 
 /// The hub's `git` where real repositories are cloned: real Git, the
 /// repository `https://github.com/acme/<name>.git` being `repos/<name>`
-/// beside the plugin. Each call that asks a forge is noted in `hub-ops`.
+/// beside the plugin. Each call that asks a forge is noted in `hub-ops`; with
+/// `forge-refuses` beside it, each is refused.
 const REAL_HUB_GIT: &str = r#"#!/bin/sh
 here="$(cd "$(dirname "$0")/.." && pwd)"
-for a in "$@"; do case "$a" in clone|fetch|ls-remote) echo "$a" >> "$here/hub-ops"; break ;; esac; done
+for a in "$@"; do case "$a" in clone|fetch|ls-remote) echo "$a" >> "$here/hub-ops"
+  if [ -f "$here/forge-refuses" ]; then echo "fatal: unable to access: The requested URL returned error: 403" >&2; exit 128; fi; break ;; esac; done
 n=$#
 for a in "$@"; do
   case "$a" in https://github.com/acme/*.git) r="${a##*/}"; a="file://$here/repos/${r%.git}" ;; esac
@@ -831,6 +835,81 @@ async fn a_projects_base_refused_falls_back_to_the_releases_then_cold_and_is_mad
     assert_eq!(s.base_ready().await.as_deref(), Some(release.as_str()));
     assert_eq!(s.worked(Some(&ours), false).await.1.as_deref(), Some(release.as_str()));
     assert_eq!(s.repo_bases().await.len(), 1);
+}
+
+/// A repository whose checkout never reads as unchanged (a file its commit
+/// holds with the line ends its attributes say to change) is in its project's
+/// base all the same, and each thread from that starts at the forge's `HEAD`,
+/// never at the base's commit. Nor is the base made anew for it each time; and
+/// once the forge refuses the repository, no thread is handed the base's copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repository_that_reads_as_changed_is_never_left_at_its_bases_commit() {
+    let mut s = setup("s3-repo-base-crlf").await;
+    s.real_git();
+    s.commit("site", "one\n");
+    let src = s.here.join("repos").join("site");
+    for (file, text) in [("words.txt", "one\r\ntwo\r\n"), (".gitattributes", "*.txt text\n")] {
+        std::fs::write(src.join(file), text).unwrap();
+        git(&src, &["add", file]);
+        git(&src, &["commit", "-q", "-m", file]);
+    }
+    let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+    let ours = s.member.created("project.create", json!({ "name": "Ours" }));
+    s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+    s.base_ready().await.expect("the release's base");
+    s.worked(Some(&ours), false).await;
+    let [base] = <[String; 1]>::try_from(s.repo_bases().await).unwrap();
+
+    for text in ["two\n", "three\n"] {
+        let head = s.commit("site", text);
+        let (timing, from, at) = s.worked(Some(&ours), false).await;
+        assert_eq!((from.as_deref(), timing.repo_delta_hit), (Some(base.as_str()), false), "sent whole");
+        assert_eq!((git(&at, &["rev-parse", "HEAD"]), std::fs::read_to_string(at.join("README.md")).unwrap()), (head, text.to_owned()));
+        assert_eq!(s.repo_bases().await, std::slice::from_ref(&base), "not made anew for it");
+    }
+
+    std::fs::write(s.here.join("forge-refuses"), "").unwrap();
+    let thread = s.thread("No more", Some(&ours));
+    let (why, destroyed) = s.unmade(&thread, EnsureOpts { contact: false, project: Some(ours.clone()), image: None }).await;
+    assert!(why.contains("https://github.com/acme/site.git could not be seeded") && why.contains("403"), "{why}");
+    assert!(destroyed >= 1 && s.hub.sandbox_links.binding(&thread).is_none(), "its sandbox let go, the base's copy with it");
+}
+
+/// A provider removed with no thread's sandbox left there has its projects'
+/// bases deleted first; what could not be is deleted by a later sweep, the
+/// provider kept for it, and then nothing of them is noted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_removed_takes_its_projects_bases_with_it() {
+    for fails in [false, true] {
+        let mut s = setup(if fails { "s3-repo-base-removed-late" } else { "s3-repo-base-removed" }).await;
+        s.real_git();
+        s.commit("site", "one\n");
+        let account = s.member.created("git_account.add", json!({ "forge": "github", "host": "github.com", "login": "octo", "sign_in": { "kind": "app", "secret_ref": "git:none" } }));
+        let ours = s.member.created("project.create", json!({ "name": "Ours" }));
+        s.member.done("project.set_repos", json!({ "project": ours, "repos": [{ "repo": "acme/site", "git_account": account }] }));
+        s.base_ready().await.expect("the release's base");
+        let thread = s.thread("Work", Some(&ours));
+        let _conn = s.made(&thread, EnsureOpts { contact: false, project: Some(ours.clone()), image: None }).await;
+        assert_eq!(s.repo_bases().await.len(), 1);
+        s.hub.sandbox_links.teardown(&thread, None).await;
+        assert!(s.hub.sandbox_links.binding(&thread).is_none(), "the premise: no thread's left there");
+        let notes = s.hub.config.data.join("sandbox-repo-bases.json");
+        let noted = || serde_json::from_str::<serde_json::Value>(&text(&notes)).unwrap().as_array().unwrap().len();
+        assert_eq!(noted(), 1);
+
+        if fails {
+            std::fs::write(s.here.join("warm-delete-fails"), "").unwrap();
+        }
+        s.member.done("sandbox_provider.remove", json!({ "provider": s.provider.id }));
+        assert_eq!((s.repo_bases().await.len(), noted()), if fails { (1, 1) } else { (0, 0) });
+        if fails {
+            s.hub.sandbox_links.reap_now().await;
+            assert_eq!((s.repo_bases().await.len(), noted()), (1, 1), "tried, and kept noted");
+            std::fs::remove_file(s.here.join("warm-delete-fails")).unwrap();
+            s.hub.sandbox_links.reap_now().await;
+            assert_eq!((s.repo_bases().await.len(), noted()), (0, 0));
+        }
+    }
 }
 
 /// A project's thread starts in its sandbox's workspace with the project's

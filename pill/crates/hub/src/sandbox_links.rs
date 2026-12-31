@@ -1746,6 +1746,8 @@ struct Making {
     seeded: tokio::sync::watch::Sender<bool>,
     /// The sandbox, or the way to it, failed its seeding.
     unseeded: AtomicBool,
+    /// It is started from a warm base with its project's repositories.
+    on_repos: bool,
 }
 
 impl Making {
@@ -5301,7 +5303,7 @@ impl SandboxLinks {
             let scope = plan.as_ref().ok().and_then(|seeds| crate::sandbox_git::repo_scope(&opts.owners_project()?, seeds));
             let on = release.as_deref().zip(scope.as_ref());
             let repos = on.filter(|_| repos_too).and_then(|(release, scope)| self.warm.repo_base(&provider.id, release, scope));
-            let making = Arc::new(Making::default());
+            let making = Arc::new(Making { on_repos: repos.is_some(), ..Making::default() });
             let from = repos.clone().or_else(|| release.clone());
             let unmade = match self.provision_from(thread, provider, opts, made, next, from.clone(), plan, making.clone()).await {
                 Ok(link) => {
@@ -5615,7 +5617,7 @@ impl SandboxLinks {
         let mut tried = Tried { making: Some(making.clone()), ..Tried::default() };
         let (seeded, reached) = {
             let seeding = async {
-                let at = self.seed_workspace(provider, &b.sandbox_id, seeds, &making.times.seed).await?;
+                let at = self.seed_workspace(provider, &b.sandbox_id, seeds, &making).await?;
                 self.store.set_workspace(&b, &at);
                 making.seeded.send_replace(true);
                 Ok::<_, crate::sandbox_git::SeedError>(())
@@ -5727,10 +5729,11 @@ impl SandboxLinks {
     /// A required one that cannot be seeded is an error, never a workspace
     /// without it. With none required, a workspace that could not be made
     /// is empty, and the thread works in a folder of its own.
-    async fn seed_workspace(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, times: &SeedTimes) -> Result<String, crate::sandbox_git::SeedError> {
+    async fn seed_workspace(&self, provider: &SandboxProvider, sandbox: &str, mut seeds: Vec<crate::sandbox_git::Seed>, making: &Making) -> Result<String, crate::sandbox_git::SeedError> {
         let needs = seeds.iter().any(|seed| seed.required);
         let limits = self.with_keys(&mut seeds).await;
-        let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits, times).await;
+        let into = if making.on_repos { crate::sandbox_git::SeedInto::RepoBase } else { crate::sandbox_git::SeedInto::Thread };
+        let seeded = crate::sandbox_git::seed(self.sandboxes(), provider, sandbox, &self.config.workspace, &seeds, &limits, &making.times.seed, into).await;
         // Every key goes as soon as seeding is done.
         drop(seeds);
         match seeded {
@@ -6692,20 +6695,22 @@ impl SandboxLinks {
 
     /// Lets go of each removed provider kept with nothing left there to
     /// destroy or look for: no thread bound, none doomed, none left being
-    /// made. One let go sooner could never be asked again, and what is left
-    /// there would run for ever. Kept where any of those cannot be read.
+    /// made, no warm base of a project's repositories. One let go sooner could
+    /// never be asked again, and what is left there would run for ever. Kept
+    /// where any of those cannot be read.
     ///
     /// Read in this order: a binding let go is noted before it goes, and one
     /// left being made is doomed before it is settled, so what is left is
     /// found in one of them at any moment.
     fn forget_gone_providers(&self) {
-        let left_at = |id: &SandboxProviderId| -> Result<bool, String> { Ok(self.store.any_at(id)? || self.creating.any_at(id.as_str())? || self.doomed.try_all()?.iter().any(|l| l.provider == id.as_str())) };
+        let left_at = |id: &SandboxProviderId| -> Result<bool, String> { Ok(self.store.any_at(id)? || self.creating.any_at(id.as_str())? || self.warm.repos_noted_at(id) || self.doomed.try_all()?.iter().any(|l| l.provider == id.as_str())) };
         self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id, _| left_at(id).unwrap_or(true));
     }
 
     /// A provider is about to be removed: every thread's sandbox of its is
     /// destroyed now, with the provider as it is, and any turn open in one
-    /// ended. One that cannot be destroyed yet is tried again by the reaper,
+    /// ended. So are the warm bases there with projects' repositories in them.
+    /// One that cannot be destroyed yet is tried again by the reaper,
     /// the provider kept for it.
     pub async fn provider_removed(&self, provider: &SandboxProvider) {
         // No sandbox is made there any more, by a turn racing this one; and
@@ -6713,7 +6718,8 @@ impl SandboxLinks {
         // go once made (`provision`).
         self.leaving.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone());
         let bound: Vec<Binding> = self.store.all().into_iter().filter(|b| b.provider == provider.id).collect();
-        if bound.is_empty() {
+        let bases = self.warm.provider_leaves(&provider.id);
+        if bound.is_empty() && !bases {
             return;
         }
         self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(provider.id.clone(), provider.clone());
@@ -6721,6 +6727,10 @@ impl SandboxLinks {
         // and made again elsewhere meanwhile keeps its new one.
         for b in bound {
             self.teardown_if(&b.thread, Some(&format!("its sandbox provider {} was removed", provider.name)), Some(&b.link)).await;
+        }
+        if bases {
+            self.warm.delete_repos_leaving(self.sandboxes(), provider).await;
+            self.forget_gone_providers();
         }
     }
 
@@ -7393,11 +7403,16 @@ impl SandboxLinks {
         let (now, live) = (self.clock.now(), self.live_thread_counts());
         let in_use: Vec<Binding> = self.store.all().into_iter().filter(|b| b.state == BindingState::Running && !quiet(b, now, idle_ms_at(live.get(&b.provider).copied().unwrap_or(0), set_most(&b.provider)))).collect();
         self.refresh_due_checkpoints(&in_use);
-        self.warm.reap_leftovers(self.sandboxes(), &providers, !first).await;
-        // Threads' sandboxes let go whose destroy failed, at their providers
-        // as they are, or as they were when removed.
+        // Their providers as they are, or as they were when removed with
+        // something of theirs still to destroy.
         let mut at = providers.clone();
         at.extend(self.gone_providers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|p| !providers.iter().any(|q| q.id == p.id)).cloned());
+        // Not where the workspace could not be read: each would seem gone.
+        if workspace.is_some() {
+            self.warm.forget_repos_out_of_reach(&at);
+        }
+        self.warm.reap_leftovers(self.sandboxes(), &at, !first).await;
+        // Threads' sandboxes let go whose destroy failed.
         let counted = self.store.ledger.get().map(|scheduler| (scheduler, scheduler.undestroyed()));
         crate::sandboxes::destroy_leftovers(self.sandboxes(), &at, &self.doomed, true).await;
         self.forget_gone_providers();
