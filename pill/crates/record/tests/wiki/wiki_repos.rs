@@ -431,7 +431,7 @@ fn a_mark_with_an_at_sign_is_withdrawn_by_its_own_text() {
         w.ok(agent.clone(), watching(&p, "any", &["@scope/", "img/"]));
         w.ok(agent.clone(), check(Some("acme/api"), &files, None));
         let said: Vec<String> = files.iter().map(|file| format!("acme/api:{file}")).collect();
-        assert_eq!(marks(&w, &p, &["any"]), [said.clone()], "{repos:?}");
+        assert_eq!(marks(&w, &p, &["any"]), std::slice::from_ref(&said), "{repos:?}");
         w.ok(agent.clone(), clear(None, &[&said[0]], None));
         assert_eq!(marks(&w, &p, &["any"]), [said[1..].to_vec()], "{repos:?}");
         w.ok(agent, clear(Some("any"), &[&said[1]], None));
