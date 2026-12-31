@@ -24,6 +24,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import { isImeComposing } from "../kit/ime";
+import { afterFonts } from "../md/codeStop";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { send, useRow } from "../sync";
@@ -85,7 +86,8 @@ const HALF_ROW = 34;
 /**
  * A field as tall as its words, where the engine does not size it itself (`field-sizing`, new to WebKit): what is
  * approved is never cut, nor scrolled inside a box of its own. Measured again when its words change from anywhere (typed,
- * Reset edits, another device's edit: `words`) and when its width does (a pane resized, a tablet turned).
+ * Reset edits, another device's edit: `words`), when its width does (a pane resized, a tablet turned), and once a web
+ * font is in (`afterFonts`): its words may then take fewer lines in a box no wider.
  */
 function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
   if (globalThis.CSS?.supports?.("field-sizing", "content")) return () => {};
@@ -104,12 +106,18 @@ function fitted(words: () => string): (el: HTMLTextAreaElement) => void {
           width = el.clientWidth;
           fit();
         });
-  onCleanup(() => seen?.disconnect());
+  let fonts: (() => void) | undefined;
+  onCleanup(() => {
+    seen?.disconnect();
+    fonts?.();
+  });
   createEffect(words, () => void requestAnimationFrame(fit));
   return (at) => {
     seen?.disconnect();
+    fonts?.();
     el = at;
     seen?.observe(at);
+    fonts = afterFonts(at, () => fit());
     requestAnimationFrame(fit);
   };
 }
@@ -206,9 +214,11 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
     });
   }
   const close = () => {
+    // The card gone meanwhile: nothing to close, and no press to wait for (its end is no longer heard here).
+    if (!row?.isConnected) return;
     // Asked for before the press began, and run late: it waits as well.
     if (pressing) return onceUp();
-    if (row?.isConnected && open() && !row.contains(document.activeElement)) finish();
+    if (open() && !row.contains(document.activeElement)) finish();
   };
   const onceUp = () => {
     const ended = () => {

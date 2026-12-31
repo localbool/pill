@@ -7,6 +7,9 @@
 // - NI-W5 (the envelope): recipients are words until their row is pressed, and words again once it is left;
 // - NI-W5 (one press): Send with edits sends exactly one `ask.edit` (at the revision the edit began on), then the yes at
 //   that edit's revision; Reset edits draws the hub's draft again and sends nothing;
+// - NI-W5 (no `field-sizing`, WebKit before 26): the title and the message are fitted to their words as the card opens, as
+//   they change, at any width, and again once a web font that came in late is drawn;
+// - NI-W5 (a card gone mid-press): its row waits for no press after it;
 // - Minor 1: `data-verifier` is said only where the part is answerable: a lease read alone (settled) leaves it out, so
 //   no selector reads a stale "checking" there; a live one says how this device proves its owner.
 // - NI-W4 (single-item leases): locked, one borderless field for the vault's credential (Master password, or Unlock
@@ -71,7 +74,7 @@ async function browser() {
     const ws = await Promise.race([started, new Promise((_, rej) => (late = setTimeout(() => rej(new Error(`the browser did not start in ${LAUNCH_MS} ms`)), LAUNCH_MS)))]);
     const page = await labPage(ws);
     proc.on("exit", (c, signal) => (page.watch.ended ??= `the browser stopped (${c ?? signal})`));
-    return { ...page, close: (signal) => proc.kill(signal) };
+    return { ...page, ws, close: (signal) => proc.kill(signal) };
   } catch (e) {
     proc.kill("SIGKILL");
     throw e;
@@ -200,19 +203,55 @@ test("NI-W5: a long subject, recipient, file name and message are read whole bef
   }
 });
 
-test("NI-W5: where the engine does not size a field itself, both are fitted, and again as Reset edits puts their words back", async () => {
-  // An engine without `field-sizing` (WebKit before 26): it says so, and draws a field at its rows alone.
+/**
+ * From the next page on, an engine without `field-sizing` (WebKit before 26): it says so, and draws a field at its rows
+ * alone. `css`: rules of the test's own beside it. Answers what puts the browser's own back.
+ */
+async function unsized(css = "") {
   const { identifier } = await b.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `{ const yes = CSS.supports.bind(CSS); CSS.supports = (...a) => (/field-sizing/.test(a.join(" ")) ? false : yes(...a)); addEventListener("DOMContentLoaded", () => document.head.append(Object.assign(document.createElement("style"), { textContent: "* { field-sizing: fixed !important; }" }))); }`,
+    source: `{ const yes = CSS.supports.bind(CSS); CSS.supports = (...a) => (/field-sizing/.test(a.join(" ")) ? false : yes(...a)); addEventListener("DOMContentLoaded", () => document.head.append(Object.assign(document.createElement("style"), { textContent: ${J(`* { field-sizing: fixed !important; } ${css}`)} }))); }`,
   });
+  return () => b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+}
+
+/** Holds every web font asked for from now on, whatever the browser has kept of one, until `letIn()`; `hold()` holds again, `end()` stops. */
+async function heldFonts() {
+  const waiting = [];
+  let open = false;
+  const go = (requestId) => b.send("Fetch.continueRequest", { requestId });
+  const hear = (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.method !== "Fetch.requestPaused") return;
+    if (open) void go(m.params.requestId).catch(() => {});
+    else waiting.push(m.params.requestId);
+  };
+  b.ws.addEventListener("message", hear);
+  await b.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await b.send("Fetch.enable", { patterns: [{ urlPattern: "*.woff2*" }] });
+  const letIn = () => {
+    open = true;
+    return Promise.all(waiting.splice(0).map(go));
+  };
+  const end = async () => {
+    b.ws.removeEventListener("message", hear);
+    await b.send("Fetch.disable");
+    await b.send("Network.setCacheDisabled", { cacheDisabled: false });
+  };
+  const hold = () => (open = false);
+  return { held: () => waiting.length, letIn, hold, end };
+}
+
+test("NI-W5: where the engine does not size a field itself, both are fitted, and again as Reset edits puts their words back", async () => {
+  const sized = await unsized();
   try {
     await b.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
     await open({ surface: "inbox", state: "od-long" });
     const tall = (sel) => b.run(`(() => { const f = document.querySelector(".nip-od " + ${J(sel)}); return { box: f.clientHeight, words: f.scrollHeight, sizing: getComputedStyle(f).fieldSizing }; })()`);
     const fitted = (sel) => until(`(() => { const f = document.querySelector(".nip-od " + ${J(sel)}); return Math.abs(f.scrollHeight - f.clientHeight) <= 1; })()`);
-    // The app's font may come in after a field is fitted, which does not fit it again: once it is in, both are changed
-    // and put back, so each is measured in it.
+    // Fitted as it opens, before a word is changed (`.style.height` is only ever the fit's), and in the app's font.
+    await until(`[".od-title", ".od-body"].every((sel) => document.querySelector(".nip-od " + sel).style.height.endsWith("px"))`);
     await until(`[...document.fonts].some((f) => f.family.includes("Instrument Sans") && f.status === "loaded")`);
+    for (const sel of [".od-title", ".od-body"]) await fitted(sel);
     for (const sel of [".od-title", ".od-body"]) await type(sel, "Short");
     await until(`document.querySelector(".nip-od").hasAttribute("data-dirty")`);
     await press("Reset edits");
@@ -233,9 +272,66 @@ test("NI-W5: where the engine does not size a field itself, both are fitted, and
     await fitted(".od-title");
     assert.deepEqual(b.said, []);
   } finally {
-    await b.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    await sized();
     await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   }
+});
+
+test("NI-W5: where the engine does not size a field itself, a web font that comes in late has both fitted to it", async () => {
+  // The face it waits in is a wide one, so that on any machine the same words take fewer lines once the font is in.
+  const sized = await unsized(`.nip-od .od-title, .nip-od .od-body { font-family: "Instrument Sans", monospace !important; }`);
+  const fonts = await heldFonts();
+  try {
+    for (const width of [390, 1440]) {
+      await b.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      // The height each has, and the height its words need: measured on a copy, so the field itself is not touched.
+      const read = () => b.run(`Object.fromEntries([".od-title", ".od-body"].map((sel) => { const f = document.querySelector(".nip-od " + sel); const c = f.cloneNode(); c.value = f.value; c.style.height = "auto"; f.after(c); const need = c.scrollHeight; c.remove(); return [sel, { has: f.clientHeight, need }]; }))`);
+      const settled = () => b.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      const face = `[...document.fonts].find((f) => f.family.includes("Instrument Sans") && f.status !== "unloaded")?.status`;
+      await open({ surface: "inbox", state: "od-long" });
+      await until(`${face} === "loading"`);
+      assert.ok(fonts.held() > 0, `${width}: the font is held`);
+      await settled();
+      const was = await read();
+      for (const [sel, { has, need }] of Object.entries(was)) assert.equal(has, need, `${width} ${sel}: fitted as it opens`);
+      await fonts.letIn();
+      await until(`${face} === "loaded"`);
+      await settled();
+      const now = await read();
+      assert.ok(now[".od-title"].need < was[".od-title"].need, `${width}: the title takes fewer lines in the font: ${J({ was, now })}`);
+      for (const [sel, { has, need }] of Object.entries(now)) assert.equal(has, need, `${width} ${sel}: as tall as its words once the font is in`);
+      assert.deepEqual(b.said, []);
+      fonts.hold();
+    }
+  } finally {
+    await fonts.end();
+    await sized();
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  }
+});
+
+test("NI-W5: a card that goes while a press is down and its row waits to close leaves nothing listening", async () => {
+  await open({ surface: "inbox", state: "od-email" });
+  const mouse = (type, [x, y]) => b.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  const at = (sel) => b.run(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  const plus = await at(".nip-od .od-plus");
+  await mouse("mousePressed", plus);
+  await mouse("mouseReleased", plus);
+  await until(`document.activeElement === document.querySelector(".nip-od .od-add")`);
+  // Down on the page's title: the caret leaves the row, which waits for the press to end. Then the card goes.
+  const title = await at(".akv-t");
+  await mouse("mousePressed", title);
+  await until(`document.activeElement !== document.querySelector(".nip-od .od-add")`);
+  await b.run(`(() => { globalThis.__late = 0; const add = document.addEventListener; document.addEventListener = function (type, ...a) { if (type === "pointerup" || type === "pointercancel") globalThis.__late++; return add.call(this, type, ...a); }; globalThis.__nipLeave(); return true; })()`);
+  assert.equal(await b.run(`!!document.querySelector(".nip-od")`), false, "the card is gone");
+  await mouse("mouseReleased", title);
+  for (let i = 0; i < 3; i++) {
+    await sleep(50);
+    for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, title);
+  }
+  await sleep(50);
+  assert.equal(await b.run("globalThis.__late"), 0, "no press after it is waited for");
+  assert.deepEqual(b.said, []);
 });
 
 test("NI-W5: recipients read as words; their row opens in place, and closes as it is left", async () => {
