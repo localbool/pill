@@ -3870,7 +3870,7 @@ impl Runner {
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
             (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
-            let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone(), browser: None };
+            let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), unix_sockets: wacli::delegate_socket(self, run, argv, &dir).into_iter().collect(), install: self.data.clone(), browser: None };
             if let Some((room, browser)) = &browser {
                 // Never the profile's own folder, which this machine's own
                 // runs keep their browser and sign-ins in, nor any secret's.
@@ -8399,6 +8399,12 @@ pub(crate) struct Confine {
     /// none, and it makes none.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) proxy_port: Option<u16>,
+    /// Exact local Unix domain socket paths a proxied run may connect to
+    /// outbound (`network-outbound` literal only, never bind/inbound, never
+    /// arbitrary host sockets: `wacli`'s own `<store>/.send.sock`,
+    /// [`wacli::delegate_socket`]). Empty for every other run.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) unix_sockets: Vec<PathBuf>,
     /// The node's data folder (Windows: its runs' AppContainer profiles
     /// are named under it, [`crate::integration_egress::w0`]).
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -8436,7 +8442,8 @@ fn both_names(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// may be looked up (`file-read-metadata`, a path's walk), never listed or
 /// read. Then its network and programs
 /// ([`crate::integration_egress::seatbelt_rules`]): no connection but its
-/// proxy's, no lookup of the Keychain's or the resolver's services, no
+/// proxy's (and `confine.unix_sockets`, each by its exact path), no lookup
+/// of the Keychain's or the resolver's services, no
 /// program but its own. The profile says nothing of `HOME`, the person's
 /// own on macOS (`rules` §3) unless the run's manifest opts in to its
 /// profile's (`profiles.isolate_home`), a folder among `confine.write`;
@@ -8487,7 +8494,7 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
         write = subpaths(&confine.write),
         private = subpaths(&confine.private),
         own = subpaths(&own),
-        egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone(), ..Default::default() }),
+        egress = crate::integration_egress::seatbelt_rules(confine.proxy_port, &confine.unix_sockets, &crate::integration_egress::ExecAllow { files: confine.exec_files.clone(), dirs: confine.exec_dirs.clone(), ..Default::default() }),
     )
 }
 
@@ -13994,6 +14001,42 @@ esac
         assert!(prepared.secrets.iter().any(|secret| secret == PASSWORD) && prepared.secrets.iter().any(|secret| secret.contains("pw\\\"with")));
         drop(prepared);
         assert!(!config.exists() && !folder.exists(), "wiped when dropped");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A call from elsewhere may connect to one local socket, its own
+    /// store's, only where `wacli` hands its work to the running sync and
+    /// the system's sandbox can name that socket alone; every other run's
+    /// sandbox names none.
+    #[test]
+    fn a_proxied_run_is_let_out_to_its_background_syncs_socket_alone() {
+        let dir = scratch("sync-socket");
+        if !confinable() {
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let sockets = |program: &str, argv: &[&str], read_only: bool| {
+            let runner = runner(&dir, program, "#!/bin/sh\n");
+            let mut run = spec(program, argv);
+            run.integration_id = program.into();
+            run.prefix_args = vec!["--store".into(), pill_proto::integrations_exec::PROFILE_DIR.into()];
+            run.proxied = true;
+            if read_only {
+                run.env_defaults.insert("WACLI_READONLY".into(), "1".into());
+            }
+            let prepared = runner.prepare(&run, &run.argv, false, true).unwrap();
+            let store = std::fs::canonicalize(runner.profile_dir(program, "work").unwrap()).unwrap();
+            (prepared.confine.as_ref().expect("held in the OS's sandbox").unix_sockets.clone(), store.join(".send.sock"))
+        };
+        let send = ["--json", "--lock-wait", "5s", "send", "text", "--to", "1", "--message", "hi"];
+        for (argv, read_only) in [(&send[..], false), (&["sync", "health"], false), (&["sync", "health"], true), (&["media", "download", "--id", "1"], false), (&["chats", "mark-read", "--jid", "x"], false)] {
+            let (named, own) = sockets("wacli", argv, read_only);
+            let expected = if crate::integration_egress::supports_unix_socket_allowlist() { vec![own] } else { Vec::new() };
+            assert_eq!(named, expected, "{argv:?}");
+        }
+        for (program, argv, read_only) in [("wacli", &["chats", "list"][..], false), ("wacli", &["poll", "show"], false), ("wacli", &["history", "backfill"], false), ("wacli", &send, true), ("wacli", &["media", "download", "--id", "1"], true), ("other", &send, false)] {
+            assert_eq!(sockets(program, argv, read_only).0, Vec::<PathBuf>::new(), "{program} {argv:?}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
