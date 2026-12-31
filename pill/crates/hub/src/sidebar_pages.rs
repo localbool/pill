@@ -557,6 +557,11 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 pill_proto::sidebar_page_label(title).map_err(refused)?;
             }
         }
+        // A `path` or an `attachment` is read into `data` on the way in
+        // (`WayIn::read_dataset_source`); one still here was never read.
+        Command::SidebarPageDatasetPut(put) if put.path.is_some() || put.attachment.is_some() => {
+            return Err(refused("a dataset's `path` and `attachment` are read by the hub on the way in: send the dataset's `data`"));
+        }
         Command::SidebarPageDatasetPut(put) => match put.data.take() {
             Some(data) => {
                 let text = serde_json::to_string(&data).map_err(|err| refused(err.to_string()))?;
@@ -2078,6 +2083,17 @@ mod tests {
         assert!(kept.data.is_none());
         assert_eq!(pages.dataset(&kept.data_sha256).as_deref(), Some(r#"{"rows":[1,2,3]}"#));
         assert_eq!(kept.data_bytes, 16);
+        // One naming a source the way in never read is refused, whatever
+        // else it carries, its `data` left as it was.
+        for (path, attachment) in [(Some("out/prs.json"), None), (None, Some("att_01JD0000000000000000000001"))] {
+            let mut unread = put.clone();
+            let Command::SidebarPageDatasetPut(put) = &mut unread else { unreachable!() };
+            (put.path, put.attachment, put.data) = (path.map(String::from), attachment.map(|id| id.parse().unwrap()), Some(json!([1])));
+            let sent = unread.clone();
+            let why = prepare(&pages, &agent(), &none, &mut unread).unwrap_err().to_string();
+            assert!(why.contains("read by the hub on the way in"), "{why}");
+            assert_eq!(unread, sent);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

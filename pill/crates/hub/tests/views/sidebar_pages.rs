@@ -2103,9 +2103,9 @@ async fn a_worker_fills_a_dataset_from_a_file_in_its_folder() {
     };
     let kept_now = |member: &mut Client| read(member, "sidebar_page.dataset_get", json!({ "page": page, "name": "scores" }))["data"].clone();
 
-    // Inline, a blank `path` beside it none at all.
+    // Inline, a blank `path` and `attachment` beside it none at all.
     for (n, blank) in ["", "   "].into_iter().enumerate() {
-        put(&worker, json!({ "data": [n], "path": blank })).await.unwrap().unwrap();
+        put(&worker, json!({ "data": [n], "path": blank, "attachment": blank })).await.unwrap().unwrap();
         assert_eq!(kept_now(&mut member), json!([n]));
     }
     // Refused before any machine is asked.
@@ -2121,6 +2121,7 @@ async fn a_worker_fills_a_dataset_from_a_file_in_its_folder() {
         (json!({ "attachment": att, "data_sha256": hash }), "the hub's to fill"),
         (json!({ "path": "../../etc/passwd" }), "climb"),
         (json!({ "path": " " }), "send the dataset"),
+        (json!({ "path": " ", "attachment": "" }), "send the dataset"),
     ] {
         let refused = put(&worker, args.clone()).await.unwrap().unwrap_err();
         assert!(refused.contains(why), "{args}: {refused}");

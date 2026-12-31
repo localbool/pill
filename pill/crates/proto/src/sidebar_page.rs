@@ -1284,7 +1284,7 @@ pub struct SidebarPageDatasetPut {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// Or a kept JSON attachment (`att_…`), 1 MiB at most.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::command::blank_as_none", skip_serializing_if = "Option::is_none")]
     pub attachment: Option<AttachmentId>,
     /// Where the hub keeps it. Filled by the hub.
     #[serde(default, skip_serializing_if = "String::is_empty")]

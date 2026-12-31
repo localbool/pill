@@ -11477,6 +11477,8 @@ pub(crate) mod tests {
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "path": "out/prs.json" }), true),
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": "att_1", "path": "" }), false),
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": "" } }), false),
         ]
     }
 
@@ -11494,6 +11496,28 @@ pub(crate) mod tests {
                 assert_eq!(long_poll(&inner.tool, &inner.arguments), reads, "{tool} {sent} through tool_run");
             }
         }
+    }
+
+    /// Called through a View (`sidebar_page_call`), a command the bridge
+    /// carries for a thread is let in as it is by its own name; one the
+    /// bridge refuses a thread reads no file, and stays a short call.
+    #[test]
+    fn a_call_through_a_view_is_let_in_as_the_command_it_carries() {
+        use crate::sidebar_page_bridge::{carried_for_a_thread, resolve};
+        let mut carried = Vec::new();
+        for (tool, args, reads) in folder_reads() {
+            let Some((name, _)) = resolve(tool) else { continue };
+            // An ask is the thread's own to raise, never through a View.
+            let through = carried_for_a_thread(name) && name != "ask.raise";
+            for said in [tool, name] {
+                let call = json!({ "page": "spg_1", "tool": said, "args": args });
+                assert_eq!(long_poll("sidebar_page_call", &call), reads && through, "{call}");
+            }
+            if reads && through {
+                carried.push(name);
+            }
+        }
+        assert_eq!(carried, ["sidebar_page.dataset_put"]);
     }
 
     /// A View published over a cloud sandbox's link, or from the node whose

@@ -45,6 +45,19 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// An optional id a harness fills with `""` (or only spaces) where it means
+/// to leave it out: none, as a blank `path` is. Any other text is read as
+/// the id it should be, and refused in that id's own words. The field's
+/// schema is unchanged.
+pub(crate) fn blank_as_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let text = Option::<String>::deserialize(d)?.filter(|text| !text.trim().is_empty());
+    text.map(|text| T::deserialize(serde::de::IntoDeserializer::into_deserializer(text))).transpose()
+}
+
 /// A switch left out of what is sent while it is off.
 fn is_false(b: &bool) -> bool {
     !*b
@@ -9904,6 +9917,35 @@ mod tests {
         let (missing, flattened) = null_problems(&asks, Some(&brief));
         assert!(missing.is_empty(), "brief fields with no null_as_* helper in ask.rs: {missing:#?}");
         assert!(flattened.is_empty(), "flattened fields with a null_as_* helper in ask.rs: {flattened:#?}");
+    }
+
+    /// A blank `attachment` beside another source is none, wherever a file is
+    /// given one of several ways; one that is no id is refused as it was,
+    /// and the schema still asks for an id.
+    #[test]
+    fn a_blank_attachment_reads_as_left_out() {
+        let att = "att_01M9A5T4XQ0S44Q5BAK8ENDVZC";
+        for (name, base) in [
+            ("sidebar_page.dataset_put", serde_json::json!({ "page": "spg_01JD0000000000000000000001", "name": "prs", "data": [1] })),
+            ("wiki.asset_upload", serde_json::json!({ "path": "shots/a.png" })),
+        ] {
+            let with = |attachment: Value| {
+                let mut args = base.clone();
+                args["attachment"] = attachment;
+                command(name, args)
+            };
+            let left_out = command(name, base.clone()).unwrap_or_else(|e| panic!("{name} left out: {e}"));
+            for blank in [serde_json::json!(""), serde_json::json!(" \n"), Value::Null] {
+                assert_eq!(with(blank.clone()).unwrap_or_else(|e| panic!("{name} {blank}: {e}")), left_out, "{name} {blank}");
+            }
+            let named = with(serde_json::json!(att)).unwrap_or_else(|e| panic!("{name} named: {e}"));
+            assert_eq!(serde_json::to_value(&named).unwrap()["args"]["attachment"], att, "{name}");
+            let own_words = serde_json::from_value::<AttachmentId>(serde_json::json!("report.json")).unwrap_err().to_string();
+            assert!(with(serde_json::json!("report.json")).unwrap_err().to_string().contains(&own_words), "{name}: {own_words}");
+            assert!(with(serde_json::json!(5)).is_err(), "{name}: a number is no id");
+            let spec = registry().into_iter().find(|spec| spec.name == name).expect(name);
+            assert!(spec.args["properties"]["attachment"].to_string().contains("AttachmentId") || spec.args["properties"]["attachment"].to_string().contains("^att_"), "{name}: {}", spec.args["properties"]["attachment"]);
+        }
     }
 
     /// B95: `page.add_version` takes the `id` that `page_create` answers

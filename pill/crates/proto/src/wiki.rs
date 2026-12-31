@@ -2475,7 +2475,7 @@ pub struct WikiAssetUpload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_base64: Option<String>,
     /// Or a file kept already, by its id (`att_...`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::command::blank_as_none", skip_serializing_if = "Option::is_none")]
     pub attachment: Option<AttachmentId>,
     /// Needed with `data_base64`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

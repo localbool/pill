@@ -584,6 +584,10 @@ pub fn args_under<'v>(arguments: &'v mut Value, path: &[&str]) -> Option<&'v mut
 /// `deliverable`, read a machine's file again to keep what it holds (the
 /// hub's `deliverables::warm_node_snapshot`); and a `thread_send_attached`
 /// file with a `node` may be on the thread's own sandbox.
+///
+/// A `sidebar_page_call` is one when the command it carries is: of those a
+/// View's bridge carries for a thread, `sidebar_page.dataset_put` alone
+/// reads its folder.
 pub fn reads_from_folder(tool: &str, arguments: &Value) -> bool {
     let named = |field: &str| arguments.get(field).is_some_and(is_named);
     // `field` of the object at `within`.
@@ -595,6 +599,10 @@ pub fn reads_from_folder(tool: &str, arguments: &Value) -> bool {
         "sidebar_page_upsert" => named("path") || named_in("custom_icon", "path"),
         "sidebar_page_update_meta" => named_in("custom_icon", "path"),
         "sidebar_page_dataset_put" => named("path"),
+        "sidebar_page_call" => {
+            let carried = arguments.get("tool").and_then(Value::as_str).map(str::trim);
+            matches!(carried, Some("sidebar_page.dataset_put" | "sidebar_page_dataset_put")) && named_in("args", "path")
+        }
         "deliverable_commit" => named("file_path") || named("deliverable"),
         "deliverable_register" => named("deliverable") || named_in("source", "path"),
         "deliverable_commit_revision" | "deliverable_patch" => true,
@@ -1105,6 +1113,14 @@ mod tests {
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "data": [1], "path": null }), false),
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "attachment": kept, "path": " " }), false),
             ("sidebar_page_dataset_put", json!({ "page": "spg_1", "name": "prs", "error": "timed out", "path": "" }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page.dataset_put", "args": { "page": "spg_1", "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": " sidebar_page_dataset_put ", "args": { "page": "spg_1", "name": "prs", "path": "out/prs.json" } }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": json!({ "name": "prs", "path": "out/prs.json" }).to_string() }), true),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "data": [1], "path": " " } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "args": { "name": "prs", "attachment": kept } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "sidebar_page_dataset_put", "path": "out/prs.json", "args": null }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1", "tool": "files_read_from_node", "args": { "path": file } }), false),
+            ("sidebar_page_call", json!({ "page": "spg_1" }), false),
             ("deliverable_pin", json!({ "path": file }), false),
         ]
     }
