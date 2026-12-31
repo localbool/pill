@@ -22,6 +22,9 @@ struct World {
     create: Option<Reply>,
     /// What `POST /host` answers.
     host: Option<Reply>,
+    /// What moving a sandbox's auto-stop on answers, and deleting one.
+    patch: Option<Reply>,
+    delete: Option<Reply>,
     /// How long a request whose target ends so takes.
     slow: Vec<(&'static str, Duration)>,
 }
@@ -40,6 +43,8 @@ fn answer(world: &Shared, req: &Seen) -> Reply {
         ("POST", ["sandboxes"]) if w.create.is_some() => w.create.clone().unwrap(),
         ("POST", ["sandboxes"]) => Reply::json(201, json!({ "id": "sbx_new", "state": w.made.unwrap_or("running") })),
         ("GET", ["sandboxes", id @ ("sbx_1" | "sbx_new")]) => Reply::json(200, json!({ "id": id, "state": w.looks.unwrap_or("running") })),
+        ("PATCH", ["sandboxes", _]) if w.patch.is_some() => w.patch.clone().unwrap(),
+        ("DELETE", ["sandboxes", _]) if w.delete.is_some() => w.delete.clone().unwrap(),
         ("PATCH" | "DELETE", ["sandboxes", "sbx_1" | "sbx_new"]) => Reply::json(200, json!({})),
         ("POST", ["sandboxes", "sbx_1", "stop"]) => Reply::json(200, json!({})),
         ("POST", ["sandboxes", "sbx_1" | "sbx_new", "commands"]) => {
@@ -209,6 +214,50 @@ fn a_request_s_time_and_keep_alive_are_a_command_s() {
         assert_eq!(daemon.answer(id)["ok"], false, "{method}");
         assert!(since.elapsed() < Duration::from_secs(5), "{method} took {:?}", since.elapsed());
     }
+}
+
+/// Many `resume`s share one stderr: each warning names its sandbox, on one
+/// line, and one nobody waits for any more has none.
+#[test]
+fn an_auto_stop_not_moved_on_is_said_with_its_sandbox() {
+    let (mock, plugin, world) = boat();
+    let resume = |id: &str| json!({ "sandbox_id": id, "ttl_s": 900 });
+    world.lock().unwrap().patch = Some(Reply::error(500, "oops", &format!("no\n  room\r\nfor {KEY}")));
+    let mut daemon = plugin.daemon();
+    let asked_of = ["sbx_1", "sbx_new"].map(|id| (id, daemon.send("resume", resume(id), 60_000)));
+    for (id, request) in asked_of {
+        assert_eq!(daemon.answer(request)["result"], json!({ "id": id, "state": "running" }));
+    }
+    let (code, late, stderr) = daemon.close();
+    let mut said: Vec<&str> = stderr.lines().collect();
+    said.sort_unstable();
+    assert_eq!((code, late), (0, vec![]));
+    assert_eq!(said, ["sbx_1", "sbx_new"].map(|id| format!("warning: sandbox {id}'s auto-stop was not moved on: boat.dev answered 500 (oops): no room for [redacted]")));
+
+    mock.forget();
+    world.lock().unwrap().slow.push(("PATCH /sandboxes/sbx_1", HANGS));
+    let mut daemon = plugin.daemon();
+    let id = daemon.send("resume", resume("sbx_1"), 60_000);
+    until_asked(&mock, "PATCH /sandboxes/sbx_1", 0);
+    assert_eq!(let_go(&mut daemon, id)["result"]["state"], "running");
+    assert_eq!(daemon.close(), (0, vec![], String::new()));
+}
+
+/// A sandbox that failed and cannot be deleted is answered with its id, which
+/// `list` would never show, and why on stderr.
+#[test]
+fn a_failed_sandbox_that_cannot_be_deleted_is_said() {
+    let (mock, plugin, world) = boat();
+    {
+        let mut w = world.lock().unwrap();
+        w.made = Some("error");
+        w.delete = Some(Reply::error(500, "oops", "not\nnow"));
+    }
+    let mut daemon = plugin.daemon();
+    assert_eq!(daemon.ask("create", create(true))["result"], json!({ "id": "sbx_new", "state": "starting", "image": "default" }));
+    let (_, _, stderr) = daemon.close();
+    assert_eq!(stderr, "warning: sandbox sbx_new failed and could not be deleted, and is said to be starting: boat.dev's sandbox sbx_new did not start (it is error); its delete: boat.dev answered 500 (oops): not now\n");
+    assert_eq!(asked(&mock, "POST /sandboxes"), 1, "no fresh one is asked beside it");
 }
 
 #[test]

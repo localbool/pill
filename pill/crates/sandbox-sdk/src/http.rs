@@ -323,6 +323,21 @@ impl Api {
         crate::redact_secrets(text, &self.secrets())
     }
 
+    /// `text` as a note says it: on one line, no secret or address's key in
+    /// it, and then cut to `most` characters.
+    pub fn brief(&self, text: &str, most: usize) -> String {
+        let hidden = crate::redact_url_tokens(&self.redact(text));
+        hidden.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect()
+    }
+
+    /// Says `what` on stderr as a warning, [`Api::brief`] and in one line of
+    /// its own: a daemon's requests share one stderr, so it names what it is
+    /// about. A stderr nobody reads any more is no reason to fail.
+    pub fn warn(&self, what: &str) {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(format!("warning: {}\n", self.brief(what, 1000)).as_bytes());
+    }
+
     /// An answer's JSON, or its error with every secret hidden.
     fn read(&self, status: u16, body: &[u8]) -> Result<Value, ApiError> {
         answer_hiding(self.provider, status, body, &self.secrets())
@@ -686,6 +701,13 @@ mod tests {
         assert_eq!(api.redact(&format!("a {SECOND} b {KEY} c")), "a [redacted] b [redacted] c", "what a plugin cuts itself, the same");
         // The header still went out: hiding is in what the client says alone.
         assert_eq!(mock.seen().pop().unwrap().header("x-token-secret"), Some(SECOND));
+    }
+
+    #[test]
+    fn a_note_is_one_line_with_no_secret_cut_or_whole() {
+        let api = Api::new(&ACME, "http://127.0.0.1:9", Auth::Bearer(KEY.into()), "a").unwrap();
+        assert_eq!(api.brief(&format!("a\r\n  b\t{KEY} at https://x.example/?_token=s3cr3t\n"), 100), "a b [redacted] at https://x.example/?_token=[redacted]");
+        assert_eq!(api.brief(&format!("a {KEY}"), 5), "a [re", "hidden before it is cut");
     }
 
     #[test]

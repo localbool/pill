@@ -21,6 +21,8 @@ struct World {
     pending: bool,
     /// How a create's operation ends, but `succeeded`.
     op_error: Option<Value>,
+    /// What the next creates are answered, one each, none made.
+    creates: Vec<Reply>,
     /// What deleting a sandbox answers.
     delete: Option<Reply>,
     /// What publishing a port answers.
@@ -49,10 +51,11 @@ fn answer(world: &Shared, req: &Seen) -> Reply {
     if let Some(slow) = slow {
         std::thread::sleep(slow);
     }
-    let w = world.lock().unwrap();
+    let mut w = world.lock().unwrap();
     let path = req.path().to_owned();
     match (req.method.as_str(), path.trim_start_matches("/v1/").split('/').collect::<Vec<_>>().as_slice()) {
         ("GET", ["machines"]) => Reply::json(200, json!({ "machines": [machine("m_1")], "nextCursor": null })),
+        ("POST", ["machines"]) if !w.creates.is_empty() => w.creates.remove(0),
         ("POST", ["machines"]) => Reply::json(202, json!({ "id": "op_new", "machineId": "m_new", "type": "create", "state": "queued" })),
         ("GET", ["operations", "op_new"]) => {
             let state = if w.pending { "running" } else if w.op_error.is_some() { "failed" } else { "succeeded" };
@@ -314,6 +317,67 @@ fn a_create_that_failed_deletes_its_sandbox_or_says_it() {
     assert_eq!(daemon.ask("create", create())["result"], made("starting"));
     let out = plugin.run(&CREATE);
     assert_eq!((out.code, out.json), (0, made("starting")));
+    let why = "warning: sandbox m_new failed and could not be deleted, and is said to be starting: instabox.sh's create of m_new failed (boot_failed): it would not boot; its delete: instabox.sh answered 403 (forbidden): not with this key\n";
+    assert_eq!((out.stderr.as_str(), daemon.close().2.as_str()), (why, why));
+}
+
+/// The keys the creates were asked under.
+fn keys(mock: &MockApi) -> Vec<String> {
+    mock.seen().iter().filter(|r| name(r) == "POST /v1/machines").map(|r| r.header("idempotency-key").unwrap().to_owned()).collect()
+}
+
+fn rate_limited(retry_s: u64) -> Reply {
+    Reply::json(429, json!({ "error": { "code": "rate_limited", "message": "slow down", "retryAfterSeconds": retry_s } }))
+}
+
+/// A create's answer lost on its way: one may have been made.
+fn lost() -> Reply {
+    Reply::raw(502, "bad gateway")
+}
+
+/// A create whose answer was lost may have made a sandbox: asked again under
+/// its own key alone, whatever is waited out, so there is never a second.
+#[test]
+fn a_create_whose_answer_was_lost_keeps_its_key() {
+    for (first, same) in [(vec![lost(), rate_limited(1)], true), (vec![rate_limited(1), lost()], false), (vec![rate_limited(1), rate_limited(1)], false)] {
+        let (mock, plugin, world) = instabox();
+        world.lock().unwrap().creates = first.clone();
+        assert_eq!(plugin.daemon().ask("create", create())["result"]["state"], "running", "{first:?}");
+        let keys = keys(&mock);
+        assert_eq!((keys.len(), keys[0] == keys[1]), (3, same), "{first:?}: {keys:?}");
+        assert_eq!(keys[1] == keys[2], first[1] == lost() || same, "{first:?}: {keys:?}");
+    }
+}
+
+/// Refused, or let go of, once an answer was lost: `create_failed`, so the hub
+/// looks for a sandbox. With none lost, the refusal as it is: there is none.
+#[test]
+fn a_refusal_after_a_lost_answer_never_says_nothing_was_made() {
+    let (_mock, plugin, world) = instabox();
+    let mut daemon = plugin.daemon();
+    for (refusal, code) in [(Reply::error(401, "unauthorized", "no"), "unauthorized"), (Reply::error(400, "minimum_lease_required", "no"), "unsupported"), (Reply::error(429, "rate_limited", "no"), "rate_limited"), (Reply::error(503, "no_capacity", "no"), "capacity_exhausted")] {
+        // One the hub looks for a sandbox after anyway is kept as it is.
+        let after = if code == "capacity_exhausted" { code } else { "create_failed" };
+        for (first, is) in [(lost(), after), (refusal.clone(), code)] {
+            // A lost answer (and a 503) is asked again once.
+            world.lock().unwrap().creates = vec![first, refusal.clone()];
+            let said = daemon.ask("create", create());
+            assert_eq!(said["error"]["code"], is, "{said}");
+            assert_eq!(said["error"]["message"].as_str().unwrap().contains("a sandbox may have been made"), is == "create_failed", "{said}");
+        }
+    }
+    let (mock, plugin, world) = instabox();
+    let mut daemon = plugin.daemon();
+    world.lock().unwrap().creates = vec![lost(), rate_limited(30)];
+    let id = daemon.send("create", create(), 180_000);
+    let since = Instant::now();
+    while keys(&mock).len() < 2 {
+        assert!(since.elapsed() < HANGS);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(let_go(&mut daemon, id)["error"]["code"], "create_failed");
+    assert_eq!(keys(&mock).len(), 2);
 }
 
 /// Waiting out a rate limit, nothing is made yet: let go of, nothing is.

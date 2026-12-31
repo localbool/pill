@@ -713,17 +713,43 @@ fn is_operation(v: &Value) -> bool {
 /// again once with the same key: instabox.sh makes one change for it. The
 /// outer error is the call's time running out.
 fn change(api: &Api, method: Method, path: &str, body: Option<&Value>, extra: &[(&str, &str)], deadline: &Deadline) -> Result<Result<Value, ApiError>, Fail> {
-    let key = idempotency_key("pill-");
-    let mut headers: Vec<(&str, &str)> = vec![("Idempotency-Key", key.as_str())];
+    change_under(&idempotency_key("pill-"), &mut false, api, method, path, body, extra, deadline)
+}
+
+/// [`change`] under the caller's own `key`: `unsure` is set once an answer was
+/// lost, as the change may have been made then whatever a later answer says.
+#[allow(clippy::too_many_arguments)]
+fn change_under(key: &str, unsure: &mut bool, api: &Api, method: Method, path: &str, body: Option<&Value>, extra: &[(&str, &str)], deadline: &Deadline) -> Result<Result<Value, ApiError>, Fail> {
+    let mut headers: Vec<(&str, &str)> = vec![("Idempotency-Key", key)];
     headers.extend_from_slice(extra);
+    let mut lost = |got: &Result<Value, ApiError>| {
+        let lost = got.as_ref().is_err_and(ApiError::is_transient);
+        *unsure |= lost;
+        lost
+    };
     let got = api.call(method.clone(), path, body, &headers, deadline.request()?);
-    match got {
-        Err(err) if err.is_transient() && deadline.left() > Duration::from_secs(2) => {
-            api.pause(Duration::from_millis(500));
-            Ok(api.call(method, path, body, &headers, deadline.request()?))
-        }
-        got => Ok(got),
+    if !lost(&got) || deadline.left() <= Duration::from_secs(2) {
+        return Ok(got);
     }
+    api.pause(Duration::from_millis(500));
+    let got = api.call(method, path, body, &headers, deadline.request()?);
+    lost(&got);
+    Ok(got)
+}
+
+/// The codes a hub reads as "nothing was made" (the spec's `--job`), and a
+/// daemon's `cancelled`, which says so too: never given once a sandbox may
+/// have been.
+const REFUSALS: [&str; 9] = ["invalid_input", "unsupported", "size_refused", "unauthorized", "forbidden", "api_key_action_forbidden", "quota_exceeded", "rate_limited", codes::CANCELLED];
+
+/// Why a `create` was not taken. Once `unsure` whether an earlier ask made a
+/// sandbox, a code that says none was ([`REFUSALS`]) is about the last ask
+/// alone: `create_failed`, and the hub looks for the sandbox.
+fn not_made(fail: Fail, unsure: bool) -> Fail {
+    if !unsure || !REFUSALS.iter().any(|c| c.eq_ignore_ascii_case(fail.code.trim())) {
+        return fail;
+    }
+    Fail::new(1, codes::CREATE_FAILED, format!("{}; an earlier answer was lost, so a sandbox may have been made", fail.message))
 }
 
 /// How an operation ended, as far as it was waited for.
@@ -1030,19 +1056,27 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         }
         fail
     };
+    // Whether an answer was lost: a sandbox may be made for the key by then, so
+    // it is asked under that key alone from there on, never for a second.
+    let (mut key, mut unsure) = (idempotency_key("pill-"), false);
     let made = loop {
-        // Nothing is made yet.
-        api.go_on().map_err(fail)?;
-        match change(sure, Method::POST, "/v1/machines", Some(&body), &[], &deadline)? {
+        // Nothing is made yet, as far as is known.
+        api.go_on().map_err(|err| not_made(fail(err), unsure))?;
+        match change_under(&key, &mut unsure, sure, Method::POST, "/v1/machines", Some(&body), &[], &deadline)? {
             Ok(made) => break made,
             // Too many starts in the last minute (the Free plan allows 3): waited
             // out as instabox.sh asks, while the create's time allows it. A
             // refused create made nothing, so the next ask has a key of its own.
             Err(err) if err.status() == Some(429) && err.code() == "rate_limited" => match retry_after(&err) {
-                Some(wait) if deadline.left() > wait + CREATE_AFTER_WAIT => api.pause(wait + Duration::from_millis(250)),
-                _ => return Err(fail(err)),
+                Some(wait) if deadline.left() > wait + CREATE_AFTER_WAIT => {
+                    api.pause(wait + Duration::from_millis(250));
+                    if !unsure {
+                        key = idempotency_key("pill-");
+                    }
+                }
+                _ => return Err(not_made(fail(err), unsure)),
             },
-            Err(err) => return Err(refused(err)),
+            Err(err) => return Err(not_made(refused(err), unsure)),
         }
     };
     let id = if is_operation(&made) { made.get("machineId") } else { machine_of(&made).get("id") }
@@ -1061,7 +1095,9 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
         if ticket.is_cancelled() {
             return starting(machine);
         }
-        if destroy_within(sure, env, &id, REQUEST).is_err() {
+        if let Err(undeleted) = destroy_within(sure, env, &id, REQUEST) {
+            let brief = |fail: &Fail| api.brief(&redact_port_tokens(&fail.message), 120);
+            api.warn(&format!("sandbox {id} failed and could not be deleted, and is said to be starting: {}; its delete: {}", brief(&fail), brief(&undeleted)));
             return starting(machine);
         }
         ticket.unmade();

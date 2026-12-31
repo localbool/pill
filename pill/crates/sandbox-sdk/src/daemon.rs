@@ -298,6 +298,23 @@ impl<H> Shared<H> {
         DaemonResponse::failed(id, ErrorAnswer { code: redact_secrets(&said.code, &held), message: redact_secrets(&said.message, &held) })
     }
 
+    /// What `answer` gives, or a failure should it panic, in doing the request
+    /// or in saying what came of it: with the sandbox made, if one was.
+    fn answered(&self, id: u64, ticket: &Ticket, answer: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
+        catch_unwind(AssertUnwindSafe(answer)).unwrap_or_else(|panic| {
+            let said = match ticket.sandbox() {
+                Some(sandbox) => DaemonResponse::done(id, starting(&sandbox)),
+                None => {
+                    let fail = Fail::new(1, codes::INTERNAL, format!("{} failed: {}", self.daemon.plugin, panicked(panic.as_ref())));
+                    // Hiding the secrets in it may be what panicked: then why
+                    // is left unsaid.
+                    catch_unwind(AssertUnwindSafe(|| self.failed(id, fail))).unwrap_or_else(|_| DaemonResponse::failed(id, ErrorAnswer { code: codes::INTERNAL.into(), message: "it panicked".into() }))
+                }
+            };
+            line_of(&said)
+        })
+    }
+
     /// Cancels everything, answers what waits, and gives the rest [`DRAIN`].
     fn drain(&self) {
         let mut now = self.now();
@@ -456,34 +473,39 @@ where
         }
     }
 
-    /// A request's one answer, as a line.
+    /// A request's one answer, as a line, whatever its work does.
     fn answer(&self, request: Request) -> Vec<u8> {
+        let (id, ticket) = (request.id, request.ticket.clone());
+        self.answered(id, &ticket, || self.done(request))
+    }
+
+    /// Does one request: its answer, as a line.
+    fn done(&self, request: Request) -> Vec<u8> {
         let Request { id, method, params, ticket, .. } = request;
         let done = if ticket.answer_left().is_some_and(|left| left.is_zero()) {
-            Ok(Err(Fail::timeout("its time ran out before its turn came")))
+            Err(Fail::timeout("its time ran out before its turn came"))
         } else {
-            let takes = &self.daemon.takes;
-            catch_unwind(AssertUnwindSafe(|| command_line(&method, &params, takes).and_then(|asked| (self.handler)(&ticket, &asked))))
+            command_line(&method, &params, &self.daemon.takes).and_then(|asked| (self.handler)(&ticket, &asked))
         };
         let said = match done {
-            Ok(Ok(done)) => self.said(id, done),
-            Ok(Err(fail)) => match ticket.sandbox().filter(|_| ticket.is_cancelled()) {
-                Some(sandbox) => DaemonResponse::done(id, starting(&sandbox)),
+            Ok(done) => self.said(id, done),
+            Err(fail) => match ticket.sandbox() {
+                Some(sandbox) => {
+                    if !ticket.is_cancelled() {
+                        self.note(&format!("sandbox {sandbox} is there though its `{method}` failed ({}), and is said to be starting: {}", fail.code, fail.message));
+                    }
+                    DaemonResponse::done(id, starting(&sandbox))
+                }
                 // A `create` that failed may have made a sandbox it was never
                 // told of, and says so: `cancelled` would say none was.
                 None if ticket.is_cancelled() && method != "create" => DaemonResponse::cancelled(id),
                 None => self.failed(id, fail),
             },
-            Err(panic) => match ticket.sandbox() {
-                Some(sandbox) => DaemonResponse::done(id, starting(&sandbox)),
-                None => self.failed(id, Fail::new(1, codes::INTERNAL, format!("{} failed: {}", self.daemon.plugin, panicked(panic.as_ref())))),
-            },
         };
-        let mut line = serde_json::to_vec(&said).unwrap_or_default();
-        if line.is_empty() || line.len() > DAEMON_MAX_LINE_BYTES {
-            line = serde_json::to_vec(&self.failed(id, Fail::bad_answer(format!("its answer is longer than {} MiB", DAEMON_MAX_LINE_BYTES / (1024 * 1024))))).unwrap_or_default();
+        let line = line_of(&said);
+        if line.len() > DAEMON_MAX_LINE_BYTES + 1 {
+            return line_of(&self.failed(id, Fail::bad_answer(format!("its answer is longer than {} MiB", DAEMON_MAX_LINE_BYTES / (1024 * 1024)))));
         }
-        line.push(b'\n');
         line
     }
 
@@ -495,20 +517,37 @@ where
                 redact_value(&mut result, &held);
                 DaemonResponse::done(id, result)
             }
-            // Cut short it would pass for whole: what reads it (an archive
-            // printed, say) could not tell.
-            Done::Passed { stdout, .. } if stdout.len() > EXEC_MOST => self.failed(id, Fail::bad_answer(format!("the command printed more than {} MiB", EXEC_MOST / (1024 * 1024)))),
-            Done::Passed { stdout, mut stderr, exit } => {
+            Done::Passed { stdout, stderr, exit } => {
+                // Cut short it would pass for whole: what reads it (an archive
+                // printed, say) could not tell.
+                let too_much = || self.failed(id, Fail::bad_answer(format!("the command printed more than {} MiB", EXEC_MOST / (1024 * 1024))));
+                if stdout.len() > EXEC_MOST {
+                    return too_much();
+                }
+                // Hidden first, then measured: what stands for a secret may be
+                // longer than it, and a cut through one would leave its start.
+                let stdout = redact_bytes(&stdout, &held);
+                if stdout.len() > EXEC_MOST {
+                    return too_much();
+                }
+                let mut stderr = redact_bytes(&stderr, &held);
                 stderr.truncate(EXEC_MOST);
-                let b64 = |bytes: &[u8]| base64(&redact_bytes(bytes, &held));
-                let ran = ExecAnswer { exit_code: exit, stdout_b64: b64(&stdout), stderr_b64: b64(&stderr) };
+                let ran = ExecAnswer { exit_code: exit, stdout_b64: base64(&stdout), stderr_b64: base64(&stderr) };
                 DaemonResponse::done(id, serde_json::to_value(ran).unwrap_or_default())
             }
         }
     }
 }
 
-/// A sandbox made for a `create` that was let go of: pill destroys it.
+/// An answer as it goes on stdout.
+fn line_of(said: &DaemonResponse) -> Vec<u8> {
+    let mut line = serde_json::to_vec(said).unwrap_or_default();
+    line.push(b'\n');
+    line
+}
+
+/// A sandbox made for a `create` that was let go of, or that failed and left
+/// it there: pill destroys it.
 fn starting(sandbox: &str) -> Value {
     let made = CreateAnswer { id: sandbox.to_owned(), state: "starting".into(), ..CreateAnswer::default() };
     serde_json::to_value(made).unwrap_or_default()
@@ -601,8 +640,10 @@ pub fn command_line(method: &str, params: &Value, takes: &[String]) -> Result<As
             args
         }
         "upload_tar" => {
-            let mut args = words(&["upload-tar", "--dest", &needed("dest")?]);
-            for (name, option) in [("compression", "--compression"), ("source_path", "--file"), ("sha256", "--sha256")] {
+            // Always a file: with none, a command reads the archive on its
+            // stdin, which here is the requests' own.
+            let mut args = words(&["upload-tar", "--dest", &needed("dest")?, "--file", &needed("source_path")?]);
+            for (name, option) in [("compression", "--compression"), ("sha256", "--sha256")] {
                 args.extend(text(name)?.into_iter().flat_map(|v| [option.to_owned(), v]));
             }
             args.extend(words(&["--", &needed("sandbox_id")?]));
@@ -661,8 +702,12 @@ mod tests {
 
     impl Lab {
         fn new(handler: impl Fn(&Ticket, &Asked) -> Result<Done, Fail> + Send + Sync + 'static) -> Lab {
+            Lab::hiding(KEY, handler)
+        }
+
+        fn hiding(secret: &str, handler: impl Fn(&Ticket, &Asked) -> Result<Done, Fail> + Send + Sync + 'static) -> Lab {
             let ((stdin, to), (from, stdout)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
-            let daemon = Daemon { plugin: "pill-sandbox-acme", secrets: vec![KEY.into()], takes: vec!["ttl".into(), "isolated".into(), "endpoint_port".into()] };
+            let daemon = Daemon { plugin: "pill-sandbox-acme", secrets: vec![secret.into()], takes: vec!["ttl".into(), "isolated".into(), "endpoint_port".into()] };
             let served = std::thread::spawn(move || serve(daemon, stdin, stdout, handler));
             let lab = Lab { to: Some(to), lines: hears(from), served, last: 0 };
             assert_eq!(lab.next(), json!({ "ready": true, "api": 1, "protocol": "1.7" }));
@@ -823,7 +868,7 @@ mod tests {
         lab.cancel(id);
         assert_eq!(lab.next(), json!({ "id": id, "ok": true, "result": starting }));
         assert_eq!(lab.ask("create", image("panics"))["result"], starting);
-        assert_eq!(lab.ask("create", image("fails"))["error"]["code"], "create_failed", "one nobody let go of says why");
+        assert_eq!(lab.ask("create", image("fails"))["result"], starting, "though nobody let go of it");
         for (how, code) in [("early", "cancelled"), ("deleted", "network"), ("lost", "create_failed")] {
             let id = lab.send("create", image(how));
             std::thread::sleep(Duration::from_millis(50));
@@ -916,6 +961,43 @@ mod tests {
         assert_eq!((most["ok"].as_bool(), most["error"]["code"].as_str()), (Some(false), Some("bad_answer")), "never cut short as if whole");
     }
 
+    /// A secret is hidden before a stream is measured or cut: none leaves its
+    /// start at the cut, and what stands for one counts.
+    #[test]
+    fn a_secret_across_the_most_a_stream_holds_leaves_no_part_of_it() {
+        const SHORT: &str = "k3y!";
+        // `end`, `before` bytes of it within the most a stream holds.
+        let across = |end: &str, before: usize| [vec![b'x'; EXEC_MOST - before], end.as_bytes().to_vec()].concat();
+        let last = |end: &str| across(end, end.len());
+        let run = |secret: &str, stdout: Vec<u8>, stderr: Vec<u8>| {
+            let mut lab = Lab::hiding(secret, move |_, _| Ok(Done::Passed { stdout: stdout.clone(), stderr: stderr.clone(), exit: 0 }));
+            lab.ask("exec", json!({ "sandbox_id": "sb-1", "command": ["x"] }))
+        };
+        for (end, kept) in [(KEY, "[reda"), ("_token=s3cr3t", "_token=[re")] {
+            let said = run(KEY, vec![], across(end, kept.len()));
+            assert!(said["result"]["stderr_b64"] == base64(&last(kept)), "{end}: {:?}", said["result"]["stderr_b64"].as_str().map(|b| b[b.len() - 24..].to_owned()));
+        }
+        // As long as may be, until its secret is hidden.
+        let said = run(SHORT, last(SHORT), vec![]);
+        assert_eq!((said["ok"].as_bool(), said["error"]["code"].as_str()), (Some(false), Some("bad_answer")));
+        let said = run(SHORT, vec![], last(SHORT));
+        assert!(said["result"]["stderr_b64"] == base64(&last("[red")), "stderr is cut, never refused");
+        // One that shrinks still fits.
+        assert_eq!(run(KEY, last(KEY), vec![])["ok"], true);
+    }
+
+    /// A panic past the handler, in saying what came of a request, is answered.
+    #[test]
+    fn a_panic_in_making_an_answer_is_answered_too() {
+        let shared = Shared { daemon: Daemon { plugin: "pill-sandbox-acme", secrets: vec![KEY.into()], takes: vec![] }, handler: (), now: Mutex::default(), work: Condvar::new(), answered: Condvar::new(), out: mpsc::channel().0 };
+        let ticket = Ticket::default();
+        let said = |ticket: &Ticket| serde_json::from_slice::<Value>(&shared.answered(7, ticket, || panic!("no words for {KEY}"))).unwrap();
+        assert_eq!(said(&ticket), json!({ "id": 7, "ok": false, "error": { "code": "internal", "message": "pill-sandbox-acme failed: panicked: no words for [redacted]" } }));
+        ticket.made("sb-7");
+        assert_eq!(said(&ticket), json!({ "id": 7, "ok": true, "result": { "id": "sb-7", "state": "starting" } }));
+        assert_eq!(shared.answered(7, &ticket, || b"as it is".to_vec()), b"as it is");
+    }
+
     #[test]
     fn an_answer_longer_than_a_line_is_a_failure() {
         let mut lab = Lab::new(|_, _| Ok(Done::Json(json!({ "x": "y".repeat(DAEMON_MAX_LINE_BYTES) }))));
@@ -992,7 +1074,7 @@ mod tests {
             ("exec", on(json!({ "command": ["sh", "-c", "--", "a b"] })), "exec -- sb-1 sh -c -- a b"),
             ("endpoint", on(json!({ "port": 80 })), "endpoint --port 80 -- sb-1"),
             ("endpoint_revoke", on(json!({ "port": 80, "public": true })), "endpoint-revoke --port 80 --public -- sb-1"),
-            ("upload_tar", on(json!({ "dest": "/w", "compression": "gzip", "source_path": "/t/a", "sha256": "ab" })), "upload-tar --dest /w --compression gzip --file /t/a --sha256 ab -- sb-1"),
+            ("upload_tar", on(json!({ "dest": "/w", "compression": "gzip", "source_path": "/t/a", "sha256": "ab" })), "upload-tar --dest /w --file /t/a --compression gzip --sha256 ab -- sb-1"),
             ("sync", on(json!({ "to": "/t/w" })), "sync --to /t/w -- sb-1"),
             ("count", Value::Null, "count"),
             ("list", json!({ "cursor": "p2" }), "list --cursor p2"),
@@ -1007,7 +1089,7 @@ mod tests {
             assert_ne!(line(method, json!({})), Err("unknown_command".into()), "{method}");
         }
         assert_eq!(line("screen_start", json!({})), Err("unknown_command".into()));
-        for (method, params) in [("create", json!({ "image": "x", "ttl": "600" })), ("create", json!({ "isolated": "yes" })), ("endpoint", on(json!({}))), ("endpoint", on(json!({ "port": -1 }))), ("sync", on(json!({}))), ("exec", on(json!({ "command": [1] })))] {
+        for (method, params) in [("create", json!({ "image": "x", "ttl": "600" })), ("create", json!({ "isolated": "yes" })), ("endpoint", on(json!({}))), ("endpoint", on(json!({ "port": -1 }))), ("sync", on(json!({}))), ("exec", on(json!({ "command": [1] }))), ("upload_tar", on(json!({ "dest": "/w", "compression": "gzip" }))), ("upload_tar", on(json!({ "dest": "/w", "source_path": null })))] {
             assert_eq!(line(method, params.clone()), Err("bad_args".into()), "{method} {params}");
         }
         let run = command_line("exec", &on(json!({ "command": ["cat", "s3cr3t"], "stdin_b64": "czNjcjN0" })), &takes).unwrap();

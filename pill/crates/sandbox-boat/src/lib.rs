@@ -24,7 +24,6 @@ use pill_sandbox_sdk::deadline::{answer_within, within_time, CREATE_WAIT, REQUES
 use pill_sandbox_sdk::protocol::{Capabilities, Describe, DescribeResources, EndpointAnswer, ErrorAnswer, Fields, SizeTier, API};
 use pill_sandbox_sdk::util::{clean_name, now_s, positive};
 use serde_json::{json, Map, Value};
-use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -770,9 +769,10 @@ fn create_failed(message: String, attempt: u32) -> Fail {
 /// opened.
 ///
 /// Once it has an id it is answered with it: an address that cannot be opened
-/// is `endpoint_error` beside it, never a failure, and a request cancelled
-/// from then on (a daemon's) is `starting`, for pill to destroy. Cancelled
-/// before boat.dev is asked, nothing is made; while it is asked, its answer is
+/// is `endpoint_error` beside it, never a failure. One that failed and could
+/// not be deleted, or whose request was cancelled from then on (a daemon's),
+/// is `starting`, for pill to destroy: [`list`] shows none that failed, so
+/// pill would find it nowhere else. Cancelled before boat.dev is asked, nothing is made; while it is asked, its answer is
 /// waited for.
 pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts) -> Result<Value, Fail> {
     let ticket = api.ticket();
@@ -800,6 +800,12 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
     // its `POST` after the pause, and somebody still waits for one.
     let again = |attempt: u32| attempt < CREATE_ATTEMPTS && time_to_post(env, started, env.poll) && !ticket.is_cancelled();
     let starting = |id: &str| Ok(said(json!({ "id": id, "state": "starting" })));
+    // It failed (`why`) and could not be deleted: no fresh one is asked beside
+    // it, and both are said on stderr.
+    let kept = |id: &str, why: &str, undeleted: &str| {
+        api.warn(&format!("sandbox {id} failed and could not be deleted, and is said to be starting: {}; its delete: {}", api.brief(why, 120), api.brief(undeleted, 120)));
+        starting(id)
+    };
     // It runs: answered with the address asked for, or why there is none.
     let running = |id: &str| {
         let mut out = json!({ "id": id, "state": "running" });
@@ -863,8 +869,8 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
                 // starting, no fresh one asked beside it, so pill keeps it
                 // on its books and deletes it if it never runs. A failure
                 // would leave it to its auto-stop with nothing knowing of it.
-                if clean_up(&id).is_err() {
-                    return starting(&id);
+                if let Err(undeleted) = clean_up(&id) {
+                    return kept(&id, &message, &undeleted);
                 }
                 broke = Some((message, Ok(())));
                 break;
@@ -890,10 +896,13 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
                 Err(err) if err.is_cancelled() => return starting(&id),
                 // Refused for good (the key taken back, say): it is there
                 // all the same, so never passed on as a refusal to make it.
-                // Deleted if it can be, and its id said.
+                // Deleted if it can be, else kept.
                 Err(err) => {
-                    let left_there = clean_up(&id).err().map(|why| format!("; it could not be deleted ({why})")).unwrap_or_default();
-                    return Err(create_failed(format!("boat.dev's sandbox {id} was made and could not be looked at: {err}{left_there}"), attempt));
+                    let message = format!("boat.dev's sandbox {id} was made and could not be looked at: {err}");
+                    return match clean_up(&id) {
+                        Ok(()) => Err(create_failed(message, attempt)),
+                        Err(undeleted) => kept(&id, &message, &undeleted),
+                    };
                 }
             }
         }
@@ -931,16 +940,10 @@ pub fn create(api: &Api, env: &Env, image: &str, thread: &str, opts: &CreateOpts
                 (format!("boat.dev's sandbox {id} could not make {WORK_DIR}: {why}"), clean_up(&id))
             }
         };
-        let retry = again(attempt);
-        // A failed one not deleted may still run until its auto-stop: no
-        // fresh one is asked beside it, and its id is said so it can be
-        // deleted. Said held back only when a fresh one would have been
-        // asked.
-        if let Err(why) = cleaned {
-            let held = if retry { ", so no fresh one was asked" } else { "" };
-            return Err(create_failed(format!("{message}; it could not be deleted ({why}){held}"), attempt));
+        if let Err(undeleted) = cleaned {
+            return kept(&id, &message, &undeleted);
         }
-        if !retry {
+        if !again(attempt) {
             return Err(create_failed(message, attempt));
         }
         // That one sandbox failed: a fresh one, after a moment.
@@ -1666,7 +1669,7 @@ fn is_thread_s(sandbox: &Value) -> bool {
 /// ([`TRIAL_REFUSAL`]), it is asked once more at [`TRIAL_MOST_S`]. At most
 /// a few seconds of what `resume` has left, and never its failure: any
 /// other refusal or no answer leaves the sandbox as it was, which is said
-/// on stderr.
+/// on stderr with its id, unless nobody waits for the `resume` any more.
 fn extend_ttl(api: &Api, id: &str, ttl_s: u64, deadline: &Deadline) {
     let path = format!("/sandboxes/{}", segment(id));
     // The refusal, if boat.dev refused it; none when it took it, or when
@@ -1680,9 +1683,8 @@ fn extend_ttl(api: &Api, id: &str, ttl_s: u64, deadline: &Deadline) {
     if ttl_s > TRIAL_MOST_S && left.as_ref().is_some_and(|err| err.code() == TRIAL_REFUSAL) {
         left = refused(TRIAL_MOST_S);
     }
-    if let Some(err) = left {
-        // Never a panic for a stderr nobody reads (a daemon's may be closed).
-        let _ = writeln!(std::io::stderr(), "warning: the sandbox's auto-stop was not moved on: {}", api.redact(&redact_url_tokens(&err.to_string())));
+    if let Some(err) = left.filter(|err| !err.is_cancelled()) {
+        api.warn(&format!("sandbox {id}'s auto-stop was not moved on: {err}"));
     }
 }
 
