@@ -4039,6 +4039,12 @@ impl SqliteStore {
         refusable(done)
     }
 
+    /// How Memory's curated tier is: in use, or out of use for damage, and
+    /// what damage left in the record. Never an error.
+    pub fn curated_health(&self) -> crate::curated::CuratedHealth {
+        crate::curated::health(&self.conn)
+    }
+
     /// [`Self::curated`] of what a search or a read by ids found: the
     /// documents whose words are there, the next open told where one's are
     /// not.

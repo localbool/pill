@@ -14,7 +14,8 @@
 //!    already handing on is in too: a burst held at the cutover is in the
 //!    copy. The debounce stays open.
 //! 3. The folder is copied into a private folder beside `<folder>`, each
-//!    SQLite database with `VACUUM INTO` (a consistent copy, WAL included),
+//!    SQLite database with `VACUUM INTO` (a consistent copy, WAL included;
+//!    page for page where only Memory's search index is damaged),
 //!    with a manifest of every file's SHA-256 and a fresh `export_id`. The
 //!    node on this machine (`local-node/`: its id, its key, its harness
 //!    homes) is never copied: a node stays on its machine.
@@ -542,7 +543,9 @@ fn copy_tree(from: &Path, to: &Path, under: &Path, out: &mut Vec<(String, String
             let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
                 .map_err(|err| format!("{}: {err}", path.display()))?;
             conn.busy_timeout(Duration::from_secs(10)).map_err(|err| err.to_string())?;
-            conn.execute("VACUUM INTO ?1", [target.to_string_lossy().as_ref()]).map_err(|err| format!("{} was not copied: {err}", path.display()))?;
+            // Past a damaged table of the record's search index that SQLite
+            // can neither read nor drop, or the hub could never move.
+            pill_record::copy_database(&conn, &target).map_err(|err| format!("{} was not copied: {err}", path.display()))?;
         } else {
             std::fs::copy(&path, &target).map_err(|err| format!("{} was not copied: {err}", path.display()))?;
         }
@@ -1332,6 +1335,55 @@ mod tests {
         drop(std::fs::File::open(&db).unwrap());
         assert_eq!(probe_from_another_process(&db, true).0, "unlck", "closing any descriptor drops the process's locks");
         drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record with a damaged table of Memory's index left in it for good,
+    /// which SQLite can neither drop nor copy, still moves: its export is
+    /// staged and taken as any other, the hub's locks kept. With its history
+    /// damaged besides, the export says so and what to do.
+    #[test]
+    fn a_record_with_damage_left_in_its_index_still_moves() {
+        use crate::fleet::tests::probe_from_another_process;
+        let dir = scratch("export-damaged");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let db = data.join("record.db");
+        crate::record::init(&db, "A workspace", "Its owner", &crate::ManualClock::at(1_900_000_000_000)).unwrap();
+        let damage = |name: &str| {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch("UPDATE curated_state SET dirty = 1").unwrap();
+            let number = |sql: &str| conn.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap() as usize;
+            let (page, size) = (number(&format!("SELECT rootpage FROM sqlite_master WHERE name = '{name}'")), number("PRAGMA page_size"));
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+            drop(conn);
+            let mut bytes = std::fs::read(&db).unwrap();
+            bytes[(page - 1) * size..page * size].fill(0);
+            std::fs::write(&db, bytes).unwrap();
+        };
+        damage("curated_fts_content");
+        let store = pill_record::SqliteStore::open(&db).unwrap();
+        assert!(store.curated_health().set_aside_tables > Some(0), "the premise");
+        let looked = rusqlite::Connection::open(&db).unwrap();
+        let said = looked.execute("VACUUM INTO ?1", [dir.join("vacuumed.db").to_string_lossy().as_ref()]).unwrap_err();
+        assert_eq!(said.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt), "the premise");
+        let events = |conn: &rusqlite::Connection| -> i64 { conn.query_row("SELECT count(*) FROM events", [], |row| row.get(0)).unwrap() };
+        let had = events(&looked);
+
+        let (to, taken) = (dir.join("to"), dir.join("taken"));
+        make_snapshot(&data, &dir.join(".staging"), &to, "a new machine", "e-damaged").unwrap();
+        assert_eq!(probe_from_another_process(&db, true).0, "rdlck", "the hub's lock holds through the export");
+        verify(&to).unwrap();
+        import(&to, &taken, "hm_x", Mode::Standalone).unwrap();
+        let there = pill_record::SqliteStore::open(taken.join("record.db")).unwrap();
+        assert_eq!(there.curated_health(), store.curated_health(), "in use there too");
+        drop(there);
+        assert_eq!(events(&rusqlite::Connection::open(taken.join("record.db")).unwrap()), had);
+        drop((looked, store));
+
+        damage("events");
+        let why = stage_snapshot(&data, &dir.join(".staging-2"), &dir.join("to-2"), "a new machine", "e-damaged-2").unwrap_err();
+        assert!(why.contains("record.db was not copied") && why.contains("events") && why.contains("put back a copy"), "{why}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

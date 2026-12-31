@@ -9819,7 +9819,7 @@ async fn settings_list(record: &Record, sight: &Sight, asked: SettingsListArgs) 
 
 /// The hub's status, from the record and what the hub holds now.
 async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: &Sight) -> Result<Value, String> {
-    let (rev, workspace, nodes, devices, health, reaches) = record
+    let (rev, workspace, nodes, devices, health, reaches, memory_index) = record
         .read(|store| {
             // What each place, account, connection, Git account and channel
             // reaches, so a thread is told only of the health of those that
@@ -9847,6 +9847,7 @@ async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: 
                 store.all::<pill_proto::Device>()?,
                 store.all::<pill_proto::Health>()?,
                 reaches,
+                store.curated_health(),
             ))
         })
         .await
@@ -9921,6 +9922,12 @@ async fn hub_status(record: &Record, way: Option<&crate::way_in::WayIn>, sight: 
         "health": { "by_state": by_state, "not_good": unwell },
         "member": sight.thread.is_none(),
     });
+    // Memory's search index may be out of use for damage, and stay so, which
+    // else only the hub's log says. The workspace's, so heard as a
+    // provider's health is.
+    if sight.thread.is_none() || sight.sees_unowned() {
+        status["health"]["memory_index"] = json!(memory_index);
+    }
     // What agents' tool calls answered against the inline cap, across every
     // project: the member's alone, as the socket's `tool_stats` is (a
     // thread is not given the key at all). In memory since the hub
