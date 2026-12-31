@@ -88,7 +88,33 @@ fn tls_ping(host: &str) -> Vec<u8> {
     [pill_proto::client_hello::for_tests(Some(host), &[], 1 << 14), b"ping".to_vec()].concat()
 }
 
-/// An upstream that counts every byte it is sent and answers none.
+/// What the Pill this test may itself run under asks of each new port its
+/// threads' programs listen on, to find the previews they serve
+/// (`crates/preview/src/discovery.rs`, `is_http`).
+fn look_for_previews(at: SocketAddr) -> String {
+    format!("HEAD / HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n", at.port())
+}
+
+/// The first of what a caller of the listener `at` says (nothing, if it ends
+/// first), or `None` for a look for previews. Only that look, whole and to
+/// the byte, is passed over: anything else, a part of one or more than one
+/// too, is what a proxy let out.
+async fn first_said(stream: &mut tokio::net::TcpStream, at: SocketAddr) -> Option<Vec<u8>> {
+    let look = look_for_previews(at);
+    let mut said = Vec::with_capacity(4096);
+    loop {
+        let read = stream.read_buf(&mut said).await.unwrap_or(0);
+        if said == look.as_bytes() {
+            return None;
+        }
+        if read == 0 || !look.as_bytes().starts_with(&said) {
+            return Some(said);
+        }
+    }
+}
+
+/// An upstream that counts every byte it is sent and answers none
+/// ([`first_said`]: but for a look for previews).
 async fn counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -98,6 +124,8 @@ async fn counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
         while let Ok((mut stream, _)) = listener.accept().await {
             let counted = counted.clone();
             tokio::spawn(async move {
+                let Some(first) = first_said(&mut stream, addr).await else { return };
+                counted.fetch_add(first.len(), Ordering::SeqCst);
                 let mut buf = [0u8; 1024];
                 while let Ok(read) = stream.read(&mut buf).await {
                     if read == 0 {
@@ -361,6 +389,46 @@ async fn a_credential_is_never_sent_over_plain_http_and_connect_reaches_443_alon
     assert_eq!(status(&head), 200, "CONNECT :443: {head}");
 }
 
+/// A look for previews by a Pill this runs under is never taken for what a
+/// proxy sent; anything else is, however like one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_look_for_previews_is_passed_over_by_a_tests_upstream() {
+    // All `said`, then all that is answered, to the end: by then it is counted.
+    let says = async |at: SocketAddr, said: &str| {
+        let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+        stream.write_all(said.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut answer = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut answer)).await.expect("it ends").unwrap();
+        answer
+    };
+    let (counting, count) = counting_upstream().await;
+    let (smtp, got) = smtp_upstream(&[GREETS]).await;
+    assert_eq!(says(counting, &look_for_previews(counting)).await, "");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(says(smtp, &look_for_previews(smtp)).await, GREETS);
+    assert_eq!(*got.lock().unwrap(), b"");
+    let near = |at: SocketAddr| {
+        let look = look_for_previews(at);
+        [
+            look.replace("HEAD", "GET"),
+            look.replace("localhost", "api.example.com"),
+            look.replace("Connection: close", "Authorization: Bearer s3cr3t"),
+            look.replace("close\r\n", "close\r\nAuthorization: Bearer s3cr3t\r\n"),
+            format!("{look}x"),
+            look[..look.len() - 1].to_owned(),
+        ]
+    };
+    for said in near(counting) {
+        says(counting, &said).await;
+        assert_eq!(count.swap(0, Ordering::SeqCst), said.len(), "{said:?}");
+    }
+    for said in near(smtp) {
+        assert_eq!(says(smtp, &said).await, format!("{GREETS}{said}"));
+        assert_eq!(String::from_utf8(std::mem::take(&mut *got.lock().unwrap())).unwrap(), said);
+    }
+}
+
 /// `#20890` R1 P2-1: Node's `fetch` (undici's `ProxyAgent`) tunnels a
 /// plain `http://` request through `CONNECT` too, so a tunnel on 443 takes
 /// TLS alone: a cleartext request in it (`Authorization` and all) ends the
@@ -554,7 +622,8 @@ fn a_runs_declared_ports_are_checked_again_on_the_node_and_fail_closed() {
 }
 
 /// An SMTP server as scripted: `answers[0]` on connecting, the next for
-/// each line it is sent, then an echo; and every byte it was sent.
+/// each line it is sent, then an echo; and every byte it was sent
+/// ([`first_said`]: but for a look for previews).
 async fn smtp_upstream(answers: &[&str]) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -569,14 +638,13 @@ async fn smtp_upstream(answers: &[&str]) -> (SocketAddr, Arc<Mutex<Vec<u8>>>) {
                 if let Some(greeting) = answers.next() {
                     let _ = stream.write_all(greeting.as_bytes()).await;
                 }
-                let mut buf = [0u8; 1024];
-                while let Ok(read) = stream.read(&mut buf).await {
-                    if read == 0 {
-                        break;
-                    }
-                    kept.lock().unwrap().extend_from_slice(&buf[..read]);
-                    let answer = answers.next().map_or_else(|| buf[..read].to_vec(), String::into_bytes);
+                let Some(mut said) = first_said(&mut stream, addr).await else { return };
+                while !said.is_empty() {
+                    kept.lock().unwrap().extend_from_slice(&said);
+                    let answer = answers.next().map_or_else(|| said.clone(), String::into_bytes);
                     let _ = stream.write_all(&answer).await;
+                    said.clear();
+                    let _ = stream.read_buf(&mut said).await;
                 }
             });
         }
@@ -3047,10 +3115,10 @@ async fn an_absolute_https_request_gets_the_proxys_own_tls_to_the_pinned_host() 
     let hello: Arc<Mutex<Vec<u8>>> = Arc::default();
     let kept = hello.clone();
     tokio::spawn(async move {
-        if let Ok((mut stream, _)) = listener.accept().await {
-            let mut buf = vec![0u8; 4096];
-            if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
-                kept.lock().unwrap().extend_from_slice(&buf[..n]);
+        while let Ok((mut stream, _)) = listener.accept().await {
+            if let Ok(Some(said)) = tokio::time::timeout(Duration::from_secs(5), first_said(&mut stream, upstream)).await {
+                kept.lock().unwrap().extend_from_slice(&said);
+                return;
             }
         }
     });
