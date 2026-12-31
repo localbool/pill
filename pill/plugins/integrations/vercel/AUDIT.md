@@ -31,14 +31,26 @@ How 69.x is built: the `vercel` package is now only a launcher (`dist/vc.js`). I
 - **Sign-in, check and triggers.** `login` still prints an address and a code and waits; it was not completed with an account. Against a local stand-in for the API, `whoami --json` and each trigger's `list` print what 69.1.0 prints, but for the version and a new `current` field.
 - **Promote and roll back.** Their help is unchanged, and so are the sentences Pill reads a promotion's outcome from.
 
-Three new blocks, for commands 69.1.0 did not have:
+Three new blocks. `daemons tui` and its alias are new since 69.1.0. `drives mount` is not: 69.1.0 already had it, hidden, so its `help.json` did not list it and it was not blocked there.
 
 | Blocked | Why |
 |---|---|
 | `daemons tui`, `daemon tui` | Offers to run `npm install --global @vercel/tui`, whatever version is newest, and starts the program it installs (`@vercel/cli-support` 69.11.1, `dist/commands-routing.js`, `installTui`). The same reason as `skills`. `daemon` is `daemons`' own alias. |
 | `drives mount` | Starts a helper program that mounts a drive on a folder of the machine and stays until it is interrupted. |
 
-Other new commands stay at Standard: `drives export`, `drives import` and `drives files …` read and write local files as `blob get --output` and `blob put` already did; `dns enable` moves a domain's DNS to Vercel, and the safety notes name it; `reviews … enable|disable` switches a team's automatic reviews; `buy holiday-bundle` is under the note on `vercel buy`.
+Other commands new to `help.json` stay at Standard: `drives export`, `drives import` and `drives files …` (hidden in 69.1.0 too) read and write local files as `blob get --output` and `blob put` already did; `dns enable` moves a domain's DNS to Vercel, and the safety notes name it; `reviews … enable|disable` switches a team's automatic reviews; `buy holiday-bundle` is under the note on `vercel buy`.
+
+**Hidden commands.** `help.json` and `--help` leave out a command marked `hidden`, though it still runs. Compared by the command definitions in `@vercel/cli-support` (`dist/chunks/`, `hidden:!0`), 69.11.1 adds these. None is blocked, and none is on the Read-only list:
+
+| Hidden | What it does |
+|---|---|
+| `automations` (alias `automation`) | The team's automations, which are scripts Vercel runs on an event, on a schedule or by hand: `list`, `inspect`, `create`, `update`, `enable`, `disable`, `approve`, `revoke`, `delete`, `run`, `validate`, `runs list\|inspect\|cancel` and `plans list\|inspect\|approve\|reject\|revoke\|run` (alias `plan`). `create` turns the automation on unless given `--no-enable`; `run` starts one; `approve` grants its standing permissions for later runs; `plans approve` starts the Plan once it is fully approved, unless given `--no-run`. The safety notes ask for the member's yes first. |
+| `cli-feedback`, `cli-feedback send` | For Vercel employees: prints instructions for drafting feedback on the CLI, and sends feedback read from stdin to Vercel. |
+| `ai-gateway access-policies` (alias `access-policy`) | `list`, `inspect`, `create`, `update`, `delete` and `members list\|add\|remove` for the team's AI Gateway access policies. |
+| `ai` | "Set up local coding agents". The pinned program answers `Unknown command "ai"`, also for `ai setup`. If a later pin turns it on, block it as `ai-gateway setup` is. |
+
+- **`--yes` on `automations approve`.** It is deprecated for `--confirm-name <automation>`, and from an agent it approves nothing: an agent must pass `--confirm-name` and `--effects-digest`. `plans approve` is the same. The CLI tells an agent by its environment (`determineAgent`, `@vercel/detect-agent`), which Pill clears for each run, so do not count on that refusal here: as read in the code, `--yes` approves. `create` and `run` ask nothing at all.
+- **Next audit.** Compare the command definitions in `@vercel/cli-support` between the two versions, not `help.json` or `--help` alone.
 
 ## Install strategy
 
