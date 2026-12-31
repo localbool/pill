@@ -1735,7 +1735,6 @@ fn resume_waits_out_a_stop_and_believes_only_boat_dev_s_202() {
     assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_stopping")), "{}", out.stdout);
     assert!(out.took < Duration::from_secs(3));
     mock.state.lock().unwrap().stopping_posts = 0;
-
 }
 
 /// boat.dev ends a stop still going when it is asked to resume, and gives
@@ -1793,12 +1792,43 @@ fn resume_waits_out_a_stop_that_refuses_it() {
     assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
     assert_eq!(posts("sbx_z").len(), 2);
 
-    // Once stopped, a refusal is given back at once, as ever.
+    // Refused just as the stop ends: that refusal was the stop's, so it is
+    // asked once more.
+    mock.add("sbx_e", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archived")];
+    let out = mock.run(&["resume", "--", "sbx_e"]);
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
+    assert_eq!(posts("sbx_e").len(), 2);
+
+    // Asked once it is stopped, a refusal is given back at once, as ever.
     mock.add("sbx_o", "archiving", "default", json!({}));
-    mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archiving"), (RESUME_HELD, "archived")];
+    mock.state.lock().unwrap().resume_answers = vec![(RESUME_HELD, "archiving"), (RESUME_HELD, "archived"), (RESUME_HELD, "archived")];
     let out = mock.run(&["resume", "--", "sbx_o"]);
     assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_busy")), "{}", out.stdout);
-    assert_eq!(posts("sbx_o").len(), 2);
+    assert_eq!(posts("sbx_o").len(), 3);
+
+    // After a `sandbox_stopping` too: no look follows that would end it.
+    mock.add("sbx_g", "archiving", "default", json!({}));
+    mock.state.lock().unwrap().resume_answers = vec![(409, "archiving"), (RESUME_HELD, "archived")];
+    let out = mock.run(&["resume", "--", "sbx_g"]);
+    assert_eq!((out.code, out.json["error"]["code"].as_str()), (1, Some("sandbox_busy")), "{}", out.stdout);
+    assert_eq!(posts("sbx_g").len(), 2);
+
+    // Refused as the stop ends, and too little time left to ask again: that
+    // refusal (or a look cut short), never a bare `timeout`.
+    mock.add("sbx_i", "archiving", "default", json!({}));
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.resume_answers = vec![(RESUME_HELD, "archived"); 5];
+        s.look_delay = Duration::from_millis(900);
+    }
+    let out = mock.run_with(&["resume", "--", "sbx_i"], None, &[("PILL_SANDBOX_BOAT_RESUME_WAIT_MS", "2900"), ("PILL_SANDBOX_BOAT_POLL_MS", "50")]);
+    assert_eq!(out.code, 1, "{}", out.stdout);
+    assert!(matches!(out.json["error"]["code"].as_str(), Some("sandbox_busy" | "network")), "{}", out.stdout);
+    {
+        let mut s = mock.state.lock().unwrap();
+        (s.resume_answers, s.look_delay) = (Vec::new(), Duration::ZERO);
+    }
 
     // One that lasts is given back at the call's end, never a bare
     // `timeout`, its asks a whole poll apart (at 0, 1 and 2 s).
@@ -1828,6 +1858,58 @@ fn resume_believes_no_stopped_look_right_after_its_202() {
     done.join().unwrap();
     assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
     assert_eq!(bodies(&mock, "POST", "/sandboxes/sbx_v/resume").len(), 1);
+}
+
+/// Runs `then` on the mock `after` its first resume `POST` of `id`.
+fn after_post(mock: &Mock, id: &str, after: Duration, then: impl FnOnce(&mut State) + Send + 'static) -> std::thread::JoinHandle<()> {
+    let (shared, path) = (mock.state.clone(), format!("/sandboxes/{id}/resume"));
+    std::thread::spawn(move || {
+        let by = Instant::now() + Duration::from_secs(20);
+        while !shared.lock().unwrap().seen.iter().any(|(m, t, _, _)| m == "POST" && t.ends_with(&path)) {
+            assert!(Instant::now() < by, "never asked");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(after);
+        then(&mut shared.lock().unwrap());
+    })
+}
+
+/// What counts is when a look was sent: one sent 250 ms after the `202` and
+/// answered past a whole poll still reads what was so before the resume.
+#[test]
+fn resume_believes_no_slow_stopped_look_sent_right_after_its_202() {
+    let mock = Mock::start();
+    mock.add("sbx_v", "archived", "default", json!({}));
+    {
+        let mut s = mock.state.lock().unwrap();
+        s.resume_answers = vec![(202, "archived")];
+        s.look_delay = Duration::from_millis(900);
+    }
+    // Sent 0.25 s after the `202` and answered at 1.15 s; the next at 1.65 s.
+    let done = after_post(&mock, "sbx_v", Duration::from_millis(900), |s| s.sandboxes.get_mut("sbx_v").unwrap()["state"] = json!("running"));
+    let out = mock.run_with(&["resume", "--", "sbx_v"], None, &[("PILL_SANDBOX_BOAT_POLL_MS", "1000")]);
+    done.join().unwrap();
+    assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{}", out.stdout);
+    assert_eq!(bodies(&mock, "POST", "/sandboxes/sbx_v/resume").len(), 1);
+}
+
+/// The look after a `409` fails for a moment: looked at again, then asked.
+#[test]
+fn resume_looks_again_when_the_look_after_a_409_fails() {
+    for (state, refusal) in [("archiving", 503), ("archiving", 0), ("archived", 503), ("archived", 0)] {
+        let mock = Mock::start();
+        mock.add("sbx_m", state, "default", json!({}));
+        {
+            let mut s = mock.state.lock().unwrap();
+            s.resume_answers = vec![(RESUME_HELD, state)];
+            (s.look_refusal, s.looks_before_refusal) = (Some(refusal), 1);
+        }
+        let done = after_post(&mock, "sbx_m", Duration::from_millis(200), |s| s.look_refusal = None);
+        let out = mock.run(&["resume", "--", "sbx_m"]);
+        done.join().unwrap();
+        assert_eq!((out.code, out.json["state"].as_str()), (0, Some("running")), "{state} {refusal}: {}", out.stdout);
+        assert_eq!(bodies(&mock, "POST", "/sandboxes/sbx_m/resume").len(), 2, "{state} {refusal}");
+    }
 }
 
 /// With the 2 s poll boat.dev is asked at by default, a sandbox up in a

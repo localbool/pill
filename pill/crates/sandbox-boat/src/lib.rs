@@ -1513,7 +1513,11 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
 /// boat.dev ends the stop and gives the same machine back, where the stop
 /// itself may take minutes (it saves the disk, and tries a failing save
 /// again). A `409` or a `5xx` while that stop goes on is asked past, a
-/// look before each ask, until the sandbox is stopped.
+/// look before each ask, until an ask sent once the sandbox is stopped is
+/// refused too. After a `sandbox_stopping` a `5xx` is given back at once,
+/// and so is another `409` once a look reads the sandbox stopped. A moment's
+/// trouble in the look that follows a `409` is asked past, never given back
+/// at once.
 /// Once boat.dev has said `409 sandbox_stopping`, only its `202` is
 /// believed, never a look that reads running. A resume with no answer
 /// (`network`) may have been taken: it looks before asking again, or after
@@ -1522,7 +1526,7 @@ fn endpoint_answer(got: &Value, id: &str, port: u16, public: bool, relay: Option
 /// back at once. When the call's time is up, the newest error asked past is
 /// given back (that `network`, or a `409` that came after it), even if a
 /// look has answered since. A sandbox that falls back
-/// to stopped once it was waking is `resume_failed` (never by a look sooner
+/// to stopped once it was waking is `resume_failed` (never by a look sent sooner
 /// than a poll after the `202`, nor by one that still reads the stop the
 /// `202` ended); a snapshot boat.dev
 /// deleted (stopped 14 days or more) is `snapshot_expired`. A sandbox
@@ -1595,6 +1599,8 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
         };
         match step {
             Step::Look => {
+                // A slow look may read what was so when it was sent.
+                let sent = Instant::now();
                 let now = match get(api, id, within) {
                     Ok(now) => now,
                     // A moment's trouble: look again.
@@ -1609,8 +1615,8 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 let state = state_of(&now);
                 let stop_going = STOPPING.contains(&state.as_str());
                 // A look that answers settles a look's trouble, not a lost
-                // resume, nor one refused by a stop still going.
-                if !lost && !stop_going {
+                // resume, nor one refused by a stop still going or just ended.
+                if !lost && !stop_going && !over_stop {
                     last_err = None;
                 }
                 updating = state == UPDATING;
@@ -1639,7 +1645,7 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                 if waking {
                     // The resume just taken may not show yet, nor the end of
                     // the stop it was taken over.
-                    if taken.is_some_and(|at| at.elapsed() < env.poll) || (over_stop && stop_going) {
+                    if taken.is_some_and(|at| sent.duration_since(at) < env.poll) || (over_stop && stop_going) {
                         wait = Some(ramp.pause());
                         continue;
                     }
@@ -1688,7 +1694,18 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                     let Ok(within) = deadline.request() else {
                         return out_of_time(last_err);
                     };
-                    let now = get(api, id, within)?;
+                    let now = match get(api, id, within) {
+                        Ok(now) => now,
+                        // A moment's trouble: look again before anything else.
+                        Err(look) if look.is_network() || look.status().is_some_and(|s| s >= 500) => {
+                            last_err = Some(err.into());
+                            if !stopping {
+                                step = Step::Look;
+                            }
+                            continue;
+                        }
+                        Err(look) => return Err(look.into()),
+                    };
                     thread_s = is_thread_s(&now);
                     let state = state_of(&now);
                     if RUNNING.contains(&state.as_str()) {
@@ -1704,7 +1721,9 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                     }
                     if !STARTING.contains(&state.as_str()) {
                         let stop_going = STOPPING.contains(&state.as_str());
-                        if !(lost || stop_going) || FAILED.contains(&state.as_str()) {
+                        // Refused by a stop that has ended since: asked again.
+                        let stop_ended = over_stop && !stopping;
+                        if !(lost || stop_going || stop_ended) || FAILED.contains(&state.as_str()) {
                             return Err(err.into());
                         }
                         // The lost resume may be what refuses this one, not
@@ -1722,7 +1741,8 @@ pub fn resume(api: &Api, env: &Env, id: &str) -> Result<Value, Fail> {
                     step = Step::Look;
                 }
                 // Trouble while the stop goes on: it is waited out, a look
-                // before each ask. Once stopped, given back.
+                // before each ask. Once stopped, or after a
+                // `sandbox_stopping`, given back.
                 Err(err) if over_stop && !stopping && err.status().is_some_and(|s| s >= 500) => {
                     last_err = Some(map_busy_503(err));
                     step = Step::Look;
