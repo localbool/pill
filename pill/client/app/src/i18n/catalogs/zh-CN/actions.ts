@@ -883,6 +883,7 @@ export const actions: Translated<typeof en> = {
   "tool.wikiReviewStart": "开始审阅知识库",
   "tool.wikiReviewScheduleSet": "安排知识库审阅",
   "tool.wikiCheckWatchPaths": "检查知识库文档涉及的文件变动",
+  "tool.wikiClearReview": "撤回知识库文档的审阅标记",
   "tool.wikiMove": "移动知识库文档",
   "tool.wikiSplit": "拆分知识库文档",
   "tool.wikiAssetUpload": "上传知识库图片",

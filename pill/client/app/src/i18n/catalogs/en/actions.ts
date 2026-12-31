@@ -888,6 +888,7 @@ export const actions = english("actions", {
   "tool.wikiReviewStart": "Start a wiki review",
   "tool.wikiReviewScheduleSet": "Schedule wiki reviews",
   "tool.wikiCheckWatchPaths": "Check Wiki docs for changed files",
+  "tool.wikiClearReview": "Withdraw a Wiki doc's review mark",
   "tool.wikiMove": "Move a Wiki doc",
   "tool.wikiSplit": "Split a Wiki doc",
   "tool.wikiAssetUpload": "Upload a wiki picture",
