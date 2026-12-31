@@ -2088,8 +2088,9 @@ pub fn harness_upgrades(name: &str, have: &BTreeMap<String, String>, shipped: &B
             // providers a run through the gateway may use, the gateway's
             // alone; every other part of it, a member's own included, as it
             // is. In the file the row's OpenCode reads, wherever its home
-            // names it. Never in its `account`'s.
-            if let Some((key, config)) = opencode_config(have) {
+            // names it, and in each where the row spells its path more than
+            // one way. Never in its `account`'s.
+            for (key, config) in opencode_configs(have) {
                 let now = shipped.get(OPENCODE_CONFIG);
                 let added = with_providers(Some(config), now, OPENCODE_LATER_PROVIDERS);
                 if let Some(config) = with_gateway_providers_alone(added.as_ref().unwrap_or(config), now).or(added) {
@@ -2137,25 +2138,27 @@ pub fn harness_upgrades(name: &str, have: &BTreeMap<String, String>, shipped: &B
 
 /// The file `have`, an OpenCode row, has its runs through the gateway read
 /// their settings from, with its key: the one its home's `OPENCODE_CONFIG`
-/// names, else the shipped one. None: the row writes no such file, and the
+/// names, else the shipped one. Of several, their paths spaced differently,
+/// every one, in the row's order: the node reads them all before such a run,
+/// and leaves the last in place. Empty: the row writes no such file, and the
 /// node starts no run on it.
-fn opencode_config(have: &BTreeMap<String, String>) -> Option<(&String, &String)> {
+fn opencode_configs(have: &BTreeMap<String, String>) -> Vec<(&String, &String)> {
     let home = have.get("home").and_then(|home| serde_json::from_str::<serde_json::Value>(home).ok());
     let named = home.as_ref().and_then(|home| home["env"]["OPENCODE_CONFIG"].as_str());
-    let path = named.or(OPENCODE_CONFIG.strip_prefix("file."))?.trim();
-    have.iter().find(|(key, _)| key.strip_prefix("file.").is_some_and(|file| file.trim() == path))
+    let path = named.or(OPENCODE_CONFIG.strip_prefix("file.")).map(str::trim);
+    have.iter().filter(|(key, _)| key.strip_prefix("file.").is_some_and(|file| Some(file.trim()) == path)).collect()
 }
 
 /// The `opencode.jsonc` that `have`, an OpenCode row, writes in the shared home
 /// for both its modes, with its key: the one the node reads for what it denies
 /// before a run through the gateway (its `shared_jsonc`). None: the row writes
 /// none, or one for a mode alone, as the file its home's `OPENCODE_CONFIG` names
-/// ([`opencode_config`]) and one its account has its own of are. Of several,
+/// ([`opencode_configs`]) and one its account has its own of are. Of several,
 /// their paths spaced differently, the last its account has none of, by its path
 /// as it is spelled: as the node has it.
 fn opencode_jsonc(have: &BTreeMap<String, String>) -> Option<(&String, &String)> {
     let path = |key: &str| key.strip_prefix("file.").map(|file| file.trim().to_owned());
-    if opencode_config(have).is_some_and(|(config, _)| path(config).as_deref() == Some(OPENCODE_JSONC)) {
+    if opencode_configs(have).iter().any(|(config, _)| path(config).as_deref() == Some(OPENCODE_JSONC)) {
         return None;
     }
     let account = have.get("account").and_then(|own| serde_json::from_str::<pill_proto::wire::AccountSettings>(own).ok());
@@ -2165,7 +2168,7 @@ fn opencode_jsonc(have: &BTreeMap<String, String>) -> Option<(&String, &String)>
 
 /// Why `command`, a `harness.set` or `harness.add` of OpenCode over `row`, its
 /// row now, is refused: it would leave the runs through the gateway a settings
-/// file ([`opencode_config`]) that is not one JSON object, or an
+/// file ([`opencode_configs`], each of them) that is not one JSON object, or an
 /// `opencode.jsonc` ([`opencode_jsonc`]) that is none once its comments and
 /// trailing commas are gone, on which the node starts none of them. Said as it
 /// is saved, not when a run fails.
@@ -2194,7 +2197,8 @@ pub fn opencode_config_refused(command: &pill_proto::Command, row: Option<&Harne
         have.retain(|_, value| !value.is_empty());
     }
     let named = |key: &str| key.strip_prefix("file.").unwrap_or(key).trim().to_owned();
-    if let Some((key, body)) = opencode_config(&have).filter(|now| opencode_config(&had) != Some(*now)) {
+    let before = opencode_configs(&had);
+    for (key, body) in opencode_configs(&have).into_iter().filter(|now| !before.contains(now)) {
         if let Some(why) = json_object_unread(body) {
             return Some(format!("OpenCode's settings file `{}` {why}. Its runs through Pill's gateway start only on one JSON object, with no comments or trailing commas", named(key)));
         }
@@ -3981,6 +3985,20 @@ mod upgrade_tests {
         row.insert(own.into(), OPENCODE_CONFIG_BEFORE_CHAT.to_owned());
         let changes = harness_upgrades("opencode", &row, &now);
         assert_eq!(serde_json::from_str::<serde_json::Value>(&changes[own]).unwrap(), today);
+        // So does each, its path written more than once and spaced
+        // differently, one that is no JSON object left as it is.
+        let (before_it, after_it) = ("file. {home}/mine/settings.json", "file.{home}/mine/settings.json ");
+        let mut twice = row.clone();
+        twice.insert(before_it.into(), "[]".into());
+        twice.insert(after_it.into(), format!("{edited}\n"));
+        let changes = harness_upgrades("opencode", &twice, &now);
+        assert_eq!(changes.keys().collect::<Vec<_>>(), [own, after_it]);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&changes[own]).unwrap(), today);
+        let mut wanted = edited.clone();
+        wanted["enabled_providers"] = today["enabled_providers"].clone();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&changes[after_it]).unwrap(), wanted);
+        twice.extend(changes);
+        assert!(harness_upgrades("opencode", &twice, &now).is_empty(), "once is enough");
         // One its home names and the row does not write: nothing to change.
         row.remove(own);
         assert!(harness_upgrades("opencode", &row, &now).is_empty());
@@ -4348,6 +4366,7 @@ mod upgrade_tests {
     fn a_save_of_an_opencode_config_the_gateway_cannot_run_on_is_refused() {
         use pill_proto::{command::{HarnessAdd, HarnessSet}, Command};
         const OWN: &str = "file.{home}/mine/settings.json";
+        const SPACED: [&str; 2] = ["file. {home}/xdg/config/opencode/opencode.json", "file.{home}/xdg/config/opencode/opencode.json "];
         let now = shipped(include_str!("../../../harnesses/opencode.json"));
         let row = |settings: &BTreeMap<String, String>| -> Harness {
             serde_json::from_value(serde_json::json!({ "name": "opencode", "state": "added", "version": "latest", "settings": settings, "rev": 1, "created_rev": 1 })).unwrap()
@@ -4363,6 +4382,7 @@ mod upgrade_tests {
         };
         let mine = home("{home}/mine/settings.json");
         let have = row(&now);
+        let add = |settings: BTreeMap<String, String>| Command::HarnessAdd(HarnessAdd { name: "opencode".into(), icon: None, version: LATEST.into(), from: String::new(), settings, available: false });
 
         let wrong = ["// sk-mine\n{}", "{\"a\": 1, /* sk-mine */ \"b\": 2}", "{\"a\": [1,],}", "{\"sk-mine\": ", "[]", "\"sk-mine\"", "null", " \n", "{verbatim}// sk-mine\n{}", "{verbatim}{\"mcp\": {mcp_servers}}"];
         for body in wrong {
@@ -4383,12 +4403,33 @@ mod upgrade_tests {
             for saved in [&[("code_mode", "false")] as &[(&str, &str)], &[(OWN, body)], &[(OWN, "")], &[(OWN, "{}")], &[("home", now["home"].as_str())]] {
                 assert_eq!(opencode_config_refused(&set("opencode", saved), Some(&row(&settings))), None, "{saved:?}");
             }
+            // Written again with its path spaced differently, before it in
+            // the row's order or after it: the node reads both.
+            for spaced in SPACED {
+                let refused = opencode_config_refused(&set("opencode", &[(spaced, body)]), Some(&have)).unwrap_or_else(|| panic!("saved: {spaced:?} {body}"));
+                assert!(refused.contains("`{home}/xdg/config/opencode/opencode.json`") && !refused.contains("sk-mine"), "{refused}");
+                assert!(opencode_config_refused(&set("opencode", &[(spaced, "{}"), (OPENCODE_CONFIG, body)]), Some(&have)).is_some(), "{spaced:?} {body}");
+                let mut twice = now.clone();
+                twice.insert(spaced.into(), body.into());
+                assert!(opencode_config_refused(&add(twice.clone()), None).is_some(), "{spaced:?} {body}");
+                // One already so keeps nothing else from being saved, the
+                // other of the two included, or itself from being put right.
+                for saved in [&[("code_mode", "false")] as &[(&str, &str)], &[(OPENCODE_CONFIG, "{}")], &[(spaced, body)], &[(spaced, "")], &[(spaced, "{}")]] {
+                    assert_eq!(opencode_config_refused(&set("opencode", saved), Some(&row(&twice))), None, "{saved:?}");
+                }
+                assert!(opencode_config_refused(&set("opencode", &[(OPENCODE_CONFIG, body)]), Some(&row(&twice))).is_some(), "nor is the other made so too");
+                // Its home naming another file, neither is read, until it
+                // names theirs again.
+                twice.insert("home".into(), mine.clone());
+                twice.insert(OWN.into(), "{}".into());
+                assert_eq!(opencode_config_refused(&set("opencode", &[(spaced, "[ ]")]), Some(&row(&twice))), None, "{spaced:?} {body}");
+                assert!(opencode_config_refused(&set("opencode", &[("home", &now["home"])]), Some(&row(&twice))).is_some(), "{spaced:?} {body}");
+            }
             // Its account's own file, and any other harness's.
             let account = serde_json::json!({ "files": [{ "path": "{home}/xdg/config/opencode/opencode.json", "body": body }] }).to_string();
             assert_eq!(opencode_config_refused(&set("opencode", &[("account", &account)]), Some(&have)), None);
             assert_eq!(opencode_config_refused(&set("codex", &[(OPENCODE_CONFIG, body)]), Some(&have)), None);
             // An add, with no row or over an available one.
-            let add = |settings: BTreeMap<String, String>| Command::HarnessAdd(HarnessAdd { name: "opencode".into(), icon: None, version: LATEST.into(), from: String::new(), settings, available: false });
             let given = BTreeMap::from([(OPENCODE_CONFIG.to_owned(), body.to_owned())]);
             assert!(opencode_config_refused(&add(given.clone()), None).is_some() && opencode_config_refused(&add(given), Some(&have)).is_some(), "{body}");
             assert_eq!(opencode_config_refused(&add(now.clone()), None), None);
