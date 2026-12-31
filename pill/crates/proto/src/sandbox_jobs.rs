@@ -1507,6 +1507,18 @@ n = split("file ext fd https http ssh git", w, " "); for (i = 1; i <= n; i++) pr
 printf "[lfs]\n\turl = file:///dev/null/none\n\tpushurl = file:///dev/null/none\n\tskipDownloadErrors = true\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"
 if (part) printf "[extensions]\n\tpartialclone = pill-none\n[remote \"pill-none\"]\n\turl = file:///dev/null/none\n\tpromisor = true\n" }' "#;
 
+/// What a pack runs its two long steps with, packing and hashing, in `lp`:
+/// after whatever else wants the machine's processors and its disk, as the
+/// thread's own commands do, on a machine that may have two processors.
+/// `nice`, then `ionice` (Linux) within it, each only where it runs a program
+/// and says nothing: where it is not there, or may not (a `nice` that is
+/// refused says so, and runs the program all the same), what it says would be
+/// among what `tar` says ([`TAR_FILE_CHANGED`]). Both run the program in their
+/// own place, so how it exits is how they do. Left unquoted, as `$u` is: with
+/// neither it is nothing, and the program is run as it is.
+const PACK_LOW_PRIORITY: &str = "lp=; if n=$( { nice -n 10 true; } 2>&1) && [ -z \"$n\" ]; then lp='nice -n 10'; fi; \
+if n=$( { $lp ionice -c 3 true; } 2>&1) && [ -z \"$n\" ]; then lp=\"$lp ionice -c 3\"; fi; ";
+
 /// How `gi` ([`PACK_GIT_CONFINE`]) ends: the config is put in the folder of
 /// our own, the copy of its excludes file named in it by Git itself, the rest
 /// of the repository linked beside it, and every Git from here on told of it.
@@ -1551,7 +1563,8 @@ const PACK_NAMES_WITHIN: &str = r#"ql=.; qb=0; qi() { case "$1/" in */../*|*/.[g
 /// under it is told apart ([`PACK_FILE_CHANGED`]). A Mac's `tar` (bsdtar)
 /// ends a name in its list at a carriage return too, so that `foo\r/etc`
 /// would be sent as `foo` and `/etc`: it is given the list with a NUL after
-/// each name (`--null`), and ends one nowhere else.
+/// each name (`--null`), and ends one nowhere else. It is packed and hashed
+/// after the machine's other work ([`PACK_LOW_PRIORITY`]).
 fn pack_line_within(folder: Option<&str>, thread: &str, archive: &str, most: u64) -> String {
     let refuse = |why: &str| format!("{{ pe \"the folder $p {why}\"; exit {PACK_REFUSED}; }}");
     format!(
@@ -1571,17 +1584,17 @@ pl=$(printf '%s/' \"$p\" | LC_ALL=C tr '\\n' '?'); \
 {within}pn() {{ rm -f \"$t.drop\"; while IFS= read -r f; do qi \"$f\" || continue; if [ -f \"$f\" ] || [ -L \"$f\" ]; then printf '%s%s\\n' \"$pl\" \"${{f#./}}\"; fi; done \
 | LC_ALL=C P=\"$pl\" RE={re} QRE={quiet} DROP=\"$t.drop\" awk {names} > \"$t\"; }}; \
 if [ \"$ig\" = 1 ]; then git ls-files -z -co --exclude-standard | LC_ALL=C tr '\\n\\000' '\\001\\n' | LC_ALL=C sed 's|^|./|' | pn; elif [ \"$ir\" = 1 ]; then : > \"$t\"; else pw | pn; fi; \
-{ignored}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
+{ignored}{low}if [ -n \"${SANDBOX_PACKER_VAR}\" ]; then tp() {{ $lp \"${SANDBOX_PACKER_VAR}\" {SANDBOX_PACKER_ARG} \"$t\"; }}; else \
 if tar --verbatim-files-from --version > /dev/null 2>&1; then u='--verbatim-files-from --no-unquote'; elif tar --version 2>/dev/null | grep -q 'GNU tar'; then u=--no-unquote; \
 elif tar --null --version > /dev/null 2>&1; then u=--null; LC_ALL=C tr '\\n' '\\000' < \"$t\" > \"$t.nul\" && mv -f \"$t.nul\" \"$t\" || exit 1; else u=; fi; \
 {meta} \
-tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 tar $u $x -czf - -T \"$t\"; }}; fi; \
+tp() {{ LC_CTYPE=\"${{LC_ALL:-${{LC_CTYPE:-${{LANG:-}}}}}}\" LC_ALL= LC_MESSAGES=C LANGUAGE= COPYFILE_DISABLE=1 $lp tar $u $x -czf - -T \"$t\"; }}; fi; \
 {{ tp 2> \"$t.err\" || printf '%s\\n' \"$?\" > \"$t.bad\"; }} | head -c {past} > \"$a\" || {{ rm -f \"$a\"; exit 1; }}; \
 s=$(wc -c < \"$a\" | tr -d ' '); if [ \"$s\" -gt {most} ]; then rm -f \"$a\"; {big}; fi; \
 cat \"$t.err\" >&2; if [ -e \"$t.bad\" ]; then rm -f \"$a\"; \
 if [ \"$(cat \"$t.bad\")\" = 1 ] && LC_ALL=C grep -qE '{TAR_FILE_CHANGED}' \"$t.err\" && ! LC_ALL=C grep -qvE '^$|{TAR_FILE_CHANGED}' \"$t.err\"; then exit {PACK_FILE_CHANGED}; fi; exit 1; fi; \
 if [ -s \"$t.drop\" ]; then cat \"$t.drop\" >&2; fi; \
-d=$( (sha256sum \"$a\" 2>/dev/null || shasum -a 256 \"$a\") | cut -d' ' -f1); \
+d=$( ($lp sha256sum \"$a\" 2>/dev/null || $lp shasum -a 256 \"$a\") | cut -d' ' -f1); \
 if [ \"$ig\" = 1 ]; then gh2=$(git rev-parse --verify -q HEAD 2>/dev/null) || gh2=; [ -n \"$gh2\" ] || gh2=-; [ \"$gh2\" = \"$gh\" ] || gd=1; \
 if [ \"$gd\" = 0 ]; then {dirty} fi; \
 printf '{PACK_GIT_SAID} %s %s %s\\n' \"$gh\" \"$gt\" \"$gd\"; fi; \
@@ -1591,6 +1604,7 @@ if [ \"$gd\" = 1 ] && [ -n \"$gs\" ]; then printf '%s\\n' \"$gs\" | LC_ALL=C awk
         guard = folder_guard(&pack_locate(folder), thread, ""),
         meta = PACK_NO_METADATA,
         ignored = PACK_GIT_IGNORED,
+        low = PACK_LOW_PRIORITY,
         confine = PACK_GIT_CONFINE,
         config = PACK_GIT_CONFIG,
         confined = PACK_GIT_CONFINED,
@@ -3776,7 +3790,7 @@ mod tests {
         // One Git runs by its bare name and no machine has, as `git-lfs` where
         // it is not installed: an entry after the system's finds it.
         const HELPER: &str = "pill-test-absent-helper";
-        const PLANTED: [&str; 14] = ["git", "find", "tar", "tr", "sed", "awk", "wc", "grep", "head", "mktemp", "sha256sum", "shasum", "rm", HELPER];
+        const PLANTED: [&str; 17] = ["nice", "ionice", "true", "git", "find", "tar", "tr", "sed", "awk", "wc", "grep", "head", "mktemp", "sha256sum", "shasum", "rm", HELPER];
         let dir = Scratch::new("planted");
         let work = dir.0.join("work");
         let ran = dir.0.join("ran");
@@ -5410,6 +5424,101 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
         }
     }
 
+    /// A pack packs and hashes with what lowers a program's priority, where
+    /// that is there and may: else as it would without. However it is, what the
+    /// packer writes, says and exits with is the pack's own, none of it what
+    /// `nice` or `ionice` said.
+    #[cfg(unix)]
+    #[test]
+    fn a_pack_gives_way_to_other_work_where_it_can_and_is_the_same_where_it_cannot() {
+        let dir = Scratch::new("low-priority");
+        dir.write("work/a.txt", b"x");
+        let path = std::env::var("PATH").unwrap();
+        let (bin, ran) = (dir.0.join("bin"), dir.0.join("ran"));
+        let put = |name: &str, script: &str| {
+            let wrote = std::process::Command::new("sh").args(["-c", "mkdir -p \"${2%/*}\" && printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", script]).arg(bin.join(name)).status().unwrap();
+            assert!(wrote.success());
+        };
+        let here = |name: &str| format!("PATH={} exec {name}", sh_quote(&path));
+        // Each says it ran, and with what, then runs what it was given.
+        let works = |name: &str| format!("#!/bin/sh\necho \"{name} $*\" >> {}\nshift 2\nexec \"$@\"\n", sh_quote(&ran.to_string_lossy()));
+        // As GNU `nice` where it is refused: says so, and runs it all the same.
+        let warns = "#!/bin/sh\necho 'nice: cannot set niceness: Permission denied' >&2\nshift 2\nexec \"$@\"\n";
+        // As `ionice` where it is refused, and as a shell of what is not there.
+        let refused = "#!/bin/sh\necho 'ionice: ioprio_set failed: Operation not permitted' >&2\nexit 1\n";
+        let gone = "#!/bin/sh\necho 'not found' >&2\nexit 127\n";
+        let (nice, ionice) = (works("nice"), works("ionice"));
+        let cases: [(&str, &str, &str, &[&str]); 6] = [
+            ("both", &nice, &ionice, &["nice -n 10 ionice -c 3 "]),
+            ("no ionice", &nice, gone, &["nice -n 10 "]),
+            ("ionice refused", &nice, refused, &["nice -n 10 "]),
+            ("no nice", gone, &ionice, &["ionice -c 3 "]),
+            ("nice refused", warns, &ionice, &["ionice -c 3 "]),
+            ("neither", gone, gone, &[]),
+        ];
+        let changed = "tar: ./a.txt: file changed as we read it\n";
+        put("sha256sum", &format!("#!/bin/sh\n{} \"$@\"\n", here("sha256sum")));
+        for shell in shells() {
+            for (what, nice, ionice, with) in cases {
+                put("nice", nice);
+                put("ionice", ionice);
+                let said = || std::fs::read_to_string(&ran).unwrap_or_default();
+                for packer in ["tar", "the node's program"] {
+                    let what = format!("{shell}: {what}: {packer}");
+                    let own = dir.0.join("packer");
+                    // What it packs with, saying `says`, writing `out`, exiting `exits`.
+                    let pack = |out: &str, says: &str, exits: i32| {
+                        let _ = std::fs::remove_file(&ran);
+                        let body = format!("printf '%s' {}; printf '%s' {} >&2; exit {exits}", sh_quote(out), sh_quote(says));
+                        if packer == "tar" {
+                            return packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, &body, &[]);
+                        }
+                        let wrote = std::process::Command::new("sh").args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &body]).arg(&own).status().unwrap();
+                        assert!(wrote.success());
+                        packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, "exit 9", &[(SANDBOX_PACKER_VAR, &own.to_string_lossy())])
+                    };
+                    let (code, out, err, _) = pack("an archive", "", 0);
+                    let (size, sha, archive) = pack_said(&out).unwrap_or_else(|| panic!("{what}: {code:?} {err}"));
+                    assert_eq!((code, err.as_str(), size), (Some(0), "", 10), "{what}");
+                    assert_eq!(std::fs::read_to_string(&archive).unwrap(), "an archive", "{what}");
+                    assert_eq!(sha, "9e691d5adacf0e102f203100842ffaba4e2a7dfe3dbd536827d3c0db8c7e88f1", "{what}");
+                    // The packing, and the hashing, each with all there is.
+                    let (ran, program) = (said(), if packer == "tar" { "tar ".to_owned() } else { format!("{} {SANDBOX_PACKER_ARG} ", own.display()) });
+                    for program in [program.as_str(), "sha256sum "] {
+                        assert_eq!(ran.lines().any(|line| with.iter().any(|with| line.starts_with(&format!("{with}{program}")))), !with.is_empty(), "{what}: {program}: {ran}");
+                    }
+                    assert!(!with.is_empty() || ran.is_empty(), "{what}: {ran}");
+                    // Told apart by its exit code and its words, all of them.
+                    for (says, exits, code) in [(changed, 1, PACK_FILE_CHANGED), (changed, 2, 1), ("pill-node: no such file\n", 2, 1), ("", 1, 1)] {
+                        let (got, out, err, left) = pack("half an archive", says, exits);
+                        assert_eq!((got, pack_said(&out), err.as_str()), (Some(code), None, says), "{what}: exits {exits}");
+                        assert!(left.is_empty(), "{what}: left {left:?}");
+                    }
+                    let _ = std::fs::remove_dir_all(dir.0.join("node"));
+                }
+            }
+        }
+    }
+
+    /// And by the machine's own `nice`, what packs runs ten nicer than the pack.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pack_is_ten_nicer_than_what_runs_it() {
+        let nice = |sh: &str| std::process::Command::new("sh").args(["-c", sh]).output().unwrap();
+        let (own, tried) = (nice("nice"), nice("nice -n 10 true"));
+        if !own.status.success() || !tried.status.success() || !tried.stderr.is_empty() {
+            return;
+        }
+        let own: i32 = String::from_utf8_lossy(&own.stdout).trim().parse().unwrap();
+        let dir = Scratch::new("nicer");
+        dir.write("work/a.txt", b"x");
+        for shell in shells() {
+            let (code, out, err, _) = packed_by(shell, &dir, "work", SANDBOX_ARCHIVE_MOST, "nice", &[]);
+            let (_, _, archive) = pack_said(&out).unwrap_or_else(|| panic!("{shell}: {code:?} {err}"));
+            assert_eq!(std::fs::read_to_string(&archive).unwrap().trim(), (own + 10).min(19).to_string(), "{shell}");
+        }
+    }
+
     /// An archive past the most is refused as ever, though files changed as
     /// `tar` read them: packing it again would never make it fit.
     #[cfg(unix)]
@@ -5490,7 +5599,7 @@ if [ -n \"$null\" ]; then cat \"$list\"; else tr '{splits}' '\\n' < \"$list\" | 
     #[test]
     fn a_files_extended_attributes_are_never_packed() {
         let line = pack_line(None, SELF, "a.tgz");
-        assert!(line.contains("x=; for w in --no-xattrs --no-acls --no-mac-metadata --no-fflags; do tar $w --version > /dev/null 2>&1 && x=\"$x $w\"; done; tp() {") && line.contains("COPYFILE_DISABLE=1 tar $u $x -czf -"), "{line}");
+        assert!(line.contains("x=; for w in --no-xattrs --no-acls --no-mac-metadata --no-fflags; do tar $w --version > /dev/null 2>&1 && x=\"$x $w\"; done; tp() {") && line.contains("COPYFILE_DISABLE=1 $lp tar $u $x -czf -"), "{line}");
         let (home, work, node) = (Scratch::new("xattrs-home"), Scratch::new("xattrs-work"), Scratch::new("xattrs-node"));
         let file = work.write("src/a.txt", b"x");
         let marked = if cfg!(target_os = "macos") {

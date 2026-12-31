@@ -74,8 +74,9 @@ pub fn main(args: &[OsString]) -> i32 {
         return FAILED;
     };
     let packed = at::open_path(Path::new(".")).and_then(|root| {
-        let list = io::BufReader::new(File::open(list)?);
-        pack(root, list.split(b'\n'), io::stdout().lock())
+        let names = || File::open(list).map(|list| io::BufReader::new(list).split(b'\n'));
+        let level = level_of(root.try_clone()?, names()?)?;
+        pack(root, names()?, level, io::stdout().lock())
     });
     match packed {
         Ok(packed) if !packed.changed.is_empty() => {
@@ -146,13 +147,69 @@ impl LeftOut {
 /// larger than it was (`zlib-rs` writes fixed codes alone there).
 const PACK_LEVEL: flate2::Compression = flate2::Compression::new(2);
 
+/// The endings of files that are compressed already: to compress one again
+/// takes a processor as long as any other, and makes it no smaller. (A
+/// `.tar.gz` ends in `.gz`, a `.tar.zst` in `.zst`.)
+const COMPRESSED: [&str; 23] = [
+    "tgz", "gz", "zst", "xz", "bz2", "zip", "7z", "br", "mp4", "mov", "mkv", "webm", "webp", "jpg", "jpeg", "png", "avif", "woff2", "mp3", "m4a", "aac", "ogg", "flac",
+];
+
+/// The least bytes of files a pack is stored for, not compressed: a smaller
+/// one is soon made either way.
+const STORE_LEAST: u64 = 1024 * 1024;
+
+/// The most an entry adds to an archive beside its file and its name: its
+/// header, its padding, and the header and padding of a long name's own.
+const ENTRY_MOST: u64 = 2048;
+
+/// Whether `name` ends as a file compressed already does ([`COMPRESSED`]), in
+/// any case.
+fn is_compressed(name: &OsStr) -> bool {
+    Path::new(name).extension().is_some_and(|ending| COMPRESSED.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// How hard the files `names` names in `root` are compressed: not at all
+/// (stored in the gzip as they are, which any `gzip` or `tar -xz` reads too)
+/// where there is [`STORE_LEAST`] of them and three quarters of their bytes are
+/// in files compressed already, by their names; else at [`PACK_LEVEL`]. Packing
+/// goes on beside the thread's own work, on a machine that may have two
+/// processors.
+///
+/// Stored, it is as large as its files: where that may be past the most a
+/// sandbox is sent it is compressed, as it may fit then.
+///
+/// Each name is looked at as [`pack`] looks at it, never through a link nor out
+/// of the folder. One that cannot be is not counted: what is wrong with it is
+/// `pack`'s to say.
+fn level_of(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<flate2::Compression> {
+    let mut folders = Folders { root, open: Vec::new(), past: None };
+    let (mut all, mut compressed, mut entries) = (0u64, 0u64, 0u64);
+    for name in names {
+        let name = name?;
+        entries = entries.saturating_add(ENTRY_MOST + name.len() as u64);
+        let Some((file, above)) = parts_of(&name) else { continue };
+        let Ok(now) = folders.reach(&above).and_then(|folder| at::stat(folder, file)) else { continue };
+        if now.kind == Kind::File {
+            all = all.saturating_add(now.len);
+            if is_compressed(file) {
+                compressed = compressed.saturating_add(now.len);
+            }
+        }
+    }
+    // (What stores it adds five bytes to each block, far under a 256th.)
+    const MOST: u64 = pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST;
+    let fits = all.saturating_add(entries) <= MOST - MOST / 256;
+    let store = all >= STORE_LEAST && u128::from(compressed) * 4 >= u128::from(all) * 3 && fits;
+    Ok(if store { flate2::Compression::none() } else { PACK_LEVEL })
+}
+
 /// Writes the files and links `names` names in `root` to `out`, a gzipped
 /// tar, each read as its name comes. A name not there, or that cannot be
 /// read, fails the pack.
 ///
-/// Compressed at [`PACK_LEVEL`], which any `gzip` or `tar -xz` reads.
-fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, out: impl Write) -> io::Result<Packed> {
-    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), PACK_LEVEL));
+/// Compressed at `level` ([`level_of`]), which any `gzip` or `tar -xz` reads.
+fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, level: flate2::Compression, out: impl Write) -> io::Result<Packed> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(io::BufWriter::new(out), level));
     let mut folders = Folders { root, open: Vec::new(), past: None };
     let mut packed = Packed::default();
     for name in names {
@@ -177,14 +234,26 @@ enum Sent {
     LeftOut,
 }
 
-fn pack_one<W: Write>(tar: &mut tar::Builder<W>, folders: &mut Folders, name: &[u8]) -> io::Result<Sent> {
-    let name = name.strip_prefix(b"./").unwrap_or(name);
-    let parts: Vec<&OsStr> = name.split(|b| *b == b'/').map(OsStr::from_bytes).collect();
+/// A name as it is sent: without the `./` it is listed with.
+fn sent_as(name: &[u8]) -> &[u8] {
+    name.strip_prefix(b"./").unwrap_or(name)
+}
+
+/// The file `name` names, and the folders on the way to it; none where it has a
+/// part that is no name (`..`, `.`, or nothing, as a full path's first is).
+fn parts_of(name: &[u8]) -> Option<(&OsStr, Vec<&OsStr>)> {
+    let mut parts: Vec<&OsStr> = sent_as(name).split(|b| *b == b'/').map(OsStr::from_bytes).collect();
     if parts.iter().any(|part| part.is_empty() || *part == "." || *part == "..") {
-        return Ok(Sent::LeftOut);
+        return None;
     }
-    let Some((file, above)) = parts.split_last() else { return Ok(Sent::LeftOut) };
-    let Some(folder) = unless_link(folders.reach(above))? else { return Ok(Sent::LeftOut) };
+    let file = parts.pop()?;
+    Some((file, parts))
+}
+
+fn pack_one<W: Write>(tar: &mut tar::Builder<W>, folders: &mut Folders, name: &[u8]) -> io::Result<Sent> {
+    let Some((file, above)) = parts_of(name) else { return Ok(Sent::LeftOut) };
+    let name = sent_as(name);
+    let Some(folder) = unless_link(folders.reach(&above))? else { return Ok(Sent::LeftOut) };
     let now = at::stat(folder, file)?;
     match now.kind {
         Kind::Link => {
@@ -334,6 +403,24 @@ mod tests {
 
     use super::*;
 
+    /// [`super::pack`], at [`PACK_LEVEL`].
+    fn pack(root: Dir, names: impl Iterator<Item = io::Result<Vec<u8>>>, out: impl Write) -> io::Result<Packed> {
+        super::pack(root, names, PACK_LEVEL, out)
+    }
+
+    /// `len` bytes that do not compress.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .take(len)
+        .collect()
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -361,6 +448,16 @@ mod tests {
 
         fn pack(&self, names: &[&str]) -> (Packed, Vec<Entry>) {
             self.pack_as(names, |_| {})
+        }
+
+        /// The level `names` are packed at.
+        fn level(&self, names: &[&str]) -> flate2::Compression {
+            level_of(at::open_path(&self.work()).unwrap(), names.iter().map(|name| Ok(name.as_bytes().to_vec()))).unwrap()
+        }
+
+        /// Writes `len` bytes at `name` in the folder packed.
+        fn sized(&self, name: &str, len: u64) {
+            File::create(self.work().join(name)).unwrap().set_len(len).unwrap();
         }
 
         /// Packs `names`, `before` run as each is asked for.
@@ -467,6 +564,103 @@ mod tests {
         assert!(std::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&to).status().unwrap().success());
         assert!(std::fs::read(to.join("text")).unwrap() == text.as_bytes() && std::fs::read(to.join("noise")).unwrap() == noise);
         assert_eq!(std::fs::read(to.join("sub/f.txt")).unwrap(), b"inside");
+    }
+
+    /// A folder of files compressed already is stored, not compressed again: a
+    /// gzipped tar all the same, that `tar` and any other reader gives back
+    /// whole, hardly larger than its files.
+    #[test]
+    fn what_is_compressed_already_is_stored_and_unpacks_whole() {
+        let dir = Scratch::new("stored");
+        let (big, small) = (noise(1_500_000), noise(300_000));
+        let text = "the same line, over and over\n".repeat(10_000);
+        for (name, body) in [("app.tgz", big.as_slice()), ("sub/hero.WebP", &small), ("notes.txt", text.as_bytes())] {
+            std::fs::write(dir.work().join(name), body).unwrap();
+        }
+        let listed = ["./app.tgz", "./notes.txt", "./sub/hero.WebP", "./sub/f.txt"];
+        let level = dir.level(&listed);
+        assert_eq!(level, flate2::Compression::none());
+        let mut out = Vec::new();
+        let names = listed.map(|name| Ok(name.as_bytes().to_vec()));
+        let packed = super::pack(at::open_path(&dir.work()).unwrap(), names.into_iter(), level, &mut out).unwrap();
+        assert!(packed.changed.is_empty() && packed.left_out == LeftOut::default(), "{packed:?}");
+        // RFC 1952: a gzip member, deflated; RFC 1951: its first block stored.
+        assert_eq!((&out[..3], (out[10] >> 1) & 3), (&[0x1f, 0x8b, 8][..], 0));
+        let whole = big.len() + small.len() + text.len();
+        assert!(out.len() > whole && out.len() < whole + whole / 256 + 5 * ENTRY_MOST as usize, "{} bytes of {whole}", out.len());
+        let sent = entries(&out);
+        assert_eq!(sent.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["app.tgz", "notes.txt", "sub/hero.WebP", "sub/f.txt"]);
+        assert!(sent[0].text == big && sent[1].text == text.as_bytes() && sent[2].text == small && sent[3].text == b"inside");
+        let (archive, to) = (dir.0.join("stored.tgz"), dir.0.join("unpacked"));
+        std::fs::write(&archive, &out).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        assert!(std::process::Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&to).status().unwrap().success());
+        assert!(std::fs::read(to.join("app.tgz")).unwrap() == big && std::fs::read(to.join("sub/hero.WebP")).unwrap() == small);
+        assert!(std::fs::read(to.join("notes.txt")).unwrap() == text.as_bytes());
+    }
+
+    /// Stored only from [`STORE_LEAST`] on, where three quarters of the bytes
+    /// are in files compressed already, and where it is sure to fit.
+    #[test]
+    fn a_folder_is_stored_only_where_that_is_worth_it() {
+        let dir = Scratch::new("worth");
+        let stored = |names: &[&str]| {
+            let level = dir.level(names);
+            assert!(level == PACK_LEVEL || level == flate2::Compression::none(), "{level:?}");
+            level != PACK_LEVEL
+        };
+        dir.sized("code.rs", 8 * STORE_LEAST);
+        assert!(!stored(&["./code.rs", "./sub/f.txt"]), "source");
+        assert!(!stored(&[]), "nothing");
+        // From the least on, and not a byte before.
+        dir.sized("a.zip", STORE_LEAST - 1);
+        assert!(!stored(&["./a.zip"]));
+        dir.sized("a.zip", STORE_LEAST);
+        assert!(stored(&["./a.zip", ""]));
+        // From three quarters on, and not a byte before.
+        dir.sized("a.zip", 3 * STORE_LEAST);
+        dir.sized("b.txt", STORE_LEAST);
+        assert!(stored(&["./a.zip", "./b.txt"]));
+        dir.sized("b.txt", STORE_LEAST + 1);
+        assert!(!stored(&["./a.zip", "./b.txt"]));
+        // One that is past the most a sandbox is sent as it is may fit compressed.
+        dir.sized("a.zip", pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST - 4 * STORE_LEAST);
+        assert!(stored(&["./a.zip"]));
+        dir.sized("a.zip", pill_proto::sandbox_jobs::SANDBOX_ARCHIVE_MOST - STORE_LEAST);
+        assert!(!stored(&["./a.zip"]));
+        dir.sized("a.zip", 1 << 40);
+        assert!(!stored(&["./a.zip"]));
+    }
+
+    /// What is not sent is not counted: nothing is looked at through a link nor
+    /// out of the folder, and a name not there is left for the pack to say.
+    #[test]
+    fn what_is_not_a_file_in_the_folder_says_nothing_of_the_level() {
+        let dir = Scratch::new("uncounted");
+        std::fs::write(dir.0.join("outside/big.zip"), noise(2 << 20)).unwrap();
+        symlink("../outside/big.zip", dir.work().join("link.zip")).unwrap();
+        symlink("../outside", dir.work().join("out")).unwrap();
+        std::fs::create_dir(dir.work().join("folder.zip")).unwrap();
+        let whole = dir.0.join("outside/big.zip");
+        let uncounted = ["./link.zip", "./out/big.zip", "./../outside/big.zip", whole.to_str().unwrap(), "./folder.zip", "./gone.zip", "./gone/a.zip", "./a.txt/a.zip"];
+        assert_eq!(dir.level(&uncounted), PACK_LEVEL);
+        // Nor do they keep what is there from being counted.
+        dir.sized("in.zip", STORE_LEAST);
+        assert_eq!(dir.level(&[&uncounted[..], &["./in.zip"]].concat()), flate2::Compression::none());
+        // A list that cannot be read is no list.
+        let broken = [Ok(b"./in.zip".to_vec()), Err(io::Error::other("torn"))];
+        assert_eq!(level_of(at::open_path(&dir.work()).unwrap(), broken.into_iter()).unwrap_err().to_string(), "torn");
+    }
+
+    #[test]
+    fn a_file_is_known_for_compressed_by_its_ending_in_any_case() {
+        for name in ["a.tgz", "a.tar.gz", "a.gz", "a.zst", "a.tar.zst", "a.xz", "a.bz2", "a.zip", "a.7z", "a.mp4", "a.mov", "a.mkv", "a.webm", "a.webp", "a.jpg", "a.jpeg", "a.png", "a.avif", "a.woff2", "a.mp3", "a.m4a", "a.aac", "a.ogg", "a.flac", "a.br", "A.TAR.GZ", "photo.JPeG"] {
+            assert!(is_compressed(OsStr::new(name)), "{name}");
+        }
+        for name in ["a.rs", "a.tar", "a.svg", "a.woff", "zip", ".gz", "a.zip.txt", "a.zipx", "agz", "a."] {
+            assert!(!is_compressed(OsStr::new(name)), "{name}");
+        }
+        assert!(is_compressed(OsStr::from_bytes(b"\xff.zip")) && !is_compressed(OsStr::from_bytes(b"a.\xff")));
     }
 
     /// The race this program is for: a folder swapped for a link after the

@@ -5169,6 +5169,12 @@ pub const HOST_PROOF_UNREADABLE: &str = "permission denied: the host proof is th
 /// that leads there) is this node's host proof, or a new one being written
 /// beside it (`.host-proof.*`): such a read is refused for everyone.
 pub fn names_host_proof(data: &Path, path: &str) -> bool {
+    names_host_proof_beside(data, path, &pill_files::Whereabouts::of(data))
+}
+
+/// As [`names_host_proof`], with what was looked up for `at`, a place looked at
+/// for this same read: never one kept from another.
+pub(crate) fn names_host_proof_beside(data: &Path, path: &str, at: &pill_files::Whereabouts) -> bool {
     let root = data.join(DIR);
     // Read as the file reader reads it (`pill_files::resolve_unrestricted`):
     // trimmed, a `file://` address taken as its path, `~/` and `~\`
@@ -5178,7 +5184,6 @@ pub fn names_host_proof(data: &Path, path: &str) -> bool {
     let expanded = pill_files::expand(raw);
     // What is mounted not known: nor is what other paths lead to it. Looked up
     // once for all that is asked below, so that none of it goes without.
-    let at = pill_files::Whereabouts::of(&root);
     if at.looked(path).is_err() {
         return true;
     }
@@ -12606,6 +12611,12 @@ esac
         assert!(names_host_proof(&data, hard.to_str().unwrap()), "a hard link to it");
         for fine in [data.join(DIR).join(SECRETS_FILE), dir.join("host-proof"), data.join(DIR).join("bin").join("host-proof")] {
             assert!(!names_host_proof(&data, fine.to_str().unwrap()), "{}", fine.display());
+        }
+        // Alike with what was looked up for another place.
+        let near = pill_files::Whereabouts::of(&dir);
+        for path in [&file, &link, &folder_link.join(HOST_PROOF), &hard, &data.join(DIR).join(".host-proof.abc"), &data.join(DIR).join(SECRETS_FILE), &dir.join("host-proof"), &dir.join("gone")] {
+            let path = path.to_str().unwrap();
+            assert_eq!(names_host_proof_beside(&data, path, &near), names_host_proof(&data, path), "{path}");
         }
         let _ = std::fs::remove_dir_all(dir);
         // From `~`, as the file reader expands it: `~/` and `~\` alike
