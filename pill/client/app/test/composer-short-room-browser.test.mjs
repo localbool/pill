@@ -12,6 +12,8 @@
 //   end of the scroll. Where not one row has room (a phone on its side) the line opens them in a sheet instead
 //   (thread/footRoom.ts), and room for one list of two draws the one opened last.
 //   Folded there, neither is open; a file or a long paste a sheet's row opens closes the sheet first.
+// - A text file a queued row carries opens beside the thread, over it on a phone: the focus goes into the file, the thread
+//   behind is inert, and closed by its × or by Escape the focus is back on the chip, or on the line once the chip is gone.
 // - A short open list takes no more of a long draft than it stands on (`--th-lists`): 240px of it on a desktop and a tablet.
 //
 //   PILL_SHOTS=<dir>: a picture of each state too.
@@ -420,6 +422,88 @@ test("a file or a long paste opened from a queued row in the sheet: the sheet cl
     await focusOn(".th-qnext-h");
   }
   await turnTo(PHONE);
+});
+
+/** The file over the thread: whether it has the focus, and every part of the pane behind it that is not inert. */
+const OVER = `(() => { const th = ${TH}, box = th.querySelector(':scope>.dlp'), on = document.activeElement; return { mode: box?.dataset.mode ?? null, within: !!box && box.contains(on), live: [...th.children].filter((e) => e !== box && !e.matches('.lnp-scrim') && !e.hasAttribute('inert')).map((e) => e.className) }; })()`;
+const COVERED = { mode: "over", within: true, live: [] };
+const uncovered = async (at) => assert.equal(await app.run(`${TH}.querySelectorAll(':scope>[inert]').length`), 0, `${at}: nothing behind is left inert`);
+/** Pressed by a finger: the pointer said first, so what opens is not taken for a key's. */
+const tap = (el) => app.run(`(() => { const e = ${el}; e.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' })); e.focus(); e.click(); return true; })()`);
+async function shut(how) {
+  if (how === "×") await tap(`${TH}.querySelector(':scope>.dlp .dlv-close')`);
+  else for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await app.until(`!${TH}.querySelector(':scope>.dlp')`, 8_000);
+  await sleep(250);
+}
+/** The chip of the attached file, its row opened first, in the foot's list or in the sheet. */
+async function fileChip(within) {
+  const chip = `[...document.querySelectorAll('${within} .sys-body .acb')].find((c) => c.textContent.includes('sweep-notes.txt'))`;
+  await app.run(`(() => { for (const b of document.querySelectorAll('${within} .sys-btn')) if (b.getAttribute('aria-expanded') === 'false') b.click(); return true; })()`);
+  await app.until(`!!${chip}`, 5_000);
+  await sleep(300);
+  return chip;
+}
+const fileOver = async () => {
+  await app.until(`!!${TH}.querySelector(':scope>.dlp .dlv-close')`, 15_000);
+  await sleep(500);
+};
+
+test("a text file a queued row carries: the focus goes into it and the thread behind is inert; × and Escape give the focus back", async () => {
+  await go(C);
+  const kept = cmd("attachment.upload", { name: "sweep-notes.txt", mime: "text/plain", data: Buffer.from("Two stale pages under ops/.\nBoth are flagged.\n").toString("base64") });
+  const id = JSON.stringify(kept).match(/att_[0-9A-HJKMNP-TV-Z]{26}/)?.[0];
+  assert.ok(id, J(kept));
+  cmd("thread.send_attached", { thread: C, text: "The sweep's notes are attached.", attachments: [id] }, PEER);
+  await app.until(`${TH}.querySelector('.th-foot .th-qnext-n')?.textContent === '2'`, 20_000);
+  for (const how of ["×", "Escape"]) {
+    // Upright, from the list in the foot.
+    await turnTo(PHONE);
+    await open(".th-qnext-h", true);
+    let chip = await fileChip(".th-foot .th-qnext-l");
+    await tap(chip);
+    await fileOver();
+    assert.deepEqual(await app.run(OVER), COVERED, `upright, ${how}`);
+    await shot(`file-upright-${how === "×" ? "x" : "escape"}`);
+    await shut(how);
+    assert.equal(await app.run(`document.activeElement === ${chip}`), true, `upright, ${how}: back on the chip`);
+    await uncovered(`upright, ${how}`);
+    // On its side, from the sheet: gone first, so its line is what the file goes back to.
+    await turnTo(side(844, 390));
+    await tapLine(".th-qnext-h");
+    await app.until(`!!document.querySelector('.foot-sheet .foot-sheet-l .sys')`, 5_000);
+    chip = await fileChip(".foot-sheet");
+    await tap(chip);
+    await fileOver();
+    assert.equal(await app.run(`!!document.querySelector('.foot-sheet')`), false, "the sheet closed first");
+    assert.deepEqual(await app.run(OVER), COVERED, `on its side, ${how}`);
+    await shut(how);
+    assert.equal(await app.run(`!!document.activeElement?.matches('.th-qnext-h')`), true, `on its side, ${how}: back on the line`);
+    await uncovered(`on its side, ${how}`);
+  }
+  // The chip gone meanwhile (the phone turned, its list folded for want of room): the line has the focus.
+  await turnTo(PHONE);
+  await open(".th-qnext-h", true);
+  await tap(await fileChip(".th-foot .th-qnext-l"));
+  await fileOver();
+  await turnTo(side(844, 390));
+  assert.deepEqual(await app.run(OVER), COVERED, "turned under it");
+  assert.equal(await app.run(`!!${TH}.querySelector('.th-foot .th-qnext-l')`), false, "the list folded");
+  await shut("×");
+  assert.equal(await app.run(`!!document.activeElement?.matches('.th-qnext-h')`), true, "the line, its row gone");
+  // The line gone too: nothing is focused that would bring the keys up.
+  await turnTo(PHONE);
+  await tap(await fileChip(".th-foot .th-qnext-l"));
+  await fileOver();
+  for (let i = 0; i < 8 && (await app.run(`!!${TH}.querySelector('.th-qnext')`)); i++) {
+    await app.run(`(${TH}.querySelector('.th-qnext .sys-go[aria-label="Remove from queue"]')?.click(), true)`);
+    await sleep(400);
+  }
+  assert.equal(await app.run(`!!${TH}.querySelector('.th-qnext')`), false, "the queue is empty");
+  assert.deepEqual(await app.run(OVER), COVERED, "the file keeps the focus as the queue goes");
+  await shut("×");
+  assert.equal(await app.run(`document.activeElement === document.body`), true, "no field is focused under a finger");
+  await uncovered("the line gone");
 });
 
 test("a short open list leaves a long draft its 240px on a desktop and a tablet, and nothing is cut", async () => {
