@@ -1461,6 +1461,11 @@ fn a_credentialed_mcp_address_said_with_its_braces_is_cut_at_start() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A made-up JWT that says it is a sandbox's own token (`"type":"box-scoped"`),
+/// and one that says it is a program's.
+const BOX_JWT: &str = concat!("eyJhbGciOiJIUzI1NiJ9", ".", "eyJ0eXBlIjoiYm94LXNjb3BlZCJ9", ".", "c2lnbmF0dXJl");
+const OTHER_JWT: &str = concat!("eyJhbGciOiJIUzI1NiJ9", ".", "eyJzdWIiOiIxIn0", ".", "c2lnbmF0dXJl");
+
 /// The keys an earlier hub kept in jobs, cut as the hub starts: in an ended
 /// job's row and in its events, never in what a job yet to run runs; a clean
 /// row is not written, and the next start writes nothing.
@@ -1469,7 +1474,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     use pill_record::RecordStore;
     let hub_id = "abcdefghijklmnopqrstuvwxyz234567";
     let (key, token) = ("pv-s3cr3t-key-01", "Q2FyZHNBcmVQdWJsaWNMaW5rAAAA-_BBBBCCCCDDDDEE");
-    let holds = |text: &str| text.contains(key) || text.contains(token) || text.contains("pa55word");
+    let holds = |text: &str| text.contains(key) || text.contains(token) || text.contains("pa55word") || text.contains("bx-s3cr3t") || text.contains(BOX_JWT);
     let dir = std::env::temp_dir().join(format!("pill-job-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1496,6 +1501,10 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
         (JobState::Done, format!(r#"echo '{{"u":"https:\/\/r\/d\/{hub_id}\/{token}"}}'"#), format!(r#"echo '{{"u":"https:\/\/r\/d\/{hub_id}\/[redacted]"}}'"#)),
         (JobState::Done, format!("u=https%3A%2F%2Fr%2Fd%2F{hub_id}%2F{token}"), format!("u=https%3A%2F%2Fr%2Fd%2F{hub_id}%2F[redacted]")),
         (JobState::Done, "git clone https://bot:pa55word@git.example/r".to_owned(), "git clone https://***@git.example/r".to_owned()),
+        // A sandbox's own token: by its name, in either case, and alone.
+        (JobState::Done, "ASCII_TOKEN=bx-s3cr3t-01 make".to_owned(), "ASCII_TOKEN=[redacted] make".to_owned()),
+        (JobState::Failed, r#"{"ascii_token": "bx-s3cr3t-02"}"#.to_owned(), r#"{"ascii_token": "[redacted]"}"#.to_owned()),
+        (JobState::Stopped, format!("curl -H 'authorization: bearer {BOX_JWT}' https://h/"), "curl -H 'authorization: bearer [redacted]' https://h/".to_owned()),
     ];
     // A link's slashes each written their own way.
     let mixed = [("/", "%2F"), ("%2f", "/"), (r"\/", "%2f"), ("%2F", r"\/"), ("/", r"\/"), (r"\/", "/")]
@@ -1516,7 +1525,7 @@ fn a_links_key_an_earlier_hub_kept_in_a_job_is_cut_at_start() {
     keep_as(&live, &kept[0].1);
     let clean = job(&mut w, 91, Some(JobState::Done));
     let near = job(&mut w, 92, Some(JobState::Done));
-    keep_as(&near, "ls /d/data https://h/?a@b && echo _token=");
+    keep_as(&near, &format!("ls /d/data https://h/?a@b && echo _token= $ASCII_TOKEN {OTHER_JWT}"));
     let row = |w: &World, id: &JobId| w.store.find::<Job>(id.as_str()).unwrap().unwrap();
     // One let go of, as `retire` leaves it: only its events say its command.
     let retired = job(&mut w, 93, Some(JobState::Done));
@@ -1605,6 +1614,9 @@ const CUT: &str = "curl 'https://h/?_token=[redacted]&x=1'";
 /// A start's mark of how far the jobs are cut: the rules' version, the
 /// jobs' revision and the events' number.
 type Mark = (i64, i64, i64);
+
+/// The rules' version a start cuts by now.
+const RULES: i64 = 2;
 
 impl KeptKeys {
     fn new(name: &str) -> KeptKeys {
@@ -1738,7 +1750,7 @@ fn a_start_cuts_the_jobs_keys_once_and_the_next_reads_only_what_is_new() {
     assert!(old.iter().all(|job| k.is_cut(job)));
     let at: i64 = k.raw.query_row("SELECT MAX(rev) FROM r_job", [], |r| r.get(0)).unwrap();
     let (rules, job_rev, event_seq) = k.mark().unwrap();
-    assert_eq!((rules, job_rev), (1, at), "the rows it wrote itself are not read again");
+    assert_eq!((rules, job_rev), (RULES, at), "the rows it wrote itself are not read again");
     assert_eq!(k.past_the_mark(), (0, 0));
 
     // A clean start: nothing to read, nothing said, no revision taken.
@@ -1747,7 +1759,7 @@ fn a_start_cuts_the_jobs_keys_once_and_the_next_reads_only_what_is_new() {
     assert!(k.start().events.is_empty());
     assert_eq!((k.w.store.revision(), k.past_the_mark()), (rev, (0, 0)));
     let after = k.mark().unwrap();
-    assert!((after.0, after.1) == (1, at) && after.2 >= event_seq, "{after:?}");
+    assert!((after.0, after.1) == (RULES, at) && after.2 >= event_seq, "{after:?}");
 
     // What is before the mark is not read again, whatever it says.
     k.keep_whole(&old[0]);
@@ -1842,14 +1854,22 @@ fn a_job_written_again_at_a_revision_already_used_is_still_past_the_mark() {
 }
 
 /// The mark is taken only for what it says: made by other rules, or past the
-/// end of the record's jobs or events (one put together from two copies),
-/// every job and event is read again.
+/// end of the record's jobs or events (one put together from two copies), or
+/// at no place in them, every job and event is read again.
 #[test]
 fn a_mark_of_other_rules_or_past_the_records_end_has_every_job_read_again() {
     let mut k = KeptKeys::new("stale-mark");
     let job = k.ended_whole(0);
     k.start();
-    for (column, to) in [("rules_version", 0), ("rules_version", 2), ("job_rev", 1_000_000), ("event_seq", 1_000_000)] {
+    for (column, to) in [
+        ("rules_version", 0),
+        ("rules_version", RULES - 1),
+        ("rules_version", RULES + 1),
+        ("job_rev", 1_000_000),
+        ("event_seq", 1_000_000),
+        ("job_rev", -1),
+        ("event_seq", -1),
+    ] {
         k.keep_whole(&job);
         assert!(!says_it_cut(&k.start()), "the premise: before the mark, not read");
         assert!(!k.is_cut(&job), "the premise");
@@ -1858,6 +1878,54 @@ fn a_mark_of_other_rules_or_past_the_records_end_has_every_job_read_again() {
         assert!(says_it_cut(&k.start()), "{column} {to}");
         assert!(k.is_cut(&job), "{column} {to}");
         let mark = k.mark().unwrap();
-        assert!(mark.0 == 1 && mark.1 < 1_000_000 && mark.2 < 1_000_000, "{column} {to}: {mark:?}");
+        assert!(mark.0 == RULES && (0..1_000_000).contains(&mark.1) && (0..1_000_000).contains(&mark.2), "{column} {to}: {mark:?}");
     }
+}
+
+/// A history that no longer reaches the mark's revision, though the jobs and
+/// the events' numbers do: the hub would give revisions from before the mark
+/// again, so every job and event is read again.
+#[test]
+fn a_mark_past_the_revision_the_history_reaches_has_every_job_read_again() {
+    let mut k = KeptKeys::new("short-history");
+    let job = k.ended_whole(0);
+    k.start();
+    let (_, job_rev, event_seq) = k.mark().unwrap();
+    k.keep_whole(&job);
+    assert!(k.raw.execute("UPDATE events SET rev = ?1 - 1 WHERE rev >= ?1", [job_rev]).unwrap() > 0);
+    let newest = |sql: &str| k.raw.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert!(newest("SELECT MAX(rev) FROM r_job") >= job_rev && newest("SELECT MAX(seq) FROM events") >= event_seq, "the premise: only the history's revision falls short");
+
+    k.reopen();
+    assert!(says_it_cut(&k.start()));
+    assert!(k.is_cut(&job));
+    let reached = k.raw.query_row("SELECT MAX(rev) FROM events", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert!(k.mark().unwrap().1 <= reached, "{:?} {reached}", k.mark());
+}
+
+/// A sandbox's own token that a start by the first rules did not look for,
+/// in jobs and events before its mark, is cut by the first start that does;
+/// the next reads none of them again.
+#[test]
+fn a_sandboxs_token_the_first_rules_passed_over_is_cut_at_the_next_start() {
+    let mut k = KeptKeys::new("box-token");
+    let kept = ["ASCII_TOKEN=bx-s3cr3t-01 make".to_owned(), "export ascii_token='bx-s3cr3t-02'".to_owned(), format!("echo {BOX_JWT}")];
+    let jobs: Vec<JobId> = (0..kept.len()).map(|n| k.ended_whole(n)).collect();
+    k.start();
+    for (job, whole) in jobs.iter().zip(&kept) {
+        k.raw.execute("UPDATE r_job SET body = json_set(body, '$.command', ?1, '$.log', ?1, '$.output_tail', ?1) WHERE id = ?2", [whole.as_str(), job.as_str()]).unwrap();
+        k.raw.execute("UPDATE events SET detail = json_set(detail, '$.command', ?1) WHERE row_id = ?2 AND kind = 'job.asked'", [whole.as_str(), job.as_str()]).unwrap();
+        k.raw.execute("UPDATE events SET detail = json_set(detail, '$.reason', ?1) WHERE row_id = ?2 AND kind = 'job.ended'", [whole.as_str(), job.as_str()]).unwrap();
+    }
+    k.set_mark("rules_version", 1);
+
+    k.reopen();
+    assert!(says_it_cut(&k.start()));
+    for job in &jobs {
+        for said in [k.body(job), k.told(job)] {
+            assert!(!said.contains("bx-s3cr3t") && !said.contains(BOX_JWT) && said.contains("[redacted]"), "{said}");
+        }
+    }
+    assert_eq!((k.mark().unwrap().0, k.past_the_mark()), (RULES, (0, 0)));
+    assert!(k.start().events.is_empty());
 }

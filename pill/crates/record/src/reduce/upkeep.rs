@@ -494,15 +494,27 @@ const JOB_TEXTS: [&str; 3] = ["command", "log", "output_tail"];
 /// Those of what its events tell.
 const EVENT_TEXTS: [&str; 2] = ["command", "reason"];
 
+/// The events that tell one: `job.started` names a thread and a placement,
+/// and `project.sandbox_job_failed`, a project's, the job's id alone.
+const EVENT_KINDS: [EventKind; 2] = [EventKind::JobAsked, EventKind::JobEnded];
+
+/// The states of a job that is over, as its row keeps them
+/// ([`JobState::ended`]): any other keeps its command, which is what runs.
+const ENDED_STATES: [&str; 3] = ["done", "failed", "stopped"];
+
 /// What of `column` (a row's body, an event's detail, as kept) may hold a
-/// link's key or an address's user part: a wide net, each it finds then
-/// decided by the cut itself. `LIKE` takes either case.
+/// link's key, a sandbox's own token or an address's user part: a wide net,
+/// each it finds then decided by the cut itself. `LIKE` takes either case.
+///
+/// A sandbox's token is told by its name (`ASCII_TOKEN`), or, where it
+/// stands alone, as any JWT is: two parts, each starting `eyJ`, a dot
+/// between them. JSON keeps both as they are written.
 ///
 /// A link's `/d/` may have each of its slashes written its own way (`/`,
 /// `%2F`, or `\/`, whose `\` JSON keeps as `\\`): every pair is looked for.
 /// Before the `d` a `\/` ends in `/`, so it needs no pair of its own.
 fn may_hold_a_key(column: &str) -> String {
-    let mut likes = vec![r"%\_token=%".to_owned(), r"%\_token\%3d%".to_owned(), r"%\%5ftoken%".to_owned(), "%://%@%".to_owned()];
+    let mut likes = vec![r"%\_token=%".to_owned(), r"%\_token\%3d%".to_owned(), r"%\%5ftoken%".to_owned(), "%://%@%".to_owned(), r"%ascii\_token%".to_owned(), "%eyj%.eyj%".to_owned()];
     for before in ["/", r"\%2f"] {
         for after in ["/", r"\%2f", r"\\"] {
             likes.push(format!("%{before}d{after}%"));
@@ -511,9 +523,9 @@ fn may_hold_a_key(column: &str) -> String {
     likes.iter().map(|like| format!(r"{column} LIKE '{like}' ESCAPE '\'")).collect::<Vec<_>>().join(" OR ")
 }
 
-/// A link's key (a sandbox preview's, a file download's) or an address's
-/// user part an earlier hub kept of a job, cut each time the hub starts
-/// (`hub.connection_found`) as a job's end cuts it now
+/// A link's key (a sandbox preview's, a file download's), a sandbox's own
+/// token or an address's user part an earlier hub kept of a job, cut each
+/// time the hub starts (`hub.connection_found`) as a job's end cuts it now
 /// ([`pill_proto::link_tokens::redact`]):
 ///
 /// - An ended job's command, reason and output tail. A queued or running
@@ -541,7 +553,7 @@ pub(crate) fn scrub_job_keys(ctx: &mut Ctx) -> R<usize> {
     let mut changed = 0;
     for (id, gone, body) in jobs_that_may_hold_a_key(ctx, past.map(|mark| mark.job_rev))? {
         let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&body) else { continue };
-        let ended = matches!(body["state"].as_str(), Some("done" | "failed" | "stopped"));
+        let ended = body["state"].as_str().is_some_and(|state| ENDED_STATES.contains(&state));
         if !(gone || ended) || !cut_texts(&mut body, &JOB_TEXTS) {
             continue;
         }
@@ -572,12 +584,16 @@ pub(crate) fn scrub_job_keys(ctx: &mut Ctx) -> R<usize> {
 }
 
 /// The version of the rules a job's keys are cut by: what is looked for
-/// ([`may_hold_a_key`]), in which fields ([`JOB_TEXTS`], [`EVENT_TEXTS`]),
-/// and what is cut of it ([`pill_proto::link_tokens::redact`] and the
-/// [`pill_proto::userinfo`] it goes by). Raised with any change to what they
-/// find, so the next start reads every job and event again by the new ones:
-/// a test holds it to their source.
-const JOB_KEY_RULES_VERSION: i64 = 1;
+/// ([`may_hold_a_key`]), in which jobs and events ([`ENDED_STATES`],
+/// [`EVENT_KINDS`]) and which of their fields ([`JOB_TEXTS`],
+/// [`EVENT_TEXTS`]), and what is cut of it ([`cut_texts`], by
+/// [`pill_proto::link_tokens::redact`] and the [`pill_proto::userinfo`] it
+/// goes by). Raised with any change to what they find, so the next start
+/// reads every job and event again by the new ones: a test holds it to their
+/// source.
+///
+/// 2: a sandbox's own token is looked for too, by its name or as a JWT.
+const JOB_KEY_RULES_VERSION: i64 = 2;
 
 /// How far the jobs and their events are cut, as the last start that cut
 /// them left it (`job_key_scrub`), kept in the same change as the cuts. A
@@ -612,8 +628,17 @@ impl JobKeysMark {
     /// the rules as they are now, and the record still reaches it. One that
     /// does not is not the record the mark was made on (put together from
     /// two copies, say), so nothing is taken as cut.
+    ///
+    /// The history reaches the mark's revision too ([`JobKeysMark::after`]).
+    /// Where it no longer does, the hub gives revisions from before the mark
+    /// again, and a job written at one would be taken as cut.
     fn holds(&self, conn: &rusqlite::Connection) -> R<bool> {
-        Ok(self.rules_version == JOB_KEY_RULES_VERSION && newest(conn, NEWEST_JOB_REV)? >= self.job_rev && newest(conn, NEWEST_EVENT_SEQ)? >= self.event_seq)
+        Ok(self.rules_version == JOB_KEY_RULES_VERSION
+            && self.job_rev >= 0
+            && self.event_seq >= 0
+            && newest(conn, NEWEST_JOB_REV)? >= self.job_rev
+            && newest(conn, NEWEST_EVENT_REV)? >= self.job_rev
+            && newest(conn, NEWEST_EVENT_SEQ)? >= self.event_seq)
     }
 
     /// The mark once this change has cut every key there was; `cut`: it cut
@@ -684,13 +709,12 @@ fn cut_texts(body: &mut serde_json::Value, keys: &[&str]) -> bool {
     cut
 }
 
-/// The command and the reason the jobs' events tell, cut in place: of
-/// `job.asked` and `job.ended`, the only ones that say either (`job.started`
-/// names a thread and a placement; `project.sandbox_job_failed`, a project's,
-/// the job's id alone). How many events changed.
+/// The command and the reason the jobs' events tell, cut in place: of the
+/// only ones that say either ([`EVENT_KINDS`]). How many events changed.
 /// Of those numbered past `past` alone, or, with none, of them all.
 fn cut_job_events(ctx: &Ctx, past: Option<i64>) -> R<usize> {
-    let mut params: Vec<rusqlite::types::Value> = [RowKind::Job.as_str(), EventKind::JobAsked.as_str(), EventKind::JobEnded.as_str()].map(|name| name.to_owned().into()).into();
+    let [asked, ended] = EVENT_KINDS;
+    let mut params: Vec<rusqlite::types::Value> = [RowKind::Job.as_str(), asked.as_str(), ended.as_str()].map(|name| name.to_owned().into()).into();
     params.extend(past.map(Into::into));
     let events = ctx
         .conn
@@ -1532,10 +1556,34 @@ mod tests {
 
     use super::*;
 
-    /// A source file's code: its tests, comments and layout left out.
+    /// `source` as it is compiled: its comments and layout left out.
     fn code(source: &str) -> String {
-        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
         source.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A source file but its tests, the module it ends in. A helper for
+    /// tests alone further up is read as code, and so is all after it.
+    fn without_tests(source: &str) -> &str {
+        let (code, tests) = source.rsplit_once("\n#[cfg(test)]\nmod tests {\n").expect("the file ends in its tests");
+        assert_eq!(tests.find("\n}\n"), Some(tests.len() - 3), "nothing stands after the tests");
+        code
+    }
+
+    /// The function `name` of `source`, from its first line to its last.
+    fn function<'a>(source: &'a str, name: &str) -> &'a str {
+        let starts: Vec<usize> = source.match_indices(&format!("\nfn {name}(")).map(|(at, _)| at + 1).collect();
+        let [start] = starts[..] else { panic!("one `{name}`, not {}", starts.len()) };
+        let end = source[start..].find("\n}\n").expect("its end");
+        &source[start..start + end + 2]
+    }
+
+    /// Code after a helper for tests alone is held to the version too, and so
+    /// is that helper; only the tests at the end are not.
+    #[test]
+    fn a_test_only_helper_hides_no_code_after_it() {
+        let source = "fn a() {}\n\n#[cfg(test)]\nfn helper() {}\n\n// Why.\nfn b() {\n    a()\n}\n\n#[cfg(test)]\nmod tests {\n    fn c() {}\n}\n";
+        assert_eq!(code(without_tests(source)), "fn a() {}\n#[cfg(test)]\nfn helper() {}\nfn b() {\na()\n}");
+        assert_eq!(function(source, "b"), "fn b() {\n    a()\n}");
     }
 
     /// The rules a job's keys are cut by, held to their version: a record
@@ -1543,17 +1591,20 @@ mod tests {
     #[test]
     fn the_rules_a_jobs_keys_are_cut_by_are_held_to_their_version() {
         let rules = [
-            code(include_str!("../../../proto/src/link_tokens.rs")),
-            code(include_str!("../../../proto/src/userinfo.rs")),
+            code(without_tests(include_str!("../../../proto/src/link_tokens.rs"))),
+            code(without_tests(include_str!("../../../proto/src/userinfo.rs"))),
+            code(function(include_str!("upkeep.rs"), "cut_texts")),
             may_hold_a_key("body"),
             JOB_TEXTS.join(","),
             EVENT_TEXTS.join(","),
+            ENDED_STATES.join(","),
+            EVENT_KINDS.map(|kind| kind.as_str()).join(","),
         ];
         assert!(rules.iter().all(|rule| !rule.is_empty()));
         let digest: String = Sha256::digest(rules.join("\n\n")).iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(
             (JOB_KEY_RULES_VERSION, digest.as_str()),
-            (1, "46df7b276a31a4c21a62500ce2f6170071124955fa440e415b43356878ec376e"),
+            (2, "ba76ff1d0adc64994b52db9950fc5a307596efbea74d1d9166fcb3cf2688e3bc"),
             "What is cut from a job, or how it is found, has changed. If anything is found or cut now that was not, raise JOB_KEY_RULES_VERSION, \
              or no record already cut is ever read again for it; then put the version and the digest here."
         );
