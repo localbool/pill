@@ -93,6 +93,9 @@ test("message-actions.css: the rows' 44px finger boxes, their icons placed towar
   assert.match(css, /^\.msgs \.ag>\.btw\.btw-one\+\.ag-tl\{--ag-tl-x:3px\}$/m);
   assert.equal([...css.matchAll(/--ag-tl-x:/g)].length, 2, "--ag-tl-x is set only after work");
   const app = readFileSync(resolve(SRC, "design/app.css"), "utf8");
+  // The rows fade in .12s, held here: the tests in the page wait a fade out, so a slower one would pass them.
+  assert.match(css, /^\.ag-tl\{[^}]*;opacity:0;transition:opacity \.12s\}$/m, "a reply's row fades in .12s");
+  assert.match(app, /^\.me-tl\{[^}]*;opacity:0;transition:opacity \.12s\}$/m, "a message's row fades in .12s");
   assert.match(app, /\.th \.alh\{display:grid;grid-template-columns:20px minmax\(0,1fr\) auto;[^}]*padding:6px 8px;/, "a line's mark cell (20px) and inset (8px) the 11px is made of");
   assert.match(app, /^\.th \.alc>\.ic,\.th \.alc>svg\{width:14px;height:14px;margin:0\}$/m);
   // The small cut is for Pill's own marks: an integration's (`svg.int-ic`) and a password manager's keep their makers' line.
