@@ -4540,17 +4540,16 @@ mod real_git {
     /// nothing is left.
     #[test]
     fn git_is_not_started_with_no_time_left() {
-        let dir = Dir::new();
-        let ran = dir.0.join("ran");
         let listing = Listing(Mutex::new(Duration::from_millis(1500)));
-        let run = |wait: &str| listing.ended(Command::new("sh").args(["-c", "echo >> \"$1\"; exec sleep \"$2\"", "sh"]).arg(&ran).arg(wait)).map(|out| out.status.success()).map_err(|e| e.kind());
+        let run = |wait: &str| listing.ended(Command::new("sh").args(["-c", "exec sleep \"$1\"", "sh"]).arg(wait)).map(|out| out.status.success()).map_err(|e| e.kind());
         assert_eq!(run("0.5"), Ok(true));
         assert!(*listing.0.lock().unwrap() <= Duration::from_secs(1));
         for _ in 0..2 {
             assert_eq!(run("100"), Err(std::io::ErrorKind::TimedOut));
             assert_eq!(*listing.0.lock().unwrap(), Duration::ZERO);
         }
-        assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 2, "the last was not started");
+        // (One that is not there would be said to be, were it started.)
+        assert_eq!(listing.ended(&mut Command::new("/none/there")).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     }
 
     /// Nor a path's, of however many folders.
