@@ -60,9 +60,11 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   **Update**, or by itself while auto-update or **Download updates automatically** is on, and installs
   it when you restart or quit Pill. The hub's `User-Agent` header names only the release (`pill-hub/<version>`): no commit
   hash, no instance ID, and no hardware or OS details. The desktop app's
-  names only its own release (`pill-desktop/<version>`). When you update, or when auto-update (off by default in
-  Settings → Updates) starts one, downloads fetch the signed file for each machine's platform
-  from the addresses in the manifest, and each file is checked against it. On the `stable` track the
+  names only its own release (`pill-desktop/<version>`). A build from source that is given no release
+  version sends `0.1.0` in its place (`pill-hub/0.1.0`, `pill-desktop/0.1.0`), as does any hub started
+  with `PILL_HUB_DEMO_SEATS=1`, and the counts below leave those out. When you update, or when
+  auto-update (off by default in Settings → Updates) starts one, downloads fetch the signed file for
+  each machine's platform from the addresses in the manifest, and each file is checked against it. On the `stable` track the
   hub and the desktop app also fetch the release's build provenance (`slsa-provenance.sigstore.json`,
   and `sigstore-trusted-root.json` with its signature where there is one) from the same release's
   folder on the same servers, and check on your machine that this repository's release workflow
@@ -208,8 +210,9 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   their duration, client count, coarse traffic size, country and the hub's release channel (`stable` or
   `redpill`, read from that `User-Agent`), under a keyed hash of the hub's relay ID that stays the same
   for that hub. It never stores the ID itself, the version or the `User-Agent` itself, IP addresses or
-  anything you send. A development build's own connection, heartbeat and tunnel events are not counted
-  at all (a pairing link opened for one still is). Individual event rows are kept for about 90 days and
+  anything you send. A development build's own connection, heartbeat and tunnel events
+  (`pill-hub/0.1.0`, as above) are not counted at all (a pairing link opened for one still is).
+  Individual event rows are kept for about 90 days and
   daily active cohort pairs are archived for aggregate retention (see `https://pill.dev/privacy/`).
 - **External agents (`pill/agent-skill/pill-agent.mjs`).** The client an agent of yours outside Pill
   runs on its own machine connects only to the hub or relay its pairing link names, through the
