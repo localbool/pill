@@ -3,6 +3,115 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.5-redpill.3",
+      "released_at": "2026-12-31",
+      "title": "Live Cloud Sandbox Screens & Takeover, Project Warm Bases, and Faster Settings Lists",
+      "summary": "Introduces live Cloud Sandbox Screens across Linux, Windows, macOS, and Android right inside threads with instant Take over and Hand back controls plus an Allow Windows toggle and capability chips in Settings; speeds up sandbox startups and Hub boots with project-repository warm bases, incremental Git mirrors, non-blocking folder packing, and incremental startup job scans; and virtualizes long model lists in Settings alongside cleaner button hover fills and steadier phone Composer layouts. Also refines the PDF toolbar, Word table cells with symbols, live Settings and update-channel sync, Chinese provider reasons, nine security-updated built-in integrations, Conftest config pinning, hosted media-render approval gates, shared MCP tool catalogs, OpenCode config checks, repository-scoped wiki watch paths, and stricter agent run isolation.",
+      "highlights": [
+        {
+          "id": "cloud-sandbox-screens-and-live-takeover",
+          "title": "Live cloud sandbox screens with instant Take over and Hand back",
+          "description": "Agents can now start and drive live graphical screens on cloud sandboxes across Linux, Windows, macOS, and Android while you watch live right inside the thread over VNC, a provider's signed viewer, or fallback screenshots. Press Take over (or tap directly on the screen) to drive the machine yourself with OS-aware keyboard, touch, paste, and mobile Keyboard controls, then press Hand back when finished; while you are in control, only one person drives at a time, agent inputs wait while visual reads continue, app shortcuts step aside, and neither a failed turn nor a thread cleanup shuts down your screen. Screens resize cleanly in the same frame when expanded or zoomed so every press lands accurately, screen-only sandboxes launch without extra approval prompts and clean up automatically when stopped, and Settings > Sandboxes adds Screens and OS capability chips alongside an Allow Windows switch."
+        },
+        {
+          "id": "project-warm-bases-and-faster-sandbox-startups",
+          "title": "Project-repository warm bases, non-blocking folder packing, and faster Hub startups",
+          "description": "Cloud sandbox threads can now boot from background-built project warm bases that already carry your project's repositories, backed by an incrementally updated Hub Git mirror so new sandboxes transfer only recent changes instead of full re-clones while verifying every checkout so stale working trees are never handed over. Packing and reading a thread's folder no longer blocks active thread work, sandbox server connections cap unsent socket buffers so interactive turns never stall behind bulk traffic, and Hub startups scan only new job records since the last start instead of re-reading full job history."
+        },
+        {
+          "id": "virtualized-settings-model-lists-and-phone-composer",
+          "title": "Virtualized Settings model lists, crisp hover fills, and steadier phone Composer layout",
+          "description": "Long model lists in Settings (including providers with hundreds of models) now render only rows near the viewport, keeping scrolling, searching, and toggling switches smooth across Chrome and WebKit without losing keyboard focus, scroll position, or mid-fling momentum on iPhone and iPad. On phones with the keyboard open, the Composer stays whole above the keys while Queued and background lists fold cleanly to the space available — opening in a dedicated sheet when room is tight and closing it before opening any attached file or paste. Hovering buttons and chips across Pill now steps their background fill instead of fading text (preserving contrast in Light, Dark, and High Contrast without sticky touch taps), and inline breadcrumb titles now align evenly with their trail."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-documents-and-localization",
+          "title": "Interface, Documents & Localization",
+          "items": [
+            {
+              "id": "pdf-toolbar-stability-and-word-symbol-cells",
+              "title": "Steadier PDF edit toolbar and reliable Word table cells with symbols",
+              "description": "In the PDF editor, rotating a phone or resizing the window keeps your active edit tool scrolled into view while leaving the toolbar exactly where you dragged it during edits and saves. In Word documents, typing inside table cells that contain Insert Symbol characters now keeps those symbols in place — including during Track Changes edits made across pauses."
+            },
+            {
+              "id": "settings-reconnect-stability-and-update-channel-sync",
+              "title": "Uninterrupted Settings views during reconnects and live release-channel sync",
+              "description": "Adding a harness provider or pairing a new Machine no longer flashes or resets open Settings > Harnesses or Isolated VMs pages during reconnect catch-up. Switching release channels, advancing update rollouts, and running update checks now push live updates immediately to every open screen."
+            },
+            {
+              "id": "chinese-provider-reasons-and-punctuation",
+              "title": "Cleaner Chinese provider reasons, action labels, and English punctuation",
+              "description": "Chinese localization now accurately translates Machine and sandbox provider reasons even when names include colons or nested brackets, keeps English punctuation intact on English-only lines, avoids errors on short integration verbs, and adds localized labels for clearing wiki review marks."
+            }
+          ]
+        },
+        {
+          "id": "integrations-media-and-views",
+          "title": "Integrations, Media & Views",
+          "items": [
+            {
+              "id": "built-in-integration-advisories-and-conftest-config-pin",
+              "title": "Security updates for nine built-in integrations and pinned Conftest config",
+              "description": "Updated nine built-in integrations to advisory-fixing releases — GitHub CLI (with non-expiring token sign-in), Vercel, qpdf, OPA, OpenBao, OpenTofu, Quarto, and Nextcloud Files & Talk — while blocking unsafe new subcommands. Conftest now runs against a clean Pill-managed empty config file so a repository's local config cannot silently fetch and execute remote policies during read-only checks."
+            },
+            {
+              "id": "hosted-media-render-approval-gates",
+              "title": "Approval gates for hosted ElevenLabs and Runway credit-spending tools",
+              "description": "Hosted ElevenLabs and Runway MCP tools that spend credits — including image and video generation, workflow runs, voice design, and Runway analysis tools — now require an active approved media render on the thread before running, while price estimates and dry runs remain open. Hub-managed media renders also allow more time to finish registering their final outputs."
+            },
+            {
+              "id": "integration-suggestion-accuracy-and-view-call-timing",
+              "title": "Smarter integration suggestions and accurate View call timeouts",
+              "description": "Integration suggestions no longer recommend legal tools for everyday household bills and rank US federal law integrations more accurately when no jurisdiction is named. File-backed dataset updates, file-referencing messages, and waiting board reads triggered through Views now use accurate folder-read and remaining-wait timeouts, and blank file or attachment paths are cleanly ignored."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-mcp-and-wiki",
+          "title": "Harnesses, MCP & Wiki",
+          "items": [
+            {
+              "id": "shared-mcp-tool-lists-and-strict-turn-binding",
+              "title": "Shared MCP tool lists, idle session caps, and stricter turn binding",
+              "description": "Hosted MCP servers now share a single in-memory copy of identical tool catalogs across harness sessions, cap idle sessions at 512 without evicting active calls, keep paginated tool lists matched strictly to the Hub's catalog, and hold early or bursty MCP calls to the exact turn that issued them across disconnects and restarts."
+            },
+            {
+              "id": "opencode-config-checks-and-queued-message-delivery",
+              "title": "Stricter OpenCode config checks and reliable queued message delivery",
+              "description": "Saving OpenCode settings now validates every matching config file spelling (including JSONC) and confirms policy fields are valid lists upfront so invalid configs never fail at run time. Switching a thread back across chats holds queued messages safely until the previous chat finishes draining, retries unread held messages with capped backoff instead of tight loops, and stops in-flight releases cleanly if a thread leaves."
+            },
+            {
+              "id": "repo-scoped-wiki-watch-paths-and-review-clearing",
+              "title": "Repository-scoped wiki watch paths and targeted review-mark clearing",
+              "description": "Multi-repository projects can now scope wiki watched paths to a specific repository so edits in one repo never falsely flag unrelated docs, and agents can withdraw mistaken review marks by short or full commit reference without disturbing other repositories' marks."
+            }
+          ]
+        },
+        {
+          "id": "security-and-reliability",
+          "title": "Security & Reliability",
+          "items": [
+            {
+              "id": "agent-run-isolation-and-host-file-quoting",
+              "title": "Stricter agent run isolation and host-file reference quoting",
+              "description": "Agent-triggered runs can no longer supply custom worktrees, session overrides, or raw host file attachments, and pending file-reference lines inside agent steers or queued messages are automatically quoted so agents cannot trigger unintended host-file reads or wait loops."
+            },
+            {
+              "id": "card-redaction-composer-secret-guard-and-profile-pinning",
+              "title": "Tighter card redaction, broader Composer secret guard, and Machine-pinned setup steps",
+              "description": "Output redaction now scrubs column-aligned payment-card fields, JSON-escaped terminal sequences, and sensitive keys near truncation edges before trimming output. Integration setup steps and profile checks stay pinned to their resolved Machine and visible profile, and the Composer secret guard catches more short camelCase, all-caps, and JSON-quoted credential patterns while keeping unsaved drafts cleanly synced across tabs."
+            },
+            {
+              "id": "clean-worker-titles-idempotent-job-retries-and-memory-recovery",
+              "title": "Cleaner worker titles, idempotent job retries, and resilient Memory indexes",
+              "description": "Automatic thread registration and worker titles no longer echo Hub ask summaries (while preserving user-typed messages verbatim and skipping full-thread startup scans), and timed-out job launch retries match their original job before counting against standing-approval limits. The Memory curated index now stays active beside set-aside tables during recovery, reports index health in Hub status, and falls back safely to verified SQLite backups if compaction encounters damaged set-aside tables."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.5-redpill.2",
       "released_at": "2026-12-31",
       "title": "Separate In-App & Push Controls, Faster Cloud Sandboxes, and Complete High Contrast File Viewer",
