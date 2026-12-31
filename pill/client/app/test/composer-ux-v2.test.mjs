@@ -1666,10 +1666,6 @@ test("names longer than their list: a task's holder who is not in it stands firs
         made(app, "item.hold", { item: task.id, holder });
         const m = await open(says);
         whole(m, where, touch);
-        if (width === 1440) {
-          const line = await app.run(`(() => { const e = [...document.querySelectorAll('.s10e .ar.ot > .l2 > .ho')].find((e) => e.textContent === ${J(says)}); return e && { cut: e.scrollWidth > e.clientWidth, as: [getComputedStyle(e).display, getComputedStyle(e).textOverflow], past: e.getBoundingClientRect().right > e.parentElement.getBoundingClientRect().right + 0.5 }; })()`);
-          assert.deepEqual(line, { cut: true, as: ["block", "ellipsis"], past: false }, `${where}: its line in the outcome's list ends in an ellipsis`);
-        }
         assert.deepEqual([m.rows[0].name, m.rows.map((r) => r.on).indexOf(true), m.rows.filter((r) => r.on).length], [says, 0, 1], `${where}: first, and the one chosen: ${J(m)}`);
         assert.equal(await app.run(`document.querySelectorAll('.hdp [title], .itm .chip[title]').length`), 0, `${where}: said by its row, never by a tooltip`);
         // Its own row picked: it is the holder already, so nothing is asked for, and the list stays, as on any row chosen.
@@ -1678,6 +1674,13 @@ test("names longer than their list: a task's holder who is not in it stands firs
         await sleep(300);
         assert.deepEqual(held(), before, `${where}: still held by it`);
         await shut();
+        if (width === 1440) {
+          // Its groups are folded when the list was drawn before the task came to wait on this holder: opened, as by a press.
+          const HELD = `[...document.querySelectorAll('.s10e .ar.ot > .l2 > .ho')].find((e) => e.textContent === ${J(says)})`;
+          await app.until(`(() => { for (const id of ['og-waiting-b', 'ow-outside-b']) document.querySelector('#' + id + '[aria-expanded=false]')?.click(); return !!${HELD}; })()`, 10_000).catch(say(app, `[document.querySelector('.s10e')?.textContent, [...document.querySelectorAll('.s10e [aria-expanded]')].map((e) => [e.id, e.ariaExpanded])]`));
+          const line = await app.run(`(() => { const e = ${HELD}; return { cut: e.scrollWidth > e.clientWidth, as: [getComputedStyle(e).display, getComputedStyle(e).textOverflow], past: e.getBoundingClientRect().right > e.parentElement.getBoundingClientRect().right + 0.5 }; })()`);
+          assert.deepEqual(line, { cut: true, as: ["block", "ellipsis"], past: false }, `${where}: its line in the outcome's list ends in an ellipsis`);
+        }
       }
 
       const where = `${width}, where it runs`;
