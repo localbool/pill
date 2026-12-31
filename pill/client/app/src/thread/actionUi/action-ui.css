@@ -133,7 +133,7 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-snip{grid-area:s;display:-webkit-box;margin-top:2px;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--u-text-2);overflow-wrap:anywhere}
 
 /* A wide pane: a record is one line, each thing it says in its own column. */
-.th[data-pw~="ge600"] .na-rec{grid-template-columns:20px 40px minmax(0,1fr) 48px 60px 44px;grid-template-areas:"g i t s c w";align-items:center}
+.th[data-pw~="ge600"] .na-rec{grid-template-columns:20px 40px minmax(0,1fr) 60px 60px 44px;grid-template-areas:"g i t s c w";align-items:center}
 .th[data-pw~="ge600"] .na-rec>.na-m{display:contents}
 .th[data-pw~="ge600"] .na-rec>.na-m>span{color:var(--u-text-2);font-size:12px;line-height:20px}
 .th[data-pw~="ge600"] .na-rec>.na-m>.na-then::before{content:none}
@@ -212,7 +212,8 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th:not([data-pw~="ge600"]) .na-table td:not(:first-child,[data-time])::before{content:"·";position:absolute;inset-block-start:0;inset-inline-start:0;width:13px;text-align:center;font-family:var(--u-sans)}
 .th:not([data-pw~="ge600"]) .na-table td .na-mono{font-size:11.5px;line-height:16px}
 /* Yes and No say nothing without their column's name: a yes is that name, a no is left out. */
-.th:not([data-pw~="ge600"]) .na-table td[data-flag=""]{display:none}
+/* One with nothing in it goes, and the dot before it: the rest read on as one line. */
+.th:not([data-pw~="ge600"]) .na-table td:is([data-flag=""],[data-none]){display:none}
 .th:not([data-pw~="ge600"]) .na-table td[data-flag]>*{display:none}
 .th:not([data-pw~="ge600"]) .na-table td[data-flag]::after{content:attr(data-flag)}
 

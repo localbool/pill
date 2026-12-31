@@ -119,6 +119,9 @@ const FACTS = `(() => {
   const cut = [...document.querySelectorAll('.th .al[data-na]:not([data-open]) :is(.alt, .na-chip > span)')].filter((e) => !out(e) && wide1(e) > room(e) + 0.02).map((e) => 'cut: ' + e.textContent.slice(0, 40));
   const thin = [...document.querySelectorAll('.th .na .pz-d')].filter((e) => e.getBoundingClientRect().width < 200).map(() => 'a change with no width');
   if (thin.length) cut.push(...thin);
+  // A state broken inside its word, and a dot with nothing after it.
+  for (const e of document.querySelectorAll('.th .na .na-st')) if (e.offsetHeight > 24) cut.push('a state on two lines: ' + e.textContent);
+  for (const e of document.querySelectorAll('.th .na .na-table td:not(:first-child)')) if (e.offsetWidth && !e.textContent.trim() && !e.querySelector('.ic') && getComputedStyle(e, '::before').content.includes('·')) cut.push('a dot with nothing after it');
   const most = coarse ? 45 : 33;
   for (const e of document.querySelectorAll('.th .al[data-na]:not([data-open])>.alh')) if (e.offsetHeight > most) cut.push('two lines: ' + e.textContent.slice(0, 30));
   return { cut: cut.slice(0, 6), pageWide: document.documentElement.scrollWidth > innerWidth, wide: [...new Set(wide)].slice(0, 6), small: [...new Set(small)].slice(0, 6), pw: document.querySelector('.th')?.dataset.pw ?? '' };

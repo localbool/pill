@@ -207,7 +207,7 @@ function Table(props: { s: Of<"table"> }): JSX.Element {
               <tr data-timed={props.s.cols.some((c) => c.time) ? "" : undefined} data-go={props.s.hrefs?.[line()] ? "" : undefined}>
                 <For each={props.s.cols}>
                   {(c, at) => (
-                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-flag={c.flag ? (row[at()] === "yes" ? c.label : "") : undefined}>
+                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-flag={c.flag ? (row[at()] === "yes" ? c.label : "") : undefined} data-none={at() > 0 && !c.flag && !row[at()] ? "" : undefined}>
                       {/* What names the row leads to its page, and the whole row is its press. */}
                       <Show when={at() === 0 && props.s.hrefs?.[line()]} fallback={<Cell col={c} v={row[at()] ?? ""} />}>
                         {(href) => (
