@@ -721,6 +721,8 @@ event_kinds! {
     GitAccountUpdated => "git_account.updated",
     GitAccountRemoved => "git_account.removed",
     GitAccountChecked => "git_account.checked",
+    /// `{repos, no_ai_attribution}`: the project's repositories as set, by
+    /// name, and those of them that refuse AI attribution (none: `[]`).
     ProjectReposSet => "project.repos_set",
     ProjectStuckIfSilentSet => "project.stuck_if_silent_set",
     /// `{minutes}`: the project's Hive check-in, none for the default.

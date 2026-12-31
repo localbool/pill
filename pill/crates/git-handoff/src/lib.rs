@@ -4638,10 +4638,14 @@ impl Git {
                     line.trim().chars().take(120).collect::<String>()
                 ));
             }
-            self.no_ai_attribution_with(dir, commit, &format!("tags/{tag}"), false)?;
         }
+        // Read before the commit's history is: it is held to origin's default
+        // branch, which the cache may not have heard yet.
         let remote_ref = format!("refs/tags/{tag}");
         let refs = self.ls_remote(dir, remote, true, true)?;
+        if options.no_ai_attribution {
+            self.no_ai_attribution_tag(dir, commit, &tag)?;
+        }
         if let Some(there) = refs.get(&remote_ref) {
             return Err(format!("origin has tag `{tag}` already (at {}): a tag is never overwritten; delete it first (git_tag action delete), then push it again", &there.commit()[..12]));
         }
