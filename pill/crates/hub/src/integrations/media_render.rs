@@ -1067,8 +1067,14 @@ fn default_media_type(provider: MediaProvider, operation: &str) -> &'static str 
             ElevenlabsWork::Transcript => "text/plain",
             ElevenlabsWork::Image => "image/png",
             ElevenlabsWork::Video | ElevenlabsWork::VideoUpscale | ElevenlabsWork::Lipsync => "video/mp4",
-            // Whatever its command wrote, or its Flow or app made.
-            ElevenlabsWork::Sandbox | ElevenlabsWork::Unlisted => "application/octet-stream",
+            // Whatever its command wrote, or its Flow or app made, unless it is
+            // named for a node that says.
+            ElevenlabsWork::Sandbox => "application/octet-stream",
+            ElevenlabsWork::Unlisted => match flow_node_work(&normalized_operation(operation).replace('_', "-")) {
+                Some(ElevenlabsWork::Video) => "video/mp4",
+                Some(_) => "audio/mpeg",
+                None => "application/octet-stream",
+            },
             // A dub of a video is one: its thread says so (`media_type`).
             _ => "audio/mpeg",
         },
@@ -1466,12 +1472,29 @@ fn flow_node_work(node_type: &str) -> Option<ElevenlabsWork> {
     })
 }
 
+/// Whether a render of `op` (normalized), which is `work`, opens a Flow's node
+/// of the kind `arguments` say: one that makes that work, or one it is named
+/// for where no price is listed for it. ElevenLabs runs lipsync and upscale
+/// models as `video-generation`, so there the `model_id` tells them.
+fn opens_flow_node(arguments: Option<&Value>, op: &str, work: ElevenlabsWork) -> bool {
+    let said = |name: &str| arguments.and_then(|given| given.get(name)).and_then(Value::as_str);
+    let Some(node_type) = said("node_type") else { return false };
+    let Some(makes) = flow_node_work(node_type) else { return false };
+    let runs = |model: &str| node_type == "video-generation" && said("model_id").is_some_and(|id| id.to_ascii_lowercase().contains(model));
+    match work {
+        ElevenlabsWork::Unlisted => op == normalized_operation(node_type),
+        ElevenlabsWork::Lipsync => runs("lipsync"),
+        ElevenlabsWork::VideoUpscale => runs("upscale"),
+        work => work == makes,
+    }
+}
+
 /// Whether a render of `operation`, under way, opens the hosted `tool` called
 /// with `arguments`: one named for that very tool, or of its kind, so what a
 /// cheap render costs never opens dearer work. A Flow's node is of the kind its
-/// `node_type` says; what does not say its kind (several nodes, an app), and
-/// what of Runway's the catalog has no price for, only its own name opens. An
-/// ElevenLabs tool known by its `estimate_only` alone, any of its renders do.
+/// `node_type` says ([`opens_flow_node`]); what does not say its kind (several
+/// nodes, an app), and what of Runway's the catalog has no price for, only its
+/// own name opens. An ElevenLabs tool known by its `estimate_only` alone, any of its renders do.
 fn opens_tool(provider: MediaProvider, tool: &str, arguments: Option<&Value>, operation: &str) -> bool {
     let op = normalized_operation(operation);
     if op == normalized_operation(tool) {
@@ -1486,7 +1509,7 @@ fn opens_tool(provider: MediaProvider, tool: &str, arguments: Option<&Value>, op
                 "creative_generate_speech" | "creative_design_voice" => work == ElevenlabsWork::Speech,
                 "creative_transcribe_audio" => work == ElevenlabsWork::Transcript,
                 "creative_execute_sandbox" => work == ElevenlabsWork::Sandbox,
-                "creative_generate_in_flow" => arguments.and_then(|given| given.get("node_type")).and_then(Value::as_str).and_then(flow_node_work) == Some(work),
+                "creative_generate_in_flow" => opens_flow_node(arguments, &op, work),
                 "creative_run_flow_nodes" | "creative_run_app" => false,
                 _ => true,
             }
@@ -2438,6 +2461,45 @@ mod tests {
         for args in &unknown {
             assert!(opens_tool(MediaProvider::Elevenlabs, flow, Some(args), flow), "{args}: its own name");
         }
+        // No price is listed for these: one named for the node opens it alone.
+        for (operation, node) in [("composition", "composition"), ("audio_effects", "audio-effects"), ("Reframe", "reframe")] {
+            for other in kinds.iter().flat_map(|(_, nodes)| nodes.iter()) {
+                assert_eq!(opens_tool(MediaProvider::Elevenlabs, flow, Some(&json!({ "node_type": other })), operation), *other == node, "{operation} {other}");
+            }
+            for tool in ["creative_generate_speech", "creative_generate_video", "creative_execute_sandbox", "creative_run_app"] {
+                assert!(!opens_tool(MediaProvider::Elevenlabs, tool, None, operation), "{operation} {tool}");
+            }
+        }
+    }
+
+    /// ElevenLabs runs lipsync and upscale models as a Flow's
+    /// `video-generation`: a render of either opens its own models there, never
+    /// a video made anew.
+    #[test]
+    fn media_render_opens_a_lipsync_or_an_upscale_by_its_model() {
+        let opens = |args: Value, operation: &str| opens_tool(MediaProvider::Elevenlabs, "creative_generate_in_flow", Some(&args), operation);
+        let video = |model: &str| json!({ "node_type": "video-generation", "model_id": model });
+        let lipsyncs = ["eleven_lipsync_v1", "sync-lipsync-v3", "sync-lipsync-v2-pro", "veed-lipsync-v2", "minimax-h3-max-lipsync", "Sync-LipSync-v3"];
+        let upscales = ["topaz-video-upscale-v2", "Topaz-Video-Upscale-v2"];
+        for (operation, own, others) in [("lipsync", &lipsyncs[..], &upscales[..]), ("lip_sync_video", &lipsyncs[..], &upscales[..]), ("video_upscale", &upscales[..], &lipsyncs[..]), ("upscale_video", &upscales[..], &lipsyncs[..])] {
+            for model in own {
+                assert!(opens(video(model), operation), "{operation} {model}");
+                // Of that node type alone.
+                for node in ["studio-video", "avatar", "image-generation", "dubbing-video", "hologram"] {
+                    assert!(!opens(json!({ "node_type": node, "model_id": model }), operation), "{operation} {node} {model}");
+                }
+            }
+            for model in others.iter().chain(&["bytedance-seedance-v2.5", ""]) {
+                assert!(!opens(video(model), operation), "{operation} {model}");
+            }
+            for args in [json!({ "node_type": "video-generation" }), json!({ "node_type": "video-generation", "model_id": ["eleven_lipsync_v1", "topaz-video-upscale-v2"] }), json!({ "model_id": own[0] })] {
+                assert!(!opens(args.clone(), operation), "{operation} {args}");
+            }
+        }
+        for model in lipsyncs.iter().chain(&upscales) {
+            assert!(!opens(video(model), "sound_effects"), "{model}");
+            assert!(opens(video(model), "text_to_video"), "{model}: a video's, as before");
+        }
     }
 
     /// Runway's signed-in `tools/list` (`plugins/integrations/runway/AUDIT.md`):
@@ -2597,6 +2659,9 @@ mod tests {
             ("text_to_image", "image/png", "Turntable.png"),
             ("image_to_video", "video/mp4", "Turntable.mp4"),
             ("creative_run_app", "application/octet-stream", "Turntable.bin"),
+            ("composition", "audio/mpeg", "Turntable.mp3"),
+            ("audio_effects", "audio/mpeg", "Turntable.mp3"),
+            ("reframe", "video/mp4", "Turntable.mp4"),
         ] {
             let mut j = job("rnd_A", T1, Some(P1), MediaRenderState::Succeeded, 1);
             (j.provider, j.operation) = (MediaProvider::Elevenlabs, operation.to_owned());

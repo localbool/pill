@@ -194,6 +194,11 @@ the run, does not bypass it.
   a render named `creative_generate_in_flow` opens it. `creative_run_flow_nodes` and `creative_run_app` do not say what they
   make, so only a render of their own name opens each. Named so, all three are priced by `live_quote` alone, never by
   `character_count`: with no quote they wait for Approve.
+- **Lipsync and upscales in a Flow.** ElevenLabs runs both as `video-generation`, so there `model_id` is checked too: a
+  lipsync render opens a model whose id contains `lipsync`, a video upscale one whose id contains `upscale`, and neither
+  opens any other model there.
+- **Flow nodes with no listed price.** A render named `composition`, `audio_effects` or `reframe` opens the node of that
+  name alone, and is priced by `live_quote` alone too: with no quote it waits for Approve.
 - **Tools added since.** A tool not named here whose live `inputSchema` takes `estimate_only` is held the same, opened by
   any ElevenLabs render, and named once in the hub's log.
 - **`approved: true`** passes on the owner's yes only in a thread the owner started. In any other (a routine's, the hub's,

@@ -518,8 +518,8 @@ pub enum ElevenlabsWork {
     /// A command run in its sandbox, billed by the second at a rate it does
     /// not list.
     Sandbox,
-    /// A Flow's nodes or an app, by their tool's own name: work of any kind,
-    /// which its characters say nothing of.
+    /// A Flow's nodes or an app, by their tool's own name, and the Flow nodes
+    /// no price is listed for, by theirs: its characters say nothing of it.
     Unlisted,
 }
 
@@ -530,7 +530,7 @@ impl ElevenlabsWork {
     /// `music_for_video`).
     pub fn of(operation: &str) -> ElevenlabsWork {
         let op = normalized_operation(operation);
-        if matches!(op.as_str(), "creative_generate_in_flow" | "creative_run_flow_nodes" | "creative_run_app") {
+        if matches!(op.as_str(), "creative_generate_in_flow" | "creative_run_flow_nodes" | "creative_run_app" | "composition" | "audio_effects" | "reframe") {
             return ElevenlabsWork::Unlisted;
         }
         let has = |parts: &[&str]| parts.iter().any(|part| op.contains(part));
@@ -1107,6 +1107,12 @@ mod tests {
             ("edit_image", Image),
             ("image_upscale", Image),
             ("video_upscaling", VideoUpscale),
+            // Flow nodes with no listed price, by their whole name alone.
+            ("composition", Unlisted),
+            ("audio-effects", Unlisted),
+            ("Reframe", Unlisted),
+            ("music_composition", Music),
+            ("reframe_video", Video),
         ] {
             assert_eq!(ElevenlabsWork::of(operation), work, "{operation}");
         }
@@ -1131,8 +1137,10 @@ mod tests {
         }
         // One that names what the catalog prices keeps that price.
         assert_eq!(ElevenlabsWork::of("sandbox_text_to_video"), ElevenlabsWork::Video);
-        // A Flow or an app makes any kind: a character says nothing of it.
-        for operation in ["creative_generate_in_flow", "creative_run_flow_nodes", "creative_run_app", "Creative run app"] {
+        // A Flow or an app makes any kind, and no price is listed for three of
+        // a Flow's nodes: a character says nothing of them. Priced as music, a
+        // sound or a video, those three would wait whatever they were quoted.
+        for operation in ["creative_generate_in_flow", "creative_run_flow_nodes", "creative_run_app", "Creative run app", "composition", "audio_effects", "reframe"] {
             assert_eq!(ElevenlabsWork::of(operation), ElevenlabsWork::Unlisted, "{operation}");
             for live_quote in [None, Some(LiveQuote::default())] {
                 let said = estimate(&MediaEstimateArgs { character_count: Some(1), ..eleven(operation, live_quote) }).unwrap();
@@ -1142,8 +1150,10 @@ mod tests {
             }
             let quoted = estimate(&MediaEstimateArgs { character_count: Some(1), ..eleven(operation, quote(40.0)) }).unwrap();
             assert_eq!((quoted.credits_est, quoted.billing_unit.as_str(), quoted.requires_confirmation), (Some(40.0), "credits", false), "{operation}: {quoted:?}");
+            let unsaid = estimate(&MediaEstimateArgs { duration_s: None, ..eleven(operation, quote(40.0)) }).unwrap();
+            assert_eq!((unsaid.credits_est, unsaid.duration_est_s, unsaid.requires_confirmation), (Some(40.0), None, false), "{operation}: {unsaid:?}");
         }
-        for operation in ["creative_execute_sandbox", "run_app", "creative_run_app", "composition", "audio_effects", "llm", "creative_generate_in_flow", "creative_run_flow_nodes", "text_to_speech"] {
+        for operation in ["creative_execute_sandbox", "run_app", "creative_run_app", "composition", "audio_effects", "reframe", "llm", "creative_generate_in_flow", "creative_run_flow_nodes", "text_to_speech"] {
             let low = estimate(&eleven(operation, quote(40.0))).unwrap_or_else(|why| panic!("{operation}: {why}"));
             assert_eq!((low.credits_est, low.usd_min, low.usd_max, low.duration_est_s), (Some(40.0), Some(0.0048), Some(0.012), Some(30.0)), "{operation}");
             assert_eq!((low.billing_unit.as_str(), low.quote_source.as_str()), ("credits", "provider_live"), "{operation}");

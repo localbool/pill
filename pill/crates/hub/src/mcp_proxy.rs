@@ -15363,7 +15363,9 @@ mod tests {
             self.script.on("POST", REMOTE, 200, &[("content-type", "application/json")], json!({ "jsonrpc": "2.0", "id": n, "result": { "content": [{ "type": "text", "text": "from the server" }] } }).to_string());
             let before = self.script.seen().len();
             let call = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": called, "arguments": args } });
-            let Exchanged::Answer(answer) = self.servers.remote_exchange(&key, &plan, &call, &self.node).await else { panic!("{integration} {called}: not answered") };
+            // Boxed, as in `render`: a test makes dozens of these, and unboxed
+            // each takes its own room on the test's stack.
+            let Exchanged::Answer(answer) = Box::pin(self.servers.remote_exchange(&key, &plan, &call, &self.node)).await else { panic!("{integration} {called}: not answered") };
             assert_eq!(answer["id"], n, "{answer}");
             (answer, self.script.seen().len() - before)
         }
@@ -15387,7 +15389,7 @@ mod tests {
 
         /// A render `thread` starts: its id and state.
         async fn render(&self, thread: &ThreadId, args: serde_json::Value) -> (String, String) {
-            let made = media_render::call(&self.hub.way, thread, media_render::START_TOOL, &args).await.unwrap();
+            let made = Box::pin(media_render::call(&self.hub.way, thread, media_render::START_TOOL, &args)).await.unwrap();
             (made["render"]["id"].as_str().unwrap().to_owned(), made["render"]["state"].as_str().unwrap().to_owned())
         }
 
@@ -15537,6 +15539,27 @@ mod tests {
         assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "run_workflow", "label": "Graph" })).await.1, "awaiting_approval", "unquoted");
         assert_eq!(w.render(other, json!({ "provider": "runway", "operation": "run_workflow", "live_quote": { "credits": 12 }, "label": "Graph" })).await.1, "queued");
         w.passes(other, "runway", "run_workflow", json!({}), "its own").await;
+    }
+
+    /// NI-W7: a lipsync is a Flow's video by its node and itself by its model;
+    /// a render named for a node with no listed price opens that node alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hosted_flow_node_is_opened_by_its_model_or_its_own_name() {
+        use serde_json::json;
+        let w = RenderHub::start("flow-nodes", None).await;
+        let [_, other] = &w.threads;
+        let flow = "creative_generate_in_flow";
+        assert_eq!(w.render(other, json!({ "provider": "elevenlabs", "operation": "lipsync", "duration_s": 0.05, "label": "Lips" })).await.1, "queued");
+        w.passes(other, "elevenlabs", flow, json!({ "node_type": "video-generation", "model_id": "eleven_lipsync_v1" }), "a lipsync's").await;
+        for model in ["bytedance-seedance-v2.5", "topaz-video-upscale-v2"] {
+            w.refused(other, "elevenlabs", flow, json!({ "node_type": "video-generation", "model_id": model }), "a lipsync's").await;
+        }
+
+        assert_eq!(w.render(other, json!({ "provider": "elevenlabs", "operation": "composition", "character_count": 1, "label": "Mix" })).await.1, "awaiting_approval", "a character is no price for it");
+        w.refused(other, "elevenlabs", flow, json!({ "node_type": "composition" }), "waiting for its Approve").await;
+        assert_eq!(w.render(other, json!({ "provider": "elevenlabs", "operation": "composition", "live_quote": { "credits": 12 }, "label": "Mix" })).await.1, "queued", "quoted");
+        w.passes(other, "elevenlabs", flow, json!({ "node_type": "composition" }), "its own").await;
+        w.refused(other, "elevenlabs", flow, json!({ "node_type": "music" }), "a composition's").await;
     }
 
     /// NI-W7: a tool a provider added since, which no list here names, is held
