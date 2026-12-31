@@ -171,7 +171,7 @@ html[data-u-at="phone"] .sbx-aside>.sbx-part~.sbx-part{font:var(--u-t-small)}
 .sbx-chips{display:inline-flex;flex-wrap:wrap;gap:6px 8px;max-width:100%}
 html[data-u-at="phone"] .sbx-line:has(>.sbx-chips){flex-direction:column;align-items:flex-start}
 /* Chips alone stand under the name of their row: as far from it as Advanced's. */
-.us-row-s .sbx-line:has(>.sbx-chip:first-child){margin-top:6px}
+.us-row-s .sbx-line:has(>.sbx-chip:first-child,>.sbx-chips:first-child){margin-top:6px}
 .u-chip.sbx-chip{gap:6px;color:var(--u-text);font-variant-numeric:tabular-nums}
 .sbx-chip>.sbx-chip-k{color:var(--u-text-2)}
 /* A chip that is its label alone says it in the text's own tone. */

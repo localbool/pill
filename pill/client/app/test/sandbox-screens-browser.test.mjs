@@ -342,6 +342,13 @@ describe("a cloud sandbox's screen, with a mouse", { skip: process.env.CHROME ? 
     await w.app.run(`(${row("Allow Windows")}.querySelector('input, [role=switch]').click(), true)`);
     for (let i = 0; i < 40 && !sizing().allow_windows; i++) await wait(100);
     assert.deepEqual(sizing(), { allow_windows: true }, "and nothing else");
+    // Chips alone stand as far under the name of their row on Add cloud sandboxes as they do under Supports.
+    const under = (name) => w.app.run(`(() => { const l = ${row(name)}; return l.querySelector('.sbx-chip').getBoundingClientRect().top - l.querySelector('.us-row-n').getBoundingClientRect().bottom; })()`);
+    const supports = await under("Supports");
+    await w.app.run(`(location.hash = "#/settings/places/sandboxes/add", true)`);
+    await w.app.until(`!!${row("instabox.sh")}?.querySelector('.sbx-chip')`, 15_000);
+    const offered = await under("instabox.sh");
+    assert.ok(supports >= 5.5 && Math.abs(offered - supports) < 0.6, `${offered}px under a provider's name, ${supports}px under Supports`);
   });
 
   test("the page said no error", () => {
