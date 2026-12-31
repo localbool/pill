@@ -11,7 +11,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { drawingsIn } from "../../../assets/brand/icon-system/tools/drawings.mjs";
@@ -46,6 +46,7 @@ import {
   CLIENT_LICENSES,
   PDF_FONT_PINS,
   touchesClientLicenses,
+  BRAND_DRAWINGS,
   BRAND_ICONS,
   BRAND_ICONS_OUTSIDE,
   MOBILE_OTA_COMPAT,
@@ -66,6 +67,7 @@ import {
   INLINE_FILES_MAX,
   backoffMs,
   buildVerifyEnv,
+  changedFiles,
   failureTail,
   makeVerifier,
   makeWorktree,
@@ -935,6 +937,24 @@ test("planVerification: a change to anything the brand icon gate reads runs it, 
     const file = /\.\w+$/.test(place) ? place : `${place}/new.html`;
     assert.ok(touchesBrandIcons([file], { readText: (p) => (p === file ? "<svg></svg>" : null) }), file);
   }
+});
+
+test("planVerification: a file outside pill/scripts that this train or its test imports runs the scripts' node tests", () => {
+  const tests = dirname(fileURLToPath(import.meta.url));
+  const root = resolve(tests, "../../..");
+  const outside = new Set();
+  for (const source of [SCRIPT, join(tests, "pill-merge-train.test.mjs")]) {
+    for (const [, path] of readFileSync(source, "utf8").matchAll(/^(?:import\b|\}).*?"(\.[^"]+)";$/gm)) {
+      const file = relative(root, resolve(dirname(source), path)).replaceAll("\\", "/");
+      if (!file.startsWith("pill/scripts/")) outside.add(file);
+    }
+  }
+  assert.ok(outside.has(BRAND_DRAWINGS), [...outside].join());
+  const fs = fakeFs({ "pill/scripts/tests/pill-merge-train.test.mjs": "", [BRAND_ICONS]: "" });
+  const names = (file) => planVerification([file], fs).map((s) => s.name);
+  for (const file of outside) assert.ok(names(file).includes("pill/scripts: node tests"), file);
+  assert.deepEqual(names(BRAND_DRAWINGS), ["brand icons: every icon and mark as its master", "pill/scripts: node tests"]);
+  assert.deepEqual(names("assets/brand/icon-system/tools/audit-icons.mjs"), ["brand icons: every icon and mark as its master"], "a tool neither imports");
 });
 
 test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh, the entitlements, install.mjs or the suite runs pill-deploy.test.mjs", () => {
@@ -3094,6 +3114,31 @@ test("rosterGuard: a drift main already carries is reported (inherited) on a tip
   assert.equal(r.touched, false);
   assert.equal(r.inherited, true);
   assert.deepEqual(r.generated, [ROSTER_PATH]);
+
+  // The tip alone plans nothing: the checks listed are the regenerated commit's, and the line names that range.
+  assert.deepEqual(planVerification(["README.md"], gitTreeFs(makeGit(fx.runner), tip)), []);
+  assert.deepEqual(r.checks.map((c) => c.name), ["integrations: roster.gen.ts check"]);
+  const cli = spawnSync(process.execPath, [SCRIPT, "--roster-guard", "--tip", tip], { cwd: fx.runner, encoding: "utf8", env: { ...process.env, PILL_THREAD: "" } });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  const fixed = /or push ([0-9a-f]{40}),/.exec(cli.stdout)?.[1];
+  assert.ok(fixed && fixed !== tip, cli.stdout);
+  assert.ok(cli.stdout.includes(`the train would run 1 check(s) on ${r.base.slice(0, 10)}..${fixed.slice(0, 10)}; none is run here`), cli.stdout);
+});
+
+test("rosterGuard: the checks are planned from its worktree, as from the commit's tree, not a git process a file", (t) => {
+  const fx = fixture(t, { icons: true });
+  const tip = fx.branch("feat/gamma", { "pill/plugins/integrations/gamma/pill-plugin.json": '{"id":"gamma"}\n', "pill/scripts/tests/x.test.mjs": "" });
+  const { git } = guardRig(t, fx);
+  const calls = [];
+  const counted = Object.assign((args, o) => (calls.push(args), git(args, o)), { try: (args, o) => (calls.push(args), git.try(args, o)) });
+  const wt = makeWorktree(counted, fx.root);
+  t.after(() => wt.dispose());
+  const r = rosterGuard({ git: counted, worktree: wt, base: "origin/main", tip });
+  assert.equal(r.status, "drift");
+  assert.deepEqual(calls.filter(([cmd, flag]) => cmd === "ls-tree" || (cmd === "cat-file" && flag === "blob")), []);
+  const want = planVerification(changedFiles(git, r.base, r.commit), gitTreeFs(git, r.commit)).map(({ name, cwd, cmd }) => ({ name, cwd, cmd }));
+  assert.ok(want.length > 1, JSON.stringify(want));
+  assert.deepEqual(r.checks, want);
 });
 
 test("rosterGuard: a failing generator or a leftover conflict marker is an error, never clean", (t) => {
@@ -3111,6 +3156,13 @@ test("rosterGuard: a failing generator or a leftover conflict marker is an error
   assert.equal(m.status, "error");
   assert.equal(m.ok, false);
   assert.match(m.error, /conflict markers in .*icons\.gen\.ts/);
+  assert.ok(m.checks.length > 0, "what the train would run is listed all the same");
+
+  // A worktree that cannot be made is reported as an error too, not thrown.
+  const { git } = guardRig(t, fx2);
+  const broken = { checkout: () => { throw new Error("no space left"); } };
+  const w = rosterGuard({ git, worktree: broken, base: "origin/main", tip: marked });
+  assert.deepEqual([w.status, w.ok, w.error, w.checks], ["error", false, "no space left", []]);
 });
 
 test("rosterGuard: a base with no merge base with the tip is still reported as a commit SHA", (t) => {
