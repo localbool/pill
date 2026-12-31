@@ -545,7 +545,7 @@ keeps the defaults.
   or `stdio_mcp`.
 - `exec_helpers` (a `cli` only) names the helper programs a call from
   elsewhere may run besides its own, each a bare name (`["node"]`:
-  `posthog-cli api` runs Node as a child). At most 8, each once, and never
+  a Node-based CLI runs Node as a child). At most 8, each once, and never
   a shell, a launcher (`env`, `sudo`, `xargs`), a remote shell (`ssh`), a
   network client (`curl`), version control, a container or database shell,
   the desktop's opener, a package manager (`npm`, `pnpx`, `yarnpkg`,
