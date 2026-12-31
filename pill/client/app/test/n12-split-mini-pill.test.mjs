@@ -503,12 +503,19 @@ test("desktop: a file over a pane: ⌘⌥] and ⌘⌥[ go into it, never the wor
     await key(app, "]", "BracketRight", 221, 1 | 2);
     await wait(300);
     assert.deepEqual(await at(), { pane: "secondary", on: "file", bar: "secondary" }, "into the file over the second pane");
-    // What is typed now goes to no one's message.
-    await app.send("Input.insertText", { text: "stray" });
-    assert.equal(await app.run(`[...document.querySelectorAll('.app.r27>.th.pane .cmp')].some((c) => (c.querySelector('textarea')?.value ?? c.textContent).includes('stray'))`), false);
+    // What is typed now goes to no one's message. Real keys: `Input.insertText` writes at the last caret, focused or not.
+    const type = async () => {
+      const q = { key: "q", code: "KeyQ", windowsVirtualKeyCode: 81 };
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", text: "q", ...q });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", ...q });
+      await wait(150);
+      return app.run(`[${J(PRIMARY)}, ${J(SECONDARY)}].map((p) => { const e = document.querySelector(p + ' .cmp [contenteditable=true], ' + p + ' .cmp textarea'); return (e.value ?? e.textContent).trim(); })`);
+    };
+    assert.deepEqual(await type(), ["", ""], "typed over the file, in no message box");
     await key(app, "[", "BracketLeft", 219, 1 | 2);
     await wait(300);
     assert.deepEqual(await at(), { pane: "primary", on: "words", bar: "primary" }, "back into the first's words, nothing over them");
+    assert.deepEqual(await type(), ["q", ""], "and what is typed there is the first's");
 
     // Wide enough for a file beside its thread in half the window, then narrowed: it comes over the second pane.
     for (const [where, put] of [["words", () => words(PRIMARY)], ["divider", () => app.run(`(document.querySelector('.app.r27>.sp-div').focus(), true)`)]]) {

@@ -161,10 +161,14 @@ test("Ctrl+F: over the pane it finds in the file, as it opens and once its words
     await escape();
     await app.until(`!document.querySelector('.dlv-find, .tf-bar')`, 5_000);
   };
+  // The words as drawn, in the code view's own root (`diffs-container`).
+  const WORDS = `(() => { const h = ${DLP}?.querySelector('.dla-code-host, .dla-plain'), root = h?.querySelector('diffs-container')?.shadowRoot ?? h; if (!root) return null; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes('Words') && !n.parentElement?.closest('style')) { const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); if (b.width) return { x: b.left + 8, y: b.top + b.height / 2 }; } return null; })()`;
   const pressWords = async () => {
-    const at = await app.run(`(() => { const w = document.createTreeWalker(${DLP}.querySelector('.dlv'), NodeFilter.SHOW_TEXT); for (let n; (n = w.nextNode()); ) if (n.data.includes('Words of')) { const r = document.createRange(); r.selectNodeContents(n); const b = r.getBoundingClientRect(); return { x: b.left + 8, y: b.top + b.height / 2 }; } return null; })()`);
-    assert.ok(at, "the file's words are drawn");
+    await app.until(`!!${WORDS}`, 10_000);
+    const at = await app.run(WORDS);
     for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
+    await sleep(100);
+    assert.equal((await seen()).at, "in", "a press on its words keeps the focus in the file");
   };
   await on({ ...PORTRAIT, touch: false });
   await focus(".lnc");
