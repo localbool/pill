@@ -553,6 +553,13 @@ pub(super) fn node_id_or_node(args: &Value) -> Value {
 ///
 /// [`LocalPermissionPane`]: pill_proto::integrations_exec::LocalPermissionPane
 pub(super) async fn open_privacy_pane(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
+    open_privacy_pane_by(way, actor, None, args).await
+}
+
+/// [`open_privacy_pane`] for a thread (`by`), the integration and any profile
+/// named looked up as the thread sees them, or the owner's own screen's
+/// (none).
+pub(super) async fn open_privacy_pane_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
     use pill_proto::integrations_exec::LocalPermissionPane;
     use pill_proto::{Applied, Output, Rejected};
     owner_only(way, actor, OPEN_PRIVACY_PANE_COMMAND).await?;
@@ -561,7 +568,7 @@ pub(super) async fn open_privacy_pane(way: &WayIn, actor: &Actor, args: &Value) 
         Some(Ok(pane)) if pane != LocalPermissionPane::Unknown => pane,
         _ => return Err(Rejected::invalid("`pane` is `calendars`, `reminders`, `full_disk_access` or `automation`")),
     };
-    let Target { entry, node, .. } = target_of(way, &args, false).await?;
+    let Target { entry, node, .. } = target_in(way, &args, false, by).await?;
     if !opens_pane(&entry, pane) {
         return Err(Rejected::invalid(format!("{}'s setup asks for no such permission of a Mac's", entry.name())));
     }
@@ -633,7 +640,7 @@ pub(super) async fn setup_command_by(way: &WayIn, actor: &Actor, by: Option<&Thr
     owner_only(way, actor, name).await?;
     // A hosted server's API key is the hub's to keep and test, never a
     // machine's ([`crate::remote_mcp_key`]).
-    if let Some(output) = built_on_heap(|| crate::remote_mcp_key::setup(way, actor, name, args)).await? {
+    if let Some(output) = built_on_heap(|| crate::remote_mcp_key::setup_by(way, actor, by, name, args)).await? {
         return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false });
     }
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;

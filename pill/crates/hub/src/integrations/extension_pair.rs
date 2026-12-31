@@ -1,6 +1,7 @@
 //! Extension setup ([`extension_pair_step`]): the owner's alone, each step
 //! run on the machine whose browser it is ([`pair_gate`]).
 
+use super::owner_setup::node_visible_to_thread_in;
 use super::*;
 
 /// A live step of an extension's setup (`extension_pair`, B0.6b §6.8),
@@ -192,7 +193,8 @@ impl PinnedPair {
     /// The profile the step is of (none: a new browser's setup) and its
     /// machine, only while both are as they were weighed: that very profile,
     /// by its id, or where there was none the only one there is by now, still
-    /// one the thread sees and still on the machine weighed.
+    /// one the thread sees and still on the machine weighed, itself still one
+    /// the thread may set an integration up on ([`node_visible_to_thread_in`]).
     fn kept<'a>(&self, store: &SqliteStore, connection: Option<&IntegrationConnectionRow>, profiles: &'a [IntegrationProfileRow], integration: &str) -> Result<Result<Option<&'a IntegrationProfileRow>, String>, pill_record::StoreError> {
         let changed = || Ok(Err(PAIR_SETUP_CHANGED.to_owned()));
         let picked = match &self.profile {
@@ -210,7 +212,7 @@ impl PinnedPair {
                 return changed();
             }
         }
-        if pair_node(connection, picked).as_ref() != Some(&self.node) {
+        if pair_node(connection, picked).as_ref() != Some(&self.node) || !node_visible_to_thread_in(store, &self.thread, &self.node)? {
             return changed();
         }
         Ok(Ok(picked))
@@ -523,7 +525,7 @@ async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str,
         return;
     }
     let Some(node) = at.node.clone() else { return };
-    let Some(entry) = way.custom_plugins.for_owner().get(&integration.trim().to_lowercase()).cloned() else { return };
+    let Some(entry) = crate::remote_mcp_oauth::known_to(way, pinned.map(|pinned| &pinned.thread)).get(&integration.trim().to_lowercase()).cloned() else { return };
     let Ok(status) = pair_step_on(way, actor, integration, Some(row.id.as_str()), pair_on(pinned), PairStep::Poll, None).await else { return };
     let IntegrationResult::PairStatus(pairings) = &status else { return };
     let signed_in = passed && browser_paired(pairings, browser.as_ref().or(own).map(String::as_str));

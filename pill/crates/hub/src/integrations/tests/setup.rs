@@ -1,6 +1,6 @@
 //! The owner's setup: signing in, pairing, installs, plugins of one's own, and each machine's wipes.
 
-use super::super::custom_plugins::setup_command_by;
+use super::super::custom_plugins::{open_privacy_pane_by, setup_command_by};
 use super::super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread, PinnedPair};
 use super::super::owner_setup::{client_secrets_status_by, on_hub_key, secrets_status_weighed};
 use super::*;
@@ -3184,12 +3184,26 @@ async fn sealed_project(hub: &crate::Hub, actor: &Actor) -> (String, String) {
     (project, compartment)
 }
 
+/// `node`'s place kept for `compartment` alone: no thread outside it may set
+/// an integration up there.
+async fn seal_machine(hub: &crate::Hub, actor: &Actor, node: &NodeId, compartment: &str) {
+    let on = node.clone();
+    let place = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap().into_iter().find(|place| place.node.as_ref() == Some(&on)).expect("the machine's place");
+    let reach = json!({ "projects": { "kind": "compartments", "compartments": [compartment] }, "threads": { "kind": "none" } });
+    send_wiped(hub, actor, "place-sealed", json!({ "name": "reach.set", "args": { "target": { "kind": "place", "place": place.id }, "reach": reach } })).await;
+}
+
 /// `row` held to the reach of a Git account that `sealed` alone had
 /// (`git_config.legacy_reach`): no thread outside that project sees it.
 fn hidden_in(hub: &crate::Hub, row: &IntegrationProfileRow, sealed: &str) {
     let reach = pill_proto::Reach { projects: pill_proto::ProjectReach::Only { projects: vec![pill_proto::ProjectId::parse(sealed).unwrap()] }, ..pill_proto::Reach::nowhere() };
     let git = json!({ "forge": "github", "legacy_reach": reach });
     crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_integration_profile SET body = json_set(body, '$.git_config', json('{git}')) WHERE id = '{}'", row.id));
+}
+
+/// `thread` on a turn that goes back to the hub's local key, as its row says.
+fn on_the_local_key(hub: &crate::Hub, thread: &ThreadId) {
+    crate::remote_mcp_oauth::tests::in_one_row(&hub.config.record_path(), &format!("UPDATE r_thread SET body = json_set(body, '$.local_key', json('true')) WHERE id = '{thread}'"));
 }
 
 /// Nothing is asked of any of `machines`.
@@ -3251,10 +3265,7 @@ async fn a_threads_pair_step_naming_no_profile_is_weighed_as_the_only_ones() {
 
     // Its place kept for a sealed compartment the thread is outside.
     let (sealed, compartment) = sealed_project(&hub, &actor).await;
-    let on = attic.clone();
-    let place = hub.record.read(|store| store.all::<pill_proto::Place>()).await.unwrap().into_iter().find(|place| place.node.as_ref() == Some(&on)).expect("the attic's place");
-    let reach = json!({ "projects": { "kind": "compartments", "compartments": [compartment] }, "threads": { "kind": "none" } });
-    send_wiped(&hub, &actor, "place-sealed", json!({ "name": "reach.set", "args": { "target": { "kind": "place", "place": place.id }, "reach": reach } })).await;
+    seal_machine(&hub, &actor, &attic, &compartment).await;
     for args in pair_steps(None).into_iter().chain(pair_steps(Some("chrome"))) {
         let refused = refused_at_once(&args.to_string(), call(&args)).await;
         assert!(refused.contains("is no machine this thread may set an integration up on"), "{args}: {refused}");
@@ -3401,6 +3412,69 @@ async fn a_threads_pair_test_reads_no_pairing_where_its_profile_moved_to() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The machine weighed is held to as well: sealed off from the thread,
+/// removed from the workspace, or the thread back on the hub's local key
+/// since, the step is refused with nothing asked of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_step_is_refused_once_its_machine_is_not_one_for_it() {
+    for case in ["sealed", "revoked", "local key"] {
+        let (dir, hub, actor, node) = connected_hub(&format!("pair-machine-{}", case.replace(' ', "-"))).await;
+        let attic = another_machine(&hub, &actor).await;
+        connected(&hub, &actor, "your-browser", &attic).await;
+        kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+        let (_, compartment) = sealed_project(&hub, &actor).await;
+        let thread = thread_on(&hub, &actor, &node).await;
+        let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+        let pinned = weigh_for_thread(&hub.way, &thread, "your-browser", Some("chrome")).await.unwrap();
+        match case {
+            "sealed" => seal_machine(&hub, &actor, &attic, &compartment).await,
+            "revoked" => {
+                send_wiped(&hub, &actor, "revoke", json!({ "name": "node.revoke", "args": { "node": attic } })).await;
+            }
+            _ => on_the_local_key(&hub, &thread),
+        }
+        for args in pair_steps(Some("chrome")) {
+            let refused = refused_at_once(&format!("{case} {args}"), pair_run(&hub, &actor, &pinned, &args)).await;
+            assert!(refused.contains("changed since this step was checked"), "{case} {args}: {refused}");
+            assert!(!refused.contains(attic.as_str()) && !refused.contains("Attic"), "{case} {args}: {refused}");
+        }
+        nothing_asked(case, [&mut studio, &mut there]).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The same while a live test runs, called as the tool calls it: the pairings
+/// are not read after it on a machine that is no longer one for the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_pair_test_reads_no_pairing_once_its_machine_is_not_one_for_it() {
+    for case in ["sealed", "local key"] {
+        let (dir, hub, actor, node) = connected_hub(&format!("pair-tested-{}", case.replace(' ', "-"))).await;
+        let attic = another_machine(&hub, &actor).await;
+        connected(&hub, &actor, "your-browser", &attic).await;
+        kept_profile(&hub, &actor, "your-browser", "chrome", None).await;
+        let (_, compartment) = sealed_project(&hub, &actor).await;
+        let thread = thread_on(&hub, &actor, &node).await;
+        let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+        let [_, args] = pair_steps(Some("chrome"));
+        let answers = async {
+            let order = wiped_order(&mut there, KEEPS_WAIT).await.expect("tested where it was weighed");
+            assert!(matches!(order.op, IntegrationOp::ExtensionPairTest { .. }), "{:?}", order.op);
+            match case {
+                "sealed" => seal_machine(&hub, &actor, &attic, &compartment).await,
+                _ => on_the_local_key(&hub, &thread),
+            }
+            wiped_answer(&hub, &attic, order.id, IntegrationResult::PairTested { ok: true, reason: None });
+        };
+        let ran = tokio::time::timeout(KEEPS_WAIT, async { tokio::join!(answers, setup_tool(&hub.way, &thread, EXTENSION_PAIR_TOOL, &args)) }).await;
+        let ((), said) = ran.unwrap_or_else(|_| panic!("{case}: its pairings were read"));
+        assert!(said.is_ok(), "{case}: {said:?}");
+        nothing_asked(case, [&mut studio, &mut there]).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// (M2) A thread's test, step or read of what is kept is sent on for the very
 /// profile weighed, by its id: another it does not see, given that slug on
 /// the same machine before the command looked again, is never run as it.
@@ -3505,6 +3579,61 @@ async fn a_threads_hosted_key_profile_is_the_one_weighed_and_needs_no_machine() 
         let refused = refused.unwrap_err();
         assert!(refused.contains("has no profile \"work\""), "{refused}");
     }
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// One hidden from the thread since it was weighed is no profile to it as its
+/// key is told of or tested either: nothing is said of the key kept, and its
+/// server is never called with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_hosted_key_profile_hidden_since_it_was_weighed_is_none_to_it() {
+    const HOSTED: &str = "browser-use-cloud";
+    let (dir, hub, actor, node) = connected_hub("hosted-hidden").await;
+    send_wiped(&hub, &actor, "connect-hosted", json!({ "name": "integration.connect", "args": { "integration_id": HOSTED } })).await;
+    let row = kept_profile(&hub, &actor, HOSTED, "work", None).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    // Kept for another address, so a test of it says so and calls no server.
+    let key = crate::remote_mcp_key::kept_key("bu_of_work", "https://elsewhere.example/mcp").unwrap();
+    crate::remote_mcp::RemoteMcpTokenStore::new(hub.way.keys.clone()).save(&crate::remote_mcp::token_key(HOSTED, Some(row.id.as_str())), &key, 1).unwrap();
+    let named = json!({ "integration_id": HOSTED, "profile_id": "work" });
+    let tested = on_hub_key(&hub.way, &thread, &named).await.unwrap().expect("the hub's own");
+    let status = secrets_status_weighed(&hub.way, &thread, &named).await.unwrap();
+    assert_eq!(client_secrets_status_by(&hub.way, &actor, Some(&thread), &status).await.unwrap(), json!({ "keys": { "api_key": true } }), "seen still");
+
+    hidden_in(&hub, &row, &sealed);
+    let none = format!("has no profile {:?}", row.id.as_str());
+    let refused = client_secrets_status_by(&hub.way, &actor, Some(&thread), &status).await.unwrap_err();
+    assert!(refused.contains(&none), "{refused}");
+    let refused = setup_command_by(&hub.way, &actor, Some(&thread), TEST_COMMAND, &tested).await.unwrap_err().to_string();
+    assert!(refused.contains(&none), "{refused}");
+    // The owner's own screen has it still, as it was.
+    assert_eq!(client_secrets_status(&hub.way, &actor, &named).await.unwrap(), json!({ "keys": { "api_key": true } }));
+    let said = format!("{:?}", setup_command_by(&hub.way, &actor, None, TEST_COMMAND, &tested).await.unwrap().output);
+    assert!(said.contains(crate::remote_mcp_key::KEPT_ELSEWHERE), "{said}");
+    hub.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A pane of a Mac's settings is opened for a thread with the profile it
+/// named looked up as it sees it: one hidden since it was weighed is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_privacy_pane_is_never_opened_for_a_profile_hidden_since() {
+    let (dir, hub, actor, node) = connected_hub("pane-hidden").await;
+    let attic = another_machine(&hub, &actor).await;
+    connected(&hub, &actor, "apple-calendar", &node).await;
+    let row = kept_profile(&hub, &actor, "apple-calendar", "work", None).await;
+    let (sealed, _) = sealed_project(&hub, &actor).await;
+    let thread = thread_on(&hub, &actor, &node).await;
+    let (mut studio, mut there) = (wiped_machine(&hub, &node), wiped_machine(&hub, &attic));
+    let args = json!({ "integration_id": "apple-calendar", "profile_id": "work", "step": "open_privacy_pane", "pane": "calendars" });
+    let args = super::on_weighed_machine(&hub.way, &thread, OWNER_STEP_TOOL, "open_privacy_pane", args).await.unwrap();
+    assert_eq!((&args["node_id"], &args["profile_id"]), (&json!(node), &json!(row.id)));
+    hidden_in(&hub, &row, &sealed);
+    let refused = refused_at_once("hidden", async { open_privacy_pane_by(&hub.way, &actor, Some(&thread), &args).await.map_err(|why| why.to_string()) }).await;
+    assert!(refused.contains(&format!("has no profile {:?}", row.id.as_str())), "{refused}");
+    nothing_asked("a pane", [&mut studio, &mut there]).await;
     hub.stop().await;
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -4,7 +4,7 @@
 //! ([`unrecorded`]); and the same setup run for the owner by a thread
 //! (Wave 1 parity, [`run_setup_step`]).
 
-use super::custom_plugins::setup_command_by;
+use super::custom_plugins::{open_privacy_pane_by, setup_command_by};
 use super::extension_pair::{client_extension_pair_by, pair_command_by, weigh_for_thread};
 use super::*;
 
@@ -514,7 +514,7 @@ pub async fn client_secrets_status(way: &WayIn, actor: &Actor, args: &Value) -> 
 /// screen's (none).
 pub(super) async fn client_secrets_status_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>, args: &Value) -> Result<Value, String> {
     owner_only(way, actor, SECRETS_STATUS_READ).await.map_err(|why| why.to_string())?;
-    if let Some(status) = crate::remote_mcp_key::secrets_status(way, args).await? {
+    if let Some(status) = crate::remote_mcp_key::secrets_status_by(way, by, args).await? {
         return Ok(status);
     }
     let target = target_in(way, args, true, by).await.map_err(|why| why.to_string())?;
@@ -1185,15 +1185,8 @@ pub(super) async fn on_hub_key(way: &WayIn, thread: &ThreadId, args: &Value) -> 
 /// test, so no machine is needed. One the thread does not see
 /// ([`crate::reads::thread_sees_integration_profile`]) is told as one that is
 /// not there, as [`target_for`] tells it. `None`: any other.
-async fn hub_keyed_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Option<crate::remote_mcp_key::KeyTarget>, pill_proto::Rejected> {
-    use pill_proto::Rejected;
-    let Some(target) = crate::remote_mcp_key::key_target(way, args, Some(thread)).await? else { return Ok(None) };
-    let (row, by) = (target.row.clone(), thread.clone());
-    let sees = way.record.read(move |store| crate::reads::thread_sees_integration_profile(store, &by, &row)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
-    if !sees {
-        return Err(Rejected::invalid(format!("{} has no profile {:?}", target.entry.name(), opt_text(args, "profile_id")?.unwrap_or_default())));
-    }
-    Ok(Some(target))
+async fn hub_keyed_for(way: &WayIn, thread: &ThreadId, args: &Value) -> Result<Option<crate::remote_mcp_key::KeyTarget>, Rejected> {
+    crate::remote_mcp_key::key_target(way, args, Some(thread)).await
 }
 
 /// Why a thread is refused signing a profile out or ending an extension's
@@ -1232,26 +1225,26 @@ pub(super) async fn broken_seen(way: &WayIn, thread: &ThreadId, id: &str) -> Res
 /// [`setup_thread_owner`] was asked.
 pub(super) async fn node_visible_to_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<bool, Rejected> {
     let (id, of) = (node.clone(), thread.clone());
-    way.record
-        .read(move |store| {
-            let Some(caller) = store.find::<Thread>(of.as_str())? else { return Ok(false) };
-            if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? || store.thread_kept_with_helped(&caller)? == Some(pill_record::Kept::Vm) {
-                return Ok(false);
-            }
-            let Some(row) = store.find::<pill_proto::Node>(id.as_str())? else { return Ok(false) };
-            if row.revoked || row.sandbox.is_some() {
-                return Ok(false);
-            }
-            let actor = Actor::Thread { thread: of };
-            for place in store.all::<pill_proto::Place>()?.into_iter().filter(|place| place.node.as_ref() == Some(&id)) {
-                if !crate::files::place_seen_in(store, &actor, &place)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        })
-        .await
-        .map_err(|err| Rejected::Failed { error: err.to_string() })
+    way.record.read(move |store| node_visible_to_thread_in(store, &of, &id)).await.map_err(|err| Rejected::Failed { error: err.to_string() })
+}
+
+/// [`node_visible_to_thread`], in a read already open.
+pub(super) fn node_visible_to_thread_in(store: &SqliteStore, thread: &ThreadId, node: &NodeId) -> Result<bool, pill_record::StoreError> {
+    let Some(caller) = store.find::<Thread>(thread.as_str())? else { return Ok(false) };
+    if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? || store.thread_kept_with_helped(&caller)? == Some(pill_record::Kept::Vm) {
+        return Ok(false);
+    }
+    let Some(row) = store.find::<pill_proto::Node>(node.as_str())? else { return Ok(false) };
+    if row.revoked || row.sandbox.is_some() {
+        return Ok(false);
+    }
+    let actor = Actor::Thread { thread: thread.clone() };
+    for place in store.all::<pill_proto::Place>()?.into_iter().filter(|place| place.node.as_ref() == Some(node)) {
+        if !crate::files::place_seen_in(store, &actor, &place)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A profile's secret staged for an ask ([`crate::way_in::staged_setup_secret`])
@@ -1310,11 +1303,11 @@ pub async fn drop_ended_staged_secrets_in(record: &crate::record::Record, keys: 
 /// on once the machine it acts on is one `thread` may set an integration up
 /// on ([`node_for_thread`]): that very machine named (`node_id`), whether the
 /// thread named one or not. The command looks its target up again, as the
-/// owner, and a profile moved since, or a `default` one kept since on another
-/// machine, would else take the step to one never weighed: named, the first
-/// is refused ([`target_in`]) and the second is a setup of its own on the
-/// machine weighed ([`owner_target_in`]). A profile is named by its id, so
-/// another given its slug since is never taken for it.
+/// thread sees it, and a profile moved since, or a `default` one kept since
+/// on another machine, would else take the step to one never weighed: named,
+/// the first is refused ([`target_in`]) and the second is a setup of its own
+/// on the machine weighed ([`owner_target_in`]). A profile is named by its
+/// id, so another given its slug since is never taken for it.
 pub(super) async fn on_weighed_machine(way: &WayIn, thread: &ThreadId, tool: &str, step: &str, mut args: Value) -> Result<Value, String> {
     // An owner's step naming no profile is a kept `default` profile's
     // ([`owner_target_in`]): its machine is the one weighed, and the step is
@@ -1410,21 +1403,26 @@ pub(super) async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args:
         // A sign-in the hub runs itself, bound to this thread and weighed
         // there, a program's machine too (`remote_mcp_oauth::for_thread`).
         REMOTE_MCP_OAUTH_START_TOOL | REMOTE_MCP_OAUTH_POLL_TOOL | REMOTE_MCP_OAUTH_CANCEL_TOOL => built_on_heap(|| crate::remote_mcp_oauth::for_thread(way, &owner, thread, &name, &args)).await,
-        // A thread reads the checklist of the machine its setup is bound
-        // to, never one it names.
-        EXTENSION_PAIR_TOOL if step == "poll" => {
-            let mut args = args.clone();
-            if let Some(map) = args.as_object_mut() {
-                map.remove("node");
-                map.remove("node_id");
+        EXTENSION_PAIR_TOOL => {
+            // Weighed above, always: with nothing to hold it to, it would run
+            // as the owner's own step, so it is not run at all.
+            let pinned = pinned.as_ref().ok_or("that extension's setup step was not checked for this thread")?;
+            // A thread reads the checklist of the machine its setup is bound
+            // to, never one it names.
+            if step == "poll" {
+                let mut args = args.clone();
+                if let Some(map) = args.as_object_mut() {
+                    map.remove("node");
+                    map.remove("node_id");
+                }
+                return built_on_heap(|| client_extension_pair_by(way, &owner, Some(pinned), &args)).await;
             }
-            return built_on_heap(|| client_extension_pair_by(way, &owner, pinned.as_ref(), &args)).await;
+            built_on_heap(|| pair_command_by(way, &owner, Some(pinned), &args)).await
         }
-        EXTENSION_PAIR_TOOL => built_on_heap(|| pair_command_by(way, &owner, pinned.as_ref(), &args)).await,
         // Bound to this thread: it polls or calls off only what it started.
         OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => built_on_heap(|| owner_step::command_by(way, &owner, Some(thread), &name, &args)).await,
         PLUGIN_CHECK_TOOL => built_on_heap(|| plugin_checked(way, &args, Some(thread))).await.map(|output| pill_proto::Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false }),
-        OWNER_STEP_TOOL if step == "open_privacy_pane" => built_on_heap(|| open_privacy_pane(way, &owner, &args)).await,
+        OWNER_STEP_TOOL if step == "open_privacy_pane" => built_on_heap(|| open_privacy_pane_by(way, &owner, Some(thread), &args)).await,
         PROFILE_TEST_TOOL | OWNER_STEP_TOOL => built_on_heap(|| setup_command_by(way, &owner, Some(thread), &name, &args)).await,
         other => return Err(format!("`{other}` is not an integration setup tool")),
     };
