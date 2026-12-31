@@ -120,7 +120,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "asks_notices_ux_v2", stage: "Stable" },
     { id: "vault_card_save", stage: "Stable" },
     { id: "sandbox_screens", stage: "Redpill" },
-    { id: "sandbox_provider_pinned_only", stage: "Redpill" },
+    { id: "sandbox_provider_pinned_only", stage: "Stable" },
     { id: "project_overview_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.

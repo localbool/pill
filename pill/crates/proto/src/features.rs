@@ -419,7 +419,7 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The record takes and keeps a provider's routing, and the scheduler holds
     // to it, whatever is said here; a hub from before it drops the fields
     // unsaid, so the app draws and sends them only where this is said.
-    redpill("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
+    stable("sandbox_provider_pinned_only", "Pinned-only routing mode with optional auto-expiry timer for heavy-job sandbox providers"),
     // Unsaid, an action's line and what it opens to read as they did; its
     // entry's `row_hint` is sent and kept either way.
     hidden("native_action_ui", "An action's line with what it was about and how much came back, opened to a view in the shape of its answer"),
@@ -610,7 +610,7 @@ mod tests {
             "outward_email_cal_drafts", "vault_login_anywhere", crate::wire::INTEGRATION_MCP_TRIGGERS_FEATURE, crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE,
             "asks_notices_ux_v2", "terminal", "antigravity_verification", "device_last_active", "view_references",
             crate::vault::VAULT_CARD_SAVE_FEATURE, "multimodal_input_controls", "vault_ask_replace_unlock", "views_kit_3",
-            crate::ui_prefs::I18N_CHINESE_FEATURE,
+            crate::ui_prefs::I18N_CHINESE_FEATURE, "sandbox_provider_pinned_only",
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {
