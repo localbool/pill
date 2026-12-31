@@ -817,7 +817,8 @@ The options of `endpoint-revoke` may come before `--` or after the id.
   later `endpoint` extends would call a leaked link dead while it works).
   It is the latest the link works, not a promise that it lasts: a later
   `endpoint` on the port may replace its key and end it sooner, as
-  Blaxel's does.
+  Blaxel's does. One case ends later than was said: a sandbox a job kept,
+  when another job runs in it ("In pill", below).
 - **`endpoint.lifetime`**: what ends it, as one word of 1 to 32 of
   `[a-z0-9_-]`: `ttl` (its time runs out, `expires_at`), `until_stopped`
   (the sandbox stops or is destroyed), `until_revoked` (nothing but
@@ -829,7 +830,14 @@ The options of `endpoint-revoke` may come before `--` or after the id.
   works there. For a sandbox a job kept with a time to live, `expires_at` is
   the earlier of the link's time and the sandbox's own; where that is the
   sandbox's, `until_stopped`, `until_revoked` or no lifetime reads as
-  `ttl`. A thread revokes the links of
+  `ttl`. **A later job run in a kept sandbox can move its end past an
+  `expires_at` said before**: `resume`'s keep-alive (`PILL_SANDBOX_TTL_S`)
+  asks for that job's time and a margin, counted from when it starts. Kept
+  with `ttl_s`, by about 15 minutes at most (a job that would not fit in the
+  time left is refused; the margin is what goes past it). Kept without
+  `ttl_s`, by as long as the later job asks: hours, on E2B. So never wait
+  out a link that leaked from a kept sandbox: revoke it where it is
+  `revocable`, else destroy the sandbox. A thread revokes the links of
   its own sandbox and of one its job kept; its project's Hive those of a
   thread of the project too (`thread`), so one a worker leaked is ended
   without waiting for the sandbox to sleep; the member any. Never a

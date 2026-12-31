@@ -4936,6 +4936,12 @@ pub struct PlaceCapabilities {
     /// How a sandbox created with `inbound` refuses the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_inbound: Option<String>,
+    /// v1.2: its edge reaches only a server that listens on every interface.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bind_all_interfaces: bool,
+    /// v1.4: it takes `endpoint-revoke`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub endpoint_revoke: bool,
 }
 
 /// How a place's sign-in field is kept. No webhook secret.

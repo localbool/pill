@@ -1156,6 +1156,12 @@ fn the_new_kinds_are_closed() {
         m["capabilities"]["closed_inbound"] = json!("private-only");
         m["capabilities"]["create"] = json!(["inbound"]);
     });
+    // The v1.2 and v1.4 capabilities; a misspelt one is still refused.
+    for key in ["bind_all_interfaces", "endpoint_revoke"] {
+        cases.valid(&format!("a place that says {key}"), place(), |m| m["capabilities"][key] = json!(true));
+        cases.refused(&format!("a place whose {key} is no boolean"), place(), |m| m["capabilities"][key] = json!("yes"), &format!("/capabilities/{key}"), "type");
+    }
+    cases.refused("a misspelt capability", place(), |m| m["capabilities"]["endpoint_revokes"] = json!(true), "/capabilities/endpoint_revokes", "propertyNames");
 }
 
 /// The hub's `CREATE_OPTIONS`, read from its source: this crate does not

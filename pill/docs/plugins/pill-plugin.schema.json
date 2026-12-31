@@ -9543,7 +9543,9 @@
           "create",
           "endpoint",
           "resume",
-          "closed_inbound"
+          "closed_inbound",
+          "bind_all_interfaces",
+          "endpoint_revoke"
         ]
       },
       "properties": {
@@ -9600,6 +9602,16 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$",
           "description": "Its most closed inbound mode, in its own words. `create` must take `inbound`."
+        },
+        "bind_all_interfaces": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.2: its edge reaches a sandbox's server only when it listens on every interface (`0.0.0.0`), never on loopback alone."
+        },
+        "endpoint_revoke": {
+          "type": "boolean",
+          "default": false,
+          "description": "v1.4: it takes `endpoint-revoke`, which ends the links to one port early."
         }
       },
       "allOf": [
