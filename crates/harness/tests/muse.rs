@@ -804,6 +804,31 @@ async fn a_steer_with_another_model_is_sent_once_muse_switched() {
     assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
 }
 
+/// A session Muse says went to its own `default` is on no model known to be
+/// the run's: the next prompt, on the same model, is sent once Muse is back
+/// on it.
+#[tokio::test]
+async fn a_session_that_went_to_muses_default_is_put_back_before_the_next_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = request(dir.path(), "steer-model-default", "one");
+    first.model = Some("glm-5.3-flash".into());
+    let (run, controls) = controls(vec![]);
+    let mut stream = harness().run(first, run).await.unwrap();
+    assert_eq!(text(&turn(&mut stream).await), "One.");
+    controls.steer.send(SteerMessage::text("two")).await.unwrap();
+    let second = turn(&mut stream).await;
+    assert_eq!((done(&second).0, text(&second)), (DoneStatus::Completed, "Two.".to_owned()), "{second:?}");
+    ends(stream, controls).await;
+    let frames = log(dir.path(), "inbound.ndjson");
+    let methods: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| f["method"].as_str())
+        .filter(|m| ["session/setModel", "turn/start"].contains(m))
+        .collect();
+    assert_eq!(methods, ["turn/start", "session/setModel", "turn/start"]);
+    assert_eq!(sent(&frames, "session/setModel")[0]["params"]["model"]["modelId"], "glm-5.3-flash");
+}
+
 /// When Muse does not switch, the prompt is not sent on the model before: its
 /// turn ends with the error, the session kept. The host says a changed model
 /// once, so the next prompt, which says none, asks for it again.
