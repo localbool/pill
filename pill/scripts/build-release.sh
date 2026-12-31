@@ -1151,7 +1151,7 @@ fi
 # check-macos-app.sh: every program and dylib in it executable, Contents/MacOS
 # Mach-O alone, its Info.plist. A failure says what tar or the check said
 # (never kept in a file: the disk may be what is full), and the tarball is
-# removed, so no later `pill-redpill-release --dist` takes it.
+# removed (refuse_tarballs, below).
 packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why and fail
   local tarball="$1" top dir said rc=0
   top="$(basename "$tarball" .tar.gz)"
@@ -1173,23 +1173,34 @@ packed_node_app() { # tarball: its PillNode.app checked as unpacked, or say why 
   return "$rc"
 }
 
-workers=()
+# A macOS tarball that fails a check is removed, so no later
+# `pill-redpill-release --dist` takes it; and with it those packed before it
+# whose dictation workers are still to be run (below), as they never will be.
+workers=() unrun=()
+refuse_tarballs() { # <tarball>...: removed, with those in unrun, and the build stops
+  rm -f "$@" ${unrun[@]+"${unrun[@]}"}
+  exit 1
+}
 for a in "${arches[@]}"; do
+  tarball="$out/dist/pill-v$version-$os-$a.tar.gz"
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
   if [ "$os" = macos ] && [ -d "$out/bin/$a/PillNode.app" ]; then
-    packed_node_app "$out/dist/pill-v$version-$os-$a.tar.gz" || { rm -f "$out/dist/pill-v$version-$os-$a.tar.gz"; exit 1; }
+    packed_node_app "$tarball" || refuse_tarballs "$tarball"
   fi
   # What is shipped, not what was signed: with a Developer ID, no program or
   # library left ad hoc or another's, beside PillNode.app or inside it.
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
-    bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
+    bash "$here/check-macos-signatures.sh" "$tarball" || refuse_tarballs "$tarball"
     # The very file packed. One a dry run could not build is not there to run.
-    if [ -f "$out/bin/$a/pill-dictation-worker" ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" != 1 ]; then workers+=(--arch "$a" "$out/bin/$a/pill-dictation-worker"); fi
+    if [ -f "$out/bin/$a/pill-dictation-worker" ] || [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" != 1 ]; then
+      workers+=(--arch "$a" "$out/bin/$a/pill-dictation-worker") unrun+=("$tarball")
+    fi
   fi
 done
 # And that its signature lets each dictation worker do its work, and no more:
-# each in the very archs its tarball is named for.
-[ "${#workers[@]}" -eq 0 ] || bash "$here/check-dictation-worker.sh" "${workers[@]}"
+# each in the very archs its tarball is named for. One run for them all, so
+# one that fails takes every tarball it was for with it.
+[ "${#workers[@]}" -eq 0 ] || bash "$here/check-dictation-worker.sh" "${workers[@]}" || refuse_tarballs
 
 # The desktop app's installer, around the same programs.
 if [ "$os" = windows ]; then

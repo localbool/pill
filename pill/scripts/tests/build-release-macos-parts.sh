@@ -19,6 +19,8 @@
 #     libkrun too, hardened, timestamped, with their own entitlements; and
 #     check-macos-signatures.sh stops a build whose packed tarball holds one
 #     that is not, inside PillNode.app or out;
+#   - a tarball that fails a check of it is removed, and with it every one
+#     whose dictation worker that run was for, or was still to be run;
 #   - an identity or a timestamp for the VM's helpers that the check would
 #     refuse stops the build before anything is compiled;
 #   - a tool whose --version or -v goes on long past the line looked for is
@@ -92,6 +94,8 @@ while [ "$#" -gt 0 ]; do
 done
 p="$f"; [ ! -d "$f" ] || p="$f/Contents/MacOS/pill-node"
 [ -f "$p" ] || exit 1
+# One program, by its arch and name, that gets no timestamp, whatever is asked.
+case "$f" in */bin/"${FAKE_NO_STAMP:-none}") stamp=0 ;; esac
 body() { LC_ALL=C sed '/^@sig /d' "$p"; }
 case "$mode" in
   sign)
@@ -316,6 +320,23 @@ for a in aarch64 x86_64 universal; do
     is "  ... $a: $f, loose" "$(sig_of "$tmp/un-devid/$t/$f")" "$want identity=$devid"
   done
 done
+# A tarball that fails a check is not left for a later --dist to take.
+packed() { (cd "$1/dist" && find . -name '*.tar.gz' | sed "s#^\./pill-v[^/]*-macos-##;s#\.tar\.gz\$##" | LC_ALL=C sort | tr '\n' ' '); }
+is "  ... and all three tarballs are there" "$(packed "$tmp/o-devid")" "aarch64 universal x86_64 "
+exits "a tarball whose signatures fail stops the build" 1 br whole "${secrets[@]}" "${signed[@]}" FAKE_NO_STAMP=x86_64/pill-vm-net -- "$version" macos "$tmp/app" "$tmp/o-badsig"
+has "  ... the one before it had passed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-aarch64: "
+has "  ... saying why" "$tmp/err" "pill-v$version-macos-x86_64: pill-vm-net has no secure timestamp"
+is "  ... before any dictation worker is run" "$(worked)" ""
+is "  ... and neither is left" "$(packed "$tmp/o-badsig")" ""
+exits "a dictation worker that loads any library stops the build" 1 br whole "${secrets[@]}" "${signed[@]}" FAKE_WORKER_BAD=1 -- "$version" macos "$tmp/app" "$tmp/o-badworker"
+has "  ... once every tarball was packed" "$tmp/out" "check-macos-signatures.sh: pill-v$version-macos-universal: "
+is "  ... and none is left" "$(packed "$tmp/o-badworker")" ""
+# (In a checkout of its own, whose check-macos-app.sh refuses x86_64's as unpacked.)
+checkout "$tmp/mispacked"
+{ printf 'case "$1" in */pill-packed-node-app.*-macos-x86_64/*) echo "FAIL as unpacked"; exit 1 ;; esac\n'; cat "$here/check-macos-app.sh"; } >"$tmp/mispacked/pill/scripts/check-macos-app.sh"
+exits "a tarball that packs PillNode.app wrong stops the build" 1 br mispacked "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-mispacked"
+has "  ... saying which" "$tmp/err" "pill-v$version-macos-x86_64.tar.gz packs PillNode.app wrong"
+is "  ... and neither it nor the one before it is left" "$(packed "$tmp/o-mispacked")" ""
 # One arch's Redpill build: its dictation worker is held to that arch alone.
 for a in aarch64 x86_64; do
   fast=(PILL_RELEASE_MODE=fast PILL_MACOS_ARCHES=$a)
@@ -323,6 +344,7 @@ for a in aarch64 x86_64; do
   has "  ... its signatures read back" "$tmp/out" "check-macos-signatures.sh: pill-v$version-redpill.1-macos-$a: "
   is "  ... its dictation worker run, for its arch" "$(worked)" "check-dictation-worker --arch $a $tmp/o-one-$a/bin/$a/pill-dictation-worker"
   exits "  ... and one that loads any library stops it" 1 br whole "${secrets[@]}" "${signed[@]}" "${fast[@]}" FAKE_WORKER_BAD=1 -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-$a"
+  is "  ... and leaves no tarball" "$(packed "$tmp/o-one-$a")" ""
 done
 exits "  ... ad hoc, it is not run" 0 br whole "${secrets[@]}" "${fast[@]}" -- "$version-redpill.1" macos "$tmp/app" "$tmp/o-one-adhoc"
 is "  ... as no signature is read back" "$(worked)" ""
@@ -332,6 +354,8 @@ checkout "$tmp/unbuilt"
 unbuilt=(FAKE_UNBUILT=x86_64-apple-darwin/pill-dictation-worker)
 exits "a signed dry run with one arch's dictation worker alone" 0 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
 is "  ... runs that one, held to its arch" "$(worked)" "check-dictation-worker --arch aarch64 $tmp/o-half/bin/aarch64/pill-dictation-worker"
+exits "  ... and one that loads any library stops it" 1 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" FAKE_WORKER_BAD=1 PILL_PACKAGE_ALLOW_MISSING=1 -- "$version" macos "$tmp/app" "$tmp/o-half"
+is "  ... and takes the tarball it was run for, no other" "$(packed "$tmp/o-half")" "universal x86_64 "
 exits "  ... and no other build goes on without one" 1 br unbuilt "${secrets[@]}" "${signed[@]}" "${unbuilt[@]}" -- "$version" macos "$tmp/app" "$tmp/o-half-real"
 # --vm-helpers alone, given these variables and no other of its own.
 other="Developer ID Application: Other (OTHERTEAM9)"
