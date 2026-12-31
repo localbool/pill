@@ -3768,6 +3768,15 @@ under the MIT License. It is built from the copy in `pill/vendor/keepass/`:
 version 0.18.9 with the fix `pill/vendor/keepass/PILL.md` tells of, its license
 text beside it (`LICENSE`).
 
+## agent-browser's guides (compiled into `pill-node`)
+
+`pill-node` carries the `skill-data` folder of
+[agent-browser](https://github.com/vercel-labs/agent-browser) 0.45.0,
+unmodified, in `pill/crates/node/src/integrations/agent_browser_skills/`: the
+guides its `skills` command prints, which its release binaries leave out. They
+are Copyright 2025 Vercel Inc. and licensed under the Apache License, Version 2.0
+(`licenses/LICENSE-Apache-2.0.txt` in the apps).
+
 ## Inter typeface (embedded in `pill-hub`)
 
 `pill-hub` embeds the [Inter](https://github.com/rsms/inter) typeface,

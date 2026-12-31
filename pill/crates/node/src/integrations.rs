@@ -111,6 +111,7 @@ use crate::node::Node;
 use crate::systemd_scope::SYSTEMD_RUN;
 use crate::tasks::{AbortOnDrop, REAP, kill_within};
 
+mod agent_browser_skills;
 mod appdrop;
 mod aws_sso;
 mod browser_use_live;
@@ -2977,16 +2978,21 @@ impl Runner {
         Ok(Located::Found(found))
     }
 
-    /// The version's folder of a uv install `program` (as [`Self::find`]
-    /// gives it, links followed) lies in: `<installs>/<plugin>/<version>`
-    /// when it sits under it and that folder keeps uv's tools
-    /// ([`UV_TOOLS`]). `None` for any other program.
-    fn uv_install_of(&self, program: &Path) -> Option<PathBuf> {
+    /// The version's folder of Pill's own install `program` (as [`Self::find`]
+    /// gives it, links followed) lies in: `<installs>/<plugin>/<version>`.
+    /// `None` for a program that is not in one.
+    fn install_of(&self, program: &Path) -> Option<PathBuf> {
         let installs = crate::vm::paths::plain(&std::fs::canonicalize(self.data.join(DIR).join(INSTALLS)).ok()?);
         let mut parts = program.strip_prefix(&installs).ok()?.components();
         let (plugin, version) = (parts.next()?, parts.next()?);
         parts.next()?;
-        let version_dir = installs.join(plugin).join(version);
+        Some(installs.join(plugin).join(version))
+    }
+
+    /// [`Self::install_of`], where that folder keeps uv's tools
+    /// ([`UV_TOOLS`]). `None` for any other program.
+    fn uv_install_of(&self, program: &Path) -> Option<PathBuf> {
+        let version_dir = self.install_of(program)?;
         std::fs::symlink_metadata(version_dir.join(UV_TOOLS)).ok()?;
         Some(version_dir)
     }
@@ -3890,6 +3896,12 @@ impl Runner {
         // closed.
         let programs = imagemagick_policy::Programs { program: &program, chain: &program_chain, helpers: &helper_chains };
         imagemagick_policy::hold(&self.data, run, programs, proxied, &mut env, confine.as_mut())?;
+        // Agent Browser's `skills` prints guides its release leaves out: the
+        // node's own copy, named last and read in its sandbox
+        // ([`agent_browser_skills`]).
+        let installed = self.install_of(&program);
+        let installed = installed.as_deref().and_then(Path::file_name).and_then(|version| version.to_str());
+        agent_browser_skills::offer(&self.data, run, argv, installed, &mut env, confine.as_mut())?;
         // Uber's CLI on macOS starts as its own Node with the node's
         // Keychain guard imported first ([`uber_guard`]): never through
         // `NODE_OPTIONS`, and never for another program. Fails closed.
