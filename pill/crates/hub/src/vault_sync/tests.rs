@@ -2894,6 +2894,47 @@ async fn what_waits_on_a_run_goes_by_what_it_found() {
     assert!(owed(&h, &id).is_empty());
 }
 
+/// A write-back refused takes the source's one error code, and hides nothing
+/// of a login that cannot be read: that is told beside it, by the same run and
+/// those after, until the login is read. It counts among the source's items
+/// while it is known to be the source's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_write_back_hides_no_login_unread() {
+    use pill_vault_sync::memory::MEMORY_PUSH_FAILS;
+    let h = Hub::start("unread-beside").await;
+    let keys = &h.hub.way.keys;
+    // Refused for that login alone, and an error that ends the run.
+    for (refused, code) in [("invalid:memory_refused", "memory_refused"), ("provider_locked", "provider_locked")] {
+        let vault = format!("UnreadBeside {code}");
+        let (id, names) = synced_vault(&h, &vault, &["Refused", "Unread"]).await;
+        let told = || async { let now = status(&h, &id).await; (now.last_error_code, now.unread, now.item_count) };
+        assert_eq!(told().await, (None, false, 2), "{code}: the premise");
+        set(&h, &id, json!({ MEMORY_PUSH_FAILS: refused })).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        provenance_reads(&h, &names[1], false);
+        let both = (Some(code.to_owned()), true, 2);
+        for mode in ["both", "push"] {
+            sync(&h, &id, mode).await;
+            assert_eq!(told().await, both, "{code}, {mode}");
+        }
+
+        // Nor whose it is: it may be this source's, and is not counted as it.
+        provenance_reads(&h, &names[1], true);
+        let source_is = |was: rusqlite::types::Value| assert_eq!(keys.test_conn().execute("UPDATE secret_meta SET source_id = ?2 WHERE name = ?1", rusqlite::params![names[1], was]).unwrap(), 1);
+        source_is(rusqlite::types::Value::Blob(vec![0xff]));
+        sync(&h, &id, "both").await;
+        assert_eq!(told().await, (Some(code.to_owned()), true, 1), "{code}");
+
+        // Read again, the write-back's alone is left.
+        source_is(rusqlite::types::Value::Text(id.clone()));
+        sync(&h, &id, "both").await;
+        assert_eq!(told().await, (Some(code.to_owned()), false, 2), "{code}");
+        set(&h, &id, json!({})).await;
+        sync(&h, &id, "both").await;
+        assert_eq!(told().await, (None, false, 2), "{code}");
+    }
+}
+
 /// VS-4R1 audit P2-4b and Minor 1: a write-back's error is told no more once
 /// what it was of is let go, or edited again and written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

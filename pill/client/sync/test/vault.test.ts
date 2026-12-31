@@ -15,7 +15,7 @@ import {
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
   sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
-  HEALTH_WORDS, addressFromInput, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
+  HEALTH_WORDS, addressFromInput, errorBesideUnread, loginDirection, massHeld, syncedWords, unreadBySource, unreadMayBeOf,
   ACCESS_WORDS, byTitle, credentialFixes, misplacedTo, moveSource, sourceErrorWords, entryFacts, entryInTab, entryLine, entryTitle, lastSyncWords, nextSyncWords, probeOn, readyWords, sourceNeed, sourceNeeds, websiteFilterWords,
   SECRET_HISTORY_READ, authorshipOf, historyOf, ownerOf, ownerProject, policyOf, readSecretHistory, restoreSecretVersion, setSecretOwner, versionDiffers, versionRemoves,
 } from "../src/vault.js";
@@ -722,6 +722,21 @@ test("a source with what the hub could not read never reads Synced, and says how
   // Of the hub's code alone: a login not read says nothing of a source whose last sync had none.
   assert.equal(said(of({ last_error_code: undefined }), 1), null);
   assert.equal(sourceErrorWords(of(), "network", 1), "Network error", "a sync's own answer is another's");
+  assert.equal(errorBesideUnread(of()), undefined, "nothing else went wrong");
+
+  // A change its manager refused in the same run has the one code: what is not read is told beside it, neither hiding the other.
+  const refused = of({ last_error_code: "op_edit_unsafe_passkeys", failed_writebacks: 1, unread: true });
+  assert.equal(sourceHealth(refused), "unread");
+  assert.deepEqual(said(refused, 1), ["1 login can't be read", "review"]);
+  assert.deepEqual(said(refused, null), ["\u00a0", "review"]);
+  assert.deepEqual([errorBesideUnread(refused), sourceErrorWords(refused, errorBesideUnread(refused))], ["op_edit_unsafe_passkeys", "Edit could remove a passkey"]);
+  assert.deepEqual(said(of({ last_error_code: undefined, unread: true }), 1), ["1 login can't be read", "review"], "found by no pull yet");
+  // What stops the source still comes first, in its own words, and is not said twice.
+  const halted = of({ halted: true, last_error_code: "bad_credential", unread: true });
+  assert.deepEqual([said(halted, 1), errorBesideUnread(halted)], [["Sign-in refused", "credential"], undefined]);
+  assert.deepEqual(said(of({ last_error_code: "mass_tombstone_guard", unread: true }), 1), ["Mass removal held", "review"]);
+  // An older hub says it by its code alone.
+  assert.deepEqual([sourceHealth(of({ last_error_code: "op_edit_unsafe_passkeys", failed_writebacks: 1 })), sourceHealth(of())], ["failing", "unread"]);
   assert.equal(syncErrorWords("store_failed"), "Pill Vault can't be read");
 
   // By the hub's own rule (`may_be_of`): its source's, or, that not known, any source's of its manager, or of every one.

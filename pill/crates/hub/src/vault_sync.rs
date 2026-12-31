@@ -1316,10 +1316,12 @@ fn sealed_for_mode(source: &VaultSource, normal: &Normal) -> Zeroizing<String> {
     }
 }
 
-/// A source's counts now, as its status tells them.
+/// A source's counts now, as its status tells them. One that cannot be read
+/// is counted among its items where it is known to be this source's, as the
+/// vault's list has it.
 pub(crate) fn counts(keys: &Keys, source_id: &str) -> (u32, u32, u32, u32) {
-    let items = keys.synced_items(source_id);
-    let live = items.iter().filter(|(_, prov)| !prov.tombstoned()).count() as u32;
+    let SyncedItems { items, unread } = keys.try_synced_items(source_id).unwrap_or_default();
+    let live = (items.iter().filter(|(_, prov)| !prov.tombstoned()).count() + unread.iter().filter(|item| item.of_source).count()) as u32;
     let conflicts = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Conflict).count() as u32;
     let failed: HashSet<&str> = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Failed).map(|(name, _)| name.as_str()).collect();
     let owed = keys.writebacks_owed(source_id).unwrap_or_default();
@@ -2559,6 +2561,7 @@ impl WayIn {
                                 }
                                 status.active_node = node;
                                 status.supports_writeback = writeback;
+                                status.unread |= unread;
                             })
                             .await;
                             if missing_vault {
@@ -3145,6 +3148,8 @@ impl WayIn {
             // A vault its pull did not find is no nearer for a write-back to
             // another: the next pull tells.
             let lost_vault = status.halted && status.last_error_code.as_deref() == Some(SHARE_NOT_FOUND);
+            // Told beside a write-back's error, which takes the one code.
+            status.unread |= unread;
             if pushed_any {
                 status.last_push_at = Some(now);
                 if mended && !lost_vault {
@@ -3179,7 +3184,8 @@ impl WayIn {
     // ----------------------------------------------------------- status
 
     /// Writes a source's status: `change` applied to the one kept, and its
-    /// counts read again from `keys.db`.
+    /// counts, and whether anything of it cannot be read, read again from
+    /// `keys.db`.
     pub(crate) async fn note_status(&self, source: &VaultSource, change: impl FnOnce(&mut VaultSourceStatus)) {
         self.note_kept(&source.id, |_, status| {
             change(status);
@@ -3193,6 +3199,7 @@ impl WayIn {
     async fn note_kept(&self, id: &str, change: impl FnOnce(&VaultSource, &mut VaultSourceStatus) -> bool) {
         let Ok(kept) = self.vault_source(id).await else { return };
         let mut status = kept.status.clone();
+        status.unread = keeps_unread(&self.keys, &kept);
         if !change(&kept, &mut status) {
             return;
         }

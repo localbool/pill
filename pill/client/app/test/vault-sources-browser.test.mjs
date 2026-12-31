@@ -1053,6 +1053,24 @@ test("a source with logins the hub could not read never says Synced: its page, t
   assert.ok(await toastSays("2 logins can't be read"), "the toast counts what this sync found");
 });
 
+test("a change its manager refused in the same sync hides no login not read, and its page says both", async () => {
+  const BOTH = `JSON.stringify([...document.querySelectorAll(".vt-health.fault")].map((e) => e.textContent.trim()))`;
+  const SAYS = "1 login can't be read";
+  await open({ need: "1p", unread: "1", beside: "op_edit_unsafe_passkeys" });
+  assert.ok(await until(`document.querySelector('[data-vault="attention"] .vt-strip-s.fault')?.textContent === ${J(SAYS)}`), `the strip: ${await words('[data-vault="attention"]')}`);
+  await open({ tab: "sources", unread: "1", beside: "op_edit_unsafe_passkeys" });
+  assert.ok(await until(`document.querySelector('[data-source="vs_1p01"] .vt-c-st.fault')?.textContent === ${J(SAYS)}`), `the Sources tab: ${await words('[data-source="vs_1p01"]')}`);
+  for (const width of [1440, 390]) {
+    await open({ src: "vs_1p01", unread: "1", beside: "op_edit_unsafe_passkeys" }, width);
+    assert.ok(await until(`${BOTH} === ${J(J([SAYS, "Edit could remove a passkey"]))}`), `${width}: ${await run(BOTH)}`);
+    assert.ok((await words(".vt-stats")).includes("Not sent"), `${width}: and how many were not sent`);
+    assert.ok(await run("document.documentElement.scrollWidth <= innerWidth + 1"), `${width}: nothing runs off the page`);
+  }
+  // With nothing beside it, once.
+  await open({ src: "vs_1p01", unread: "1" });
+  assert.ok(await until(`${BOTH} === ${J(J([SAYS]))}`), await run(BOTH));
+});
+
 test("a source's page lists the logins it counts as not read, one of no known source with them, and each opens its own page", async () => {
   const LIST = 'section[data-vault="source-unread"]';
   const names = () => run(`[...document.querySelectorAll('${LIST} [data-unread]')].map((x) => x.dataset.unread)`);
