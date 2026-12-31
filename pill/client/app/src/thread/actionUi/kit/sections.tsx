@@ -222,10 +222,12 @@ function Change(props: { s: Of<"diff">; onOpenFile?: OpenFile }): JSX.Element {
       <Show when={props.s.head}>
         {(h) => (
           <div class="na-fhead">
-            <button type="button" class="na-path" onClick={() => props.onOpenFile?.(props.s.path)}>
-              <span class="na-mono" dir="ltr">{props.s.path}</span>
-              <Ic i="i-open" class="ic s" />
-            </button>
+            <Show when={!h().gone} fallback={<span class="na-mono" dir="ltr">{props.s.path}</span>}>
+              <button type="button" class="na-path" onClick={() => props.onOpenFile?.(props.s.path)}>
+                <span class="na-mono" dir="ltr">{props.s.path}</span>
+                <Ic i="i-open" class="ic s" />
+              </button>
+            </Show>
             <Show when={h().added || h().removed}>
               <Delta added={h().added} removed={h().removed} />
             </Show>
@@ -272,7 +274,7 @@ function Table(props: { s: Of<"table"> }): JSX.Element {
         <Show when={headed()}>
           <thead>
             <tr>
-              <For each={props.s.cols}>{(c) => <th scope="col" data-num={c.num || c.time ? "" : undefined}>{c.label}</th>}</For>
+              <For each={props.s.cols}>{(c) => <th scope="col" data-num={c.num || c.time ? "" : undefined} data-fit={c.fit ? "" : undefined}>{c.label}</th>}</For>
             </tr>
           </thead>
         </Show>
@@ -282,7 +284,7 @@ function Table(props: { s: Of<"table"> }): JSX.Element {
               <tr data-timed={props.s.cols.some((c) => c.time) ? "" : undefined} data-go={props.s.hrefs?.[line()] ? "" : undefined}>
                 <For each={props.s.cols}>
                   {(c, at) => (
-                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-flag={c.flag ? (row[at()] === "yes" ? c.label : "") : undefined} data-none={at() > 0 && !c.flag && !row[at()] ? "" : undefined}>
+                    <td data-num={c.num ? "" : undefined} data-time={c.time ? "" : undefined} data-fit={c.fit ? "" : undefined} data-flag={c.flag ? (row[at()] === "yes" ? c.label : "") : undefined} data-none={at() > 0 && !c.flag && !row[at()] ? "" : undefined}>
                       {/* What names the row leads to its page, and the whole row is its press. */}
                       <Show when={at() === 0 && props.s.hrefs?.[line()]} fallback={<Cell col={c} v={row[at()] ?? ""} />}>
                         {(href) => (
@@ -391,7 +393,7 @@ export function SectionView(props: { s: Section; told: (status: Status) => boole
       <Match when={as("words")}>
         {(s) => (
           <Paper lines={linesIn(s().body)}>
-            <Words text={s().body} />
+            <Words text={s().body} web={s().web} />
           </Paper>
         )}
       </Match>

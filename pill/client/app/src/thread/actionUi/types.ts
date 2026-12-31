@@ -84,6 +84,8 @@ export interface FileHead {
   removed: number;
   /** New, deleted, or where it was moved from. */
   note?: string;
+  /** Deleted: its name is said and never pressed, as nothing is there to open. */
+  gone?: boolean;
 }
 
 export interface TableCol {
@@ -93,6 +95,8 @@ export interface TableCol {
   mono?: boolean;
   flag?: boolean;
   time?: boolean;
+  /** Kept on one line where the table has columns: a short one, its words never broken for a long one's. */
+  fit?: boolean;
 }
 
 export type Section =
@@ -108,7 +112,8 @@ export type Section =
   | { kind: "bubble"; body: string; said?: Status }
   | { kind: "results"; rows: ResultRow[] }
   | { kind: "matches"; query: string; files: MatchFile[]; total: number }
-  | { kind: "words"; body: string }
+  /** `web`: words of a page on the web, by its address, "" where they are of several: none of their links is a file's. */
+  | { kind: "words"; body: string; web?: string }
   | { kind: "console"; command: string; output: string }
   /** `hrefs`: each row's own page, "" for one with none. A `flag` column's cells are `yes`, `no` or "". */
   | { kind: "table"; cols: TableCol[]; rows: string[][]; hrefs?: string[] }
@@ -120,6 +125,8 @@ export interface ActionPresentation {
   subject: Subject | null;
   /** Someone it went to, drawn as a person in place of a subject. */
   person?: { name: string; address: string };
+  /** The one file it read, where it is: a bar over the view opens it, whatever the action's own line calls it. */
+  file?: { path: string; node?: string; place?: string };
   /** What it was given, each a chip. What came back is never one: that is the tally's. */
   facts: Fact[];
   /** What came back, counted, over its rows: `2 open`, `1 draft`. */

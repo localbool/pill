@@ -9,7 +9,7 @@ import "../../../i18n/catalogs/en/thread";
 import type { ActionPresentation, Fact, FileRow, MatchFile, Section } from "../types";
 import { counted, exitSaid, say } from "../words";
 import { LIST_MOST, fact, isOwn, nodeChip } from "./core";
-import { bag, isCut, jsonOf, labelOf, word } from "./universal";
+import { bag, isCut, jsonOf, word } from "./universal";
 import type { Bag, Kept, ToolCall } from "./universal";
 
 type Shown = Omit<ActionPresentation, "raw">;
@@ -185,7 +185,7 @@ function filesChanged(parts: readonly FilePart[]): Shown {
   const noteOf = (p: FilePart) => (p.from ? say("thread.native.tool.movedFrom", { path: p.from }) : p.note ? say(p.note === "new" ? "thread.native.tool.new" : "thread.native.tool.deleted") : "");
   const sections = parts.flatMap((p, nth): Section[] => {
     const note = noteOf(p);
-    const head = several || note ? { added: p.added, removed: p.removed, ...(note ? { note } : {}) } : undefined;
+    const head = several || note ? { added: p.added, removed: p.removed, ...(note ? { note } : {}), ...(p.note === "deleted" ? { gone: true } : {}) } : undefined;
     // Hunks that say no line of the file have no order to be put in: each is a change of its own.
     const drawn = nth >= CHANGES_MOST ? [] : p.numbered && p.hunks.length ? [p.hunks.join("\n")] : p.hunks;
     const all = drawn.map((patch): Section => ({ kind: "diff", path: p.path, patch, numbered: p.numbered, lines: parsePatch(patch).reduce((n, h) => n + h.lines.length, 0) }));
@@ -239,7 +239,8 @@ export function readMatches(output: string): MatchFile[] | null {
   const lines = output.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l)).filter((l) => l.trim());
   for (const l of lines) {
     const m = /^([^:\s][^:]*):(\d+)[:-](.*)$/.exec(l);
-    if (!m) return null;
+    // In a search of one file its line's number is first, and what looks like a line's is the file's own (`7:12:30:01 …`).
+    if (!m || /^\d+$/.test(m[1]!)) return null;
     const f = files.get(m[1]!) ?? { path: m[1]!, lines: [] };
     f.lines.push({ n: Number(m[2]), text: m[3]! });
     files.set(f.path, f);
@@ -260,21 +261,29 @@ const machine = (call: ToolCall): Fact[] => (/^nod_/.test(word(call.args.node)) 
 const READS = /^(?:read_?file|read|view_?file|view|files_read_from_node)$/i;
 const numberOf = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0);
 
-/** Lines a tool put the file's own numbers before (`     7\tuse …`, `7→use …`; `7: use …` where `colon`), without them. Null where any line has none, or one out of its order: they are the file's words then. */
-export function numberedLines(text: string, colon = false): { start: number; lines: string[] } | null {
+/**
+ * Lines a tool put the file's own numbers before (`     7\tuse …`, `7→use …`), without them. Null where any line has
+ * none, or one out of its order: they are the file's words then. `loose`: `7\tuse …` and `7: use …` too, which a table or
+ * a list may be written as itself, so never for a file of such a kind.
+ */
+export function numberedLines(text: string, loose = false): { start: number; lines: string[] } | null {
   const lines: string[] = [];
   let start = 0;
   for (const line of text.split("\n")) {
     const m = /^( {0,8}\d{1,7})(\t|\u2192|: ?)/.exec(line);
     // A table's first column may count too: a tab's number is set to the right, six wide, as `cat -n` sets it.
-    if (!m || (m[2] === "\t" && m[1]!.length < 6) || (m[2]![0] === ":" && !colon)) return null;
+    if (!m || (!loose && ((m[2] === "\t" && m[1]!.length < 6) || m[2]![0] === ":"))) return null;
     const n = Number(m[1]);
     if (!lines.length) start = n;
     else if (n !== start + lines.length) return null;
     lines.push(line.slice(m[0].length));
   }
-  return start > 0 ? { start, lines } : null;
+  // One line alone is in no order to tell by, but a file's first.
+  return start > 0 && (!loose || lines.length > 1 || start === 1 || /^ {5}|\u2192/.test(text)) ? { start, lines } : null;
 }
+
+/** Files whose own lines may start with a number, a tab or a colon: what a tool put before them is not told from that. */
+const COUNTS_ITSELF = /\.(?:tsv|tab|csv|txt|ya?ml|log)$/i;
 
 /** What part of its file a call asked for. */
 function rangeOf(a: Bag): string {
@@ -287,21 +296,24 @@ function rangeOf(a: Bag): string {
   return from ? say("thread.native.tool.rangeFrom", { n: String(from) }) : "";
 }
 
-/** A file as it was read: lines of code, numbered where the answer says which they are. Its path is the bar over it (`files`, Thread.tsx). */
+/** A file as it was read: lines of code, numbered where the answer says which they are. Its path is the bar over it (`ActionFiles`, Thread.tsx), by `file` where its line names none. */
 function fileRead(call: ToolCall, output: string, how: Kept): Shown | null {
   if (!READS.test(call.tool) || !isOwn(call)) return null;
   const a = call.args;
   const path = word(a.path) || word(a.file_path) || word(a.filePath) || word(a.AbsolutePath);
   if (!path) return null;
   const range = rangeOf(a);
-  const shown: Shown = { chip: nodeChip(call, output, how), subject: null, facts: [...(range ? [{ v: range }] : []), ...machine(call)], sections: [] };
+  const node = word(a.node);
+  const place = word(a.place);
+  const file = { path, ...(node ? { node } : {}), ...(place ? { place } : {}) };
+  const shown: Shown = { chip: nodeChip(call, output, how), subject: null, file, facts: [...(range ? [{ v: range }] : []), ...machine(call)], sections: [] };
   const piece = call.tool === "files_read_from_node" ? bag(bag(jsonOf(output))?.piece) : null;
   const text = piece ? word(piece.text) : output;
   // An answer of the hub's cut inside itself, or a file that is no text.
   if (piece ? !text : call.tool === "files_read_from_node") return { ...shown, sections: output.trim() ? [{ kind: "text", text: word(piece?.error) || output }] : [] };
   if (!text.trim()) return shown;
   const plain = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
-  const own = numberedLines(plain, /^view/i.test(call.tool));
+  const own = numberedLines(plain, !piece && !COUNTS_ITSELF.test(path));
   const lines = own?.lines ?? plain.split("\n");
   const start = own?.start ?? numberOf(piece?.start_line);
   const whole = !how.part && (!!piece || !(how.cut || isCut(output)));
@@ -316,8 +328,8 @@ function fileRead(call: ToolCall, output: string, how: Kept): Shown | null {
 /** The tools that list files, by a pattern or a folder. */
 const LISTS = /^(?:glob|find|files_find|list_?dir|list_?files|ls|files_list(?:_on_node)?)$/i;
 const PATH_MOST = 1024;
-/** Whether a line is a path and no sentence: one with a space in it has a folder's mark too. */
-const isPath = (l: string): boolean => l.length <= PATH_MOST && l === l.trim() && !/[\p{Cc}"]|: /u.test(l) && (/[\\/]/.test(l) || !/\s/.test(l));
+/** Whether a line is a path and no sentence: one with a space in it has a folder's mark too, and a `:` is a drive's alone (`src/a.rs:7` is what a search counted). */
+const isPath = (l: string): boolean => l.length <= PATH_MOST && l === l.trim() && !/[\p{Cc}":]/u.test(l.replace(/^[a-z]:(?=[\\/])/i, "")) && (/[\\/]/.test(l) || !/\s/.test(l));
 
 /** Paths, one a line; `more` where the tool said in brackets under them that there are others. Null where any line is none. */
 export function readPaths(output: string): { paths: string[]; more: boolean } | null {
@@ -382,7 +394,7 @@ function filesListed(call: ToolCall, output: string, how: Kept): Shown | null {
 function hubSearch(call: ToolCall, output: string, how: Kept): Shown | null {
   const query = word(call.args.query);
   if (call.tool !== "files_grep" || !isOwn(call) || !query) return null;
-  const facts = [...fact(say("thread.native.fact.in"), word(call.args.path), { mono: true }), ...fact(labelOf("glob"), word(call.args.glob), { mono: true }), ...machine(call)];
+  const facts = [...fact(say("thread.native.fact.in"), word(call.args.path), { mono: true }), ...fact(say("thread.native.tool.fact.glob"), word(call.args.glob), { mono: true }), ...machine(call)];
   const shown: Shown = { chip: nodeChip(call, output, how), subject: { text: query, mono: true, query: true }, facts, sections: [] };
   if (!output.trim()) return shown;
   const b = bag(jsonOf(output));

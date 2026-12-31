@@ -1,6 +1,7 @@
 // What the readings of Pill's own tools share (`coding.ts`, `workspace.ts`, `web.ts`): the chip the node gives such a
 // call, a table of named columns, a post's first line, a time.
 
+import { letters } from "../../../i18n/spacing";
 import type { Fact, RowChip, Section, TableCol } from "../types";
 import { answerOf, countOf } from "./universal";
 import type { Kept, ToolCall } from "./universal";
@@ -27,10 +28,30 @@ export function nodeChip(call: ToolCall, output: string, how: Kept = {}): RowChi
   return n ? { count: countOf(call, n) } : null;
 }
 
+/** The widest a column kept on one line is, in letters, and the most all of them take: what names the row has the rest. */
+const FIT_MOST = 16;
+const FIT_ALL = 48;
+/** A table's columns, each short one after the first kept on one line, so a long name beside it never breaks its words. */
+function fitted(cols: readonly TableCol[], rows: readonly string[][]): TableCol[] {
+  let room = FIT_ALL;
+  return cols.map((c, at) => {
+    // A time is drawn as how long ago it was, never as wide as it is written.
+    const said = [c.label, ...(c.time ? [] : rows.map((r) => r[at]!))];
+    // Its length first: a cell may be a page long, and only a short one is worth measuring.
+    if (at === 0 || said.some((s) => s.length > FIT_MOST)) return c;
+    const wide = Math.max(...said.map(letters));
+    if (wide > Math.min(FIT_MOST, room)) return c;
+    room -= wide;
+    return { ...c, fit: true };
+  });
+}
+
 /** Rows under named columns; a column nothing is said in is left out. Null for no rows. */
 export function tableSection(cols: ReadonlyArray<TableCol>, rows: ReadonlyArray<Readonly<Record<string, string>>>): Table | null {
   const kept = cols.filter((c) => rows.some((r) => r[c.key]));
-  return rows.length && kept.length ? { kind: "table", cols: kept, rows: rows.slice(0, LIST_MOST).map((r) => kept.map((c) => r[c.key] ?? "")) } : null;
+  if (!rows.length || !kept.length) return null;
+  const cells = rows.slice(0, LIST_MOST).map((r) => kept.map((c) => r[c.key] ?? ""));
+  return { kind: "table", cols: fitted(kept, cells), rows: cells };
 }
 
 /** A fact, where there is one to say. */

@@ -184,6 +184,7 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 /* One file of several: its path, its lines, and whether it is new, gone or moved, over its own change. */
 .th .na-fhead{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0;padding-inline-start:28px}
 .th .na-fhead>.na-path{margin-inline-start:0}
+.th .na-fhead>.na-mono{min-width:0;color:var(--u-text);overflow-wrap:anywhere}
 .th .na-fhead>:is(.na-delta,.na-fnote){font:var(--u-t-small)}
 .th .na-fnote{min-width:0;color:var(--u-text-2);overflow-wrap:anywhere}
 /* A file found, a row that opens it. */
@@ -207,6 +208,7 @@ html[data-mode=paper] .pd[data-mode=ink] .th :is(.na,.na-chip){--na-go:var(--u-a
 .th .na-table td{color:var(--u-text-2);overflow-wrap:anywhere}
 .th .na-table td:first-child{color:var(--u-text)}
 .th .na-table [data-time]{text-align:end;white-space:nowrap}
+.th[data-pw~="ge600"] .na-table [data-fit]{white-space:nowrap}
 .th .na-table td .ic{width:13px;height:13px;vertical-align:-2px}
 .th .na-sec[data-kind=table]{padding-inline-start:28px}
 .th .na-sec[data-kind=table]>.na-more{margin-inline-start:0}

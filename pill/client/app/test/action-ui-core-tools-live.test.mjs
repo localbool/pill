@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NATIVE_CORE_ASK, NATIVE_CORE_END, nativeCoreWork } from "../demo/nativeCoreTools.mjs";
+import { NATIVE_CORE_ASK, NATIVE_CORE_END, OTHER_NODE, nativeCoreWork } from "../demo/nativeCoreTools.mjs";
 import { openAppWithRoom as openApp, rows } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
 
@@ -59,8 +59,34 @@ test("each tool opens to its own view, and a listed file opens on the machine it
     assert.match(change.text, /unmodified/, "a change still says what it left out");
 
     // Four files of one patch, each its own head.
-    assert.deepEqual(await app.run(`[...${LINE("Edited 4 files")}.querySelectorAll('.na-fhead')].map((h) => h.querySelector('.na-path').textContent + ' ' + (h.querySelector('.na-add')?.textContent ?? '') + (h.querySelector('.na-del')?.textContent ?? ''))`), ["crates/ledger/src/entry.rs +3−2", "crates/ledger/tests/residue.rs +6−0", "docs/settlement/rounding.md ", "crates/ledger/src/legacy.rs +0−3"]);
+    assert.deepEqual(await app.run(`[...${LINE("Edited 4 files")}.querySelectorAll('.na-fhead')].map((h) => h.querySelector('.na-mono').textContent + ' ' + (h.querySelector('.na-add')?.textContent ?? '') + (h.querySelector('.na-del')?.textContent ?? ''))`), ["crates/ledger/src/entry.rs +3−2", "crates/ledger/tests/residue.rs +6−0", "docs/settlement/rounding.md ", "crates/ledger/src/legacy.rs +0−3"]);
     assert.equal(await app.run(`${LINE("Found files matching rounding")}.querySelectorAll('.na-fr:not(button)').length`), 1, "a folder is no press");
+
+    assert.deepEqual(await app.run(`[...${LINE("Edited 4 files")}.querySelectorAll('.na-fhead')].map((h) => !!h.querySelector('button'))`), [true, true, true, false], "what is gone is no press");
+
+    // A file its line cannot name (no ending) still says which it is, over what was read of it, and opens.
+    assert.equal(await app.run(`${LINE("Read Makefile")}.querySelector('.na .ald-file')?.title`), "/srv/settlement/Makefile");
+    assert.equal(await app.run(`[...document.querySelectorAll('.th .na')].filter((n) => n.querySelectorAll('.ald-file').length > 1).length`), 0, "never two bars");
+
+    // A page's links are pages: read from its own address, and none a file's or the app's.
+    const links = (words) => app.run(`[...${LINE(words)}.querySelectorAll('.na-paper a')].filter((a) => a.hasAttribute('href')).map((a) => [a.textContent, a.getAttribute('href')])`);
+    await app.until(`!!${LINE("Read an install page")}.querySelector('.na-paper a[href]')`, 10_000);
+    const from = "https://docs.example.com/guide/start";
+    assert.deepEqual(await links("Read an install page"), [
+      ["Install", "https://docs.example.com/docs/install"], ["the next page", "https://docs.example.com/guide/next"], ["its options", `${from}#options`], ["the key", "https://docs.example.com/guide/~/.ssh/id_ed25519"],
+      ["its source", `${from}#pill-file:%2Fsrv%2Fsettlement%2FREADME.md`], ["Settings", `${from}#/files/${OTHER_NODE}//srv/settlement/README.md`], ["write to us", "mailto:help@docs.example.com"],
+    ]);
+    // What Pill keeps is read as it always was: a path in it is a file.
+    const kept = await links("Read wiki settlement/rounding");
+    assert.equal(kept.length, 1);
+    assert.match(kept[0][1], /^#(?:pill-file:|\/files\/)/, "links are as they were where nothing says the words are the web's");
+
+    // A long post beside them breaks no short column's words: each is one line, and the table no wider than its drawer.
+    const table = `${LINE("Read agent board")}.querySelector('.na-table')`;
+    const lines = (cell) => `(() => { const r = document.createRange(); r.selectNodeContents(${cell}); return new Set([...r.getClientRects()].map((b) => Math.round(b.top))).size; })()`;
+    assert.ok(await app.run(`${table}.querySelectorAll('[data-fit]').length`) > 8, "its short columns");
+    assert.deepEqual(await app.run(`[...${table}.querySelectorAll('[data-fit]')].filter((c) => ${lines("c")} > 1).map((c) => c.textContent)`), []);
+    assert.ok(await app.run(`${table}.getBoundingClientRect().width <= ${table}.parentElement.getBoundingClientRect().width`));
 
     // What the line says whole is not said again under it: how it stands is.
     assert.deepEqual(await app.run(`[...${LINE("Filed task")}.querySelectorAll('.na-sec[data-kind=card] .na-t')].map((e) => e.textContent)`), ["In progress"]);
@@ -77,6 +103,9 @@ test("each tool opens to its own view, and a listed file opens on the machine it
     await go();
     await open("Searched for settle(");
     assert.equal(await pressed(`${LINE("Searched for settle(")}.querySelector('.na-path')`), `#/files/${home}//srv/settlement/src/rounding.rs`, "a match, from the folder that was searched");
+    await go();
+    await open("Read Makefile");
+    assert.equal(await pressed(`${LINE("Read Makefile")}.querySelector('.na .ald-file')`), `#/files/${home}//srv/settlement/Makefile`, "the file its line could not name");
     await go();
     await open("Found files matching **/tests/*.rs");
     // One of the thread's own has no machine named: beside the thread, or in Files on the thread's.

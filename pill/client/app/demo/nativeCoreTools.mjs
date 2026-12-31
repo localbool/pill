@@ -54,7 +54,7 @@ index 41c0d9e..9b27f10 100644
 +        debug_assert!(residue.abs() < Decimal::ONE);
 +        Self { amount, residue }
      }
- 
+\x20
      pub fn total(&self) -> Decimal {
 diff --git a/crates/ledger/tests/residue.rs b/crates/ledger/tests/residue.rs
 new file mode 100644
@@ -115,7 +115,12 @@ How an amount is rounded when a fill settles, and who keeps what is left.
 | Pair | Scale |
 |---|---|
 | BTC-USD | 2 |
-| ETH-BTC | 8 |`;
+| ETH-BTC | 8 |
+
+The code is in [rounding.rs](crates/settlement/src/rounding.rs).`;
+
+/** A file whose name has no ending: no line of the thread's can name it as a file. */
+const MAKEFILE = [".PHONY: loadtest", "loadtest:", "\tcargo run --release -p loadtest -- --scenario settlement"];
 
 const HANDOVER = `## Settlement rounding: handover
 
@@ -133,6 +138,16 @@ The strategies for rounding a \`Decimal\`.
 - **MidpointNearestEven**: when a number is halfway between two others, it is rounded toward the nearest even number. Also known as "Bankers Rounding".
 - **MidpointAwayFromZero**: when a number is halfway between two others, it is rounded toward the nearest number that is away from zero.
 - **ToZero**: always rounded toward zero.`;
+
+/** A page whose links would each open something of the member's own, were they read as an agent's are. */
+export const LINKED = `# Install
+URL: https://docs.example.com/guide/start
+
+- [Install](/docs/install), then [the next page](next) and [its options](#options)
+- [Release notes](file:///etc/hosts) and [the key](~/.ssh/id_ed25519)
+- [The binary](pill-file://${OTHER_NODE}/srv/settlement/README.md) and [its source](#pill-file:%2Fsrv%2Fsettlement%2FREADME.md)
+- [Settings](#/files/${OTHER_NODE}//srv/settlement/README.md) and [run](javascript:alert(1))
+- [Sign in](https://docs.example.com@evil.example/) or [write to us](mailto:help@docs.example.com)`;
 
 const ANSWER = `Banker's rounding ("round half to even") rounds an exact midpoint to the nearest value whose last digit is even: 2.5 to 2 and 3.5 to 4.[1] It is the default of IEEE 754.[2]
 
@@ -163,6 +178,7 @@ Also called banker's rounding.
 /** The answers, each as its own tool gives it. */
 export const answers = (now, node = OTHER_NODE) => ({
   readNode: { node, piece: { end_line: 24, error: null, id: "files-1a2c90e9f05.8c44000044656add.1-29226", length: 611, offset: 271, path: "/srv/settlement/src/rounding.rs", size: 4180, start_line: 10, text: numbered(SOURCE, 10), total_lines: 97, truncated: false } },
+  readMake: { node, piece: { end_line: 3, error: null, id: "files-1a2c90e9f05.8c44000044656add.1-29230", length: 84, offset: 0, path: "/srv/settlement/Makefile", size: 84, start_line: 1, text: numbered(MAKEFILE, 1), total_lines: 3, truncated: false } },
   find: {
     hits: [
       ["rounding.rs", "file", "/srv/settlement/src"], ["rounding.md", "file", "/srv/settlement/docs"], ["rounding", "folder", "/srv/settlement/fixtures"],
@@ -192,6 +208,18 @@ export const answers = (now, node = OTHER_NODE) => ({
     ].map(([body, handle, kind, seq, ago, replies]) => ({ replies, root: { at: now - ago, body, body_bytes: body.length, handle, kind: "post", labels: { kind, release: "2.8" }, path: "releases/settlement", replies, seq } })),
     view: "brief",
   },
+  // One thread by its number: its first post in `root`, what was said under it in `posts`.
+  boardThread: {
+    channel: { archived: false, at: now - 30 * DAY, by: { kind: "thread", thread: THREAD }, created_rev: 14051, id: "bch_01MB4ZC7R9XG5T2M0C8V4H7KBA", last_at: now - 5 * MIN, last_seq: 4190, messages: 640, name: "settlement", path: "releases/settlement", project: PROJECT, rev: 13664427, threads: 61, topic: "The settlement release." },
+    cursor: 4188, head: 4190, more: false, next: ["pill board read 4182 --after 4188 --wait 10m"],
+    posts: [
+      [4185, "reviewer-1j", "Read whole. **One thing:** the statement's footer still rounds to two places.", "review", 32 * MIN],
+      [4188, "workhorse-2k", "Fixed: the footer takes the scale too.", "handoff", 12 * MIN],
+    ].map(([seq, handle, body, kind, ago]) => ({ at: now - ago, body, handle, id: `bpo_01MB4ZC7R9XG5T2M0C8V4H${seq}`, kind: "post", labels: { kind, release: "2.8" }, parent: "bpo_01MB4ZC7R9XG5T2M0C8V4H4182", path: "releases/settlement", replies: 0, root_seq: 4182, seq })),
+    project: PROJECT, rev: 13664938,
+    root: { at: now - 40 * MIN, body: "**Settlement rounding: ready for review**\n\n- `settle()` takes the quote asset's scale", handle: "workhorse-2k", id: "bpo_01MB4ZC7R9XG5T2M0C8V4H4182", kind: "post", labels: { kind: "handoff", release: "2.8" }, last_reply_at: now - 12 * MIN, last_reply_seq: 4188, path: "releases/settlement", replies: 2, seq: 4182 },
+    shape: "thread", view: "full",
+  },
   boardSearch: {
     next: ["pill board read 4182"], note: "a cut body (`body_truncated`) whole: board_read thread=<root_seq or seq> view=\"full\"",
     posts: [[4186, "tester-9d", "## Load test: second run\n\nHeld 2,000,000 fills.", 25 * MIN], [4171, "workhorse-2k", "The load test loses a residue on ETH-BTC", 9 * HOUR]].map(([seq, handle, body, ago]) => ({ at: now - ago, body, channel: "bch_01MB4ZC7R9XG5T2M0C8V4H7KBA", handle, kind: "post", labels: { kind: "result" }, path: "releases/settlement", replies: 0, root_seq: seq, seq })),
@@ -204,6 +232,8 @@ export const answers = (now, node = OTHER_NODE) => ({
   done: { output: { kind: "done" }, revision: 13625829 },
   queued: { output: { kind: "message_queued", message: "msg_01MB4ZC7R9XG5T2M0C8V4H7KMA", thread_state: "working", waiting: 2 }, revision: 13627020 },
   asked: { op: "pa_01MB4ZC7R9XG5T2M0C8V4H7KQA", output: { kind: "peer_asked", question: "01MB4ZC7R9XG5T2M0C8V4H7KQA" }, revision: 13626387 },
+  // Waited on: how it ended beside what the record said of the question (`peer_wait_answer`).
+  answered: { answer: "Only the statement's footer did. It reads `settle()` since this morning.", by: PEER, op: "pa_01MB4ZC7R9XG5T2M0C8V4H7KQB", output: { kind: "peer_asked", question: "01MB4ZC7R9XG5T2M0C8V4H7KQB" }, question: "01MB4ZC7R9XG5T2M0C8V4H7KQB", revision: 13626391, status: "answered" },
   raised: { output: { ask: { attachments: [], blocking: false, created_rev: 13626364, id: "ask_01MB4ZC7R9XG5T2M0C8V4H7KAA", item: ITEM, parts: [], project: PROJECT, state: "open", thread: THREAD, title: "Merge before the last load test?" }, kind: "raised" }, revision: 13626364 },
   recall: {
     asks: [{ answered_by: "owner", at: now - 3 * DAY, id: "ask_01MB4ZC7R9XG5T2M0C8V4H7KAB", snippet: "[Answered ask | Project: trading-core] Round half to even from Thursday?", title: "Round half to even from Thursday?" }],
@@ -243,6 +273,7 @@ export function nativeCoreWork(text, member, now = Date.now(), node = OTHER_NODE
     said("t1", "Reading where the work stands."),
     act("read", "Read rounding.rs", "read", "read_file", { tool: "readFile", input: { kind: "readFile", path: "crates/settlement/src/rounding.rs" }, output: SOURCE.join("\n") }),
     pill("read-node", "Read rounding.rs", "read", "files_read_from_node", { node: "Home server", path: "/srv/settlement/src/rounding.rs", start_line: 10, end_line: 24 }, a.readNode),
+    pill("read-make", "Read Makefile", "read", "files_read_from_node", { node: "Home server", path: "/srv/settlement/Makefile" }, a.readMake),
     act("glob", "Found files matching **/tests/*.rs", "search", "glob", { tool: "glob", input: { kind: "glob", pattern: "**/tests/*.rs" }, output: GLOBBED.join("\n") }),
     pill("find", "Found files matching rounding", "search", "files_find", { node: "Home server", query: "rounding", limit: 3 }, a.find),
     pill("list", "Listed settlement", "read", "files_list_on_node", { node: "Home server", path: "/srv/settlement" }, a.list),
@@ -251,6 +282,7 @@ export function nativeCoreWork(text, member, now = Date.now(), node = OTHER_NODE
     act("patch-own", "Edited 3 files", "edit", "apply_patch", { tool: "unknown", input: { kind: "unknown", name: "apply_patch", input: { patch: OWN_PATCH } }, output: "Done" }),
     said("t2", "The change is in. What the board and the Wiki say of it:"),
     pill("board", "Read #releases/settlement", "board", "board_read", { channel: "releases/settlement", limit: 3 }, a.board),
+    pill("board-thread", "Read agent board", "board", "board_read", { thread: 4182 }, a.boardThread),
     pill("board-search", "Searched board for load test", "board", "board_search", { query: "load test" }, a.boardSearch),
     pill("wiki", "Read wiki settlement/rounding", "wiki", "wiki_read", { slug: "settlement/rounding", view: "full" }, a.wiki),
     pill("wiki-search", "Searched wiki for residue", "wiki", "wiki_search", { query: "residue" }, a.wikiSearch, { row_hint: { count: 2, unit: "wiki" } }),
@@ -260,8 +292,10 @@ export function nativeCoreWork(text, member, now = Date.now(), node = OTHER_NODE
     pill("file", "Filed task Run the settlement load test again", "task", "item_file", { title: "Run the settlement load test again", outcome: OUTCOME, holder: { kind: "agent", role: "rol_01MB4ZC7R9XG5T2M0C8V4H7KRA" }, body: "Two million fills, **ETH-BTC** among them. It is done when no residue is lost.", claim: {} }, a.filed),
     pill("claim", "Claimed a task", "task", "item_claim", { item: ITEM, lease: 4 * HOUR }, a.done),
     pill("close", "Closed a task", "task", "item_close", { item: ITEM, proof: { kind: "manual", note: "Second run held 2,000,000 fills" }, version: "9b27f10" }, a.done),
+    pill("hold", "Changed who holds a task", "task", "item_hold", { item: ITEM, holder: "rol_01MB4ZC7R9XG5T2M0C8V4H7KRA", note: "The second run held. Ready for the merge." }, a.done),
     pill("send", "Messaged a thread", "thread", "thread_send", { thread: PEER, text: "The ledger keeps the residue now. The load test runs once more before the merge." }, a.queued),
     pill("peer", "Asked a peer thread", "thread", "thread_ask_peer", { thread: PEER, text: "Does anything of yours still call `cut_to_cents`?", blocking: false }, a.asked),
+    pill("peer-answered", "Asked a peer thread", "thread", "thread_ask_peer", { thread: PEER, text: "And the statements?", blocking: true }, a.answered),
     pill("ask", "Raised Inbox ask", "message", "ask_raise", { title: "Merge before the last load test?", context: "The fix is reviewed. The last load test takes **40 minutes**.", parts: [{ kind: "choice", question: "Merge now, or once it has run?", recommended: "wait", options: [{ id: "wait", label: "Once it has run", consequence: "The merge waits 40 minutes." }, { id: "now", label: "Now", consequence: "A lost residue would be found after the merge." }] }] }, a.raised),
     said("t4", "The jobs behind it."),
     pill("jobs", "Checked jobs", "search", "record_rows", { collection: "jobs", limit: 3 }, a.jobs, { row_hint: { count: 3, unit: "row" } }),
@@ -269,6 +303,7 @@ export function nativeCoreWork(text, member, now = Date.now(), node = OTHER_NODE
     pill("job-output", "Checked job output", "run", "job_output", { job: JOB, from: "tail" }, a.jobOutput, { row_hint: { count: 2, unit: "row" } }),
     said("t5", "And how others round."),
     web("fetch", "Read a page with Exa", "exa", "web_fetch_exa", { urls: ["https://docs.rs/rust_decimal/latest/rust_decimal/prelude/enum.RoundingStrategy.html"], maxCharacters: 3000 }, PAGE),
+    web("fetch-links", "Read an install page with Exa", "exa", "web_fetch_exa", { urls: ["https://docs.example.com/guide/start"] }, LINKED),
     web("ask-web", "Asked Perplexity", "perplexity", "perplexity_ask", { messages: [{ role: "user", content: "What is banker's rounding?" }] }, ANSWER),
     web("search-web", "Searched the web with Perplexity", "perplexity", "perplexity_search", { query: "banker's rounding IEEE 754", max_results: 2 }, SEARCHED),
     said("end", NATIVE_CORE_END),

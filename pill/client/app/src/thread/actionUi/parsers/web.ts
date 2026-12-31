@@ -1,12 +1,14 @@
 // The web searched, a page read, a question answered from it: what was asked, and what came back, whether as JSON, as
 // Exa's `Title:` / `URL:` words, or as Perplexity's numbered lists. A page's own words are read as Markdown, whose
-// pictures are never fetched (`md/Words.tsx`), and every address goes through `httpsHref`.
+// pictures are never fetched and whose links lead to pages alone (`web`, `md/webLinks.ts`), and every other address goes
+// through `httpsHref`.
 
 import "../../../i18n/catalogs/en/thread";
+import { webBase } from "../../../md/webLinks";
 import type { ActionPresentation, Fact, ResultRow, Section, Subject } from "../types";
 import { counted, say } from "../words";
 import { fact, nodeChip } from "./core";
-import { bag, httpsHref, isCut, jsonOf, listOf, timeOf, trimOf, word } from "./universal";
+import { answerOf, bag, httpsHref, isCut, jsonOf, listOf, timeOf, trimOf, word } from "./universal";
 import type { Kept, ToolCall } from "./universal";
 
 type Shown = Omit<ActionPresentation, "raw">;
@@ -31,6 +33,9 @@ function wordsIn(output: string): string {
   const [only, ...rest] = Object.values(b);
   return !rest.length && typeof only === "string" ? only : output;
 }
+
+/** An answer in no shape known here, as any call's is read, its words the web's: `from`, the page's address. */
+const asAny = (output: string, how: Kept, from = ""): Section[] => answerOf(output, [], { ...how, read: true }).sections.map((s) => (s.kind === "words" ? { ...s, web: from } : s));
 
 /** Perplexity's list: `1. **Title**`, its `URL:` on the line under that, what it says of the page, and its `Date:`. */
 function numbered(text: string): ResultRow[] {
@@ -71,11 +76,13 @@ export function webSearch(call: ToolCall, output: string, how: Kept = {}): Shown
   return pagesFound(call, output, how) ?? pagesRead(call, output, how) ?? answered(call, output, how);
 }
 
-function pagesFound(call: ToolCall, output: string, { cut = false }: Kept): Shown | null {
+function pagesFound(call: ToolCall, output: string, how: Kept): Shown | null {
+  const { cut = false } = how;
   if (!searchesWeb(call.tool)) return null;
   const query = word(call.args.query);
   const rows = readResults(output);
-  if (!query || (output.trim() && !rows.length)) return null;
+  if (!query) return null;
+  if (output.trim() && !rows.length) return { chip: null, subject: { text: query, query: true }, facts: [], sections: asAny(output, how) };
   const json = jsonOf(output);
   // Pages cut short are shown and never counted.
   const counts = rows.length > 0 && (json !== undefined || !(cut || isCut(output)));
@@ -170,11 +177,12 @@ function pagesRead(call: ToolCall, output: string, { cut = false, part = false }
     const landed = pageAt(page.url);
     // Sent on to another host, it is that page's words that are read: said whose.
     const moved = at && landed && new URL(page.url).host !== new URL(urls[0]!.trim()).host ? [landed.text] : [];
-    return { ...shown, tally: moved, sections: [...shown.sections, ...(body.trim() ? [{ kind: "words" as const, body }] : [])] };
+    return { ...shown, tally: moved, sections: [...shown.sections, ...(body.trim() ? [{ kind: "words" as const, body, web: webBase(page.url) }] : [])] };
   }
-  if (jsonOf(output) !== undefined && wordsIn(output) === output) return null;
+  const from = urls.length === 1 ? webBase(urls[0]!) : "";
+  if (jsonOf(output) !== undefined && wordsIn(output) === output) return { ...shown, sections: [...shown.sections, ...asAny(output, { cut, part }, from)] };
   // What a harness's own reader says of a page, or a page with no head on it.
-  return { ...shown, sections: [...shown.sections, { kind: "words", body: wordsIn(output).trim() }] };
+  return { ...shown, sections: [...shown.sections, { kind: "words", body: wordsIn(output).trim(), web: from }] };
 }
 
 // -------------------------------------------------------------------------------------------------- a question answered
@@ -211,6 +219,6 @@ function answered(call: ToolCall, output: string, { cut = false, part = false }:
   if (!text.trim()) return shown;
   const { body, cited } = readAnswer(text);
   const counts = !!cited && !part && (jsonOf(output) !== undefined || !(cut || isCut(output)));
-  const sections: Section[] = [...(body ? [{ kind: "words" as const, body }] : []), ...(cited ? [{ kind: "results" as const, rows: cited }] : [])];
+  const sections: Section[] = [...(body ? [{ kind: "words" as const, body, web: "" }] : []), ...(cited ? [{ kind: "results" as const, rows: cited }] : [])];
   return { ...shown, ...(counts ? { tally: [say(cited.length === 1 ? "thread.native.tool.sources.one" : "thread.native.tool.sources.many", { n: cited.length })] } : {}), sections };
 }

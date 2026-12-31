@@ -726,8 +726,9 @@ function PatchFiles(props: { thread: string; targets: ActionFileTarget[]; messag
 }
 
 /** What opens the files a call was on, in a native drawer with no path of its own to say: the one it names as a bar, a patch's several as chips. */
-function ActionFiles(props: { thread: string; input: unknown; parts: FileActionParts | null; messageable: boolean }): JSX.Element {
-  const target = createMemo(() => (props.parts ? fileTargetOfInput(props.input, props.parts) : null));
+function ActionFiles(props: { thread: string; input: unknown; parts: FileActionParts | null; own?: ActionFileTarget; messageable: boolean }): JSX.Element {
+  // `own`: the file its view was read from, for one its line cannot name (`Makefile`, `my notes.md`).
+  const target = createMemo(() => (props.parts ? fileTargetOfInput(props.input, props.parts) : null) ?? props.own ?? null);
   const several = createMemo(() => (target() ? [] : fileTargetsOfInput(props.input)));
   return (
     <>
@@ -1190,7 +1191,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
           when={step()}
           fallback={
             <Show when={native()} fallback={<ActionBody item={props.item} detail={detail()} failed={failed()} agent={props.agent} id={id} thread={props.thread} parts={parts()} messageable={props.messageable} />}>
-              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} files={native()?.subject ? undefined : <ActionFiles thread={props.thread} input={detail()?.input} parts={parts()} messageable={props.messageable !== false} />} onOpenFile={openNamed} />}
+              {(v) => <ActionView id={id} view={v()} said={shownLabel(props.item)} output={str(detail()?.output)} when={took() ? spanTitle(props.item.at, props.item.end, running(), now()) : ""} failed={bad()} reason={failReason(detail())} files={native()?.subject ? undefined : <ActionFiles thread={props.thread} input={detail()?.input} parts={parts()} own={native()?.file} messageable={props.messageable !== false} />} onOpenFile={openNamed} />}
             </Show>
           }
         >
@@ -2321,7 +2322,7 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
             when=""
             failed={failed()}
             reason={reason()}
-            files={v().subject ? undefined : <ActionFiles thread={props.thread} input={call()?.input} parts={file()} messageable={props.messageable !== false} />}
+            files={v().subject ? undefined : <ActionFiles thread={props.thread} input={call()?.input} parts={file()} own={v().file} messageable={props.messageable !== false} />}
             find={props.found}
             onOpenFile={(path, node) => void openActionFile(props.thread, { path, ...(node ? { node } : {}) }, props.messageable !== false)}
           />
