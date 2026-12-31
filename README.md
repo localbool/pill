@@ -76,7 +76,7 @@ brew install --cask pill-tech/tap/pill
 
 **[Download Pill for Linux](https://github.com/pill-tech/pill/releases/latest)** from the latest release,
 for `x86_64` and `ARM64`. In the folder you downloaded it to, set `v` to its version (for example
-`v=1.0.3`), then:
+`v=1.0.4`), then:
 
 | Package | Install the downloaded file |
 | --- | --- |
