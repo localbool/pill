@@ -192,6 +192,7 @@ mod tests {
     }
 
     /// The two files, as the pins want them, in `dir`: the C library's path.
+    #[cfg(unix)] // as the two tests that use it
     fn genuine(dir: &Path) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(ORT), "ort").unwrap();
